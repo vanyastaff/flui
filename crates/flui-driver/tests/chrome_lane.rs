@@ -1863,7 +1863,7 @@ fn a_trace_of_a_page_session_holds_the_pages_native_layer() {
                     result: json!({
                         "recording": 1,
                         "window": WINDOW,
-                        "header": { "flui_recording": 6, "clock": "monotonic", "windows": [{ "window": 1, "scale_factor": 1.0 }] },
+                        "header": { "flui_recording": 7, "clock": "monotonic", "windows": [{ "window": 1, "scale_factor": 1.0 }] },
                     }),
                     lines: lines.clone(),
                     then: AfterLines::Serve,

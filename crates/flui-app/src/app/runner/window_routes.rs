@@ -30,11 +30,13 @@
 //! Each route is called with no borrow of the routes held, so it may set
 //! another route, close the window or open one.
 
+use flui_foundation::PopupId;
 use flui_foundation::panic::catch;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 
+use flui_platform::popup::{PopupEvent, PopupSurfaceChange};
 use flui_platform::{
     CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput, PlatformWindow,
     SurfaceChange, WindowHandler, WindowId,
@@ -128,7 +130,7 @@ struct Held {
     ///
     /// `every_runner_path_routes_input_by_the_end_of_its_installing_turn`
     /// holds this for the paths the headless platform runs.
-    inputs: VecDeque<PlatformInput>,
+    inputs: VecDeque<WindowInput>,
     /// A state change is owed.
     state_changed: bool,
     /// The newest frame request.
@@ -137,13 +139,29 @@ struct Held {
     surface: Option<SurfaceChange>,
     /// System Back requests that arrived before the route was set.
     backs: usize,
+    /// Platform-shell location requests that arrived before the route was set.
+    locations: VecDeque<String>,
+    /// Predictive-back gesture events that arrived before the route was set.
+    back_gestures: VecDeque<flui_platform::BackGestureEvent>,
+    /// Reports of popups the route was not there for, in order: one the host
+    /// makes from inside the route, and none before the route is first set,
+    /// since a popup is shown by what the presentation mounts. What bounds them
+    /// is how long the route is out: the one call it is running.
+    popups: VecDeque<(PopupId, PopupEvent)>,
 }
+
+/// Input of a window, with the popup of it that reported it or `None` for the window itself: one
+/// queue, since a popup and its window share the order of what the user does.
+type WindowInput = (Option<PopupId>, PlatformInput);
+
+/// What follows the surfaces of a window's popups.
+type PopupSurfaceRoute = Rc<dyn Fn(PopupId, PopupSurfaceChange)>;
 
 /// The runner's handler of one window: what each obligation does, pointed at
 /// the window's presentation once it exists. See the module doc.
 #[derive(Default)]
 pub(crate) struct WindowRoutes {
-    input: Slot<PlatformInput, DispatchEventResult>,
+    input: Slot<WindowInput, DispatchEventResult>,
     state_changed: Slot<(), ()>,
     frame_requested: Slot<FrameRequest, FrameOutcome>,
     close_requested: Slot<(), CloseDecision>,
@@ -156,6 +174,12 @@ pub(crate) struct WindowRoutes {
     close_pending: Cell<bool>,
     surface_changed: Slot<SurfaceChange, ()>,
     back_requested: Slot<(), ()>,
+    location_requested: Slot<String, ()>,
+    back_gesture: Slot<flui_platform::BackGestureEvent, ()>,
+    popup: Slot<(PopupId, PopupEvent), ()>,
+    /// Shared, not taken out for a call: a popup may lose its surface from inside the call that
+    /// gives another one its own, and is destroyed as this returns.
+    popup_surface: RefCell<Option<PopupSurfaceRoute>>,
     held: RefCell<Held>,
 }
 
@@ -192,13 +216,36 @@ impl WindowRoutes {
         super::discard_contained(|| drop(closed));
     }
 
-    /// Route the window's input; the input heard before goes first, in order.
+    /// Route the input of the window and of its popups; the input heard before goes first, in order.
     pub(crate) fn route_input(
         &self,
-        route: impl FnMut(PlatformInput) -> DispatchEventResult + 'static,
+        mut route: impl FnMut(Option<PopupId>, PlatformInput) -> DispatchEventResult + 'static,
     ) {
-        self.input.set(Box::new(route));
+        self.input
+            .set(Box::new(move |(popup, input)| route(popup, input)));
         self.deliver_held_inputs();
+    }
+
+    /// Hand over input of the window, or of its `popup`, or hold it while no route takes it.
+    fn take_input(&self, popup: Option<PopupId>, event: PlatformInput) -> DispatchEventResult {
+        // A key whose handler panicked counts as handled: the platform does
+        // not act on it in the application's stead.
+        let handled = DispatchEventResult::resolved(false, true);
+        contained(handled, "window input", || {
+            // A set route that is not out for a call (the replay of what was
+            // held takes it out) hears the input now.
+            if self.held.borrow().inputs.is_empty() && self.input.is_set() {
+                return self
+                    .input
+                    .call((popup, event))
+                    .expect("BUG: a set input route is there for its call");
+            }
+            // No route yet, or input still waiting for it: kept behind that,
+            // and handed over now when the route is there to take it.
+            self.held.borrow_mut().inputs.push_back((popup, event));
+            self.deliver_held_inputs();
+            DispatchEventResult::DEFERRED
+        })
     }
 
     /// Hand the held input to the input route, in order. Popped one at a time
@@ -312,6 +359,75 @@ impl WindowRoutes {
             let _ = self.back_requested.call(());
         }
     }
+
+    /// Route platform-shell location traversal requests (browser Forward /
+    /// history jumps, ADR-0546); any received before the route was installed
+    /// are delivered in order.
+    pub(crate) fn route_location_requested(&self, route: impl FnMut(String) + 'static) {
+        self.location_requested.set(Box::new(route));
+        self.deliver_held_locations();
+    }
+
+    fn deliver_held_locations(&self) {
+        while self.location_requested.is_set() {
+            let next = self.held.borrow_mut().locations.pop_front();
+            let Some(loc) = next else {
+                break;
+            };
+            let _ = self.location_requested.call(loc);
+        }
+    }
+
+    /// Route live predictive-back gesture events (ADR-0547); any received
+    /// before the route was installed are delivered in order.
+    pub(crate) fn route_back_gesture(
+        &self,
+        route: impl FnMut(flui_platform::BackGestureEvent) + 'static,
+    ) {
+        self.back_gesture.set(Box::new(route));
+        self.deliver_held_back_gestures();
+    }
+
+    fn deliver_held_back_gestures(&self) {
+        while self.back_gesture.is_set() {
+            let next = self.held.borrow_mut().back_gestures.pop_front();
+            let Some(event) = next else {
+                break;
+            };
+            let _ = self.back_gesture.call(event);
+        }
+    }
+
+    /// Route what the window system makes of the window's popups.
+    pub(crate) fn route_popup(&self, mut route: impl FnMut(PopupId, PopupEvent) + 'static) {
+        self.popup
+            .set(Box::new(move |(id, event)| route(id, event)));
+        self.deliver_held_popups();
+    }
+
+    /// Route the surfaces of the window's popups. None is there before the route: a popup is shown
+    /// by what the presentation mounts.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a page shows no popup past its canvas")
+    )]
+    pub(crate) fn route_popup_surface(
+        &self,
+        route: impl Fn(PopupId, PopupSurfaceChange) + 'static,
+    ) {
+        let replaced = self.popup_surface.replace(Some(Rc::new(route)));
+        drop(replaced);
+    }
+
+    /// Hand the held reports to the popup route, in order, as
+    /// [`Self::deliver_held_inputs`] does input.
+    fn deliver_held_popups(&self) {
+        while self.popup.is_set() {
+            let next = self.held.borrow_mut().popups.pop_front();
+            let Some(report) = next else { break };
+            let _ = self.popup.call(report);
+        }
+    }
 }
 
 // Every method's whole body runs under one catch (ADR-0258 §4): a panic,
@@ -321,24 +437,11 @@ impl WindowRoutes {
 // exception: its failure is answered `FrameOutcome::Failed`.
 impl WindowHandler for WindowRoutes {
     fn input(&self, event: PlatformInput) -> DispatchEventResult {
-        // A key whose handler panicked counts as handled: the platform does
-        // not act on it in the application's stead.
-        let handled = DispatchEventResult::resolved(false, true);
-        contained(handled, "window input", || {
-            // A set route that is not out for a call (the replay of what was
-            // held takes it out) hears the input now.
-            if self.held.borrow().inputs.is_empty() && self.input.is_set() {
-                return self
-                    .input
-                    .call(event)
-                    .expect("BUG: a set input route is there for its call");
-            }
-            // No route yet, or input still waiting for it: kept behind that,
-            // and handed over now when the route is there to take it.
-            self.held.borrow_mut().inputs.push_back(event);
-            self.deliver_held_inputs();
-            DispatchEventResult::DEFERRED
-        })
+        self.take_input(None, event)
+    }
+
+    fn popup_input(&self, id: PopupId, event: PlatformInput) -> DispatchEventResult {
+        self.take_input(Some(id), event)
     }
 
     fn state_changed(&self) {
@@ -403,6 +506,22 @@ impl WindowHandler for WindowRoutes {
         });
     }
 
+    fn popup_surface_changed(&self, id: PopupId, change: PopupSurfaceChange) {
+        contained((), "popup surface", || {
+            let route = self.popup_surface.borrow().clone();
+            if let Some(route) = route {
+                route(id, change);
+            }
+        });
+    }
+
+    fn popup(&self, id: PopupId, event: PopupEvent) {
+        contained((), "window popup", || {
+            self.held.borrow_mut().popups.push_back((id, event));
+            self.deliver_held_popups();
+        });
+    }
+
     fn back_requested(&self) {
         contained((), "window back request", || {
             if self.held.borrow().backs == 0 && self.back_requested.is_set() {
@@ -411,6 +530,28 @@ impl WindowHandler for WindowRoutes {
             }
             self.held.borrow_mut().backs += 1;
             self.deliver_held_backs();
+        });
+    }
+
+    fn location_requested(&self, location: String) {
+        contained((), "window location request", || {
+            if self.held.borrow().locations.is_empty() && self.location_requested.is_set() {
+                let _ = self.location_requested.call(location);
+                return;
+            }
+            self.held.borrow_mut().locations.push_back(location);
+            self.deliver_held_locations();
+        });
+    }
+
+    fn back_gesture(&self, event: flui_platform::BackGestureEvent) {
+        contained((), "window back gesture", || {
+            if self.held.borrow().back_gestures.is_empty() && self.back_gesture.is_set() {
+                let _ = self.back_gesture.call(event);
+                return;
+            }
+            self.held.borrow_mut().back_gestures.push_back(event);
+            self.deliver_held_back_gestures();
         });
     }
 }
@@ -485,13 +626,16 @@ impl RouteBook {
 /// runs, which is how a test reaches a panic of the routing's own.
 #[cfg(test)]
 pub(crate) struct Jammed<'a> {
-    _input: std::cell::RefMut<'a, Option<Route<PlatformInput, DispatchEventResult>>>,
+    _input: std::cell::RefMut<'a, Option<Route<WindowInput, DispatchEventResult>>>,
     _state_changed: std::cell::RefMut<'a, Option<Route<(), ()>>>,
     _frame_requested: std::cell::RefMut<'a, Option<Route<FrameRequest, FrameOutcome>>>,
     _close_requested: std::cell::RefMut<'a, Option<Route<(), CloseDecision>>>,
     _closed: std::cell::RefMut<'a, Option<Box<dyn FnOnce()>>>,
     _surface_changed: std::cell::RefMut<'a, Option<Route<SurfaceChange, ()>>>,
     _back_requested: std::cell::RefMut<'a, Option<Route<(), ()>>>,
+    _location_requested: std::cell::RefMut<'a, Option<Route<String, ()>>>,
+    _back_gesture: std::cell::RefMut<'a, Option<Route<flui_platform::BackGestureEvent, ()>>>,
+    _popup: std::cell::RefMut<'a, Option<Route<(PopupId, PopupEvent), ()>>>,
     _held: std::cell::RefMut<'a, Held>,
 }
 
@@ -507,6 +651,9 @@ impl WindowRoutes {
             _closed: self.closed.borrow_mut(),
             _surface_changed: self.surface_changed.0.borrow_mut(),
             _back_requested: self.back_requested.0.borrow_mut(),
+            _location_requested: self.location_requested.0.borrow_mut(),
+            _back_gesture: self.back_gesture.0.borrow_mut(),
+            _popup: self.popup.0.borrow_mut(),
             _held: self.held.borrow_mut(),
         }
     }

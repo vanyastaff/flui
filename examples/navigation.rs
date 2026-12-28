@@ -21,7 +21,7 @@ use flui::view::WriterSource;
 enum AppRoute {
     #[route("/")]
     Inbox,
-    #[route("/message/:id")]
+    #[route("/message/:id", returns = bool)]
     Message { id: u32 },
 }
 
@@ -78,7 +78,7 @@ impl ViewState<Inbox> for InboxState {
             let writer = writer.clone();
             let task = driver.spawn_local(Box::pin(async move {
                 let text = match result.await {
-                    Ok(Some(true)) => "Archived",
+                    Some(true) => "Archived",
                     _ => "Kept",
                 };
                 // Refused only once the inbox's UI runtime has closed.

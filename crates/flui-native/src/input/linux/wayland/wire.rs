@@ -12,6 +12,7 @@
 
 use std::num::NonZeroU8;
 
+use flui_foundation::PressId;
 use flui_platform::input::capabilities::PointerKindSet;
 use flui_platform::input::keyboard::Modifiers;
 use flui_platform::input::pointer::{
@@ -27,7 +28,12 @@ use crate::input::assembly::{
     NativeDevice, NativeReading, NativeSurface, NativeTime, PenAngles, RawSensors, ReadingAction,
     ReadingTime, ScrollPhases, ScrollReading, SwipeReading, decode, framed, is_device_change,
 };
+use crate::input::linux::presses::Presses;
 use crate::input::scroll::{DetentSteps, WheelAmount, wheel_step};
+
+mod presses;
+
+pub use presses::NamedPress;
 
 /// The cursor of a pointer device.
 pub const MOUSE: NativeContact = NativeContact(u64::MAX);
@@ -167,6 +173,8 @@ pub enum PointerWire {
         code: u32,
         /// Down rather than up.
         pressed: bool,
+        /// The serial of the event.
+        serial: u32,
     },
     /// An axis turned by `value` (positive scrolls toward later content).
     Axis {
@@ -233,6 +241,8 @@ pub enum TouchWire {
         x: f64,
         /// Where.
         y: f64,
+        /// The serial of the event.
+        serial: u32,
     },
     /// Touch `id` lifted.
     Up {
@@ -278,7 +288,10 @@ pub enum ToolWire {
     /// It left range.
     ProximityOut,
     /// Its tip touched.
-    Down,
+    Down {
+        /// The serial of the event.
+        serial: u32,
+    },
     /// Its tip lifted.
     Up,
     /// It moved.
@@ -581,6 +594,8 @@ struct TouchStep {
     action: ReadingAction,
     position: Option<(f64, f64)>,
     time: WireTime,
+    /// The serial of a touch that went down.
+    serial: Option<u32>,
 }
 
 /// A touchscreen: its open touches and the frame it is gathering.
@@ -618,7 +633,8 @@ impl TouchState {
 struct ToolFrame {
     entered: Option<NativeSurface>,
     left: bool,
-    down: bool,
+    /// The serial of the tip's touch.
+    down: Option<u32>,
     up: bool,
     moved: bool,
     /// Every button change of the frame, in order: none is dropped, so none
@@ -681,6 +697,11 @@ pub struct SeatAssembly {
     pinches: Vec<PinchState>,
     swipes: Vec<SwipeState>,
     holds: Vec<RestingState>,
+    /// Where on a surface the page it shows starts, for one that starts past the corner: a
+    /// popup, whose surface has room for its shadow.
+    corners: Vec<(NativeSurface, (f64, f64))>,
+    /// What the compositor knows the newest presses by.
+    presses: Presses<NamedPress>,
 }
 
 /// The output of one wire event.
@@ -702,7 +723,31 @@ impl SeatAssembly {
             pinches: Vec::new(),
             swipes: Vec::new(),
             holds: Vec::new(),
+            corners: Vec::new(),
+            presses: Presses::default(),
         }
+    }
+
+    /// Points on `surface` count from `corner` of it, in its logical pixels, until it goes.
+    pub fn starts_at(&mut self, surface: NativeSurface, corner: (f64, f64)) {
+        self.corners.retain(|(held, _)| *held != surface);
+        self.corners.push((surface, corner));
+    }
+
+    /// `reading` at the point `(x, y)` of its surface.
+    fn at(&self, reading: NativeReading, (x, y): (f64, f64)) -> NativeReading {
+        let corner = self
+            .corners
+            .iter()
+            .find(|(held, _)| *held == reading.surface);
+        let (left, top) = corner.map_or((0.0, 0.0), |(_, corner)| *corner);
+        reading.at_logical(x - left, y - top)
+    }
+
+    /// The seat and the serial of `press`, while it is one of the newest.
+    #[must_use]
+    pub fn press_named(&self, press: PressId) -> Option<NamedPress> {
+        self.presses.named(press)
     }
 
     /// The kinds of the devices present.
@@ -754,6 +799,7 @@ impl SeatAssembly {
                 Out::new()
             }
             SeatEvent::SeatRemoved(seat) => {
+                self.presses.retain(|named| named.seat != seat);
                 self.modifiers.retain(|(held, _)| *held != seat);
                 // Each removal drops the device from the seats, so the next
                 // device of the seat is the first left.
@@ -809,6 +855,25 @@ impl SeatAssembly {
         );
     }
 
+    /// Decode the press `reading`, which the event of `serial` reported, and keep the serial for
+    /// what the press opens.
+    fn decode_press(&mut self, reading: &NativeReading, serial: u32, out: &mut Out) {
+        let before = out.len();
+        self.decode(reading, out);
+        if let Some(seat) = reading.device.and_then(|device| self.seat_of(device)) {
+            let named = NamedPress { seat, serial };
+            self.presses.name(presses::inputs(&out[before..]), named);
+        }
+    }
+
+    /// The seat `device` was announced on.
+    fn seat_of(&self, device: NativeDevice) -> Option<SeatKey> {
+        let mut seats = self.seats.iter();
+        seats
+            .find(|(held, _)| *held == device)
+            .map(|(_, seat)| *seat)
+    }
+
     fn device_added(&mut self, device: NativeDevice, kind: PointerKind, time: WireTime) -> Out {
         let time = self.stamp(time);
         self.contacts
@@ -843,7 +908,7 @@ impl SeatAssembly {
 
     fn surface_gone(&mut self, surface: NativeSurface, time: WireTime) {
         let time = self.stamp(time);
-        // The window is gone: what its contacts end with reaches no one.
+        // The window or the popup is gone: what its contacts end with reaches no one.
         let _ended = self
             .contacts
             .cancel_surface(surface, time, NativeCancel::FocusLost);
@@ -866,6 +931,7 @@ impl SeatAssembly {
         self.pinches.retain(|pinch| pinch.surface != surface);
         self.swipes.retain(|swipe| swipe.resting.surface != surface);
         self.holds.retain(|hold| hold.surface != surface);
+        self.corners.retain(|(held, _)| *held != surface);
     }
 
     // ---- Pointers -------------------------------------------------------
@@ -906,9 +972,8 @@ impl SeatAssembly {
                 state.surface = Some(surface);
                 state.position = (x, y);
                 state.fingers = false;
-                let reading = self
-                    .mouse_reading(device, surface, ReadingAction::Enter, time)
-                    .at_logical(x, y);
+                let reading = self.mouse_reading(device, surface, ReadingAction::Enter, time);
+                let reading = self.at(reading, (x, y));
                 self.decode(&reading, &mut out);
             }
             PointerWire::Leave => {
@@ -951,12 +1016,15 @@ impl SeatAssembly {
                 let Some(surface) = state.surface else {
                     return out;
                 };
-                let reading = self
-                    .mouse_reading(device, surface, ReadingAction::Move, time)
-                    .at_logical(x, y);
+                let reading = self.mouse_reading(device, surface, ReadingAction::Move, time);
+                let reading = self.at(reading, (x, y));
                 self.decode(&reading, &mut out);
             }
-            PointerWire::Button { code, pressed } => {
+            PointerWire::Button {
+                code,
+                pressed,
+                serial,
+            } => {
                 let Some(surface) = self.pointer_state(device).surface else {
                     return out;
                 };
@@ -967,7 +1035,11 @@ impl SeatAssembly {
                     ReadingAction::Release(button)
                 };
                 let reading = self.mouse_reading(device, surface, action, time);
-                self.decode(&reading, &mut out);
+                if pressed {
+                    self.decode_press(&reading, serial, &mut out);
+                } else {
+                    self.decode(&reading, &mut out);
+                }
             }
             PointerWire::Axis { axis, value } => {
                 let axes = &mut self.pointer_state(device).axes;
@@ -1139,7 +1211,13 @@ impl SeatAssembly {
         }
         let state = self.touch_state(device);
         match event {
-            TouchWire::Down { surface, id, x, y } => {
+            TouchWire::Down {
+                surface,
+                id,
+                x,
+                y,
+                serial,
+            } => {
                 if !state.is_open(id) && state.held() >= MAX_TOUCHES {
                     tracing::debug!(id, "a Wayland touch past {MAX_TOUCHES} held was refused");
                     return out;
@@ -1151,6 +1229,7 @@ impl SeatAssembly {
                     action: ReadingAction::Press(PointerButton::PRIMARY),
                     position: Some((x, y)),
                     time,
+                    serial: Some(serial),
                 });
             }
             // A touch that is not open was refused or has ended: its steps
@@ -1160,12 +1239,14 @@ impl SeatAssembly {
                 action: ReadingAction::Release(PointerButton::PRIMARY),
                 position: None,
                 time,
+                serial: None,
             }),
             TouchWire::Motion { id, x, y } if state.is_open(id) => state.steps.push(TouchStep {
                 id,
                 action: ReadingAction::Move,
                 position: Some((x, y)),
                 time,
+                serial: None,
             }),
             TouchWire::Shape { id, major, minor } if state.is_open(id) => {
                 state.shapes.retain(|(shaped, _)| *shaped != id);
@@ -1214,7 +1295,7 @@ impl SeatAssembly {
             let mut reading = touch_reading(device, surface, step.id, step.action, step.time)
                 .with_modifiers(self.modifiers_of(device));
             if let Some((x, y)) = step.position {
-                reading = reading.at_logical(x, y);
+                reading = self.at(reading, (x, y));
             }
             if let Some((_, size)) = shapes.iter().find(|(id, _)| *id == step.id) {
                 reading = reading.with_sensors(RawSensors {
@@ -1226,6 +1307,9 @@ impl SeatAssembly {
                 tracing::debug!(%error, "a Wayland touch was not assembled");
                 DecodeError::into_inputs(error)
             });
+            if let Some((serial, seat)) = step.serial.zip(self.seat_of(device)) {
+                self.presses.name(&assembled, NamedPress { seat, serial });
+            }
             match per_surface.iter_mut().find(|(held, _)| *held == surface) {
                 Some((_, frame)) => frame.push(assembled),
                 None => per_surface.push((surface, vec![assembled])),
@@ -1269,7 +1353,7 @@ impl SeatAssembly {
         match event {
             ToolWire::ProximityIn { surface } => frame.entered = Some(surface),
             ToolWire::ProximityOut => frame.left = true,
-            ToolWire::Down => frame.down = true,
+            ToolWire::Down { serial } => frame.down = Some(serial),
             ToolWire::Up => frame.up = true,
             ToolWire::Motion { x, y } => {
                 state.position = (x, y);
@@ -1331,31 +1415,39 @@ impl SeatAssembly {
                 .with_modifiers(self.modifiers_of(device))
                 .with_sensors(sensors)
         };
-        let mut readings: SmallVec<[NativeReading; 6]> = SmallVec::new();
+        // Each press with the serial it was reported by.
+        let mut readings: SmallVec<[(NativeReading, Option<u32>); 6]> = SmallVec::new();
         if frame.entered.is_some() {
-            readings.push(reading(ReadingAction::Enter).at_logical(x, y));
+            readings.push((self.at(reading(ReadingAction::Enter), (x, y)), None));
         }
-        if frame.down {
-            readings.push(reading(ReadingAction::Press(PointerButton::PRIMARY)).at_logical(x, y));
+        if let Some(serial) = frame.down {
+            let press = reading(ReadingAction::Press(PointerButton::PRIMARY));
+            readings.push((self.at(press, (x, y)), Some(serial)));
         } else if frame.moved {
-            readings.push(reading(ReadingAction::Move).at_logical(x, y));
+            readings.push((self.at(reading(ReadingAction::Move), (x, y)), None));
         }
         for (code, pressed) in frame.buttons {
             let button = button_of(code);
-            readings.push(reading(if pressed {
+            let action = if pressed {
                 ReadingAction::Press(button)
             } else {
                 ReadingAction::Release(button)
-            }));
+            };
+            // No press begins with one: a pen presses with its tip.
+            readings.push((reading(action), None));
         }
         if frame.up {
-            readings.push(reading(ReadingAction::Release(PointerButton::PRIMARY)));
+            let lift = reading(ReadingAction::Release(PointerButton::PRIMARY));
+            readings.push((lift, None));
         }
         if frame.left {
-            readings.push(reading(ReadingAction::Leave));
+            readings.push((reading(ReadingAction::Leave), None));
         }
-        for reading in &readings {
-            self.decode(reading, out);
+        for (reading, serial) in &readings {
+            match serial {
+                Some(serial) => self.decode_press(reading, *serial, out),
+                None => self.decode(reading, out),
+            }
         }
     }
 
@@ -1390,12 +1482,13 @@ impl SeatAssembly {
         action: ReadingAction,
         time: WireTime,
     ) -> NativeReading {
-        NativeReading::new(contact, PointerKind::Trackpad, action, time.reading_time())
-            .on(state.surface)
-            .from_device(state.device)
-            .with_primary(true)
-            .with_modifiers(self.modifiers_of(pointer))
-            .at_logical(state.at.0, state.at.1)
+        let reading =
+            NativeReading::new(contact, PointerKind::Trackpad, action, time.reading_time())
+                .on(state.surface)
+                .from_device(state.device)
+                .with_primary(true)
+                .with_modifiers(self.modifiers_of(pointer));
+        self.at(reading, state.at)
     }
 
     /// A swipe: its steps go on the fingers' travel, while the cursor stays
@@ -1629,8 +1722,8 @@ impl SeatAssembly {
             .on(pinch.surface)
             .from_device(device)
             .with_primary(true)
-            .with_modifiers(self.modifiers_of(pointer))
-            .at_logical(pinch.focal.0, pinch.focal.1);
+            .with_modifiers(self.modifiers_of(pointer));
+            let reading = self.at(reading, pinch.focal);
             self.decode(&reading, &mut out);
         }
         out

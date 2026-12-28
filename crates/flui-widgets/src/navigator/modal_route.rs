@@ -81,6 +81,7 @@
 // consumers and do not surface every knob. `ModalHandle::set_offstage` in
 // particular has no public caller until `Hero` drives it.
 
+use std::any::Any;
 use std::cell::Cell;
 #[expect(
     clippy::disallowed_types,
@@ -100,6 +101,7 @@ use flui_view::prelude::*;
 use flui_view::{AnimatedView, BoxedView, ViewExt, impl_animated_view};
 use std::cell::RefCell;
 
+use super::anchored_page::{AnchoredPage, PageAnchor};
 use super::back_gesture::BackGestureDetector;
 use super::binding::{HookLookup, RouteBindingSlot, TransitionGroup};
 use super::hero::{HeroHandle, HeroRegistry, HeroScope, HeroTag};
@@ -110,7 +112,7 @@ use super::overlay_route::{
 };
 use super::page_handle::{PageHandle, PageScope};
 use super::page_transitions::{AdoptedTransition, transitions_of};
-use super::pop_scope::{PopEntryRegistry, PopEntryScope};
+use super::pop_scope::{PopEntryRegistry, PopEntryScope, PopOutcome};
 use super::route::{PushCompletion, Route, RouteId, RouteSettings};
 use super::route_keys::RouteKeys;
 use super::subtree::{RouteSubtreeAnchor, RouteSubtreeCell};
@@ -233,6 +235,10 @@ struct ModalInner {
     /// hold this struct's size. Taken out in `Drop` with the other values the
     /// application owns.
     barrier_builder: Cell<Option<Box<RouteBarrierBuilder>>>,
+    /// Where the page hangs from; `None` for a page that places itself.
+    anchor: RefCell<Option<Rc<PageAnchor>>>,
+    /// Whether an anchored page stays in the overlay ([`PopupRoute::inside_window`](super::PopupRoute::inside_window)).
+    inside_window: Cell<bool>,
 
     /// Builds the page.
     page: super::lifecycle::Terminal<RoutePageBuilder>,
@@ -301,6 +307,10 @@ struct ModalInner {
     /// provisional focus (an `autofocus` control may replace it); a return to
     /// it restores the focus the user left, which is final.
     entered: Cell<bool>,
+
+    /// Ambient [`InheritedTheme`](crate::InheritedTheme) overrides captured
+    /// from the context that opened a popup, replayed above the route's scope.
+    captured_themes: OnceCell<Box<crate::app::CapturedThemes>>,
 }
 
 impl Drop for ModalInner {
@@ -518,6 +528,8 @@ impl ModalInner {
                 pop_entries: super::lifecycle::Terminal::new(self.pop_entries.clone()),
                 local_history: super::lifecycle::Terminal::new(self.local_history_handle()),
                 back_gesture_enabled: self.back_gesture_enabled.get(),
+                anchor: self.anchor.borrow().clone(),
+                inside_window: self.inside_window.get(),
                 page_generation: transition
                     .binding()
                     .map_or(0, |binding| binding.page_generation()),
@@ -668,6 +680,8 @@ struct ModalScope {
     /// detector — a per-route, construction-time flag (`ModalRoute::back_gesture`),
     /// never toggled mid-life.
     back_gesture_enabled: bool,
+    anchor: Option<Rc<PageAnchor>>,
+    inside_window: bool,
     /// The navigator's page generation when this view was made: the scope
     /// builds its page again only for a view of another generation.
     page_generation: u64,
@@ -687,6 +701,8 @@ impl Clone for ModalScope {
             local_history: super::lifecycle::Terminal::new(self.local_history.clone()),
             subtree: self.subtree.clone(),
             back_gesture_enabled: self.back_gesture_enabled,
+            anchor: self.anchor.clone(),
+            inside_window: self.inside_window,
             page_generation: self.page_generation,
         }
     }
@@ -827,7 +843,17 @@ impl ViewState<ModalScope> for ModalScopeState {
         } else {
             anchored
         };
-        (view.transitions)(ctx, &primary, &secondary, anchored)
+        let page = (view.transitions)(ctx, &primary, &secondary, anchored);
+        // The transition runs inside: on the popup's surface, where the page is on one.
+        match &view.anchor {
+            Some(anchor) => AnchoredPage {
+                anchor: anchor.clone(),
+                inside_window: view.inside_window,
+                page,
+            }
+            .boxed(),
+            None => page,
+        }
     }
 }
 
@@ -961,6 +987,8 @@ impl<T: 'static> ModalRoute<T> {
             barrier_color: Cell::new(Color::TRANSPARENT),
             barrier_name: Cell::new(BarrierName::Dismiss),
             barrier_builder: Cell::new(None),
+            anchor: RefCell::new(None),
+            inside_window: Cell::new(false),
             page: super::lifecycle::Terminal::new(page),
             transitions: super::lifecycle::Terminal::new(RefCell::new(
                 default_transitions_builder(),
@@ -984,6 +1012,7 @@ impl<T: 'static> ModalRoute<T> {
             focus_scope: super::lifecycle::Terminal::new(FocusScopeNode::with_debug_label(
                 "ModalRoute Focus Scope",
             )),
+            captured_themes: OnceCell::new(),
         });
 
         let content = {
@@ -1002,6 +1031,11 @@ impl<T: 'static> ModalRoute<T> {
                 let page = NavigatorHandle::maybe_of(ctx)
                     .zip(route)
                     .map(|(navigator, route)| PageHandle::new(&navigator, route));
+                // Above this route's own scope, so the host page of a navigator
+                // built in one: this page is current only while that one is, and
+                // the dependency rebuilds the entry, and its `PageScope` with it,
+                // when the host's answer changes.
+                let _host = PageHandle::of(ctx);
                 // Barrier first: it paints below the page and is hit-tested after
                 // it.
                 let children = vec![
@@ -1011,9 +1045,13 @@ impl<T: 'static> ModalRoute<T> {
                 // The barrier and the page inside one scope: a down anywhere on the entry
                 // reaches no tap region the last frame painted beneath the route (ADR-0424 §5).
                 let modal = TapRegionScope::new(Stack::new(children).fit(StackFit::Expand)).boxed();
-                match page {
+                let scoped = match page {
                     Some(page) => PageScope::new(page, modal).boxed(),
                     None => modal,
+                };
+                match inner.captured_themes.get() {
+                    Some(themes) if !themes.is_empty() => themes.wrap(ctx, scoped),
+                    _ => scoped,
                 }
             }
         };
@@ -1215,6 +1253,20 @@ impl<T: 'static> ModalRoute<T> {
         self
     }
 
+    /// Hang the page from `anchor`.
+    #[must_use]
+    pub(crate) fn anchored(self, anchor: PageAnchor) -> Self {
+        self.inner.anchor.replace(Some(Rc::new(anchor)));
+        self
+    }
+
+    /// Keep an anchored page in the overlay.
+    #[must_use]
+    pub(crate) fn inside_window(self) -> Self {
+        self.inner.inside_window.set(true);
+        self
+    }
+
     /// Wrap or replace the barrier: `builder` gets the route's primary
     /// animation and the barrier the route built, which carries its colour,
     /// its dismissal and its semantics, and returns the barrier to show. It
@@ -1223,6 +1275,16 @@ impl<T: 'static> ModalRoute<T> {
     #[must_use]
     pub(crate) fn barrier_builder(self, builder: RouteBarrierBuilder) -> Self {
         self.inner.barrier_builder.set(Some(Box::new(builder)));
+        self
+    }
+
+    /// Wrap this route's content in captured [`InheritedTheme`](crate::InheritedTheme)
+    /// overrides from the opening context.
+    #[must_use]
+    pub(crate) fn captured_themes(self, themes: crate::app::CapturedThemes) -> Self {
+        if !themes.is_empty() {
+            let _ = self.inner.captured_themes.set(Box::new(themes));
+        }
         self
     }
 
@@ -1276,12 +1338,9 @@ impl fmt::Debug for ModalHandle {
 }
 
 impl ModalHandle {
-    /// Deliver the pop-invoked callback (`did_pop`, …) to every `PopScope`
-    /// registered in this route's page. Called by
-    /// `NavigatorShared::apply` **outside** the history borrow — the callbacks
-    /// are user code and may call back into the navigator.
-    pub(crate) fn notify_pop_invoked(&self, did_pop: bool) {
-        self.inner.pop_entries.notify_pop_invoked(did_pop);
+    /// The `PopScope`s of this route's page.
+    pub(super) fn scopes(&self) -> &PopEntryRegistry {
+        &self.inner.pop_entries
     }
 
     /// Make this route's focus scope the active one and restore the focus it
@@ -1464,6 +1523,9 @@ impl<T: 'static> Route for ModalRoute<T> {
         self.inner.sync_animation_proxies();
         self.inner.open_relay();
         if let Some(binding) = self.binding() {
+            if let Some(anchor) = self.inner.anchor.borrow_mut().as_mut() {
+                Rc::make_mut(anchor).opened_by = binding.answered_press();
+            }
             binding.set_entry_maintain_state(self.inner.maintain_state.get());
             // Registered before the page has ever been built, so the registry
             // knows the route exists; it resolves to `None` until the page mounts.
@@ -1540,13 +1602,16 @@ impl<T: 'static> Route for ModalRoute<T> {
         self.inner.pop_entries.any_vetoes()
     }
 
-    /// The route-level hook only. The user-facing `PopScope` fan-out is **not** fired from here: this runs inside
-    /// the flush, under the history borrow, where a user callback calling back
-    /// into the navigator panics on a second borrow. The flush owes the fan-out through
-    /// `FlushOutcome::pop_invoked`, and `apply` delivers it via
-    /// `ModalHandle::notify_pop_invoked` outside the borrow.
-    fn on_pop_invoked(&mut self, did_pop: bool) {
-        self.transition.on_pop_invoked(did_pop);
+    fn predictive_back_controller(&self) -> Option<flui_animation::AnimationController> {
+        self.transition.predictive_back_controller()
+    }
+
+    /// The route-level hook only. The page's `PopScope`s are **not** told from
+    /// here: this runs under the history borrow, where a callback calling back
+    /// into the navigator would panic on a second one. `maybe_pop::tell` runs
+    /// them with nothing borrowed.
+    fn on_pop_invoked(&mut self, outcome: PopOutcome, result: Option<&dyn Any>) {
+        self.transition.on_pop_invoked(outcome, result);
     }
 
     /// Close the relay **before** `TransitionRoute::dispose` drops the controller:

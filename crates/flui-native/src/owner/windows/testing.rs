@@ -10,7 +10,8 @@ use std::sync::Arc;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 
-use flui_foundation::DataTransferId;
+use flui_foundation::geometry::Point;
+use flui_foundation::{DataTransferId, PopupId};
 use flui_platform::transfer::data::{
     DragTransport, DropConclusion, DropFeedback, NullDragTransport, RepresentationIndex,
     TransferLimits, TransferRequest,
@@ -150,6 +151,21 @@ impl WindowInputs for NoInputs {
         _window: WindowRef,
         _device: Option<flui_platform::input::pointer::DeviceId>,
     ) -> Option<u64> {
+        None
+    }
+
+    fn popup_opened(&self, _: WindowRef, _: PopupId, _: HWND, _: Point<i32>) {}
+
+    fn popup_closed(&self, _: WindowRef, _: HWND) {}
+
+    fn popup_message(
+        &self,
+        _: WindowRef,
+        _: HWND,
+        _: u32,
+        _: WPARAM,
+        _: LPARAM,
+    ) -> Option<LRESULT> {
         None
     }
 }

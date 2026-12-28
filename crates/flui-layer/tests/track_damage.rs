@@ -12,8 +12,8 @@ use flui_layer::{
     BackdropFilterLayer, BackdropGroupKey, BlurTrack, BoundaryContent, Bounds, ClipRectLayer,
     CubicBezier, CubicBezierTrack, DamageRect, DamageRegion, Effect, FollowerLayer, FullReason,
     ImageFilterLayer, Layer, LayerLink, LeaderLayer, MotionTrack, OpacityLayer, RedrawScratch,
-    Region, SceneNodeId, SceneOwner, SceneVersion, Spring, SpringTrack, TrackSample, TrackTime,
-    TransformLayer, TransformTrack,
+    Region, SceneNodeId, SceneOwner, SceneVersion, Spring, SpringTrack, SubtreeBounds, TrackSample,
+    TrackTime, TransformLayer, TransformTrack,
 };
 use flui_painting::paint::{BlendMode, FilterLength, ImageFilter, ImageSampling, ImageTransform};
 
@@ -184,13 +184,13 @@ fn bounds(version: &SceneVersion, node: SceneNodeId) -> Bounds {
         .bounds
 }
 
-/// [`bounds`] with the pixels that the motions and the filters inside add on the surface.
+/// [`bounds`] with the pixels that the motions, the filters and the turns inside add on the
+/// surface.
 fn reached(version: &SceneVersion, node: SceneNodeId) -> Bounds {
-    let kernel = (version.node(node).expect("a live node"))
-        .subtree_bounds()
-        .kernel;
+    let SubtreeBounds { kernel, turned, .. } =
+        (version.node(node)).expect("a live node").subtree_bounds();
     match bounds(version, node) {
-        Bounds::Finite(rect) if !rect.is_empty() => Bounds::Finite(rect.expand(kernel)),
+        Bounds::Finite(rect) if !rect.is_empty() => Bounds::Finite(rect.expand(kernel + turned)),
         drawn => drawn,
     }
 }

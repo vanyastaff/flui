@@ -2,7 +2,7 @@
 
 - Bounded `sweep_angle` to `[-TAU, TAU]`, scaled curve tolerances for gigantic finite radii, and guarded non-finite or overflowing geometry in `flui_painting::paint::Path::{add_arc, add_oval}` and `flui_engine` arc tessellation to prevent unbounded cubic Bezier allocation (OOM) and `f64` overflow.
 - Normalized weights before coordinate scaling in `Path::conic_to` to avoid intermediate overflow to `Inf`/`NaN` for large finite weights.
-- Clamped anti-aliasing gradient widths to `>= 1e-6` in `circle_instanced.wgsl`, `circle_compact_z.wgsl`, and `arc_instanced.wgsl` to avoid WGSL `smoothstep(0.0, 0.0, d)` undefined behavior at even-aligned pixel centers.
+- Clamped anti-aliasing gradient widths to `>= 1e-6` in `arc_instanced.wgsl` to avoid WGSL `smoothstep(0.0, 0.0, d)` undefined behavior at even-aligned pixel centers.
 
 ### Changed
 

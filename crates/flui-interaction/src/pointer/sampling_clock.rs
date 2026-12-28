@@ -136,13 +136,10 @@ impl SamplingClock {
     ///
     /// # Panics
     ///
-    /// Panics if `*now + period` overflows `Instant` arithmetic.
-    /// `Instant` is `u64` seconds + `u32` nanos on every supported
-    /// platform, so overflow is unreachable in practice (~584 years
-    /// of monotonic time from the system boot). The check is
-    /// defensive — if you can construct this overflow you have
-    /// either booted a 585-year-old system or are testing
-    /// pathological input.
+    /// Panics if `*now + period` overflows `Instant`, which a very large
+    /// `period` (such as [`Duration::MAX`]) reaches on the first call. In
+    /// debug builds, also panics on a clock that is not
+    /// [`SamplingClock::Manual`]; use [`tick`](Self::tick) for those.
     #[must_use]
     pub fn tick_manual(&self, now: &mut Instant) -> (Instant, Instant) {
         debug_assert!(

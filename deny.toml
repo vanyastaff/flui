@@ -180,9 +180,9 @@ deny = [
     ], reason = "the driver has no network client (ADR-0531 §7)" },
 
     # State two threads share is a `flui_foundation::sync::CrossThreadMutex`
-    # (ADR-0418). A FLUI crate leaves this list in the change that moves it off
-    # raw locks (docs/gaps.md, "Crates still lock with raw `parking_lot`
-    # types"); flui-foundation, which wraps it, and the third-party parents stay.
+    # (ADR-0418): flui-foundation wraps the raw locks and no other FLUI crate names
+    # them. The rest of the list are third-party parents; std's locks are refused by
+    # `disallowed-types` in clippy.toml.
     { crate = "parking_lot", wrappers = [
         # Not FLUI's: they lock inside, or reach it as a dev or profiling tool.
         "dhat",
@@ -190,8 +190,6 @@ deny = [
         "wgpu-sync",
         # The wrapper itself.
         "flui-foundation",
-        # Not moved yet.
-        "flui-rendering",
     ], reason = "lock state two threads share with flui_foundation::sync::CrossThreadMutex (ADR-0418)" },
 
     # UI state is owner-local (ADR-0136): a value crosses a thread because the

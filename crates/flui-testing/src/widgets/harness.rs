@@ -459,17 +459,22 @@ impl Harness {
         self.host.swap(aligned(new_root));
     }
 
-    /// The ordered children of `parent`, read through the public `ElementNode`
-    /// surface (`parent()` + `slot()`); `child_ids()` is crate-private.
+    /// The children of `parent`, in order: by slot under a parent that lists
+    /// its children, and by the position the host answers under a lazy one,
+    /// whose children all hold slot 0.
     pub fn children_of(&mut self, parent: ElementId) -> Vec<ElementId> {
-        let mut kids: Vec<(usize, ElementId)> = self.host.with_tree(|tree| {
+        let mut kids: Vec<_> = self.host.with_tree(|tree| {
+            let host = tree.get(parent).map(ElementNode::element);
             tree.iter_nodes()
                 .filter(|(_, node)| node.parent() == Some(parent))
-                .map(|(id, node)| (node.slot(), id))
+                .map(|(id, node)| {
+                    let lazy_slot = host.and_then(|host| host.lazy_slot_of(id));
+                    (lazy_slot, node.slot(), id)
+                })
                 .collect()
         });
         kids.sort_unstable();
-        kids.into_iter().map(|(_, id)| id).collect()
+        kids.into_iter().map(|(_, _, id)| id).collect()
     }
 
     /// The UI runtime's **own** scheduler — never `UpdateScheduler::instance()`.

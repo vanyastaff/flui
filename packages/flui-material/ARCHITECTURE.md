@@ -462,7 +462,7 @@ Under a `Theme`, `Material` wraps its child in a `DefaultTextStyle` carrying
 surface, a `Scaffold` body or a `Card` included, reads as body copy rather than
 `MaterialApp`'s loud fallback. The surface is the seam, not the `Scaffold` body
 slot, because every Material container needs the same answer. Components that
-style their own text (`ListTile`, `Dialog`, `SnackBar`, `DataTable`, `AppBar`,
+style their own text (`ListTile`, `Dialog`, `SnackBar`, `DataTable`, `SliverDataTable`, `AppBar`,
 the buttons) publish a `DefaultTextStyle` inside their surface, and because
 `DefaultTextStyle` replaces the enclosing style, theirs wins. The lookup
 depends on the `text_theme` slot only. Without a `Theme` nothing is published,
@@ -500,8 +500,8 @@ records again; M3's defaults set them as constants, so a button's source is 128 
 After the first hover, a hover and a press allocate nothing on this path, the controller's real
 listener and the mounted surface's relay included
 (`a_hover_and_press_after_the_first_allocate_nothing`, counted by the lib test binary's
-`CountingAllocator` around each state change). This is the first step of ADR-0423, which is
-Proposed: §4 adds the label's foreground to the record and §5 returns the source from a painter's
+`CountingAllocator` around each state change). This is the first step of ADR-0423:
+§4 adds the label's foreground to the record and §5 returns the source from a painter's
 `repaint`, each with its first reader.
 One function resolves every painted and build field of the style against the controller's states
 into locals, and only a whole resolve is committed; it runs in the controller's listener and in

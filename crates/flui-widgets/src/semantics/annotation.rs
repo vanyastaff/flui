@@ -21,8 +21,8 @@ use flui_semantics::{
     SortDirection, TableShape, Toggled,
 };
 use flui_view::{
-    Child, EventContext, EventOutcome, IntoView, RenderObjectContext, RenderObjectContextError,
-    RenderView, impl_render_view,
+    Child, ConfiguredView, EventContext, EventOutcome, IntoView, RenderObjectContext,
+    RenderObjectContextError, impl_render_view,
 };
 
 use flui_view::handler::{Handler, value_callback};
@@ -1244,6 +1244,11 @@ impl Semantics {
         route.with_assistive_focus(Self::assistive_focus_route(target))
     }
 
+    /// The route the mounted configuration advertises its actions through.
+    fn shown_route(shown: Option<&RenderSemanticsAnnotations>) -> Option<&SemanticsActionRoute> {
+        shown.and_then(RenderSemanticsAnnotations::action_route)
+    }
+
     /// Bring the render object's lane registration in line with this build:
     /// replace the table under the existing ticket (keeping its handler, so
     /// the configuration still compares equal), register one if none exists,
@@ -1251,9 +1256,9 @@ impl Semantics {
     fn sync_actions(
         &self,
         ctx: &RenderObjectContext<'_>,
-        render_object: &RenderSemanticsAnnotations,
+        shown: Option<&RenderSemanticsAnnotations>,
     ) -> Option<SemanticsActionRoute> {
-        let Some(existing) = render_object.action_route().cloned() else {
+        let Some(existing) = Self::shown_route(shown).cloned() else {
             return self.register_actions(ctx);
         };
         let Some(cell) = self.action_cell(ctx) else {
@@ -1286,12 +1291,12 @@ impl Semantics {
     fn route_while_collected(
         &self,
         ctx: &RenderObjectContext<'_>,
-        render_object: &RenderSemanticsAnnotations,
+        shown: Option<&RenderSemanticsAnnotations>,
     ) -> Option<SemanticsActionRoute> {
         if ctx.collects_semantics() {
-            return self.sync_actions(ctx, render_object);
+            return self.sync_actions(ctx, shown);
         }
-        if let Some(existing) = render_object.action_route() {
+        if let Some(existing) = Self::shown_route(shown) {
             release_actions(ctx, existing);
         }
         None
@@ -1364,9 +1369,9 @@ where
 /// Release the action table `part` holds in the owner lane: what a
 /// [`Semantics`] element does when it unmounts, for any owner of a
 /// [`RenderSemanticsAnnotations`].
-pub(crate) fn release_part(ctx: &RenderObjectContext<'_>, part: &mut RenderSemanticsAnnotations) {
-    if let Some(route) = part.set_action_route(None) {
-        release_actions(ctx, &route);
+pub(crate) fn release_part(ctx: &RenderObjectContext<'_>, part: &RenderSemanticsAnnotations) {
+    if let Some(route) = part.action_route() {
+        release_actions(ctx, route);
     }
 }
 
@@ -1377,71 +1382,33 @@ fn release_actions(ctx: &RenderObjectContext<'_>, route: &SemanticsActionRoute) 
     }
 }
 
-impl RenderView for Semantics {
+impl ConfiguredView for Semantics {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderSemanticsAnnotations;
+    type Render = RenderSemanticsAnnotations;
 
-    fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        let route = ctx
-            .collects_semantics()
-            .then(|| self.register_actions(ctx))
-            .flatten();
-        let mut render_object =
-            RenderSemanticsAnnotations::from_configuration(self.configuration_with(route.as_ref()))
-                .with_container(self.options.contains(SemanticsOptions::CONTAINER))
-                .with_explicit_child_nodes(
-                    self.options
-                        .contains(SemanticsOptions::EXPLICIT_CHILD_NODES),
-                )
-                .with_exclude_semantics(
-                    self.options.contains(SemanticsOptions::EXCLUDE_DESCENDANTS),
-                )
-                .with_block_user_actions(
-                    self.options.contains(SemanticsOptions::BLOCK_USER_ACTIONS),
-                );
-        let _impact = render_object.set_scroll_source(self.scroll.clone());
-        let _impact = render_object.set_custom_actions(
-            self.configuration.custom_actions().count(),
-            self.gated_custom_actions(route.as_ref()),
-        );
-        render_object.set_refresh_sources(self.refresh.clone());
-        let _none = render_object.set_action_route(route);
-        render_object
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
         ctx: &RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let route = self.route_while_collected(ctx, render_object);
-        let configuration = self.configuration_with(route.as_ref());
-        let custom = self.gated_custom_actions(route.as_ref());
-        let _previous = render_object.set_action_route(route);
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_configuration(configuration);
-        impact |=
-            render_object.set_custom_actions(self.configuration.custom_actions().count(), custom);
-        render_object.set_refresh_sources(self.refresh.clone());
-        impact |= render_object.set_scroll_source(self.scroll.clone());
-        impact |= render_object.set_container(self.options.contains(SemanticsOptions::CONTAINER));
-        impact |= render_object.set_explicit_child_nodes(
-            self.options
-                .contains(SemanticsOptions::EXPLICIT_CHILD_NODES),
-        );
-        impact |= render_object
-            .set_exclude_semantics(self.options.contains(SemanticsOptions::EXCLUDE_DESCENDANTS));
-        impact |= render_object
-            .set_block_user_actions(self.options.contains(SemanticsOptions::BLOCK_USER_ACTIONS));
-        impact
+        shown: Option<&RenderSemanticsAnnotations>,
+    ) -> RenderSemanticsAnnotations {
+        let route = self.route_while_collected(ctx, shown);
+        let has = |option| self.options.contains(option);
+        RenderSemanticsAnnotations::from_configuration(self.configuration_with(route.as_ref()))
+            .with_container(has(SemanticsOptions::CONTAINER))
+            .with_explicit_child_nodes(has(SemanticsOptions::EXPLICIT_CHILD_NODES))
+            .with_exclude_semantics(has(SemanticsOptions::EXCLUDE_DESCENDANTS))
+            .with_block_user_actions(has(SemanticsOptions::BLOCK_USER_ACTIONS))
+            .with_scroll_source(self.scroll.clone())
+            .with_custom_actions(
+                self.configuration.custom_actions().count(),
+                self.gated_custom_actions(route.as_ref()),
+            )
+            .with_refresh_sources(self.refresh.iter().cloned())
+            .with_action_route(route)
     }
 
-    fn did_unmount_render_object(
-        &self,
-        ctx: &RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) {
-        release_part(ctx, render_object);
+    fn unmounted(&self, ctx: &RenderObjectContext<'_>, last: &RenderSemanticsAnnotations) {
+        release_part(ctx, last);
     }
 
     flui_view::single_child_view_children!();

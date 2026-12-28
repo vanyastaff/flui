@@ -71,7 +71,8 @@ impl DrivenController {
     /// Rebinding to the same registry is a no-op; a retired owner stays retired.
     ///
     /// # Errors
-    /// Returns permanent registration exhaustion after releasing the old seat.
+    /// Returns permanent registration exhaustion after releasing the old seat. Returns
+    /// [`VsyncRegistrationError::Closed`] when `vsync`'s presentation has closed.
     pub fn rebind(&mut self, vsync: Option<&Vsync>) -> Result<(), VsyncRegistrationError> {
         let mut recovery = Retirement::new();
         let (publication, result) = self.prepare_rebind(vsync);

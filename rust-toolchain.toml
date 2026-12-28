@@ -34,6 +34,6 @@
 #   4. Run the `checks` job's MSRV step from `ci.yml` (shell) to verify the bump.
 
 [toolchain]
-channel = "1.100.0"
+channel = "1.101.0"
 profile = "default"                # includes rustc, cargo, rustfmt, clippy, rust-docs
 components = ["rustfmt", "clippy"]

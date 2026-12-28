@@ -136,3 +136,10 @@ mod menu;
 
 #[path = "way_back.rs"]
 mod way_back;
+
+#[path = "popup_area.rs"]
+mod popup_area;
+#[path = "popup_placement.rs"]
+mod popup_placement;
+#[path = "popup_positioner.rs"]
+mod popup_positioner;

@@ -7,7 +7,8 @@ use flui_painting::paint::{ImageFilter, LocalReach};
 use super::{
     AnnotatedRegionLayer, BackdropFilterLayer, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
     ClipSuperellipseLayer, ColorFilterLayer, FollowerLayer, ImageFilterLayer, Layer, LeaderLayer,
-    MeshSurfaceLayer, OffsetLayer, OpacityLayer, PictureLayer, ShaderMaskLayer, TransformLayer,
+    MeshSurfaceLayer, OffsetLayer, OpacityLayer, PictureLayer, PopupLayer, ShaderMaskLayer,
+    TransformLayer,
 };
 
 /// A container layer: the clip, transform, filter, link or annotation a
@@ -95,7 +96,8 @@ impl Layer {
             | Self::Offset(_)
             | Self::Leader(_)
             | Self::AnnotatedRegion(_) => EffectReach::Ink,
-            Self::Transform(_) | Self::Follower(_) => EffectReach::Moved,
+            // A popup shows its ink on another surface, outside every clip here.
+            Self::Transform(_) | Self::Follower(_) | Self::Popup(_) => EffectReach::Moved,
             Self::Opacity(opacity) => {
                 if opacity.composite().reaches_past_its_content() {
                     EffectReach::Everywhere
@@ -183,7 +185,8 @@ impl TryFrom<Layer> for Effect {
             | Layer::Leader(_)
             | Layer::Follower(_)
             | Layer::AnnotatedRegion(_)
-            | Layer::MeshSurface(_) => Ok(Self(layer)),
+            | Layer::MeshSurface(_)
+            | Layer::Popup(_) => Ok(Self(layer)),
         }
     }
 }
@@ -216,4 +219,5 @@ effect_from_impls!(
     FollowerLayer,
     AnnotatedRegionLayer,
     MeshSurfaceLayer,
+    PopupLayer,
 );

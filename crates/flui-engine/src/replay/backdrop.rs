@@ -189,7 +189,6 @@ impl GpuReplay {
                 tint: [1.0; 3],
                 mode: op.blend,
                 clip: Some(&op.clip),
-                attachment_to_root: op.attachment_to_root,
                 scissor: op.scissor,
                 foreground_is_coverage: false,
             },

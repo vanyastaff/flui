@@ -707,7 +707,7 @@ pub struct MenuRequest {
 }
 
 impl MenuRequest {
-    /// A request to show `items`, raised by `cause`, at `position` in root
+    /// A request to show `items`, raised by `cause`, at `position` in its surface's
     /// coordinates when a pointer raised it.
     pub(crate) fn new(
         items: Rc<[MenuItem]>,
@@ -733,7 +733,8 @@ impl MenuRequest {
         self.cause
     }
 
-    /// Where a pointer opened the menu, in root coordinates; `None` when a
+    /// Where a pointer opened the menu, in the coordinates of the surface that shows the area: the
+    /// window, or the popup whose page the area is on; `None` when a
     /// key, assistive technology or the revealed control did.
     #[must_use]
     pub fn position(&self) -> Option<Offset<f64>> {
@@ -1212,7 +1213,9 @@ fn menu_long_press(
         .allowed_devices(LONG_PRESS_DEVICES)
         .on_long_press_start(move |details: LongPressStartDetails| {
             let open = opener.get();
-            open_writer.write(|ctx| open(ctx, MenuCause::LongPress, Some(details.global_position)));
+            open_writer.write_for_press(details.press, |ctx| {
+                open(ctx, MenuCause::LongPress, Some(details.global_position));
+            });
         });
     if let Some(branch) = branch {
         let (branch, settings, writer) = (Rc::clone(branch), settings.clone(), writer.clone());
@@ -1714,7 +1717,7 @@ impl GestureRecognizerFactory for SecondaryClickTrigger {
             .settings(ctx.settings().clone())
             .on_secondary_tap(move |details: TapUpDetails| {
                 let open = opener.get();
-                writer.write(|ctx| {
+                writer.write_for_press(details.press, |ctx| {
                     open(
                         ctx,
                         MenuCause::SecondaryClick,

@@ -26,7 +26,7 @@ const FRAMES: u32 = 60;
 /// "Zoom" at 16 px and a `COLRv1` glyph at 24 px, which the settled frame
 /// draws at its 96 px device size on the grid (ADR-0471 §2) and every moving
 /// frame as its field image.
-fn paragraph() -> Arc<ShapedParagraph> {
+pub(super) fn paragraph() -> Arc<ShapedParagraph> {
     let fonts = FontCollection::new();
     fonts
         .register_font(flui_painting::testing::colrv1_gradient_font())

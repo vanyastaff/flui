@@ -6,12 +6,12 @@
 //! payload discarded, the host woken and every `tracing` event emitted after
 //! it is released, since each of those can run user code.
 
-use std::{any::Any, collections::VecDeque, fmt};
+use std::{collections::VecDeque, fmt};
 
 use flui_foundation::{
     PresentationAddress, SurfaceGeneration,
     geometry::DeviceSize,
-    panic::{FirstPanic, discard_payload},
+    panic::{CaughtPanic, FirstPanic, discard_payload},
     sync::{CrossThreadMutex, CrossThreadMutexGuard},
 };
 use flui_layer::{SceneSnapshot, TrackSettled, TrackTicks};
@@ -21,7 +21,7 @@ use flui_platform::{DisplayColor, SubpixelOrder};
 use super::command::{FrameOutcome, FrameStatus, GpuFrameTime, LateFrameFault, SlotVisibility};
 use super::snapshot::SnapshotAnswers;
 use super::surface::SlotSurface;
-use crate::{FrameLatency, error::Error};
+use crate::{FrameLatency, error::Error, frame::left_out_panic::LeftOutPanic};
 
 /// How many settlements an inline slot holds undrained: the executor starts
 /// no frame of a slot whose ring is full (ADR-0305 §4, §5).
@@ -77,19 +77,17 @@ pub enum SlotFailure {
     /// colour change, or a resize (which the executor retries on its next turn
     /// only when the refusal is transient).
     Refused(Error),
-    /// A command on the slot panicked. The owner reports the payload where
-    /// the slot's presentation is (ADR-0258 §1) and resumes or discards it.
-    Panicked(Box<dyn Any + Send>),
+    /// A command on the slot panicked. The owner reports the panic and the
+    /// line that raised it where the slot's presentation is (ADR-0258 §1,
+    /// ADR-0537), then resumes or discards it.
+    Panicked(CaughtPanic),
 }
 
 impl fmt::Debug for SlotFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused(error) => f.debug_tuple("Refused").field(error).finish(),
-            Self::Panicked(payload) => f
-                .debug_tuple("Panicked")
-                .field(&flui_foundation::panic::payload_text(payload.as_ref()))
-                .finish(),
+            Self::Panicked(caught) => f.debug_tuple("Panicked").field(&caught.text()).finish(),
         }
     }
 }
@@ -174,6 +172,10 @@ pub(crate) struct InboxState {
     pub(crate) announced: u64,
     pub(crate) phase: SlotPhase,
     pub(crate) failure: Option<SlotFailure>,
+    /// The first panic a draw of the slot's frames left a display list or an effect layer out
+    /// for and answered all the same (ADR-0540 §5), not taken by the owner yet. No failure of
+    /// the slot: its frame settled as the draw came out.
+    pub(crate) left_out: LeftOutPanic,
     /// Whether a panic of the slot was held since its last settlement and
     /// the owner has not taken it.
     pub(crate) panicked: bool,
@@ -184,6 +186,9 @@ pub(crate) struct InboxState {
     /// shown since: only a frame of the owner's moves them on (ADR-0439 §3). Not taken by the
     /// owner yet.
     pub(crate) tracks_cut: bool,
+    /// Whether the image the slot shows lacks glyphs a draw of the same scene has room for, and
+    /// no draw is due (ADR-0511 §2): the owner is asked for one. Not taken by the owner yet.
+    pub(crate) redraw_owed: bool,
     /// The ticks the slot drew since it was made.
     pub(crate) ticks: TrackTicks,
     /// Number of queued `Lifecycle::Restore` messages not yet processed by the
@@ -230,9 +235,11 @@ impl SlotInbox {
                 announced: 0,
                 phase: SlotPhase::Attaching,
                 failure: None,
+                left_out: LeftOutPanic::default(),
                 panicked: false,
                 track_settled: None,
                 tracks_cut: false,
+                redraw_owed: false,
                 ticks: TrackTicks::default(),
                 pending_restores: 0,
             }),
@@ -272,7 +279,7 @@ impl Drop for InboxState {
             let _dropped = caught.contain(move || drop(frame));
         }
         match failure {
-            Some(SlotFailure::Panicked(payload)) => discard_payload(payload),
+            Some(SlotFailure::Panicked(caught)) => drop(caught),
             Some(SlotFailure::Refused(error)) => {
                 let _dropped = caught.contain(move || drop(error));
             }

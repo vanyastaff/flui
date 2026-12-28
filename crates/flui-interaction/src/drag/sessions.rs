@@ -33,6 +33,9 @@ pub(crate) enum DragPhase {
     /// Running in its window on pointer capture. `accepted` is the action the
     /// last move was accepted with, if a receiver accepted it.
     InWindow { accepted: Option<TransferActions> },
+    /// Concluding or committing a drop; cancellation, moves, OS end hooks, and
+    /// new holds cannot roll it back while callbacks finish.
+    Dropping,
     /// An OS session was decided on; the host has not entered it yet.
     EscalationPending,
     /// The OS runs the session, or the host is about to start it.
@@ -151,9 +154,19 @@ pub(crate) struct OfferState {
     /// OS is told once this says how the drop ended, whichever windows its hovers have left or
     /// closed.
     pub(crate) record: DragRecord,
+    /// The window the OS last said the drag is over, by an enter or a move.
+    pub(crate) over: Option<PresentationId>,
     /// The window whose hover last answered the OS: only its answer stands,
     /// so a hover elsewhere cannot withdraw it.
     pub(crate) answering: Option<PresentationId>,
+}
+
+impl OfferState {
+    /// Whether what the receivers of `presentation` say is the offer's answer: the drag is over its
+    /// window and has not dropped.
+    pub(crate) fn answers(&self, presentation: PresentationId) -> bool {
+        self.over == Some(presentation) && !self.record.requests.has_dropped()
+    }
 }
 
 impl Incoming {
@@ -228,6 +241,12 @@ impl DragSessions {
 
     pub(crate) fn offer_mut(&mut self, id: DataTransferId) -> Option<&mut OfferState> {
         self.offers.iter_mut().find(|offer| offer.id == id)
+    }
+
+    pub(crate) fn has_dropped(&self, id: DataTransferId) -> bool {
+        self.offers
+            .iter()
+            .any(|offer| offer.id == id && offer.record.requests.has_dropped())
     }
 
     /// Whether `offer` is over with nothing to tell the OS: no window hovers

@@ -59,7 +59,8 @@ app's trees, frames and input, and this crate composes that with what only the O
   which `Driver::take_events` counts; a line that cannot be read may have been an event, so it ends
   the conversation there and no event reaches the sink past a hole; and the sink is dropped after the
   last event of the conversation, which tells who waits on it that no more come (ADR-0421 §8). Without
-  a sink the connection keeps the newest `EVENT_ROOM` events for `take_events`. A trace is made of its
+  a sink the connection keeps the newest `EVENT_ROOM` events for `take_events`, and `TRACE_EVENT_ROOM`
+  while a trace is recorded, which takes them only once a command has ended. A trace is made of its
   recording's events, so a session with a sink records none.
 - **An endpoint nobody greets at is met again.** A session is connected once the hello is answered.
   Until its wait is over (or the launched process is gone, or the `Interrupt` of `Driver::connect` is

@@ -224,6 +224,10 @@ impl PresentationState {
                     std::panic::resume_unwind(Box::new(text));
                 }
             });
+            // No frame follows to free it after. These have left the trees, so they are
+            // destroyed whether or not the detach failed, while their owners stand; a failure
+            // of the detach came first and stays this close's.
+            failure.invoke(|| self.destroy_retired());
         }
         // Reached in preserving mode, or when the healthy disposal above
         // failed part way: what the tree still owns is not disposed; it is

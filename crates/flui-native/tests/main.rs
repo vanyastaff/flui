@@ -74,6 +74,8 @@ mod native_recording;
 #[path = "support/placement.rs"]
 #[cfg(any(target_os = "windows", all(target_os = "linux", feature = "wayland")))]
 mod placement;
+#[path = "popups.rs"]
+mod popups;
 #[path = "preferences.rs"]
 mod preferences;
 #[path = "proxy_open_window.rs"]
@@ -95,6 +97,9 @@ mod windows_foreground;
 #[path = "windows_host_events.rs"]
 #[cfg(target_os = "windows")]
 mod windows_host_events;
+#[path = "windows_popups.rs"]
+#[cfg(target_os = "windows")]
+mod windows_popups;
 #[path = "windows_test_desktop.rs"]
 #[cfg(target_os = "windows")]
 mod windows_test_desktop;
@@ -236,7 +241,6 @@ impl Opened {
 
     /// A window `owner` opens at once with `options`, delivering to a fresh
     /// handler.
-    #[cfg(target_os = "windows")]
     fn ready(owner: &flui_native::OwnerPlatform, options: flui_platform::WindowOptions) -> Self {
         let handler = flui_testing::window_handler::RecordingWindowHandler::new();
         let window = owner

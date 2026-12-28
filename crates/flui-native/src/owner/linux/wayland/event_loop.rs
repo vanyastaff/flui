@@ -68,11 +68,11 @@ pub use seat::SeatWindowText;
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use seat::ShownCursor;
 pub(crate) use seat::{
-    CursorGlobals, DragWindow, FramePointer, SeatText, SeatWindow, TextEvent, TextRecorder,
-    TextWire, WaylandClipboard, WaylandDrag, WaylandInput,
+    CursorGlobals, DragWindow, FramePointer, SeatPopup, SeatText, SeatWindow, TextEvent,
+    TextRecorder, TextWire, WaylandClipboard, WaylandDrag, WaylandInput,
 };
 use state::LoopGlobals;
-pub(crate) use state::{MAX_OUTPUTS, SUSPENSION_VERSION, WaylandState, bindable};
+pub(crate) use state::{MAX_OUTPUTS, POPUP_VERSION, SUSPENSION_VERSION, WaylandState, bindable};
 pub(crate) use toplevel_icons::ToplevelIcons;
 pub(crate) use waker::LoopWaker;
 pub(crate) use windows::{LoopWindow, WindowTable};
@@ -553,6 +553,12 @@ impl WaylandLoop {
     pub(crate) fn pointer_offer(&self) -> PointerOffer {
         self.input.pointer_offer()
     }
+
+    /// Whether a window's popups go on surfaces of their own (ADR-0536 §4).
+    pub(crate) fn shows_popups(&self) -> bool {
+        self.protocol.wm_base.version() >= POPUP_VERSION
+    }
+
     /// Whether the compositor's `xdg_wm_base` is new enough to say when it
     /// suspends a toplevel, so a window reports a covering.
     pub(crate) fn tells_suspension(&self) -> bool {

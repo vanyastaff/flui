@@ -13,10 +13,12 @@ use super::thread_link::{Leaving, ThreadLink};
 use super::{DeviceReports, HostPrograms, RasterFactory, RasterHost};
 
 use flui_engine::RasterPlacement;
+use flui_foundation::PopupId;
 use flui_foundation::PresentationAddress;
 use flui_foundation::panic::FirstPanic;
 #[cfg(not(target_arch = "wasm32"))]
 use flui_platform::SurfaceTarget;
+use flui_platform::popup::PopupSurfaceChange;
 
 /// The loop's raster host, owner-local (ADR-0323 §1).
 ///
@@ -69,6 +71,8 @@ pub(super) struct Deferred {
     surfaces: RefCell<Vec<(PresentationAddress, bool)>>,
     /// Slot visibility changes that arrived while the host was turning.
     visibilities: RefCell<Vec<(PresentationAddress, flui_engine::executor::SlotVisibility)>>,
+    /// Surfaces of popups that came or went, in order.
+    popups: RefCell<Vec<(PresentationAddress, PopupId, PopupSurfaceChange)>>,
     trim: std::cell::Cell<Option<flui_foundation::memory::MemoryPressureLevel>>,
     /// The first panic of that work, held until a window's wake resumes it
     /// ([`SharedRasterHost::take_deferred_panic`]) instead of in place of
@@ -80,13 +84,12 @@ pub(super) struct Deferred {
 /// another panic), say it before `FirstPanic` discards it.
 pub(super) fn resume_unless_unwinding(caught: FirstPanic) {
     if std::thread::panicking() {
-        if let Some(payload) = caught.into_payload() {
+        if let Some(caught) = caught.into_caught() {
             tracing::error!(
-                panic =
-                    flui_foundation::panic::payload_text(&*payload).unwrap_or("<non-text payload>"),
+                panic = caught.text().unwrap_or("<non-text payload>"),
+                panic_location = ?caught.location(),
                 "raster host: a GPU panic met another panic's unwind"
             );
-            flui_foundation::panic::discard_payload(payload);
         }
         return;
     }
@@ -96,13 +99,12 @@ pub(super) fn resume_unless_unwinding(caught: FirstPanic) {
 impl Drop for Deferred {
     fn drop(&mut self) {
         // The run ended before a wake resumed it: said, not lost silently.
-        if let Some(payload) = std::mem::take(self.panic.get_mut()).into_payload() {
+        if let Some(caught) = std::mem::take(self.panic.get_mut()).into_caught() {
             tracing::error!(
-                panic =
-                    flui_foundation::panic::payload_text(&*payload).unwrap_or("<non-text payload>"),
+                panic = caught.text().unwrap_or("<non-text payload>"),
+                panic_location = ?caught.location(),
                 "raster host: a closed window's GPU panic outlived the run"
             );
-            flui_foundation::panic::discard_payload(payload);
         }
     }
 }
@@ -303,6 +305,7 @@ impl SharedRasterHost {
             .slots
             .values()
             .map(|(_, target)| Arc::clone(target))
+            .chain(link.popups.iter().map(|(.., target)| Arc::clone(target)))
             .collect();
         drop(link);
         for target in targets {
@@ -399,6 +402,31 @@ impl SharedRasterHost {
     pub(crate) fn detach(&self, address: PresentationAddress) {
         if self.try_with(|host| host.detach(address)).is_none() {
             self.deferred.detach.borrow_mut().push(address);
+            // A surface a popup of it was to have goes with it, before the host took it.
+            let popups = std::mem::take(&mut *self.deferred.popups.borrow_mut());
+            let (kept, gone) = (popups.into_iter()).partition::<Vec<_>, _>(|(of, _, change)| {
+                *of != address || matches!(change, PopupSurfaceChange::Release)
+            });
+            self.deferred.popups.replace(kept);
+            let mut caught = FirstPanic::new();
+            caught.contain(|| drop(gone));
+            self.hold_deferred(caught);
+            // Its popups first, the last opened before the others.
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let mut caught = FirstPanic::new();
+                while let Some(wait) = self
+                    .link
+                    .try_borrow_mut()
+                    .ok()
+                    .and_then(|mut link| link.leave_last_popup(address))
+                {
+                    if !wait.wait(&mut caught) {
+                        self.keep_every_window(&mut caught);
+                    }
+                }
+                self.hold_deferred(caught);
+            }
             // A raster thread draws on concurrently, and the window goes when
             // this returns: its slot comes down first, and the host forgets it
             // when the turn that holds it ends.
@@ -496,6 +524,56 @@ impl SharedRasterHost {
         available
     }
 
+    /// Popup `popup` of `address`'s window has the surface `change` names, or is about to lose it
+    /// ([`RasterHost::change_popup_held`]), now, or when the turn that holds the host ends. A
+    /// raster thread lets go of a surface released before this returns either way; an inline
+    /// executor that met the host turning does when the turn ends, as for a window's surface
+    /// ([`Self::set_surface`]).
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a page shows no popup past its canvas")
+    )]
+    pub(crate) fn change_popup(
+        &self,
+        address: PresentationAddress,
+        popup: PopupId,
+        change: PopupSurfaceChange,
+    ) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let released = matches!(change, PopupSurfaceChange::Release);
+        let mut caught = FirstPanic::new();
+        let mut change = Some(change);
+        let done = self.try_with(|host| {
+            if let Some(change) = change.take() {
+                host.change_popup_held(address, popup, change, &mut caught);
+            }
+        });
+        if let Some(change) = change {
+            let mut deferred = self.deferred.popups.borrow_mut();
+            // One it was to have, and is gone before the host took it, is never drawn on.
+            if matches!(change, PopupSurfaceChange::Release) {
+                deferred.retain(|(of, id, _)| (*of, *id) != (address, popup));
+            }
+            deferred.push((address, popup, change));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if done.is_none()
+            && released
+            && let Some(wait) = self
+                .link
+                .try_borrow_mut()
+                .ok()
+                .and_then(|mut link| link.leave_popup(address, popup))
+            && !wait.wait(&mut caught)
+        {
+            self.keep_every_window(&mut caught);
+        }
+        self.hold_deferred(caught);
+        if done.is_some() {
+            resume_unless_unwinding(self.take_deferred_panic());
+        }
+    }
+
     /// Update `address`'s slot visibility now, or when the turn that holds the
     /// host ends.
     pub(crate) fn set_visibility(
@@ -555,9 +633,14 @@ impl SharedRasterHost {
         loop {
             let surfaces = std::mem::take(&mut *self.deferred.surfaces.borrow_mut());
             let visibilities = std::mem::take(&mut *self.deferred.visibilities.borrow_mut());
+            let popups = std::mem::take(&mut *self.deferred.popups.borrow_mut());
             let detach = std::mem::take(&mut *self.deferred.detach.borrow_mut());
             let trim = self.deferred.trim.take();
-            if surfaces.is_empty() && visibilities.is_empty() && detach.is_empty() && trim.is_none()
+            if popups.is_empty()
+                && surfaces.is_empty()
+                && visibilities.is_empty()
+                && detach.is_empty()
+                && trim.is_none()
             {
                 break;
             }
@@ -566,6 +649,9 @@ impl SharedRasterHost {
             }
             for (address, visibility) in visibilities {
                 host.set_visibility_held(address, visibility, &mut caught);
+            }
+            for (address, popup, change) in popups {
+                host.change_popup_held(address, popup, change, &mut caught);
             }
             for address in detach {
                 host.detach_closed(address, &mut caught);

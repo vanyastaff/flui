@@ -446,12 +446,18 @@ impl CustomActionId {
     /// A widget that offers only some of its custom actions at a time names
     /// each by its place in the full list, so a handler keeps its id while
     /// the others come and go ([`SemanticsConfiguration::add_custom_action_as`](crate::SemanticsConfiguration::add_custom_action_as)).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `index` is `u32::MAX` or more.
     #[must_use]
+    #[track_caller]
     pub fn at(index: usize) -> Self {
-        let position = u32::try_from(index + 1)
+        let position = u32::try_from(index)
             .ok()
+            .and_then(|index| index.checked_add(1))
             .and_then(NonZeroU32::new)
-            .expect("BUG: a node holds fewer custom actions than u32 counts");
+            .expect("CustomActionId::at: index must be less than u32::MAX");
         Self(position)
     }
 

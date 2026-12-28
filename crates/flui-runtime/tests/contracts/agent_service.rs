@@ -367,6 +367,19 @@ fn one_driver_at_a_time_and_an_observer_never_changes_the_app() {
         }),
         "an observer is told it reads and subscribes: {methods}"
     );
+    assert_eq!(
+        welcome["hello"]["capabilities"]["events"],
+        json!([
+            "window.frame",
+            "window.closed",
+            "window.snapshot_changed",
+            "window.announcement_added",
+            "window.log_entry_added",
+            "input.entry_added",
+            "app.reloaded",
+        ]),
+        "the events a filter may name"
+    );
     leased(&mut observer, &mut host, now, &waker);
     observer.receive(&press_go(1), now);
     observer.poll(now, &waker);

@@ -443,7 +443,8 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
     /// Move this owner to another registry, preserving the published sample time.
     ///
     /// # Errors
-    /// Returns registration exhaustion after releasing the old seat.
+    /// Returns registration exhaustion after releasing the old seat. Returns
+    /// [`VsyncRegistrationError::Closed`] when `vsync`'s presentation has closed.
     pub fn rebind(&mut self, vsync: Option<&Vsync>) -> Result<(), VsyncRegistrationError> {
         self.driven.get_mut().rebind(vsync)
     }

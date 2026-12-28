@@ -58,7 +58,10 @@ Chosen option: 1.
    serves every deadline not later than that turn's own time, and an answer not later than the
    last time served is not armed again. A handler that keeps answering an instant already past gets
    one turn for it. Work that is ready now is no deadline: the application does it in the turn it
-   is in, or asks for one owner turn with `PlatformProxy::wake`. An answer may still be past (a
+   is in, or asks for one owner turn with `PlatformProxy::wake`. Work that is to run behind the
+   input that waits is one: the application plans one instant for it as its turn ends and answers that
+   to every question ([ADR-0541](ADR-0541-a-removed-element-is-disposed-in-the-build-and-its-memory-is-freed-after-the-frame.md)
+   §3), since an answer of "now" is never due for a loop that reads its clock first. An answer may still be past (a
    held write whose interval ended before the change that owes it arrived): the change asked for
    one turn, that turn serves it, and the seam never arms an instant not later than the last time
    it served.

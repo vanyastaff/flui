@@ -17,7 +17,8 @@
 //!
 //! Siblings are the parent's ordered `children` list in the render tree, so
 //! no parent data links its neighbours. Every type is `Hash + Eq` so a layout
-//! cache can key on it.
+//! cache can key on it. The parent data that carries a lazy child's position is read as a
+//! [`LazySlot`](crate::lazy::LazySlot), and a cell's stands beside it.
 
 use std::any::Any;
 use std::fmt::Debug;

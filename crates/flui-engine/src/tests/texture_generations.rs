@@ -18,9 +18,9 @@ use flui_painting::{
 };
 
 use crate::frame::protocol::RasterCounters;
-use crate::headless::RetainedCapture;
 use crate::record::cache::admission::DRAWS_TO_ADMIT;
 use crate::resources::texture_cache::TextureKey;
+use crate::tests::retained_capture::RetainedCapture;
 
 const SIDE: u32 = 64;
 const RED: [u8; 4] = [255, 0, 0, 255];

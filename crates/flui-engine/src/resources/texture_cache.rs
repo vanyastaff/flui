@@ -1314,14 +1314,12 @@ impl TextureCache {
         let mut cached =
             CachedTexture::new_standalone(view, size_bytes, mip_count, mip_count > 1, generation)
                 .with_alpha(alpha);
-        cached.uv_rect = is_padded.then(|| {
-            [
-                0.0,
-                0.0,
-                width as f32 / held_width as f32,
-                height as f32 / held_height as f32,
-            ]
-        });
+        cached.uv_rect = is_padded.then_some([
+            0.0,
+            0.0,
+            width as f32 / held_width as f32,
+            height as f32 / held_height as f32,
+        ]);
         Ok(cached)
     }
 

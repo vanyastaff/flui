@@ -22,6 +22,9 @@ fn main() {
 // The X11 host's input on the harness's server, through XTest.
 #[cfg(target_os = "linux")]
 mod x11_input;
+// The menus of the X11 host's windows past their edge, through XTest.
+#[cfg(target_os = "linux")]
+mod x11_popups;
 // The X11 host's window against the backend conformance table, through XTest.
 #[cfg(target_os = "linux")]
 mod x11_backend_conformance;
@@ -298,6 +301,7 @@ mod cases {
         let cases: Vec<(&str, fn())> = CASES
             .iter()
             .chain(crate::x11_input::CASES)
+            .chain(crate::x11_popups::CASES)
             .chain(crate::x11_backend_conformance::CASES)
             .chain(crate::x11_presented::CASES)
             .copied()
@@ -351,10 +355,10 @@ mod cases {
         }
 
         /// Start Xvfb on a display number no other server holds
-        /// (`flui_native::testing::xvfb`), with the screen the cases lay
+        /// (`flui_platform::testing::xvfb`), with the screen the cases lay
         /// their windows out on.
         fn server() -> (Child, String) {
-            flui_native::testing::xvfb::start(|command| {
+            flui_platform::testing::xvfb::start(|command| {
                 command.args(["-screen", "0", "1280x1024x24"]);
             })
             .expect("Xvfb starts (apt-get install xvfb)")

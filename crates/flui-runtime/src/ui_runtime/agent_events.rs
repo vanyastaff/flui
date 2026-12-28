@@ -4,7 +4,7 @@
 //! sit in the lease's [`ObserverHolds`](super::agent_lease::ObserverHolds), and the events they
 //! select go to the lease's one stream, beside its recordings' rows. The owner fills the stream:
 //! a frame the window presented or skipped, an input it was delivered, a tree it published at a
-//! new revision, its close. The stream is bounded, so a reader that falls behind costs the window
+//! new revision, a message it announced, its close. The stream is bounded, so a reader that falls behind costs the window
 //! nothing but its own lines: the ones that do not fit are counted, and the next line that fits
 //! is preceded by an `events.gap` saying how many were missed. The same events feed the waits
 //! parked on the window, so a wait on an event and a subscription to it see the same stream.
@@ -14,9 +14,10 @@
 //! bound.
 //!
 //! An `input.entry_added` event goes out as the window's input journal takes the entry (`agent_journal`).
-//! Announcement events are accepted as filters and not emitted yet: the announcement fan-out is
-//! what they come from. `app.reloaded` is the application's, not a window's: a conversation
-//! subscribes to it on its own cursor, and a lease refuses it.
+//! `window.announcement_added` goes out after the frame whose update carried the message, as the
+//! journal of `window.announcements` has it. `app.reloaded` is the application's, not a window's: a
+//! conversation subscribes to it on its own cursor, and a lease refuses it. A filter that can
+//! select nothing is refused, by a subscription and by a wait alike (ADR-0421 §8).
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -24,13 +25,15 @@ use std::sync::Arc;
 use flui_foundation::MonotonicClock as _;
 use flui_protocol::act::JournalSpan;
 use flui_protocol::events::{
-    Event, EventFilter, EventName, FrameEvent, FrameWork, SemanticsEvent, SubscribeParams,
-    Subscription, SubscriptionNumber, WindowEvent,
+    Announcement, AnnouncementEvent, AnnouncementsParams, Event, EventFilter, EventName,
+    FrameEvent, FrameWork, SemanticsEvent, SubscribeParams, Subscription, SubscriptionNumber,
+    WindowEvent,
 };
 use flui_protocol::method;
 use flui_protocol::session::Empty;
 use flui_protocol::trail::{TrailEntryId, TrailSpan};
 use flui_protocol::tree::WindowId;
+use flui_protocol::wait::Condition;
 use flui_scheduler::FramePhaseDurations;
 use flui_view::__runtime::LeaseLines;
 use web_time::{Duration, Instant};
@@ -67,8 +70,8 @@ impl ReaderWakes {
 pub(crate) struct Subscriber {
     number: SubscriptionNumber,
     filters: Vec<EventFilter>,
-    /// Keeps the window collecting semantics while a subscription to `window.snapshot_changed`
-    /// events lives, whoever else holds an agent.
+    /// Keeps the window collecting semantics while a subscription to `window.snapshot_changed` or
+    /// `window.announcement_added` lives, whoever else holds an agent.
     _semantics: Option<SemanticsHandle>,
 }
 
@@ -108,6 +111,8 @@ pub(super) fn closed_event(state: &PresentationState) -> Event {
 pub(crate) struct EventHub {
     /// The last tree revision a `window.snapshot_changed` event named.
     revision: Option<flui_protocol::tree::TreeRevision>,
+    /// The number of the last announcement a `window.announcement_added` event told.
+    announced: u64,
     shown: ShownCuts,
 }
 
@@ -263,14 +268,31 @@ impl PresentationState {
 
     /// A window vend starts semantics collection: with no subscription listening, the hub counts
     /// as having reported the tree already published. After collection stopped the tree may be a
-    /// new owner's whose revisions start again. A subscription still listening was told of every
-    /// tree since it registered, so its hub is kept.
+    /// new owner's whose revisions start again; the announcements outlive it, and what was spoken
+    /// before is the journal's to tell. A subscription still listening was told of every tree and
+    /// announcement since it registered, so its hub is kept.
     pub(crate) fn begin_agent_events(&self) {
         if self.has_subscribers() {
             return;
         }
         let revision = self.published_revision();
-        self.agent_events.borrow_mut().revision = revision;
+        let spoken = self
+            .pipeline()
+            .with_mut(flui_rendering::pipeline::PipelineOwner::announcements)
+            .and_then(|announcements| announcements.journal(None, None).entries.pop());
+        let mut hub = self.agent_events.borrow_mut();
+        hub.revision = revision;
+        hub.announced = spoken.map_or(0, |last| last.seq);
+    }
+
+    /// The announcements the window delivered after the one numbered `since`, oldest first, as far
+    /// back as its journal goes.
+    fn announced_since(&self, since: u64) -> Vec<Announcement> {
+        let params = AnnouncementsParams::new(self.agent_window()).since(since);
+        self.pipeline().with(|pipeline| {
+            let owner = pipeline.semantics_owner();
+            owner.map_or_default(|owner| owner.announcement_journal(&params).entries)
+        })
     }
 
     /// The tree revision the semantics owner last published; revision 0 is an owner that has
@@ -335,7 +357,8 @@ impl PresentationState {
         self.emit_agent_event(Event::WindowFrame(Box::new(told)));
     }
 
-    /// Emits the revision of the tree a frame published, when it changed.
+    /// Emits the revision of the tree a frame published, when it changed, and the announcements
+    /// that went out with it.
     pub(crate) fn publish_tree_revision(&self) {
         if let Some(revision) = self.published_revision() {
             let changed = {
@@ -348,6 +371,19 @@ impl PresentationState {
                     revision,
                 )));
             }
+        }
+        self.emit_announcements();
+    }
+
+    /// Emits each announcement delivered since the last one told.
+    fn emit_announcements(&self) {
+        let told = self.agent_events.borrow().announced;
+        for announcement in self.announced_since(told) {
+            self.agent_events.borrow_mut().announced = announcement.seq;
+            self.emit_agent_event(Event::WindowAnnouncementAdded(AnnouncementEvent::new(
+                self.agent_window(),
+                announcement,
+            )));
         }
     }
 
@@ -370,6 +406,37 @@ impl UiRuntime {
     }
 }
 
+/// The events a window tells of, those a hello names (ADR-0421 §8). The application's own,
+/// `app.reloaded`, reaches a conversation on its own cursor.
+pub(crate) const WINDOW_EVENTS: &[EventName] = &[
+    EventName::WindowFrame,
+    EventName::WindowClosed,
+    EventName::WindowSnapshotChanged,
+    EventName::WindowAnnouncementAdded,
+    EventName::WindowLogEntryAdded,
+    EventName::InputEntryAdded,
+];
+
+/// Why `filter` can select nothing of what `window` tells, if it cannot: a subscription would hear
+/// nothing by it, and a wait would end at its timeout.
+fn refuse_filter(window: WindowId, filter: EventFilter) -> Option<AgentError> {
+    let reason = if filter.window.is_some_and(|named| named != window) {
+        "a subscription or a wait selects the events of the window it is asked of"
+    } else if filter.event == EventName::AppReloaded {
+        "app.reloaded is the application's event: a window's subscription or wait cannot select it"
+    } else if filter.event.is_sent_unasked() {
+        "the event is sent unasked, and no filter selects it"
+    } else if WINDOW_EVENTS.contains(&filter.event) {
+        return None;
+    } else {
+        return Some(AgentError::NotSupported {
+            capability: filter.event.name(),
+            reason: "this build tells of no such event",
+        });
+    };
+    Some(AgentError::InvalidArgument { reason })
+}
+
 /// Why `filters` cannot be one subscription of `window`'s lease, if they cannot.
 fn refuse_filters(window: WindowId, filters: &[EventFilter]) -> Option<AgentError> {
     if filters.is_empty() {
@@ -377,23 +444,20 @@ fn refuse_filters(window: WindowId, filters: &[EventFilter]) -> Option<AgentErro
             reason: "a subscription names at least one event",
         });
     }
-    if filters
+    filters
         .iter()
-        .any(|filter| filter.window.is_some_and(|named| named != window))
-    {
-        return Some(AgentError::InvalidArgument {
-            reason: "a subscription selects the events of the window it is asked of",
-        });
+        .find_map(|&filter| refuse_filter(window, filter))
+}
+
+/// Why a wait of `window` cannot hold out for `condition`, if some event it names never comes.
+pub(super) fn refuse_awaited_events(window: WindowId, condition: &Condition) -> Option<AgentError> {
+    match condition {
+        Condition::Event(filter) => refuse_filter(window, *filter),
+        Condition::All(parts) | Condition::Any(parts) => parts
+            .iter()
+            .find_map(|part| refuse_awaited_events(window, part)),
+        _ => None,
     }
-    if filters
-        .iter()
-        .any(|filter| filter.event == EventName::AppReloaded)
-    {
-        return Some(AgentError::InvalidArgument {
-            reason: "app.reloaded is the application's event; a window's subscription cannot select it",
-        });
-    }
-    None
 }
 
 impl Serve for method::EventsSubscribe {
@@ -408,10 +472,13 @@ impl Serve for method::EventsSubscribe {
         if let Some(refused) = refuse_filters(window, &params.events) {
             return Answer::Now(Err(refused));
         }
-        let wants_tree = params
-            .events
-            .iter()
-            .any(|filter| filter.event == EventName::WindowSnapshotChanged);
+        // An announcement is taken only while semantics are collected, as a tree is published.
+        let wants_tree = params.events.iter().any(|filter| {
+            matches!(
+                filter.event,
+                EventName::WindowSnapshotChanged | EventName::WindowAnnouncementAdded
+            )
+        });
         let semantics = wants_tree.then(|| ctx.state.semantics_host().ensure_semantics());
         let subscribed = ctx.held.add(params.events, semantics);
         let result = subscribed.map(|number| Subscription::new(Some(window), number));

@@ -23,16 +23,14 @@ use std::{
 };
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, bounded};
-use flui_foundation::{
-    MonotonicClock,
-    panic::{FirstPanic, discard_payload, payload_text},
-};
+use flui_foundation::{MonotonicClock, panic::FirstPanic};
 
 use super::{
-    DeviceWaker, ExecutorFailure, ExecutorHealth, LIFECYCLE_CAPACITY, RasterBackend, RasterCommand,
-    RasterExecutor, RasterSendError, RasterSender, SlotId, SlotPhase, SurfaceState, WEDGED_AFTER,
+    ExecutorFailure, ExecutorHealth, LIFECYCLE_CAPACITY, RasterBackend, RasterCommand,
+    RasterExecutor, RasterSendError, RasterSender, SlotId, SlotPhase, WEDGED_AFTER,
     shared::SharedState,
 };
+use crate::{device::DeviceWaker, surface::SurfaceState};
 
 /// The name the raster thread carries in debuggers and profilers.
 const THREAD_NAME: &str = "flui-raster";
@@ -131,8 +129,8 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
                 // `serve` contains every turn and the stop, and building runs
                 // no code the executor does not own; a panic here left no
                 // executor to answer the sends, so it is dead, not stopped.
-                if let Some(failure) = turn_panicked(caught) {
-                    served.die(failure);
+                if let Some(caught) = caught.into_caught() {
+                    served.die(ExecutorFailure::of_panic(caught));
                     wake_owner(&*wake, &served);
                 }
                 // The wake is the host's: its destructor runs before the stop is
@@ -189,8 +187,7 @@ fn serve<B: RasterBackend>(
         let due = rebuild_due_in(&executor, shared, &mut owed);
         let tick = tick_due_in(&executor, shared, &mut owed);
         let idle = idle_due_in(&executor, shared, &mut owed);
-        let snapshot = executor
-            .has_pending_snapshots()
+        let snapshot = (shared.work_goes_on() && executor.has_pending_snapshots())
             .then_some(super::SNAPSHOT_POLL_INTERVAL);
         if std::mem::take(&mut owed) {
             wake_owner(wake, shared);
@@ -213,10 +210,11 @@ fn serve<B: RasterBackend>(
     }
 }
 
-/// Give a contained panic to the owner as its text; answers whether it is
+/// Give a contained panic to the owner as its text and place; answers whether it is
 /// newly held, so the owner is owed a wake.
 fn hand_over(caught: FirstPanic, shared: &SharedState) -> bool {
-    turn_panicked(caught).is_some_and(|failure| shared.hold_failure(failure))
+    (caught.into_caught())
+        .is_some_and(|caught| shared.hold_failure(ExecutorFailure::of_panic(caught)))
 }
 
 /// Wake the owner for a failure it has to take, contained. A wake that panics
@@ -225,17 +223,6 @@ fn wake_owner(wake: &dyn Fn(), shared: &SharedState) {
     let mut caught = FirstPanic::new();
     caught.contain(wake);
     let _behind = hand_over(caught, shared);
-}
-
-/// The failure a contained panic is reported as; its payload is discarded
-/// here, since no one resumes it on another thread.
-fn turn_panicked(caught: FirstPanic) -> Option<ExecutorFailure> {
-    let payload = caught.into_payload()?;
-    let message = payload_text(&*payload)
-        .unwrap_or("a panic without a message")
-        .to_owned();
-    discard_payload(payload);
-    Some(ExecutorFailure::TurnPanicked { message })
 }
 
 /// How long until the lost device's next rebuild may run; `None` while

@@ -1048,6 +1048,8 @@ fn every_text_field_of_the_wire_is_redacted_or_named_as_kept() {
         "dead",
         "modifiers",
         "named",
+        // The names of the events an app tells of.
+        "events",
         // What an app says of its build: FLUI's version and the processor it was built for.
         "arch",
         "flui",
@@ -1409,7 +1411,7 @@ fn native_app(lines: Vec<serde_json::Value>) -> flui_driver::testing::ScriptedAg
                     result: json!({
                         "recording": 1,
                         "window": "w1",
-                        "header": { "flui_recording": 6, "clock": "monotonic", "windows": [{ "window": 1, "scale_factor": 2.0 }] },
+                        "header": { "flui_recording": 7, "clock": "monotonic", "windows": [{ "window": 1, "scale_factor": 2.0 }] },
                     }),
                     lines: sent,
                     then: AfterLines::Serve,

@@ -29,6 +29,9 @@
   for §7's "One family rule": every held family a style lists is walked, not one;
   [ADR-0509](ADR-0509-a-text-is-filled-with-a-colour-or-a-gradient-and-the-glyph-pipeline-draws-both.md)
   for §4's clause that a run carries a colour and no other paint attribute: it carries a fill
+- **Superseded-by:** [ADR-0452](ADR-0452-a-paragraph-lays-out-the-boxes-its-spans-embed-and-an-editing-value-holds-its-placeholders.md) §9,
+  for §6's clause that grapheme and word boundaries come from ICU4X's segmenters only: they are
+  those segmenters with one tailoring, a U+FFFC being a segment of its own.
 - **Related:** [ADR-0065](ADR-0065-painting-owns-shaping-text-crosses-the-display-list-shaped.md)
   (painting owns shaping; painted as measured), [ADR-0066](ADR-0066-display-list-command-representation.md)
   (the closed `DrawOp` vocabulary), [ADR-0067](ADR-0067-engine-owned-glyph-atlas.md) (the engine's

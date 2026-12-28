@@ -1,5 +1,5 @@
-error: `#[route]` takes only the path pattern; nothing may follow it
- --> tests/routable_ui/fail/extra_attr_arg.rs:5:16
+error: `#[route]` takes only the path pattern and optional `root` or `returns = Type`
+ --> tests/routable_ui/fail/extra_attr_arg.rs:5:18
   |
 5 |     #[route("/", label = "Home")]
-  |                ^
+  |                  ^^^^^

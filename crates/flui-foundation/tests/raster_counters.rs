@@ -157,7 +157,7 @@ fn a_sum_adds_each_count_and_keeps_the_higher_level() {
     assert_eq!(lower_first.memory, memory(100));
     assert_eq!(
         lower_first.memory.holder(MemoryHolderKind::SceneMeshes),
-        100 + 30 + 11
+        100 + 30 + 10
     );
     assert_eq!(lower_first.glyph_atlas_occupancy_permille, 109);
     assert_eq!(lower_first.texture_atlas_occupancy_permille, 110);

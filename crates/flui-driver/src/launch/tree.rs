@@ -194,8 +194,8 @@ fn start_keeper() -> io::Result<Child> {
         .process_group(0)
         .spawn()
         .map_err(|error| {
-            io::Error::other(
-                format!("could not start /bin/sh, which ends a command with this process: {error}"),
-            )
+            io::Error::other(format!(
+                "could not start /bin/sh, which ends a command with this process: {error}"
+            ))
         })
 }

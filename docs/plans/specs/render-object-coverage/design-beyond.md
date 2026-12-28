@@ -412,7 +412,7 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   pub enum PlacementAlignment { Start, Center, End }
 
   /// Built by `new(preferred)` and `fallback`, `alignment`, `gap`, `margin`, `no_fit`.
-  pub struct AnchoredPlacement { /* sides in order, alignment, gap, margin, no_fit */ }
+  pub struct PopupPlacement { /* sides in order, alignment, gap, margin, no_fit */ }
 
   #[non_exhaustive]
   pub struct Placed {
@@ -422,7 +422,7 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
       pub covers_anchor: bool,
   }
 
-  impl AnchoredPlacement {
+  impl PopupPlacement {
       /// The largest size the child may take, before a side is known.
       pub fn limit(&self, anchor: Rect, area: Rect, direction: TextDirection) -> Size;
       pub fn place(

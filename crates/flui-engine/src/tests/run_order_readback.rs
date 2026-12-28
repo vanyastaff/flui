@@ -348,7 +348,7 @@ fn rows_of_mixed_content_draw_each_kind_once() {
     assert_eq!(calls[0], calls[1], "two rows and six take the same calls");
 }
 
-/// Rows of a shadow, a card, a circle and a gradient on a page draw each kind
+/// Rows of a shadow, a card with a circle, which is a rounded box as it is, and a gradient on a page draw each kind
 /// once, in no clip and in the viewport of a list, which cuts every one of them:
 /// the scissor is the draws' own and keeps no run of them apart. Where each row
 /// has a clip of its own, a shadow that reaches past it takes a call a row, and the other kinds
@@ -407,11 +407,11 @@ fn rows_under_a_viewport_clip_draw_each_kind_once() {
         drawn(&renderer, &scene).1
     };
     for (clipped, rows, want) in [
-        (Clipped::Nothing, 2, 5),
-        (Clipped::Nothing, 6, 5),
-        (Clipped::List, 2, 5),
-        (Clipped::List, 6, 5),
-        (Clipped::EachRow, 6, 4 + 6),
+        (Clipped::Nothing, 2, 4),
+        (Clipped::Nothing, 6, 4),
+        (Clipped::List, 2, 4),
+        (Clipped::List, 6, 4),
+        (Clipped::EachRow, 6, 3 + 6),
     ] {
         assert_eq!(
             calls(clipped, rows),

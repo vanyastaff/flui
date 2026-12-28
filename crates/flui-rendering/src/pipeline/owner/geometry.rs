@@ -33,6 +33,22 @@ impl PipelineOwner {
         Some((*state.constraints()?, state.geometry()?))
     }
 
+    /// Whether the layout or an intrinsic measure of `id`, or of a node under it, failed, and that
+    /// node was not laid out since. What its ancestors were laid out to counts it as the size it had
+    /// before, or as no size, so nothing that is to last is read from them.
+    ///
+    /// A failure that the next frame is asked to repair, a text context in use or a viewport offset
+    /// that changed, is not counted: it fails the frame.
+    ///
+    /// Costs nothing while no layout failed, and a walk to the root per failed node.
+    #[must_use]
+    pub fn layout_failed_within(&self, id: RenderId) -> bool {
+        self.layout_poison.failed().any(|failed| {
+            std::iter::successors(Some(failed), |&at| self.render_tree.parent(at))
+                .any(|at| at == id)
+        })
+    }
+
     /// The matrix mapping points in `descendant`'s local coordinate space into
     /// `ancestor`'s.
     ///

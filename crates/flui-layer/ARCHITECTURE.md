@@ -11,7 +11,7 @@ Citations below name symbols, not line numbers.
 
 | Layer | FLUI | Notes |
 |---|---|---|
-| `Layer` and its container behaviour | [`src/layer.rs`](src/layer.rs) `enum Layer` | Closed enum, 16 variants; no `Box<dyn Layer>` (decision 1). |
+| `Layer` and its container behaviour | [`src/layer.rs`](src/layer.rs) `enum Layer` | Closed enum, 17 variants; no `Box<dyn Layer>` (decision 1). |
 | `PictureLayer` | [`src/layer/picture.rs`](src/layer/picture.rs) | `Arc<DisplayList>`; the leaf of hand-authored `LayerTree` scenes (`SceneBuilder`, `Scene::new`, hot-reload scene plugins, and `testing` oracles; production paint writes `Chunk`s into `BoundaryContent`). |
 | `Effect` | [`src/layer/effect.rs`](src/layer/effect.rs) | Every layer but a picture: what `ContentBuilder::push_effect` takes, so an effect of a content never draws; what a content draws is a `Chunk`. |
 | `OffsetLayer` (and the `offset` field on `ImageFilterLayer`, `TransformLayer`, `OpacityLayer`) | `offset.rs`, and an `offset` field on `image_filter.rs`, `opacity.rs`, `leader.rs` | Translation is a per-variant field; the shared query is `Layer::local_translation` (decision 3). |
@@ -20,6 +20,7 @@ Citations below name symbols, not line numbers.
 | `LayerLink`, `LeaderLayer`, `FollowerLayer`, `LeaderClip` | [`src/link.rs`](src/link.rs) `LayerLink`; `SceneVersion::follower_transform` resolves a follower (`src/scene/geometry/followers.rs`), and `resolve_follower_transform` over a hand-built tree (`src/tree/follower.rs`, feature `testing`) is its oracle; `leader.rs`; `follower.rs` | The leader index lives on the tree, not on the link (decision 2); the anchor math lives on the follower layer (decision 4). |
 | `AnnotatedRegionLayer` | `annotated_region.rs` | Carries an `AnnotationValue`; written by `RenderAnnotatedRegion`, read by `SceneVersion::find_annotation`, whose oracle over a hand-built tree is `LayerTree::find_annotations` (`src/tree/annotations.rs`, feature `testing`); see [Producers](#producers). |
 | `MeshSurfaceLayer` | `mesh_surface.rs` | Its subtree is the live surface a 3D mesh shows (ADR-0438): nothing under it draws into the parent; the engine records it into an offscreen keyed by its `MeshSurfaceId`, which the bound material of a later `Scene3d` samples. Its reach and damage are its `viewport` (the scene view's box), and an annotation lookup does not descend into it. |
+| `PopupLayer` | `popup.rs` | Its subtree is the page of a popup of the window (ADR-0536 §5), shown on the popup's own surface: nothing under it is drawn, bounds, damages or answers an annotation lookup in the window. The engine steps over the subtree in the window's frame and draws it alone in the frame of a `Scene::of_popup`, which no host asks for yet. |
 | `MotionTrack`, `TransformTrack`, `TrackTime`, `TrackCadence` | [`src/track.rs`](src/track.rs), `src/track/spring.rs`, `src/track/bezier.rs` | An animation as a pure function of time, carried by `TransformLayer::tracked` and `OpacityLayer::tracked` (decision 10). |
 | `SceneBuilder` push/pop, `build` to a `Scene` | [`src/compositor/builder.rs`](src/compositor/builder.rs) `SceneBuilder` | Hand-authored scenes only; the production frame is a scene patch (decision 5). |
 | `Scene` | [`src/scene.rs`](src/scene.rs) `Scene` | One `SceneVersion`; `Scene::new` converts a hand-built `LayerTree` (decision 6). |
@@ -122,10 +123,12 @@ crate has no error type. The builder's typed `push_*`/`add_*` are
 one-line conveniences over `push(impl Into<Layer>)` / `add(..)`; a variant without one is reached
 through `push(SomeLayer::new(..))`.
 
-### 6. `Scene` holds one version; a hand-built tree becomes one
+### 6. `Scene` holds one version and what it is seen from; a hand-built tree becomes one
 
-A `Scene` holds a retained `SceneVersion`, which the engine walks in place; it adds one fact over
-the version: no `&mut` path back. A frame's paint publishes its version (`Scene::from_version`). A
+A `Scene` holds a retained `SceneVersion`, which the engine walks in place, and the surface it is seen
+from: the window, or a popup of it (`Scene::of_popup`), whose surface shows that popup's page alone, at
+the scale and corner its `PopupView` gives (ADR-0536 §5). It adds no `&mut` path back to the version. A
+frame's paint publishes its version (`Scene::from_version`). A
 scene authored by hand (a hot-reload plugin's image, an example, a GPU readback test) is built as a
 `LayerTree` and converted when the scene is made: `Scene::new` runs `SceneVersion::from_tree`,
 one node holding the tree, each picture without children a chunk of its recording and every other
@@ -167,8 +170,8 @@ which pairs the layer with the previous tree's (every tree's `LayerId`s are fres
 the frozen tree once with an explicit stack, recording per stamp its token, its placement (the
 accumulated transform and the effect layers above it, compared with `Layer::same_effect`) and its
 own region in surface pixels (its subtree minus nested boundaries' subtrees, from each picture's
-`DisplayList::damage_extent` and each shader mask's whole bounds, mapped with its isotropic shadow spread scaled by the transform's
-largest stretch, and clipped; content under an image filter or a perspective transform takes the
+`DisplayList::damage_extent` and each shader mask's whole bounds, mapped
+and clipped; content under an image filter or a perspective transform takes the
 clip). A changed token or placement damages the old and new regions, as does a kept boundary whose
 paint order changed relative to the other kept ones (those outside a longest increasing run of
 their previous order), an added or removed boundary its one region; external texture draws (through
@@ -179,7 +182,7 @@ reaches past its content (`GroupComposite::reaches_past_its_content`) damages al
 over every effect's `read_closure` (`src/damage/closure.rs`, ADR-0304 §6) with `close_over`: a
 backdrop filter reads its bounds grown by the kernel's reach in every tile mode, since it addresses its
 tile mode at the edge of that read (the kernel the renderer draws under the transform,
-`ImageFilter::device_sigma` and `device_radius`, and `BlurAxis::reach` of it for a blur) and
+`ImageFilter::device_sigma` and `device_radius`, and `BlurKernel::reach` of it for a blur) and
 writes its bounds; a foreground image filter with a kernel, a program or a transform stage reads and
 writes its children's extents moved and grown the same way (`FilterReads::Near`); one that holds a blur
 whose tile mode is not `Decal`, which smears or tiles its input across all its clips show, reads and
@@ -280,9 +283,8 @@ reaches draws nothing and never shadows it), and one whose transform changed dam
 under both. Both chains of a follower stop at the lowest common ancestor of it and its leader, as
 `SceneVersion::follower_transform` walks them, so nested followers cost their unshared chains. A picture
 effect changes its display list's damage extent. A subtree carries, beside its local
-bounds, how far a blur in it reaches (the renderer blurs as wide on both axes as the chain stretches
-the longer one, so a map that scales the axes apart grows the bounds by the rest) and
-a kernel in device pixels. How far a filter reaches is in the bounds, as the lengths of its own space a
+bounds, a kernel in device pixels. How far a shadow or a mask blurs is in the bounds, since a map above
+carries it with the draw (ADR-0545 §3). So is how far a filter reaches, as the lengths of its own space a
 map above it scales with them (`ImageFilter::local_reach`, ADR-0447 §6), so a scale that changes above a
 boundary republishes nothing below it; the kernel holds only the device pixels a kernel is rounded up
 by and those a moving translation carries, the maximum of the children's and a sum along a chain. A
@@ -295,15 +297,17 @@ them. A scope's footprint folds only its effects and slots, in one pass in paint
 the effects open around the entry it reads, each effect starting from its direct chunks' union; a
 clip over
 filters with a kernel bounds their scope by the clip. Any other clip keeps what a pixel shows of the
-scope in it (`cut_by`), by the map from it to the surface that the fold knows, with the scope first grown
-to all its blur reaches under that map and the blur spent at the cut: what the two share
-where that map keeps the sides of a rect upright, grown by a pixel's reach there where it turns, the
-strip of the clip within a pixel's reach of the scope where they share nothing, and the whole clip
-under a perspective, since an anti-aliased edge shows
-content in a pixel the two share ([ADR-0304](../../docs/adr/ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) §4).
-Of what a clip cut in a stored bound, which no chain above is known for, the strip nearest to it stands
-for a clip that cut everything away, however far, and the whole clip for one that cuts a blur or
-stands under a turn ([ADR-0517](../../docs/adr/ADR-0517-a-stored-bound-holds-under-any-upright-scale-above-its-node-and-a-blurs-reach-is-kept-beside-it.md)).
+scope in it (`cut_by`), since an anti-aliased edge shows content in a pixel the two share: the box they
+share, or where they share none the strip of the clip nearest to the scope
+([ADR-0304](../../docs/adr/ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) §4).
+A pixel a map turns stands beside that by a part of itself, which the scope carries in device pixels
+beside its box (`Scope::turned`), each map it crosses adding its own, and the footprint adds with the
+kernel. So one rule serves a bound that is stored, which no chain above is known for, and one read
+through a chain that is. A known chain says two things more: the scope is first grown to all its blur
+reaches under the map to the surface and the blur is spent at the cut, and content no pixel spans to from
+the clip is cut away. A stored bound keeps the strip however far the content is, and the whole clip where
+it cuts a blur ([ADR-0517](../../docs/adr/ADR-0517-a-stored-bound-holds-under-any-upright-scale-above-its-node-and-a-blurs-reach-is-kept-beside-it.md)).
+Under a perspective, or a motion track that turns, a clip is kept whole.
 A node's foreground filter inputs are read
 only once the damage meets its subtree footprint, in one fold; until then only the content's
 closure entries are visited, never its other chunks. A surface
@@ -436,11 +440,12 @@ overlay, by `flui-runtime`:
 
 - `scope_layer` and `clip_layer` turn a recorded `FragmentScope` or `PaintClip` into `Opacity`,
   `ClipRect`, `ClipRRect`, `ClipSuperellipse`, `ClipPath`, `ShaderMask`, `BackdropFilter`,
-  `AnnotatedRegion`, `Leader`, `Follower` and `MeshSurface`. `ClipSuperellipse` comes from
+  `AnnotatedRegion`, `Leader`, `Follower`, `MeshSurface` and `Popup`. `ClipSuperellipse` comes from
   `PaintClip::RSuperellipse`, which `RenderClipRSuperellipse` (`flui-objects`, behind the
   `ClipRSuperellipse` widget) records; `AnnotatedRegion` comes from `PaintContext::with_annotated_region`,
   which `RenderAnnotatedRegion` calls; `MeshSurface` comes from `PaintContext::with_mesh_surface`,
-  which `RenderScene3dView` (`flui-objects`) calls around its surface child;
+  which `RenderScene3dView` (`flui-objects`) calls around its surface child; `Popup` comes from
+  `PaintContext::with_popup`, which `RenderPopup` (`flui-objects`) calls around its page;
 - a node's `PaintOpacity` and an opacity scope become an `Opacity` layer that holds their `GroupComposite`
   whole: its alpha, its mode and whether it is isolated (`RenderBlendGroup` and `RenderMask` in
   `flui-objects` state the last two);

@@ -293,7 +293,8 @@ fn show_the_page(text: &TextContextHandle, scene: &mut SceneHost) -> (PipelineOw
 
 /// What takes a page away leaves the context no more of its texts than it keeps for a page that
 /// comes back: the frame without it, which measures nothing, a frame whose layout fails, one whose
-/// layout fails while it settles before the frame, and the end of its pipeline, which no frame
+/// layout fails while it settles before the frame, the end of its pipeline, and the freeing of what
+/// was taken away (ADR-0541), which no frame
 /// follows.
 #[test]
 fn a_page_taken_away_leaves_the_context_its_bound_of_texts() {
@@ -315,6 +316,20 @@ fn a_page_taken_away_leaves_the_context_its_bound_of_texts() {
     let (owner, _) = show_the_page(&text, &mut SceneHost::new());
     drop(owner);
     left("the end of its pipeline");
+
+    let (owner, page) = show_the_page(&text, &mut SceneHost::new());
+    let pipeline = PipelineCell::new(owner);
+    let removed = pipeline.remove_render_object(page);
+    assert_eq!(idle(&text), 0, "what waits to be freed holds them");
+    let count = |nodes| std::num::NonZeroUsize::new(nodes).expect("not zero");
+    let failed = &mut |kind, _| panic!("the destructor of {kind} fails");
+    assert_eq!(
+        pipeline.free_retired(count(removed - 1), failed),
+        removed - 1
+    );
+    assert_eq!(pipeline.free_retired(count(1), failed), 1);
+    assert_eq!(pipeline.retired_count(), 0);
+    left("the freeing of the last of it");
 
     type Failing = fn(&PipelineCell) -> bool;
     let failing: [(&str, Failing); 2] = [
@@ -961,10 +976,10 @@ fn rejected_text_layout_is_fallible_through_queries_and_frames() {
 
 fn numeric_sizing_commits_every_measurement_before_reentrant_wake() {
     use flui_foundation::RenderId;
+    use flui_foundation::sync::CrossThreadMutex;
     use flui_objects::RenderConstrainedBox;
     use flui_painting::TextSizing;
     use flui_rendering::PipelineCell;
-    use parking_lot::Mutex;
     use std::cell::RefCell;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::{
@@ -1021,7 +1036,7 @@ fn numeric_sizing_commits_every_measurement_before_reentrant_wake() {
             })
         };
         let initial = cell.with_mut(widths);
-        let observed = Arc::new(Mutex::new(None));
+        let observed = Arc::new(CrossThreadMutex::new(None));
         let seen = Arc::clone(&observed);
         let healthy_wakes = Arc::new(AtomicUsize::new(0));
         let successor_wakes = Arc::clone(&healthy_wakes);

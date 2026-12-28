@@ -1,6 +1,8 @@
 error[E0080]: evaluation panicked: a storage name must be at most 64 bytes
  --> tests/compile_fail/storage_name_refuses_a_long_name.rs:6:31
   |
+3 |   fn main() {
+...
 6 |       const LONG: StorageName = StorageName::from_static(
   |  _______________________________^
 7 | |         "a1234567890123456789012345678901234567890123456789012345678901234",
@@ -10,6 +12,9 @@ error[E0080]: evaluation panicked: a storage name must be at most 64 bytes
 note: inside `StorageName::from_static`
  --> src/storage.rs
   |
+  | impl StorageName {
+...
+  |     pub const fn from_static(name: &'static str) -> Self {
   |         Self::checked(name, Scope::Roaming)
   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 note: inside `StorageName::checked`
@@ -20,5 +25,9 @@ note: inside `StorageName::checked`
   |
  ::: src/storage.rs
   |
+  | impl StorageName {
+...
+  |     const fn checked(name: &'static str, scope: Scope) -> Self {
+  |         if let Err(reason) = validate(name.as_bytes()) {
   |             panic!("{}", reason);
   |             -------------------- in this macro invocation

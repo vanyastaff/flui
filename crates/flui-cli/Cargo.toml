@@ -124,8 +124,6 @@ which = { workspace = true }
 getrandom = { workspace = true }
 interprocess = { workspace = true }
 flui-protocol = { workspace = true, features = ["page", "schemars", "serde"] }
-# `flui drive`: the flags of a method are read off the schema of its parameters.
-schemars = { workspace = true }
 # `flui record --native`: the native recording files a driver's trace writes too, by the
 # driver's one writer.
 flui-driver = { workspace = true, features = ["mcp"] }

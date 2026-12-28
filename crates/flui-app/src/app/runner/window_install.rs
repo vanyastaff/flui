@@ -261,6 +261,11 @@ impl WindowInstall {
         use super::owner_dispatch::RuntimeEvent;
 
         let dispatcher = self.dispatcher();
+        let raster_of_popups = raster.clone();
+        let address = dispatcher.address;
+        WindowRoutes::of(&**self.window.native()).route_popup_surface(move |popup, change| {
+            raster_of_popups.change_popup(address, popup, change);
+        });
         WindowRoutes::of(&**self.window.native()).route_surface_changed(move |change| {
             let available = change == flui_platform::SurfaceChange::Rebuild;
             if raster.set_surface(dispatcher.address, available) {
@@ -339,10 +344,32 @@ impl WindowInstall {
 
         let window = Rc::clone(self.window.native());
         let dispatcher = self.dispatcher();
+        let location_dispatcher = self.dispatcher();
+        let gesture_dispatcher = self.dispatcher();
         WindowRoutes::of(&*window).route_back_requested(move || {
             let _ = dispatch_platform_ui_runtime(
                 dispatcher,
                 RuntimeTask::Event(RuntimeEvent::SystemBack),
+            );
+        });
+        WindowRoutes::of(&*window).route_location_requested(move |location| {
+            let _ = dispatch_platform_ui_runtime(
+                location_dispatcher,
+                RuntimeTask::Event(RuntimeEvent::SystemLocation(location)),
+            );
+        });
+        WindowRoutes::of(&*window).route_back_gesture(move |event| {
+            let _ = dispatch_platform_ui_runtime(
+                gesture_dispatcher,
+                RuntimeTask::Event(RuntimeEvent::BackGesture(event)),
+            );
+        });
+        WindowRoutes::of(&*window).route_popup(move |id, event| {
+            // A refused delivery means the presentation is gone, and its
+            // popups with it.
+            let _ = dispatch_platform_ui_runtime(
+                dispatcher,
+                RuntimeTask::Event(RuntimeEvent::Popup(id, event)),
             );
         });
         // Bound to this host's owner now, so a late change after a replacement

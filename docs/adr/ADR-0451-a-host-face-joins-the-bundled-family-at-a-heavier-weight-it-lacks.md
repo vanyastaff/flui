@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-15)
 - **Date:** 2026-12-15
+- **Revised:** 2026-12-25 (a joining face needs a face of its width and style in the family, since a host Bold Italic took Regular italic text; a weight twice in one collection file is left out)
 - **Supersedes:** [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md)
   §7's bullet "No host copy of a held family, and no host icon face" and
   [ADR-0397](ADR-0397-an-icon-face-is-in-a-binary-only-where-a-package-or-the-application-asks-for-it.md)
@@ -56,11 +57,15 @@ A host font feed reads each source that names a family the collection holds when
 (under `Registration::TrialRead`, every source) on a scratch collection, and registers it only
 when every face it holds joins. A face of a family the collection does not hold joins as before. A
 face of a held family joins when every face of that family holds the bytes of a text face this
-build embeds (the bundled Roboto), the face is SemiBold (600) or heavier, and no face of the family
-has its width, style and weight (fontique's `Attributes`; a variable face is read at its default
-instance). A family with a face the application registered is closed, and so are the embedded
+build embeds (the bundled Roboto), the face is SemiBold (600) or heavier, a face of the family has
+its width and style, and no face of the family has its width, style and weight (fontique's
+`Attributes`; a variable face is read at its default instance). fontique matches width and style
+before weight, so a face of a width or style the family lacks would serve every request of it: a
+host Bold Italic would paint Regular italic text bold.
+A family with a face the application registered is closed, and so are the embedded
 icon families, held or not (ADR-0397 §2). A face that joins adds its attributes to its family's,
-so a second host copy of the same weight is left out. Font matching then picks the host face for
+so a second host copy of the same weight, from another file or from the same collection file, is
+left out. Font matching then picks the host face for
 SemiBold and heavier, and synthetic bold fires only where no host face joined.
 
 ### Consequences

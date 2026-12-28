@@ -25,7 +25,7 @@
 //! - **New dimensions** while the rows read them forget every answer.
 //!
 //! Nothing else sets the count: not the element's item count, which this object ignores, and not
-//! the walk, which requests a row that has no child and never hears that it has none. A
+//! the walk, which wants a row that has no child and never hears that it has none. A
 //! pinned row outside the band is laid out at its own answer, asked once and held beside the
 //! index, whose offsets a pin moves none of (ADR-0265 §2).
 //!
@@ -50,7 +50,6 @@ mod indentation;
 mod reveal;
 mod roster;
 
-use std::collections::BTreeSet;
 use std::fmt;
 use std::ops::Range;
 use std::rc::Rc;
@@ -63,6 +62,7 @@ use flui_rendering::{
     RenderUpdateImpact,
     constraints::{SliverConstraints, SliverGeometry, grid_child_paint_offset},
     context::{PaintContext, SliverHitTestContext, SliverLayoutContext},
+    lazy::{IndexBand, LazyDemand},
     parent_data::SliverMultiBoxAdaptorParentData,
     pipeline::LocalRenderInvalidationHandle,
     traits::RenderSliver,
@@ -70,14 +70,15 @@ use flui_rendering::{
 };
 
 use self::reveal::{RevealMap, RevealedRows, RowPlace};
+use super::announced_set::AnnouncedSet;
 use super::answer_settlement::{AnswerSettlement, Settled};
 use super::item_extent::{ExtentAnswers, ItemExtentDimensions};
-use super::logical_slot_map::LogicalSlotMap;
+use super::key_slots::KeySlots;
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::Placed;
 use super::virtualized_band::{
-    AuthoredExtents, BandExtents, BandRows, band_geometry, constraints_to_scroll_window,
-    walk_virtualizer_band,
+    AuthoredExtents, BandExtents, BandRows, WalkedBand, band_geometry,
+    constraints_to_scroll_window, walk_virtualizer_band,
 };
 use crate::animation_sample::AnimationSample;
 use crate::shown::{PartsBuilder, SliverParts};
@@ -170,7 +171,7 @@ impl BandRows for RowsFrame<'_> {
 /// A lazy list of the visible rows of a tree (see the module documentation).
 ///
 /// The element tree builds the children: `SliverAdaptorElement<RenderTreeSliver>` in
-/// `flui-view` services the build requests this object emits for the absent rows of its band
+/// `flui-view` builds the absent rows of its band, which the object names in its demand,
 /// and evicts the children outside the band it retains.
 pub struct RenderTreeSliver {
     /// The revision handed over last: the count's one source.
@@ -188,15 +189,15 @@ pub struct RenderTreeSliver {
     laid_reveals: Vec<(Range<usize>, f64)>,
     /// Where the samples are subscribed while the object is attached.
     handle: Option<LocalRenderInvalidationHandle>,
-    collection: Option<flui_semantics::SemanticsCollection>,
-    collection_label: Option<std::sync::Arc<str>>,
+    /// What the children are announced as.
+    announced: AnnouncedSet,
 
     /// The dimensions the stored answers were asked under; `None` before the first layout.
     dimensions: Option<ItemExtentDimensions>,
     /// The offset index: one entry per row of `laid`.
     virtualizer: Virtualizer,
     /// Logical → dense-slot map rebuilt on every pass; a field to reuse the allocation.
-    logical_to_slot: LogicalSlotMap,
+    slots: KeySlots<usize>,
     /// What the changes of the rows owe the viewport, and the answers of pinned rows outside
     /// the band.
     settlement: AnswerSettlement,
@@ -205,7 +206,9 @@ pub struct RenderTreeSliver {
     shown: SliverParts,
     warned_unbounded: Option<usize>,
     placed: Vec<Placed>,
-    pinned: PinnedChildren,
+    pinned: PinnedChildren<usize>,
+    /// The items the last layout keeps built, and the absent ones it wants.
+    demand: LazyDemand<usize>,
 }
 
 impl RenderTreeSliver {
@@ -221,16 +224,16 @@ impl RenderTreeSliver {
             reveals: Vec::new(),
             laid_reveals: Vec::new(),
             handle: None,
-            collection: None,
-            collection_label: None,
+            announced: AnnouncedSet::of_items(flui_semantics::SemanticsCollectionKind::Tree),
             dimensions: None,
             virtualizer: Virtualizer::new(len, FIRST_ESTIMATE),
-            logical_to_slot: LogicalSlotMap::new(),
+            slots: KeySlots::new(),
             settlement: AnswerSettlement::new(),
             shown: SliverParts::new(),
             warned_unbounded: None,
             placed: Vec::new(),
             pinned: PinnedChildren::default(),
+            demand: LazyDemand::new(),
         }
     }
 
@@ -444,28 +447,36 @@ impl RenderTreeSliver {
         &mut self,
         label: Option<&std::sync::Arc<str>>,
     ) -> RenderUpdateImpact {
-        if self.collection_label.as_ref() == label {
-            return RenderUpdateImpact::NONE;
-        }
-        self.collection_label = label.cloned();
-        RenderUpdateImpact::SEMANTICS
+        self.announced.set_label(label)
     }
 
-    /// Declares the accessible member count of the tree node. `None` declares an unknown total.
-    pub fn set_semantic_set_size(&mut self, count: Option<usize>) -> RenderUpdateImpact {
-        use flui_semantics::{SemanticsCollection, SemanticsCollectionKind};
-        let collection = SemanticsCollection::new(SemanticsCollectionKind::Tree, count);
-        if self.collection == Some(collection) {
-            return RenderUpdateImpact::NONE;
-        }
-        self.collection = Some(collection);
-        RenderUpdateImpact::SEMANTICS
+    /// Declares how many members the set of this sliver's children has, in place of the count of its
+    /// items. `None` declares no set: the sliver has no node, and one above it says what the
+    /// children are.
+    pub fn set_semantic_set(
+        &mut self,
+        set: Option<flui_semantics::SetSize>,
+    ) -> flui_rendering::RenderUpdateImpact {
+        self.announced.declare(set)
     }
 
-    /// The logical indices of pinned residents outside the band: each is laid out after the
+    /// The indices of the pinned residents outside the band, ascending: each is laid out after the
     /// band where its row lies, adds nothing to the geometry or the anchor, and is announced.
-    pub fn set_pinned_indices(&mut self, pinned: &BTreeSet<usize>) -> RenderUpdateImpact {
-        self.pinned.set(pinned)
+    pub fn set_pinned(&mut self, indices: &[usize]) -> RenderUpdateImpact {
+        self.pinned.set(indices)
+    }
+
+    /// What the last layout asked of the host that builds this sliver's children. It is the
+    /// host's to read: a second reader takes the host's keys, and the next layout names them
+    /// again.
+    pub fn demand_mut(&mut self) -> &mut LazyDemand<usize> {
+        &mut self.demand
+    }
+
+    /// What the last layout asked of the host, to read: the region it keeps.
+    #[must_use]
+    pub const fn demand(&self) -> &LazyDemand<usize> {
+        &self.demand
     }
 
     /// Marks the answers stale when the dimensions changed and `rows` read them.
@@ -539,26 +550,26 @@ impl RenderTreeSliver {
         // The walk measures its own moves in the index's coordinates; the settlement measures
         // them on the rows as laid out instead, below.
         let mut index_moves = 0.0;
-        let (_, cache_first, cache_last) = walk_virtualizer_band(
+        let mut demand = ctx.demand_pass(&mut self.demand);
+        let WalkedBand { band, shown, .. } = walk_virtualizer_band(
             &mut self.virtualizer,
-            &mut self.logical_to_slot,
+            &mut self.slots,
             &mut item_count,
             &mut index_moves,
             &mut self.warned_unbounded,
             &constraints,
             ctx,
             &extents,
-            &mut |logical_i, _dense_count, _box_constraints, ctx| {
-                ctx.request_child_build(logical_i)
-            },
+            &mut |index| demand.want(index),
             &mut self.placed,
         )?;
 
         let map = RevealMap::new(&fractions, &self.virtualizer);
+        let indentation = self.indentation;
         let geometry = band_geometry(&constraints, map.total(&self.virtualizer));
         for child in &self.placed {
             let place = map.row(&self.virtualizer, child.logical);
-            let cross = self.cross_offset(&*rows, child.logical, &constraints);
+            let cross = cross_offset(indentation, &*rows, child.logical, &constraints);
             if let Some(data) = ctx.child_parent_data_mut(child.slot) {
                 data.layout_offset = place.start;
             }
@@ -576,45 +587,43 @@ impl RenderTreeSliver {
         // beside the index, never at the estimate (ADR-0265 §2).
         let outside_band = self
             .pinned
-            .indices()
+            .keys()
             .iter()
             .copied()
-            .filter(|index| !(cache_first..cache_last).contains(index));
+            .filter(|index| !band.contains(index));
         self.settlement
             .ask_pinned(&self.virtualizer, &answers, &dimensions, outside_band)?;
         let row_count = rows.len();
         let virtualizer = &self.virtualizer;
         let settlement = &self.settlement;
-        let indentation = self.indentation;
-        self.pinned
-            .lay_out(cache_first..cache_last, ctx, &mut pass, |index| {
-                (index < row_count).then(|| {
-                    let place = map.row(virtualizer, index);
-                    let extent = settlement.pinned_extent(virtualizer, index);
-                    let inset = indentation.inset(rows.depth(index), constraints.cross_axis_extent);
-                    let cross = if constraints.cross_axis_direction.is_reversed() {
-                        0.0
-                    } else {
-                        inset
-                    };
-                    PinnedPlace {
-                        constraints: constraints.as_box_constraints(
-                            extent,
-                            extent,
-                            Some((constraints.cross_axis_extent - inset).max(0.0)),
-                        ),
-                        layout_offset: place.start,
-                        paint_offset: grid_child_paint_offset(
-                            &constraints,
-                            &geometry,
-                            place.start,
-                            extent,
-                            cross,
-                        ),
-                    }
-                })
-            })?;
-        ctx.emit_retain_band(cache_first, cache_last);
+        self.pinned.lay_out(band.clone(), ctx, &mut pass, |index| {
+            (index < row_count).then(|| {
+                let place = map.row(virtualizer, index);
+                let extent = settlement.pinned_extent(virtualizer, index);
+                let inset = indentation.inset(rows.depth(index), constraints.cross_axis_extent);
+                let cross = if constraints.cross_axis_direction.is_reversed() {
+                    0.0
+                } else {
+                    inset
+                };
+                PinnedPlace {
+                    constraints: constraints.as_box_constraints(
+                        extent,
+                        extent,
+                        Some((constraints.cross_axis_extent - inset).max(0.0)),
+                    ),
+                    layout_offset: place.start,
+                    paint_offset: grid_child_paint_offset(
+                        &constraints,
+                        &geometry,
+                        place.start,
+                        extent,
+                        cross,
+                    ),
+                }
+            })
+        })?;
+        ctx.retain(demand, IndexBand::new(band).showing(shown));
 
         // Nothing fails past this point. What the walk's answers moved the shown row leaves on
         // the geometry, and the viewport lays the rows out again at the corrected offset.
@@ -631,21 +640,20 @@ impl RenderTreeSliver {
         };
         Ok((geometry, pass))
     }
+}
 
-    /// Where row `index` starts across the axis: after its inset, or at the leading edge when
-    /// the cross axis runs backward, where the inset is on the far side.
-    fn cross_offset(
-        &self,
-        rows: &dyn TreeRowDelegate,
-        index: usize,
-        constraints: &SliverConstraints,
-    ) -> f64 {
-        if constraints.cross_axis_direction.is_reversed() {
-            0.0
-        } else {
-            self.indentation
-                .inset(rows.depth(index), constraints.cross_axis_extent)
-        }
+/// Where row `index` starts across the axis: after its inset, or at the leading edge when the
+/// cross axis runs backward, where the inset is on the far side.
+fn cross_offset(
+    indentation: TreeIndentation,
+    rows: &dyn TreeRowDelegate,
+    index: usize,
+    constraints: &SliverConstraints,
+) -> f64 {
+    if constraints.cross_axis_direction.is_reversed() {
+        0.0
+    } else {
+        indentation.inset(rows.depth(index), constraints.cross_axis_extent)
     }
 }
 
@@ -723,13 +731,7 @@ impl RenderSliver for RenderTreeSliver {
         &self,
         config: &mut flui_semantics::SemanticsConfiguration,
     ) {
-        use flui_semantics::{SemanticsCollection, SemanticsCollectionKind};
-        config.set_lazy_collection(self.collection.unwrap_or_else(|| {
-            SemanticsCollection::new(SemanticsCollectionKind::Tree, Some(self.rows.len()))
-        }));
-        if let Some(label) = &self.collection_label {
-            config.set_label(label.as_ref());
-        }
+        self.announced.describe(self.rows.len(), config);
     }
 
     fn perform_layout(

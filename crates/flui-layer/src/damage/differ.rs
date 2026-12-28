@@ -341,6 +341,8 @@ impl Frame {
 
             match layer {
                 Layer::Transform(transform) => ctx.transform *= transform.transform().flattened(),
+                // On a surface of its own, and nothing of this one (ADR-0536 §5).
+                Layer::Popup(_) => continue,
                 Layer::Follower(_) => {
                     // Placed at composite time against its leader, which may
                     // sit in another boundary: nothing here vouches for where
@@ -450,7 +452,7 @@ impl Frame {
                 // whole rect, not just the children's ink.
                 Layer::ShaderMask(mask) => {
                     clipped = false;
-                    Some(DamageExtent::rect(mask.bounds()))
+                    Some(DamageExtent::Bounded(mask.bounds()))
                 }
                 // Such a group composites over all its clips allow, and every pixel of it can
                 // change.
@@ -470,7 +472,7 @@ impl Frame {
                 Layer::BackdropFilter(backdrop) => {
                     clipped = false;
                     self.closures.push_effect(layer, &ctx.transform, Rect::ZERO);
-                    Some(DamageExtent::rect(backdrop.bounds()))
+                    Some(DamageExtent::Bounded(backdrop.bounds()))
                 }
                 _ => None,
             };
@@ -481,7 +483,7 @@ impl Frame {
             {
                 let input = match extent {
                     DamageExtent::Unbounded => allowed(ctx.clip, full),
-                    DamageExtent::Bounded { .. } => landed(extent, &ctx.transform)
+                    DamageExtent::Bounded(_) => landed(extent, &ctx.transform)
                         .filter(Rect::is_finite)
                         .unwrap_or(full),
                 };
@@ -697,16 +699,10 @@ fn allowed(clip: Option<Rect<f64>>, full: Rect<f64>) -> Rect<f64> {
 }
 
 /// The rect of the surface `extent` reaches under `transform`, the pixels that show the cut it may
-/// be at an edge of included. `None` where it bounds none.
+/// be at an edge of included ([`ToSurface::turned`]). `None` where it bounds none.
 fn landed(extent: DamageExtent, transform: &Matrix4) -> Option<Rect<f64>> {
-    let extent = match extent {
-        DamageExtent::Bounded { rect, spread } => DamageExtent::Bounded {
-            rect: ToSurface::of(transform).reached(rect),
-            spread,
-        },
-        DamageExtent::Unbounded => extent,
-    };
-    extent.transformed(transform).covering_rect()
+    let rect = extent.transformed(transform).covering_rect()?;
+    Some(rect.expand(ToSurface::of(transform).turned(0.0)))
 }
 
 /// `extent` in surface pixels under `ctx`, clipped to the surface and, when
@@ -718,7 +714,7 @@ fn place(extent: DamageExtent, ctx: &Ctx, full: Rect<f64>, clipped: bool) -> Opt
         (Reach::Within(bound), _) if clipped => bound.unwrap_or(full),
         (Reach::Within(_), _) => full,
         (Reach::Exact, DamageExtent::Unbounded) => clip.unwrap_or(full),
-        (Reach::Exact, DamageExtent::Bounded { .. }) => {
+        (Reach::Exact, DamageExtent::Bounded(_)) => {
             // The walk marked a projective transform `Within` above, so the
             // mapped extent is bounded here.
             let mapped = landed(extent, &ctx.transform).unwrap_or(full);

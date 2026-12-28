@@ -15,6 +15,7 @@
 use std::any::{Any, TypeId};
 
 use flui_foundation::ElementId;
+use flui_foundation::panic::FirstPanic;
 use smallvec::SmallVec;
 
 use crate::view::FieldSet;
@@ -337,6 +338,16 @@ impl Publication {
             && let Some(provider) = provider
         {
             owner.inherited_dependencies.release_provider(provider);
+        }
+    }
+
+    /// Drops the values, each on its own: one whose destructor panics leaves the rest to drop
+    /// outside its unwind.
+    pub(crate) fn retire(&mut self, failure: &mut FirstPanic) {
+        if let Some(values) = std::mem::take(self).values {
+            for slot in values.slots {
+                failure.retire(slot);
+            }
         }
     }
 }

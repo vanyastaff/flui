@@ -2,8 +2,8 @@
 
 use std::any::TypeId;
 
-use flui_foundation::Single;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
+use flui_foundation::{PopupId, Single};
 use flui_interaction::events::PointerKind;
 use flui_painting::paint::Clip;
 use flui_semantics::SemanticsConfiguration;
@@ -118,11 +118,15 @@ macro_rules! answers_of_both_protocols {
         }
 
         fn is_repaint_boundary(&self) -> bool {
-            T::HOOKS.boundary.is_some()
+            T::HOOKS.boundary.is_some() || T::HOOKS.popup.is_some()
         }
 
         fn is_paint_anchor(&self) -> bool {
-            matches!(T::HOOKS.boundary, Some(Boundary::PaintAnchor))
+            T::HOOKS.popup.is_some() || matches!(T::HOOKS.boundary, Some(Boundary::PaintAnchor))
+        }
+
+        fn popup(&self) -> Option<PopupId> {
+            T::HOOKS.popup.map(|popup| popup(self.configuration()))
         }
 
         fn joins_hits_below(&self) -> bool {
@@ -174,7 +178,7 @@ macro_rules! answers_of_both_protocols {
         }
 
         fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
-            self.mount(handle.id());
+            self.mount(handle);
         }
 
         fn detach(&mut self) {
@@ -342,6 +346,13 @@ impl<T: Render<Children = Through>> RenderObject<SliverProtocol> for Mounted<T> 
                 "a render object with a `clip`, a `hit_shape`, a `hit_self` or a `hit_area` hook, or \
                  that `asks_child_outside_size`, stands in a box tree alone: a sliver is hit in \
                  its hit test extent"
+            );
+        }
+        const {
+            assert!(
+                T::HOOKS.popup.is_none(),
+                "a render object with a `popup` hook stands in a box tree alone: a popup's surface \
+                 shows a box"
             );
         }
         let mut ctx = SliverHitTestContext::<Single, SliverPhysicalParentData>::new(

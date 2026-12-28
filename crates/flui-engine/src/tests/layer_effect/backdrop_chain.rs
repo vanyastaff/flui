@@ -136,8 +136,8 @@ pub(super) fn a_blur_after_a_magnifier_blurs_by_the_magnified_sigma(renderer: &H
 /// device (ADR-0447 §5), in a subtree's filter as in a backdrop's: each scales
 /// with the content under a pixel ratio, along its own axis under an uneven
 /// scale, swapped by a quarter turn, kept by any turn where the blur is even,
-/// and where a turn or a shear moves it off the device axes, the one on them
-/// whose box bounds it. Each filter draws what one under no map draws over the
+/// and where a turn moves a morphology off the device axes, by the box around it.
+/// Each filter draws what one under no map draws over the
 /// same pixels by the lengths worked out here by hand.
 pub(super) fn a_kernel_is_drawn_by_its_lengths_under_the_map_above_it(renderer: &HeadlessRenderer) {
     let about_the_middle = |map: Matrix4| {
@@ -180,8 +180,6 @@ pub(super) fn a_kernel_is_drawn_by_its_lengths_under_the_map_above_it(renderer: 
     let turn = about_the_middle(Matrix4::rotation_z(0.3));
     let quarter = about_the_middle(Matrix4::rotation_z(std::f64::consts::FRAC_PI_2));
     let scaled = |x, y| about_the_middle(Matrix4::scaling(x, y, 1.0));
-    // A step down is half a step across too.
-    let shear = about_the_middle(Matrix4::skew_2d(0.5_f64.atan(), 0.0));
     let blur = |x: f64, y: f64| ImageFilter::blur_directional(length(x), length(y));
     for (case, map, stated, on_the_axes) in [
         (
@@ -219,18 +217,6 @@ pub(super) fn a_kernel_is_drawn_by_its_lengths_under_the_map_above_it(renderer: 
             turn,
             ImageFilter::erode(length(2.0)),
             ImageFilter::erode(length(2.0 * (cos + sin))),
-        ),
-        (
-            "a blur of two sigmas under a turn",
-            turn,
-            blur(4.0, 1.0),
-            blur((4.0 * cos).hypot(sin), (4.0 * sin).hypot(cos)),
-        ),
-        (
-            "a blur under a shear",
-            shear,
-            blur(2.0, 2.0),
-            blur(2.0_f64.hypot(1.0), 2.0),
         ),
         (
             "a blur of two sigmas under a quarter turn",

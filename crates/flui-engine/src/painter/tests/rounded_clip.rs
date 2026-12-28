@@ -867,12 +867,11 @@ fn a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it() {
 /// A rounded clip cuts a draw of each kind the pass that tests depth has a
 /// pipeline for, over a page of four opaque quarters that lets the segment take
 /// that pass: the page shows in the corner of the card, and the card beside it. A
-/// gradient, a circle and a shadow have no pipeline there that reads a slot, so
+/// gradient and a shadow have no pipeline there that reads a slot, so
 /// they keep the segment out of it.
 ///
-/// Red-check: with a gradient admitted under a slot (`is_compact_run`) or a
-/// circle that names one (`is_compact_circle`), its card keeps its corners, and
-/// so do the first two with the slot left unread in `rect_rounded_z.wgsl`.
+/// Red-check: with a gradient admitted under a slot (`is_compact_run`), its card keeps
+/// its corners, and so do the first three with the slot left unread in `rect_rounded_z.wgsl`.
 #[test]
 fn a_rounded_clip_cuts_each_kind_of_draw_over_an_opaque_page() {
     use flui_foundation::geometry::Point;
@@ -892,7 +891,7 @@ fn a_rounded_clip_cuts_each_kind_of_draw_over_an_opaque_page() {
         ("a rounded box", true, |painter, card, red| {
             painter.draw_rrect(RRect::from_rect_circular(card, 1.0), &red);
         }),
-        ("a circle", false, |painter, _, red| {
+        ("a circle", true, |painter, _, red| {
             painter.draw_circle(Point::new(32.0, 32.0), 40.0, &red);
         }),
         ("a gradient", false, |painter, card, red| {
@@ -1438,6 +1437,7 @@ fn a_group_cut_by_a_clip_keeps_its_content_in_place() {
             painter.save_layer_with_image_filter(ImageFilterSpec::Blur {
                 sigma_x: 2.0,
                 sigma_y: 2.0,
+                correlation: 0.0,
                 tile_mode: TileMode::Decal,
             });
             pattern(painter);

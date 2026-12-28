@@ -11,65 +11,35 @@
 //! coverage mask is read for it (`run_clip`): their scissor holds the
 //! rectangles that leave whole pixels, and the slot they name in the clip table
 //! one other shape among them. Compact rounded and glyph instances carry both.
-//! A circle, a gradient and a shadow draw once a scissor, and under no slot.
+//! A gradient and a shadow draw once a scissor, and under no slot.
 
 use std::ops::Range;
 
-use super::{
-    DrawRun, DrawSegment, GpuResources, ScissorRect, clip_stretch, run_clip::run_clip,
-    scissor_texels,
-};
-use flui_foundation::MemoryHolderKind;
+use super::{DrawRun, DrawSegment, ScissorRect, clip_stretch, run_clip::run_clip, scissor_texels};
 
 use crate::{
-    pipelines::runs::EarlyZPipeline,
+    device::samples::Samples,
+    pipelines::{runs::EarlyZPipeline, unit_quad::EARLY_Z_DEPTH},
     pixel_space::{AttachmentOrigin, TexelRect},
     record::{
         clip_chain::ClipForm,
         command_ir::{RecordedRun, spans_within},
         effects::LinearGradientInstance,
         instancing::{
-            CircleInstance, CompactCircleInstance, CompactGlyphInstance, CompactOpaqueRectInstance,
-            CompactRoundedRectInstance, GlyphInstance, GlyphPageKind, RectInstance, ShadowInstance,
-            pack_texel_scissor,
+            CompactGlyphInstance, CompactOpaqueRectInstance, CompactRoundedRectInstance,
+            GlyphInstance, GlyphPageKind, RectInstance, ShadowInstance, pack_texel_scissor,
         },
     },
     replay::{GpuReplay, ReplayContext, quad},
-    resources::{
-        glyph_atlas::GlyphBindings,
-        memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
-        uniform_pool::RingBlock,
-    },
+    resources::{glyph_atlas::GlyphBindings, uniform_pool::RingBlock},
 };
 
-struct DepthAttachment {
-    _texture: wgpu::Texture,
-    view: wgpu::TextureView,
-    /// The draw that last depth-tested against it.
-    last_used: DrawTick,
-}
-
-/// The bytes of a single-sample `Depth32Float` attachment of `size`: early-Z
-/// never runs in a four-sample pass (ADR-0454 §3).
-fn depth_bytes((width, height): (u32, u32)) -> u64 {
-    u64::from(width.max(1)) * u64::from(height.max(1)) * 4
-}
-
-/// Scratch arenas and 2-slot `Depth32Float` attachment LRU owned by
-/// [`super::GpuReplay`] for Painter's-Order Early-Z passes (ADR-0427 §3).
-///
-/// The attachments are a transient holder of the memory ledger (ADR-0461):
-/// an attachment is charged while it sits in the LRU, after the prepared
-/// admission of the segment that made it has retired.
+/// Scratch arenas owned by [`super::GpuReplay`] for Painter's-Order Early-Z
+/// passes (ADR-0427 §3). The depth a pass tests against is one of the
+/// attachments the painter's passes take in turn (ADR-0542 §2).
 pub(crate) struct EarlyZState {
-    depth_textures: crate::resources::small_lru::SmallLru<(u32, u32), DepthAttachment, 2>,
-    now: DrawTick,
-    /// The attachments dropped since the last report, which work already
-    /// submitted may still read.
-    dropped: DroppedBytes,
     opaque_rects: Vec<CompactOpaqueRectInstance>,
     rounded_rects: Vec<CompactRoundedRectInstance>,
-    circles: Vec<CompactCircleInstance>,
     glyphs: Vec<CompactGlyphInstance>,
     linear_gradients: Vec<LinearGradientInstance>,
     shadows: Vec<ShadowInstance>,
@@ -82,12 +52,8 @@ pub(crate) struct EarlyZState {
 impl EarlyZState {
     pub(crate) fn new() -> Self {
         Self {
-            depth_textures: crate::resources::small_lru::SmallLru::new(),
-            now: DrawTick::default(),
-            dropped: DroppedBytes::default(),
             opaque_rects: Vec::new(),
             rounded_rects: Vec::new(),
-            circles: Vec::new(),
             glyphs: Vec::new(),
             linear_gradients: Vec::new(),
             shadows: Vec::new(),
@@ -97,15 +63,12 @@ impl EarlyZState {
         }
     }
 
-    /// Lets the scratch arenas' room go; the attachments leave through the
-    /// memory ledger.
+    /// Lets the scratch arenas' room go.
     pub(crate) fn release_scratch(&mut self) {
         self.opaque_rects.clear();
         self.opaque_rects.shrink_to_fit();
         self.rounded_rects.clear();
         self.rounded_rects.shrink_to_fit();
-        self.circles.clear();
-        self.circles.shrink_to_fit();
         self.glyphs.clear();
         self.glyphs.shrink_to_fit();
         self.linear_gradients.clear();
@@ -120,85 +83,9 @@ impl EarlyZState {
         self.draws.clear();
         self.opaque_rects.clear();
         self.rounded_rects.clear();
-        self.circles.clear();
         self.glyphs.clear();
         self.linear_gradients.clear();
         self.shadows.clear();
-    }
-
-    fn acquire_depth_view(
-        &mut self,
-        viewport_size: (u32, u32),
-        device: &wgpu::Device,
-        resources: &mut GpuResources,
-    ) -> Option<wgpu::TextureView> {
-        let (vp_w, vp_h) = viewport_size;
-        let now = self.now;
-        // A new attachment in a full LRU pushes the least recently used one
-        // out: its bytes are what the held total lost beyond the new one.
-        let held = self.depth_bytes();
-        let missing = !self
-            .depth_textures
-            .iter()
-            .any(|(size, _)| *size == viewport_size);
-        let view = self
-            .depth_textures
-            .try_get_or_insert_with(
-                &viewport_size,
-                || viewport_size,
-                || -> Result<DepthAttachment, ()> {
-                    if resources
-                        .reserve_prepared(crate::device::domain::PreparedCost::objects(2))
-                        .is_err()
-                    {
-                        // Tight prepared budget cannot admit a depth attachment: fall
-                        // back cleanly to the non-depth ordered path before reserving
-                        // gradient stop slots or uploading any compact vertex buffers.
-                        return Err(());
-                    }
-                    resources.count_texture_creation();
-                    let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
-                        label: Some("Early-Z Depth Buffer"),
-                        size: wgpu::Extent3d {
-                            width: vp_w.max(1),
-                            height: vp_h.max(1),
-                            depth_or_array_layers: 1,
-                        },
-                        mip_level_count: 1,
-                        sample_count: 1,
-                        dimension: wgpu::TextureDimension::D2,
-                        format: wgpu::TextureFormat::Depth32Float,
-                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                        view_formats: &[],
-                        texture_binding_view_dimension: None,
-                    });
-                    let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
-                    Ok(DepthAttachment {
-                        _texture: depth_tex,
-                        view: depth_view,
-                        last_used: now,
-                    })
-                },
-            )
-            .ok()
-            .map(|att| {
-                att.last_used = now;
-                att.view.clone()
-            });
-        if missing && view.is_some() {
-            let pushed_out = held
-                .saturating_add(depth_bytes(viewport_size))
-                .saturating_sub(self.depth_bytes());
-            self.dropped.add(MemoryClass::Transient, pushed_out);
-        }
-        view
-    }
-
-    fn depth_bytes(&self) -> u64 {
-        self.depth_textures
-            .iter()
-            .map(|(size, _)| depth_bytes(*size))
-            .sum()
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -213,16 +100,11 @@ impl EarlyZState {
     }
 
     /// Whether an early-Z pass since this state was made, or since a critical
-    /// reclaim, drew a box through the compact rounded shader
-    /// (`rect_rounded_z.wgsl`) and a circle through the compact circle shader
-    /// (`circle_compact_z.wgsl`): each pass clears its arenas and keeps their
-    /// capacity.
+    /// reclaim, drew a box or a circle through the compact rounded shader
+    /// (`rect_rounded_z.wgsl`): each pass clears its arena and keeps its capacity.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn compact_shapes_drawn(&self) -> (bool, bool) {
-        (
-            self.rounded_rects.capacity() > 0,
-            self.circles.capacity() > 0,
-        )
+    pub(crate) fn compact_box_drawn(&self) -> bool {
+        self.rounded_rects.capacity() > 0
     }
 
     /// Whether an early-Z pass drew a glyph through the compact glyph shader
@@ -236,7 +118,6 @@ impl EarlyZState {
     pub(crate) fn retained_scratch_capacity(&self) -> usize {
         self.opaque_rects.capacity()
             + self.rounded_rects.capacity()
-            + self.circles.capacity()
             + self.glyphs.capacity()
             + self.linear_gradients.capacity()
             + self.shadows.capacity()
@@ -282,22 +163,10 @@ fn is_compact_glyph(glyph: &GlyphInstance) -> bool {
                 .is_some_and(|page| page.kind() != GlyphPageKind::Msdf))
 }
 
-fn is_compact_circle(inst: &CircleInstance) -> bool {
-    inst.clip_id == 0
-        && inst.transform[1] == 0.0
-        && inst.transform[2] == 0.0
-        && inst.transform[0] > 0.0
-        && inst.transform[3] > 0.0
-        && (inst.center_radius[2] * (inst.transform[0] - inst.transform[3])).abs() <= 1e-3
-        && inst.center_radius[0] == 0.0
-        && inst.center_radius[1] == 0.0
-}
-
 /// The compact instances a draw takes, and the pipeline that goes with them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Batch {
     Rounded,
-    Circle,
     Glyph,
     LinearGradient,
     Shadow,
@@ -376,10 +245,6 @@ fn is_compact_run(segment: &DrawSegment, run: &DrawRun, clip: ClipForm) -> bool 
         DrawRun::Glyph(range) => segment.glyph_batch.instances[range.clone()]
             .iter()
             .all(is_compact_glyph),
-        // One that names a slot is not compact.
-        DrawRun::Circle(range) => segment.circle_batch.instances[range.clone()]
-            .iter()
-            .all(is_compact_circle),
         DrawRun::Shadow(_) | DrawRun::LinearGradient(_) => clip != ClipForm::Slot,
         _ => false,
     }
@@ -494,37 +359,6 @@ impl EarlyZState {
                     let glyphs = glyphs.map(|glyph| (glyph.clip_id, glyph.dst_rect));
                     add_stretches(&mut self.draws, (Batch::Glyph, whole), slots, first, glyphs);
                 }
-                DrawRun::Circle(range) => {
-                    let depth_z = next_depth();
-                    for (piece, region) in spans_within(&segment.circle_scissors, range.clone()) {
-                        let Some(scissor) = texels(region.scissor) else {
-                            continue;
-                        };
-                        let first = self.circles.len() as u32;
-                        self.circles
-                            .extend(segment.circle_batch.instances[piece].iter().map(|circle| {
-                                CompactCircleInstance {
-                                    center_radius_z: [
-                                        circle.transform_translate[0],
-                                        circle.transform_translate[1],
-                                        circle.center_radius[2] * circle.transform[0],
-                                        depth_z,
-                                    ],
-                                    color: circle.color,
-                                }
-                            }));
-                        let instances = first..self.circles.len() as u32;
-                        add_draw(
-                            &mut self.draws,
-                            BatchDraw {
-                                batch: Batch::Circle,
-                                instances,
-                                slots: false,
-                                scissor,
-                            },
-                        );
-                    }
-                }
                 DrawRun::LinearGradient(_) => {
                     let depth_z = next_depth();
                     for (piece, span) in segment.gradient_spans(run) {
@@ -615,11 +449,21 @@ impl GpuReplay {
         }
 
         self.prepare_viewport_binding(ctx.device, ctx.pipelines, ctx.resources)?;
-        let Some(depth_view) = self
-            .early_z
-            .acquire_depth_view(size, ctx.device, ctx.resources)
-        else {
-            return Ok(false);
+        // A refused depth leaves the segment to the ordered route, before a
+        // gradient stop slot is reserved or an instance uploaded.
+        let taken = ctx
+            .resources
+            .take_spare_attachment(size, EARLY_Z_DEPTH, Samples::One);
+        let depth_view = match taken {
+            Ok(depth) => depth,
+            Err(refused) => {
+                tracing::debug!(
+                    requested = refused.requested,
+                    limit = refused.limit,
+                    "the memory ledger's hard limit refused the depth of an early-Z pass"
+                );
+                return Ok(false);
+            }
         };
         let (stop_binding, base_stop) = if segment.linear_gradient_batch.is_empty() {
             (None, 0)
@@ -669,7 +513,6 @@ impl GpuReplay {
             "Early-Z Rounded Rects",
             bytemuck::cast_slice(&state.rounded_rects),
         );
-        let circles = upload("Early-Z Circles", bytemuck::cast_slice(&state.circles));
         let glyphs = upload("Early-Z Glyphs", bytemuck::cast_slice(&state.glyphs));
         let gradients = upload(
             "Early-Z Linear Gradients",
@@ -734,10 +577,6 @@ impl GpuReplay {
                         }
                         &rounded
                     }
-                    Batch::Circle => {
-                        pass.set_pipeline(pipelines.early_z(device, EarlyZPipeline::Circle));
-                        &circles
-                    }
                     Batch::Glyph => {
                         let Some(atlas) = self.glyph_bindings.as_ref().map(GlyphBindings::group)
                         else {
@@ -783,46 +622,11 @@ impl GpuReplay {
             }
             let mesh = match draw.batch {
                 Batch::Rounded | Batch::LinearGradient => self.quads.of_box(),
-                Batch::Circle | Batch::Glyph | Batch::Shadow => quad::QUAD,
+                Batch::Glyph | Batch::Shadow => quad::QUAD,
             };
             pass.draw_indexed(mesh, 0, draw.instances.clone());
         }
         Ok(true)
-    }
-}
-
-impl MemoryHolder for EarlyZState {
-    fn report(&mut self, report: &mut HolderReport<'_>) {
-        let bytes = self.depth_bytes();
-        let kind = MemoryHolderKind::DepthAttachments;
-        report.held(kind, MemoryClass::Transient, bytes);
-        report.dropped(kind, &mut self.dropped);
-    }
-
-    fn begin_draw(&mut self, now: DrawTick) {
-        self.now = now;
-    }
-
-    fn oldest(&self, class: MemoryClass, now: DrawTick) -> Option<DrawTick> {
-        if class != MemoryClass::Transient {
-            return None;
-        }
-        self.depth_textures
-            .iter()
-            .map(|(_, att)| att.last_used)
-            .filter(|tick| *tick < now)
-            .min()
-    }
-
-    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, _need: u64) -> Evicted {
-        if class != MemoryClass::Transient {
-            return Evicted::default();
-        }
-        let held = self.depth_bytes();
-        self.depth_textures.retain(|_, att| att.last_used >= before);
-        let bytes = held - self.depth_bytes();
-        self.dropped.add(MemoryClass::Transient, bytes);
-        Evicted { bytes }
     }
 }
 
@@ -932,109 +736,20 @@ mod tests {
 
 #[cfg(all(test, feature = "testing"))]
 mod early_z_state_tests {
-    use super::{EarlyZState, depth_bytes};
-    use crate::{
-        device::domain::{DeviceDomain, PreparedCost, PreparedIrLimits, SubmissionSerial},
-        resources::GpuResources,
-        resources::memory::{MemoryHolder, MemoryLedger, evict_to},
-    };
-
-    /// An attachment in the LRU keeps its charge after the prepared
-    /// admission of the segment that made it retires, and the ledger's
-    /// order releases it only once a later draw no longer uses it.
-    #[test]
-    fn an_early_z_attachment_stays_charged_while_it_sits_in_its_lru() {
-        let (device, queue) = crate::tests::support::noop_device_and_queue();
-        let domain = DeviceDomain::new(std::sync::Arc::clone(&device), queue);
-        let mut resources = GpuResources::new(domain);
-        let mut ledger = MemoryLedger::default();
-        let mut state = EarlyZState::new();
-        state.begin_draw(ledger.tick());
-
-        let _ = state
-            .acquire_depth_view((16, 8), &device, &mut resources)
-            .expect("the depth attachment is admitted");
-        drop(resources.take_prepared_permits());
-        assert_eq!(
-            ledger.measure(&mut [&mut state]).transient,
-            depth_bytes((16, 8)),
-            "the attachment is counted while the LRU keeps it"
-        );
-
-        let _ = evict_to(&mut ledger, &mut [&mut state], 0);
-        assert_eq!(
-            ledger.measure(&mut [&mut state]).transient,
-            depth_bytes((16, 8)),
-            "the draw that used it keeps it"
-        );
-        ledger.advance_tick();
-        state.begin_draw(ledger.tick());
-        let _ = evict_to(&mut ledger, &mut [&mut state], 0);
-        assert!(state.depth_textures.is_empty());
-        let done = SubmissionSerial::default();
-        ledger.sweep(done, done);
-        assert_eq!(ledger.measure(&mut [&mut state]).transient, 0);
-    }
+    use super::EarlyZState;
 
     #[test]
-    fn early_z_state_caches_two_depth_sizes_refuses_over_budget_and_reclaims_arenas() {
-        let (device, queue) = crate::tests::support::noop_device_and_queue();
-        let domain = DeviceDomain::with_limits(
-            std::sync::Arc::clone(&device),
-            queue,
-            PreparedIrLimits {
-                // Two objects per attachment: the 4x4 and 8x8 fit, a
-                // third does not.
-                cost: PreparedCost::objects(4),
-                submissions: 16,
-                frame_submissions: 16,
-            },
-        );
-        let mut resources = GpuResources::new(domain);
+    fn a_reclaim_lets_the_arenas_go() {
         let mut state = EarlyZState::new();
-
-        let view_4x4 = state
-            .acquire_depth_view((4, 4), &device, &mut resources)
-            .expect("4x4 depth attachment fits quota");
-        let view_8x8 = state
-            .acquire_depth_view((8, 8), &device, &mut resources)
-            .expect("8x8 depth attachment fits quota");
-        assert_eq!(
-            state.acquire_depth_view((4, 4), &device, &mut resources),
-            Some(view_4x4),
-            "2-slot LRU reuses 4x4 without recharging quota"
-        );
-        assert!(
-            state
-                .acquire_depth_view((16, 16), &device, &mut resources)
-                .is_none(),
-            "over-quota depth allocation falls back without panicking"
-        );
-        assert_eq!(
-            state.acquire_depth_view((8, 8), &device, &mut resources),
-            Some(view_8x8),
-            "refused insertion leaves existing LRU entries intact"
-        );
-
         state.opaque_rects.reserve(16);
         state.rounded_rects.reserve(16);
-        state.circles.reserve(16);
         state.glyphs.reserve(16);
         state.linear_gradients.reserve(16);
         state.shadows.reserve(16);
         state.draws.reserve(16);
+        assert!(state.retained_scratch_capacity() >= 6 * 16);
 
         state.release_scratch();
-        assert!(
-            !state.depth_textures.is_empty(),
-            "the ledger owns the attachments"
-        );
-        assert_eq!(state.opaque_rects.capacity(), 0);
-        assert_eq!(state.rounded_rects.capacity(), 0);
-        assert_eq!(state.circles.capacity(), 0);
-        assert_eq!(state.glyphs.capacity(), 0);
-        assert_eq!(state.linear_gradients.capacity(), 0);
-        assert_eq!(state.shadows.capacity(), 0);
-        assert_eq!(state.draws.capacity(), 0);
+        assert_eq!(state.retained_scratch_capacity(), 0);
     }
 }

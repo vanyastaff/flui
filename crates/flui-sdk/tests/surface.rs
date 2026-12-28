@@ -79,9 +79,9 @@ mod measured {
     };
     use flui_sdk::geometry::{EdgeInsets as _, RRect as _, Radius as _};
     use flui_sdk::hooks::{
-        LayerTree as _, PAINT_PANIC_REPORT_BOUND as _, PaintPanic as _, PaintPanicSite as _,
-        PluginFrameError as _, PluginPipeline as _, Scene as _, SceneError as _,
-        TakenPaintPanics as _, TextContextHandle as _,
+        DestructorPanic as _, LayerTree as _, PAINT_PANIC_REPORT_BOUND as _, PaintPanic as _,
+        PaintPanicSite as _, PluginFrameError as _, PluginPipeline as _, Scene as _,
+        SceneError as _, TakenPaintPanics as _, TextContextHandle as _,
     };
     use flui_sdk::interaction::{
         ArenaMembership as _, BeginContactError as _, CancelOutcome as _, CompositionBranch as _,
@@ -129,7 +129,7 @@ mod measured {
     };
     use flui_sdk::painting::typography::{
         DecorationThickness as _, TextDecoration as _, TextDecorationLines as _,
-        TextDecorationStyle as _,
+        TextDecorationSkipInk as _, TextDecorationStyle as _,
     };
     use flui_sdk::painting::typography::{FontWeight as _, TextStyle as _};
     use flui_sdk::painting::{Canvas as _, DrawOp as _};
@@ -452,6 +452,9 @@ fn the_re_exports_are_the_facades_types() {
     let _: fn(
         flui::painting::typography::TextDecorationStyle,
     ) -> flui_sdk::painting::typography::TextDecorationStyle = |x| x;
+    let _: fn(
+        flui::painting::typography::TextDecorationSkipInk,
+    ) -> flui_sdk::painting::typography::TextDecorationSkipInk = |x| x;
     let _: fn(
         flui::painting::typography::DecorationThickness,
     ) -> flui_sdk::painting::typography::DecorationThickness = |x| x;
@@ -840,6 +843,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_semantics::Toggled;",
         "pub use flui_view::*;",
         "pub use flui_widgets as widgets;",
+        "pub use plugin_pipeline::DestructorPanic;",
         "pub use plugin_pipeline::PluginFrameError;",
         "pub use plugin_pipeline::PluginPipeline;",
     ];

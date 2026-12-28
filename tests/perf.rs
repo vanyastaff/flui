@@ -19,7 +19,8 @@
 //! screen that grows with its rows, in its own 1280×800 window; the module
 //! `dashboard_startup` holds its start and its frame with nothing to do,
 //! `dashboard_linear` its interactions whose work grows with its rows by what
-//! they do, and `dashboard_flat` those whose work should not grow with them.
+//! they do, and `dashboard_flat` those whose work should not grow with them. The module `lazy_table`
+//! holds the steps over a table that builds the rows in view.
 //!
 //! The counts are held to one file per scenario in `perf/baseline/` as
 //! `FLUI_PERF_BASELINE` says; `flui_testing::perf::BLESS_COMMAND` and
@@ -66,6 +67,8 @@ mod dashboard_flat;
 mod dashboard_linear;
 #[path = "perf/dashboard_startup.rs"]
 mod dashboard_startup;
+#[path = "perf/lazy_table.rs"]
+mod lazy_table;
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
@@ -137,6 +140,12 @@ const SCENARIOS: &[&str] = &[
     "dashboard_startup_1000",
     "dashboard_startup_300",
     "dashboard_startup_3000",
+    "lazy_table_filter_300",
+    "lazy_table_filter_3000",
+    "lazy_table_returns_300",
+    "lazy_table_returns_3000",
+    "lazy_table_scroll_300",
+    "lazy_table_scroll_3000",
 ];
 
 /// The window the application's own rows run it in (the fixture's `testing.rs`,

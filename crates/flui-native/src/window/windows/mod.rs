@@ -43,6 +43,7 @@
 //! - `visibility`: what hides it from the screen while it is shown;
 //! - `frames`: when a window's frame is asked for and when it starts;
 //! - `live_resize`: how a step of the user's drag draws its size;
+//! - `popups`: its popups, each in an owned window of its own (ADR-0536);
 //! - `layers`: the `DirectComposition` tree that shows the renderer's swap
 //!   chains in the window, one at a time (ADR-0500);
 //! - `close`: how a window ends, its retirement and the destruction or keep
@@ -103,6 +104,8 @@ mod live_resize;
 pub(crate) mod occlusion;
 #[cfg(windows)]
 mod pixel_icon;
+#[cfg(windows)]
+pub(crate) mod popups;
 #[cfg(windows)]
 pub(crate) mod proc;
 #[cfg(any(windows, test))]

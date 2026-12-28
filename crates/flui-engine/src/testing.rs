@@ -68,7 +68,7 @@ pub fn measure_warm_render_graph<R>(
     use crate::graph::FrameGraph;
     use crate::pixel_space::AttachmentOrigin;
     use crate::record::command_ir::{ChainStep, ImageFilterPass, MorphOp};
-    use crate::replay::path_shadow::ShadowTile;
+    use crate::record::stage_geometry::ShadowTile;
     use crate::resources::texture_pool::{MAX_IDLE, TexturePool};
     use flui_foundation::geometry::Rect;
 
@@ -78,6 +78,7 @@ pub fn measure_warm_render_graph<R>(
         ImageFilterPass::Blur {
             sigma_x: 4.0,
             sigma_y: 4.0,
+            correlation: 0.0,
             tile_mode: flui_painting::paint::TileMode::Decal,
         },
         ImageFilterPass::Morph {
@@ -98,14 +99,17 @@ pub fn measure_warm_render_graph<R>(
     let attachment = (AttachmentOrigin::ROOT, (256, 256));
     let tile = ShadowTile::plan(
         Rect::from_ltrb(20.0, 20.0, 60.0, 60.0),
-        [4.0, 4.0],
+        flui_painting::paint::ImageFilter::device_sigma(
+            [flui_painting::paint::FilterLength::new(4.0); 2],
+            &flui_foundation::geometry::Matrix4::IDENTITY,
+        ),
         [0.0, 2.0],
         Rect::from_ltrb(0.0, 0.0, 256.0, 256.0),
         8192,
     );
 
     let mut step = || {
-        let mut builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192, &mut pool);
+        let mut builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192);
         let target = builder.import_attachment("target");
         let input = builder.filter_input((128, 128));
         let _ = builder.shadow_tile(tile, attachment, input.texture());
@@ -113,7 +117,7 @@ pub fn measure_warm_render_graph<R>(
         let content = builder.filter_input((96, 96));
         let _ = builder.layer_chain(content, &layer_filters, (96, 96), target);
         frame.finish(&mut pool).expect("valid frame graph");
-        frame.release(&mut pool);
+        frame.release();
     };
 
     step();
@@ -149,7 +153,7 @@ pub fn measure_warm_frame_graph_200_transients<R>(
     use crate::record::command_ir::{
         ChainStep, GammaDirection, ImageFilterPass, LayerFilter, MorphOp,
     };
-    use crate::replay::path_shadow::ShadowTile;
+    use crate::record::stage_geometry::ShadowTile;
     use crate::resources::texture_pool::{MAX_IDLE, TexturePool};
     use flui_foundation::geometry::Rect;
 
@@ -159,6 +163,7 @@ pub fn measure_warm_frame_graph_200_transients<R>(
         ImageFilterPass::Blur {
             sigma_x: 2.0,
             sigma_y: 2.0,
+            correlation: 0.0,
             tile_mode: flui_painting::paint::TileMode::Decal,
         },
         ImageFilterPass::Morph {
@@ -177,7 +182,10 @@ pub fn measure_warm_frame_graph_200_transients<R>(
     let attachment = (AttachmentOrigin::ROOT, (256, 256));
     let tile = ShadowTile::plan(
         Rect::from_ltrb(20.0, 20.0, 60.0, 60.0),
-        [4.0, 4.0],
+        flui_painting::paint::ImageFilter::device_sigma(
+            [flui_painting::paint::FilterLength::new(4.0); 2],
+            &flui_foundation::geometry::Matrix4::IDENTITY,
+        ),
         [0.0, 2.0],
         Rect::from_ltrb(0.0, 0.0, 256.0, 256.0),
         8192,
@@ -190,16 +198,15 @@ pub fn measure_warm_frame_graph_200_transients<R>(
         width: 64,
         height: 64,
         format: wgpu::TextureFormat::Rgba8Unorm,
-        sample_count: 1,
     };
 
     let mut warmed = false;
     let mut step = || {
         // 1. FrameGraph lowering + compile + materialize + release of 200 transients:
         //    30 * 6 (filter input + 2 blur + 2 morph + 1 matrix)
-        //  +  6 * 3 (nested path-shadow mask + across + down)
+        //  +  6 * 3 (nested path-shadow mask + two blurs)
         //  +  1 * 2 (layer content + 1 fused 4-stage color chain) = 200 transients.
-        let mut builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192, &mut frame_pool);
+        let mut builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192);
         let target = builder.import_attachment("target");
         for idx in 0..30 {
             let input = builder.filter_input((128, 128));
@@ -218,7 +225,7 @@ pub fn measure_warm_frame_graph_200_transients<R>(
             TRANSIENT_COUNT,
             "FrameGraph must schedule all 200 transient textures"
         );
-        frame.release(&mut frame_pool);
+        frame.release();
 
         // 2. Permuted 200-transient RenderGraph: `gcd(73, 200) == 1` visits all
         //    200 handles in non-monotonic order so `LivenessInterval::first_step`
@@ -250,7 +257,7 @@ pub fn measure_warm_frame_graph_200_transients<R>(
         assert_eq!(schedule.transients.len(), TRANSIENT_COUNT);
         permuted_bindings.materialize(textures, schedule, &mut permuted_pool);
         assert_eq!(permuted_bindings.physical_count(), 2);
-        permuted_bindings.release(&mut permuted_pool);
+        permuted_bindings.release();
 
         if warmed {
             assert_eq!(
@@ -394,7 +401,7 @@ pub fn record_scene_version(
     scene: &flui_layer::SceneVersion,
 ) -> crate::error::Result<()> {
     let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
-    let _ = crate::layers::walk::record_scene(
+    let _ = crate::layers::recorder::record_scene(
         scene,
         None,
         crate::record::cache::CachePolicy::Enabled,
@@ -431,7 +438,7 @@ pub fn record_scene_version_with_overlays(
         painter.arm_overlay_marks(overlays, surface);
     }
     let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
-    let _ = crate::layers::walk::record_scene(
+    let _ = crate::layers::recorder::record_scene(
         scene,
         None,
         crate::record::cache::CachePolicy::Bypass,
@@ -467,6 +474,7 @@ use flui_foundation::{
     ManualClock,
     geometry::DeviceSize,
     memory::MemoryPressureLevel,
+    panic::{CaughtPanic, catch},
     sync::{CrossThreadCondvar, CrossThreadMutex},
 };
 use flui_layer::{DamageRegion, Scene, TextureUpdates};
@@ -475,10 +483,11 @@ use flui_platform::{DisplayColor, SubpixelOrder};
 
 use crate::{
     FrameLatency, PendingSurface,
+    device::{DeviceRequestId, DeviceWaker},
     error::{Error, Result},
     executor::{
-        DeviceRequestId, DeviceWaker, FontReset, PresentOutcome, RasterBackend, ScopeEvent,
-        SlotConfig, SlotFrameWaker, SlotId, SlotTarget,
+        FontReset, PresentOutcome, RasterBackend, RedrawOwed, ScopeEvent, SlotConfig,
+        SlotFrameWaker, SlotId, SlotTarget,
     },
 };
 
@@ -657,6 +666,8 @@ struct Script {
     slow_renders: (usize, Duration),
     /// What the next resize waits on before it answers.
     resize_hold: Option<HeldCall>,
+    /// The hold of the next memory budget ([`ScriptedSlots::hold_next_memory_budget`]).
+    budget_hold: Option<HeldCall>,
     /// What each presented render reports as its raster counters.
     counters: Option<crate::frame::protocol::RasterCounters>,
     /// The fault the last render that panicked raised before it unwound.
@@ -673,6 +684,12 @@ struct Script {
     memory_budgets: Vec<Option<u64>>,
     /// What `present_grant` answers for every slot.
     present_grant: Option<flui_foundation::PresentGrant>,
+    /// What the next calls of `owes_redraw` answer, oldest first.
+    owes_redraw: VecDeque<Option<RedrawOwed>>,
+    /// Whether the next `owes_redraw` panics.
+    panic_in_owes_redraw: bool,
+    /// The panic the last render left an entry out for, not taken yet.
+    left_out_panic: Option<&'static str>,
     /// Whether the next `present_grant` panics.
     panic_in_present_grant: bool,
     /// Fragment programs currently registered on the backend, in order.
@@ -722,6 +739,22 @@ impl Script {
     }
 }
 
+/// The two ends of a held call: the backend's and the test's.
+fn hold_call() -> (HeldCall, CallHold) {
+    let (release, held) = std::sync::mpsc::channel();
+    let (began, started) = std::sync::mpsc::channel();
+    (
+        HeldCall {
+            began,
+            release: held,
+        },
+        CallHold {
+            _release: release,
+            started,
+        },
+    )
+}
+
 /// Wait out `hold`, if the call was held.
 fn wait_out(hold: Option<HeldCall>) {
     if let Some(HeldCall { began, release }) = hold {
@@ -732,7 +765,7 @@ fn wait_out(hold: Option<HeldCall>) {
     }
 }
 
-/// A call a [`ScriptedSlots`] backend holds (a render or a resize): it
+/// A call a [`ScriptedSlots`] backend holds (a render, a resize or a memory budget): it
 /// answers once this is released or dropped, so a raster thread stands for
 /// one that does not answer.
 #[derive(Debug)]
@@ -780,31 +813,25 @@ impl ScriptedSlots {
     /// Hold the next resize until the answer is released or dropped.
     #[must_use = "dropping the hold releases the resize at once"]
     pub fn hold_next_resize(&self) -> CallHold {
-        let (release, held) = std::sync::mpsc::channel();
-        let (began, started) = std::sync::mpsc::channel();
-        self.script.lock().resize_hold = Some(HeldCall {
-            began,
-            release: held,
-        });
-        CallHold {
-            _release: release,
-            started,
-        }
+        let (held, hold) = hold_call();
+        self.script.lock().resize_hold = Some(held);
+        hold
     }
 
     /// Hold the next render until the answer is released or dropped.
     #[must_use = "dropping the hold releases the render at once"]
     pub fn hold_next_render(&self) -> CallHold {
-        let (release, held) = std::sync::mpsc::channel();
-        let (began, started) = std::sync::mpsc::channel();
-        self.script.lock().render_hold = Some(HeldCall {
-            began,
-            release: held,
-        });
-        CallHold {
-            _release: release,
-            started,
-        }
+        let (held, hold) = hold_call();
+        self.script.lock().render_hold = Some(held);
+        hold
+    }
+
+    /// Hold the next memory budget until the answer is released or dropped.
+    #[must_use = "dropping the hold releases the call at once"]
+    pub fn hold_next_memory_budget(&self) -> CallHold {
+        let (held, hold) = hold_call();
+        self.script.lock().budget_hold = Some(held);
+        hold
     }
 
     /// Have each of the next `renders` renders take `time`, as a frame that
@@ -1102,6 +1129,33 @@ impl ScriptedSlots {
         self.script.lock().present_grant = grant;
     }
 
+    /// The next presented draws leave glyphs out of their images as `answers` says, oldest first;
+    /// each draw after them leaves out none.
+    pub fn leave_glyphs_out(&self, answers: impl IntoIterator<Item = bool>) {
+        let answers = answers
+            .into_iter()
+            .map(|left_out| left_out.then_some(RedrawOwed::Glyphs));
+        self.script.lock().owes_redraw.extend(answers);
+    }
+
+    /// The next presented draws leave `entries` display lists waiting to be tried again after a
+    /// panic, one fewer after each draw.
+    pub fn leave_entries_waiting(&self, entries: usize) {
+        let answers = std::iter::repeat_n(Some(RedrawOwed::Entries), entries);
+        self.script.lock().owes_redraw.extend(answers);
+    }
+
+    /// The next render leaves a display list out, whose recording panicked with `message`, and
+    /// answers what it is scripted to all the same.
+    pub fn leave_an_entry_out(&self, message: &'static str) {
+        self.script.lock().left_out_panic = Some(message);
+    }
+
+    /// The next `owes_redraw` panics.
+    pub fn panic_in_next_owes_redraw(&self) {
+        self.script.lock().panic_in_owes_redraw = true;
+    }
+
     /// The next `present_grant` panics.
     pub fn panic_in_next_present_grant(&self) {
         self.script.lock().panic_in_present_grant = true;
@@ -1357,6 +1411,23 @@ impl RasterBackend for ScriptedSlots {
         grant
     }
 
+    fn owes_redraw(&self, _slot: SlotId) -> Option<RedrawOwed> {
+        let (owes, panics) = {
+            let mut script = self.script.lock();
+            (
+                script.owes_redraw.pop_front().flatten(),
+                std::mem::take(&mut script.panic_in_owes_redraw),
+            )
+        };
+        assert!(!panics, "injected panic in owes_redraw");
+        owes
+    }
+
+    fn take_left_out_panic(&mut self, _slot: SlotId) -> Option<CaughtPanic> {
+        let message = self.script.lock().left_out_panic.take()?;
+        catch(|| std::panic::panic_any(message)).err()
+    }
+
     fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> Result<()> {
         let applied = AppliedTextures {
             slot,
@@ -1524,6 +1595,8 @@ impl RasterBackend for ScriptedSlots {
     }
 
     fn set_memory_budget(&mut self, budget: Option<u64>) {
+        let hold = self.script.lock().budget_hold.take();
+        wait_out(hold);
         self.script.lock().memory_budgets.push(budget);
     }
 
@@ -1653,7 +1726,9 @@ impl RasterBackend for ScriptedSlots {
             script.answered_requests.clear();
             drop(script);
             if !answered {
-                return Some(Err(Error::GpuUnavailable));
+                return Some(Err(Error::DeviceRequestRefused {
+                    cause: crate::error::DeviceRequestRefusal::NoRequestWaiting,
+                }));
             }
         }
         let takes = self.script.lock().rebuild_takes.clone();
@@ -2791,7 +2866,7 @@ impl<'a> ScriptedWindowSlot<'a> {
         self.renderer.with_testing_context(|context, _| {
             let outcome =
                 context.render(slot, stamp, scene, damage, flui_layer::TrackTime::REST)?;
-            context.collect_slot_timestamps(slot)?;
+            context.collect_slot_timestamps(slot);
             Ok(outcome)
         })
     }
@@ -2842,7 +2917,7 @@ impl<'a> ScriptedWindowSlot<'a> {
         let slot = self.slot;
         self.renderer
             .with_testing_context(|context, _| {
-                context.collect_slot_timestamps(slot)?;
+                context.collect_slot_timestamps(slot);
                 Ok(context.take_gpu_time(slot))
             })
             .expect("scripted window slot is idle")

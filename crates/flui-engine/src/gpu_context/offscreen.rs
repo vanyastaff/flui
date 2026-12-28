@@ -12,6 +12,7 @@ use crate::{
     executor::PresentOutcome,
     frame::{
         damage::FramePlan,
+        outcome::RedrawOwed,
         protocol::{
             FontSource, FrameMeasure, FrameProtocol, FrameSteps, FrameTarget, RasterCounters,
         },
@@ -105,6 +106,11 @@ impl OffscreenSlot {
         self.frame.counters()
     }
 
+    /// What the image the slot drew last lacks that its next frame may draw.
+    pub(crate) const fn owes_redraw(&self) -> Option<RedrawOwed> {
+        self.frame.owes_redraw()
+    }
+
     /// Marks a full repaint owed after a late browser WebGPU error-scope
     /// answer reports a fault for an already settled frame (ADR-0460 §1, §3).
     pub(crate) fn reset_after_late_fault(&mut self) {
@@ -163,7 +169,7 @@ impl OffscreenSlot {
             scene,
             // The texture keeps alpha: a transparent background reads as
             // alpha 0 (ADR-0469 §2).
-            clear: ClearColor::offscreen(scene.version().background()),
+            clear: ClearColor::offscreen(scene.background()),
         };
         let (_, owed) = self.frame.run(
             FramePlan::Direct,

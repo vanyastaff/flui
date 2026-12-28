@@ -60,14 +60,18 @@ impl ImageSourceFilter {
                 value.mode = crate::shaders::blend_mode_number(blend_mode);
             }
             ColorFilter::Matrix(matrix) => {
-                let matrix = matrix.values();
                 value.kind = 1;
-                for row in 0..4 {
-                    for column in 0..4 {
-                        value.matrix[column][row] = matrix[row * 5 + column];
-                    }
-                    value.offset[row] = matrix[row * 5 + 4];
-                }
+                Self::set_matrix(&mut value, &matrix);
+            }
+            ColorFilter::ModeThenMatrix {
+                color,
+                blend_mode,
+                matrix,
+            } => {
+                value.color = color.to_rgba_f32_array();
+                value.mode = crate::shaders::blend_mode_number(blend_mode);
+                value.kind = 4;
+                Self::set_matrix(&mut value, &matrix);
             }
             ColorFilter::SrgbToLinearGamma => {
                 value.kind = 2;
@@ -78,6 +82,20 @@ impl ImageSourceFilter {
             }
         }
         Self(value)
+    }
+
+    /// Writes `matrix` into the uniform's column-major matrix and its offset column.
+    fn set_matrix(
+        value: &mut generated::image_source_filter_layout::ImageSourceFilter,
+        matrix: &flui_painting::paint::ColorMatrix,
+    ) {
+        let matrix = matrix.values();
+        for row in 0..4 {
+            for column in 0..4 {
+                value.matrix[column][row] = matrix[row * 5 + column];
+            }
+            value.offset[row] = matrix[row * 5 + 4];
+        }
     }
 
     /// Combines an interpolated premultiplied image sample (the source) with

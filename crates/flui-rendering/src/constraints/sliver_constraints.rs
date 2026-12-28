@@ -42,7 +42,7 @@ use crate::view::ScrollDirection;
 /// - Matches typical display pixel precision (sub-pixel rendering is rare)
 /// - Avoids cache thrashing from floating-point rounding errors
 /// - Maintains sufficient precision for accurate layout
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 pub struct SliverConstraints {
     /// Direction along the main axis (e.g., Down for vertical scroll).
     pub axis_direction: AxisDirection,
@@ -104,6 +104,30 @@ impl Hash for SliverConstraints {
         canonical_bits_f64(self.viewport_main_axis_extent).hash(state);
         canonical_bits_f64(self.remaining_cache_extent).hash(state);
         canonical_bits_f64(self.cache_origin).hash(state);
+    }
+}
+
+// `PartialEq` by hand: a NaN field is the same as itself, as the canonical bits the
+// `Hash` below stores make it, so a value holding NaN keeps `Eq`'s promise.
+impl PartialEq for SliverConstraints {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        use crate::float_eq::same;
+        self.axis_direction == other.axis_direction
+            && self.growth_direction == other.growth_direction
+            && self.user_scroll_direction == other.user_scroll_direction
+            && self.cross_axis_direction == other.cross_axis_direction
+            && same(self.scroll_offset, other.scroll_offset)
+            && same(self.preceding_scroll_extent, other.preceding_scroll_extent)
+            && same(self.overlap, other.overlap)
+            && same(self.remaining_paint_extent, other.remaining_paint_extent)
+            && same(self.cross_axis_extent, other.cross_axis_extent)
+            && same(
+                self.viewport_main_axis_extent,
+                other.viewport_main_axis_extent,
+            )
+            && same(self.remaining_cache_extent, other.remaining_cache_extent)
+            && same(self.cache_origin, other.cache_origin)
     }
 }
 

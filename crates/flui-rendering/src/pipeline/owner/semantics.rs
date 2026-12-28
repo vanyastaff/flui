@@ -29,12 +29,13 @@ use std::rc::Rc;
 
 use crate::{
     error::SemanticsError,
+    lazy::{LazySlot, lazy_slot_of},
     pipeline::scheduler::PhaseKind,
     storage::{RenderNode, RenderTree},
     traits::SemanticsClip,
 };
 
-use super::{PipelineOwner, subtree_arena::ensure_stack};
+use super::{PipelineOwner, placement::popup_placement, subtree_arena::ensure_stack};
 
 #[cfg(any(test, feature = "testing"))]
 mod assembly_record;
@@ -45,6 +46,7 @@ mod full_walk_check;
 mod kept;
 mod marks;
 mod placing;
+mod presented;
 mod regions;
 mod text_runs;
 
@@ -303,6 +305,8 @@ struct BuiltSemanticsNode<'f> {
     /// Everything below the node, merged content included, lies inside the
     /// rect of the node above it: see [`PendingSemanticsNode::form`].
     contained: bool,
+    /// The node is a popup's page or has one below it.
+    holds_popup: bool,
     /// A child, at any depth but not under a set of its own, declares its
     /// place in a set: see [`Self::declares_position`].
     child_declares_position: bool,
@@ -348,6 +352,13 @@ impl SemanticsChild<'_> {
         match self {
             Self::Built(built) => built.contained,
             Self::Kept(kept) => kept.facts.contained,
+        }
+    }
+
+    fn holds_popup(&self) -> bool {
+        match self {
+            Self::Built(built) => built.holds_popup,
+            Self::Kept(kept) => kept.facts.holds_popup,
         }
     }
 
@@ -400,6 +411,9 @@ struct PendingSemanticsNode<'f> {
     /// The content merged into the node, which has no node of its own, lies
     /// inside its rect.
     absorbed_inside: bool,
+    /// The node is the page of a popup, shown past whatever holds it (ADR-0536 §6): no node
+    /// above clips its children, nor is hidden with it.
+    is_popup: bool,
     /// The clips hide this node's own rect. The hidden flag belongs to the
     /// node it forms, not to its configuration: merged into an ancestor, it
     /// says nothing about the ancestor, whose own rect decides.
@@ -434,10 +448,13 @@ impl<'f> PendingSemanticsNode<'f> {
     /// counts a child with no area as outside its clipping parent and drops
     /// it unless a sibling next to it lies inside.
     fn form(mut self) -> SemanticsChild<'f> {
-        if self.hidden_by_clip {
+        let holds_popup = self.is_popup || self.children.iter().any(SemanticsChild::holds_popup);
+        // A reader leaves out a hidden node with all below it, and a popup below is shown.
+        if self.hidden_by_clip && !holds_popup {
             self.config.set_hidden(true);
         }
         let contained = self.absorbed_inside
+            && !holds_popup
             && self.children.iter().all(|child| {
                 !is_nothing(child.rect())
                     && is_inside(child.rect(), &self.rect)
@@ -457,6 +474,7 @@ impl<'f> PendingSemanticsNode<'f> {
             reveal_rect: self.reveal_rect,
             clips_children,
             contained,
+            holds_popup,
             child_declares_position: self.children.iter().any(SemanticsChild::declares_position),
             placement: Placement::default(),
             children: self.children,
@@ -818,6 +836,17 @@ fn present_child<'a>(
         return None;
     }
     let child_transform = child_transform(node, child, child_slot, transform)?;
+    // A popup is shown whole on a surface of its own: no clip above it takes anything from it
+    // (ADR-0536 §6).
+    if child.is_popup_boundary() {
+        return Some(PresentedChild {
+            node: child,
+            transform: popup_placement(&child_transform)?,
+            clips: SemanticsClips::default(),
+            slot_paint: None,
+            slot_semantics: None,
+        });
+    }
     let (slot_paint, slot_semantics) = child_clips_of(node, transform, child_slot);
     Some(PresentedChild {
         node: child,
@@ -859,6 +888,7 @@ fn build_semantics_fragments_impl<'f>(
                     reveal_rect: Rect::ZERO,
                     clips_children: false,
                     contained: true,
+                    holds_popup: false,
                     child_declares_position: false,
                     placement: Placement::default(),
                     children: Vec::new_in(regions.built),
@@ -934,11 +964,7 @@ fn build_semantics_fragments_impl<'f>(
             .render_object()
             .semantics_regions(entry.state().absolute_paint_size()),
     };
-    for region in authored
-        .before_children
-        .iter()
-        .chain(&authored.after_children)
-    {
+    for region in authored.iter() {
         regions.callbacks.retain(&region.config);
     }
     debug_assert_hosted_runs(authored_runs, &authored);
@@ -952,14 +978,12 @@ fn build_semantics_fragments_impl<'f>(
     // down, so the clip of the slot a descendant sits under holds it. A
     // region lies under the node's own clip.
     let inside_rect = |clip: Option<Rect<f64>>| clip.is_some_and(|clip| lies_in(&clip, &rect));
-    let mut clip_inside = (authored.before_children.is_empty()
-        && authored.after_children.is_empty())
-        || inside_rect(clips.paint);
+    let mut clip_inside = authored.iter().next().is_none() || inside_rect(clips.paint);
     let mut children_block_previous = append_region_fragments(
         &mut child_fragments,
         authored.before_children,
         id,
-        RegionPlacement::BeforeChildren,
+        RegionPlacement::Before,
         transform,
         clips,
         decisions.child_context,
@@ -967,6 +991,9 @@ fn build_semantics_fragments_impl<'f>(
         &mut reach,
         regions,
     );
+    // Read with one cursor, before the first child at or past an entry's slot, whether or not that
+    // child is presented.
+    let mut among = authored.among_children.into_iter().peekable();
     if presents_children(id, node, regions) {
         // An only child is walked with its parent, and its subtrees are kept below, where the tree
         // branches, unless there was a mark at one of the two: another is likely to follow, as in an
@@ -977,6 +1004,19 @@ fn build_semantics_fragments_impl<'f>(
         let keeps_each = branches || walk.last.is_some_and(|last| last.marks.is_marked(id));
         let mut siblings_surroundings: Option<Rc<Surroundings>> = None;
         for (child_slot, &child_id) in node.children().iter().enumerate() {
+            children_block_previous |= append_region_fragments(
+                &mut child_fragments,
+                std::iter::from_fn(|| among.next_if(|entry| entry.before_child <= child_slot))
+                    .map(|entry| entry.region),
+                id,
+                RegionPlacement::Among,
+                transform,
+                clips,
+                decisions.child_context,
+                blocks_user_actions,
+                &mut reach,
+                regions,
+            );
             let Some(child) = present_child(tree, id, node, child_slot, child_id, transform, clips)
             else {
                 continue;
@@ -1081,11 +1121,25 @@ fn build_semantics_fragments_impl<'f>(
             }
         }
     }
+    // Those after the last child, and all of them where the node presents none: they are its own
+    // content, as the two other lists are.
+    children_block_previous |= append_region_fragments(
+        &mut child_fragments,
+        among.map(|entry| entry.region),
+        id,
+        RegionPlacement::Among,
+        transform,
+        clips,
+        decisions.child_context,
+        blocks_user_actions,
+        &mut reach,
+        regions,
+    );
     children_block_previous |= append_region_fragments(
         &mut child_fragments,
         authored.after_children,
         id,
-        RegionPlacement::AfterChildren,
+        RegionPlacement::After,
         transform,
         clips,
         decisions.child_context,
@@ -1163,6 +1217,7 @@ fn build_semantics_fragments_impl<'f>(
         clip_inside,
         children,
         absorbed_inside,
+        is_popup: node.is_popup_boundary(),
         hidden_by_clip: clipped.hidden,
     };
 
@@ -1242,9 +1297,7 @@ fn debug_assert_hosted_runs(authored_runs: Option<usize>, authored: &SemanticsRe
         return;
     }
     let hosted: Vec<std::ops::Range<usize>> = authored
-        .before_children
         .iter()
-        .chain(&authored.after_children)
         .filter_map(|region| region.config.hosted_runs())
         .collect();
     if hosted.is_empty() {
@@ -1271,7 +1324,7 @@ fn debug_assert_hosted_runs(authored_runs: Option<usize>, authored: &SemanticsRe
 )]
 fn append_region_fragments<'f>(
     fragments: &mut FrameVec<'f, SemanticsFragment<'f>>,
-    authored: Vec<flui_semantics::SemanticsRegion>,
+    authored: impl IntoIterator<Item = flui_semantics::SemanticsRegion>,
     host: RenderId,
     placement: RegionPlacement,
     transform: Matrix4,
@@ -1339,6 +1392,7 @@ fn append_region_fragments<'f>(
                 .is_some_and(|clip| lies_in(&clip, &clipped.rect)),
             children: Vec::new_in(regions.built),
             absorbed_inside: true,
+            is_popup: false,
             hidden_by_clip: clipped.hidden,
         };
         fragments.push(if decisions.forms_node {
@@ -1658,6 +1712,11 @@ fn describe_semantics_configuration(
                 .describe_semantics_configuration(&mut config);
         }
     }
+    if node.is_popup_boundary() {
+        // No node above takes the page for its own content, so what is true of a node that holds a
+        // popup reaches every node above the page.
+        config.set_merge_boundary(true);
+    }
     regions.callbacks.retain(&config);
     if config
         .sort_key()
@@ -1733,12 +1792,15 @@ fn offer_semantic_index_to_fragments(
     }
 }
 
+/// The position a lazy host stamped into this node's parent data.
+fn stamped_slot(node: &RenderNode) -> Option<LazySlot> {
+    lazy_slot_of(node.parent_data()?)
+}
+
 /// The place among the members of its set that a lazy host stamped into this
 /// node's parent data.
 fn stamped_semantic_index(node: &RenderNode) -> Option<usize> {
-    node.parent_data()?
-        .downcast_ref::<crate::parent_data::SliverMultiBoxAdaptorParentData>()?
-        .semantic_index
+    stamped_slot(node)?.position_in_set()
 }
 
 /// Publish a lazy sliver child's position in the set, from the index its host

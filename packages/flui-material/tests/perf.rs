@@ -221,7 +221,7 @@ fn perf_linear_progress_alone() {
 
 /// What a pressable `Chip` adds to the `Text` it labels, under a theme: its
 /// composition (the chip, its border painter, `Material`, the well, padding,
-/// constraints, opacity and the label's row), its description on the well's
+/// constraints, opacity, and the label's row and its flexible slot), its description on the well's
 /// node with no `Semantics` element of its own.
 #[test]
 fn perf_chip_over_text() {
@@ -236,10 +236,9 @@ fn perf_chip_over_text() {
             },
         ),
     );
-    // 15 elements and 10 render nodes while the chip wrapped itself in a
-    // `Semantics` of its own.
+    // One of the elements is the `Flexible` that keeps a long label inside the chip.
     assert!(
-        cost.elements <= 14,
+        cost.elements <= 15,
         "a chip adds {} elements",
         cost.elements
     );
@@ -268,7 +267,7 @@ fn perf_filter_chip_over_text() {
     );
     // A chip's composition and the slot of its checkmark.
     assert!(
-        cost.elements <= 15,
+        cost.elements <= 16,
         "a filter chip adds {} elements",
         cost.elements
     );
@@ -392,7 +391,7 @@ fn perf_list_tile_over_text() {
 enum Mail {
     #[route("/")]
     Inbox,
-    #[route("/message/:id")]
+    #[route("/message/:id", returns = bool)]
     Message { id: u32 },
 }
 
@@ -436,7 +435,7 @@ impl ViewState<Inbox> for InboxState {
             let writer = writer.clone();
             let task = driver.spawn_local(Box::pin(async move {
                 let text = match result.await {
-                    Ok(Some(true)) => "Archived",
+                    Some(true) => "Archived",
                     _ => "Kept",
                 };
                 let _ = writer.write(|ctx| answer.set(ctx, text.to_owned()));

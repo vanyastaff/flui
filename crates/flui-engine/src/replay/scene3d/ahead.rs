@@ -22,7 +22,6 @@ use crate::{
     error::Result,
     record::command_ir::DrawItem,
     replay::{GpuReplay, ReplayContext},
-    resources::GpuResources,
 };
 
 use super::{ResolvedImage, SpatialPayload};
@@ -55,15 +54,13 @@ impl GpuReplay {
     /// once the walk is encoded, on every exit.
     pub(crate) fn prepare_scenes_ahead(
         &mut self,
-        items: &mut [DrawItem],
-        segment_pool: &mut crate::record::batches::SegmentPool,
+        items: &[DrawItem],
         ctx: &mut ReplayContext<'_>,
         ahead: &mut ScenesAhead,
     ) -> Result<()> {
         // Nothing is held at a submit's start but what a submit that unwound
         // left behind.
-        ctx.replay_resources
-            .release_scene3d_live(0, ctx.resources.layer_texture_pool_mut());
+        ctx.replay_resources.release_scene3d_live(0);
         let any_scene = items.iter().any(|item| {
             matches!(item, DrawItem::Spatial(op)
                 if op.draws_anything() && matches!(op.payload, SpatialPayload::Scene3d { .. }))
@@ -76,12 +73,11 @@ impl GpuReplay {
             .encode_worker
             .discard_unjoined();
         let prepared = (|| {
-            for (index, item) in items.iter_mut().enumerate() {
+            for (index, item) in items.iter().enumerate() {
                 let DrawItem::Spatial(op) = item else {
                     continue;
                 };
-                let Some(prepared) = self.prepare_spatial(op, Some(&mut *segment_pool), ctx)?
-                else {
+                let Some(prepared) = self.prepare_spatial(op, ctx)? else {
                     continue;
                 };
                 ahead.prepared.push((index, prepared.resolved));
@@ -106,8 +102,7 @@ impl GpuReplay {
         }
         // Every buffer after the split runs after the recordings that sample
         // the live surfaces, so the walk may take them from the pool again.
-        ctx.replay_resources
-            .release_scene3d_live(0, ctx.resources.layer_texture_pool_mut());
+        ctx.replay_resources.release_scene3d_live(0);
         prepared
     }
 }
@@ -120,14 +115,10 @@ impl GpuReplay {
 pub(crate) fn join_scenes_ahead(
     ahead: ScenesAhead,
     encoder: &mut FrameEncoder,
-    resources: &mut GpuResources,
     replay_resources: &mut crate::replay::ReplayResources,
 ) {
-    // A scene the walk never reached (it failed first) gives its texture
-    // back: the frame that prepared it is discarded with its encoder.
-    for (_, resolved) in ahead.prepared {
-        resolved.give_back(resources.layer_texture_pool_mut());
-    }
+    // The scenes a walk that failed never reached give their textures back.
+    drop(ahead.prepared);
     let Some(mut position) = ahead.position else {
         return;
     };
@@ -140,7 +131,7 @@ pub(crate) fn join_scenes_ahead(
                 position = encoder.insert(position, recorded.commands, recorded.work);
                 s3d.spare_recordings.push(recorded.recording);
             }
-            Err(panic) => caught.record(panic.into_payload()),
+            Err(panic) => caught.absorb(FirstPanic::from(panic)),
         }
     }
     caught.resume();

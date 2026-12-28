@@ -10,6 +10,7 @@
 use std::num::NonZeroU8;
 use std::time::Duration;
 
+use flui_foundation::geometry::Point;
 use flui_platform::EventTime;
 use flui_platform::input::keyboard::{
     Code, Key, KeyEvent, KeyPress, KeyState, Modifiers, NamedKey,
@@ -26,6 +27,7 @@ use objc2_foundation::NSProcessInfo;
 use crate::input::apple::resting::FingerPhase;
 use crate::input::apple::tablet::{PointingDeviceKind, ProximityChange, TabletState};
 use crate::input::primary_mouse_info;
+use crate::owner::apple::key_route::Chord;
 
 use crate::input::assembly::{
     ClockChoice, ContactRegistry, ContactScroll, DecodeError, GestureComponent, GestureDelta,
@@ -43,6 +45,27 @@ const GESTURE: NativeContact = NativeContact(1);
 const HOLD: NativeContact = NativeContact(2);
 /// The active tablet stylus.
 const PEN: NativeContact = NativeContact(3);
+
+/// Where in its view the events of a surface are read: a window's own content, or the page of a
+/// popup of it, which has a view of its own.
+#[derive(Clone, Copy)]
+pub(super) struct ReadIn {
+    pub(super) surface: NativeSurface,
+    /// The surface's corner in the view, from the top left, in points.
+    pub(super) corner: Point<f64>,
+    pub(super) view_height: f64,
+}
+
+impl ReadIn {
+    /// The point of the surface `event` is at. AppKit counts from the bottom left.
+    fn point_of(&self, event: &NSEvent) -> (f64, f64) {
+        let at = event.locationInWindow();
+        (
+            at.x - self.corner.x,
+            self.view_height - at.y - self.corner.y,
+        )
+    }
+}
 
 /// Owner-local AppKit input state, committed before callbacks run.
 pub(super) struct MacInputState {
@@ -77,13 +100,29 @@ impl Default for MacInputState {
 }
 
 impl MacInputState {
-    /// What `event`, delivered to a view `view_height` points tall,
+    /// The press and the release of `chord` now, whose key is at `code`.
+    pub(super) fn presses(&self, chord: &Chord, code: Code) -> [KeyEvent; 2] {
+        let now = NSProcessInfo::processInfo().systemUptime();
+        let time = self
+            .contacts
+            .clock()
+            .stamp(
+                ReadingTime::coarse(NativeTime::UptimeSeconds(now)),
+                ClockChoice::Coarse,
+            )
+            .unwrap_or_else(|| EventTime::from_nanos(crate::input::event_timestamp_ns()));
+        [KeyState::Down(KeyPress::First), KeyState::Up].map(|state| {
+            KeyEvent::new(state, chord.key.clone(), code, time).with_modifiers(chord.modifiers)
+        })
+    }
+
+    /// What `event`, delivered to the view `read_in` describes,
     /// carries; while its window holds the pointer `locked`, a mouse
     /// move or drag carries the mouse's motion instead.
     pub(super) fn convert(
         &mut self,
         event: &NSEvent,
-        view_height: f64,
+        read_in: ReadIn,
         locked: bool,
     ) -> Vec<PlatformInput> {
         let reading_time = ReadingTime::coarse(NativeTime::UptimeSeconds(event.timestamp()));
@@ -147,7 +186,7 @@ impl MacInputState {
                     | NSEventType::RightMouseDragged
                     | NSEventType::OtherMouseDragged
             ) {
-                return self.locked_motion(event, reading_time);
+                return self.locked_motion(event, read_in.surface, reading_time);
             }
             if event_type == NSEventType::Pressure {
                 // The click's pressure stage still moves on; the move
@@ -157,9 +196,10 @@ impl MacInputState {
             }
         }
         let modifiers = extract_modifiers(event);
-        let location = event.locationInWindow();
-        let (x, y) = (location.x, view_height - location.y);
+        let ReadIn { surface, .. } = read_in;
+        let (x, y) = read_in.point_of(event);
         let placed = |reading: NativeReading| {
+            let reading = reading.on(surface);
             if x.is_finite() && y.is_finite() {
                 reading.at_logical(x, y)
             } else {
@@ -306,13 +346,13 @@ impl MacInputState {
             };
             let pointer = self
                 .contacts
-                .pointer(NativeSurface::default(), None, GESTURE)
+                .pointer(surface, None, GESTURE)
                 .unwrap_or_else(primary_mouse_info);
             return vec![PlatformInput::Pointer(PointerEvent::SmartZoom(
                 SmartZoomEvent::new(pointer, time, position).with_modifiers(modifiers),
             ))];
         } else if event_type == NSEventType::ScrollWheel {
-            return self.scroll(event, (time, reading_time), x, y, modifiers);
+            return self.scroll(event, (time, reading_time), (surface, x, y), modifiers);
         } else if let Some((component, delta)) = gesture_component(event, event_type) {
             let phase = if event_type == NSEventType::BeginGesture {
                 NSEventPhase::Began
@@ -322,7 +362,14 @@ impl MacInputState {
                 event.phase()
             };
             return self
-                .gesture(component, phase, delta, (x, y), reading_time, modifiers)
+                .gesture(
+                    component,
+                    phase,
+                    delta,
+                    (surface, x, y),
+                    reading_time,
+                    modifiers,
+                )
                 .into_iter()
                 .map(|event| PlatformInput::Pointer(PointerEvent::PanZoom(event)))
                 .collect();
@@ -339,7 +386,12 @@ impl MacInputState {
     /// user's pointer speed and acceleration, in points, right and
     /// down positive, as the locked pointer's motion at the place it
     /// rests. A motion of nothing delivers nothing.
-    fn locked_motion(&self, event: &NSEvent, time: ReadingTime) -> Vec<PlatformInput> {
+    fn locked_motion(
+        &self,
+        event: &NSEvent,
+        surface: NativeSurface,
+        time: ReadingTime,
+    ) -> Vec<PlatformInput> {
         let (dx, dy) = (event.deltaX(), event.deltaY());
         if dx == 0.0 && dy == 0.0 {
             return Vec::new();
@@ -349,7 +401,7 @@ impl MacInputState {
         };
         self.contacts
             .raw_motion(
-                NativeSurface::default(),
+                surface,
                 None,
                 MOUSE,
                 time,
@@ -360,12 +412,19 @@ impl MacInputState {
             .collect()
     }
 
+    /// `surface` goes away: what is held or touched on it ends as cancelled, at the event being
+    /// handled.
+    pub(super) fn cancel_surface(&mut self, surface: NativeSurface) -> Vec<PlatformInput> {
+        let time = EventTime::from_nanos(crate::input::event_timestamp_ns());
+        self.scrolling.cancel_surface(surface);
+        (self.contacts).cancel_surface(surface, time, NativeCancel::CaptureLost)
+    }
+
     fn scroll(
         &mut self,
         event: &NSEvent,
         (time, reading_time): (EventTime, ReadingTime),
-        x: f64,
-        y: f64,
+        (surface, x, y): (NativeSurface, f64, f64),
         modifiers: Modifiers,
     ) -> Vec<PlatformInput> {
         let (phase, momentum) = (event.phase(), event.momentumPhase());
@@ -391,6 +450,7 @@ impl MacInputState {
             )
             .with_primary(true)
             .with_modifiers(modifiers)
+            .on(surface)
             .at_logical(x, y);
             out.extend(
                 decode(&mut self.contacts, &reading).unwrap_or_else(DecodeError::into_inputs),
@@ -400,7 +460,7 @@ impl MacInputState {
             return out;
         }
         let precise = event.hasPreciseScrollingDeltas();
-        let owned = scroll_phase(&mut self.scrolling, phase, momentum, precise);
+        let owned = scroll_phase(&mut self.scrolling, surface, phase, momentum, precise);
         // A phased event the grammar declines (a cancel of a gesture
         // that never began) moved nothing: it is no wheel tick either.
         let phased = phase != NSEventPhase::None || momentum != NSEventPhase::None;
@@ -423,7 +483,7 @@ impl MacInputState {
             ScrollInversion::FromDevice
         };
         out.extend(self.contacts.scroll(&ContactScroll {
-            surface: NativeSurface::default(),
+            surface,
             device: None,
             contact: MOUSE,
             position: Some(RawPoint { x, y }),
@@ -444,7 +504,7 @@ impl MacInputState {
         component: GestureComponent,
         phase: NSEventPhase,
         delta: GestureDelta,
-        (x, y): (f64, f64),
+        (surface, x, y): (NativeSurface, f64, f64),
         time: ReadingTime,
         modifiers: Modifiers,
     ) -> Vec<PanZoomEvent> {
@@ -469,7 +529,8 @@ impl MacInputState {
             time,
         )
         .with_primary(true)
-        .with_modifiers(modifiers);
+        .with_modifiers(modifiers)
+        .on(surface);
         if x.is_finite() && y.is_finite() {
             reading = reading.at_logical(x, y);
         }
@@ -538,6 +599,7 @@ fn native_phase(phase: NSEventPhase) -> Option<GesturePhase> {
 /// `Momentum*`.
 fn scroll_phase(
     phases: &mut ScrollPhases,
+    surface: NativeSurface,
     phase: NSEventPhase,
     momentum: NSEventPhase,
     precise: bool,
@@ -547,7 +609,7 @@ fn scroll_phase(
         momentum: native_phase(momentum),
         precise,
     };
-    phases.phase(NativeSurface::default(), None, reading)
+    phases.phase(surface, None, reading)
 }
 
 fn extract_key(event: &NSEvent, code: Code) -> Key {
@@ -642,7 +704,13 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                scroll_phase(&mut ScrollPhases::default(), phase, momentum, true),
+                scroll_phase(
+                    &mut ScrollPhases::default(),
+                    NativeSurface::default(),
+                    phase,
+                    momentum,
+                    true
+                ),
                 expected
             );
         }
@@ -653,7 +721,7 @@ mod tests {
         use GestureComponent::{Rotation, Scale, Session};
         use flui_platform::input::pointer::PanZoomPhase;
         let mut state = MacInputState::default();
-        let at = (10.25, 20.5);
+        let at = (NativeSurface::default(), 10.25, 20.5);
         let time = ReadingTime::coarse(NativeTime::UptimeSeconds(1.0));
         let modifiers = Modifiers::NONE;
         let mut gesture =

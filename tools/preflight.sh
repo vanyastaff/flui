@@ -6,7 +6,9 @@
 #   - each expectation the change edits: a snapshot, a `*.stderr`, a perf baseline, the size
 #     budget, an exemption, a new `#[ignore]`, fewer tests in a file (item 14);
 #   - each mutant of the change's own lines that survived or that no test reached (item 10), from a
-#     cargo-gamma run in a worktree of its own, as docs/testing.md "A change's own lines" sets out.
+#     cargo-gamma run in a worktree of its own, as docs/testing.md "A change's own lines" sets out;
+#   - a review record for the author to fill in once the review ends: who read the change, in how
+#     many rounds, and the tokens the reads cost.
 #
 # It reads the commit, never the working tree (refusing a dirty checkout unless `--allow-dirty` is
 # passed so the report always matches `HEAD`), and decides nothing: the author answers each line
@@ -172,6 +174,17 @@ report_body() {
   echo "### Mutants"
   echo
   mutants
+  echo
+
+  # Read once the review ends, so a later look at the reports can tell fewer findings from fewer
+  # reads (#3456).
+  echo "### Review record"
+  echo
+  echo "Filled in by the author once the review ends."
+  echo
+  echo "- Readers: <the lenses and judge of review-before-merge, another reader, or the author alone>"
+  echo "- Rounds: <reads of the change and of each fix>"
+  echo "- Tokens: <the reads' output tokens as the workflow prints them, or \"not counted\">"
 }
 tests_in() { git show "$1:$2" 2>/dev/null | grep -cE '^[[:space:]]*#\[([a-z_]+::)?(test|rstest|test_case|wasm_bindgen_test)\b' || true; }
 

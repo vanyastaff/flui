@@ -23,6 +23,21 @@ pub(crate) mod url_owner;
 pub use opened_url::{FileTypeDeclaration, OpenDeclarations, OpenUrlRefused, OpenedUrl};
 pub use path::{RouteParseError, RoutePath, RoutePathRef, RouteSegment};
 
+/// Live predictive-back gesture phase forwarded from the runtime to the
+/// presentation's Back root (ADR-0547).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PredictiveBackEvent {
+    /// A platform predictive-back swipe began.
+    Started,
+    /// Normalized swipe progress in `0.0..=1.0`.
+    Progressed(f32),
+    /// The user released past the commit threshold to pop the route.
+    Committed,
+    /// The user cancelled the swipe; the route animates back to full coverage.
+    Cancelled,
+}
+
 /// What a [`NavigationIntent`] asks the URL owner to do.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,8 +89,9 @@ pub trait UrlOwner: 'static {
     /// # Errors
     ///
     /// [`NavigationRefused::NoMatch`] when no route matches the path, the
-    /// stack then unchanged; [`NavigationRefused::NothingToPop`] for a pop of
-    /// the last page; [`NavigationRefused::Busy`] when the owner is in
+    /// stack then unchanged; [`NavigationRefused::Refused`] and
+    /// [`NavigationRefused::RedirectLoop`] when the owner's guard does not
+    /// admit it; [`NavigationRefused::NothingToPop`] for a pop of the last page; [`NavigationRefused::Busy`] when the owner is in
     /// the middle of another edit or its UI runtime is building; and
     /// [`NavigationRefused::NoUrlOwner`] when the owner has unmounted.
     fn navigate(&self, intent: NavigationIntent) -> Result<(), NavigationRefused>;
@@ -85,6 +101,14 @@ pub trait UrlOwner: 'static {
     #[must_use]
     fn location(&self) -> Option<RoutePath> {
         None
+    }
+
+    /// The owner's active flat route stack, bottom to top, for multi-entry
+    /// browser history synchronization (ADR-0546). Defaults to empty (single-entry
+    /// sentinel mode).
+    #[must_use]
+    fn stack(&self) -> Vec<RoutePath> {
+        Vec::new()
     }
 }
 
@@ -111,4 +135,11 @@ pub enum NavigationRefused {
     /// building, and an edit inside that one is refused rather than nested.
     #[error("the URL owner is in the middle of another edit")]
     Busy,
+    /// The URL owner's guard refused the entry at this location (ADR-0443 §5).
+    #[error("the URL owner's guard refuses {0}")]
+    Refused(RoutePath),
+    /// The URL owner's guard redirected the edit in a loop: the locations it was
+    /// sent to, its own first.
+    #[error("the URL owner's guard redirects in a loop of {} locations", .0.len())]
+    RedirectLoop(Vec<RoutePath>),
 }

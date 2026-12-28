@@ -19,6 +19,10 @@ use flui_painting::{
     styling::Color,
 };
 
+mod tiling;
+
+use tiling::ImageTiling;
+
 /// A sprite's quad: each sprite carries a transform of its own beside the stack's, which the
 /// grid does not hold, so an atlas draws between pixels (ADR-0425 §4).
 const SPRITE: Result<Fitted, NotSnapped> = Err(NotSnapped::Grid);
@@ -28,56 +32,6 @@ pub(crate) struct ExternalTexturePlacement {
     pub dst: Rect<f64>,
     pub src: Option<Rect<f64>>,
     pub opacity: f32,
-}
-
-#[derive(Clone)]
-struct TileAxis {
-    current: f64,
-    end: f64,
-    step: f64,
-    repeat: bool,
-}
-impl TileAxis {
-    fn try_new(start: f64, end: f64, origin: f64, step: f64, repeat: bool) -> Option<Self> {
-        if ![start, end, origin, step, end - start]
-            .into_iter()
-            .all(f64::is_finite)
-            || end <= start
-            || step <= 0.0
-        {
-            return None;
-        }
-        let current = if repeat {
-            origin + ((start - origin) / step).floor() * step
-        } else {
-            origin
-        };
-        if !current.is_finite() || (repeat && (current > start || start - current >= step)) {
-            return None;
-        }
-        Some(Self {
-            current,
-            end,
-            step,
-            repeat,
-        })
-    }
-}
-impl Iterator for TileAxis {
-    type Item = Result<(f64, f64), ()>;
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.current >= self.end {
-            return None;
-        }
-        let start = self.current;
-        let end = (start + self.step).min(self.end);
-        if end <= start || !end.is_finite() {
-            self.current = self.end;
-            return Some(Err(()));
-        }
-        self.current = if self.repeat { end } else { self.end };
-        Some(Ok((start, end)))
-    }
 }
 
 struct ImageQuad {
@@ -639,25 +593,30 @@ impl DrawBatcher {
         else {
             return;
         };
-        let atlas = loaded.atlas;
+        let tiling = ImageTiling {
+            matrix,
+            state,
+            image,
+            atlas: loaded.atlas,
+            src,
+            dst,
+            tile,
+            repeat,
+        };
         if target.blends.draws_in_place(mode) {
-            if repeat == ImageRepeat::NoRepeat {
-                let Some(quad) = ImageQuad::try_new(matrix, dst, state.fit_edges(dst)) else {
-                    return;
-                };
-                if source_uv(src, image, atlas).is_none() {
-                    return;
-                }
-                // The quads of a tiled image are one draw: a refused one takes back
-                // the ones before it. Keep compatible consecutive images in the current
-                // segment's texture batch.
-                if state.has_sdf_clip()
-                    && !target.segment.clip_table.can_intern(state.active_clip())
-                {
-                    target.seal();
-                }
-                let checkpoint = target.segment.checkpoint_cached_images();
-                let clip_id = Self::intern_state_clip(target, state);
+            // Opened by the first quad, in the segment they all go to: the quads of an image are
+            // one draw, and a refused one takes back the ones before it.
+            let mut open = None;
+            let drawn = tiling.try_each(|quad, source| {
+                let (_, clip_id) = *open.get_or_insert_with(|| {
+                    if state.has_sdf_clip()
+                        && !target.segment.clip_table.can_intern(state.active_clip())
+                    {
+                        target.seal();
+                    }
+                    let checkpoint = target.segment.checkpoint_cached_images();
+                    (checkpoint, Self::intern_state_clip(target, state))
+                });
                 let ink = ImageInk {
                     tint,
                     clip_id,
@@ -665,134 +624,10 @@ impl DrawBatcher {
                     mode,
                     filter,
                 };
-                if !loaded.append(target.segment, image, &quad, src, ink) {
-                    target.segment.restore_cached_images(checkpoint);
-                }
-                return;
-            }
-
-            let fitted = tile.unwrap_or_else(|| {
-                Rect::from_xywh(dst.left(), dst.top(), src.width(), src.height())
+                loaded.append(target.segment, image, quad, source, ink)
             });
-            if !valid_rect(fitted) {
-                return;
-            }
-            let Some(columns) = TileAxis::try_new(
-                dst.left(),
-                dst.right(),
-                fitted.left(),
-                fitted.width(),
-                repeat != ImageRepeat::RepeatY,
-            ) else {
-                return;
-            };
-            let Some(rows) = TileAxis::try_new(
-                dst.top(),
-                dst.bottom(),
-                fitted.top(),
-                fitted.height(),
-                repeat != ImageRepeat::RepeatX,
-            ) else {
-                return;
-            };
-
-            let mut checkpoint = None;
-            let mut resolved_clip_id: Option<u32> = None;
-
-            for row in rows {
-                let Ok((top, bottom)) = row else {
-                    if let Some(cp) = checkpoint {
-                        target.segment.restore_cached_images(cp);
-                    }
-                    return;
-                };
-                for column in columns.clone() {
-                    let Ok((left, right)) = column else {
-                        if let Some(cp) = checkpoint {
-                            target.segment.restore_cached_images(cp);
-                        }
-                        return;
-                    };
-                    let unclipped = Rect::from_ltrb(left, top, right, bottom);
-                    let clipped = Rect::from_ltrb(
-                        left.max(dst.left()),
-                        top.max(dst.top()),
-                        right.min(dst.right()),
-                        bottom.min(dst.bottom()),
-                    );
-                    if !valid_rect(clipped) {
-                        continue;
-                    }
-                    let is_boundary_sliver = clipped.left() > left
-                        || clipped.top() > top
-                        || clipped.right() < right
-                        || clipped.bottom() < bottom;
-                    let Some(quad) = ImageQuad::try_new(matrix, clipped, state.fit_edges(clipped))
-                    else {
-                        if is_boundary_sliver
-                            && ImageQuad::try_new(matrix, unclipped, state.fit_edges(unclipped))
-                                .is_some()
-                        {
-                            continue;
-                        }
-                        if let Some(cp) = checkpoint {
-                            target.segment.restore_cached_images(cp);
-                        }
-                        return;
-                    };
-                    let map_x = |value: f64| {
-                        (src.left() + (value - left) / fitted.width() * src.width())
-                            .clamp(src.left(), src.right())
-                    };
-                    let map_y = |value: f64| {
-                        (src.top() + (value - top) / fitted.height() * src.height())
-                            .clamp(src.top(), src.bottom())
-                    };
-                    let tile_src = Rect::from_ltrb(
-                        map_x(clipped.left()),
-                        map_y(clipped.top()),
-                        map_x(clipped.right()),
-                        map_y(clipped.bottom()),
-                    );
-                    if source_uv(tile_src, image, atlas).is_none() {
-                        if is_boundary_sliver && source_uv(src, image, atlas).is_some() {
-                            continue;
-                        }
-                        if let Some(cp) = checkpoint {
-                            target.segment.restore_cached_images(cp);
-                        }
-                        return;
-                    }
-                    let clip_id = if let Some(id) = resolved_clip_id {
-                        id
-                    } else {
-                        // If `active_clip` would overflow the open segment's clip table, seal
-                        // the open segment BEFORE taking `checkpoint` so every tile and any
-                        // subsequent rollback operate on the exact same `DrawSegment`.
-                        if state.has_sdf_clip()
-                            && !target.segment.clip_table.can_intern(state.active_clip())
-                        {
-                            target.seal();
-                        }
-                        checkpoint = Some(target.segment.checkpoint_cached_images());
-                        let id = Self::intern_state_clip(target, state);
-                        resolved_clip_id = Some(id);
-                        id
-                    };
-                    let ink = ImageInk {
-                        tint,
-                        clip_id,
-                        state,
-                        mode,
-                        filter,
-                    };
-                    if !loaded.append(target.segment, image, &quad, tile_src, ink) {
-                        if let Some(cp) = checkpoint {
-                            target.segment.restore_cached_images(cp);
-                        }
-                        return;
-                    }
-                }
+            if let (None, Some((checkpoint, _))) = (drawn, open) {
+                target.segment.restore_cached_images(checkpoint);
             }
             return;
         }
@@ -805,94 +640,10 @@ impl DrawBatcher {
                 filter,
             };
             let mut bounds = None;
-            if repeat == ImageRepeat::NoRepeat {
-                let quad = ImageQuad::try_new(matrix, dst, state.fit_edges(dst))?;
-                if !loaded.append(content, image, &quad, src, ink) {
-                    return None;
-                }
+            tiling.try_each(|quad, source| {
                 union(&mut bounds, quad.bounds);
-            } else {
-                let fitted = tile.unwrap_or_else(|| {
-                    Rect::from_xywh(dst.left(), dst.top(), src.width(), src.height())
-                });
-                if !valid_rect(fitted) {
-                    return None;
-                }
-                let columns = TileAxis::try_new(
-                    dst.left(),
-                    dst.right(),
-                    fitted.left(),
-                    fitted.width(),
-                    repeat != ImageRepeat::RepeatY,
-                )?;
-                let rows = TileAxis::try_new(
-                    dst.top(),
-                    dst.bottom(),
-                    fitted.top(),
-                    fitted.height(),
-                    repeat != ImageRepeat::RepeatX,
-                )?;
-                for row in rows {
-                    let Ok((top, bottom)) = row else {
-                        return None;
-                    };
-                    for column in columns.clone() {
-                        let Ok((left, right)) = column else {
-                            return None;
-                        };
-                        let unclipped = Rect::from_ltrb(left, top, right, bottom);
-                        let clipped = Rect::from_ltrb(
-                            left.max(dst.left()),
-                            top.max(dst.top()),
-                            right.min(dst.right()),
-                            bottom.min(dst.bottom()),
-                        );
-                        if !valid_rect(clipped) {
-                            continue;
-                        }
-                        let is_boundary_sliver = clipped.left() > left
-                            || clipped.top() > top
-                            || clipped.right() < right
-                            || clipped.bottom() < bottom;
-                        let Some(quad) =
-                            ImageQuad::try_new(matrix, clipped, state.fit_edges(clipped))
-                        else {
-                            if is_boundary_sliver
-                                && ImageQuad::try_new(matrix, unclipped, state.fit_edges(unclipped))
-                                    .is_some()
-                            {
-                                continue;
-                            }
-                            return None;
-                        };
-                        // First and last tiles retain their natural source phase.
-                        let map_x = |value: f64| {
-                            (src.left() + (value - left) / fitted.width() * src.width())
-                                .clamp(src.left(), src.right())
-                        };
-                        let map_y = |value: f64| {
-                            (src.top() + (value - top) / fitted.height() * src.height())
-                                .clamp(src.top(), src.bottom())
-                        };
-                        let tile_src = Rect::from_ltrb(
-                            map_x(clipped.left()),
-                            map_y(clipped.top()),
-                            map_x(clipped.right()),
-                            map_y(clipped.bottom()),
-                        );
-                        if source_uv(tile_src, image, atlas).is_none() {
-                            if is_boundary_sliver && source_uv(src, image, atlas).is_some() {
-                                continue;
-                            }
-                            return None;
-                        }
-                        if !loaded.append(content, image, &quad, tile_src, ink) {
-                            return None;
-                        }
-                        union(&mut bounds, quad.bounds);
-                    }
-                }
-            }
+                loaded.append(content, image, quad, source, ink)
+            })?;
             bounds
         });
         if let Some((content, bounds)) = recorded {

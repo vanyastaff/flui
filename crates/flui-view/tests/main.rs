@@ -43,6 +43,7 @@ mod derive_hygiene;
 mod derived_equality;
 #[path = "derived_key.rs"]
 mod derived_key;
+mod drop_state;
 mod failed_creations;
 mod failed_inserts;
 mod failed_removals;
@@ -64,8 +65,13 @@ mod inherited_dependency;
 mod inspect_reentry;
 mod interrupted_lazy_service;
 mod interrupted_reconcile;
+mod lazy_items_in_walks;
 #[path = "lazy_keyed_residents.rs"]
 mod lazy_keyed_residents;
+mod lazy_places;
+mod lazy_residency;
+mod lazy_rows;
+mod lazy_service;
 #[path = "lazy_update_containment.rs"]
 mod lazy_update_containment;
 #[path = "support/lifecycle_hook_payload_retirement.rs"]
@@ -91,6 +97,7 @@ mod orphaned_render_mount;
 mod owner_key_lookup_reentry;
 #[path = "support/owner_key_retirement.rs"]
 mod owner_key_retirement;
+mod pending_layout_marks;
 #[path = "persist.rs"]
 mod persist;
 #[path = "production_reconcile_emits.rs"]
@@ -109,6 +116,7 @@ mod reload;
 mod render_mount;
 #[path = "render_update_borrow.rs"]
 mod render_update_borrow;
+mod retired_elements;
 #[path = "route_path.rs"]
 mod route_path;
 #[path = "runtime_seam.rs"]
@@ -166,6 +174,10 @@ fn dense_and_production_reconcile_matrix() {
             ("production_reconcile_emits::active_global_key_move_through_build_scope_updates_render_parent_links", production_reconcile_emits::active_global_key_move_through_build_scope_updates_render_parent_links as fn()),
             #[cfg(feature = "testing")]
             ("production_reconcile_emits::a_failed_first_build_emits_the_child_and_then_its_substitute", production_reconcile_emits::a_failed_first_build_emits_the_child_and_then_its_substitute as fn()),
+            #[cfg(feature = "testing")]
+            ("production_reconcile_emits::a_keyed_filter_hashes_each_key_once_for_its_index", production_reconcile_emits::a_keyed_filter_hashes_each_key_once_for_its_index as fn()),
+            #[cfg(feature = "testing")]
+            ("production_reconcile_emits::a_dropped_child_is_named_by_what_it_was", production_reconcile_emits::a_dropped_child_is_named_by_what_it_was as fn()),
         ],
     );
 }

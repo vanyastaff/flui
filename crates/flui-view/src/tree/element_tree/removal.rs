@@ -71,7 +71,7 @@ impl ElementTree {
     /// `dispose`; the first panic among them is recorded as the element's
     /// `dispose` failure.
     fn run_unmount_hooks(&self, index: usize, id: ElementId, owner: &mut crate::ElementOwner<'_>) {
-        let Some(payload) = owner.unmount_hooks.run(id) else {
+        let Some(caught) = owner.unmount_hooks.run(id) else {
             return;
         };
         let node = &self.nodes[index];
@@ -82,14 +82,16 @@ impl ElementTree {
             },
             node.element().view_type_id(),
             crate::owner::LifecycleHook::Dispose,
-            payload.as_ref(),
+            caught.payload(),
+            caught.location(),
             "running an unmount hook",
         )
         .with_site(node.element().creation_site());
         // The element is freed right after its hooks run; read its path while it is a node.
         panic.locate_in(self);
         owner.push_recovered_panic(panic);
-        flui_foundation::panic::discard_payload(payload);
+        // Dropping a caught panic destroys its payload under containment.
+        drop(caught);
     }
     /// Forget what the element read and held, now that it leaves for good.
     fn release_reads(dependent: ElementId, owner: &mut crate::ElementOwner<'_>) {
@@ -98,7 +100,7 @@ impl ElementTree {
         // A keep-alive lease normally releases through its own `Drop` when the
         // holder's state drops. An element can be torn down without that
         // happening in the same step, and a stranded holder would keep
-        // resolving to whatever sparse child it last sat under, so the unmount
+        // resolving to whatever lazy child it last sat under, so the unmount
         // seam clears it too. This is the liveness half of the lease.
         //
         // There is no matching "forget the held child" step: nothing records a
@@ -110,8 +112,8 @@ impl ElementTree {
     }
 
     /// Appends `id`'s complete owned child graph to `out`, in child order:
-    /// its dense children, then the sparse ones its child manager holds,
-    /// without exposing sparse rows to dense reconciliation. Internal manager
+    /// its dense children, then the lazy ones its child manager holds,
+    /// without exposing lazy children to dense reconciliation. Internal manager
     /// guards end before lifecycle work. Appending into the caller's buffer
     /// lets a subtree walk reuse one stack instead of a list per node.
     pub(crate) fn extend_owned_children(
@@ -124,7 +126,7 @@ impl ElementTree {
             return;
         };
         out.extend_from_slice(node.child_ids());
-        if node.element().hosts_sparse_children()
+        if node.element().hosts_lazy_children()
             && let Some(render_id) = node.element().render_id()
             && let Some(manager) = registry.borrow().get(&render_id).cloned()
         {
@@ -166,7 +168,7 @@ impl ElementTree {
         }
     }
 
-    pub(crate) fn retire_sparse_children(
+    pub(crate) fn retire_lazy_children(
         &self,
         ids: &[ElementId],
         registry: &crate::element::child_manager::ChildManagerRegistry,
@@ -203,9 +205,10 @@ impl ElementTree {
     ///
     /// Does NOT automatically remove children — caller must handle that.
     ///
-    /// Returns the `ElementNode` for an eager removal (so `BuildOwner`
-    /// gets back ownership) OR `None` for a soft removal (the node
-    /// still lives in the slab). Returns `None` if `id` doesn't exist.
+    /// Answers whether the element left the tree: `false` for a soft removal, whose node still
+    /// lives in the slab, and for an `id` that names no element. The state of an element that
+    /// left is dropped here; its view and the rest of its memory wait in the owner, which
+    /// [`BuildOwner::take_retired`](crate::owner::BuildOwner::take_retired) hands out.
     ///
     /// Threads the split-borrow `owner` handle.
     ///
@@ -213,14 +216,16 @@ impl ElementTree {
     ///
     /// Eager removal refuses an exhausted slot generation before teardown.
     /// The current occupant remains live; keyed soft removal does not free a slot.
-    pub fn remove(
-        &mut self,
-        id: ElementId,
-        owner: &mut crate::ElementOwner<'_>,
-    ) -> Option<ElementNode> {
+    ///
+    /// Raises the first panic of a destructor of the application that runs here, such as the one of
+    /// the state, once the element has left the tree. A panic of `dispose` or of an unmount hook is
+    /// recorded with the build instead.
+    pub fn remove(&mut self, id: ElementId, owner: &mut crate::ElementOwner<'_>) -> bool {
         // Staleness-checked: a stale id (slot already freed/reused) resolves
-        // to `None` here rather than touching the slot's new occupant.
-        let index = self.resolve_index(id)?;
+        // to nothing here rather than touching the slot's new occupant.
+        let Some(index) = self.resolve_index(id) else {
+            return false;
+        };
 
         // Soft-remove for keyed elements: push to inactive queue
         // without slab-removing. State stays intact for same-frame
@@ -265,9 +270,7 @@ impl ElementTree {
                 caught.raise();
             }
 
-            // Soft-remove yields no owned node — the caller doesn't
-            // get the element back.
-            return None;
+            return false;
         }
 
         // Refuse an exhausted identity before lifecycle, dependency or slot changes.
@@ -282,9 +285,8 @@ impl ElementTree {
     ///
     /// # Panics
     ///
-    /// Raises the first panic of a destructor or an unmount hook of the
-    /// application, `failure` before any here, once the element has left the
-    /// tree.
+    /// Raises the first panic of a destructor of the application, `failure` before any here, once
+    /// the element has left the tree.
     fn unmount_and_free(
         &mut self,
         index: usize,
@@ -293,7 +295,7 @@ impl ElementTree {
         owner: &mut crate::ElementOwner<'_>,
         announce: bool,
         mut failure: FirstPanic,
-    ) -> Option<ElementNode> {
+    ) -> bool {
         // Drops any stale `did_change_dependencies` flag as well: the dependent
         // leaves the tree before its rebuild ever runs.
         failure.contain(|| Self::release_reads(id, owner));
@@ -308,7 +310,7 @@ impl ElementTree {
             });
         }
 
-        let node = self.nodes.remove(index);
+        let mut node = self.nodes.remove(index);
         self.dirty_render_order.remove(id);
         owner.element_counts.unmounted_one();
         // The nonfallible commit follows the preflight of the caller.
@@ -317,17 +319,17 @@ impl ElementTree {
             self.root = None;
         }
 
-        if failure.is_held() {
-            failure.retire(node);
-            failure.resume();
-            return None;
-        }
-        Some(node)
+        // Last of what an application can time its code by (ADR-0541 §1).
+        node.element_mut().drop_state(&mut failure);
+
+        owner.retired.push(node);
+        failure.resume();
+        true
     }
 
     /// Remove `id` and its entire descendant subtree.
     ///
-    /// Used by [`crate::element::sparse_children::SparseChildren::evict`] to
+    /// Used by a lazy host to
     /// evict a lazy sliver child together with all of its own descendant
     /// elements and render nodes (e.g. a `Container(Padding(Text))` child
     /// produces three elements; a single-node `remove` would leak the inner
@@ -498,7 +500,7 @@ impl ElementTree {
     /// took: the keyed descendants soft-removed, then every other element
     /// freed deepest first, the root last.
     ///
-    /// A panic on the way, of a state's destructor or of a retired sparse
+    /// A panic on the way, of a state's destructor or of a retired lazy
     /// child's, stops nothing: the first is handed back once every element has
     /// left.
     fn unmount_snapshot(
@@ -524,7 +526,7 @@ impl ElementTree {
             })
             .is_none()
         {}
-        failure.contain(|| self.retire_sparse_children(subtree, owner.child_manager_registry));
+        failure.contain(|| self.retire_lazy_children(subtree, owner.child_manager_registry));
 
         // Free descendants deepest-first -- `subtree[0]` is the root itself
         // (removed below, last); iterating the rest in reverse visits each
@@ -539,10 +541,10 @@ impl ElementTree {
         // because its own update panicked must never be retakeable, or the
         // half-configured render object resurfaces on the next retake.
         failure.contain(|| {
-            drop(match mode {
+            match mode {
                 SubtreeRemoval::Finalize => self.remove_finalized(id, owner),
                 SubtreeRemoval::DeactivateKeyed => self.remove(id, owner),
-            });
+            };
         });
         failure
     }
@@ -583,11 +585,8 @@ impl ElementTree {
     ///
     /// An exhausted slot generation refuses removal before teardown or key
     /// unregistration, leaving the current occupant live.
-    pub fn remove_finalized(
-        &mut self,
-        id: ElementId,
-        owner: &mut crate::ElementOwner<'_>,
-    ) -> Option<ElementNode> {
+    /// Raises the first panic of a destructor as [`remove`](Self::remove) does.
+    pub fn remove_finalized(&mut self, id: ElementId, owner: &mut crate::ElementOwner<'_>) -> bool {
         self.remove_finalized_inner(id, owner, true)
     }
 
@@ -610,7 +609,7 @@ impl ElementTree {
         &mut self,
         id: ElementId,
         owner: &mut crate::ElementOwner<'_>,
-    ) -> Option<ElementNode> {
+    ) -> bool {
         self.remove_finalized_inner(id, owner, false)
     }
 
@@ -619,9 +618,11 @@ impl ElementTree {
         id: ElementId,
         owner: &mut crate::ElementOwner<'_>,
         announce: bool,
-    ) -> Option<ElementNode> {
+    ) -> bool {
         // Staleness-checked entry (mirror of `remove`).
-        let index = self.resolve_index(id)?;
+        let Some(index) = self.resolve_index(id) else {
+            return false;
+        };
 
         // Even keyed finalization must refuse before unregistering or unmounting.
         let next_generation = self.next_generation(index);

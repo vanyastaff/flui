@@ -82,6 +82,13 @@ pub(crate) struct DamageScratch {
     closures: Closures,
 }
 
+impl DamageScratch {
+    /// The followers whose transform the last patch changed, before and after it.
+    pub(super) fn moved_followers(&self) -> &[(Address, Address)] {
+        &self.moved
+    }
+}
+
 /// The vectors the general pairing of one republished content uses.
 #[derive(Debug, Default)]
 struct ContentScratch {
@@ -263,6 +270,17 @@ pub struct RedrawScratch {
     closures: Closures,
 }
 
+/// Whether `layer` shows otherwise at `to` than at `from`.
+pub(super) fn moves(layer: &Layer, from: TrackTime, to: TrackTime) -> bool {
+    match layer {
+        Layer::Transform(transform) => transform.sample(from) != transform.sample(to),
+        Layer::Opacity(opacity) => opacity.composite_at(from) != opacity.composite_at(to),
+        Layer::ImageFilter(filter) => filter.filter_at(from) != filter.filter_at(to),
+        Layer::BackdropFilter(filter) => filter.filter_at(from) != filter.filter_at(to),
+        _ => false,
+    }
+}
+
 /// The damage the tracks of `version` make as they move on from `from` to `to`, on a surface
 /// of `surface` device pixels (ADR-0530 §1): where each layer that a track shows otherwise at
 /// the two times stood and where it stands, closed over what filters read at either. The way
@@ -290,30 +308,17 @@ pub(crate) fn track_damage(
         // The end of the last scope damaged at both times, which holds all under it.
         let mut held = 0;
         for (entry, layer) in content.tracked_effects() {
-            if entry.get() < held {
+            if entry.get() < held || !moves(layer, from, to) {
                 continue;
             }
-            match layer {
-                Layer::Transform(transform) if transform.sample(from) != transform.sample(to) => {
-                    held = content.scope_end(entry.get());
-                    footprints.add(before.entry_reach(key, entry));
-                    footprints.add(after.entry_reach(key, entry));
-                }
-                Layer::Opacity(opacity)
-                    if opacity.composite_at(from) != opacity.composite_at(to) =>
-                {
-                    footprints.add(after.entry_reach(key, entry));
-                }
-                // Both are drawn within the reach of the strongest blur of the motion.
-                Layer::ImageFilter(filter) if filter.filter_at(from) != filter.filter_at(to) => {
-                    footprints.add(after.entry_reach(key, entry));
-                }
-                // It shows in its box alone; the closure adds what it reads around it.
-                Layer::BackdropFilter(filter) if filter.filter_at(from) != filter.filter_at(to) => {
-                    footprints.add(after.entry_reach(key, entry));
-                }
-                _ => {}
+            if let Layer::Transform(_) = layer {
+                held = content.scope_end(entry.get());
+                footprints.add(before.entry_reach(key, entry));
             }
+            // A filter is drawn at both times within the reach of the strongest blur of the
+            // motion, and a backdrop filter shows in its box alone: the closure adds what it
+            // reads around it.
+            footprints.add(after.entry_reach(key, entry));
         }
     }
     let region = footprints.region(surface);
@@ -571,7 +576,7 @@ fn pairing_key(entry: &Entry) -> PairingKey {
 
 /// Whether the paired entries at `old_index` of `before` and `index` of
 /// `after` draw as before, their own part of the stream.
-fn same_entry(
+pub(super) fn same_entry(
     before: &BoundaryContent,
     old_index: usize,
     after: &BoundaryContent,

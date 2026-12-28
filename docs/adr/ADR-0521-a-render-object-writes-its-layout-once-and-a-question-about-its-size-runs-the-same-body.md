@@ -108,8 +108,8 @@ semantics label) has `Children = Through` and writes no layout; without a child 
 of its room, or all of it where its hooks say `fills_without_child`, as a listener's do. A blanket impl
 of both layout traits over `Render<Children = Through>` makes it serve both trees.
 
-The tree holds a `Mounted<T>`: the configuration, the last `Out`, the memory, the draft (§5), the
-subscriptions and the bits of the hooks. It implements `RenderObject<BoxProtocol>` for a `BoxLayout` and
+The tree holds a `Mounted<T>`: the configuration with its subscriptions, the last `Out`, the memory, the
+draft (§5) and the bits of the hooks. It implements `RenderObject<BoxProtocol>` for a `BoxLayout` and
 `RenderObject<SliverProtocol>` for a `SliverLayout`. A view implements, in place of `RenderView`:
 
 ```rust
@@ -289,7 +289,7 @@ the tree and applied the impact. A `by` field is swapped whatever the function a
 delegates cannot be compared. Only the derive implements the trait: its method is `#[doc(hidden)]`.
 
 - **`Tracked<V>`** is a listened value in a field, **`Watched<T>`** a listened object without a value;
-  either may stand in an `Option` or a `Vec`. `Mounted` holds the subscriptions from attach to detach.
+  either may stand in an `Option` or a `Vec`. It holds its subscription while the node is mounted.
   An update keeps the subscription and the sample of a source that stays, and subscribes to and samples
   one that is new. A tick only marks. The value is sampled when its mark is drained, by the drain that
   serves the mark, and a value that affects layout only by a drain before a layout: a body that runs

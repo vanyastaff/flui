@@ -925,11 +925,11 @@ fn the_semantics_record_says_what_a_node_announces() {
     );
     let annotated = || {
         let node = |config: &SemanticsConfiguration, blocks: bool| {
-            box_node(
+            box_node(Mounted::new(
                 RenderSemanticsAnnotations::from_configuration(config.clone())
                     .with_container(true)
                     .with_block_user_actions(blocks),
-            )
+            ))
             .child(box_node(RenderSizedBox::fixed(20.0, 10.0)))
         };
         box_node(RenderFlex::column())

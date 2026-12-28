@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-12-08)
 - **Date:** 2026-12-08
-- **Revised:** 2026-12-23 (§4, input paths: a key a screen reader sends on is the lane's; §4, withdrawal: a client that went, and a driver whose own budget ended, withdraw too, and what a session, a command and a run do with a `cancel` is stated; §5, §7, §8 and the rows on a run: the runs of an app are no longer counted, ADR-0502; §7, the end: a call a leaving client waits for is withdrawn, so its trace is whole, and a client that does not read holds up neither; §7, the adapter: a server that keeps traces has one connection, with a trace of each; §7, a drive session: `session.close` ends it, its file names no epoch, and it takes no recording or subscription; §8, the connection's sink: it takes an event, one it loses is counted with the events dropped, and a line that cannot be read ends its conversation), 2026-12-24 (§5: `ErrorObject` is one pointer wide itself, so nothing returns it in a `Box`; §7, the adapter: a wait goes over a connection of its own and holds up no call after it; §10: a client that asks is told that a call goes on, and why no call is answered with a task), 2026-12-25 (§3: one trait whose handler is handed `Held` of its row's kind, and what of a handler the compiler does not hold)
+- **Revised:** 2026-12-23 (§4, input paths: a key a screen reader sends on is the lane's; §4, withdrawal: a client that went, and a driver whose own budget ended, withdraw too, and what a session, a command and a run do with a `cancel` is stated; §5, §7, §8 and the rows on a run: the runs of an app are no longer counted, ADR-0502; §7, the end: a call a leaving client waits for is withdrawn, so its trace is whole, and a client that does not read holds up neither; §7, the adapter: a server that keeps traces has one connection, with a trace of each; §7, a drive session: `session.close` ends it, its file names no epoch, and it takes no recording or subscription; §8, the connection's sink: it takes an event, one it loses is counted with the events dropped, and a line that cannot be read ends its conversation), 2026-12-24 (§5: `ErrorObject` is one pointer wide itself, so nothing returns it in a `Box`; §7, the adapter: a wait goes over a connection of its own and holds up no call after it; §10: a client that asks is told that a call goes on, and why no call is answered with a task), 2026-12-25 (§3: one trait whose handler is handed `Held` of its row's kind, and what of a handler the compiler does not hold; §8, a filter: a wait is refused as a subscription is, and `window.announcement_added` is emitted)
 - **Supersedes:** the sections §12 names, each for the clause it quotes there:
   [ADR-0095](ADR-0095-agent-protocol-schema-crate.md) §3's sentence on an action that times out;
   [ADR-0176](ADR-0176-presentation-animation-playback.md)'s on a mutating request that does;
@@ -922,12 +922,17 @@ driver otherwise, calls once and exits; a driver refused `not_driver` exits 1 wi
   adapter's sink is the file append above; `flui record`'s writes the row to its output, holding
   at most 16 MiB of those that come before the command has read the header; a `Device` built with none
   keeps `Events`, the ring of 1024 that drops the oldest and counts it.
-- **A filter is refused when it can select nothing.** `events.subscribe` with a filter for an
-  event sent unasked (`events.gap`, `recording.row`, `recording.native_line`) is
-  `invalid_argument`, and for an event this build emits nowhere (`window.opened`,
-  `window.announcement_added`) `not_supported`, naming the event as the capability. The
-  vocabulary states which is sent unasked, and the runtime's list of what it emits is the one
-  a hello's capabilities name.
+- **A filter is refused when it can select nothing,** by a subscription and by a wait whose
+  condition names it, however deep. An event sent unasked (`events.gap`, `recording.row`,
+  `recording.native_line`), `app.reloaded` asked of a window and an event of another window are
+  `invalid_argument`; an event this build emits nowhere (`window.opened`) is `not_supported`,
+  naming the event as the capability. The vocabulary states which is sent unasked
+  (`EventName::is_sent_unasked`), and the runtime's list of what it emits is the one a hello's
+  capabilities name (`Capabilities::events`).
+- **`window.announcement_added` is emitted** for each message after the frame whose update sent
+  it, once, with the entry `window.announcements` has. What was said before the window was first
+  handed to an agent is the journal's alone. A subscription to it keeps the semantics collected,
+  as one to `window.snapshot_changed` does.
 
 ### §9. What a model may cause is what the person granted at start
 
@@ -1067,9 +1072,7 @@ every user listed with it.
 - ADR-0402 §1's "leases counted and released" and "the recordings swept" in the drain's list,
   which read "a lease's open and end" (§2).
 - ADR-0403 §3's core set and `app.launch`'s tier; §5's decision that a filter for an event
-  nothing emits is accepted and selects nothing, which
-  `a_filter_for_an_event_nothing_emits_is_accepted_and_selects_nothing` holds; §7's last sentence
-  (§8, §9, §10).
+  nothing emits is accepted and selects nothing; §7's last sentence (§8, §9, §10).
 - ADR-0410, wherever it lets a window give more than one lease that holds input (§1): the
   sentence "A window gives out any number of leases (`AgentWindow::input_lease`)"; the problem
   statement's "whichever lease it plays through" and "another lease's cancel" (`:37`, `:41–42`);
@@ -1263,7 +1266,9 @@ names one that exists.
 | A drive session's file has one writer and remover, its lock's holder, and the session serves its clients one at a time | `a_drive_session_keeps_its_file_for_as_long_as_it_lives`: a session busy in a long wait keeps its file, the file of a killed one is read by nobody, a second start is refused while the first lives; `a_drive_session_ends_with_its_app`; `a_command_waits_for_the_session_that_is_starting`; `a_session_over_the_app_of_an_earlier_run_takes_no_call_for_a_later_one`; `a_command_waits_for_its_turn_past_the_time_an_app_may_take`; `an_interrupted_drive_session_makes_no_call_that_waited`; `a_drive_session_serves_eight_clients_with_its_token_one_request_at_a_time`, a ninth and a wrong token refused |
 | No tool streams, and a recording is a file named for its run and opened before its first row | `flui-driver`'s `no_tool_subscribes_and_a_recording_is_a_linked_file`; `a_recordings_file_is_named_for_its_run_window_and_number`; `a_recordings_first_row_finds_its_file_open`; `a_recording_keeps_no_text_for_a_model_without_the_flag` |
 | A front end keeps no line, a stop is answered under a flood of rows, and a sink's panic costs one line | `flui-driver`'s `a_blocked_sink_stops_the_reading_until_the_app_closes_at_its_bound`; `a_stop_is_answered_with_sixty_five_rows_unread`; `a_sink_that_panics_loses_one_line_and_reads_the_next` |
-| A filter that can select nothing is refused | `flui-runtime`'s `a_filter_for_an_event_sent_unasked_or_never_emitted_is_refused`, which changes ADR-0403 §5's decision: accepting such a filter let a wait end at its timeout |
+| A filter that can select nothing is refused | `flui-runtime`'s `a_filter_that_can_select_nothing_is_refused`, over every name of the vocabulary; it changes ADR-0403 §5's decision: accepting such a filter let a wait end at its timeout |
+| `window.announcement_added` is emitted once for each message, and never for one said before an agent came | `flui-runtime`'s `an_announcement_reaches_a_subscription_and_a_wait`, `an_announcement_made_before_the_agent_came_is_not_told`, `an_announcement_reaches_a_subscriber_that_holds_no_window` |
+| A hello names the events a filter may name | `flui-runtime`'s `one_driver_at_a_time_and_an_observer_never_changes_the_app` |
 | With no flag nothing reaches the host, and a lane's row needs `os` | `flui-driver`'s `without_a_grant_no_row_reaches_the_host`, over the table; `the_os_path_is_refused_without_a_lane_on_every_row_that_plays_input`; the `const` assertion in the table's macro |
 | The core set | `flui-protocol`'s `the_core_set_is_the_thirteen_tools_mcp_lists_by_default`, which exists, with `window.log` for `app.launch`: the old list let a model start a process by default |
 | Every tool writes four hints from its row | `flui-driver`'s `every_tool_is_described_by_its_method` and `the_hints_say_what_a_call_leaves` |

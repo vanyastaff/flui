@@ -408,6 +408,11 @@ pub(crate) struct AppRuntime {
     pub(super) owner_turn_wake: Option<Rc<dyn Fn() -> bool>>,
     /// The pace of the turns of runtimes that run no frames (ADR-0507).
     pub(super) background_pace: super::runner::BackgroundPace,
+    /// The next turn that destroys what left the trees (ADR-0541 §3).
+    pub(super) freeing_turn: super::runner::FreeingTurn,
+    /// How much of what left the trees each runtime built here destroys at a
+    /// time (ADR-0541 §3).
+    pub(super) free_budget: std::cell::Cell<flui_runtime::ui_runtime::FreeBudget>,
     /// The commands application code queued for its windows; applied at the
     /// start of each owner turn.
     pub(super) window_commands: Rc<super::window_control::WindowCommandQueues>,
@@ -636,6 +641,8 @@ impl AppRuntime {
             clock: flui_scheduler::ClockSource::Platform,
             owner_turn_wake: None,
             background_pace: super::runner::BackgroundPace::default(),
+            freeing_turn: super::runner::FreeingTurn::default(),
+            free_budget: std::cell::Cell::default(),
             hosts_loop: false,
             owner_platform: None,
             owner_install_generation: 0,
@@ -1258,23 +1265,10 @@ impl AppRuntime {
             .frame_deadline(self.installed_host.logical());
         #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
         let frame = None;
-        // The raster work a window's own frame serves (its owed surface, the
-        // device's next rebuild), as its runtime has it asked for: a window
-        // whose frames are off would hand the loop a deadline no wake moves.
-        // `None` while the raster host is turning: that turn answers it.
-        let logical = self.installed_host.logical();
-        let raster = self
-            .raster_host
-            .try_read(|host| {
-                host.wake_deadline(|address, at| {
-                    (logical.frame_due_for(address.ui_runtime_id, at).ok()).flatten()
-                })
-            })
-            .flatten();
         [
             runtime,
             frame,
-            raster,
+            self.raster_wake(),
             self.installed_host.native().text_sizing_deadline(),
         ]
         .into_iter()
@@ -1282,11 +1276,29 @@ impl AppRuntime {
         .min()
     }
 
+    /// The raster work a window's own frame serves (its owed surface, the
+    /// device's next rebuild), as its runtime has it asked for: a window whose
+    /// frames are off would hand the loop a deadline no wake moves. `None`
+    /// while the raster host is turning: that turn answers it. Part of
+    /// [`Self::next_wake`].
+    #[must_use]
+    pub(super) fn raster_wake(&self) -> Option<web_time::Instant> {
+        let logical = self.installed_host.logical();
+        self.raster_host
+            .try_read(|host| {
+                host.wake_deadline(|address, at| {
+                    (logical.frame_due_for(address.ui_runtime_id, at).ok()).flatten()
+                })
+            })
+            .flatten()
+    }
+
     /// When the owner needs a turn for work no frame serves: an expiring
     /// clipboard entry's clear (ADR-0363), an inline raster executor's idle
     /// release, a paced fragment-program sync retry (`RasterHost::turn_deadline`),
     /// and the work of the runtimes no window of which is seen, or whose
-    /// frames do not come (ADR-0507), on every host; on the desktop, a
+    /// frames do not come (ADR-0507), and what left the trees and waits to be
+    /// destroyed (ADR-0541 §3), on every host; on the desktop, a
     /// window placement held back by the write throttle or retrying a refused
     /// write, and a window waiting for its placement read, which opens at the
     /// read's bound. The loop gives that turn with or without a window open
@@ -1333,9 +1345,11 @@ impl AppRuntime {
                 .ok()
                 .flatten(),
         );
+        // The next portion of what left the trees (`serve_freeing`).
+        let freeing = self.freeing_turn.next();
         desktop
             .into_iter()
-            .chain([clipboard, raster_turn, way_back, background])
+            .chain([clipboard, raster_turn, way_back, background, freeing])
             .flatten()
             .min()
     }

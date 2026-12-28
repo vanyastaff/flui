@@ -133,7 +133,7 @@ impl<S> SurfaceLease<S> {
 /// This duplicates the call wgpu's own `Instance::create_surface` makes
 /// internally — it exists ONLY because wgpu's `CreateSurfaceError` hides the
 /// `HandleError` it wraps. Verified against
-/// `wgpu-30.0.1/src/api/surface.rs`'s `CreateSurfaceError::source()`: its
+/// `wgpu-31.0.1/src/api/surface.rs`'s `CreateSurfaceError::source()`: its
 /// `CreateSurfaceErrorKind::RawHandle` arm returns `None` directly when
 /// wgpu's own `std` feature is off (this workspace's resolved feature set);
 /// with that feature on it forwards to `HandleError::source()`, which is
@@ -161,15 +161,10 @@ pub(crate) fn probe_target(target: &Arc<dyn WindowTarget>) -> Result<()> {
 
 impl<S> Drop for SurfaceLease<S> {
     fn drop(&mut self) {
-        // Harnesses assert this line on both close routes (the window system's
-        // close and a programmatic one). It is the only executed
-        // witness that the surface — and this lease's `Arc` clone of the
-        // target — was actually released rather than orphaned.
-        //
-        // `debug`, not `trace`: a lease is released far less often than a
-        // surface is acquired (once per window life, not once per frame),
-        // so it does not need `surface_acquired`'s per-frame trace budget —
-        // a harness filtering `flui.gpu` broadly captures it either way.
+        // The one line of a log that shows the surface, and this lease's
+        // `Arc` clone of its target, released rather than orphaned. `debug`,
+        // not `trace`: a lease is released once in a window's life, not once a
+        // frame.
         tracing::debug!(
             target: "flui.gpu",
             event = "surface_released",

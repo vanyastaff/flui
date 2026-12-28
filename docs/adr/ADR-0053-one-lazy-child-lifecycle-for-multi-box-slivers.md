@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-09-03)
 - **Date:** 2026-09-03
+- **Superseded-by:** [ADR-0453](ADR-0453-lazy-children-are-requested-by-a-typed-key.md) §3, for items 1 and 2 (the
+  members of `LazyMultiBoxRender` and the delegate's shape) only.
 - **Revised:** 2026-12-23 (an unknown count is resolved in the first build, not at mount, ADR-0494)
 - **Amended by:** [ADR-0056](ADR-0056-keep-alive-is-an-element-side-lease.md) (a keep-alive-held child is exempt from band eviction and parks in place)
 - **Related:** [ADR-0003](ADR-0003-virtualization-core-and-reentrant-build.md) (+ amendment), [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) (+ amendment), [ADR-0051](ADR-0051-anchor-stationary-scroll-correction.md), [ADR-0052](ADR-0052-lazy-sliver-child-identity-and-recovery.md); issue #530
@@ -60,8 +62,8 @@ objects, so their materialised child count was unbounded, and the parity pin for
    the request strategy (the object cannot observe an insert failing mid-layout), so the
    fixed-extent list never emits one. Divergence: a non-monotone builder truncates at its first
    `None` where Flutter teleports. ADR-0051 keeps the measured list's anchor-stationary correction.
-4. **The frame owns the committed band.** Paint, hit-test and semantics never see a resident
-   outside the last committed band: the fixpoint evicts before it paints when the budget trips,
+4. **The frame owns the committed region.** Paint, hit-test and semantics never see a resident
+   outside the last committed region: the fixpoint evicts before it paints when the budget trips,
    and the walk lays out everything it positions (ADR-0017 amendment). ADR-0056 amends this:
    a child held by a keep-alive lease is not evicted but stays attached and unlaid, and the
    placed-generation stamp is what keeps it out of paint, hit-test and semantics.

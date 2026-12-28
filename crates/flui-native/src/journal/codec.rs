@@ -35,6 +35,7 @@ use flui_platform::input::keyboard::{KeyEvent, Modifiers};
 use flui_platform::input::pointer::{
     PenTool, PointerButton, PointerButtons, PointerEvent, PointerKind, TouchpadHoldPhase,
 };
+use flui_platform::popup::{PopupArea, WorkAreas};
 use flui_platform::text::store::TextStore;
 use flui_platform::{
     AppTitleBar, Brightness, CapabilityAbsence, CloseDecision, ColorGamut, ControlsOffset,
@@ -2578,6 +2579,7 @@ fn window_state_to_wire(state: &RecordedWindowState) -> DtoResult<wire::WindowSt
         cursor_grab,
         level,
         backdrop,
+        popup_area,
         capabilities,
     } = (*state.parts).clone();
     Ok(wire::WindowState {
@@ -2646,7 +2648,49 @@ fn window_state_to_wire(state: &RecordedWindowState) -> DtoResult<wire::WindowSt
             WindowLevel::AlwaysOnBottom => Some(wire::WindowLevel::AlwaysOnBottom),
         },
         backdrop,
+        popup_area: popup_area_to_wire(&popup_area)?,
         capabilities: capabilities_to_wire(capabilities),
+    })
+}
+
+/// `area` in the schema; `None` for a window whose popups stay inside it.
+fn popup_area_to_wire(area: &PopupArea) -> DtoResult<Option<wire::PopupArea>> {
+    Ok(match area {
+        PopupArea::Inside => None,
+        PopupArea::Screen(areas) => Some(wire::PopupArea::Screen {
+            areas: areas
+                .areas()
+                .iter()
+                .map(|area| [area.left(), area.top(), area.right(), area.bottom()])
+                .collect(),
+        }),
+        PopupArea::Compositor { output } => Some(wire::PopupArea::Compositor {
+            output: size_to_wire(output.get()),
+        }),
+        _ => return Err(DtoError::Unmirrored("PopupArea")),
+    })
+}
+
+/// The area `wire` describes: work areas that enclose nothing are refused,
+/// since no window reports them.
+fn popup_area_from_wire(wire: Option<wire::PopupArea>) -> DtoResult<PopupArea> {
+    Ok(match wire {
+        None => PopupArea::Inside,
+        Some(wire::PopupArea::Screen { areas }) => {
+            let given = areas.len();
+            WorkAreas::try_new(
+                areas
+                    .into_iter()
+                    .map(|[left, top, right, bottom]| Rect::from_ltrb(left, top, right, bottom)),
+            )
+            .filter(|areas| areas.areas().len() == given)
+            .map(PopupArea::Screen)
+            .ok_or_else(|| invalid("popup area: a work area that is no area"))?
+        }
+        Some(wire::PopupArea::Compositor { output }) => PopupArea::Compositor {
+            output: extent_from_wire(output, "popup output")?,
+        },
+        Some(_) => return Err(unread("PopupArea")),
     })
 }
 
@@ -2765,6 +2809,7 @@ fn window_state_from_wire(wire: wire::WindowState) -> DtoResult<RecordedWindowSt
         cursor_grab,
         level,
         backdrop,
+        popup_area,
         capabilities,
     } = wire;
     let metrics = metrics
@@ -2872,6 +2917,7 @@ fn window_state_from_wire(wire: wire::WindowState) -> DtoResult<RecordedWindowSt
             Some(other) => return Err(unread(other.name())),
         },
         backdrop,
+        popup_area: popup_area_from_wire(popup_area)?,
         capabilities: capabilities_from_wire(capabilities)?,
     };
     Ok(RecordedWindowState {

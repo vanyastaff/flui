@@ -57,7 +57,7 @@
   root velocity and `global_fling_velocity()` with the admitted fling policy.
 
 - Lazy render implementors must install declared member totals through
-  `LazyMultiBoxRender::set_semantic_set_size`; counts remain separate from slot
+  `LazyMultiBoxRender::set_semantic_set`; counts remain separate from slot
   positions and do not depend on resident children.
 
 - `Flow` and `RenderFlow` now take `Rc<dyn FlowDelegate>` because delegates and

@@ -168,7 +168,6 @@ impl DrawSegment {
         share!(
             rect_scissors: Rect,
             elliptical_rect_scissors: EllipticalRect,
-            circle_scissors: Circle,
             arc_scissors: Arc,
             shadow_scissors: Shadow,
             glyph_scissors: Glyph | GradientGlyph,

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 use flui_layer::{Layer, MotionTrack, Spring, SpringTrack, TrackTime, TransformTrack};
-use flui_objects::{RenderImageFiltered, RenderMask, RenderRepaintBoundary};
+use flui_objects::{RenderImageFiltered, RenderMask, RenderRepaintBoundary, RenderTransform};
 use flui_painting::paint::{
     BlendMode, Clip, ColorFilter, ColorMatrix, FilterLength, FragmentProgram, ImageFilter, TileMode,
 };
@@ -179,35 +179,42 @@ fn a_blurred_child_outside_a_clip_is_painted_for_its_halo() {
 }
 
 /// Of a column of 500 rows, each under a blur of its own, the scene holds the ones whose ink stands
-/// within the margin of its step from the clip, and a second paint of the column walks no other.
+/// within the margin of its step from the clip, and a second paint of the column walks no other. An
+/// effect transform above the clip, which could be brought by an update that paints nothing, changes
+/// neither.
 #[test]
 fn a_blurred_row_far_from_its_clip_is_left_out() {
-    let paints = Rc::new(Cell::new(0));
-    let mut root = box_node(Window::new()).label("window");
-    for _ in 0..500 {
-        let paints = Rc::clone(&paints);
-        root = root.child(
-            box_node(Mounted::new(RenderImageFiltered::new(blur(1.0)))).child(drawn(move |ctx| {
-                paints.set(paints.get() + 1);
-                draw_line(ctx, 0.0);
-            })),
+    for above in [Matrix4::IDENTITY, Matrix4::scaling(0.25, 0.25, 1.0)] {
+        let paints = Rc::new(Cell::new(0));
+        let mut root = box_node(Window::new()).label("window");
+        for _ in 0..500 {
+            let paints = Rc::clone(&paints);
+            root = root.child(
+                box_node(Mounted::new(RenderImageFiltered::new(blur(1.0)))).child(drawn(
+                    move |ctx| {
+                        paints.set(paints.get() + 1);
+                        draw_line(ctx, 0.0);
+                    },
+                )),
+            );
+        }
+        let above = box_node(RenderTransform::new(above));
+        let mut stage = Stage::of(above.child(root), Strips::default());
+        // Three rows start inside the clip. A blur of 1 is on the shortest step, 16 px and two
+        // units: the row at 60 px is within it, and the one at 80 px is not.
+        let _ = stage.tree();
+        assert_eq!(stage.drawn().len(), 4);
+        let learned = paints.replace(0);
+        assert_eq!(
+            learned,
+            500 + 1,
+            "each once, and the row at 60 px measured first"
         );
+        stage.owner.mark_needs_paint(stage.window);
+        let _ = stage.tree();
+        assert_eq!(stage.drawn().len(), 4);
+        assert_eq!(paints.get(), 4, "no clean row out of reach is walked");
     }
-    let mut stage = Stage::of(root, Strips::default());
-    // Three rows start inside the clip. A blur of 1 is on the shortest step, 16 px and two device
-    // pixels: the row at 60 px is within it, and the one at 80 px is not.
-    let _ = stage.tree();
-    assert_eq!(stage.drawn().len(), 4);
-    let learned = paints.replace(0);
-    assert_eq!(
-        learned,
-        500 + 1,
-        "each once, and the row at 60 px measured first"
-    );
-    stage.owner.mark_needs_paint(stage.window);
-    let _ = stage.tree();
-    assert_eq!(stage.drawn().len(), 4);
-    assert_eq!(paints.get(), 4, "no clean row out of reach is walked");
 }
 
 /// A sigma that animates from 0 to 40 leaves the steps of 16, 32, 64, 128 and 256 units, and paints

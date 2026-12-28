@@ -3,6 +3,7 @@
 use std::sync::{Arc, OnceLock};
 
 use super::super::glyph_fills::GlyphFills;
+use super::super::inline_box::InlineBoxSpec;
 use super::super::shape::{ParagraphLayout, ParagraphSpec};
 use super::charge::{Charge, KeptTotals};
 use super::{BoxSides, HeldBytes, LineRules, TextKey, painted_gradient_bytes};
@@ -87,14 +88,18 @@ impl KeptParagraph {
         }
     }
 
-    /// Whether it is laid out from the text of `spec`, shaped as `spec` says.
+    /// Whether it is laid out from the text of `spec`, shaped as `spec` says, with a box where each
+    /// of its boxes stands.
     pub(super) fn is_of(&self, spec: &ParagraphSpec<'_>) -> bool {
-        let text = &self.shared.paragraph.shaping.text;
-        self.shared.shaping.key.matches(spec, text)
+        let shaping = &self.shared.paragraph.shaping;
+        self.shared.shaping.key.matches(spec, &shaping.text)
+            && shaping.has_boxes_at_the_places_of(spec.inline_boxes)
     }
 
-    pub(super) fn is_by(&self, rules: LineRules) -> bool {
-        self.shared.rules == rules
+    /// Whether its lines are ended and placed by `rules`, around boxes as large and aligned as
+    /// `boxes` are.
+    pub(super) fn is_by(&self, rules: LineRules, boxes: &[InlineBoxSpec]) -> bool {
+        self.shared.rules == rules && self.shared.paragraph.has_the_boxes(boxes)
     }
 
     pub(super) fn is_within(&self, within: BoxSides) -> bool {

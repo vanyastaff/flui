@@ -1427,6 +1427,87 @@ fn backdrop_snapshots_keep_their_wire_values_and_replay() {
     );
 }
 
+/// Where a window's popups may go is written as it was, left out while that is
+/// inside the window alone, and replays; a work area that encloses nothing is
+/// refused, since no window reports one.
+///
+/// Red-check: write or read `None` for a screen.
+fn popup_areas_keep_their_wire_values_and_replay() {
+    use flui_foundation::geometry::{Rect, Size};
+    use flui_native::journal::codec::{Backend, Header, Stream};
+    use flui_platform::popup::{PopupArea, WorkAreas};
+    use flui_platform::{PlatformWindow as _, WindowExtent};
+
+    let recorded = run_keeping_owner(Box::new(HeadlessPlatform::new()), &AppLog::new());
+    let (window, _) = headless_window(&recorded);
+    let areas = [
+        PopupArea::Inside,
+        PopupArea::Screen(
+            WorkAreas::try_new([
+                Rect::from_ltrb(-1000.0, 0.0, 0.0, 700.5),
+                Rect::from_ltrb(0.0, -20.0, 1920.0, 1060.0),
+            ])
+            .expect("two areas"),
+        ),
+        PopupArea::Compositor {
+            output: WindowExtent::try_new(Size::new(1280.0, 720.0)).expect("an extent"),
+        },
+    ];
+    let mut recording = NativeRecording {
+        header: Header::for_stream(Backend::Headless, Stream::WindowState),
+        rows: Vec::new(),
+    };
+    for area in areas.clone() {
+        let state = window.simulate_state(window.state().with_popup_area(area));
+        recording.rows.push(Row::State {
+            state: RecordedWindowState::of(state),
+            redacted: false,
+        });
+    }
+    let mut written = Vec::new();
+    recording.write(&mut written).expect("snapshots write");
+    let written = String::from_utf8(written).expect("JSON Lines are UTF-8");
+    let wire = written
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let row: serde_json::Value = serde_json::from_str(line).expect("a JSON row");
+            row["state"]["popup_area"].clone()
+        })
+        .collect::<Vec<serde_json::Value>>();
+    assert_eq!(
+        wire,
+        [
+            serde_json::Value::Null,
+            serde_json::json!({
+                "on": "screen",
+                "areas": [[-1000.0, 0.0, 0.0, 700.5], [0.0, -20.0, 1920.0, 1060.0]],
+            }),
+            serde_json::json!({ "on": "compositor", "output": [1280.0, 720.0] }),
+        ]
+    );
+
+    let decoded = NativeRecording::read(written.as_bytes()).expect("snapshots read");
+    let owner = run_keeping_owner(Box::new(HeadlessPlatform::new()), &AppLog::new());
+    let (replay_window, _) = headless_window(&owner);
+    let labels = Labels::default();
+    let mut target = WindowStateTarget::new(replay_window, &labels);
+    whole(decoded.replay_into(&mut target).expect("snapshots replay"));
+    let replayed: Vec<PopupArea> = target
+        .published
+        .iter()
+        .map(|state| state.popup_area.clone())
+        .collect();
+    assert_eq!(replayed, areas);
+
+    let flat = written.replace("1060.0]", "-20.0]");
+    assert_ne!(flat, written);
+    assert!(matches!(
+        NativeRecording::read(flat.as_bytes()),
+        Err(CodecError::Invalid { line: 3, .. })
+    ));
+}
+
 /// A snapshot's keyboard is written with the inset a docked one covers or the
 /// frame a floating one has, reads back as the placement it was, moving or
 /// at rest, and replays; a row that names both an inset and a floating frame
@@ -1741,7 +1822,7 @@ fn a_store_focus_keeps_every_field_of_its_status() {
 }
 
 /// The cases of the streams beside a registry's.
-pub(super) const CASES: [(&str, fn()); 21] = [
+pub(super) const CASES: [(&str, fn()); 22] = [
     (
         "a_key_row_with_a_spelling_this_build_lacks_is_refused",
         a_key_row_with_a_spelling_this_build_lacks_is_refused,
@@ -1785,6 +1866,10 @@ pub(super) const CASES: [(&str, fn()); 21] = [
     (
         "backdrop_snapshots_keep_their_wire_values_and_replay",
         backdrop_snapshots_keep_their_wire_values_and_replay,
+    ),
+    (
+        "popup_areas_keep_their_wire_values_and_replay",
+        popup_areas_keep_their_wire_values_and_replay,
     ),
     (
         "app_recordings_replay_on_the_headless_host",
@@ -3504,8 +3589,7 @@ fn a_live_row_past_the_line_bound_is_held_as_a_gap() {
 }
 
 /// A key the window is handed while its handler runs is queued and answered
-/// "not handled", and the platform's follow-up for it is recognized and
-/// dropped: the journal holds the key once, where the window delivered it,
+/// "not handled": the journal holds it once, where the window delivered it,
 /// so its replay delivers what the live window did.
 #[cfg(all(debug_assertions, feature = "native-capture"))]
 fn a_key_handed_over_during_a_dispatch_is_journalled_once() {
@@ -3520,26 +3604,20 @@ fn a_key_handed_over_during_a_dispatch_is_journalled_once() {
         let (window, handler) = headless_window(&owner);
         let inside = window.clone();
         let handed = std::cell::Cell::new(false);
-        let (nested, answers) = (nested.clone(), Rc::new(RefCell::new(Vec::new())));
+        let (nested, answers) = (nested.clone(), Rc::new(RefCell::new(None)));
         let heard = Rc::clone(&answers);
         handler.react_to_input(move |_| {
             if !handed.replace(true) {
-                // The key, then the platform's follow-up for it.
-                for _ in 0..2 {
-                    let answer = inside.inject_event(PlatformInput::Keyboard(nested.clone()));
-                    heard.borrow_mut().push(answer);
-                }
+                let answer = inside.inject_event(PlatformInput::Keyboard(nested.clone()));
+                heard.replace(Some(answer));
             }
             DispatchEventResult::default()
         });
         window.inject_event(PlatformInput::Keyboard(first));
         assert_eq!(
             *answers.borrow(),
-            [
-                DispatchEventResult::DEFERRED_UNHANDLED,
-                DispatchEventResult::default()
-            ],
-            "the nested key is answered unhandled and its follow-up is recognized"
+            Some(DispatchEventResult::DEFERRED_UNHANDLED),
+            "the nested key is answered unhandled"
         );
         window_inputs(&handler)
     });

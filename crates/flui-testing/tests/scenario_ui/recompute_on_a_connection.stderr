@@ -7,6 +7,8 @@ error[E0599]: no method named `recompute` found for mutable reference `&mut flui
 help: there is a method `compose` with a similar name, but with different arguments
  --> src/scenario/tester.rs
   |
+  | impl<C: Connection> Tester<C> {
+...
   |     pub fn compose(&mut self, text: &str, caret: Option<u32>) {
   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -19,5 +21,7 @@ error[E0599]: no method named `try_recompute` found for mutable reference `&mut 
 help: there is a method `try_rect` with a similar name, but with different arguments
  --> src/scenario/tester.rs
   |
+  | impl<C: Connection> Tester<C> {
+...
   |     pub fn try_rect(&mut self, find: &Find<One>) -> Result<LogicalRect, TestError> {
   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

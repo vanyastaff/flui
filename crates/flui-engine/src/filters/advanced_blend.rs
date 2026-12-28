@@ -179,7 +179,7 @@ pub(crate) fn copy_backdrop_region(
 /// 2. Build the per-draw bind group (uniform + foreground + backdrop + sampler).
 /// 3. Issue one render pass over `op.device_bounds` with `LoadOp::Load` (preserving
 ///    existing surface content outside the blend region).
-/// 4. The backdrop copy goes back to the pool through `TexturePool::release`;
+/// 4. The backdrop copy goes back to the pool as it drops;
 ///    the foreground stays its caller's.
 #[expect(
     clippy::too_many_arguments,
@@ -299,7 +299,6 @@ pub(crate) fn flush_advanced_layer(
         // 6 vertices synthesised in the VS from @builtin(vertex_index) — no vertex buffer.
         render_pass.draw(0..6, 0..1);
     }
-    resources.layer_texture_pool_mut().release(backdrop.texture);
 }
 
 // ── Synthetic-op GPU gate ─────────────────────────────────────────────────────

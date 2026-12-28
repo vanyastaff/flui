@@ -3,6 +3,8 @@
 - **Status:** Accepted (2026-09-04)
 - **Date:** 2026-09-05
 - **Superseded-by:** [ADR-0265](ADR-0265-pinned-lazy-children-and-the-focusable-list.md) for "A parked child is not moved", for a pinned child only (a pinned child is laid out outside the band; releasing a pin schedules a relayout)
+- **Superseded-by:** [ADR-0453](ADR-0453-lazy-children-are-requested-by-a-typed-key.md) §6, for "Releasing the last
+  hold does not itself schedule anything", for a hold that is no pin, only.
 - **Amends:** [ADR-0053](ADR-0053-one-lazy-child-lifecycle-for-multi-box-slivers.md) (its eviction contract: a held child is exempt from band eviction), and the evict-before-paint sentence in `crates/flui-rendering/ARCHITECTURE.md`
 - **Depends on:** the placed-generation stamp being consulted by all four observation walks (#834 for paint and hit-test, #881 for semantics) — see [Why the stamp is a prerequisite](#why-the-stamp-is-a-prerequisite)
 - **Issue:** #835
@@ -10,7 +12,7 @@
 ## Context
 
 A lazy sliver evicts every child outside its cache band
-(`SparseChildren::retain_band`). The child's element subtree is unmounted, so it
+(the eviction of ADR-0453 §3). The child's element subtree is unmounted, so it
 loses everything its state held: a half-typed field, a playing video, a nested
 scroll offset, an expanded disclosure. `SliverMultiBoxAdaptorParentData` carried
 a `keep_alive: KeepAliveParentDataMixin` field for this, but **nothing in the
@@ -50,7 +52,7 @@ orientation, and no amount of documentation fixes it.
 Two further reasons, independent of that one: `SliverMultiBoxAdaptorParentData::default()`
 carries index `0` — a real index — so the no-existing-data branch would install
 parent data that trips the duplicate-index assertion in the band walk. And FLUI
-decides eviction **element-side** (`SparseChildren::retain_band`) where Flutter
+decides eviction **element-side** (the host's service, ADR-0453 §3) where Flutter
 decides it **render-side** (`collectGarbage`); routing an element-side decision
 through the render tree and back adds a second writer to a struct the logical-index
 stamp already owns.
@@ -130,7 +132,7 @@ stale cached constraints. Park-in-place also deletes Flutter's entire
 
 ### Holds gate band eviction only
 
-A hold is consulted in `retain_band` and **nowhere else**. A resident the data
+A hold is consulted by the eviction of a service and **nowhere else**. A resident the data
 source stopped producing is destroyed regardless: guarding the reconcile path
 would let a held child squat on index 3 while a keyed resident relocates onto 3,
 leaving two attached children stamped 3 and tripping the band walk's uniqueness
@@ -180,9 +182,9 @@ code on net.
   attached child each pass, so it becomes `O(band + parked)`; hit testing and
   paint read only the children the last layout showed.
 - **A parked child that keeps animating still requests frames.** It lands in
-  `run_paint`'s residue scan every frame (a `warn!`, plus its retained capture
+  `run_paint`'s residue scan every frame (a `debug!`, plus its retained capture
   evicted), and `fire_need_visual_update` wakes the loop for a boundary whose
-  content is not on screen. Flutter does not warn here; `flushPaint` checks
+  content is not on screen. Flutter's `flushPaint` checks
   `layer.attached` and calls `_skippedPaintingOnLayer()`.
 - **Releasing the last hold does not itself schedule anything.** Band eviction
   is the only path that detaches a parked child, and it runs during layout. A
@@ -193,11 +195,11 @@ code on net.
   hook; it is not wired here because "schedule the holder's rebuild" does not
   obviously reach the sliver's layout, and that chain is untested.
 - **`ItemCount::Unknown` can strand a hold.** A count clamp that shrinks below a
-  held index leaves a child the band walk never lays out and `retain_band` never
-  evicts.
+  held index leaves a child the band walk never lays out and the eviction never
+  removes.
 
 These are tracked as follow-ups rather than fixed here, because each is a
-separate mechanism (a cap and its policy, the residue scan's classification, an
+separate mechanism (a cap and its policy, the frames a parked child asks for, an
 eviction-timing contract) and folding them in would make one change four.
 
 ## Alternatives rejected
@@ -224,7 +226,7 @@ Reference: Flutter's `test/widgets/automatic_keep_alive_test.dart`.
 | `Keep alive Listenable has its listener removed once called` | **Retired**, replaced by construction: `Drop` *is* the release, pinned by a lease dropped with no explicit call |
 | `keepAlive set to true before initState` | **Retired**: it pins Flutter's post-frame fallback for when the `KeepAlive` child element does not exist yet. FLUI's table has no such ordering — a lease taken in `init_state` is effective in that same frame |
 | `AutomaticKeepAlive with SliverKeepAliveWidget` | **Dropped, recorded**: it exists to keep `RenderSliverWithKeepAliveMixin` usable by third-party slivers, an artifact of the parent-data design this ADR deletes |
-| `AutomaticKeepAlive double 2` (reparenting a holder between slivers) | **Correct by construction, not by test.** A lease records only its *holder*; the sparse child is resolved from the tree when eviction asks, so a `GlobalKey` graft between two lists re-targets with no bookkeeping. There is no cached target that could go stale. Not pinned by a test: the unit fixture cannot host a real adaptor (`hosts_sparse_children` lives on the behavior, which only `SliverAdaptorBehavior` sets), and a two-list graft at the widget level is not yet written |
+| `AutomaticKeepAlive double 2` (reparenting a holder between slivers) | **Correct by construction, not by test.** A lease records only its *holder*; the sparse child is resolved from the tree when eviction asks, so a `GlobalKey` graft between two lists re-targets with no bookkeeping. There is no cached target that could go stale. Not pinned by a test: the unit fixture cannot host a real adaptor (`lazy_slot_of` lives on the behavior, which only `SliverAdaptorBehavior` sets), and a two-list graft at the widget level is not yet written |
 | `…and widget goes out of scope` (250 items, jump past the whole window) | **Named gap.** Not ported; would catch a guard that only works for incremental scrolls |
 
 Deliberately out of scope, named rather than silently dropped: `_SelectionKeepAlive`

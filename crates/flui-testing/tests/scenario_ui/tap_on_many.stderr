@@ -11,5 +11,7 @@ error[E0308]: mismatched types
 note: method defined here
  --> src/scenario/tester.rs
   |
+  | impl<C: Connection> Tester<C> {
+...
   |     pub fn tap(&mut self, find: &Find<One>) {
   |            ^^^

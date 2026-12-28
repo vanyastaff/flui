@@ -21,7 +21,11 @@ use super::proxy_slot::ProxySlot;
 /// tick relays out this node without rebuilding the element tree. A
 /// non-finite alignment is ignored and the last finite one stays.
 ///
-/// ```rust,ignore
+/// ```no_run
+/// # use std::{rc::Rc, time::Duration};
+/// # use flui_animation::{Animatable, AnimationController, Tween};
+/// # use flui_painting::Alignment;
+/// # use flui_widgets::{AlignTransition, Text};
 /// let controller = AnimationController::builder(Duration::from_millis(300)).build();
 /// let tween = Tween::new(Alignment::TOP_LEFT, Alignment::BOTTOM_RIGHT);
 /// let alignment = Rc::new(tween.animate(Rc::new(controller.clone())));

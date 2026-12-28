@@ -6,11 +6,10 @@
 //!
 //! # Frame sequence (per frame)
 //!
-//! 1. `build_scope` — drains the element-level dirty heap.
-//! 2. `run_frame`  — layout: the sliver emits pending child requests and a
-//!    retain-band signal.
-//! 3. `service_child_requests` — drains both buffers, calls each registered
-//!    `ChildManager::service` (build new, evict off-band), runs a second
+//! 1. `build_scope`: drains the element-level dirty heap.
+//! 2. `run_frame`: layout, in which the sliver states the keys it wants and the region it keeps.
+//! 3. `service_child_requests`: calls `ChildManager::service` of each host whose demand is owed
+//!    (evict what left the region, build what is wanted), runs a second
 //!    `build_scope` for freshly-scheduled children, marks the sliver dirty,
 //!    and finalizes inactive elements through their complete owned child graph.
 //!
@@ -854,4 +853,36 @@ pub(crate) fn a_scroll_view_is_an_item_of_each_scrolling_host() {
             t.finish();
         }
     }
+}
+
+/// A `ListView` refuses an extent it can't lay out where it's created, so the
+/// panic names the caller's line, not a later frame.
+pub(crate) fn a_list_view_refuses_an_unusable_extent_where_it_is_created() {
+    fn refusal(make: impl FnOnce()) -> Option<String> {
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)).err()?;
+        payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+    }
+    for extent in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let fixed = refusal(|| drop(ListView::new(extent, Vec::<BoxedView>::new())));
+        assert!(
+            fixed
+                .as_deref()
+                .is_some_and(|m| m.starts_with("item_extent must be finite and positive")),
+            "ListView::new({extent}): {fixed:?}"
+        );
+        let lazy = refusal(|| drop(ListView::builder(3, extent, |_| None)));
+        assert!(
+            lazy.as_deref()
+                .is_some_and(|m| m.starts_with("item_extent_estimate must be finite and positive")),
+            "ListView::builder(_, {extent}, _): {lazy:?}"
+        );
+    }
+    assert_eq!(
+        refusal(|| drop(ListView::new(1.0, Vec::<BoxedView>::new()))),
+        None
+    );
+    assert_eq!(refusal(|| drop(ListView::builder(3, 1.0, |_| None))), None);
 }

@@ -23,7 +23,7 @@ use flui_rendering::testing::{
 use flui_rendering::traits::RenderBox as _;
 use flui_rendering::view::{OffsetWriteCause, ScrollPosition, ViewportOffset as _};
 
-use super::{PanicAfterNBoxLayouts, announced_labels, labelled};
+use super::{PanicAfterNBoxLayouts, annotated, announced_labels, labelled};
 
 const DIRECTIONS: [AxisDirection; 4] = [
     AxisDirection::TopToBottom,
@@ -474,7 +474,7 @@ pub(super) fn harness_single_child_viewport_asks_its_child_as_it_lays_it_out() {
 /// sliver viewport, and dropped beyond it.
 pub(super) fn harness_single_child_viewport_publishes_what_its_cache_reaches() {
     let row = |label: &'static str| {
-        box_node(
+        annotated(
             RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true),
         )
         .child(box_node(RenderColoredBox::red(100.0, 100.0)))

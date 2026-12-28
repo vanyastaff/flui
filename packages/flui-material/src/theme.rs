@@ -10,7 +10,9 @@ use std::rc::Rc;
 use flui_sdk::foundation::CreationSite;
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{BoxedView, FieldMask, InheritedData, InheritedView, impl_inherited_view};
-use flui_sdk::widgets::{DefaultFocusRingStyle, DefaultSelectionStyle, InheritedTheme};
+use flui_sdk::widgets::{
+    DefaultFocusRingStyle, DefaultSelectionStyle, InheritedTheme, InheritedThemeCapture,
+};
 
 use crate::theme_data::ThemeData;
 
@@ -52,13 +54,14 @@ impl Theme {
     pub fn new(data: impl Into<Rc<ThemeData>>, child: impl IntoView) -> Self {
         let data: Rc<ThemeData> = data.into();
         let (focus_ring, selection) = (data.focus_ring, data.selection);
+        let captured = InheritedThemeCapture::new::<Self, ThemeData>(
+            Rc::clone(&data),
+            |data, _ctx, child| Theme::new(Rc::clone(data), child).boxed(),
+            DefaultFocusRingStyle::new(focus_ring, DefaultSelectionStyle::new(selection, child)),
+        );
         Self {
             data,
-            child: DefaultFocusRingStyle::new(
-                focus_ring,
-                DefaultSelectionStyle::new(selection, child),
-            )
-            .boxed(),
+            child: captured.boxed(),
             site: CreationSite::here(),
         }
     }

@@ -45,6 +45,8 @@ mod lock_gate;
 mod text_store_host;
 
 mod arena_ownership;
+mod arena_velocity_invariants;
+mod blocked_completion;
 mod button_delivery;
 #[path = "gesture_lifecycle.rs"]
 mod gesture_lifecycle;
@@ -58,16 +60,20 @@ mod pointer_identity;
 mod pointer_source;
 #[path = "recognizer_api.rs"]
 mod recognizer_api;
+mod recognizer_invariants;
 #[path = "recognizer_lifecycle.rs"]
 mod recognizer_lifecycle;
 #[path = "velocity_and_resampling.rs"]
 mod velocity_and_resampling;
 
+mod binding_invariants;
 mod binding_services;
 mod drag_sessions;
+mod focus_invariants;
 mod gesture_observer;
 mod haptics;
 mod input_sequences;
+mod pointer_lane_invariants;
 mod replay_determinism;
 mod scroll_contact;
 mod surface_withdrawal;

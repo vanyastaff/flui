@@ -204,16 +204,20 @@ struct CommandSlot {
 ///
 /// # Creating a controller
 ///
-/// ```rust,ignore
+/// ```rust
+/// use flui_widgets::{ScrollController, ScrollView, SingleChildScrollView, SizedBox};
+///
 /// let controller = ScrollController::new();
-/// SingleChildScrollView::new()
+/// let view = SingleChildScrollView::new()
 ///     .controller(controller.clone())
-///     .child(/* … */)
+///     .child(SizedBox::new(300.0, 1400.0));
 /// ```
 ///
 /// # Reading the position
 ///
-/// ```rust,ignore
+/// ```rust
+/// # use flui_widgets::ScrollController;
+/// # let controller = ScrollController::new();
 /// let offset_pixels = controller.pixels();
 /// let scrollable_range = controller.max_scroll_extent() - controller.min_scroll_extent();
 /// ```
@@ -306,7 +310,7 @@ impl ScrollController {
     }
 
     /// Refuse a mutation while the attached scrollable's UI runtime builds.
-    fn check_build(&self) -> Result<(), MutatedDuringBuild> {
+    pub(super) fn check_build(&self) -> Result<(), MutatedDuringBuild> {
         MutatedDuringBuild::check(
             self.hooks()
                 .is_some_and(|hooks| hooks.build_phase.is_building()),

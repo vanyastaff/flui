@@ -2,6 +2,7 @@
 //! the leases whose subscriptions select it and to the waits parked on it, the bound on each
 //! stream, the caps on subscriptions, and the end of every stream when the window closes.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use flui_foundation::geometry::Offset;
@@ -22,6 +23,7 @@ use flui_protocol::{
     session::ClientRole, trail::TrailEntryId, trail::TrailSpan, tree::WindowId, wait::Condition,
     wait::WaitEnd, wait::WaitOutcome, wait::WaitParams, wire::ActionName,
 };
+use flui_semantics::Urgency;
 use flui_view::__runtime::LeaseLines;
 use flui_view::dev_agent::WindowLease;
 
@@ -671,20 +673,148 @@ fn a_fault_found_after_a_frame_is_told_with_no_other_turn() {
     assert_eq!(outcome.end, WaitEnd::Satisfied);
 }
 
-/// `window.opened` and `window.announcement_added` are in the vocabulary and nothing emits them
-/// yet: a subscription that names them is admitted and hears nothing.
+/// Has the primary window's widgets say `message`; the frame after sends it.
+fn say(ui_runtime: &UiRuntime, message: &str) {
+    let state = ui_runtime
+        .presentations
+        .get(ui_runtime.presentation_id())
+        .expect("the primary presentation is open");
+    state
+        .pipeline()
+        .with_mut(flui_rendering::pipeline::PipelineOwner::announcements)
+        .expect("the pipeline announces")
+        .announcer(Arc::new(|| {}))
+        .announce(message, Urgency::Polite)
+        .expect("an open window accepts a message");
+}
+
+/// What the announcement events of `events` said, with each one's number; it holds nothing else.
+fn said(events: &[Event]) -> Vec<(u64, &str)> {
+    let mut said = Vec::new();
+    for event in events {
+        let Event::WindowAnnouncementAdded(told) = event else {
+            panic!("an announcement alone was asked for: {event:?}");
+        };
+        said.push((told.announcement.seq, told.announcement.message.as_str()));
+    }
+    said
+}
+
+/// A message is told once, after the frame that sent it, to a subscription and to a wait.
 #[test]
-fn a_filter_for_an_event_nothing_emits_is_accepted_and_selects_nothing() {
+fn an_announcement_reaches_a_subscription_and_a_wait() {
     let (ui_runtime, window, mut sink) = shown();
-    let stream = subscribe(
-        &ui_runtime,
-        &window,
-        &[EventName::WindowOpened, EventName::WindowAnnouncementAdded],
-    )
-    .expect("a filter for an event nothing emits is admitted");
-    tap(&ui_runtime, &window);
+    let stream = subscribe(&ui_runtime, &window, &[EventName::WindowAnnouncementAdded])
+        .expect("a window tells of its announcements");
+    let mut params = WaitParams::new(
+        window.id(),
+        Condition::Event(EventFilter::new(EventName::WindowAnnouncementAdded)),
+    );
+    params.timeout_ms = Some(60_000);
+    let mut wait = window
+        .call::<method::WaitUntil>(params)
+        .expect("the inbox has room");
+    let _report = ui_runtime.drain_commands();
+
+    say(&ui_runtime, "Saved");
+    say(&ui_runtime, "Sent");
+    assert_eq!(said(&drain(&stream)), [], "no frame has sent them");
+    assert!(wait.try_take().is_none());
+
     frame(&ui_runtime, &mut sink);
-    assert_eq!(names(&drain(&stream)), [] as [EventName; 0]);
+    assert_eq!(said(&drain(&stream)), [(1, "Saved"), (2, "Sent")]);
+    let outcome = wait
+        .try_take()
+        .expect("the frame that sent the message answered")
+        .expect("the wait ran");
+    assert_eq!(outcome.end, WaitEnd::Satisfied);
+
+    frame(&ui_runtime, &mut sink);
+    assert_eq!(said(&drain(&stream)), [], "each is told once");
+}
+
+/// What a screen reader was told before an agent came is the journal's, not an event's, also where
+/// the semantics it was told through stopped in between.
+#[test]
+fn an_announcement_made_before_the_agent_came_is_not_told() {
+    let clock = ManualClock::new();
+    let ui_runtime = manual_clock_ui_runtime(&clock);
+    let _presses = counter(&ui_runtime, None);
+    let mut sink = ScriptedSink::always_presents();
+    let reader = ui_runtime
+        .presentations
+        .get(ui_runtime.presentation_id())
+        .expect("the primary presentation is open")
+        .semantics_host()
+        .ensure_semantics();
+    frame(&ui_runtime, &mut sink);
+    say(&ui_runtime, "Before");
+    frame(&ui_runtime, &mut sink);
+    drop(reader);
+    frame(&ui_runtime, &mut sink);
+
+    let window = ui_runtime
+        .leased_window(ui_runtime.presentation_id())
+        .expect("the ui_runtime hosts its primary presentation");
+    let stream = subscribe(&ui_runtime, &window, &[EventName::WindowAnnouncementAdded])
+        .expect("a window tells of its announcements");
+    frame(&ui_runtime, &mut sink);
+    say(&ui_runtime, "After");
+    frame(&ui_runtime, &mut sink);
+    assert_eq!(said(&drain(&stream)), [(2, "After")]);
+}
+
+/// A filter that can select nothing is refused by a subscription and by a wait, however deep the
+/// wait's condition names it, and every other event of the vocabulary is admitted by both.
+#[test]
+fn a_filter_that_can_select_nothing_is_refused() {
+    let (ui_runtime, window, _sink) = shown();
+    let other = WindowId::nth(9).expect("a window that is not open");
+    let mut cases: Vec<(EventFilter, Option<ErrorCode>)> = EventName::ALL
+        .iter()
+        .map(|&event| {
+            let refused = match event {
+                EventName::WindowOpened => Some(ErrorCode::NotSupported),
+                EventName::EventsGap
+                | EventName::RecordingRow
+                | EventName::RecordingNativeLine
+                | EventName::AppReloaded => Some(ErrorCode::InvalidArgument),
+                _ => None,
+            };
+            (EventFilter::new(event), refused)
+        })
+        .collect();
+    let mut elsewhere = EventFilter::new(EventName::WindowFrame);
+    elsewhere.window = Some(other);
+    cases.push((elsewhere, Some(ErrorCode::InvalidArgument)));
+
+    for (filter, refused) in cases {
+        let lease = observer(&ui_runtime, &window);
+        let subscribed = lease
+            .call::<method::EventsSubscribe>(SubscribeParams::new(vec![
+                EventFilter::new(EventName::WindowFrame),
+                filter,
+            ]))
+            .and_then(|asked| answer(&ui_runtime, asked));
+        assert_eq!(
+            subscribed.err().map(|error| error.code),
+            refused,
+            "{filter:?}"
+        );
+
+        let nested = Condition::Any(vec![
+            Condition::Settled,
+            Condition::All(vec![Condition::Event(filter), Condition::Settled]),
+        ]);
+        let mut waiting = lease
+            .call::<method::WaitUntil>(WaitParams::new(window.id(), nested))
+            .expect("the inbox has room");
+        let _report = ui_runtime.drain_commands();
+        let answered = waiting.try_take().map(|answer| {
+            answer.expect_err("a wait parked for the host's list answers nothing here")
+        });
+        assert_eq!(answered.map(|error| error.code), refused, "{filter:?}");
+    }
 }
 
 #[test]
@@ -1322,4 +1452,38 @@ fn a_read_with_nothing_queued_returns_none_at_its_deadline() {
         elapsed < Duration::from_secs(10),
         "the read gave up late, after {elapsed:?}"
     );
+}
+
+/// A read of the tree names the revision its event told, so a client knows whether what it read
+/// is still what the window shows.
+#[test]
+fn a_read_names_the_revision_the_window_told_of() {
+    let (ui_runtime, window, mut sink) = shown();
+    let stream = subscribe(&ui_runtime, &window, &[EventName::WindowSnapshotChanged])
+        .expect("a window tells of its trees");
+    let before = read(&ui_runtime, &window).revision;
+
+    tap(&ui_runtime, &window);
+    frame(&ui_runtime, &mut sink);
+    let told = drain(&stream);
+    let [Event::WindowSnapshotChanged(told)] = told.as_slice() else {
+        panic!("one new tree is told: {told:?}");
+    };
+    let after = read(&ui_runtime, &window).revision;
+    assert_eq!(after, Some(told.revision));
+    assert!(before.is_some() && before < after, "{before:?}, {after:?}");
+}
+
+/// A subscription alone keeps the window collecting what is said, once its client let go of the
+/// window.
+#[test]
+fn an_announcement_reaches_a_subscriber_that_holds_no_window() {
+    let (ui_runtime, window, mut sink) = shown();
+    let lease = window.into_lease();
+    subscribe_through(&ui_runtime, &lease, &[EventName::WindowAnnouncementAdded])
+        .expect("a window tells of its announcements");
+    frame(&ui_runtime, &mut sink);
+    say(&ui_runtime, "Saved");
+    frame(&ui_runtime, &mut sink);
+    assert_eq!(said(&drain(&lease)), [(1, "Saved")]);
 }

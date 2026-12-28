@@ -11,5 +11,7 @@ error[E0308]: mismatched types
 note: method defined here
   --> src/context/build_context.rs
    |
+   | pub trait BuildContextExt: BuildContext {
+...
    |     fn depend_on_field<T: crate::InheritedView, R>(
    |        ^^^^^^^^^^^^^^^

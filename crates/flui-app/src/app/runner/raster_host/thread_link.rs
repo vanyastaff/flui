@@ -8,8 +8,8 @@ use std::sync::Arc;
 use super::Redraws;
 
 use flui_engine::{RasterSender, executor::SlotId};
-use flui_foundation::PresentationAddress;
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::{PopupId, PresentationAddress};
 use flui_platform::SurfaceTarget;
 
 /// What a window's detach and a step of its live resize need of a raster
@@ -29,6 +29,8 @@ pub(super) struct ThreadLink {
     /// Each window's slot, with the target its surfaces were made over, which a
     /// detach that finds the thread wedged keeps past the window's close.
     pub(super) slots: rustc_hash::FxHashMap<PresentationAddress, (SlotId, Arc<dyn SurfaceTarget>)>,
+    /// Each popup's slot, as a window's.
+    pub(super) popups: Vec<(PresentationAddress, PopupId, SlotId, Arc<dyn SurfaceTarget>)>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]

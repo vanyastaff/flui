@@ -47,6 +47,7 @@ pub enum SemanticsClip {
     ScrollCache(flui_foundation::geometry::Rect<f64>),
 }
 
+use flui_foundation::PopupId;
 use flui_foundation::inspect::Inspect;
 use std::any::Any;
 
@@ -450,6 +451,21 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         false
     }
 
+    /// The popup of its window on whose surface this node's subtree is shown, if on one
+    /// (ADR-0536 §5).
+    ///
+    /// The window then neither draws the subtree nor finds it under a pointer: a hit test
+    /// reaches it only as the root of its own surface
+    /// ([`PipelineOwner::hit_test_from`](crate::pipeline::PipelineOwner::hit_test_from)), and
+    /// no ancestor's clip leaves its semantics out. Such a node is a repaint boundary, opens
+    /// [`PaintContext::with_popup`](crate::context::PaintContext::with_popup) around its
+    /// child, and names a popup always or never, though it may come to name another.
+    ///
+    /// Default: `None`.
+    fn popup(&self) -> Option<PopupId> {
+        None
+    }
+
     /// Returns `true` when a clean layout computed under `cached_constraints`
     /// with output `cached_geometry` remains bit-for-bit valid under
     /// `incoming_constraints`, allowing the pipeline to skip `perform_layout`
@@ -734,7 +750,7 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     fn describe_semantics_configuration(&self, _config: &mut SemanticsConfiguration) {}
 
     /// Describes independently keyed accessible regions in committed local
-    /// geometry, before and after this object's actual children. Normal ancestor
+    /// geometry, before this object's actual children, among them and after them. Normal ancestor
     /// clipping, action blocking and merge/exclude policies apply to each region.
     fn semantics_regions(
         &self,
@@ -889,6 +905,10 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// is removed — but it is the point to drop a still-live
     /// `add_listener` subscription so a running notifier doesn't keep it
     /// alive for nothing.
+    ///
+    /// It is also the last call that comes on time: the render object itself is destroyed after
+    /// the frame (ADR-0541), so what must be released when the node leaves is released here and
+    /// not in a `Drop`.
     ///
     /// Default: no-op.
     fn detach(&mut self) {}

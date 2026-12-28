@@ -4,7 +4,7 @@
 
 use std::borrow::Cow;
 
-use flui_view::navigation::{RoutePath, RoutePathRef, RouteSegment};
+use flui_view::navigation::{OpenUrlRefused, OpenedUrl, RoutePath, RoutePathRef, RouteSegment};
 
 fn location(text: &str) -> RoutePath {
     RoutePath::parse(text).expect("a valid location")
@@ -111,5 +111,51 @@ fn a_borrowed_path_hands_a_refusing_sink_its_error() {
             write!(sink, "{}", RoutePathRef::from(&path)).is_err(),
             "a sink that refuses write {accepted}"
         );
+    }
+}
+
+#[test]
+fn malformed_authorities_are_refused() {
+    let invalid = [
+        "https://[2001:db8::1]evil.com/note/1",
+        "https://[::1/note/1",
+        "https://::1]/note/1",
+        "https://[]/note/1",
+        "https://example.com:80:90/note/1",
+        "https://ex ample.com/note/1",
+        "https://example.com:99999/note/1",
+        "https://[2001:db8::1]:abc/note/1",
+        "https://evil.com\\foo@example.com/admin",
+        "https://evil.com\\@example.com/admin",
+        "https://a@b@example.com/admin",
+        "https://user\n@example.com/admin",
+        "http://:8080/x",
+    ];
+    for url in invalid {
+        assert!(
+            matches!(OpenedUrl::parse(url), Err(OpenUrlRefused::Malformed { .. })),
+            "expected Malformed for {url:?}, got {:?}",
+            OpenedUrl::parse(url)
+        );
+    }
+
+    let valid = [
+        ("https://[2001:db8::1]/note/1", Some("[2001:db8::1]"), None),
+        (
+            "https://[2001:db8::1]:8443/note/1",
+            Some("[2001:db8::1]"),
+            Some(8443),
+        ),
+        (
+            "https://user@example.com.:443/note/1",
+            Some("example.com"),
+            Some(443),
+        ),
+        ("https://example.com:/note/1", Some("example.com"), None),
+    ];
+    for (url, expected_host, expected_port) in valid {
+        let parsed = OpenedUrl::parse(url).unwrap_or_else(|err| panic!("{url:?}: {err}"));
+        assert_eq!(parsed.host(), expected_host, "{url:?}");
+        assert_eq!(parsed.port(), expected_port, "{url:?}");
     }
 }

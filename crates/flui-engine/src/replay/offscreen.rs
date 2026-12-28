@@ -1,13 +1,11 @@
 //! Offscreen layers: an opacity or compositing layer drawn into an
 //! attachment of its own and composited onto its parent.
 //!
-//! - `GpuReplay::render_segment_to_offscreen` replays one `DrawSegment` into
-//!   the destination its caller bound, cleared to transparent: an image
-//!   filter's input and an advanced shape's foreground.
-//! - `GpuReplay::render_layer_to_offscreen` replays a `PendingOpacityLayer`'s
-//!   items and final segment into the attachment its caller bound, through
-//!   the same item loop as the frame (`replay/items.rs`), with a transparent
-//!   clear as the run's first load.
+//! - `GpuReplay::render_items_to_offscreen` replays the items and the final
+//!   segment of a layer, an image filter, an advanced shape or a live surface
+//!   into the attachment its caller bound, through the same item loop as the
+//!   frame (`replay/items.rs`), with a transparent clear as the run's first
+//!   load.
 //! - `GpuReplay::flush_opacity_layer` composites a rendered layer onto its
 //!   parent, through the advanced-blend path or the premultiplied `SrcOver`
 //!   path.
@@ -25,51 +23,13 @@ use crate::{
     filters::mode::apply_mode,
     graph::PassTarget,
     pixel_space::AttachmentOrigin,
-    record::batches::SegmentPool,
-    record::command_ir::{DrawSegment, LayerFilter, LayerFilterChain, PendingOpacityLayer},
+    record::command_ir::{
+        DrawItem, DrawSegment, LayerFilter, LayerFilterChain, PendingOpacityLayer,
+    },
+    record::stage_geometry::tight_attachment_bounds,
 };
 
 impl GpuReplay {
-    /// Computes the integer-aligned intersection of `bounds` with the current
-    /// attachment `[origin .. origin + viewport_size]`. Returns `None` when
-    /// the intersection is empty.
-    pub(crate) fn tight_attachment_bounds(
-        bounds: flui_foundation::geometry::Rect<f64>,
-        attachment_origin: AttachmentOrigin,
-        viewport_size: (u32, u32),
-    ) -> Option<(AttachmentOrigin, (u32, u32))> {
-        let (vp_w, vp_h) = viewport_size;
-        if vp_w == 0 || vp_h == 0 {
-            return None;
-        }
-        if bounds.left().is_finite()
-            && bounds.top().is_finite()
-            && bounds.right().is_finite()
-            && bounds.bottom().is_finite()
-        {
-            if bounds.is_empty() {
-                return None;
-            }
-            let att_left = attachment_origin.x;
-            let att_top = attachment_origin.y;
-            let att_right = att_left + i64::from(vp_w);
-            let att_bottom = att_top + i64::from(vp_h);
-
-            let left = (bounds.left().floor() as i64).clamp(att_left, att_right);
-            let top = (bounds.top().floor() as i64).clamp(att_top, att_bottom);
-            let right = (bounds.right().ceil() as i64).clamp(att_left, att_right);
-            let bottom = (bounds.bottom().ceil() as i64).clamp(att_top, att_bottom);
-            let w = (right - left).max(0) as u32;
-            let h = (bottom - top).max(0) as u32;
-            if w == 0 || h == 0 {
-                return None;
-            }
-            Some((AttachmentOrigin::new(left, top), (w, h)))
-        } else {
-            Some((attachment_origin, viewport_size))
-        }
-    }
-
     /// Runs `draw` with the replay's attachment set to one of `size` texels
     /// whose texel (0, 0) is root pixel `origin`, in a context of that size,
     /// and puts the attachment and the binding of the caller's back after it.
@@ -99,17 +59,16 @@ impl GpuReplay {
         ctx: &mut ReplayContext<'_>,
         target: RenderTarget<'_>,
     ) -> Result<()> {
-        let Some((tight_origin, tight_dim)) = Self::tight_attachment_bounds(
-            op.device_bounds,
-            self.attachment_origin,
-            ctx.viewport_size,
-        ) else {
+        let Some((tight_origin, tight_dim)) =
+            tight_attachment_bounds(op.device_bounds, self.attachment_origin, ctx.viewport_size)
+        else {
             return Ok(());
         };
         let frame_graph = ctx.replay_resources.frame_graph();
         let foreground = frame_graph.target(frame_graph.foreground(op.stage));
         self.over_attachment(tight_origin, tight_dim, ctx, |replay, ctx| {
-            replay.render_segment_to_offscreen(
+            replay.render_items_to_offscreen(
+                &[],
                 &op.segment,
                 RenderTarget::sampleable(&foreground.view, &foreground.texture),
                 ctx,
@@ -133,7 +92,6 @@ impl GpuReplay {
                 tint: [1.0; 3],
                 mode: op.mode,
                 clip: None,
-                attachment_to_root: op.segment.attachment_to_root,
                 scissor: None,
                 foreground_is_coverage: false,
             },
@@ -142,23 +100,26 @@ impl GpuReplay {
         )
     }
 
-    /// Render a single [`DrawSegment`] into `destination`, an attachment of
-    /// `ctx.viewport_size` its caller bound.
+    /// Replays `items` and then `tail` into `destination`, an attachment of
+    /// `ctx.viewport_size` its caller bound: a layer's content, an image
+    /// filter's input, an advanced shape's foreground, a live surface of a 3D
+    /// scene.
     ///
-    /// This is the primitive building block used by both:
-    /// - `render_filter_input` in `layers/image_filter.rs` (an image filter's input),
-    /// - [`Self::flush_advanced_shape`] for a
-    ///   [`DrawItem::AdvancedShape`](crate::record::command_ir::DrawItem::AdvancedShape)
-    ///   (its foreground texture).
+    /// The run's first pass clears the destination to `TRANSPARENT`, so only
+    /// drawn pixels carry alpha, which the premultiplied composite of the
+    /// result needs. Every later pass loads.
     ///
-    /// ## Load operations
+    /// The destination is sampleable, so a nested advanced-blend layer or
+    /// `AdvancedShape` can dst-read it as its backdrop: the pool and the frame
+    /// graph make every texture with `TEXTURE_BINDING | COPY_SRC |
+    /// RENDER_ATTACHMENT`.
     ///
-    /// The destination is cleared to `TRANSPARENT` in the segment's first
-    /// pass. Only actually-drawn pixels carry non-zero alpha, which is
-    /// required for correct premultiplied compositing.
-    pub(crate) fn render_segment_to_offscreen(
+    /// Text is a batch of its segment, so it is flushed into the destination
+    /// with the segment and composited with it.
+    pub(crate) fn render_items_to_offscreen(
         &mut self,
-        segment: &DrawSegment,
+        items: &[DrawItem],
+        tail: &DrawSegment,
         destination: RenderTarget<'_>,
         ctx: &mut ReplayContext<'_>,
     ) -> Result<()> {
@@ -166,54 +127,13 @@ impl GpuReplay {
             ctx.resources
                 .admit_foreground_target(ctx.viewport_size, 1)?;
         }
-        self.flush_segment(
-            segment,
-            ctx,
-            destination,
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-        )
-    }
-
-    /// Render a pending opacity layer's content into `offscreen_target`.
-    ///
-    /// Clears `offscreen_target`, an attachment of `ctx.viewport_size` its caller
-    /// bound, to transparent, then flushes all items in `layer` (including the
-    /// `final_segment`) to it.
-    ///
-    /// The target is sampleable, so a nested advanced-blend layer or
-    /// `AdvancedShape` can dst-read it as its backdrop: the pool and the frame
-    /// graph make every texture with `TEXTURE_BINDING | COPY_SRC |
-    /// RENDER_ATTACHMENT`.
-    ///
-    /// ## Load operations
-    ///
-    /// The offscreen clear pass uses `LoadOp::Clear(TRANSPARENT)` so only
-    /// actually-drawn pixels contribute to the composite.  All inner render
-    /// passes (inside `flush_segment`, `flush_texture_batch*`) use
-    /// `LoadOp::Load`, preserving prior offscreen content.
-    ///
-    /// Text inside the layer is a batch of its segment, so it is flushed
-    /// into the offscreen with the segment and composited with the layer.
-    pub(crate) fn render_layer_to_offscreen(
-        &mut self,
-        layer: &mut PendingOpacityLayer,
-        offscreen_target: RenderTarget<'_>,
-        ctx: &mut ReplayContext<'_>,
-        segment_pool: Option<&mut SegmentPool>,
-    ) -> Result<()> {
-        if self.filter_attachment_depth != 0 {
-            ctx.resources
-                .admit_foreground_target(ctx.viewport_size, 1)?;
-        }
-
         self.replay_items(
-            &mut layer.items,
-            Some(&layer.final_segment),
+            items,
+            Some(tail),
             ctx,
             crate::replay::items::ItemRun {
-                target: offscreen_target,
+                target: destination,
                 first_load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                pool: segment_pool,
                 ahead: None,
             },
         )
@@ -231,15 +151,6 @@ impl GpuReplay {
     /// alpha. This avoids the incorrect per-primitive alpha that would result
     /// from blending each child independently.
     ///
-    /// ## Load operations
-    ///
-    /// - When the first draw is a segment (either `items.first()` is a
-    ///   `DrawItem::Segment` or `items` is empty and `final_segment` is
-    ///   non-empty), that first segment owns `LoadOp::Clear(TRANSPARENT)`;
-    ///   otherwise an initial clear pass clears the offscreen target first.
-    /// - Every subsequent render pass uses `LoadOp::Load` so prior content in
-    ///   the offscreen target is preserved.
-    ///
     /// ## The `texture_batch` in recursion
     ///
     /// `&mut self` serializes the recursion.  Every `flush_texture_batch*`
@@ -248,10 +159,9 @@ impl GpuReplay {
     /// composite.
     pub(crate) fn flush_opacity_layer(
         &mut self,
-        mut layer: PendingOpacityLayer,
+        layer: &PendingOpacityLayer,
         ctx: &mut ReplayContext<'_>,
         main_target: RenderTarget<'_>,
-        mut segment_pool: Option<&mut SegmentPool>,
     ) -> Result<()> {
         // Zero-size viewports produce no visible pixels; skip GPU work entirely.
         // The UV composite below divides by vp_w/vp_h, so proceeding would push
@@ -259,22 +169,19 @@ impl GpuReplay {
         // the resulting composite would be meaningless.
         let (vp_w, vp_h) = ctx.viewport_size;
         let Some((tight_origin, tight_dim)) =
-            Self::tight_attachment_bounds(layer.bounds, self.attachment_origin, ctx.viewport_size)
+            tight_attachment_bounds(layer.bounds, self.attachment_origin, ctx.viewport_size)
         else {
-            if let Some(pool) = segment_pool {
-                pool.park_segment(layer.final_segment.into_boxed());
-            }
             return Ok(());
         };
 
         let frame_graph = ctx.replay_resources.frame_graph();
         let content = frame_graph.target(frame_graph.layer(layer.stage).0);
         self.over_attachment(tight_origin, tight_dim, ctx, |replay, ctx| {
-            replay.render_layer_to_offscreen(
-                &mut layer,
+            replay.render_items_to_offscreen(
+                &layer.items,
+                &layer.final_segment,
                 RenderTarget::sampleable(&content.view, &content.texture),
                 ctx,
-                segment_pool.as_deref_mut(),
             )
         })?;
 
@@ -317,7 +224,7 @@ impl GpuReplay {
             (local_bounds.right() / f64::from(tight_dim.0)) as f32,
             (local_bounds.bottom() / f64::from(tight_dim.1)) as f32,
         ];
-        let composite_result = self.composite_group_texture(
+        self.composite_group_texture(
             &offscreen.view,
             GroupCompositeSpec {
                 bounds: composite_bounds,
@@ -327,17 +234,12 @@ impl GpuReplay {
                 tint: [1.0; 3],
                 mode: layer.blend,
                 clip: layer.composite_clip.as_ref(),
-                attachment_to_root: layer.final_segment.attachment_to_root,
                 scissor: None,
                 foreground_is_coverage: false,
             },
             ctx,
             main_target,
-        );
-        if let Some(pool) = segment_pool {
-            pool.park_segment(layer.final_segment.into_boxed());
-        }
-        composite_result
+        )
     }
 }
 
@@ -426,41 +328,4 @@ fn fold_layer_filter_chain(
         acc = next;
     }
     acc
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tight_attachment_bounds_rejects_empty_and_inverted_fractional_rects() {
-        let origin = AttachmentOrigin::ROOT;
-        let viewport = (100, 100);
-        assert_eq!(
-            GpuReplay::tight_attachment_bounds(
-                flui_foundation::geometry::Rect::from_ltrb(10.6, 20.6, 10.4, 20.4),
-                origin,
-                viewport,
-            ),
-            None,
-            "inverted sub-pixel rect must not round outward to a 1x1 attachment"
-        );
-        assert_eq!(
-            GpuReplay::tight_attachment_bounds(
-                flui_foundation::geometry::Rect::from_ltrb(10.3, 20.3, 10.3, 30.0),
-                origin,
-                viewport,
-            ),
-            None,
-            "zero-width fractional rect must not round outward to a 1px-wide attachment"
-        );
-        assert_eq!(
-            GpuReplay::tight_attachment_bounds(
-                flui_foundation::geometry::Rect::from_ltrb(10.3, 20.3, 10.7, 20.7),
-                origin,
-                viewport,
-            ),
-            Some((AttachmentOrigin::new(10, 20), (1, 1))),
-        );
-    }
 }

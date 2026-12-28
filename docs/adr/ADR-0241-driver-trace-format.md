@@ -11,7 +11,7 @@
   [ADR-0238](ADR-0238-flui-driver-protocol.md),
   [ADR-0288](ADR-0288-the-development-agent-is-one-sans-io-service.md) (§11: the recording a
   trace holds, its input layer and its native streams)
-- **Revised:** 2026-12-23 (§5: a reader refuses every version but its own; §2: the header names the main window, a command's row holds the locators of what it is aimed at by handle, and a failure says whether another run refused the command; §1: the recordings are of the UI runtime that hosts that window, and there are none where the app has no window; §7: the reading of the tree an act was asked for with is no part of the test), 2026-12-24 (§2, §6: a trace names no seed, which nothing wrote; §1 to §4: a command's rows hold what its window showed before and after it, so a person or an agent reads what went wrong without the app; §4: what an operation takes or is given is replaced)
+- **Revised:** 2026-12-23 (§5: a reader refuses every version but its own; §2: the header names the main window, a command's row holds the locators of what it is aimed at by handle, and a failure says whether another run refused the command; §1: the recordings are of the UI runtime that hosts that window, and there are none where the app has no window; §7: the reading of the tree an act was asked for with is no part of the test), 2026-12-24 (§2, §6: a trace names no seed, which nothing wrote; §1 to §4: a command's rows hold what its window showed before and after it, so a person or an agent reads what went wrong without the app; §4: what an operation takes or is given is replaced), 2026-12-25 (§6: tree revisions are not compared)
 - **Spec:** [flui-driver](../plans/specs/flui-driver/design.md), "Trace"
 
 ## Context
@@ -110,7 +110,8 @@ versioned header (ADR-0215 §3).
    that is not additive bumps it and names its ADR. A reader reads the version it writes and refuses
    every other with the version it found: before the first release a trace is recorded again, not
    carried over.
-6. A replay re-issues commands and compares results modulo frame ids and times, which are the
+6. A replay re-issues commands and compares results modulo frame ids, tree revisions (how many trees
+   the window had published is the run's own) and times, which are the
    fields the wire ends with a unit of time (ADR-0403 §4).
    - The names a run mints are paired by first appearance: handles, and the numbers of recordings
      and subscriptions, in the stop that names one and in what `session.holds` lists. A stop of a

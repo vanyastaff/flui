@@ -5,6 +5,8 @@
 //! and keep no list for it: [`PaintedChildren`] counts such a run, and writes
 //! the whole list out, that run included, at the first child that leaves it.
 
+use std::ops::Range;
+
 use smallvec::SmallVec;
 
 use crate::context::FragmentScope;
@@ -81,6 +83,18 @@ impl PaintedChildren {
         });
     }
 
+    /// Records the children in `slots` as painted here, one after another, after the ones before
+    /// them.
+    pub(super) fn paint_run(&mut self, slots: Range<usize>) {
+        if self.listed.is_none() && slots.start == self.plain && self.opacity() == 1.0 {
+            self.plain = slots.end;
+        } else {
+            for slot in slots {
+                self.paint(slot);
+            }
+        }
+    }
+
     /// Records `child` as painted after the ones before it.
     fn push(&mut self, child: PaintedChild) {
         match &mut self.listed {
@@ -102,11 +116,19 @@ impl PaintedChildren {
         (0..counted).chain(self.listed.iter().flatten().map(|child| child.slot))
     }
 
-    /// The order to keep for a parent of `children` children, or `None` when
-    /// it painted each of them first to last at full group opacity.
+    /// The order to keep for a parent of `children` children, each once ([`keep_last_paints`]),
+    /// or `None` when that is each of them first to last at
+    /// full group opacity.
     pub(super) fn into_order(self, children: usize) -> Option<ChildPaintOrder> {
         match self.listed {
-            Some(listed) => Some(listed),
+            Some(mut listed) => {
+                keep_last_paints(&mut listed, children);
+                let plain = listed.len() == children
+                    && (0..)
+                        .zip(&listed)
+                        .all(|(position, child)| child.keeps_plain_order(position));
+                (!plain).then_some(listed)
+            }
             None if self.plain == children => None,
             None => Some(
                 (0..self.plain)
@@ -115,6 +137,31 @@ impl PaintedChildren {
             ),
         }
     }
+}
+
+/// Leaves of each of a parent's `children` children one entry of `listed`, so that what follows
+/// the order visits a child painted twice once: the last paint, or the last one that shows where a
+/// later one is in a group at an opacity of 0.
+fn keep_last_paints(listed: &mut ChildPaintOrder, children: usize) {
+    // First to last with some left out, or last to first: nothing is there twice.
+    if listed.is_sorted_by(|a, b| a.slot < b.slot) || listed.is_sorted_by(|a, b| a.slot > b.slot) {
+        return;
+    }
+    let mut shows: SmallVec<[bool; 256]> = smallvec::smallvec![false; children];
+    let mut met = shows.clone();
+    // A slot past the children is one no walk finds a child in.
+    listed.retain(|child| {
+        shows.get_mut(child.slot).is_some_and(|shows| {
+            *shows |= child.opacity > 0.0;
+            true
+        })
+    });
+    listed.reverse();
+    listed.retain(|child| {
+        let hidden = child.opacity == 0.0 && shows[child.slot];
+        !hidden && !std::mem::replace(&mut met[child.slot], true)
+    });
+    listed.reverse();
 }
 
 #[cfg(test)]
@@ -135,7 +182,6 @@ mod tests {
             (6, (0..7).map(plain).collect::<Vec<_>>(), Some(7)),
             (3, vec![plain(0), plain(2), plain(1)], Some(3)),
             (3, vec![plain(0), faded(1), plain(2)], Some(3)),
-            (3, vec![plain(0), plain(0), plain(1)], Some(3)),
             (2, vec![faded(0), plain(1)], Some(2)),
         ] {
             let mut order = PaintedChildren::default();
@@ -155,6 +201,85 @@ mod tests {
                 expected,
                 "{painted:?} of {children}"
             );
+        }
+    }
+
+    /// A child painted more than once is kept at its last place, with the opacity it had there.
+    #[test]
+    fn a_child_painted_twice_is_kept_at_its_last_place() {
+        let plain = PaintedChild::plain;
+        let faded = |slot| PaintedChild { slot, opacity: 0.5 };
+        let gone = |slot| PaintedChild { slot, opacity: 0.0 };
+        for (painted, kept) in [
+            (
+                vec![plain(0), plain(1), plain(0)],
+                Some(vec![plain(1), plain(0)]),
+            ),
+            (
+                vec![plain(0), plain(0), plain(1)],
+                Some(vec![plain(0), plain(1)]),
+            ),
+            (
+                vec![plain(2), plain(1), faded(2), plain(0), plain(1)],
+                Some(vec![faded(2), plain(0), plain(1)]),
+            ),
+            // Never going back, yet twice.
+            (
+                vec![plain(1), plain(1), plain(0)],
+                Some(vec![plain(1), plain(0)]),
+            ),
+            // A later paint that shows nothing hides no earlier one that does.
+            (
+                vec![plain(1), plain(0), gone(1)],
+                Some(vec![plain(1), plain(0)]),
+            ),
+            (
+                vec![gone(1), plain(0), gone(1)],
+                Some(vec![plain(0), gone(1)]),
+            ),
+            // Slot 3 is no child of three.
+            (
+                vec![plain(3), plain(1), plain(0)],
+                Some(vec![plain(3), plain(1), plain(0)]),
+            ),
+            (
+                vec![plain(3), plain(0), plain(1), plain(0)],
+                Some(vec![plain(1), plain(0)]),
+            ),
+            // What is left is each child first to last, which needs no list.
+            (vec![faded(0), plain(0), plain(1), plain(1), plain(2)], None),
+        ] {
+            let mut order = PaintedChildren::default();
+            for &child in &painted {
+                order.push(child);
+            }
+            assert_eq!(
+                order.into_order(3),
+                kept.map(ChildPaintOrder::from_vec),
+                "{painted:?}"
+            );
+        }
+    }
+
+    /// A run keeps the plain order where it follows it, and is listed where it does not or stands
+    /// in a faded group.
+    #[test]
+    fn a_run_is_recorded_as_its_children_painted_in_turn() {
+        for (before, faded) in [(4, false), (4, true), (2, false)] {
+            let (mut each, mut whole) = (PaintedChildren::default(), PaintedChildren::default());
+            for order in [&mut each, &mut whole] {
+                order.paint_run(0..before);
+                if faded {
+                    order.scopes.push(0.5);
+                }
+            }
+            whole.paint_run(4..8);
+            for slot in 4..8 {
+                each.paint(slot);
+            }
+            let plain = before == 4 && !faded;
+            assert_eq!(whole.listed.is_none(), plain, "{before} {faded}");
+            assert_eq!(whole.into_order(8), each.into_order(8), "{before} {faded}");
         }
     }
 }

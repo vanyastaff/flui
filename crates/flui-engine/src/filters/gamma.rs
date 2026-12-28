@@ -4,7 +4,7 @@
 //! premultiplied layer offscreen.  Alpha is always passed through unchanged.
 //!
 //! The only entry point is `apply_gamma`, called by `fold_layer_filter_chain`
-//! in `layers/offscreen.rs` when a
+//! in `replay/offscreen.rs` when a
 //! [`crate::record::command_ir::LayerFilter::Gamma`] is present on a pending layer.
 //!
 //! ## Correctness contract

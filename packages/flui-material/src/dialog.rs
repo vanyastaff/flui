@@ -459,14 +459,9 @@ impl StatelessView for AlertDialog {
                     // dialog is named by carries the title's text even when
                     // the title forms semantics boundaries of its own.
                     .child(
-                        MergeSemantics::new().child(
-                            Semantics::new()
-                                .anchor(anchor.clone())
-                                .child(DefaultTextStyle::new(
-                                    resolve_title_style(&theme),
-                                    title.clone(),
-                                )),
-                        ),
+                        MergeSemantics::new().child(Semantics::new().anchor(anchor.clone()).child(
+                            DefaultTextStyle::new(resolve_title_style(&theme), title.clone()),
+                        )),
                     )
                     .boxed(),
             );
@@ -543,8 +538,8 @@ const BARRIER_COLOR: Color = Color::from_argb(0x8A00_0000);
 /// Flutter takes `context` and resolves `Navigator.of(context)` inside. A FLUI
 /// event callback runs after `build` with no position in the tree, so the
 /// caller resolves [`PageHandle::of`] in `build` and moves the handle into the
-/// callback that opens the dialog (ADR-0330 §3). The dialog is pushed on the
-/// navigator of that page, and belongs to it.
+/// callback that opens the dialog (ADR-0330 §3). The dialog covers that page,
+/// and belongs to it: `PageHandle::push_popup` names the navigator that holds it.
 ///
 /// **The transition** is the popup builder of the
 /// [`PageTransitions`](flui_sdk::widgets::PageTransitions) hook in scope where
@@ -553,20 +548,19 @@ const BARRIER_COLOR: Color = Color::from_argb(0x8A00_0000);
 /// `EASE_OUT` (`crate::page_transitions`). A navigator with no hook above it
 /// cuts, as any `PopupRoute` does.
 ///
-/// Return value: a [`RouteResult<T>`], a future of
-/// `Result<Option<T>, RouteResultError>`: `Ok(Some(value))` for the value the
-/// dialog was popped with, `Ok(None)` when it closed without one, and
-/// `RouteResultError::TypeMismatch` for a value of another type. `T` stays on
-/// the owner thread and needs no `Send`. A call made while the UI runtime
-/// builds, or from a page that has left its navigator, pushes nothing and
-/// answers [`PageError`].
+/// Return value: a [`RouteResult<T>`], a future of `Option<T>`: `Some(value)`
+/// for the value the dialog was popped with, `None` when it closed without one.
+/// `T` stays on the owner thread and needs no `Send`. A call made while the UI
+/// runtime builds, or from a page that has left its navigator or whose run has
+/// left its Router, pushes nothing and answers [`PageError`].
 ///
 /// **Not ported**, and named:
 ///
 /// - `useSafeArea`, `routeSettings`, `traversalEdgeBehavior`, `anchorPoint`,
 ///   `fullscreenDialog`, `requestFocus`, `animationStyle`.
-/// - `useRootNavigator`: the dialog covers the navigator of the page that opens
-///   it, which under a nested `Router` is that Router's area.
+/// - `useRootNavigator`: from a page inside an `Outlet` the dialog covers its
+///   Router's whole area, the shell included, as Flutter's default does; from
+///   a page of a `Router` built inside another page, that Router's area.
 /// - **No `barrierDismissible`/`barrierColor`/`barrierLabel` knobs.** These
 ///   are `showDialog` *parameters* in Flutter, not internal constants;
 ///   `show_dialog` hardcodes them (see above), so a non-dismissible dialog
@@ -576,14 +570,12 @@ const BARRIER_COLOR: Color = Color::from_argb(0x8A00_0000);
 ///   [`Dialog`]/[`AlertDialog`] content this function builds) when either
 ///   needs to vary. A custom barrier label is reachable through no route:
 ///   a public one waits for `show_dialog` to need it.
-/// - Flutter's `InheritedTheme` capture/replay (`CapturedThemes`) that
-///   lets a dialog pushed onto a *different* navigator scope still see the
-///   calling context's `Theme`. FLUI relies on the pushed route's page
-///   mounting as a structural descendant of the app's own
-///   `Theme`/`Navigator`/`Overlay` chain (the common case — a dialog pushed
-///   onto the same navigator its caller's `Theme` ancestor already covers);
-///   a dialog pushed onto an unrelated navigator subtree would not see that
-///   `Theme`, which Flutter's capture step exists specifically to fix.
+/// - Flutter's `InheritedTheme` capture/replay (`CapturedThemes`), which shows
+///   a dialog the `Theme` of the context that opened it. A FLUI dialog is
+///   built under the navigator that holds it, so it reads the `Theme` above
+///   that navigator: a `Theme` the page, or the shell around its `Outlet`,
+///   wraps itself in does not reach the dialog. Read it in `build` and wrap
+///   the dialog's content in it.
 pub fn show_dialog<T, F, W>(page: &PageHandle, builder: F) -> Result<RouteResult<T>, PageError>
 where
     T: 'static,

@@ -3,6 +3,7 @@
 use flui_view::navigation::{RouteParseError, RoutePath, RoutePathRef};
 
 use super::__derive::{NestSite, ParseFailure};
+use crate::navigator::ResultType;
 
 /// A typed set of locations: the route type a [`Router`](super::Router) keeps
 /// a stack of.
@@ -84,9 +85,31 @@ pub trait Routable: Clone + PartialEq + 'static {
     /// prefixes' errors are gaps, not failures.
     fn back_stack(path: &RoutePath) -> Result<Vec<Self>, RouteParseError> {
         let full = Self::from_path(path)?;
-        let mut stack = Vec::new();
-        for prefix in path.prefixes().filter(|prefix| prefix != path) {
+        if full.__is_root_route() {
+            return Ok(vec![full]);
+        }
+        let target_path = if Self::__back_stack_canonical() {
+            full.to_path()
+        } else {
+            path.clone()
+        };
+        let mut stack: Vec<Self> = Vec::new();
+        for prefix in target_path
+            .prefixes()
+            .filter(|prefix| prefix != &target_path)
+        {
             if let Ok(route) = Self::from_path(&prefix) {
+                if route.__is_catch_all() {
+                    continue;
+                }
+                if route.__same_page(&full)
+                    || stack.last().is_some_and(|prev| prev.__same_page(&route))
+                {
+                    continue;
+                }
+                if route.__is_root_route() {
+                    stack.clear();
+                }
                 stack.push(route);
             }
         }
@@ -98,6 +121,18 @@ pub trait Routable: Clone + PartialEq + 'static {
     /// (the default) leaves the page's route unnamed.
     fn semantics_label(&self) -> Option<String> {
         None
+    }
+
+    /// The type of the value this route's page returns
+    /// ([`RouterHandle::push_for_result`](super::RouterHandle::push_for_result)):
+    /// `#[route("/path", returns = T)]` declares `T`, and a `#[nest]` variant
+    /// answers for the child it holds. `()`, the default, for a page that
+    /// returns none.
+    ///
+    /// The answer is the same each time for one value: a push and a pop each
+    /// ask it, and refuse another type.
+    fn result_type(&self) -> ResultType {
+        ResultType::of::<()>()
     }
 
     /// The value `path` names, read in place: what a parent route type calls
@@ -122,5 +157,42 @@ pub trait Routable: Clone + PartialEq + 'static {
     #[doc(hidden)]
     fn __nest_site(&self) -> Option<NestSite<Self>> {
         None
+    }
+
+    /// Whether this route opens alone on [`back_stack`](Self::back_stack)
+    /// without synthesizing ancestor prefix pages beneath it (for example,
+    /// `#[route("/login", root)]`).
+    #[doc(hidden)]
+    fn __is_root_route(&self) -> bool {
+        false
+    }
+
+    /// Whether [`back_stack`](Self::back_stack) walks the parsed route's
+    /// canonical [`to_path`](Self::to_path) instead of the raw input `path`.
+    /// `#[derive(Routable)]` sets this to `true` when the type or a `#[nest]`
+    /// descendant declares `#[redirect]`, so alias paths derive canonical
+    /// ancestors without invoking [`to_path`](Self::to_path) on types that
+    /// have no redirects; hand-written impls default to `false`.
+    #[doc(hidden)]
+    fn __back_stack_canonical() -> bool {
+        false
+    }
+
+    /// Whether `self` is a trailing `:..name` catch-all route (or a `#[nest]`
+    /// wrapping one), which [`back_stack`](Self::back_stack) skips when
+    /// synthesizing ancestor prefixes.
+    #[doc(hidden)]
+    fn __is_catch_all(&self) -> bool {
+        false
+    }
+
+    /// Whether `self` and `other` address the same page (same variant and path
+    /// parameters, ignoring `#[query]` fields), so `go` can update query
+    /// parameters in place without remounting the page.
+    ///
+    /// Hand-written implementations default to `self == other`.
+    #[doc(hidden)]
+    fn __same_page(&self, other: &Self) -> bool {
+        self == other
     }
 }

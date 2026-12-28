@@ -280,6 +280,7 @@ mod headless_host;
 mod input_latency;
 #[path = "inspect.rs"]
 mod inspect;
+mod lazy_children;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -378,11 +379,14 @@ fn owner_local_write_paths() {
         ],
     );
 }
+#[path = "destructor_panic.rs"]
+mod destructor_panic;
 mod ownership_table;
 #[path = "paint_panic.rs"]
 mod paint_panic;
 #[path = "pointer_script_replay.rs"]
 mod pointer_script_replay;
+mod popups;
 #[path = "recording.rs"]
 mod recording;
 #[path = "recording_vocabulary.rs"]

@@ -205,9 +205,7 @@ fn cancel_queued_windows(queue: &SecondaryWindowQueue) {
         // A cancelled completion's drop runs contained; first failure kept.
         panic.contain(|| drop(completion));
     }
-    if let Some(payload) = panic.into_payload() {
-        std::panic::resume_unwind(payload);
-    }
+    panic.resume();
 }
 
 fn secondary_install_admitted(identity: &Arc<()>) -> bool {
@@ -328,9 +326,7 @@ pub(super) fn drain_pending_secondary_window_completions(
             first_panic.contain(|| wake());
         }
     }
-    if let Some(payload) = first_panic.into_payload() {
-        std::panic::resume_unwind(payload);
-    }
+    first_panic.resume();
 }
 
 /// Open a content window for a [`Windows`](flui_view::Windows) open

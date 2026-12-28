@@ -2,9 +2,10 @@
 //! `Routable` methods name: no semver guarantee, and no caller but the
 //! generated code and the `router` module.
 
-use std::any::TypeId;
+use std::any::{Any, TypeId};
 use std::fmt::Display;
 use std::mem::Discriminant;
+use std::rc::Rc;
 use std::str::FromStr;
 
 // The route vocabulary the generated signatures name, at the path the derive
@@ -12,8 +13,11 @@ use std::str::FromStr;
 use flui_view::navigation::RouteSegment;
 pub use flui_view::navigation::{RouteParseError, RoutePath, RoutePathRef};
 
+use super::level::{LevelHost, NestedValue};
 use super::nested::Nested;
 use super::routable::Routable;
+use super::run::{MakeLevel, RunKey, ShellRoute, ShellScope};
+use crate::navigator::ResultType;
 
 /// The first `N` segments of a location, read in place as its text spells
 /// them, and whether more follow.
@@ -141,6 +145,20 @@ impl<'a> Matcher<'a> {
         self.field(field, &segment.decoded())
     }
 
+    /// Every remaining path segment starting at `from_index`, decoded and
+    /// parsed as `T` into a `Vec<T>` for a `:..name` catch-all parameter.
+    pub fn catch_all<T: FromStr>(
+        &mut self,
+        field: &'static str,
+        from_index: usize,
+    ) -> Option<Vec<T>> {
+        let mut out = Vec::new();
+        for seg in self.path.segments().skip(from_index) {
+            out.push(self.segment::<T>(field, seg)?);
+        }
+        Some(out)
+    }
+
     /// The decoded `value` parsed as the field `field`, or `None` after
     /// recording the failure.
     fn field<T: FromStr>(&mut self, field: &'static str, value: &str) -> Option<T> {
@@ -232,6 +250,10 @@ pub trait Nest<M>: Routable {
     /// The child route type.
     type Child: Routable;
 
+    /// Whether the prefix has no parameter, so every value of this variant
+    /// prints the same prefix.
+    const PREFIX_IS_LITERAL: bool;
+
     /// The child, when `self` is this variant.
     fn child(&self) -> Option<&Self::Child>;
 
@@ -242,22 +264,53 @@ pub trait Nest<M>: Routable {
     /// The prefix with its parameters filled, when `self` is this variant:
     /// what tells two runs of one variant apart.
     fn prefix(&self) -> Option<RoutePath>;
+
+    /// The branch the child is of, for a `#[nest("/prefix", branches)]` variant
+    /// when `self` is this one.
+    fn branch(&self) -> Option<usize> {
+        None
+    }
+}
+
+/// A child route type whose variants are all `#[nest]`: what
+/// `#[nest("/prefix", branches)]` over it keeps a stack per variant of
+/// (ADR-0443 §4). The derive implements it for such a type and for no other.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` has a branch that is not a `#[nest]` variant",
+    label = "every variant of the child of `#[nest(\"/prefix\", branches)]` is a `#[nest]`"
+)]
+pub trait Branched: Routable {
+    /// Which variant this value is, in declaration order.
+    fn branch(&self) -> usize;
 }
 
 /// The `#[nest]` variant a route value is, for code that holds the value
 /// and not the variant's marker: `Routable::__nest_site`.
-pub struct NestSite<R> {
+pub struct NestSite<R: Routable> {
     variant: Discriminant<R>,
     name: &'static str,
     child: TypeId,
     child_name: &'static str,
     prefix: fn(&R) -> Option<RoutePath>,
+    /// The child, for the runs below this one.
+    child_value: fn(&R) -> Option<&dyn NestedValue>,
+    /// The branch the child is of, for a variant that keeps a stack per
+    /// branch.
+    branch: fn(&R) -> Option<usize>,
+    /// Whether every value of the variant prints the same prefix.
+    literal: bool,
+    /// Builds the level an `Outlet` of the child type reaches a run of this
+    /// variant through (ADR-0443 §2).
+    level: MakeLevel<R>,
+    /// Builds a shell under the scopes its `Outlet` and a `Router::<C>::of`
+    /// below it read, `C` being the child type.
+    scope: ShellScope,
 }
 
 impl<R: Routable> NestSite<R> {
     /// The site of `route`, the variant named `name` whose marker is `M`.
     #[must_use]
-    pub fn of<M>(route: &R, name: &'static str) -> Self
+    pub fn of<M: 'static>(route: &R, name: &'static str) -> Self
     where
         R: Nest<M>,
     {
@@ -267,6 +320,13 @@ impl<R: Routable> NestSite<R> {
             child: TypeId::of::<<R as Nest<M>>::Child>(),
             child_name: std::any::type_name::<<R as Nest<M>>::Child>(),
             prefix: <R as Nest<M>>::prefix,
+            child_value: |route| {
+                <R as Nest<M>>::child(route).map(|child| child as &dyn NestedValue)
+            },
+            branch: <R as Nest<M>>::branch,
+            literal: <R as Nest<M>>::PREFIX_IS_LITERAL,
+            level: super::run::nest_level::<R, M>,
+            scope: super::run::scope_shell::<<R as Nest<M>>::Child>,
         }
     }
 
@@ -300,9 +360,43 @@ impl<R: Routable> NestSite<R> {
     pub fn prefix(&self, route: &R) -> Option<RoutePath> {
         (self.prefix)(route)
     }
+
+    /// Whether `a` and `b`, both this site's variant, print one prefix:
+    /// without printing either when the prefix has no parameter.
+    #[must_use]
+    pub fn same_prefix(&self, a: &R, b: &R) -> bool {
+        self.literal || self.prefix(a) == self.prefix(b)
+    }
+
+    /// The child of `route`, when `route` is this site's variant.
+    pub(super) fn child<'a>(&self, route: &'a R) -> Option<&'a dyn NestedValue> {
+        (self.child_value)(route)
+    }
+
+    /// The branch the child of `route` is of, when this variant keeps a stack
+    /// per branch and `route` is it.
+    pub(super) fn branch(&self, route: &R) -> Option<usize> {
+        (self.branch)(route)
+    }
+
+    /// The level a run of this variant, whose own level is `host`, is read,
+    /// edited and placed through, its shell being built from `shell`.
+    pub(super) fn level(
+        &self,
+        host: Rc<dyn LevelHost<R>>,
+        run: RunKey,
+        shell: Rc<ShellRoute>,
+    ) -> Rc<dyn Any> {
+        (self.level)(host, run, shell)
+    }
+
+    /// What builds a shell of this variant under its scopes.
+    pub(super) fn scope(&self) -> ShellScope {
+        self.scope
+    }
 }
 
-impl<R> std::fmt::Debug for NestSite<R> {
+impl<R: Routable> std::fmt::Debug for NestSite<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NestSite")
             .field("variant", &self.name)
@@ -338,4 +432,43 @@ pub fn nested<R: Nest<M>, M>(child: R::Child) -> Nested<R::Child> {
 #[must_use]
 pub fn child_path<R: Nest<M>, M>(child: &R::Child) -> RoutePath {
     child.to_path()
+}
+
+/// What the page of the child of the `#[nest]` variant whose marker is `M`
+/// returns.
+#[inline]
+#[must_use]
+pub fn child_result_type<R: Nest<M>, M>(child: &R::Child) -> ResultType {
+    child.result_type()
+}
+
+/// Whether the child of the `#[nest]` variant whose marker is `M` is a root route.
+#[inline]
+#[must_use]
+pub fn child_is_root<R: Nest<M>, M>(child: &R::Child) -> bool {
+    child.__is_root_route()
+}
+
+/// Whether two values of the child of the `#[nest]` variant whose marker is `M`
+/// address the same page.
+#[inline]
+#[must_use]
+pub fn child_same_page<R: Nest<M>, M>(a: &R::Child, b: &R::Child) -> bool {
+    a.__same_page(b)
+}
+
+/// Whether the child of the `#[nest]` variant whose marker is `M` walks
+/// canonical paths in [`Routable::back_stack`].
+#[inline]
+#[must_use]
+pub fn child_back_stack_canonical<R: Nest<M>, M>() -> bool {
+    R::Child::__back_stack_canonical()
+}
+
+/// Whether the child of the `#[nest]` variant whose marker is `M` matched a
+/// `:..name` catch-all route.
+#[inline]
+#[must_use]
+pub fn child_is_catch_all<R: Nest<M>, M>(child: &R::Child) -> bool {
+    child.__is_catch_all()
 }

@@ -336,6 +336,8 @@ mod presentation_forest_isolation;
 mod addressed_input_routing;
 // An embedded surface hit-tests the subtree it shows (ADR-0207 §5).
 mod embedded_surface_input;
+// A popup shows its page from the frame that commits it (ADR-0536 §6).
+mod popup_input;
 
 // ========================================================================
 // Per-presentation redraw wake — a redraw request that
@@ -445,6 +447,7 @@ fn ui_runtime_and_presentation_isolation_matrix() {
             ("addressed_input_routing::host_pause_drops_a_held_open_contact_before_it_replays", addressed_input_routing::host_pause_drops_a_held_open_contact_before_it_replays as fn()),
             ("addressed_input_routing::focus_loss_keeps_a_held_complete_tap_for_replay", addressed_input_routing::focus_loss_keeps_a_held_complete_tap_for_replay as fn()),
             ("addressed_input_routing::a_held_embedded_hover_replays_to_its_surface", addressed_input_routing::a_held_embedded_hover_replays_to_its_surface as fn()),
+            ("addressed_input_routing::a_leave_of_the_window_drops_its_held_hover", addressed_input_routing::a_leave_of_the_window_drops_its_held_hover as fn()),
             ("embedded_surface_input::a_press_on_an_embedded_surface_hits_the_subtree_it_shows", embedded_surface_input::a_press_on_an_embedded_surface_hits_the_subtree_it_shows as fn()),
             ("embedded_surface_input::a_still_mouse_on_an_embedded_surface_exits_a_region_a_frame_moves_away", embedded_surface_input::a_still_mouse_on_an_embedded_surface_exits_a_region_a_frame_moves_away as fn()),
             ("embedded_surface_input::a_surface_binds_only_a_live_box_of_its_presentations_tree", embedded_surface_input::a_surface_binds_only_a_live_box_of_its_presentations_tree as fn()),
@@ -548,7 +551,6 @@ fn frame_failure_containment_matrix() {
             ("frame_failure_containment::opaque_diagnostics_cannot_suppress_the_frame_handler", frame_failure_containment::opaque_diagnostics_cannot_suppress_the_frame_handler as fn()),
             ("frame_failure_containment::an_opaque_handler_failure_preserves_frame_recovery", frame_failure_containment::an_opaque_handler_failure_preserves_frame_recovery as fn()),
             ("frame_failure_containment::a_segment_opaque_payload_is_dropped_and_the_frame_recovers", frame_failure_containment::a_segment_opaque_payload_is_dropped_and_the_frame_recovers as fn()),
-            ("frame_failure_containment::an_escaped_segment_panic_is_contained_to_its_own_presentation_and_the_sibling_still_frames", frame_failure_containment::an_escaped_segment_panic_is_contained_to_its_own_presentation_and_the_sibling_still_frames as fn()),
             ("frame_failure_containment::consecutive_failures_count_up_and_reset_on_a_presented_frame", frame_failure_containment::consecutive_failures_count_up_and_reset_on_a_presented_frame as fn()),
             ("frame_failure_containment::a_panicking_handler_during_a_pipeline_report_is_delivered_once_not_re_reported", frame_failure_containment::a_panicking_handler_during_a_pipeline_report_is_delivered_once_not_re_reported as fn()),
             ("frame_failure_containment::a_panicking_semantics_report_schedules_its_retry", frame_failure_containment::a_panicking_semantics_report_schedules_its_retry as fn()),

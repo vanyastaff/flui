@@ -282,12 +282,18 @@ impl CupertinoTheme {
     #[must_use]
     #[track_caller]
     pub fn new(data: CupertinoThemeData, child: impl IntoView) -> Self {
+        let source = Rc::new(ThemeSource {
+            data: data.clone(),
+            resolutions: RefCell::new(Vec::with_capacity(RESOLUTION_CACHE_CAPACITY)),
+        });
+        let captured = flui_sdk::widgets::InheritedThemeCapture::new::<Self, CupertinoThemeData>(
+            Rc::new(data),
+            |data, _ctx, child| CupertinoTheme::new((**data).clone(), child).boxed(),
+            child,
+        );
         Self {
-            source: Rc::new(ThemeSource {
-                data,
-                resolutions: RefCell::new(Vec::with_capacity(RESOLUTION_CACHE_CAPACITY)),
-            }),
-            child: child.into_view().boxed(),
+            source,
+            child: captured.boxed(),
             site: CreationSite::here(),
         }
     }

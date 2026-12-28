@@ -308,6 +308,7 @@ mod tests {
             .shape(&ParagraphSpec {
                 font_weight_adjustment: 0,
                 spans: &spans,
+                inline_boxes: &[],
                 default_style: None,
                 font_size: 16.0,
                 max_width: None,

@@ -23,8 +23,12 @@ const NO_FACTS: WaitFacts = WaitFacts {
     input: InputCounts::NONE,
 };
 
+/// The tree as an agent reads it. Its revision is taken off: it counts what the window published, so two
+/// windows that show the same may differ in it, and one tree read as another only by it did not change.
 fn read(f: &Fixture) -> Result<Tree, WireReadError> {
-    f.owner.read_wire(&ReadQuery::default(), placement())
+    let mut tree = f.owner.read_wire(&ReadQuery::default(), placement())?;
+    assert_eq!(tree.revision.take(), Some(f.owner.revision()));
+    Ok(tree)
 }
 
 /// A window of `rows` rows, each a container over a named button and a text, numbered from 2.

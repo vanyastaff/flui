@@ -85,6 +85,8 @@ pub(crate) fn run_with(package: &Path, args: &[&str], envs: &[(&str, &str)]) -> 
         .args(["--json", "test"])
         .args(args)
         .env_remove("RUST_TEST_THREADS")
+        // The tests read what cargo prints, which CI asks it to colour.
+        .env("CARGO_TERM_COLOR", "never")
         .envs(envs.iter().copied())
         .output()
         .expect("flui runs");

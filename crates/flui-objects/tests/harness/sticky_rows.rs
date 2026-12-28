@@ -11,7 +11,6 @@
 //! attached, which is where the element would keep the stuck header.
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use flui_foundation::Leaf;
@@ -184,21 +183,23 @@ fn rect_in_root(run: &FrameRun, label: &str) -> Rect {
     Rect::from_origin_size(origin, size)
 }
 
-/// The index the list labelled `list` keeps outside its band.
+/// The stuck header the region that the list labelled `list` committed keeps: the index the region
+/// is the same region with.
 fn kept(run: &FrameRun, list: List) -> Option<usize> {
     let id = run.id("list");
-    match list {
-        List::Measured => run
-            .owner()
+    let owner = run.owner();
+    let demand = match list {
+        List::Measured => owner
             .render_object::<RenderSliverList>(id)
             .expect("a measured list")
-            .kept_outside_band(),
-        List::Authored => run
-            .owner()
+            .demand(),
+        List::Authored => owner
             .render_object::<RenderSliverVariedExtentList>(id)
             .expect("an authored list")
-            .kept_outside_band(),
-    }
+            .demand(),
+    };
+    let band = demand.region().expect("a layout settled a region");
+    (0..COUNT).find(|&index| band.keeping(Some(index)) == band)
 }
 
 /// The scroll offset of the viewport labelled `viewport`.
@@ -217,8 +218,8 @@ fn painted(run: &FrameRun) -> Vec<Color> {
 
 /// Within its section the header of the first visible row is at the leading edge: at the top
 /// of the list, scrolled a little, scrolled past its own row, and scrolled so far that the band
-/// has left it, where it is laid out by the sticky rule, painted last and named as the index the
-/// list keeps outside its band. Inside the band it is kept by the band, so none is named. At
+/// has left it, where it is laid out by the sticky rule and painted last. The region names it at
+/// each, so its element follows it when the data moves. At
 /// every offset it is drawn once: the band step does not show the header the sticky step shows.
 pub(super) fn harness_sticky_row_stays_at_the_leading_edge_within_its_section() {
     let axis = AxisDirection::TopToBottom;
@@ -228,7 +229,7 @@ pub(super) fn harness_sticky_row_stays_at_the_leading_edge_within_its_section() 
             0.0,
             [list(list_kind, axis, ROW, true, &[0, 1, 2, 3, 50, 51])],
         );
-        for (pixels, kept_index) in [(0.0, None), (30.0, None), (PAST_THE_BAND, Some(0))] {
+        for pixels in [0.0, 30.0, PAST_THE_BAND] {
             scroll_to(&mut run, pixels);
             assert_eq!(
                 rect_in_root(&run, "row0"),
@@ -237,8 +238,8 @@ pub(super) fn harness_sticky_row_stays_at_the_leading_edge_within_its_section() 
             );
             assert_eq!(
                 kept(&run, list_kind),
-                kept_index,
-                "{list_kind:?} at {pixels}: the index kept outside the band"
+                Some(0),
+                "{list_kind:?} at {pixels}: the header the region keeps"
             );
             assert_eq!(
                 painted(&run).last(),
@@ -297,8 +298,8 @@ pub(super) fn harness_sticky_row_is_pushed_off_by_the_next_header() {
         );
         assert_eq!(
             kept(&run, list_kind),
-            None,
-            "{list_kind:?}: header 100 lies in the band and header 0 is released"
+            Some(100),
+            "{list_kind:?}: the region keeps header 100 and header 0 is released"
         );
         assert_eq!(painted(&run).last(), Some(&Color::GREEN), "{list_kind:?}");
     }
@@ -536,7 +537,7 @@ pub(super) fn harness_sticky_row_sticks_nothing_in_a_list_the_viewport_has_not_r
             assert_eq!(
                 kept(&run, list_kind),
                 None,
-                "{list_kind:?} {at}: no index is kept outside the band"
+                "{list_kind:?} {at}: the region keeps no header"
             );
         }
     }
@@ -671,20 +672,20 @@ pub(super) fn harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_
     let axis = AxisDirection::TopToBottom;
     for list_kind in LISTS {
         let layouts = Rc::new(Cell::new(0));
-        let pinned = BTreeSet::from([0]);
+        let pinned = [0];
         let rows = Some(headers());
         let node = match list_kind {
             List::Measured => {
                 let mut render = RenderSliverList::new(COUNT, ROW);
                 let _impact = render.set_sticky_rows(rows.as_ref());
-                let _impact = render.set_pinned_indices(&pinned);
+                let _impact = render.set_pinned(&pinned);
                 sliver_node(render)
             }
             List::Authored => {
                 let mut render =
                     RenderSliverVariedExtentList::new(Rc::new(Extents { header: ROW }), COUNT);
                 let _impact = render.set_sticky_rows(rows.as_ref());
-                let _impact = render.set_pinned_indices(&pinned);
+                let _impact = render.set_pinned(&pinned);
                 sliver_node(render)
             }
         };

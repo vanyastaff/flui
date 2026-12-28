@@ -17,10 +17,10 @@ use flui_foundation::geometry::{Offset, canonical_bits_f64};
 /// drifts from the row it describes, which is exactly what happens when the two
 /// are threaded, stamped, or defaulted independently.
 ///
-/// Minted by the sparse host, inherited through however many component
+/// Minted by the lazy host, inherited through however many component
 /// elements sit between it and the child's first render descendant, and
 /// consumed once at adopt time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SliverSlot {
     /// The logical index: what layout and the band walk key on.
     pub logical: usize,
@@ -163,7 +163,7 @@ impl crate::parent_data::ParentData for SliverMultiBoxAdaptorParentData {}
 ///
 /// Unlike logical offset, paint offset is the actual position where
 /// the child should be painted relative to the viewport.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct SliverPhysicalParentData {
     /// Physical paint offset from viewport origin.
     pub paint_offset: Offset,
@@ -209,6 +209,15 @@ impl Hash for SliverPhysicalParentData {
     fn hash<H: Hasher>(&self, state: &mut H) {
         canonical_bits_f64(self.paint_offset.dx).hash(state);
         canonical_bits_f64(self.paint_offset.dy).hash(state);
+    }
+}
+
+// `PartialEq` by hand: a NaN field is the same as itself, as the canonical bits the
+// `Hash` below stores make it, so a value holding NaN keeps `Eq`'s promise.
+impl PartialEq for SliverPhysicalParentData {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        crate::float_eq::same_offset(self.paint_offset, other.paint_offset)
     }
 }
 

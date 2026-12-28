@@ -42,7 +42,7 @@
 - **Revised:** 2026-12-23 (§4: a tree is one list whose nodes say their depth, where its nodes held
   their children, and an entry of `app.trail` is named by a handle; §6: where the preference mapping
   and the policy's kind come from, the bound of a language tag, no version of the application, what
-  `installed` names, and what a development restart does to the readings, with the change that builds it)
+  `installed` names, and what a development restart does to the readings, with the change that builds it), 2026-12-25 (§5: which events are emitted)
 - **Sources:** `w3c/webdriver-bidi@cce53ea8cf` `index.bs`;
   `ChromeDevTools/devtools-protocol@856c4ed751` `json/browser_protocol.json`;
   `modelcontextprotocol/modelcontextprotocol@2bbace557b` `docs/specification/2026-07-28/`;
@@ -555,18 +555,16 @@ pub struct EventFilter {
 - An item of a stream is the bare noun (`frame`, `row`, `gap`), as BiDi's `script.message`
   (`index.bs:13999`).
 
-Which events an app emits is as it was; the names do not change it:
+Which events an app emits, the names do not change:
 
 | Name | Today |
 |------|-------|
-| `window.frame`, `window.snapshot_changed`, `window.closed`, `window.log_entry_added`, `input.entry_added` | emitted to a subscription that selects it |
-| `events.gap`, `recording.row`, `recording.native_line` | sent unasked; a filter that names one selects nothing (ADR-0288 §11) |
-| `window.opened`, `window.announcement_added` | named and accepted by a filter, emitted by nothing: a wait on one ends at its timeout. `window.opened` is the half of the old `window` event that no code sends (`closed_event` in `crates/flui-runtime/src/ui_runtime/agent_events.rs` is the close alone) |
+| `window.frame`, `window.snapshot_changed`, `window.closed`, `window.announcement_added`, `window.log_entry_added`, `input.entry_added` | emitted to a subscription that selects it |
+| `events.gap`, `recording.row`, `recording.native_line` | sent unasked (ADR-0288 §11); a filter that names one is refused (ADR-0421 §8) |
+| `window.opened` | named, emitted by nothing, and refused in a filter and in a wait (ADR-0421 §8). It is the half of the old `window` event that no code sends (`closed_event` in `crates/flui-runtime/src/ui_runtime/agent_events.rs` is the close alone) |
 
-The two names nothing emits are in the vocabulary now because a name added later is a value
-added to a closed union, a break (ADR-0342). Whether a filter for an event that is sent unasked
-or not emitted should be refused is a question of delivery, left to the record named in
-"Context".
+The name nothing emits is in the vocabulary now because a name added later is a value added to a
+closed union, a break (ADR-0342).
 
 ### §6. Reads of the application's state
 
@@ -791,8 +789,7 @@ shipped server have it until the record named in "Context" decides it.
 - Bad, because the theme, the resolved locale and the text direction stay unread until
   `inspect.inherited` is built, the performance overlay's live state has no read, and
   `window.environment` maps the host's preferences a second time beside `flui-native`'s codec.
-- Bad, because two event names are published that nothing emits, so a wait on one is accepted
-  and ends at its timeout.
+- Bad, because an event name is published that nothing emits: a filter that names it is refused.
 - Bad, because the test of the kit's verbs sees the verbs its table lists: a verb added to
   `Tester` and left out of the table is not seen by it.
 - Neutral, because `flui run --json` keeps its own event names (`run.reload`, `build.phase`):
@@ -824,7 +821,7 @@ application in §6.
 | A method verb of `Tester` is named for its row, and every window method has its verb or the reason it has none | `flui-testing`'s `every_method_verb_is_its_methods_member`: a table made by a macro from each verb's own call, over a connection that records the methods sent. It fails a listed verb that sends another row or carries another name, and a window method with no entry |
 | `window.environment` answers a preference the host did not observe as absent, and `motion` and `text_sizing` as the root holds them | `flui-runtime`'s `an_unobserved_preference_is_absent_from_a_windows_environment`, on a host with no snapshot and on one with some fields observed; `a_windows_environment_answers_every_preference_until_it_is_withdrawn`, over the whole answer; `a_windows_environment_answers_the_roots_motion_and_sizing`, with a fixed, a linear and an exact policy |
 | A development restart that succeeds replaces what the agent answers of the application, and one that fails leaves it | `flui-app`'s `an_agent_answers_for_the_application_a_restart_started`, over a run on the headless platform; `an_application_composed_after_a_restart_is_the_one_the_agent_answers_for` |
-| An event of §5's table that is emitted reaches a subscription under its new name, and the two nothing emits are accepted | `flui-runtime`'s `each_emitted_event_arrives_under_its_name`; `a_filter_for_an_event_nothing_emits_is_accepted_and_selects_nothing` |
+| An event of §5's table that is emitted reaches a subscription under its new name, and the one nothing emits is refused | `flui-runtime`'s `each_emitted_event_arrives_under_its_name`; `a_filter_that_can_select_nothing_is_refused` |
 | Every service answers `app.build` bounded and with FLUI's version, after a `describe` as after `new`; one handed no reading refuses `app.config` and does not list it | `flui-runtime`'s `a_description_is_bounded_and_versioned_however_it_was_stored`, `a_service_refuses_a_configuration_it_was_not_given`; `flui-testing`'s `the_headless_service_claims_no_configuration` |
 | `app.config` states every field of `AppConfig` or leaves it out by name, sends no path, and a hook as its name alone | the compiler, over the reading's builder in `flui-app` (no `..`); the types `StorageDir` and `InstalledHook`; `flui-app`'s `a_configured_storage_directory_is_answered_as_custom`, `a_configuration_names_the_hooks_it_installed_and_no_other` |
 | A new string field is redacted in a trace or named as kept | `flui-driver`'s `every_text_field_of_the_wire_is_redacted_or_named_as_kept` |

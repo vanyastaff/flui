@@ -539,7 +539,7 @@ pub struct Tree {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub protocol: Option<ProtocolVersion>,
-    /// The revision of the window's published tree this read saw; `None` from a backend that
+    /// The revision the window last published as this read was made; `None` from a backend that
     /// keeps no revisions, or a read across windows.
     #[cfg_attr(
         feature = "serde",

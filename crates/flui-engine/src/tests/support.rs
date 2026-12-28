@@ -21,6 +21,10 @@ use std::sync::Arc;
 #[cfg(feature = "testing")]
 use flui_painting::{FontCollection, ShapedParagraph, typography::TextSpan};
 
+/// This file as the compiler names it, separators of the host included.
+#[cfg(feature = "testing")]
+pub(crate) const SOURCE_FILE: &str = file!();
+
 /// The same numbers on every run, for a test over random input (xorshift64).
 pub(crate) struct Numbers(u64);
 
@@ -67,7 +71,7 @@ pub(crate) fn shaped_paragraph(fonts: &FontCollection, text: TextSpan) -> Arc<Sh
 
 /// Requests the low-power test adapter every GPU suite uses.
 ///
-/// `apply_limit_buckets: false` — wgpu 30's anti-fingerprinting knob is for
+/// `apply_limit_buckets` is off: wgpu's anti-fingerprinting knob is for
 /// embedders exposing a GPU to untrusted content; tests want the adapter's
 /// real limits. Same answer as the production sites in
 /// [`crate::device::adapter::trusted_adapter_options`].
@@ -498,19 +502,17 @@ pub(crate) fn readback_pixels(
 ///
 /// Reads `FLUI_REQUIRE_GPU`. CI's `test` job sets it so adapter or
 /// device initialization failures cannot turn the GPU readbacks into successful
-/// skips. Direct test runs may leave it unset, as `FLUI_REQUIRE_EMOJI_FONT`
-/// does for the font-fallback fixture.
+/// skips. Direct test runs may leave it unset.
 pub(crate) fn is_gpu_required() -> bool {
     demanded_by(std::env::var_os("FLUI_REQUIRE_GPU").as_deref())
 }
 
-/// The rule [`require_gpu`] applies, as a pure function of the variable.
+/// The rule [`is_gpu_required`] applies, as a pure function of the variable.
 ///
 /// PRESENCE is the signal, not truthiness: `FLUI_REQUIRE_GPU=0` still demands
-/// an adapter, matching `FLUI_REQUIRE_EMOJI_FONT`'s existing shape. Separated
-/// so a test can pin that without mutating the process environment — which is
-/// `unsafe` since the 2024 edition, and which the production path calls through
-/// rather than around.
+/// an adapter. Separated so a test can pin that without mutating the process
+/// environment, which is `unsafe` since the 2024 edition; the production path
+/// calls through it.
 fn demanded_by(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some()
 }
@@ -603,13 +605,23 @@ impl tracing::Subscriber for PanickingSubscriber {
 #[cfg(feature = "testing")]
 pub(crate) const INJECTED_AT_EVENT: &str = "injected panic at a tracing event";
 
-/// A `tracing` subscriber that panics once, at the first event whose message
-/// holds `marker`, so a test unwinds the engine at a chosen point of its
-/// work: a subscriber is code the engine does not own.
+/// A `tracing` subscriber that panics at the events whose message holds
+/// `marker`, so a test unwinds the engine at a chosen point of its work: a
+/// subscriber is code the engine does not own.
 #[cfg(feature = "testing")]
 pub(crate) struct PanicAtEvent {
     marker: &'static str,
-    armed: std::sync::atomic::AtomicBool,
+    panics: Panics,
+    /// What [`Self::and_counts`] counts.
+    counted: Vec<(&'static str, std::sync::Arc<std::sync::atomic::AtomicUsize>)>,
+}
+
+#[cfg(feature = "testing")]
+enum Panics {
+    /// At the first event, with [`INJECTED_AT_EVENT`].
+    Once(std::sync::atomic::AtomicBool),
+    /// At each, counted here, with a payload that ends in its number.
+    Each(std::sync::Arc<std::sync::atomic::AtomicUsize>),
 }
 
 #[cfg(feature = "testing")]
@@ -618,8 +630,32 @@ impl PanicAtEvent {
     pub(crate) fn new(marker: &'static str) -> Self {
         Self {
             marker,
-            armed: std::sync::atomic::AtomicBool::new(true),
+            panics: Panics::Once(std::sync::atomic::AtomicBool::new(true)),
+            counted: Vec::new(),
         }
+    }
+
+    /// Panics at every event whose message holds `marker`, and counts them
+    /// into `count`.
+    pub(crate) fn each(
+        marker: &'static str,
+        count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> Self {
+        Self {
+            marker,
+            panics: Panics::Each(count),
+            counted: Vec::new(),
+        }
+    }
+
+    /// Also counts the events whose `event` field is `name`, into `count`.
+    pub(crate) fn and_counts(
+        mut self,
+        name: &'static str,
+        count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> Self {
+        self.counted.push((name, count));
+        self
     }
 }
 
@@ -638,20 +674,46 @@ impl tracing::Subscriber for PanicAtEvent {
     fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
 
     fn event(&self, event: &tracing::Event<'_>) {
-        struct Message(String);
-        impl tracing::field::Visit for Message {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        #[derive(Default)]
+        struct Read {
+            message: String,
+            name: String,
+        }
+        impl tracing::field::Visit for Read {
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                if field.name() == "event" {
+                    value.clone_into(&mut self.name);
+                }
+            }
+
             fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
                 if field.name() == "message" {
-                    self.0 = format!("{value:?}");
+                    self.message = format!("{value:?}");
                 }
             }
         }
-        let mut message = Message(String::new());
-        event.record(&mut message);
-        if message.0.contains(self.marker)
-            && self.armed.swap(false, std::sync::atomic::Ordering::Relaxed)
-        {
-            std::panic::panic_any(INJECTED_AT_EVENT);
+        let mut read = Read::default();
+        event.record(&mut read);
+        for (name, count) in &self.counted {
+            if *name == read.name {
+                count.fetch_add(1, Relaxed);
+            }
+        }
+        if !read.message.contains(self.marker) {
+            return;
+        }
+        match &self.panics {
+            Panics::Once(armed) => {
+                if armed.swap(false, Relaxed) {
+                    std::panic::panic_any(INJECTED_AT_EVENT);
+                }
+            }
+            Panics::Each(count) => {
+                let number = count.fetch_add(1, Relaxed) + 1;
+                std::panic::panic_any(format!("{INJECTED_AT_EVENT}, number {number}"));
+            }
         }
     }
 

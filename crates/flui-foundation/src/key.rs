@@ -60,12 +60,15 @@ static UNIQUE_KEYS: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
 ///
 /// # Example
 ///
-/// ```rust,ignore
-/// use flui_foundation::{ViewKey, ValueKey};
+/// ```rust
+/// use flui_foundation::{ValueKey, ViewKey};
 ///
 /// let key1 = ValueKey::new(42);
 /// let key2 = ValueKey::new(42);
 /// assert!(key1.key_eq(&key2));
+///
+/// // One number, two types: no match.
+/// assert!(!ValueKey::new(42_u32).key_eq(&ValueKey::new(42_i32)));
 /// ```
 pub trait ViewKey: Any {
     /// Check equality with another key.
@@ -341,7 +344,7 @@ impl ViewKey for SaltedKey {
 
     fn key_hash(&self) -> u64 {
         // A fixed salt keeps a wrapper's hash apart from its item's, so the
-        // reconciler's hash pre-check never pairs the two.
+        // reconciler's key index never puts the two in one bucket.
         const SALT: u64 = 0x5a17_ed4b_1e9c_7f03;
         self.inner.key_hash() ^ SALT
     }

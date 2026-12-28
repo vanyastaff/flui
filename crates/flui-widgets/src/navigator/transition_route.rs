@@ -805,6 +805,10 @@ impl<T: 'static> Route for TransitionRoute<T> {
         self.update_secondary_animation(Some(popped));
     }
 
+    fn predictive_back_controller(&self) -> Option<AnimationController> {
+        self.inner.controller()
+    }
+
     /// Detach the listener, unregister the
     /// clock, drop the peer, and dispose the controller **only if we own it**.
     fn dispose(&mut self) {

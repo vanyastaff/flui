@@ -11,7 +11,7 @@
 - `FrameSink::submit` takes a `ScenePublication`: the presentation's scene version and the damage since the version the raster side last showed. A frame the sink does not show leaves its damage owed to the next one.
 - A hot-reload plugin frame is slotted by its scene's root, so the leaders it paints are attached for followers and leader watches.
 - A hot reload or a refused patch renews the presentation's scene, and the next frame is drawn in full.
-- `PipelineOwner::scene_applied` returns the version it replaces, to be dropped once no borrow of the owner is held: its annotations are user values.
+- `PipelineOwner::scene_applied` takes the version a host shows and places followers, input regions and leader watches by it.
 - `SceneOwner::renew` runs the version sequence on unless it is spent, so an inspection handle kept from before a renewal names no layer after it.
 
 ### Removed

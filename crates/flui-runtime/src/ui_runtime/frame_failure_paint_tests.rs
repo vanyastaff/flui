@@ -13,6 +13,13 @@ use crate::testing::ScriptedSink;
 
 const PANIC_TEXT: &str = "PanicsInPaint::paint -- intentional test panic";
 
+/// The line [`fail_paint`]'s panic is raised at.
+const PAINT_PANIC_LINE: u32 = line!() + 3;
+
+fn fail_paint() {
+    panic!("{PANIC_TEXT}");
+}
+
 /// A leaf that fills its constraints and whose paint always panics.
 struct PanicsInPaint;
 
@@ -36,7 +43,7 @@ impl flui_rendering::traits::RenderBox for PanicsInPaint {
     }
 
     fn paint(&self, _ctx: &mut flui_rendering::context::PaintContext<'_, Self::Arity>) {
-        panic!("{PANIC_TEXT}");
+        fail_paint();
     }
 }
 
@@ -207,7 +214,7 @@ impl flui_rendering::traits::RenderBox for TinyPanics {
     }
 
     fn paint(&self, _ctx: &mut flui_rendering::context::PaintContext<'_, Self::Arity>) {
-        panic!("{PANIC_TEXT}");
+        fail_paint();
     }
 }
 
@@ -242,4 +249,37 @@ pub(crate) fn a_frame_past_the_report_bound_counts_the_rest_on_its_last_report()
     *expected.last_mut().expect("the bound is not zero") =
         panicking - u32::try_from(PAINT_PANIC_REPORT_BOUND).expect("a small bound");
     assert_eq!(*unreported.borrow(), expected);
+}
+
+/// A paint panic's report names the line the paint panicked at under `Verbatim`, in a debug
+/// build whose process records where panics are raised, and no line under `Redacted` (ADR-0537).
+///
+/// A test of its own, outside `frame_failure_containment_matrix`: the matrix runs its cases in one
+/// process, and a case there that restores an older panic hook ends the recording for every later
+/// one (ADR-0537, "Known limits").
+#[test]
+fn a_paint_panic_report_names_its_line_under_verbatim_only() {
+    flui_foundation::panic::location::install_hook();
+    for detail in [FrameFailureDetail::Verbatim, FrameFailureDetail::Redacted] {
+        let (ui_runtime, _) = mount(detail);
+        let located = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&located);
+        ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+            if let FrameFailureKind::PaintPanic { panic_location, .. } = &report.kind {
+                sink.borrow_mut().push(
+                    panic_location
+                        .as_ref()
+                        .map(|at| (at.file().to_owned(), at.line())),
+                );
+            }
+        })));
+        let mut backend = ScriptedSink::always_presents();
+        assert!(
+            ui_runtime.render_frame(&mut backend),
+            "{detail:?}: the frame of a contained paint panic is presented"
+        );
+        let expected = (cfg!(debug_assertions) && detail == FrameFailureDetail::Verbatim)
+            .then(|| (file!().to_owned(), PAINT_PANIC_LINE));
+        assert_eq!(*located.borrow(), [expected], "{detail:?}");
+    }
 }

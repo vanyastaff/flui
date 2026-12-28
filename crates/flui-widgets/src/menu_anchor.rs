@@ -19,7 +19,8 @@
 //!   anchor rebuilds through `setState`, deferred to after the frame when the
 //!   change comes during one (`raw_menu_anchor.dart:574`).
 //! - The menu is the crate's popup menu: placed below the anchor, flipped
-//!   above it without room, kept inside the overlay less the keyboard and the
+//!   above it without room, kept on the monitor where the window shows popups
+//!   past its edge and else inside the overlay less the keyboard and the
 //!   safe area, with the arrow keys, Home, End, Escape and the focus restored
 //!   on close.
 
@@ -46,13 +47,20 @@ type AnchorBuilder = Rc<dyn Fn(MenuHandle, &dyn BuildContext) -> BoxedView>;
 
 /// A menu of commands that hangs from the view its builder returns.
 ///
-/// ```rust,ignore
+/// ```no_run
+/// # use flui_view::{BoxedView, IntoView, ViewExt};
+/// # use flui_widgets::prelude::*;
+/// # use flui_widgets::{GestureCommand, MenuAnchor, RawButton};
+/// # #[derive(Clone, Debug, flui_widgets::Intent)]
+/// # enum Export { Csv, Pdf }
+/// # let _ = {
 /// MenuAnchor::new(|menu, _ctx| {
-///     Button::new(Text::new("Export"))
+///     RawButton::new(Text::new("Export"))
 ///         .on_pressed(move |ctx| menu.toggle(ctx))
 /// })
 /// .item(GestureCommand::new("Export CSV", Export::Csv))
 /// .item(GestureCommand::new("Export PDF", Export::Pdf))
+/// # };
 /// ```
 ///
 /// The menu opens below the anchor's view, starting at the reading

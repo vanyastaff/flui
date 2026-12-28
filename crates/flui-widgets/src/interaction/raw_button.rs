@@ -23,8 +23,16 @@ use crate::widget_state::WidgetStatesController;
 /// The press callback receives `&mut EventContext<'_>`, the write capability of
 /// ADR-0086, so it writes a signal directly:
 ///
-/// ```rust,ignore
+/// ```no_run
+/// # use flui_view::{BoxedView, IntoView, ViewExt};
+/// # use flui_widgets::prelude::*;
+/// # use flui_view::Signal;
+/// # use flui_widgets::RawButton;
+/// # fn example(count: Signal<i32>) {
+/// # let _ = {
 /// RawButton::new(Text::new("Increment")).on_pressed(move |ctx| count.update(ctx, |n| *n += 1))
+/// # };
+/// # }
 /// ```
 ///
 /// The callback may return `()` or the `Result` of a write; a refused write

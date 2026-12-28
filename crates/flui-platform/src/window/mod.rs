@@ -26,6 +26,7 @@ pub(crate) mod options;
 pub mod os_options;
 pub(crate) mod placement;
 pub(crate) mod platform_window;
+pub(crate) mod popup;
 pub(crate) mod portal_parent;
 pub(crate) mod state;
 pub(crate) mod surface_target;

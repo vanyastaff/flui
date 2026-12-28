@@ -5,6 +5,9 @@
 - **Superseded-by:** [ADR-0511](ADR-0511-a-glyph-page-is-made-of-tiles-that-fill-once-and-empty-whole.md)
   for what a rewound scope gives back in the glyph atlas in §1 only: the marks of the tiles it alone
   read, whose age stays.
+  [ADR-0540](ADR-0540-a-display-list-whose-recording-panics-is-left-out-and-its-frame-is-drawn-again-at-once.md)
+  for §2's clause that a panic stays the frame's error only: a list whose recording panics, or an effect
+  layer that panics as it opens, is left out as a refused one is, and the frame is drawn again.
 - **Related:** [ADR-0306](ADR-0306-display-list-commands-hold-local-geometry-under-interned-transforms.md)
   (its context row on a non-finite rectangle states the rule this record changes),
   [ADR-0458](ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md)
@@ -123,9 +126,9 @@ of four `LayerFault` kinds or the frame's:
 Every `Limit`, `PathCommandLimit`, `GenerationExhausted`, `PreparedResourceLimit`,
 `UnsupportedMaskShader` (a mask shader the engine has no lowering for is a gap of the engine,
 not of the layer's values), every device and surface error, an error raised when an effect
-layer closes, and a panic stay the frame's errors: a limit is shared and the list that meets it
-is not the one that filled it, a closing error belongs to a node whose children are already
-recorded, and after an unwind the painter's state is not known.
+layer closes, and a panic in no list and in no opening of a layer (ADR-0540 §1) stay the frame's
+errors: a limit is shared and the list that meets it is not the one that filled it, a closing error
+belongs to a node whose children are already recorded, and such a panic names no list to leave out.
 
 An effect layer whose own input is refused (a non-finite transform or offset, a filter whose transform
 steps take its lengths past the finite range, a filter chain past its bounds, a backdrop the adapter
@@ -148,7 +151,7 @@ slot records (`ExternalTextureRegistry::note_missing_texture` and `drain_owed_da
 ### §4. Report
 
 `RasterCounters::chunks_left_out` counts the lists and effect layers left out in the frame, each
-once however many damage rects of a partial frame reach it (`layers::walk::LeftOutTally`, which
+once however many damage rects of a partial frame reach it (`layers::recorder::LeftOutTally`, which
 the frame's region passes share), and `RasterCounters::first_left_out` keeps the first one's
 `LeftOut { kind: LayerFault, bounds }`, `LayerFault` a `flui-foundation` enum of the four
 layer-local kinds and `bounds` the whole device pixels of the frame left undrawn: the list's
@@ -160,7 +163,7 @@ with a perspective row, a projective group (its content stands in the pixels bef
 the clip is the one in force where the group opened), and a mesh surface (in the surface's own
 texels; the clip is the frame's where the outermost surface opened). Summing two frames' counters
 keeps the earlier first. A `tracing` warning carries the count and the first one once per frame that has
-any (`layers::walk::report_left_out`); no state is kept across frames for it.
+any (`layers::recorder::report_left_out`); no state is kept across frames for it.
 
 ### §5. One stack of open scopes
 
@@ -236,9 +239,10 @@ warm walk of any depth asks the heap for nothing.
   (`an_effect_whose_input_is_refused_is_not_entered`).
 - `Limit` at 65 nested layers, a mask shader without a lowering and a closing error still fail
   the frame (`competing_effect_errors_and_limits_recover` in `layer_effects_capture_as_specified`).
-- A panic inside a list's scope or at the frame's warning fails that frame alone, two keep the
-  first, and the next frame draws (`a_panic_inside_a_faulting_lists_scope_fails_only_its_frame`,
-  `a_panic_at_the_frames_left_out_warning_fails_only_its_frame`,
+- A panic inside a list's scope costs the list alone (ADR-0540;
+  `a_panic_inside_a_faulting_lists_scope_costs_the_list_alone`), one at the frame's warning fails that
+  frame alone, and of two in a walk the first is kept
+  (`a_panic_at_the_frames_left_out_warning_fails_only_its_frame`,
   `two_panics_in_a_walk_keep_the_first`).
 - A pop without a push leaves the painter's save depth unchanged
   (`a_pop_without_a_push_leaves_the_save_depth_unchanged`).

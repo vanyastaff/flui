@@ -143,23 +143,10 @@ fn count_gradient_stop_rows(items: &[DrawItem], max_rows: u32) -> u32 {
             DrawItem::AdvancedShape(op) => segment_gradient_stop_rows(&op.segment, max_rows),
             DrawItem::Filter(op) => count_gradient_stop_rows(&op.items, max_rows)
                 .saturating_add(segment_gradient_stop_rows(&op.input, max_rows)),
-            DrawItem::Spatial(op) => {
-                let surfaces = match &op.payload {
-                    crate::replay::scene3d::SpatialPayload::Scene3d { live_surfaces, .. } => {
-                        live_surfaces
-                    }
-                    crate::replay::scene3d::SpatialPayload::CardScene3d {
-                        card_surfaces, ..
-                    } => card_surfaces,
-                };
-                surfaces.iter().flatten().fold(0_u32, |acc, surface| {
-                    acc.saturating_add(count_gradient_stop_rows(&surface.items, max_rows))
-                        .saturating_add(segment_gradient_stop_rows(
-                            &surface.final_segment,
-                            max_rows,
-                        ))
-                })
-            }
+            DrawItem::Spatial(op) => op.payload.surfaces().iter().fold(0_u32, |acc, surface| {
+                acc.saturating_add(count_gradient_stop_rows(&surface.items, max_rows))
+                    .saturating_add(segment_gradient_stop_rows(&surface.final_segment, max_rows))
+            }),
             DrawItem::Backdrop(_) | DrawItem::PathShadow(_) => 0,
         };
         total = total.saturating_add(added).min(max_rows);
@@ -205,7 +192,7 @@ pub(super) struct GpuReplay {
     pub(super) unclipped_path_bind_group: Option<wgpu::BindGroup>,
     /// Transient frame-wide ramp texture of gradient stops.
     pub(super) gradient_stops: flush::ordered::GradientStopRamp,
-    /// Painter's-Order Early-Z depth attachment LRU and compact instance arenas.
+    /// The compact instance arenas of the painter's-order Early-Z passes.
     pub(super) early_z: flush::early_z::EarlyZState,
     /// Target clip-binding caches, coverage-mask lowering scratch, and frame mask textures.
     pub(super) clips: clip::ClipReplayState,
@@ -347,11 +334,11 @@ impl GpuReplay {
         self.early_z.passes_drawn()
     }
 
-    /// Whether an early-Z pass drew a compact rounded box and a compact
-    /// circle ([`flush::early_z::EarlyZState::compact_shapes_drawn`]).
+    /// Whether an early-Z pass drew a box or a circle through the compact rounded
+    /// shader ([`flush::early_z::EarlyZState::compact_box_drawn`]).
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn compact_shapes_drawn(&self) -> (bool, bool) {
-        self.early_z.compact_shapes_drawn()
+    pub(crate) fn compact_box_drawn(&self) -> bool {
+        self.early_z.compact_box_drawn()
     }
 
     /// Whether an early-Z pass drew a glyph through the compact glyph shader
@@ -381,11 +368,11 @@ impl GpuReplay {
         self.image_bindings.atlas_page_count()
     }
 
-    /// Returns the clip masks only an open frame reads to `pool` and drops every binding and
+    /// Gives back the clip masks only an open frame reads and drops every binding and
     /// scratch capacity the replay keeps between frames; the next frame
     /// builds them again. The memory ledger decides when (ADR-0461 §4).
-    pub(crate) fn reclaim(&mut self, pool: &mut crate::resources::texture_pool::TexturePool) {
-        self.clips.reclaim(pool);
+    pub(crate) fn reclaim(&mut self) {
+        self.clips.reclaim();
         self.image_bindings.reclaim();
         self.external_bindings.clear();
         self.external_bindings.shrink_to_fit();
@@ -396,10 +383,7 @@ impl GpuReplay {
         self.unclipped_path_bind_group = None;
     }
 
-    pub(super) fn finish_external_frame(
-        &mut self,
-        pool: &mut crate::resources::texture_pool::TexturePool,
-    ) {
+    pub(super) fn finish_external_frame(&mut self) {
         // Release the cloned glyph atlas bind group so a subsequent atlas grow
         // or Critical reset drops the old GPU pages immediately.
         self.glyph_bindings = None;
@@ -412,7 +396,7 @@ impl GpuReplay {
                 false
             }
         });
-        self.clips.finish_frame(pool);
+        self.clips.finish_frame();
         self.gradient_stops.finish_frame();
     }
 
@@ -452,7 +436,8 @@ impl GpuReplay {
     // Frame submission
     // =========================================================================
 
-    /// Replay the frame's drained draw items onto `target`: binds the frame's
+    /// Replays the frame's draw items onto `target`: declares their offscreen
+    /// stages (the one thing it writes into them), binds the frame's
     /// state (viewport, glyph pages, the frame graph's transients), starts its
     /// 3D scenes on the encode worker, and runs the items through the one item
     /// loop (`replay/items.rs`) with `initial_load` as the run's first load.
@@ -463,9 +448,8 @@ impl GpuReplay {
     )]
     pub(super) fn submit(
         &mut self,
-        items: &mut Vec<DrawItem>,
+        items: &mut [DrawItem],
         partial_rects: &[items::PartialRectRun],
-        segment_pool: &mut crate::record::batches::SegmentPool,
         viewport_size: (u32, u32),
         surface_format: wgpu::TextureFormat,
         device: &Arc<wgpu::Device>,
@@ -530,7 +514,6 @@ impl GpuReplay {
         let mut ahead = crate::replay::scene3d::ScenesAhead::default();
         let prepared_ahead = self.prepare_scenes_ahead(
             items,
-            segment_pool,
             &mut ReplayContext {
                 viewport_size,
                 surface_format,
@@ -546,8 +529,8 @@ impl GpuReplay {
             &mut ahead,
         );
         if let Err(error) = prepared_ahead {
-            replay_resources.release_frame_graph(resources.layer_texture_pool_mut());
-            crate::replay::scene3d::join_scenes_ahead(ahead, encoder, resources, replay_resources);
+            replay_resources.release_frame_graph();
+            crate::replay::scene3d::join_scenes_ahead(ahead, encoder, replay_resources);
             return Err(error);
         }
         let mut caught = flui_foundation::panic::FirstPanic::new();
@@ -566,14 +549,7 @@ impl GpuReplay {
                 encoder,
             };
             if !partial_rects.is_empty() && matches!(initial_load, wgpu::LoadOp::Load) {
-                self.replay_partial_rects(
-                    items,
-                    partial_rects,
-                    &mut ctx,
-                    target,
-                    Some(segment_pool),
-                    Some(&mut ahead),
-                )
+                self.replay_partial_rects(items, partial_rects, &mut ctx, target, Some(&mut ahead))
             } else {
                 self.replay_items(
                     items,
@@ -582,16 +558,15 @@ impl GpuReplay {
                     items::ItemRun {
                         target,
                         first_load: initial_load,
-                        pool: Some(segment_pool),
                         ahead: Some(&mut ahead),
                     },
                 )
             }
         });
-        replay_resources.release_frame_graph(resources.layer_texture_pool_mut());
+        replay_resources.release_frame_graph();
         let mut joined = flui_foundation::panic::FirstPanic::new();
         joined.contain(|| {
-            crate::replay::scene3d::join_scenes_ahead(ahead, encoder, resources, replay_resources);
+            crate::replay::scene3d::join_scenes_ahead(ahead, encoder, replay_resources);
         });
         joined.absorb(caught);
         joined.resume();
@@ -637,8 +612,6 @@ mod tests {
         let pipelines =
             crate::tests::support::pipeline_set(&device, wgpu::TextureFormat::Rgba8Unorm);
         let mut replay = GpuReplay::new(&device, &pipelines, 64, 64);
-        let mut pool =
-            crate::resources::texture_pool::TexturePool::with_capacity(Arc::clone(&device), 8);
 
         let atlas = crate::resources::glyph_atlas::GlyphAtlas::new(
             Arc::clone(&device),
@@ -652,7 +625,7 @@ mod tests {
         replay.gradient_stops.dirty_for_test();
         replay.early_z.reserve_scratch_for_test();
 
-        replay.reclaim(&mut pool);
+        replay.reclaim();
         assert_eq!(replay.clips.segment_bindings.len(), 0);
         assert!(
             replay.glyph_bindings.is_none(),

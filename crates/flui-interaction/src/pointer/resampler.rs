@@ -603,9 +603,11 @@ impl PointerEventResampler {
                 {
                     let next_nanos = next_move.current().time.as_nanos();
                     let nanos = if next_nanos > anchor.nanos {
-                        // Exact in f64 for any realistic span; rounding down
-                        // keeps the stamp at or before the next event.
-                        anchor.nanos + ((next_nanos - anchor.nanos) as f64 * fraction) as u64
+                        let delta = next_nanos - anchor.nanos;
+                        // Clamp to `delta` so f64 rounding on spans above 2^53
+                        // cannot overflow `anchor.nanos + step` or pass `next_nanos`.
+                        let step = ((delta as f64 * fraction) as u64).min(delta);
+                        anchor.nanos + step
                     } else {
                         anchor.nanos
                     };

@@ -80,8 +80,8 @@ pub(crate) mod platform;
 /// Platform scaffolding for new projects
 pub(crate) mod scaffold;
 
-/// The source paths a release build leaves in the binary
-pub(crate) mod source_paths;
+/// The rustflags cargo is given on top of the author's
+pub(crate) mod rustflags;
 /// Utility functions and helpers
 pub(crate) mod util;
 

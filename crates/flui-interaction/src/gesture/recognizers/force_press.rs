@@ -328,8 +328,11 @@ impl ForcePressGestureRecognizer {
         let Some(contact) = self.contact.current() else {
             return;
         };
-        let entry = self.contact.entry();
         let clock = self.contact.arena().sample_now();
+        if !self.contact.is_current(contact.id) {
+            return;
+        }
+        let entry = self.contact.entry();
         let mut notices = Notices::new();
         let mut state = self.gesture_state.borrow_mut();
         if state.phase == ForcePressPhase::Ready {
@@ -401,16 +404,14 @@ impl ForcePressGestureRecognizer {
     fn end(&self, dispatch: Option<PointerDispatch<'_>>, step: ArenaStep) {
         let mut notices = Notices::new();
         let mut state = self.gesture_state.borrow_mut();
-        // A press that never reached its start pressure, or a device without
-        // pressure, recognized nothing: it leaves the contest at release.
+        // A press that never became active (including an unaccepted `Claiming`
+        // press, or a device without pressure) leaves the contest at release.
         let step = match step {
             ArenaStep::Finish(_)
                 if !state.won
                     && !matches!(
                         state.phase,
-                        ForcePressPhase::Claiming
-                            | ForcePressPhase::Started
-                            | ForcePressPhase::Peaked
+                        ForcePressPhase::Started | ForcePressPhase::Peaked
                     ) =>
             {
                 ArenaStep::Finish(ContactEnd::Withdrawn)
@@ -448,32 +449,41 @@ impl GestureRecognizer for ForcePressGestureRecognizer {
         let settings = self
             .settings
             .snapshot_for(super::recognizer::admission_kind(down.local));
-        if self.contact.begin(down, &settings).is_err() {
-            return;
-        }
-        let Some(contact) = self.contact.current() else {
-            return;
-        };
-        *self.gesture_state.borrow_mut() = ForcePressState {
-            phase: ForcePressPhase::Possible,
-            position: contact.local,
-            global_position: contact.global,
-            smoother: contact
-                .settings
-                .position_smoothing()
-                .map(PositionSmoother::new),
-            ..ForcePressState::default()
-        };
-        if let PointerEvent::Down(data) = down.local
-            && let Some(pressure) = data.sample.pressure
-        {
-            self.handle_sample(
-                contact.local,
-                contact.global,
-                Some(f64::from(pressure.get())),
-                event_time(down.local),
-            );
-        }
+        let arena = self.contact.arena().clone();
+        arena.run_owned_recovery(|recovery| {
+            let Ok(id) = self.contact.begin_with_recovery(down, &settings, recovery) else {
+                return;
+            };
+            let Some(contact) = self.contact.current().filter(|contact| contact.id == id) else {
+                return;
+            };
+            *self.gesture_state.borrow_mut() = ForcePressState {
+                phase: ForcePressPhase::Possible,
+                position: contact.local,
+                global_position: contact.global,
+                smoother: contact
+                    .settings
+                    .position_smoothing()
+                    .map(PositionSmoother::new),
+                ..ForcePressState::default()
+            };
+            if let PointerEvent::Down(data) = down.local
+                && let Some(pressure) = data.sample.pressure
+            {
+                arena.invoke_with_recovery(
+                    flui_foundation::panic::FailureClass::Delivery,
+                    recovery,
+                    |_| {
+                        self.handle_sample(
+                            contact.local,
+                            contact.global,
+                            Some(f64::from(pressure.get())),
+                            event_time(down.local),
+                        );
+                    },
+                );
+            }
+        });
     }
 
     fn handle_event(&self, dispatch: PointerDispatch<'_>) {

@@ -6,9 +6,10 @@
 
 use flui_foundation::geometry::{Axis, AxisDirection};
 use flui_foundation::inspect::Inspect;
-use flui_foundation::{ChangeNotifier, Single};
+use flui_foundation::{ChangeNotifier, Subscription};
 use flui_rendering::{
-    layout::{Hooks, Render, RenderConfig, Through},
+    RenderUpdateImpact,
+    layout::{Hooks, Render, RenderConfig, Source, Through, Watched},
     pipeline::LocalRenderInvalidationHandle,
     view::{ScrollPosition, ViewportOffset},
 };
@@ -17,7 +18,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_interaction::pointer::LocalPayloadTarget;
-use flui_rendering::{parent_data::BoxParentData, traits::RenderBox};
 use flui_semantics::{AssistiveFocusHandler, SemanticsActionHandler, SemanticsConfiguration};
 
 /// A custom action a widget offers only while its gate holds.
@@ -25,7 +25,7 @@ use flui_semantics::{AssistiveFocusHandler, SemanticsActionHandler, SemanticsCon
 /// The render object evaluates the gate each time its semantics are
 /// described, so an action whose enablement changes with no rebuild appears
 /// and disappears when the sources registered with
-/// [`RenderSemanticsAnnotations::set_refresh_sources`] notify.
+/// [`RenderSemanticsAnnotations::with_refresh_sources`] notify.
 #[derive(Clone)]
 pub struct GatedCustomAction {
     label: String,
@@ -124,33 +124,101 @@ impl std::fmt::Debug for SemanticsActionRoute {
     }
 }
 
-/// A render object that annotates its subtree with semantics properties.
+/// The custom actions a node offers beyond its configuration's own, each named by its place after
+/// the `base` that configuration declares.
+#[derive(Debug, Clone, Default)]
+struct CustomActions {
+    base: usize,
+    actions: Vec<GatedCustomAction>,
+}
+
+impl CustomActions {
+    /// What another list marks: the semantics where the offer differs, by the list itself or by a
+    /// gate that answers otherwise.
+    fn change(shown: &Self, next: &Self) -> RenderUpdateImpact {
+        let unchanged = shown.base == next.base
+            && shown.actions.len() == next.actions.len()
+            && shown.actions.iter().zip(&next.actions).all(|(old, new)| {
+                old.label == new.label
+                    && old.handler.is(&new.handler)
+                    && old.is_offered() == new.is_offered()
+            });
+        if unchanged {
+            RenderUpdateImpact::NONE
+        } else {
+            RenderUpdateImpact::SEMANTICS
+        }
+    }
+
+    fn describe(&self, semantics: &mut SemanticsConfiguration) {
+        for (index, action) in self.actions.iter().enumerate() {
+            if action.is_offered() {
+                semantics.add_custom_action_as(
+                    CustomActionId::at(self.base + index),
+                    action.label.as_str(),
+                    action.handler.clone(),
+                );
+            }
+        }
+    }
+}
+
+/// The scroll position a node describes, and the direction its offset grows in.
 #[derive(Debug, Clone)]
+struct DescribedScroll {
+    position: ScrollPosition,
+    direction: AxisDirection,
+}
+
+impl Source for DescribedScroll {
+    fn is_same(&self, other: &Self) -> bool {
+        self.position.ptr_eq(&other.position) && self.direction == other.direction
+    }
+
+    /// Each change marks the semantics, whatever `impact` says: the position tells of one inside
+    /// a layout too, where no other mark may be made.
+    fn mark_on_change(
+        &self,
+        node: &LocalRenderInvalidationHandle,
+        impact: RenderUpdateImpact,
+    ) -> Subscription {
+        debug_assert_eq!(impact, RenderUpdateImpact::SEMANTICS);
+        self.position.invalidate_semantics_of(node.clone())
+    }
+}
+
+/// What another route marks: no phase reads it.
+const fn marks_nothing<T>(_: &T, _: &T) -> RenderUpdateImpact {
+    RenderUpdateImpact::NONE
+}
+
+/// A render object that annotates its subtree with semantics properties.
+#[derive(Debug, Clone, RenderConfig)]
 pub struct RenderSemanticsAnnotations {
+    #[affects(semantics)]
     configuration: SemanticsConfiguration,
+    #[affects(semantics)]
     container: bool,
+    #[affects(semantics)]
     explicit_child_nodes: bool,
+    #[affects(semantics)]
     exclude_semantics: bool,
+    #[affects(semantics)]
     block_user_actions: bool,
-    has_child: bool,
+    #[affects(by = marks_nothing)]
     action_route: Option<SemanticsActionRoute>,
-    scroll: Option<(ScrollPosition, AxisDirection)>,
-    /// Shared with the object's clones, ending when the last of them drops.
-    scroll_subscription: Option<Rc<flui_foundation::Subscription>>,
-    invalidation: Option<LocalRenderInvalidationHandle>,
-    /// Custom actions added after the configuration's own, each handler
-    /// named by its place in `custom_base + index`.
-    custom_actions: Vec<GatedCustomAction>,
-    custom_base: usize,
-    refresh_sources: Vec<ChangeNotifier>,
-    /// One per source: shared with the object's clones, detaching when the
-    /// last of them drops.
-    refresh_subscriptions: Vec<Rc<flui_foundation::Subscription>>,
+    #[affects(semantics)]
+    scroll: Option<Watched<DescribedScroll>>,
+    #[affects(by = CustomActions::change)]
+    custom_actions: CustomActions,
+    #[affects(semantics)]
+    refresh_sources: Vec<Watched<ChangeNotifier>>,
 }
 
 impl RenderSemanticsAnnotations {
     /// Creates a semantics-annotations render object from a ready
     /// configuration.
+    #[must_use]
     pub fn from_configuration(configuration: SemanticsConfiguration) -> Self {
         Self {
             configuration,
@@ -158,225 +226,149 @@ impl RenderSemanticsAnnotations {
             explicit_child_nodes: false,
             exclude_semantics: false,
             block_user_actions: false,
-            has_child: false,
             action_route: None,
             scroll: None,
-            scroll_subscription: None,
-            invalidation: None,
-            custom_actions: Vec::new(),
-            custom_base: 0,
+            custom_actions: CustomActions::default(),
             refresh_sources: Vec::new(),
-            refresh_subscriptions: Vec::new(),
         }
     }
 
-    /// Replaces the custom actions this node offers beyond its
-    /// configuration's own, named by their place after the
-    /// `custom_base` the configuration declares, and reports semantics when
-    /// the offer changed: a different list, or a gate that now answers
-    /// differently.
-    pub fn set_custom_actions(
-        &mut self,
-        custom_base: usize,
-        actions: Vec<GatedCustomAction>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let unchanged = self.custom_base == custom_base
-            && self.custom_actions.len() == actions.len()
-            && self.custom_actions.iter().zip(&actions).all(|(old, new)| {
-                old.label == new.label
-                    && old.handler.is(&new.handler)
-                    && old.is_offered() == new.is_offered()
-            });
-        self.custom_base = custom_base;
-        self.custom_actions = actions;
-        if unchanged {
-            flui_rendering::RenderUpdateImpact::NONE
-        } else {
-            flui_rendering::RenderUpdateImpact::SEMANTICS
-        }
+    /// Offers `actions` beyond the configuration's own, named by their place
+    /// after the `base` actions the configuration declares.
+    #[must_use]
+    pub fn with_custom_actions(mut self, base: usize, actions: Vec<GatedCustomAction>) -> Self {
+        self.custom_actions = CustomActions { base, actions };
+        self
     }
 
     /// Re-describes this node's semantics, with no rebuild, whenever one of
     /// `sources` notifies: how a gate that changes while the tree stays put
     /// reaches the platform.
-    pub fn set_refresh_sources(&mut self, sources: Vec<ChangeNotifier>) {
-        self.refresh_subscriptions.clear();
-        self.refresh_sources = sources;
-        self.subscribe_refresh();
-    }
-
-    fn subscribe_refresh(&mut self) {
-        let Some(handle) = &self.invalidation else {
-            return;
-        };
-        self.refresh_subscriptions = self
-            .refresh_sources
-            .iter()
-            .map(|notifier| {
-                let handle = handle.clone();
-                Rc::new(notifier.listen(Rc::new(move || {
-                    let _ = handle.mark_needs_semantics();
-                })))
-            })
-            .collect();
+    #[must_use]
+    pub fn with_refresh_sources(
+        mut self,
+        sources: impl IntoIterator<Item = ChangeNotifier>,
+    ) -> Self {
+        self.refresh_sources = sources.into_iter().map(Watched::new).collect();
+        self
     }
 
     /// Publishes the live viewport range and only the directions that can move.
     /// Position notifications invalidate semantics without rebuilding the viewport.
-    pub fn set_scroll_source(
-        &mut self,
-        source: Option<(ScrollPosition, AxisDirection)>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        if self
-            .scroll
-            .as_ref()
-            .zip(source.as_ref())
-            .is_some_and(|(old, new)| old.0.ptr_eq(&new.0) && old.1 == new.1)
-            || self.scroll.is_none() && source.is_none()
-        {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.scroll_subscription = None;
-        self.scroll = source;
-        self.subscribe_scroll();
-        flui_rendering::RenderUpdateImpact::SEMANTICS
-    }
-
-    fn subscribe_scroll(&mut self) {
-        if let (Some((position, _)), Some(handle)) = (&self.scroll, &self.invalidation) {
-            self.scroll_subscription =
-                Some(Rc::new(position.invalidate_semantics_of(handle.clone())));
-        }
+    #[must_use]
+    pub fn with_scroll_source(mut self, source: Option<(ScrollPosition, AxisDirection)>) -> Self {
+        self.scroll = source.map(|(position, direction)| {
+            Watched::new(DescribedScroll {
+                position,
+                direction,
+            })
+        });
+        self
     }
 
     /// The owner-lane route of this node's action handlers, if its widget
     /// registered any. Data only: layout, paint, hit-testing and semantics
     /// assembly never read it.
     #[must_use]
-    pub fn action_route(&self) -> Option<&SemanticsActionRoute> {
+    pub const fn action_route(&self) -> Option<&SemanticsActionRoute> {
         self.action_route.as_ref()
     }
 
-    /// Replace the owner-lane route, returning the previous one.
-    pub fn set_action_route(
-        &mut self,
-        route: Option<SemanticsActionRoute>,
-    ) -> Option<SemanticsActionRoute> {
-        std::mem::replace(&mut self.action_route, route)
+    /// This object with the owner-lane route of its action handlers.
+    #[must_use]
+    pub fn with_action_route(mut self, route: Option<SemanticsActionRoute>) -> Self {
+        self.action_route = route;
+        self
     }
 
     /// Returns the semantic properties configuration.
-    pub fn configuration(&self) -> &SemanticsConfiguration {
+    #[must_use]
+    pub const fn configuration(&self) -> &SemanticsConfiguration {
         &self.configuration
     }
 
-    /// Replaces the semantic properties configuration and reports semantics when changed.
-    pub fn set_configuration(
-        &mut self,
-        configuration: SemanticsConfiguration,
-    ) -> flui_rendering::RenderUpdateImpact {
-        if self.configuration == configuration {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.configuration = configuration;
-        flui_rendering::RenderUpdateImpact::SEMANTICS
-    }
-
-    /// Returns whether this object introduces a semantics boundary.
-    #[inline]
-    pub fn container(&self) -> bool {
-        self.container
-    }
-
-    /// Sets whether this object introduces a semantics boundary.
-    pub fn set_container(&mut self, container: bool) -> flui_rendering::RenderUpdateImpact {
-        if self.container == container {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.container = container;
-        flui_rendering::RenderUpdateImpact::SEMANTICS
-    }
-
-    /// Chainable form of [`Self::set_container`].
+    /// Whether this object introduces a semantics boundary.
     #[must_use]
-    pub fn with_container(mut self, container: bool) -> Self {
+    pub const fn with_container(mut self, container: bool) -> Self {
         self.container = container;
         self
     }
 
-    /// Returns whether descendants must create explicit semantics nodes.
-    #[inline]
-    pub fn explicit_child_nodes(&self) -> bool {
-        self.explicit_child_nodes
-    }
-
-    /// Sets whether descendants must create explicit semantics nodes.
-    pub fn set_explicit_child_nodes(
-        &mut self,
-        explicit_child_nodes: bool,
-    ) -> flui_rendering::RenderUpdateImpact {
-        if self.explicit_child_nodes == explicit_child_nodes {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.explicit_child_nodes = explicit_child_nodes;
-        flui_rendering::RenderUpdateImpact::SEMANTICS
-    }
-
-    /// Chainable form of [`Self::set_explicit_child_nodes`].
+    /// Whether descendants must create explicit semantics nodes.
     #[must_use]
-    pub fn with_explicit_child_nodes(mut self, explicit_child_nodes: bool) -> Self {
+    pub const fn with_explicit_child_nodes(mut self, explicit_child_nodes: bool) -> Self {
         self.explicit_child_nodes = explicit_child_nodes;
         self
     }
 
-    /// Returns whether descendant semantics are ignored.
-    #[inline]
-    pub fn exclude_semantics(&self) -> bool {
-        self.exclude_semantics
-    }
-
-    /// Sets whether descendant semantics are ignored.
-    pub fn set_exclude_semantics(
-        &mut self,
-        exclude_semantics: bool,
-    ) -> flui_rendering::RenderUpdateImpact {
-        if self.exclude_semantics == exclude_semantics {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.exclude_semantics = exclude_semantics;
-        flui_rendering::RenderUpdateImpact::SEMANTICS
-    }
-
-    /// Chainable form of [`Self::set_exclude_semantics`].
+    /// Whether descendant semantics are ignored.
     #[must_use]
-    pub fn with_exclude_semantics(mut self, exclude_semantics: bool) -> Self {
+    pub const fn with_exclude_semantics(mut self, exclude_semantics: bool) -> Self {
         self.exclude_semantics = exclude_semantics;
         self
     }
 
-    /// Returns whether user-action semantics are blocked for descendants.
-    #[inline]
-    pub fn block_user_actions(&self) -> bool {
-        self.block_user_actions
-    }
-
-    /// Sets whether user-action semantics are blocked for descendants.
-    pub fn set_block_user_actions(
-        &mut self,
-        block_user_actions: bool,
-    ) -> flui_rendering::RenderUpdateImpact {
-        if self.block_user_actions == block_user_actions {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.block_user_actions = block_user_actions;
-        flui_rendering::RenderUpdateImpact::SEMANTICS
-    }
-
-    /// Chainable form of [`Self::set_block_user_actions`].
+    /// Whether user-action semantics are blocked for descendants.
     #[must_use]
-    pub fn with_block_user_actions(mut self, block_user_actions: bool) -> Self {
+    pub const fn with_block_user_actions(mut self, block_user_actions: bool) -> Self {
         self.block_user_actions = block_user_actions;
         self
+    }
+
+    fn describe(&self, semantics: &mut SemanticsConfiguration) {
+        *semantics = self.configuration.clone();
+        self.custom_actions.describe(semantics);
+        // A configuration that declares itself a boundary (a set, by its size
+        // or its collection) stays one whatever the widget's `container`.
+        semantics
+            .set_semantics_boundary(self.container || self.configuration.is_semantics_boundary());
+        semantics.set_explicit_child_nodes(
+            self.explicit_child_nodes || self.configuration.explicit_child_nodes(),
+        );
+        semantics.set_blocks_user_actions(self.block_user_actions);
+        if let Some(scroll) = &self.scroll {
+            let DescribedScroll {
+                position,
+                direction,
+            } = scroll.source();
+            let min = position.min_scroll_extent();
+            let max = position.max_scroll_extent();
+            let pixels = position.pixels();
+            semantics.set_scroll_position(pixels);
+            semantics.set_scroll_axis_direction(*direction);
+            semantics.set_scroll_extent_min(min);
+            semantics.set_scroll_extent_max(max);
+            if semantics.has_action(SemanticsAction::SetNumericValue)
+                && let Ok(range) = NumericRange::try_new(
+                    pixels.clamp(min, max),
+                    min,
+                    max,
+                    (position.viewport_dimension() * 0.8).max(f64::MIN_POSITIVE),
+                )
+            {
+                semantics.set_numeric_range(range);
+            }
+            let (decrease, increase) = match direction.axis() {
+                Axis::Vertical => (SemanticsAction::ScrollUp, SemanticsAction::ScrollDown),
+                Axis::Horizontal => (SemanticsAction::ScrollLeft, SemanticsAction::ScrollRight),
+            };
+            if pixels <= min {
+                semantics.remove_action(SemanticsAction::Decrement);
+                semantics.remove_action(if direction.is_reversed() {
+                    increase
+                } else {
+                    decrease
+                });
+            }
+            if pixels >= max {
+                semantics.remove_action(SemanticsAction::Increment);
+                semantics.remove_action(if direction.is_reversed() {
+                    decrease
+                } else {
+                    increase
+                });
+            }
+        }
     }
 }
 
@@ -419,6 +411,7 @@ impl flui_foundation::inspect::Inspect for RenderSemanticsAnnotations {
         // one is offered is its gate's answer, code this description does not run.
         let gated = self
             .custom_actions
+            .actions
             .iter()
             .map(|action| action.label.as_str())
             .collect::<Vec<&str>>();
@@ -426,90 +419,11 @@ impl flui_foundation::inspect::Inspect for RenderSemanticsAnnotations {
     }
 }
 
-impl RenderBox for RenderSemanticsAnnotations {
-    type Arity = Single;
-    type ParentData = BoxParentData;
-
-    flui_rendering::forward_single_child_box_layout!();
-
-    flui_rendering::forward_single_child_box_queries!();
-
-    flui_rendering::forward_single_child_box_hit_test!();
-
-    fn describe_semantics_configuration(&self, config: &mut SemanticsConfiguration) {
-        *config = self.configuration.clone();
-        for (index, action) in self.custom_actions.iter().enumerate() {
-            if action.is_offered() {
-                config.add_custom_action_as(
-                    CustomActionId::at(self.custom_base + index),
-                    action.label.as_str(),
-                    action.handler.clone(),
-                );
-            }
-        }
-        // A configuration that declares itself a boundary (a set, by its size
-        // or its collection) stays one whatever the widget's `container`.
-        config.set_semantics_boundary(self.container || self.configuration.is_semantics_boundary());
-        config.set_explicit_child_nodes(
-            self.explicit_child_nodes || self.configuration.explicit_child_nodes(),
-        );
-        config.set_blocks_user_actions(self.block_user_actions);
-        if let Some((position, direction)) = &self.scroll {
-            let min = position.min_scroll_extent();
-            let max = position.max_scroll_extent();
-            let pixels = position.pixels();
-            config.set_scroll_position(pixels);
-            config.set_scroll_axis_direction(*direction);
-            config.set_scroll_extent_min(min);
-            config.set_scroll_extent_max(max);
-            if config.has_action(SemanticsAction::SetNumericValue)
-                && let Ok(range) = NumericRange::try_new(
-                    pixels.clamp(min, max),
-                    min,
-                    max,
-                    (position.viewport_dimension() * 0.8).max(f64::MIN_POSITIVE),
-                )
-            {
-                config.set_numeric_range(range);
-            }
-            let (decrease, increase) = match direction.axis() {
-                Axis::Vertical => (SemanticsAction::ScrollUp, SemanticsAction::ScrollDown),
-                Axis::Horizontal => (SemanticsAction::ScrollLeft, SemanticsAction::ScrollRight),
-            };
-            if pixels <= min {
-                config.remove_action(SemanticsAction::Decrement);
-                config.remove_action(if direction.is_reversed() {
-                    increase
-                } else {
-                    decrease
-                });
-            }
-            if pixels >= max {
-                config.remove_action(SemanticsAction::Increment);
-                config.remove_action(if direction.is_reversed() {
-                    decrease
-                } else {
-                    increase
-                });
-            }
-        }
-    }
-
-    fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
-        self.scroll_subscription = None;
-        self.invalidation = Some(handle);
-        self.subscribe_scroll();
-        self.subscribe_refresh();
-    }
-    fn detach(&mut self) {
-        self.invalidation = None;
-        self.scroll_subscription = None;
-        self.refresh_subscriptions.clear();
-    }
-
-    fn excludes_semantics_subtree(&self) -> bool {
-        self.exclude_semantics
-    }
+impl Render for RenderSemanticsAnnotations {
+    type Children = Through;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
+        .semantics(Self::describe)
+        .excludes_semantics(|node| node.exclude_semantics);
 }
 
 /// A render object that annotates its child's semantics node with an index

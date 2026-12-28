@@ -147,7 +147,8 @@ impl SurfaceContent {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct PbrMaterial {
-    /// Linear-sRGB or sRGB `[r, g, b, a]` base color factor (`0.0..=1.0`).
+    /// sRGB-encoded `[r, g, b]` and alpha base color factor (`0.0..=1.0`), as
+    /// [`Color::to_rgba_f32_array`] gives it. Loading a `.glb` encodes the file's linear factor.
     pub base_color: [f32; 4],
     /// Metallic factor (`0.0` dielectric .. `1.0` conductor).
     pub metallic: f32,
@@ -425,8 +426,8 @@ impl MeshInstance3d {
     }
 }
 
-/// Complete `3D-in-2D` PBR scene rendered into an offscreen `RenderGraph` pass
-/// (`MSAA 4x` + `Depth32Float`) and composited into the 2D layer tree.
+/// Complete `3D-in-2D` PBR scene, drawn with a depth buffer at one or four
+/// samples into an image that is composited into the 2D layer tree.
 #[derive(Clone, Debug)]
 pub struct Scene3d {
     id: NonZeroU64,

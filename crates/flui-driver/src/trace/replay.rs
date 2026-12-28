@@ -31,6 +31,12 @@ fn is_of_the_clock(name: &str) -> bool {
             .any(|unit| name.ends_with(unit))
 }
 
+/// Whether the field `key` of the object at `at` numbers a tree the window published. How many it
+/// published before is the run's own: a frame that fell otherwise, a screen reader that came first.
+fn is_a_revision(at: &str, key: &str) -> bool {
+    key == "revision" || (at.ends_with("/delta") && ["from", "to"].contains(&key))
+}
+
 /// The lists of `session.holds` that name holds by their numbers, each with the method that starts
 /// one.
 const HELD: [(&str, &str); 3] = [
@@ -125,7 +131,7 @@ pub struct ReplayReport {
 impl ReplayReport {
     /// Whether the target answered as the whole trace did: it is complete and holds a command, and
     /// each command was sent, answered and matched in what [`replay()`] compares. What a run
-    /// measured is not compared (its times and frames, what a perf span reported, what a recording
+    /// measured is not compared (its times, frames and tree revisions, what a perf span reported, what a recording
     /// counted), nor is what its host told the app (the preferences a window or a recording starts in,
     /// the process and the machine of the build), nor are the events, the captures and the app's own
     /// recording a trace holds, nor the texts it redacted ([`Self::redacted_texts`]).
@@ -214,7 +220,8 @@ impl Divergence {
 /// - **Redacted text** is never sent: a command of a redacted trace whose parameters hold the
 ///   redaction mark ends the replay there, refused (ADR-0215 §5, ADR-0241 §4); the trace does not
 ///   hold what was typed. A trace recorded with `keep_text` replays it.
-/// - **Times and frames** (a field that ends with a unit of time, `frame`, `frames`) are left out of
+/// - **Times, frames and tree revisions** (a field that ends with a unit of time, `frame`, `frames`,
+///   `revision`, a delta's `from` and `to`) are left out of
 ///   the comparison, and so are a payload's number (`blob.id`), which counts what one connection
 ///   sent, and what a run measured: the environment a recording starts in, the rows it counted, and
 ///   what a perf span reports. So is which code of the application ran, in `app.trail` as in an act,
@@ -642,6 +649,7 @@ impl Compare<'_> {
                     let own = at.is_empty() && is_of_the_run(self.method, key, left, right);
                     if own
                         || is_of_the_clock(key)
+                        || is_a_revision(&at, key)
                         // A payload's number counts what one connection sent.
                         || (key == "id" && at.ends_with("/blob"))
                         || (!self.positions && is_a_position(&at, key))

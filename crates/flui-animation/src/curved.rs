@@ -8,22 +8,39 @@ use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 
-/// Captures the run's entering direction while animating (keeping an already
-/// captured one) and clears it at rest. Reads only the reported
-/// `AnimationStatus` — no separate "is a ticker literally running" check.
-/// Shared by the constructor's seed call and the status-listener callback so
-/// both apply the identical rule.
-fn update_curve_direction(direction: &Cell<Option<AnimationStatus>>, status: AnimationStatus) {
-    match status {
-        // At rest the selection is cleared; the next transition re-captures.
-        AnimationStatus::ReverseSettled | AnimationStatus::ForwardSettled => direction.set(None),
-        // First transition into a running status wins; a same-run direction
-        // flip (or a directional report from `set_value` that isn't a fresh
-        // run) keeps the entry curve.
-        AnimationStatus::Forward | AnimationStatus::Reverse => {
-            if direction.get().is_none() {
-                direction.set(Some(status));
-            }
+/// Which way the parent's run went in, which picks the curve.
+///
+/// Reads only the reported `AnimationStatus`: no separate "is a ticker literally running" check.
+#[derive(Clone, Copy)]
+struct RunDirection {
+    /// Whether the last run entered in reverse. It outlasts the run: a parent that comes to rest
+    /// between its bounds keeps its value, so the curve over it stays too.
+    reverse: bool,
+    /// Whether that run goes on. The first running status of the next one picks again.
+    running: bool,
+}
+
+impl RunDirection {
+    const FORWARD: Self = Self {
+        reverse: false,
+        running: false,
+    };
+
+    /// The direction once the parent reports `status`. The constructor's seed and the status
+    /// listener share it, so both apply one rule.
+    fn after(self, status: AnimationStatus) -> Self {
+        match status {
+            AnimationStatus::ReverseSettled | AnimationStatus::ForwardSettled => Self {
+                running: false,
+                ..self
+            },
+            // A flip within a run (or a directional report from `set_value` that isn't a fresh
+            // run) keeps the entry curve.
+            AnimationStatus::Forward | AnimationStatus::Reverse if self.running => self,
+            AnimationStatus::Forward | AnimationStatus::Reverse => Self {
+                reverse: status == AnimationStatus::Reverse,
+                running: true,
+            },
         }
     }
 }
@@ -51,7 +68,7 @@ pub struct CurvedAnimation<C: Curve> {
     curve: Terminal<C>,
     reverse_curve: Option<Terminal<C>>,
     links: Terminal<Rc<ParentLinks>>,
-    curve_direction: Rc<Cell<Option<AnimationStatus>>>,
+    run: Rc<Cell<RunDirection>>,
 }
 
 impl<C: Curve> Drop for CurvedAnimation<C> {
@@ -81,12 +98,11 @@ impl<C: Curve> CurvedAnimation<C> {
     pub fn new(parent: Rc<dyn Animation<f64>>, curve: C) -> Self {
         let parent = Terminal::new(parent);
         let curve = Terminal::new(curve);
-        let curve_direction = Rc::new(Cell::new(None));
-        update_curve_direction(&curve_direction, parent.status());
-        let weak_direction = Rc::downgrade(&curve_direction);
+        let run = Rc::new(Cell::new(RunDirection::FORWARD.after(parent.status())));
+        let weak_run = Rc::downgrade(&run);
         let links = ParentLinks::new(parent.into_inner(), move |status| {
-            if let Some(direction) = weak_direction.upgrade() {
-                update_curve_direction(&direction, status);
+            if let Some(run) = weak_run.upgrade() {
+                run.set(run.get().after(status));
             }
             status
         });
@@ -94,7 +110,7 @@ impl<C: Curve> CurvedAnimation<C> {
             curve,
             reverse_curve: None,
             links: Terminal::new(links),
-            curve_direction,
+            run,
         }
     }
 
@@ -108,18 +124,12 @@ impl<C: Curve> CurvedAnimation<C> {
 
     /// Get the current curve being used (respects reverse).
     ///
-    /// Uses the direction captured at run start when running (so a mid-run
-    /// direction flip keeps the entry curve), falling back to the parent's
-    /// instantaneous status at rest.
+    /// The direction the last run entered in decides, while it runs (so a mid-run direction flip
+    /// keeps the entry curve) and after it (so the value a stopped run rests at does not jump).
     #[inline]
     fn current_curve(&self) -> &C {
-        let captured = self.curve_direction.get();
-        let effective = captured.unwrap_or_else(|| self.links.parent.status());
-        match effective {
-            AnimationStatus::Reverse => self
-                .reverse_curve
-                .as_ref()
-                .map_or(self.curve.get(), Terminal::get),
+        match &self.reverse_curve {
+            Some(reverse_curve) if self.run.get().reverse => reverse_curve,
             _ => &self.curve,
         }
     }

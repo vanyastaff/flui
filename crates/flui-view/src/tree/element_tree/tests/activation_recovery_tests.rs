@@ -57,13 +57,14 @@ fn active_retake_fixture() -> (
 }
 
 fn seed_prior_record(owner: &mut BuildOwner, element: ElementId) {
-    let payload: Box<dyn std::any::Any + Send> = Box::new("prior recovery");
+    let mut caught = flui_foundation::panic::FirstPanic::new();
+    caught.record(Box::new("prior recovery"));
     owner.element_owner_mut().record_hook_panic(
         Some(element),
         flui_foundation::CreationSite::unknown(),
         TypeId::of::<UnitRenderHost>(),
         LifecycleHook::Build,
-        payload.as_ref(),
+        &caught,
         "prior committed recovery",
     );
 }
@@ -100,7 +101,7 @@ fn activation_factory_panic_drops_staged_record_and_preserves_prior_record() {
             let _ = tree.mount_or_substitute(
                 &keyed.clone().boxed(),
                 destination,
-                0,
+                ChildPlace::Dense(0),
                 &mut owner.element_owner_mut(),
                 ProvisionalOrder::NONE,
                 "active retake factory failure",

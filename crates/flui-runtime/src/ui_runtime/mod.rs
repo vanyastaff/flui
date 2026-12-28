@@ -31,6 +31,7 @@ pub use text_preparation::{TextSizingSettlement, TextSizingWork};
 mod presentation_factory;
 pub use presentation_factory::PresentationFactory;
 mod presentation_lifecycle;
+pub use freeing::{FreeBudget, Freed};
 use presentation_lifecycle::HostLifecycle;
 pub use presentation_lifecycle::SettledCloses;
 
@@ -135,9 +136,11 @@ mod embedded_surfaces;
 mod frame;
 mod frame_clock;
 mod frame_wait;
+mod freeing;
 mod input;
 mod late_fault;
 mod navigation;
+pub(crate) mod popups;
 mod presentations;
 mod pump;
 mod recording;
@@ -149,7 +152,7 @@ mod unsettled;
 pub use crate::runtime_services::RuntimeHostServices;
 pub(crate) use agent::AgentError;
 pub(crate) use agent::{DevAgentSlot, PendingActRead};
-pub(crate) use agent_events::{EventHub, FrameCut, SettledFrame};
+pub(crate) use agent_events::{EventHub, FrameCut, SettledFrame, WINDOW_EVENTS};
 pub(crate) use agent_held::{HeldAct, HeldActs};
 pub(crate) use agent_input::injected_pointers;
 pub(crate) use agent_input::{Abandoned as AbandonedInput, AgentInput};
@@ -163,6 +166,7 @@ pub(crate) use agent_wait::PendingWait;
 pub use commands::{CommandSendError, DrainReport, UiCommand, UiCommandSender};
 pub use embedded_surfaces::EmbedSurfaceError;
 use input::FocusCoordinator;
+pub(crate) use input::begins_contact;
 pub(crate) use presentations::start_os_drags;
 pub(crate) use settlement::{IN_FLIGHT_FLOOR, PendingFrame};
 
@@ -401,10 +405,15 @@ pub struct UiRuntime {
     /// that presentation from inside the commit (an `on_changed` that
     /// dispatches a press) is not a second contact, and is dropped.
     press_commit: Cell<Option<flui_foundation::PresentationId>>,
+    /// A press reached a window here and the owner of the UI runtimes has not asked yet
+    /// ([`take_press`](Self::take_press)).
+    pressed: Cell<bool>,
     /// Runtime-scoped policy for retaining unstructured frame-failure text.
     /// Set once by the runner from `AppConfig`; a shared-UI runtime secondary
     /// presentation inherits this existing UI runtime policy.
     frame_failure_detail: Cell<FrameFailureDetail>,
+    /// How much of what left the trees each operation destroys.
+    free_budget: Cell<freeing::FreeBudget>,
     /// Whether the user's session is locked and whether the machine sleeps, as
     /// the host's notices last said, apart: a covered window owes its surface
     /// no frame while either holds (ADR-0357).

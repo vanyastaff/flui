@@ -176,7 +176,8 @@ impl RasterSlot {
         self.host.paces_by_refresh(self.address)
     }
 
-    /// Report the first panic of the window's frames since the last report
+    /// Report the panics of the window's frames since the last report
+    /// ([`RasterHost::take_frame_panics`](super::RasterHost::take_frame_panics))
     /// to `ui_runtime`, which hands it to the application's frame-failure
     /// handler, then resume a panic of the work that met the host busy (a
     /// closed window's detach), which no window's handler owns. Run at the
@@ -185,14 +186,15 @@ impl RasterSlot {
     pub(crate) fn report_frame_panic(&self, ui_runtime: &crate::app::ui_runtime::UiRuntime) {
         let address = self.address;
         let mut caught = FirstPanic::new();
-        if let Some(payload) = self
+        let panics = self
             .host
-            .try_with(|host| host.take_frame_panic(address))
-            .flatten()
-        {
-            let _reported =
-                caught.contain(|| ui_runtime.report_contained_panic(address, &*payload));
-            flui_foundation::panic::discard_payload(payload);
+            .try_with(|host| host.take_frame_panics(address))
+            .unwrap_or_default();
+        for payload in panics.into_iter().flatten() {
+            let _reported = caught.contain(|| {
+                ui_runtime.report_contained_panic(address, payload.payload(), payload.location());
+            });
+            drop(payload);
         }
         caught.absorb(self.host.take_deferred_panic());
         caught.resume();
@@ -230,6 +232,9 @@ impl RasterSlot {
             return (settled, caught);
         }
         let address = self.address;
+        let _settled = self
+            .host
+            .try_with(|host| host.settle_popups(address, crate::app::runner::run_now()));
         let mut drained = self
             .host
             .settled
@@ -260,7 +265,7 @@ impl RasterSlot {
         }
         self.give_back(drained);
         // A report of a scene come to rest is drained in every wake, as the settlements are.
-        caught.absorb(self.settle_tracks(ui_runtime));
+        caught.absorb(self.settle_picture(ui_runtime));
         // After the settlements, which commit what a dead executor never
         // will: the runtime learns of the death once.
         let _dead = caught.contain(|| self.settle_death(ui_runtime));
@@ -312,14 +317,16 @@ impl RasterSlot {
         (any, caught)
     }
 
-    /// Hand `ui_runtime` the executor's report of how the ticks of the window's scene ended,
-    /// with no borrow of the host held: the render objects it tells are not ours. A scene that
-    /// came to rest is settled (`UiRuntime::settle_tracks`, ADR-0439 §6). One whose tick could
-    /// not be drawn is owed a frame, which moves its tracks on or is tried again as any frame
-    /// that was not shown (§3). A host that is turning keeps the report for the next wake.
-    /// Run after each frame of an inline executor, whose turn draws the ticks, and in each
-    /// wake a raster thread's report brings. Answers the first panic of the code it ran.
-    pub(crate) fn settle_tracks(
+    /// Hand `ui_runtime` what the executor reports of the picture the window shows, beside its
+    /// frames' settlements, with no borrow of the host held: the render objects it tells are not
+    /// ours. A scene whose ticks came to rest is settled (`UiRuntime::settle_tracks`, ADR-0439
+    /// §6). One whose tick could not be drawn is owed a frame, which moves its tracks on or is
+    /// tried again as any frame that was not shown (§3). A picture that lacks glyphs the next
+    /// draw has is owed that draw (`UiRuntime::redraw_primary_scene`, ADR-0511 §2). A host that
+    /// is turning keeps the report for the next wake. Run after each frame of an inline executor
+    /// and in each wake a raster thread's report brings. Answers the first panic of the code it
+    /// ran.
+    pub(crate) fn settle_picture(
         &self,
         ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
     ) -> FirstPanic {
@@ -337,6 +344,10 @@ impl RasterSlot {
         let cut = (self.host.try_read(|host| host.take_tracks_cut(address))).unwrap_or(false);
         if cut {
             caught.contain(|| ui_runtime.mark_primary_needs_full_repaint());
+        }
+        let owed = (self.host.try_read(|host| host.take_redraw_owed(address))).unwrap_or(false);
+        if owed {
+            caught.contain(|| ui_runtime.redraw_primary_scene());
         }
         caught
     }
@@ -359,7 +370,10 @@ impl RasterSlot {
     /// settled: the window's pacing then waits for their settlement, which
     /// wakes it, instead of arming its fallback.
     #[cfg_attr(
-        any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
+        all(
+            any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
+            not(all(test, feature = "testing"))
+        ),
         expect(dead_code, reason = "only the desktop loop turns a raster thread")
     )]
     pub(crate) fn has_pending(&self) -> bool {
@@ -425,7 +439,7 @@ impl RasterSlot {
     /// already turning defers the change until that turn ends.
     ///
     /// Tracks on their way in a window that hides are owed a frame
-    /// ([`settle_tracks`](Self::settle_tracks)), which waits in `ui_runtime` until the window is
+    /// ([`settle_picture`](Self::settle_picture)), which waits in `ui_runtime` until the window is
     /// seen: nothing else would ask for one then.
     pub(crate) fn show(&self, ui_runtime: &mut crate::app::ui_runtime::UiRuntime, shown: bool) {
         if shown {
@@ -434,7 +448,7 @@ impl RasterSlot {
         } else {
             self.host
                 .set_visibility(self.address, SlotVisibility::Hidden);
-            self.settle_tracks(ui_runtime).resume();
+            self.settle_picture(ui_runtime).resume();
         }
     }
 
@@ -534,9 +548,14 @@ impl RasterSlot {
             })
             .unwrap_or(false);
 
+        // After the window's own frame, whose scene they show; before the reports, which a panic
+        // in one joins.
+        first.contain(|| {
+            let _drawn = self.host.try_with(|host| host.draw_popups(address, now));
+        });
         // Before the report, so a hook's panic is resumed with the frame's: an inline turn of
         // the frame drew the tick the report came with.
-        first.absorb(self.settle_tracks(ui_runtime));
+        first.absorb(self.settle_picture(ui_runtime));
         first.contain(|| {
             let _drained = self.host.try_with(|host| host.drain_snapshots(address));
         });

@@ -125,8 +125,10 @@ mod frame_report;
 pub(crate) use frame_report::ReportSection;
 pub use frame_report::{FrameReport, ProbeReport, SceneReport};
 
-/// Takes the author errors the last frame's publication found: a semantics
-/// attribute its node's role does not support, left unpublished, or (in debug
+/// Takes what the last frame's publication found wrong: a tree with a defect or
+/// with several nodes that claim focus, an edit the tree refused, a custom action
+/// without a label, a semantics attribute its node's role
+/// does not support, left unpublished, or (in debug
 /// builds) siblings sharing an identifier. A test should fail on them, where an
 /// application only logs them; `HeadlessHost::pump` takes them for every open
 /// window after each frame and fails a frame that failed nothing else. It

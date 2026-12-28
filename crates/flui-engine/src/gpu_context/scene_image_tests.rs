@@ -486,8 +486,11 @@ fn a_clamped_scene_is_counted_each_frame_and_warned_once() {
         &Paint::fill(Color::RED),
     );
     let surface = Arc::new(surface.finish());
+    // A floor from under the camera to far off: its near edge asks for more texels
+    // than the box's share.
+    let floor = Matrix4::translation(0.0, -1.0, 0.0) * Matrix4::rotation_x(-1.55);
     let cards = CardScene3d::new().with_card(
-        Card3d::try_from_picture(Arc::clone(&surface), 5000.0, 1.0, Matrix4::IDENTITY)
+        Card3d::try_from_picture(Arc::clone(&surface), 4000.0, 4000.0, floor)
             .expect("a shallow surface"),
     );
     let surfaced = quad_scene_with(
@@ -882,7 +885,7 @@ fn a_change_of_headroom_drops_kept_scene3d_images() {
         16 * 16 * 8,
         "dropped scene image bytes stay retiring until the last frame's submission completes"
     );
-    let _ = context.domain.poll();
+    context.domain.poll();
     assert_eq!(
         counted_bytes(&mut context),
         0,

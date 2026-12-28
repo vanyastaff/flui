@@ -6,7 +6,7 @@
 #![forbid(unsafe_code)]
 
 use flui_foundation::geometry::DevicePixelRatio;
-use flui_platform::DisplayId;
+use flui_platform::{DisplayId, WindowExtent};
 
 /// What the display snapshot says of one output.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -15,6 +15,8 @@ pub(crate) struct OutputFacts {
     pub(crate) display: DisplayId,
     /// Its device pixels per logical pixel.
     pub(crate) scale: DevicePixelRatio,
+    /// Its size in logical pixels; `None` where that is no extent.
+    pub(crate) extent: Option<WindowExtent>,
 }
 
 /// The outputs a surface is on, read from one snapshot.
@@ -111,6 +113,7 @@ mod tests {
                 let facts = OutputFacts {
                     display: display(),
                     scale: ratio(scale),
+                    extent: None,
                 };
                 (name, facts)
             })

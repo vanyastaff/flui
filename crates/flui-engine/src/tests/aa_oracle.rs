@@ -1,26 +1,11 @@
-//! AA oracle harness: calibrated analytic-coverage reference + GPU acceptance
-//! gates for the affine-SDF instanced rect/rrect path.
+//! The analytic coverage of a shape, and the readbacks of rectangles and
+//! concentric borders held to it.
 //!
-//! ## Design
-//!
-//! The oracle computes fractional pixel coverage by supersampling an analytic
-//! inside-test at 8×8 sub-pixel positions (`ORACLE_GRID = 8`). This gives a
-//! CPU reference accurate to within 1/(8×8) = ~1.6% of a pixel.
-//!
-//! The oracle is **calibrated against the existing axis-aligned SDF rrect**
-//! (which is known-correct AA) before being used to gate the new affine path.
-//!
-//! ## Test inventory
-//!
-//! | # | Description |
-//! |---|-------------|
-//! | O1 | Calibration — axis-aligned SDF rrect boundary matches oracle within tolerance |
-//! | O2 | Oracle has teeth — hard-aliased alpha map does NOT pass the same tolerance |
-//! | O3 | Rotated rect AA — boundary band monotonic and matches oracle (fails before reroute) |
-//! | O4 | Rotated rrect — correct size/orientation + AA (fixes AABB bug) |
-//! | O5 | Byte-identity — axis-aligned SrcOver rect and rrect readback identical after change |
-//! | O6 | fwidth scale-invariance — AA band stays ~1 device-px at 1× and 8× world scale |
-//! | O7 | Corner-radius mapping — only the top-left corner rounds when only `tl` is set |
+//! The oracle supersamples an analytic inside-test at 8×8 positions of a pixel
+//! (`ORACLE_GRID`), so it is accurate to 1/64 of a pixel's coverage. It shares
+//! no code with the shaders: a band of theirs that is too wide, shifted or lost
+//! shows against it. `path_coverage_readback` holds the tiles of a path to the
+//! same function.
 
 // ── CPU oracle (no GPU needed) ────────────────────────────────────────────────
 
@@ -106,7 +91,7 @@ mod gpu_tests {
     //   smoothstep width equalling 1×fwidth ≈ 1 device-px, which rounds
     //   slightly differently from 8×8 grid supersampling).
     // - FAIL: hard-aliased edges (alpha ∈ {0, 255}; boundary oracle ≈ 128 →
-    //   diff ≈ 128 >> 30). The unit test O2 / `oracle_has_teeth` confirms this.
+    //   diff ≈ 128, over four times the tolerance).
     const CALIBRATION_TOLERANCE_U8: u8 = 30;
 
     // ── Harness helpers ───────────────────────────────────────────────────────
@@ -175,23 +160,14 @@ mod gpu_tests {
         boundary
     }
 
-    // ── O1: Calibration — existing SDF rrect matches oracle ──────────────────
+    // ── A rotated rectangle ───────────────────────────────────────────────────
 
-    // ── O2: Oracle has teeth (control test) ──────────────────────────────────
-
-    // ── O3: Rotated rect AA (red→green gate) ─────────────────────────────────
-
-    /// O3: A 30° rotated SrcOver rect rendered via the new affine instanced path
-    /// must have boundary pixels with monotonic coverage and alpha within the
-    /// calibration tolerance of the analytic oracle.
-    ///
-    /// Before the reroute: the rotated rect fell through to tessellation →
-    /// hard-aliased edges → this test would fail at the oracle-match assertion
-    /// (the monotone check alone might pass since tessellated edges are binary).
-    ///
-    /// After the reroute: the affine SDF path produces smooth AA → passes.
+    /// A rectangle turned by 30° covers its boundary pixels as the oracle says,
+    /// within the tolerance: it is drawn as an affine instance, whose shader
+    /// evaluates the distance in the rectangle's own space. Drawn as triangles
+    /// at one sample its edges are full or empty, and the comparison fails.
     #[test]
-    fn o3_rotated_rect_boundary_matches_oracle() {
+    fn a_rotated_rect_matches_the_area_oracle() {
         let (device, queue) = acquire_test_device_and_queue();
         let (surface_texture, surface_view) = create_render_surface(&device);
         clear_surface(&device, &queue, &surface_view);
@@ -221,7 +197,7 @@ mod gpu_tests {
         painter.draw_rect(local_rect, &Paint::fill(Color::WHITE));
 
         let mut encoder =
-            crate::device::encoder::FrameEncoder::new(&device, Some("O3 Rotated Rect Encoder"));
+            crate::device::encoder::FrameEncoder::new(&device, Some("Rotated Rect Encoder"));
         painter
             .render(
                 crate::device::RenderTarget::sampleable(&surface_view, &surface_texture),
@@ -239,7 +215,7 @@ mod gpu_tests {
 
         assert!(
             boundary.len() >= 8,
-            "O3: fewer than 8 boundary pixels found ({}) — shape may be off-screen or oracle broken",
+            "fewer than 8 boundary pixels found ({}) — shape may be off-screen or oracle broken",
             boundary.len()
         );
 
@@ -298,7 +274,7 @@ mod gpu_tests {
         // masking a real edge problem.
         assert!(
             corner_total * 2 < boundary.len(),
-            "O3: corner-band exclusion too large ({corner_total}/{} boundary) — \
+            "corner-band exclusion too large ({corner_total}/{} boundary) — \
              would mask edge AA defects",
             boundary.len()
         );
@@ -306,7 +282,7 @@ mod gpu_tests {
         let max_edge_failures = (edge_total as f32 * 0.05).ceil() as usize;
         assert!(
             edge_failed <= max_edge_failures,
-            "O3 FAILED: {edge_failed}/{edge_total} rotated-rect EDGE boundary pixels exceed \
+            "{edge_failed}/{edge_total} rotated-rect EDGE boundary pixels exceed \
              oracle tolerance {CALIBRATION_TOLERANCE_U8} (corner-band excluded: {corner_total}). \
              Edge AA does not match analytic coverage — affine reroute or fwidth AA is wrong."
         );
@@ -316,7 +292,7 @@ mod gpu_tests {
         // have them all at 0/255.
         assert!(
             corner_total == 0 || corner_partial * 2 >= corner_total,
-            "O3 FAILED: only {corner_partial}/{corner_total} corner-band pixels are \
+            "only {corner_partial}/{corner_total} corner-band pixels are \
              anti-aliased (partial alpha) — corners look hard-aliased, not SDF-rounded."
         );
 
@@ -327,7 +303,7 @@ mod gpu_tests {
         let interior_idx = interior_row * SURFACE_WIDTH as usize + interior_col;
         assert!(
             pixels[interior_idx][3] > 200,
-            "O3: interior pixel must be nearly opaque; got alpha={}",
+            "interior pixel must be nearly opaque; got alpha={}",
             pixels[interior_idx][3]
         );
     }
@@ -338,8 +314,8 @@ mod gpu_tests {
     /// fully and none outside, wherever its corners fall in the 2×2 fragment
     /// quads. The AA band is measured through the local position's derivatives,
     /// not the distance's: the distance creases inside each corner, and a
-    /// driver with fine derivatives (lavapipe, llvmpipe) used to read a √2
-    /// slope there and leave a corner pixel at 240 of 255.
+    /// driver with fine derivatives (lavapipe, llvmpipe) reads a √2
+    /// slope of the distance there, which leaves a corner pixel at 240 of 255.
     #[test]
     fn pixel_aligned_rects_cover_their_corner_pixels() {
         let (device, queue) = acquire_test_device_and_queue();

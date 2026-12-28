@@ -418,3 +418,46 @@ pub fn a_label_sits_at_the_centre_of_a_larger_button_or_where_the_style_says() {
     let (x, _) = offset(Directionality::new(TextDirection::Rtl, start()), light());
     assert!(x > 1.0, "the start, right to left: {x}");
 }
+
+/// A control whose label is one text with a widget among its words is named by the words, as one
+/// whose label is a text alone: by its contents, where the text stays a node below it, or by what
+/// it merges.
+pub fn a_control_is_named_by_the_words_beside_a_widget_in_its_label() {
+    use flui_material::{DefaultTabController, Material, Switch, Tab, TabBar};
+    use flui_sdk::view::{BoxedView, ViewExt};
+    use flui_sdk::widgets::{InlineContentBuilder, MergeSemantics, Row, SizedBox};
+    let label = || {
+        let mut words = InlineContentBuilder::new();
+        words.widget(SizedBox::new(12.0, 12.0)).text(" Save");
+        Text::rich(words.build())
+    };
+    let tabs = vec![Tab::child(label()), Tab::text("Two")];
+    let switch = Switch::new(true).on_changed(|_ctx, _is_on| {});
+    let cases: [(Role, BoxedView); 3] = [
+        (
+            Role::Button,
+            ElevatedButton::new(label()).on_pressed(|_ctx| {}).boxed(),
+        ),
+        (
+            Role::Tab,
+            DefaultTabController::new(2, TabBar::secondary(tabs)).boxed(),
+        ),
+        (
+            Role::Switch,
+            MergeSemantics::new()
+                .child(Row::new((switch, label())))
+                .boxed(),
+        ),
+    ];
+    for (role, control) in cases {
+        let app = Theme::new(ThemeData::light(), Material::new().child(control));
+        let mut t = Tester::mount_in(app, TestWindow::new(WindowSpec::new(300, 100)));
+        let tree = t.snapshot();
+        let shown = outline(&tree.nodes);
+        let nodes = nodes_below_window(&tree);
+        let node = nodes.into_iter().find(|node| node.role == role);
+        let node = node.unwrap_or_else(|| panic!("no {role:?}:\n{shown}"));
+        assert_eq!(node.name.as_deref(), Some(" Save"), "{shown}");
+        t.finish();
+    }
+}

@@ -11,10 +11,10 @@ font faces in [`fonts`](../fonts.rs).
 |--------|-------|
 | `text_style` | `TextStyle`, `StrutStyle`, `FontWeight`, `FontStyle` |
 | `font_settings` | `FontFeature`, `FontVariation`, `OpenTypeTag` |
-| `text_spans` | `InlineSpan`, `TextSpan`, `TextLink`, `PlaceholderSpan`, `PlaceholderDimensions`, `PlaceholderAlignment` |
+| `text_spans` | `InlineSpan`, `TextSpan`, `TextLink`, `PlaceholderSpan` (a box among the words: its `PlaceholderSize`, stated or measured, its `PlaceholderAlignment` and the baseline it is read at), `PlaceholderDimensions` (the width, height and baseline offset measured for one, in logical pixels), `PlaceholderOrdinal` (which measured placeholder of the text) |
 | `text_alignment` | `TextAlign`, `TextAlignVertical`, `TextAffinity` |
 | `text_baseline` | `TextBaseline` |
-| `text_decoration` | `TextDecoration`, `TextDecorationLines`, `TextDecorationStyle`, `DecorationThickness`, `TextOverflow`, `TextWidthBasis`, `TextHeightBehavior`, `TextLeadingDistribution` |
+| `text_decoration` | `TextDecoration`, `TextDecorationLines`, `TextDecorationStyle`, `TextDecorationSkipInk`, `DecorationThickness`, `TextOverflow`, `TextWidthBasis`, `TextHeightBehavior`, `TextLeadingDistribution` |
 | `text_metrics` | `TextPosition`, `TextRange`, `TextBox`, `GlyphMetrics`, `LineMetrics` |
 
 The files are private: every item has the one path `flui_painting::typography::<Item>`. Text

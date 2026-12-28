@@ -127,11 +127,7 @@ pub fn forward_hit_test(
     if !ctx.is_within_own_size() {
         return false;
     }
-    if has_child {
-        ctx.hit_test_child_at_offset(0, Offset::ZERO)
-    } else {
-        false
-    }
+    has_child && ctx.hit_test_child_at_offset(0, Offset::ZERO)
 }
 
 /// Expands the four intrinsic overrides for a pure single-child passthrough proxy.

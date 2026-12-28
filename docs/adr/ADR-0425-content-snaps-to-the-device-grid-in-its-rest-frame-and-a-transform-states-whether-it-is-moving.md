@@ -3,7 +3,10 @@
 - **Status:** Accepted (2026-12-09)
 - **Superseded-by:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) for the supersampled tile it names as a target of another density and as a rectangle fill's route: the tile is deleted, and a non-`SrcOver` rectangle fill tessellates into its target's pass, at that pass's sample count (ADR-0454 §3);
   [ADR-0517](ADR-0517-a-stored-bound-holds-under-any-upright-scale-above-its-node-and-a-blurs-reach-is-kept-beside-it.md)
-  for §8's stored bounds only: a node keeps one bound, right under any upright scale
+  for §8's stored bounds only: a node keeps one bound, right under any upright scale;
+  [ADR-0539](ADR-0539-a-clip-hides-what-lies-more-than-a-unit-past-it-whatever-map-stands-above.md)
+  for §8's paint, with the target, the rows and the Confirmation line that name it: a clip's edge is one
+  unit of the content, and no boundary keeps a factor
 - **Date:** 2026-12-08
 - **Supersedes:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md) §6 for the tie of a
   content edge, where to snap, the animated layer, text, what layout snaps and the inner edge of a
@@ -597,7 +600,7 @@ snaps in the moving frame. Three rules hold on every row:
 | Shadow or blur with a sigma above zero | its bounds | `fit_cover` | the blurred shape |
 | Inset shadow | an instance clipped to the box's silhouette (`draw_box_shadow`, `paths.rs`) | `fit_edges` on the silhouette's bounds, so it is cut where the box's fill ends | the blurred shape |
 | Text and its shadow (`painter/draw.rs:300`) | glyph quads placed by `placed_glyphs` (`paragraph.rs:359`) under `Direct` with one scale on both axes; under any other grid, and under `Direct` with two scales, the affine placement (`text.rs:82-131`, `:305`) | the engine fits the paragraph's top, `whole + fit(scale × y + fraction)` in `f64`, and passes it as the whole part of the cross axis with a zero offset; `placed_glyphs` adds `round(baseline × scale)` per run and keeps its floor, of zero. The terms stay apart, so a recording and its replay at another whole pixel place glyphs from the same bits | the main axis, which keeps its quarter-pixel bins; all of it under the affine placement |
-| Oval, circle (with a circle's border of uneven widths and the clip of its image, paths about its centre), arc, path, points, vertices, atlas, a 3D scene | their instances and tessellations; `is_axis_aligned` (`state_stack.rs:381`) keeps choosing a circle's route (`shapes.rs:704`) | | all of it |
+| Oval, circle (with a circle's border of uneven widths and the clip of its image, paths about its centre), arc, path, points, vertices, atlas, a 3D scene | their instances and tessellations; a circle under a similarity is a box in device pixels whose edges are not fitted (`RectInstance::disc`) | | all of it |
 
 "Rounding to the device grid" of `crates/flui-engine/ARCHITECTURE.md` ("hard edges snap, bounds cover") becomes
 "content edges fit, bounds cover", with this table.

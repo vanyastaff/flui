@@ -33,7 +33,7 @@
 
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 
-use flui_foundation::{MemoryHolderKind, geometry::Matrix4};
+use flui_foundation::{MemoryHolderKind, geometry::Matrix4, panic::FirstPanic};
 use flui_painting::paint::{
     DashPattern, Paint, PaintStyle, Path, PathCommand, PathFillType, StrokeCap, StrokeJoin,
 };
@@ -48,7 +48,7 @@ use crate::record::gpu_pages::PageUploads;
 use crate::record::path_tiles::{
     PathTiler, TileScale, contours,
     pages::{PlacedTiles, TilePages, TilePlacement},
-    stroke::Stroke,
+    stroke::{Stroke, StrokeOutliner},
 };
 use crate::record::tessellator::Tessellator;
 use crate::resources::generation::{Generation, GenerationMint};
@@ -247,6 +247,9 @@ pub struct PathCache<S = RandomState> {
     /// Dashed strokes cut into tiles without their dashes since
     /// [`Self::take_dashed_strokes_drawn_solid`].
     dashed_strokes_drawn_solid: u64,
+    /// The first panic [`Self::cut_tile_mesh`] contained since the last
+    /// [`Self::take_cut_panic`].
+    cut_panic: FirstPanic,
     /// Where the tiles of the entries of tile keys live (ADR-0512).
     tile_pages: TilePages,
     /// Where the triangles of the entries that draw from the GPU live (ADR-0466).
@@ -438,6 +441,7 @@ impl<S: BuildHasher> PathCache<S> {
             dropped: DroppedBytes::default(),
             tiler: PathTiler::default(),
             dashed_strokes_drawn_solid: 0,
+            cut_panic: FirstPanic::new(),
             tile_pages: TilePages::default(),
             mesh_pages: MeshPages::default(),
         }
@@ -724,6 +728,12 @@ impl<S: BuildHasher> PathCache<S> {
         }
     }
 
+    /// The first panic of a fill's tessellation since the last call, whose tiles drew the
+    /// fill (ADR-0540 §4).
+    pub(crate) fn take_cut_panic(&mut self) -> FirstPanic {
+        std::mem::take(&mut self.cut_panic)
+    }
+
     /// The dashed strokes cut into tiles without their dashes since the last call.
     pub(crate) fn take_dashed_strokes_drawn_solid(&mut self) -> u64 {
         std::mem::take(&mut self.dashed_strokes_drawn_solid)
@@ -745,7 +755,9 @@ impl<S: BuildHasher> PathCache<S> {
     /// the space of its tiles, once, and answers what they are:
     /// none for an entry that is gone, which draws nothing either way. `None`
     /// when the path cannot be tessellated, or is a stroke that may be thinner
-    /// than half a pixel (ADR-0520 §5).
+    /// than half a pixel (ADR-0520 §5), or when the tessellator panics on it: the
+    /// call writes to its scratch alone, which is made anew, and the panic waits
+    /// for [`Self::take_cut_panic`] (ADR-0540 §4).
     ///
     /// The curves are flattened for the largest transform the tiles serve, so
     /// one mesh serves them all too.
@@ -793,26 +805,34 @@ impl<S: BuildHasher> PathCache<S> {
         }
         let anchor = contours::anchor(&entry.path);
         tessellator.set_max_scale((2.0 * scale.stretched()) as f32);
-        let in_tiles = if let Some(stroke) = stroke {
-            self.tiler
-                .strokes()
-                .outline(&entry.path, stroke, scale, anchor)
-                .ok()
-                .map(path_of)
-        } else {
-            let units = scale.units();
-            let from = anchor * units;
-            entry.path.transform(
-                &(Matrix4::translation(-from.x, -from.y, 0.0)
-                    * Matrix4::scaling(units, units, 1.0)),
-            )
-        };
-        let cut = in_tiles.and_then(|path: Path| {
-            tessellator
-                .tessellate_flui_path_fill(&path, &Paint::default())
-                .inspect_err(|error| tracing::warn!(%error, "failed to tessellate a path"))
-                .ok()
+        let (strokes, path) = (self.tiler.strokes(), &entry.path);
+        let cut = self.cut_panic.contain(|| {
+            let in_tiles = if let Some(stroke) = stroke {
+                strokes
+                    .outline(path, stroke, scale, anchor)
+                    .ok()
+                    .map(path_of)
+            } else {
+                let units = scale.units();
+                let from = anchor * units;
+                path.transform(
+                    &(Matrix4::translation(-from.x, -from.y, 0.0)
+                        * Matrix4::scaling(units, units, 1.0)),
+                )
+            };
+            in_tiles.and_then(|path: Path| {
+                tessellator
+                    .tessellate_flui_path_fill(&path, &Paint::default())
+                    .inspect_err(|error| tracing::warn!(%error, "failed to tessellate a path"))
+                    .ok()
+            })
         });
+        let Some(cut) = cut else {
+            tessellator.renew();
+            *self.tiler.strokes() = StrokeOutliner::default();
+            *mesh = TileMesh::Failed;
+            return None;
+        };
         let Some((vertices, indices)) = cut else {
             *mesh = TileMesh::Failed;
             return None;

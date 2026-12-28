@@ -77,7 +77,9 @@ this one path (ADR-0151 §9).
   (`PlatformHaptics` and the second haptic tier, which the facade and
   `flui-sdk` re-export only under `unstable-input`, ADR-0210 §9, while
   `HapticFeedback` is at the root), `assets`, `capability`, `executor`,
-  `file` (`read_bounded`, the one reader of local files for content), `http`, `launch` and
+  `file` (`read_bounded`, the one reader of local files for content), `http`, `launch`, `menu`,
+  `popup` (where a popup goes beside its anchor, where a window says it may go and what the
+  window is asked of it, ADR-0536 §1–§3, defined in the `window` area) and
   `sandbox`. The UTF-16 offset types live in
   `text::store::utf16` beside the conversions that take them. The areas
   import in one direction (`lib.rs` names the edges): `window` names `input`,
@@ -86,9 +88,7 @@ this one path (ADR-0151 §9).
   `PressId` from `flui-foundation`, which defines it, so `transfer` names no
   other area. `capability` names `window` (a `WindowRef` holds its window)
   and `window` names nothing of `capability`, which
-  `the_window_area_names_nothing_of_the_capability_area` holds. The menu
-  model's area lands with its first implementation
-  and its consumer (ADR-0151 §2's table). `testing` exists only under
+  `the_window_area_names_nothing_of_the_capability_area` holds. `testing` exists only under
   the `testing` feature and in this crate's own unit tests: the doubles of its contracts, among them the
   one window double, `MockWindow` (no crate
   outside the core host and the kits implements `PlatformWindow`), and
@@ -288,8 +288,16 @@ this one path (ADR-0151 §9).
   when is not its matter: `KeepScreenOn` is a switch, and the holds that add up to it, and the
   rule that a window nobody sees keeps no screen on, are `WindowHandle::keep_screen_on`'s in
   `flui-view`, once for every host.
+- **A window says where its popups may go, and shows the newest request of each (ADR-0536 §2, §3).**
+  `WindowState::popup_area` is `PopupArea::Screen` where the window knows its place among the
+  monitors (`WorkAreas::around` turns their work areas into the logical pixels of the window's
+  content, at the window's scale), `Compositor` where the window system places a popup itself, and
+  `Inside` where `popups` is absent, which `WindowState::hold_popup_area` holds in every snapshot published. `WindowCommand::Popup` is
+  admitted against `popups`; a page with no area or a place that is not finite is refused at
+  admission. A window ignores a `PopupShow` whose `PopupGeneration` is no newer than the one
+  its popup shows, and a hidden or minimized window keeps no request for later. A popup is no snapshot fact.
 - **A window is opened with its handler (ADR-0254 §4).** `WindowHandler` has
-  one required method per obligation (`input`, `state_changed`,
+  one required method per obligation (`input`, `popup_input`, `state_changed`,
   `frame_requested`, `close_requested`, `closed`, `surface_changed`) and no
   registration beside it, so nothing a window delivers can arrive before a
   handler exists or fall into an inert default. The host holds it as an
@@ -300,6 +308,11 @@ this one path (ADR-0151 §9).
   `close_requested` answers a `CloseDecision`;
   `surface_changed` names its `SurfaceChange` (`Release` before the surface
   goes, `Rebuild` when a valid one must exist again).
+  `popup_surface_changed` hands over the surface of a popup (`PopupSurfaceChange::Shown`, again at
+  another size or scale) and takes it back (`Release`) before the host destroys it, at once even while
+  another method of the handler runs.
+  `popup_input` is the input of a popup, at a point of its page; it shares the order and the answers of
+  `input`.
 - **"Not here" has one vocabulary.** Every error and outcome that can mean
   absence carries an `Unsupported`, built with `Unsupported::new(reason)` and
   never written as a literal, whose `UnsupportedReason` says why

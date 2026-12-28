@@ -982,7 +982,7 @@ fn the_embedded_sequence_map_is_bounded_by_the_live_contests() {
             press(InputSurface::Window, pointer);
         }
         assert_eq!(
-            binding.arena.embedded_sequences(),
+            binding.arena.surface_sequences(),
             0,
             "a window press is not mapped"
         );
@@ -990,13 +990,13 @@ fn the_embedded_sequence_map_is_bounded_by_the_live_contests() {
         for pointer in 1..=64 {
             press(surface, pointer);
             assert_eq!(
-                binding.arena.embedded_sequences(),
+                binding.arena.surface_sequences(),
                 1,
                 "only the last press's sequence is left"
             );
         }
 
         binding.withdraw_surface(id);
-        assert_eq!(binding.arena.embedded_sequences(), 0);
+        assert_eq!(binding.arena.surface_sequences(), 0);
     });
 }

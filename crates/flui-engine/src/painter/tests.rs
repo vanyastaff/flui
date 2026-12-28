@@ -8,6 +8,7 @@ use super::FramePainter;
 mod band_route;
 mod blend_in_place;
 mod box_parts;
+mod card_pictures;
 mod chunk_scope;
 mod clip_frames;
 mod colour_glyph_route;
@@ -36,6 +37,7 @@ mod oversized_levels;
 mod packed_levels;
 mod path_shape;
 mod projective;
+mod recycled_recordings;
 mod rounded_clip;
 mod solid_shader;
 mod textured_vertices;
@@ -1140,9 +1142,7 @@ fn offscreen_pool_reuses_a_resized_working_set() {
     let original: Vec<_> = (0..4)
         .map(|_| pool.acquire(16, 16, READBACK_FORMAT))
         .collect();
-    for entry in original {
-        pool.release(entry);
-    }
+    drop(original);
     let resized: Vec<_> = (0..4)
         .map(|_| pool.acquire(32, 32, READBACK_FORMAT))
         .collect();
@@ -1150,9 +1150,7 @@ fn offscreen_pool_reuses_a_resized_working_set() {
         .iter()
         .map(|entry| entry.texture().clone())
         .collect();
-    for entry in resized {
-        pool.release(entry);
-    }
+    drop(resized);
     let reused: Vec<_> = (0..4)
         .map(|_| pool.acquire(32, 32, READBACK_FORMAT))
         .collect();
@@ -1163,9 +1161,7 @@ fn offscreen_pool_reuses_a_resized_working_set() {
             "the resized effect working set reuses its GPU allocations"
         );
     }
-    for entry in reused {
-        pool.release(entry);
-    }
+    drop(reused);
 }
 
 /// The second draw hits the same local geometry, but must use its current
@@ -1956,6 +1952,7 @@ fn foreground_filter_renders_within_recording_allowance() {
     painter.save_layer_with_image_filter(crate::record::command_ir::ImageFilterSpec::Blur {
         sigma_x: 1.0,
         sigma_y: 1.0,
+        correlation: 0.0,
         tile_mode: flui_painting::paint::TileMode::Decal,
     });
     painter.draw_rect(
@@ -4418,7 +4415,7 @@ fn the_chunk_hold_evicts_earlier_draws_across_holders_and_keeps_the_frames_paths
     );
     let record = |painter: &mut FramePainter, owner: &SceneOwner| {
         let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
-        crate::layers::walk::record_scene(
+        crate::layers::recorder::record_scene(
             owner.current(),
             None,
             crate::record::cache::CachePolicy::Bypass,
@@ -4592,7 +4589,7 @@ fn a_frame_of_ten_thousand_distinct_paths_reports_what_it_held_past_the_budget()
     let _ = painter.memory_mut().take_held_peak();
     {
         let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(&mut painter);
-        crate::layers::walk::record_scene(
+        crate::layers::recorder::record_scene(
             owner.current(),
             None,
             crate::record::cache::CachePolicy::Bypass,
@@ -4658,7 +4655,7 @@ fn an_evicted_images_bind_group_does_not_keep_its_texture_alive() {
     painter.begin_frame().expect("the frame begins");
     {
         let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(&mut painter);
-        crate::layers::walk::record_scene(
+        crate::layers::recorder::record_scene(
             scene.version(),
             None,
             crate::record::cache::CachePolicy::Enabled,

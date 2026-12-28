@@ -159,7 +159,7 @@ fn build_layered_scene(layer_count: usize) -> Scene {
     builder.build()
 }
 
-/// Measures `LayerDispatcher` + `walk::record_scene` with `RecordingCache`
+/// Measures `LayerDispatcher` + `recorder::record_scene` with `RecordingCache`
 /// enabled on a 64-layer scene.
 fn bench_compositor_scene_walk(c: &mut Criterion) {
     let Some((device, queue)) = try_create_gpu() else {

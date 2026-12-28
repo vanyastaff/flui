@@ -199,7 +199,7 @@ mod tests;
 // Protocol, device, and surface detail types live in `device`, `executor`,
 // and `surface`.
 pub use device::{GpuBackend, GpuInit};
-pub use error::{Error, ExternalTextureError, GeometryError, Result};
+pub use error::{DeviceRequestRefusal, Error, ExternalTextureError, GeometryError, Result};
 #[cfg(not(target_arch = "wasm32"))]
 pub use executor::ExecutorHandle;
 pub use executor::{RasterPlacement, RasterSender};

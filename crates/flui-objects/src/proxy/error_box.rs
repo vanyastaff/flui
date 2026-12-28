@@ -145,6 +145,7 @@ impl RenderBox for RenderErrorBox {
             let paragraph = ctx.text()?.shape_fixed(&ParagraphSpec {
                 font_weight_adjustment: 0,
                 spans: &spans,
+                inline_boxes: &[],
                 default_style: Some(&style),
                 font_size: DEBUG_FONT_SIZE as f32,
                 max_width: Some(size.width as f32),

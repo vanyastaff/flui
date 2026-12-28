@@ -22,6 +22,7 @@ use flui_painting::DrawOp;
 use flui_painting::paint::Shader;
 use flui_painting::styling::Color;
 use flui_protocol::wire::Role as WireRole;
+use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
 use flui_testing::frame::RenderGeometry;
 use flui_testing::scenario::{Tester, find};
@@ -83,8 +84,12 @@ fn opacity(t: &mut Tester) -> f64 {
 /// The matrices into the window of every view [`probe`] named `name`.
 fn probes(t: &mut Tester, name: &str) -> Vec<Matrix4> {
     t.frame()
-        .read_all::<RenderSemanticsAnnotations, Option<String>>(|annotations| {
-            annotations.configuration().identifier().map(str::to_owned)
+        .read_all::<Mounted<RenderSemanticsAnnotations>, Option<String>>(|annotations| {
+            annotations
+                .configuration()
+                .configuration()
+                .identifier()
+                .map(str::to_owned)
         })
         .into_iter()
         .filter(|(_, identifier)| identifier.as_deref() == Some(name))

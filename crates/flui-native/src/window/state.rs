@@ -670,6 +670,7 @@ impl WindowStateCell {
         if frozen {
             initial.capabilities = initial.capabilities.withdraw();
         }
+        initial.hold_popup_area();
         #[cfg(all(debug_assertions, feature = "native-capture"))]
         let journal = {
             let journal = crate::journal::capture::Journal::open_stream(
@@ -1050,6 +1051,7 @@ impl WindowStateCell {
                     // (ADR-0341). No revision names two snapshots.
                     if next.revision == WindowRevision::LAST {
                         next.capabilities = next.capabilities.withdraw();
+                        next.hold_popup_area();
                         slot.frozen = true;
                         slot.unreported_freeze = Some(flui_platform::WindowRevisionExhausted);
                     }
@@ -1721,6 +1723,33 @@ mod tests {
             !cell.is_stale(),
             "a frozen cell is current until invalidated"
         );
+    }
+
+    /// A window whose last snapshot withdraws its capabilities offers no area
+    /// for a popup in it, opened at that revision or arrived at it.
+    #[test]
+    fn a_window_frozen_with_no_capabilities_offers_no_popup_area() {
+        use flui_platform::popup::PopupArea;
+
+        let placed = |width| {
+            window(width)
+                .with_capabilities(flui_platform::WindowCapabilities::ALL)
+                .with_popup_area(PopupArea::Compositor {
+                    output: WindowExtent::try_new(Size::new(1000.0, 800.0)).expect("an extent"),
+                })
+        };
+        let mut last = placed(1.0);
+        last.revision = WindowRevision::LAST;
+        let opened = WindowStateCell::new(last).state_with(|| state(3.0));
+        assert_eq!(opened.state.popup_area, PopupArea::Inside, "opened at it");
+
+        let mut before_last = placed(1.0);
+        before_last.revision = WindowRevision::from_raw(u64::MAX - 1);
+        let cell = WindowStateCell::new(before_last);
+        cell.invalidate();
+        let arrived = cell.state_with(|| Sample::from(placed(2.0)));
+        assert_eq!(arrived.state.revision, WindowRevision::LAST);
+        assert_eq!(arrived.state.popup_area, PopupArea::Inside, "arrived at it");
     }
 
     /// The snapshot that takes the last revision is the window's final one:

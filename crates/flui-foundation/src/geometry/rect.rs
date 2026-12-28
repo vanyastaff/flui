@@ -529,6 +529,10 @@ where
 {
     /// Returns the intersection of two rectangles, or `None` if they don't
     /// overlap.
+    ///
+    /// Rectangles that only touch, or an empty rectangle inside the other,
+    /// give a zero-area `Some`, although [`overlaps`](Self::overlaps) says
+    /// they don't overlap.
     #[must_use]
     #[inline]
     pub fn intersect(&self, other: &Self) -> Option<Self> {

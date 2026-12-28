@@ -654,8 +654,12 @@ impl<D: Document> OpenDocument<D> {
             let latest = state.generation == generation;
             if latest {
                 // Bytes written before this load belong to the value it
-                // replaces: the status follows the load, not their write.
+                // replaces: the status follows the load, not their write, and
+                // the next edit replaces what the load read.
                 state.published = None;
+                if let Some((_, publisher)) = &self.registry {
+                    publisher.start_line();
+                }
                 state.unreadable = outcome.is_err().then_some(read).flatten();
             }
             let (result, replaced) = match outcome {

@@ -361,6 +361,13 @@ pub struct Capabilities {
     pub isolation: Option<Isolation>,
     /// The methods it answers, by wire name.
     pub methods: Vec<String>,
+    /// The events a subscription it answers can select and a wait can hold out for, by wire name;
+    /// `app.reloaded` is a subscription's alone. None when it answers no `events.subscribe`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub events: Vec<String>,
     /// The layers `recording.start` records; none when it does not record.
     #[cfg_attr(
         feature = "serde",

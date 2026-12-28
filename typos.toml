@@ -55,8 +55,9 @@ extend-ignore-re = [
     "\\breis::eis\\b",
     "\\beis::[A-Za-z]",
     # Flutter's German `selectAllButtonLabel`, which flui-material's tests install to check that
-    # a control's name follows the ambient locale. Not the word "Alle" anywhere else.
-    "Alle auswählen",
+    # a control's name follows the ambient locale, and the German words of the macOS menu bar
+    # (`standard_menus.rs`). Not the word "Alle" anywhere else.
+    "Alle (auswählen|einblenden|nach vorne)",
 ]
 
 [default.extend-words]

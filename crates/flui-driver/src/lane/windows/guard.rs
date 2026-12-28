@@ -467,8 +467,8 @@ fn digitizer(lparam: LPARAM, devices: &LaneDevices) -> Option<(Observed, isize)>
 /// The name Windows gives the device `device`, for the person to know what was touched; none for no
 /// device, or for one that is gone.
 fn device_name(device: isize) -> Option<String> {
-    /// The buffer of a name, on the `DWORD` boundary the call asks for.
-    #[repr(align(4))]
+    /// The buffer of a name, on the boundary of a pointer.
+    #[repr(align(8))]
     struct Name([u16; 256]);
 
     if device == 0 {

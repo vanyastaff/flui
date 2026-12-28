@@ -275,7 +275,9 @@ impl UiRuntime {
             owner_checkout_active: Cell::new(false),
             anchor_owed: Cell::new(false),
             press_commit: Cell::new(None),
+            pressed: Cell::new(false),
             frame_failure_detail: Cell::new(FrameFailureDetail::default()),
+            free_budget: Cell::default(),
             session: Cell::new(crate::occluded_frame::Session::default()),
             _owner_affine: PhantomData,
         };
@@ -431,17 +433,21 @@ impl UiRuntime {
     /// UI runtime-level task, the UI runtime's primary presentation; for a
     /// presentation's close, the presentation closing, which may already be
     /// gone. The payload stays the caller's: it is read, never dropped here.
+    /// `location` is where its holder says it was raised (ADR-0537).
     ///
     /// Delivered through tracing and the registered [`FrameFailureHandler`].
     pub fn report_contained_panic(
         &self,
         address: flui_foundation::PresentationAddress,
         payload: &(dyn std::any::Any + Send),
+        location: Option<&flui_foundation::panic::PanicLocation>,
     ) {
-        let (message, internal_invariant) = self.frame_failure_detail.get().panic_text(payload);
         if address.ui_runtime_id != self.id {
             return;
         }
+        let detail = self.frame_failure_detail.get();
+        let (message, internal_invariant) = detail.panic_text(payload);
+        let panic_location = detail.panic_location(location);
         let consecutive_failures = self
             .presentations
             .iter()
@@ -452,6 +458,7 @@ impl UiRuntime {
             kind: FrameFailureKind::CallbackPanic {
                 message,
                 internal_invariant,
+                panic_location,
             },
             disposition: FailureDisposition::Contained,
             consecutive_failures,
@@ -638,6 +645,7 @@ impl UiRuntime {
                 admitted_attempt,
                 message,
                 internal_invariant,
+                panic_location,
             } => {
                 tracing::error!(
                     { flui_foundation::diagnostics::PRESENTATION_ID } = report.address.presentation_id.as_u64(),
@@ -649,6 +657,7 @@ impl UiRuntime {
                     disposition = ?report.disposition,
                     internal_invariant,
                     panic_message = %message,
+                    panic_location = ?panic_location,
                     "presentation sampling failure contained"
                 );
             }
@@ -656,6 +665,7 @@ impl UiRuntime {
                 message,
                 phase,
                 internal_invariant,
+                panic_location,
             } => {
                 tracing::error!(
                     { flui_foundation::diagnostics::PRESENTATION_ID } =
@@ -665,6 +675,7 @@ impl UiRuntime {
                     internal_invariant,
                     phase = ?phase,
                     panic_message = %message,
+                    panic_location = ?panic_location,
                     "frame segment panicked; frame dropped for this presentation only — \
                      siblings keep framing, last presented frame is retained"
                 );
@@ -709,6 +720,7 @@ impl UiRuntime {
                 hook,
                 message,
                 internal_invariant,
+                panic_location,
                 context,
             } => {
                 let context_text = detail.context_text(context);
@@ -722,6 +734,7 @@ impl UiRuntime {
                     ?view_type_id,
                     ?hook,
                     panic_message = %message,
+                    panic_location = ?panic_location,
                     context = %context_text,
                     "lifecycle panic contained; frame continued for this presentation"
                 );
@@ -732,6 +745,7 @@ impl UiRuntime {
                 site,
                 message,
                 internal_invariant,
+                panic_location,
                 context,
                 unreported,
             } => {
@@ -745,6 +759,7 @@ impl UiRuntime {
                     render_id = render_id.as_u64(),
                     %site,
                     panic_message = %message,
+                    panic_location = ?panic_location,
                     context = %context_text,
                     unreported,
                     "render object paint panic contained; its box is filled and its subtree \
@@ -754,6 +769,7 @@ impl UiRuntime {
             FrameFailureKind::CallbackPanic {
                 message,
                 internal_invariant,
+                panic_location,
             } => {
                 tracing::error!(
                     { flui_foundation::diagnostics::PRESENTATION_ID } =
@@ -762,7 +778,26 @@ impl UiRuntime {
                     consecutive_failures,
                     internal_invariant,
                     panic_message = %message,
+                    panic_location = ?panic_location,
                     "application callback panic contained; the ui_runtime keeps running"
+                );
+            }
+            FrameFailureKind::DestructorPanic {
+                destroyed,
+                message,
+                internal_invariant,
+                panic_location,
+            } => {
+                tracing::error!(
+                    { flui_foundation::diagnostics::PRESENTATION_ID } =
+                        report.address.presentation_id.as_u64(),
+                    ui_runtime_id = report.address.ui_runtime_id.as_u64(),
+                    internal_invariant,
+                    destroyed,
+                    panic_message = %message,
+                    panic_location = ?panic_location,
+                    "the destructor of a removed view or render object panicked; the rest of \
+                     what was removed is destroyed"
                 );
             }
         }));

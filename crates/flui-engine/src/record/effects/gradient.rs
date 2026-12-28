@@ -3,7 +3,6 @@
 use bytemuck::{Pod, Zeroable};
 use flui_painting::paint::TileMode;
 use flui_painting::styling::{Color, ColorRamp};
-use glam::Vec2;
 
 use crate::record::ramps::StopEncoding;
 
@@ -80,6 +79,60 @@ pub(crate) const fn pack_gradient_flags(tile_mode: TileMode, encoding: StopEncod
     tile_bits | (encoding.bits() << 2)
 }
 
+/// What an instance of every kind of gradient carries beside the geometry of its kind.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GradientShape {
+    /// The box, whose top-left is `origin` in the draw's own coordinates.
+    pub size: [f32; 2],
+    pub origin: [f64; 2],
+    /// Local to device; the instance holds it with `origin` folded in, so its box starts at zero
+    /// and a large origin costs the box no precision.
+    pub matrix: glam::DMat4,
+    /// Horizontal corner radii `[top-left, top-right, bottom-right, bottom-left]`.
+    pub corner_radii: [f32; 4],
+    /// Vertical corner radii in the same order.
+    pub corner_radii_y: [f32; 4],
+    /// How many stops it has, or points where its flags say so.
+    pub stop_count: u32,
+    /// Offset into the shared gradient stops buffer.
+    pub stop_offset: u32,
+    /// Index into `@group(2)` `clip_table` (`0` = unclipped).
+    pub clip_id: u32,
+    /// [`pack_gradient_flags`] and [`weighted_mode_flags`].
+    pub flags: u32,
+}
+
+impl GradientShape {
+    fn bounds(&self) -> [f32; 4] {
+        let [width, height] = self.size;
+        [0.0, 0.0, width, height]
+    }
+
+    fn transform(&self) -> [f32; 4] {
+        let (across, down) = (self.matrix.x_axis, self.matrix.y_axis);
+        [across.x, across.y, down.x, down.y].map(|coefficient| coefficient as f32)
+    }
+
+    fn translation(&self) -> [f32; 4] {
+        let [x, y] = self.origin;
+        let mapped = self.matrix * glam::dvec4(x, y, 0.0, 1.0);
+        [mapped.x as f32, mapped.y as f32, 0.0, 0.0]
+    }
+}
+
+fn device_corners(
+    [x, y, w, h]: [f32; 4],
+    transform: [f32; 4],
+    translation: [f32; 4],
+) -> [[f32; 2]; 4] {
+    [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(|p| {
+        [
+            transform[0] * p[0] + transform[2] * p[1] + translation[0],
+            transform[1] * p[0] + transform[3] * p[1] + translation[1],
+        ]
+    })
+}
+
 /// Linear gradient instance data for GPU instancing (112 bytes).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
@@ -110,80 +163,39 @@ pub(crate) struct LinearGradientInstance {
 static_assertions::const_assert_eq!(std::mem::size_of::<LinearGradientInstance>(), 112);
 
 impl LinearGradientInstance {
-    /// Create a new linear gradient instance.
-    pub(crate) fn new(
-        bounds: [f32; 4],
-        linear_parameter: [f32; 4],
-        corner_radii: [f32; 4],
-        stop_count: u32,
-    ) -> Self {
+    /// The instance of `shape` whose parameter has the coefficients `linear_parameter`.
+    pub(crate) fn new(shape: &GradientShape, linear_parameter: [f32; 4]) -> Self {
         Self {
-            bounds,
+            bounds: shape.bounds(),
             linear_parameter,
-            corner_radii,
-            stop_count,
-            stop_offset: 0,
-            clip_id: 0,
-            flags: 0,
-            transform: [1.0, 0.0, 0.0, 1.0],
-            transform_translate: [0.0; 4],
-            corner_radii_y: corner_radii,
+            corner_radii: shape.corner_radii,
+            stop_count: shape.stop_count,
+            stop_offset: shape.stop_offset,
+            clip_id: shape.clip_id,
+            flags: shape.flags,
+            transform: shape.transform(),
+            transform_translate: shape.translation(),
+            corner_radii_y: shape.corner_radii_y,
         }
     }
 
-    /// Set the vertical semi-axes for elliptical corners.
+    /// Moves it to where its stops stand in another table.
     #[must_use]
-    #[inline]
-    pub(crate) const fn with_corner_radii_y(mut self, corner_radii_y: [f32; 4]) -> Self {
-        self.corner_radii_y = corner_radii_y;
-        self
-    }
-
-    pub(crate) fn with_transform(mut self, matrix: glam::DMat4, origin: [f64; 2]) -> Self {
-        let mapped = matrix * glam::dvec4(origin[0], origin[1], 0.0, 1.0);
-        self.bounds[0] = 0.0;
-        self.bounds[1] = 0.0;
-        self.transform = [
-            matrix.x_axis.x as f32,
-            matrix.x_axis.y as f32,
-            matrix.y_axis.x as f32,
-            matrix.y_axis.y as f32,
-        ];
-        self.transform_translate = [mapped.x as f32, mapped.y as f32, 0.0, 0.0];
-        self
-    }
-
-    pub(crate) fn device_corners(&self) -> [[f32; 2]; 4] {
-        let [x, y, w, h] = self.bounds;
-        [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(|p| {
-            [
-                self.transform[0] * p[0] + self.transform[2] * p[1] + self.transform_translate[0],
-                self.transform[1] * p[0] + self.transform[3] * p[1] + self.transform_translate[1],
-            ]
-        })
-    }
-
-    /// Set the offset into the shared gradient stops buffer.
-    pub(crate) fn with_stop_offset(mut self, offset: u32) -> Self {
+    pub(crate) const fn with_stop_offset(mut self, offset: u32) -> Self {
         self.stop_offset = offset;
         self
     }
 
-    /// Attach a segment `ClipTable` slot index (`0` = unclipped).
+    /// Gives it a slot of another segment's clip table (`0` = unclipped).
     #[must_use]
-    #[inline]
     pub(crate) const fn with_clip_id(mut self, clip_id: u32) -> Self {
         self.clip_id = clip_id;
         self
     }
 
-    /// Attach packed `tile_mode | (encoding << 2) | (weighted_mode << 8)`
-    /// flags in `stops_and_clip.w`.
-    #[must_use]
-    #[inline]
-    pub(crate) const fn with_flags(mut self, flags: u32) -> Self {
-        self.flags = flags;
-        self
+    /// The corners of its box in device pixels.
+    pub(crate) fn device_corners(&self) -> [[f32; 2]; 4] {
+        device_corners(self.bounds, self.transform, self.transform_translate)
     }
 }
 
@@ -223,91 +235,42 @@ pub(crate) struct RadialGradientInstance {
 static_assertions::const_assert_eq!(std::mem::size_of::<RadialGradientInstance>(), 128);
 
 impl RadialGradientInstance {
-    /// Create a new radial gradient instance.
-    pub(crate) fn new(
-        bounds: [f32; 4],
-        center: Vec2,
-        radius: f32,
-        corner_radii: [f32; 4],
-        stop_count: u32,
-    ) -> Self {
+    /// The instance of `shape` between the circle `focal` and the one of centre and radius given.
+    pub(crate) fn new(shape: &GradientShape, [x, y, radius, _]: [f32; 4], focal: [f32; 4]) -> Self {
         Self {
-            bounds,
-            center: [center.x, center.y],
+            bounds: shape.bounds(),
+            center: [x, y],
             radius,
             padding: 0.0,
-            corner_radii,
-            stop_count,
-            stop_offset: 0,
-            clip_id: 0,
-            flags: 0,
-            transform: [1.0, 0.0, 0.0, 1.0],
-            transform_translate: [0.0; 4],
-            focal: [center.x, center.y, 0.0, 1.0],
-            corner_radii_y: corner_radii,
+            focal,
+            corner_radii: shape.corner_radii,
+            stop_count: shape.stop_count,
+            stop_offset: shape.stop_offset,
+            clip_id: shape.clip_id,
+            flags: shape.flags,
+            transform: shape.transform(),
+            transform_translate: shape.translation(),
+            corner_radii_y: shape.corner_radii_y,
         }
     }
 
-    /// Set the vertical semi-axes for elliptical corners.
+    /// Moves it to where its stops stand in another table.
     #[must_use]
-    #[inline]
-    pub(crate) const fn with_corner_radii_y(mut self, corner_radii_y: [f32; 4]) -> Self {
-        self.corner_radii_y = corner_radii_y;
-        self
-    }
-
-    /// Set the normalized focal centre, initial radius and inverse coordinate scale.
-    #[must_use]
-    pub(crate) const fn with_focal(mut self, focal: [f32; 4]) -> Self {
-        self.focal = focal;
-        self
-    }
-
-    pub(crate) fn with_transform(mut self, matrix: glam::DMat4, origin: [f64; 2]) -> Self {
-        let mapped = matrix * glam::dvec4(origin[0], origin[1], 0.0, 1.0);
-        self.bounds[0] = 0.0;
-        self.bounds[1] = 0.0;
-        self.transform = [
-            matrix.x_axis.x as f32,
-            matrix.x_axis.y as f32,
-            matrix.y_axis.x as f32,
-            matrix.y_axis.y as f32,
-        ];
-        self.transform_translate = [mapped.x as f32, mapped.y as f32, 0.0, 0.0];
-        self
-    }
-
-    pub(crate) fn device_corners(&self) -> [[f32; 2]; 4] {
-        let [x, y, w, h] = self.bounds;
-        [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(|p| {
-            [
-                self.transform[0] * p[0] + self.transform[2] * p[1] + self.transform_translate[0],
-                self.transform[1] * p[0] + self.transform[3] * p[1] + self.transform_translate[1],
-            ]
-        })
-    }
-
-    /// Set the offset into the shared gradient stops buffer.
-    pub(crate) fn with_stop_offset(mut self, offset: u32) -> Self {
+    pub(crate) const fn with_stop_offset(mut self, offset: u32) -> Self {
         self.stop_offset = offset;
         self
     }
 
-    /// Attach a segment `ClipTable` slot index (`0` = unclipped).
+    /// Gives it a slot of another segment's clip table (`0` = unclipped).
     #[must_use]
-    #[inline]
     pub(crate) const fn with_clip_id(mut self, clip_id: u32) -> Self {
         self.clip_id = clip_id;
         self
     }
 
-    /// Attach packed `tile_mode | (encoding << 2) | (weighted_mode << 8)`
-    /// flags in `stops_and_clip.w`.
-    #[must_use]
-    #[inline]
-    pub(crate) const fn with_flags(mut self, flags: u32) -> Self {
-        self.flags = flags;
-        self
+    /// The corners of its box in device pixels.
+    pub(crate) fn device_corners(&self) -> [[f32; 2]; 4] {
+        device_corners(self.bounds, self.transform, self.transform_translate)
     }
 }
 
@@ -343,82 +306,39 @@ pub(crate) struct SweepGradientInstance {
 static_assertions::const_assert_eq!(std::mem::size_of::<SweepGradientInstance>(), 112);
 
 impl SweepGradientInstance {
-    /// Create a new sweep gradient instance.
-    pub(crate) fn new(
-        bounds: [f32; 4],
-        center: Vec2,
-        start_angle: f32,
-        end_angle: f32,
-        corner_radii: [f32; 4],
-        stop_count: u32,
-    ) -> Self {
+    /// The instance of `shape` around a centre, from an angle to another.
+    pub(crate) fn new(shape: &GradientShape, [x, y, start, end]: [f32; 4]) -> Self {
         Self {
-            bounds,
-            center: [center.x, center.y],
-            angles: [start_angle, end_angle],
-            corner_radii,
-            stop_count,
-            stop_offset: 0,
-            clip_id: 0,
-            flags: 0,
-            transform: [1.0, 0.0, 0.0, 1.0],
-            transform_translate: [0.0; 4],
-            corner_radii_y: corner_radii,
+            bounds: shape.bounds(),
+            center: [x, y],
+            angles: [start, end],
+            corner_radii: shape.corner_radii,
+            stop_count: shape.stop_count,
+            stop_offset: shape.stop_offset,
+            clip_id: shape.clip_id,
+            flags: shape.flags,
+            transform: shape.transform(),
+            transform_translate: shape.translation(),
+            corner_radii_y: shape.corner_radii_y,
         }
     }
 
-    /// Set the vertical semi-axes for elliptical corners.
+    /// Moves it to where its stops stand in another table.
     #[must_use]
-    #[inline]
-    pub(crate) const fn with_corner_radii_y(mut self, corner_radii_y: [f32; 4]) -> Self {
-        self.corner_radii_y = corner_radii_y;
-        self
-    }
-
-    pub(crate) fn with_transform(mut self, matrix: glam::DMat4, origin: [f64; 2]) -> Self {
-        let mapped = matrix * glam::dvec4(origin[0], origin[1], 0.0, 1.0);
-        self.bounds[0] = 0.0;
-        self.bounds[1] = 0.0;
-        self.transform = [
-            matrix.x_axis.x as f32,
-            matrix.x_axis.y as f32,
-            matrix.y_axis.x as f32,
-            matrix.y_axis.y as f32,
-        ];
-        self.transform_translate = [mapped.x as f32, mapped.y as f32, 0.0, 0.0];
-        self
-    }
-
-    pub(crate) fn device_corners(&self) -> [[f32; 2]; 4] {
-        let [x, y, w, h] = self.bounds;
-        [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(|p| {
-            [
-                self.transform[0] * p[0] + self.transform[2] * p[1] + self.transform_translate[0],
-                self.transform[1] * p[0] + self.transform[3] * p[1] + self.transform_translate[1],
-            ]
-        })
-    }
-
-    /// Set the offset into the shared gradient stops buffer.
-    pub(crate) fn with_stop_offset(mut self, offset: u32) -> Self {
+    pub(crate) const fn with_stop_offset(mut self, offset: u32) -> Self {
         self.stop_offset = offset;
         self
     }
 
-    /// Attach a segment `ClipTable` slot index (`0` = unclipped).
+    /// Gives it a slot of another segment's clip table (`0` = unclipped).
     #[must_use]
-    #[inline]
     pub(crate) const fn with_clip_id(mut self, clip_id: u32) -> Self {
         self.clip_id = clip_id;
         self
     }
 
-    /// Attach packed `tile_mode | (encoding << 2) | (weighted_mode << 8)`
-    /// flags in `stops_and_clip.w`.
-    #[must_use]
-    #[inline]
-    pub(crate) const fn with_flags(mut self, flags: u32) -> Self {
-        self.flags = flags;
-        self
+    /// The corners of its box in device pixels.
+    pub(crate) fn device_corners(&self) -> [[f32; 2]; 4] {
+        device_corners(self.bounds, self.transform, self.transform_translate)
     }
 }

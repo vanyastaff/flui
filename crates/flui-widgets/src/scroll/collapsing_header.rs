@@ -461,10 +461,8 @@ impl NestedScrollConnection for HeaderModel {
         let offset = self.offset.get();
         let carries = if velocity > 0.0 {
             config.collapse == HeaderOrder::AfterContent && offset < self.range()
-        } else if velocity < 0.0 {
-            config.expand == HeaderOrder::AfterContent && offset > 0.0
         } else {
-            false
+            velocity < 0.0 && config.expand == HeaderOrder::AfterContent && offset > 0.0
         };
         if !carries || !velocity.is_finite() {
             return FlingHandoff::Declined;

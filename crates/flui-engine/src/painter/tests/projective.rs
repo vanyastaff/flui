@@ -101,6 +101,38 @@ fn a_projective_layer_records_a_supersampled_group_bounded_by_its_projected_corn
     painter.release_frame_graph_for_test();
 }
 
+/// A projected layer is drawn at one scale whatever part of it a clip or the damage of a partial
+/// frame leaves: a patch at another scale would stand out of the picture around it.
+///
+/// Red-check: judge the magnification over `FramePainter::clip_bounds`.
+#[test]
+fn a_projective_layers_scale_does_not_follow_its_clip() {
+    let map_under = |clip: Rect<f64>| {
+        let (device, queue) = crate::tests::support::test_device_and_queue("Projective scale");
+        let mut painter = FramePainter::with_shared_device(device, queue, FORMAT, SIZE);
+        painter.clip_rect(clip, flui_painting::paint::Clip::HardEdge);
+        let scope = painter.open_transform_layer(&TransformLayer::at_rest(turned_card()));
+        painter.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 200.0, 100.0),
+            &Paint::fill(Color::RED),
+        );
+        painter.close_transform_layer(scope);
+        painter.recording_result().expect("the frame records");
+        painter.finish_current_segment();
+        let [DrawItem::Filter(op)] = painter.draw_order.as_slice() else {
+            panic!("one image-filter group is recorded under {clip:?}");
+        };
+        let [ImageFilterPass::Projective(pass)] = op.passes.as_slice() else {
+            panic!("the group's one pass is projective");
+        };
+        pass.map
+    };
+    let whole = map_under(Rect::from_xywh(0.0, 0.0, 400.0, 300.0));
+    // About the far edge, where the card is shown smaller than it is.
+    let part = map_under(Rect::from_xywh(235.0, 140.0, 10.0, 10.0));
+    assert_eq!(part, whole);
+}
+
 #[test]
 fn a_layer_seen_edge_on_records_nothing_and_fails_nothing() {
     let (device, queue) = crate::tests::support::test_device_and_queue("Edge-on layer");
