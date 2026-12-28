@@ -2675,6 +2675,22 @@ impl FocusScopeNode {
         self.focus_in_scope(current, TraversalDirection::Backward)
     }
 
+    /// Resolve `current` to a traversal cursor inside this scope: `None` when
+    /// `current` is this scope's backing node, `Some(unit)` when `current`'s
+    /// traversal unit is a descendant of this scope, or `Err(())` when
+    /// `current` lies outside this scope.
+    fn cursor_for(&self, current: &Rc<FocusNode>) -> Result<Option<Rc<FocusNode>>, ()> {
+        if Rc::ptr_eq(current, &self.inner) {
+            return Ok(None);
+        }
+        let unit = current.traversal_unit();
+        if self.inner.has_descendant_node(&unit) {
+            Ok(Some(unit))
+        } else {
+            Err(())
+        }
+    }
+
     fn focus_in_scope(&self, current: &Rc<FocusNode>, direction: TraversalDirection) -> bool {
         if self.inner.is_closed() {
             return false;
@@ -2696,32 +2712,14 @@ impl FocusScopeNode {
             let Some(scope) = self.inner.as_scope() else {
                 return false;
             };
-            let cursor = if Rc::ptr_eq(current, &self.inner) {
-                None
-            } else {
-                let unit = current.traversal_unit();
-                if Rc::ptr_eq(&unit, &self.inner) {
-                    None
-                } else if self.inner.has_descendant_node(&unit) {
-                    Some(unit)
-                } else {
-                    return false;
-                }
+            let Ok(cursor) = self.cursor_for(current) else {
+                return false;
             };
             let step = super::traversal::linear_step(&manager, cursor.as_ref(), &scope, direction);
             return Self::perform_with_manager(&manager, step);
         }
-        let cursor = if Rc::ptr_eq(current, &self.inner) {
-            None
-        } else {
-            let unit = current.traversal_unit();
-            if Rc::ptr_eq(&unit, &self.inner) {
-                None
-            } else if self.inner.has_descendant_node(&unit) {
-                Some(unit)
-            } else {
-                return false;
-            }
+        let Ok(cursor) = self.cursor_for(current) else {
+            return false;
         };
         self.perform(self.step(cursor.as_ref(), direction))
     }

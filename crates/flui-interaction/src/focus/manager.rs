@@ -441,9 +441,10 @@ impl FocusManager {
             return;
         }
         let mut failure = FocusClosePanic::for_rejection(self.notification_failure_mode());
+        let guard = self.notification_failure_scope(failure.preserving());
         let settled = if let Some(unit) = marker.unit().filter(|unit| self.is_eligible(unit)) {
             let target = unit.entry_target(&mut failure);
-            let guard = self.notification_failure_scope(failure.preserving());
+            guard.preserve(failure.preserving());
             let settled = failure
                 .invoke(|| self.request_focus(&target, FocusCause::Programmatic))
                 .unwrap_or(false);
@@ -451,7 +452,7 @@ impl FocusManager {
             failure.retire(target);
             guard.preserve(failure.preserving());
             failure.retire(unit);
-            drop(guard);
+            guard.preserve(failure.preserving());
             settled
         } else {
             // The removed node's own scope continues after it; an enclosing
@@ -461,33 +462,31 @@ impl FocusManager {
                 Some((scope, true)) => {
                     let candidate = marker.successor_in(&scope).or_else(|| {
                         let order = failure.invoke(|| scope.sorted_traversal_order(None));
-                        let guard = self.notification_failure_scope(failure.preserving());
+                        guard.preserve(failure.preserving());
                         let mut iter = order.into_iter().flatten();
                         let first = iter.next();
                         for rest in iter {
                             failure.retire(rest);
                             guard.preserve(failure.preserving());
                         }
-                        drop(guard);
                         first
                     });
-                    let guard = self.notification_failure_scope(failure.preserving());
                     failure.retire(scope);
-                    drop(guard);
+                    guard.preserve(failure.preserving());
                     candidate
                 }
                 Some((scope, false)) => {
                     let candidate = failure.invoke(|| scope.preferred_first_focus()).flatten();
-                    let guard = self.notification_failure_scope(failure.preserving());
+                    guard.preserve(failure.preserving());
                     failure.retire(scope);
-                    drop(guard);
+                    guard.preserve(failure.preserving());
                     candidate
                 }
                 None => None,
             };
             successor.is_some_and(|successor| {
                 let target = successor.entry_target(&mut failure);
-                let guard = self.notification_failure_scope(failure.preserving());
+                guard.preserve(failure.preserving());
                 let settled = failure
                     .invoke(|| self.request_focus(&target, FocusCause::Programmatic))
                     .unwrap_or(false);
@@ -495,11 +494,10 @@ impl FocusManager {
                 failure.retire(target);
                 guard.preserve(failure.preserving());
                 failure.retire(successor);
-                drop(guard);
+                guard.preserve(failure.preserving());
                 settled
             })
         };
-        let guard = self.notification_failure_scope(failure.preserving());
         if !settled
             && !self.closed.get()
             && self

@@ -18,7 +18,7 @@ use flui_interaction::{
 };
 use flui_platform::{
     EventTime,
-    input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey},
+    input::keyboard::{Code, ImeComposition, Key, KeyEvent, KeyPress, KeyState, NamedKey},
 };
 
 fn key_event(state: KeyState, key: Key, code: Code) -> KeyEvent {
@@ -104,6 +104,30 @@ fn set_descendants_are_focusable_false_preserves_self_primary_focus() {
     // descendant must still deliver eligibility notifications after an unfocus listener panics,
     // and `set_skip_traversal(false)` must still fulfill pending ancestor first-focus after a
     // listener panic.
+    {
+        let manager = FocusManager::new();
+        let leaf = FocusNode::with_debug_label("leaf");
+        let _att = manager.root_scope().attach_node(&leaf).expect("leaf");
+        let _ = leaf.request_focus();
+        let leaf_hits = Rc::new(Cell::new(0_u32));
+        let leaf_hits_cb = Rc::clone(&leaf_hits);
+        let _sub_leaf = leaf.subscribe(move || leaf_hits_cb.set(leaf_hits_cb.get() + 1));
+        let _sub_mgr = manager.listen(|prev, next| {
+            assert!(!(prev.is_some() && next.is_none()), "leaf-unfocus-panic");
+        });
+
+        let failed = catch_unwind(AssertUnwindSafe(|| {
+            leaf.set_can_request_focus(false);
+        }));
+        let err = failed.expect_err("leaf unfocus panic must propagate");
+        assert_eq!(payload_text(err.as_ref()), Some("leaf-unfocus-panic"));
+        assert!(manager.primary_focus().is_none());
+        assert_eq!(
+            leaf_hits.get(),
+            2,
+            "set_can_request_focus(false) on a focused leaf must deliver both focus loss and eligibility change"
+        );
+    }
     {
         let manager = FocusManager::new();
         let scope = FocusScopeNode::with_debug_label("scope");
@@ -305,6 +329,71 @@ fn attach_child_bumps_generation_and_captures_attachment_before_callbacks() {
                 .is_some_and(|p| Rc::ptr_eq(&p, scope_b.as_focus_node()))
         );
         assert_eq!(att_b.detach(), FocusDetachOutcome::Detached);
+    }
+
+    // Case C2: `adopt_node` and `FocusAttachment::reparent` on an already-attached node
+    // (`adopt_node_internal` -> `Adopted::settle`) must capture the pre-callback generation so a
+    // reentrant `adopt_node` inside `Adopted::settle` invalidates the outer handle and leaves the
+    // reentrant handle exclusively live.
+    for use_reparent in [false, true] {
+        let manager = FocusManager::new();
+        let scope_a = FocusScopeNode::with_debug_label("scope_a");
+        let scope_b = FocusScopeNode::with_debug_label("scope_b");
+        let scope_c = FocusScopeNode::with_debug_label("scope_c");
+        let child = FocusNode::with_debug_label("child");
+        let _a = manager
+            .root_scope()
+            .attach_node(scope_a.as_focus_node())
+            .expect("scope_a");
+        let _b = manager
+            .root_scope()
+            .attach_node(scope_b.as_focus_node())
+            .expect("scope_b");
+        let _c = manager
+            .root_scope()
+            .attach_node(scope_c.as_focus_node())
+            .expect("scope_c");
+        let att_a = scope_a.attach_node(&child).expect("attach_a");
+        let _ = scope_b.set_first_focus();
+
+        let att_c_slot = Rc::new(RefCell::new(None));
+        let att_c_cb = Rc::clone(&att_c_slot);
+        let scope_c_cb = Rc::clone(&scope_c);
+        let child_cb = Rc::clone(&child);
+        let moved = Rc::new(Cell::new(false));
+        let moved_cb = Rc::clone(&moved);
+        let _sub = manager.listen(move |_prev, current| {
+            if current.is_some_and(|n| Rc::ptr_eq(&n, &child_cb)) && !moved_cb.replace(true) {
+                let att_c = scope_c_cb.adopt_node(&child_cb).expect("reentrant adopt");
+                *att_c_cb.borrow_mut() = Some(att_c);
+            }
+        });
+
+        let outer = if use_reparent {
+            att_a.reparent(scope_b.as_focus_node()).expect("reparent");
+            att_a
+        } else {
+            scope_b.adopt_node(&child).expect("adopt_node")
+        };
+        let att_c = att_c_slot
+            .borrow_mut()
+            .take()
+            .expect("listener must have adopted child into scope_c");
+        assert!(
+            !outer.is_attached(),
+            "use_reparent={use_reparent}: outer attachment must be stale after reentrant adopt_node in Adopted::settle"
+        );
+        assert!(
+            att_c.is_attached(),
+            "use_reparent={use_reparent}: reentrant owner handle must stay live"
+        );
+        assert_eq!(outer.detach(), FocusDetachOutcome::Stale);
+        assert!(
+            child
+                .parent()
+                .is_some_and(|p| Rc::ptr_eq(&p, scope_c.as_focus_node()))
+        );
+        assert_eq!(att_c.detach(), FocusDetachOutcome::Detached);
     }
 
     // Case D: Per-node panic containment in `attach_child` ensures a panicking listener on one
@@ -682,6 +771,35 @@ fn settle_orphaned_focus_and_entry_transitions_contain_panics() {
             "withdrawn manager must not invoke focus listeners during settle_orphaned_focus"
         );
     }
+    {
+        // Withdrawing the manager mid-settlement (from a `RectProvider` inside
+        // `sorted_traversal_order`) must also suppress the fallback `set_primary_focus(None)`
+        // transition and its listeners.
+        let manager = FocusManager::new();
+        let sibling = FocusNode::with_debug_label("sibling");
+        let gone = FocusNode::with_debug_label("gone");
+        let _att_s = manager.root_scope().attach_node(&sibling).expect("s");
+        let att_g = manager.root_scope().attach_node(&gone).expect("g");
+        let mgr_cb = Rc::clone(&manager);
+        let _rect = sibling.register_rect_provider(Rc::new(move || {
+            withdraw_focus(&mgr_cb);
+            Some(Rect::from_xywh(0.0, 0.0, 10.0, 10.0))
+        }));
+        let listener_calls = Rc::new(Cell::new(0_u32));
+        let listener_cb = Rc::clone(&listener_calls);
+        let _sub = manager.listen(move |_, _| listener_cb.set(listener_cb.get() + 1));
+
+        let _ = gone.request_focus();
+        listener_calls.set(0);
+        assert_eq!(att_g.detach(), FocusDetachOutcome::Detached);
+
+        manager.settle_orphaned_focus();
+        assert_eq!(
+            listener_calls.get(),
+            0,
+            "mid-settlement withdrawal must prevent fallback set_primary_focus(None) from notifying listeners"
+        );
+    }
 }
 
 #[test]
@@ -880,6 +998,104 @@ fn key_ledger_tracks_post_modality_target_unfocused_claimants_and_close() {
             0,
             "closing manager during superseded cancellation must stop admitting or dispatching new key press"
         );
+    }
+
+    // Subcase D: A superseded key-down runs `on_key_cancel` before `set_modality(Keyboard)`,
+    // keeping a cancellation panic ahead of a modality listener panic, and contains a panicking
+    // `tracing` subscriber behind the earlier failure.
+    {
+        let manager = FocusManager::new();
+        let node_a = FocusNode::with_debug_label("node_a");
+        let node_b = FocusNode::with_debug_label("node_b");
+        let _att_a = manager.root_scope().attach_node(&node_a).expect("a");
+        let _att_b = manager.root_scope().attach_node(&node_b).expect("b");
+
+        let _ = node_a.request_focus();
+        let k = Key::Named(NamedKey::Enter);
+        let _ = manager.dispatch_key_event(&key_event(
+            KeyState::Down(KeyPress::First),
+            k.clone(),
+            Code::Enter,
+        ));
+        manager.note_pointer_input();
+        let _ = node_b.request_focus();
+
+        let order = Rc::new(RefCell::new(Vec::new()));
+        let order_cancel = Rc::clone(&order);
+        let _reg_ac = node_a.register_on_key_cancel(Rc::new(move |_| {
+            order_cancel.borrow_mut().push("cancel");
+            panic!("cancel-before-modality");
+        }));
+        let order_mod = Rc::clone(&order);
+        let node_b_cb = Rc::clone(&node_b);
+        let _sub_b = node_b.subscribe(move || {
+            if node_b_cb.has_visible_focus() {
+                order_mod.borrow_mut().push("modality");
+                panic!("modality-after-cancel");
+            }
+        });
+
+        let failed = catch_unwind(AssertUnwindSafe(|| {
+            let _ = manager.dispatch_key_event(&key_event(
+                KeyState::Down(KeyPress::First),
+                k,
+                Code::Enter,
+            ));
+        }));
+        let err = failed.expect_err("cancellation panic must propagate");
+        assert_eq!(payload_text(err.as_ref()), Some("cancel-before-modality"));
+        assert_eq!(
+            *order.borrow(),
+            vec!["cancel", "modality"],
+            "superseded cancellation must run before keyboard modality notification"
+        );
+    }
+    {
+        struct PanickingTraceSubscriber;
+        impl tracing::Subscriber for PanickingTraceSubscriber {
+            fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+                true
+            }
+            fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {
+            }
+            fn event(&self, _event: &tracing::Event<'_>) {
+                panic!("tracing-second");
+            }
+            fn enter(&self, _span: &tracing::span::Id) {}
+            fn exit(&self, _span: &tracing::span::Id) {}
+        }
+
+        let manager = FocusManager::new();
+        let node_a = FocusNode::with_debug_label("node_a");
+        let node_b = FocusNode::with_debug_label("node_b");
+        let _att_a = manager.root_scope().attach_node(&node_a).expect("a");
+        let _att_b = manager.root_scope().attach_node(&node_b).expect("b");
+        let _ = node_a.request_focus();
+        let k = Key::Named(NamedKey::Enter);
+        let _ = manager.dispatch_key_event(&key_event(
+            KeyState::Down(KeyPress::First),
+            k.clone(),
+            Code::Enter,
+        ));
+        let _ = node_b.request_focus();
+        let _reg_ac = node_a.register_on_key_cancel(Rc::new(|_| {
+            panic!("cancel-before-trace");
+        }));
+
+        let mut ime_down = key_event(KeyState::Down(KeyPress::First), k, Code::Enter);
+        ime_down.composition = ImeComposition::Active;
+        flui_testing::log_capture::disarm_interest_cache();
+        let failed = catch_unwind(AssertUnwindSafe(|| {
+            tracing::subscriber::with_default(PanickingTraceSubscriber, || {
+                let _ = manager.dispatch_key_event(&ime_down);
+            });
+        }));
+        let err = failed.expect_err("earlier cancel panic must propagate over tracing panic");
+        assert_eq!(payload_text(err.as_ref()), Some("cancel-before-trace"));
     }
 }
 
