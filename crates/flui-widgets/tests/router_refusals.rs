@@ -11,10 +11,12 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_testing::scenario::Tester;
+use flui_testing::scenario::matcher::{exists, gone};
+use flui_testing::scenario::{Tester, find};
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    BlockerDecision, Guard, NavigationBlocker, PageHandle, PopOutcome, PopScope, Restore,
+    BlockerCause, BlockerDecision, Guard, NavigationBlocker, PageHandle, PopOutcome, PopScope,
+    Restore, RouterError,
 };
 
 #[derive(Routable, Debug, Clone, PartialEq)]
@@ -158,4 +160,40 @@ fn a_scope_a_blocker_and_the_guard_refuse_in_that_order() {
     for (row, refuses, edit, moves, asks) in rows {
         assert_eq!(edited(refuses, edit), (moves, asks.to_vec()), "{row}");
     }
+}
+
+/// A blocker is asked of the edit alone, so one that lets a `go` through and
+/// blocks each pop does not keep on the screen a page the stack has left.
+#[test]
+fn a_page_leaves_with_the_go_its_blocker_let_through() {
+    let held: Rc<RefCell<Option<RouterHandle<AppRoute>>>> = Rc::default();
+    let shown = Rc::clone(&held);
+    let router = Router::new(
+        AppRoute::Home,
+        move |route: &AppRoute, ctx: &dyn BuildContext| {
+            if *route != AppRoute::Draft {
+                return Text::new("Home").boxed();
+            }
+            *shown.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+            NavigationBlocker::<AppRoute>::new(Text::new("Draft"))
+                .when_fn(|edit| match edit.cause() {
+                    BlockerCause::Pop => BlockerDecision::Block,
+                    _ => BlockerDecision::Allow,
+                })
+                .boxed()
+        },
+    )
+    .restore(Restore::new(vec![AppRoute::Home, AppRoute::Draft]));
+    let mut t = Tester::mount(router);
+    t.settle();
+    let router = held.take().expect("the page read its router");
+    assert_eq!(router.pop(), Err(RouterError::Blocked));
+
+    assert_eq!(router.go("/"), Ok(()));
+    t.settle();
+
+    assert_eq!(router.stack(), [AppRoute::Home]);
+    t.expect(&find::text("Draft"), gone());
+    t.expect(&find::text("Home"), exists());
+    t.finish();
 }

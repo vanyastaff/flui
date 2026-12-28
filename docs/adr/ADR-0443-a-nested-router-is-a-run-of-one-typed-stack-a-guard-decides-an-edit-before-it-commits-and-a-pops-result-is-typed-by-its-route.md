@@ -103,7 +103,7 @@ Scope:
 
 - **S1.** One record decides nesting, guards, typed results and multi-entry browser history.
 - **S2.** This record decides nesting, the Back path, guards and typed results; multi-entry browser
-  history is a record of its own, and the web keeps ADR-0255 decision 19's sentinel until then.
+  history is a record of its own (ADR-0546).
 
 Nesting:
 

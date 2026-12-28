@@ -1511,6 +1511,12 @@ impl NavigatorHandle {
             );
             return false;
         }
+        self.take_top_off(result)
+    }
+
+    /// Pop the top route for the stack its page is of, which decided it: no
+    /// blocker is asked.
+    fn take_top_off(&self, result: Option<AnyResult>) -> bool {
         self.shared.mutate("pop", |history| {
             // A refused pop's result reaches no route; the history's channel
             // reports it once the guard releases.
@@ -1642,6 +1648,10 @@ impl NavigatorHandle {
     /// `pop()` would. A predicate that never accepts empties the stack with
     /// no error (the "able to pop all routes" case).
     ///
+    /// It is a Router's own: the edit that takes these pages off, or the popups
+    /// above a page, was decided before it, so no [`NavigationBlocker`](crate::NavigationBlocker)
+    /// is asked again.
+    ///
     /// The loop also stops at a pop that is refused: under a
     /// [`Router`](crate::Router) it stops at the Router's last page, which
     /// [`pop`](Self::pop) never takes.
@@ -1678,7 +1688,7 @@ impl NavigatorHandle {
                 .borrow()
                 .will_handle_pop_internally(candidate)
                 .unwrap_or(false);
-            if !self.pop() {
+            if !self.take_top_off(None) {
                 break;
             }
             if self.current() == Some(candidate) {
@@ -1694,7 +1704,7 @@ impl NavigatorHandle {
                 if same_route_pops >= MAX_SAME_ROUTE_POPS && self.pops_internally(candidate) {
                     // A caller that takes pages off needs this one gone, however
                     // long a history its page has.
-                    if !self.remove_route(candidate) {
+                    if !self.take_off(candidate, None) {
                         break;
                     }
                     last_candidate = None;
