@@ -1,0 +1,517 @@
+//! The chips a mounted field shows for the placeholders of its value (ADR-0452 §5, §6 and §11):
+//! which child stands where, how one leaves by its own button, what outlives an edit beside it,
+//! and how it is read. What an edit makes of a chip in the value is in `editing_value`.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+use flui_foundation::geometry::{Offset, Rect, Size};
+use flui_interaction::focus::FocusNode;
+
+use flui_objects::RenderEditable;
+use flui_painting::styling::Color;
+use flui_painting::typography::TextPosition;
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::tree::Node;
+use flui_protocol::wire::{ActionName, Role};
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::matcher::{exists, gone};
+use flui_testing::scenario::tree::{children_of, nodes_below_window};
+use flui_testing::scenario::{HeldPointer, Tester, find};
+use flui_view::prelude::*;
+use flui_view::{BoxedView, LifecycleContext, ViewExt};
+use flui_widgets::{
+    ColoredBox, Column, EditableText, EditingText, FieldLines, GestureDetector, PlaceholderContent,
+    PlaceholderHandle, Row, Semantics, SizedBox, Text, TextEditingController,
+};
+
+use crate::selection_area_input::{Scene, shifted};
+
+/// The name of each field.
+const FIELD: &str = "Recipients";
+
+/// Past the time a field waits for a second tap, which holds a tap back from what is under it.
+const TAP_ALONE: Duration = Duration::from_millis(400);
+
+/// What the chips of a test share with it.
+#[derive(Default)]
+struct Kept {
+    /// How many children have been given a state.
+    states: Cell<u32>,
+    /// How often a content was asked for its child.
+    builds: Cell<u32>,
+    handles: RefCell<Vec<PlaceholderHandle>>,
+    /// Run at the next build of a content, once.
+    in_build: RefCell<Option<Box<dyn FnOnce()>>>,
+}
+
+/// A person a message is sent to: a name, and a button that takes the person out.
+struct Person {
+    name: &'static str,
+    kept: Rc<Kept>,
+    _alive: Rc<()>,
+}
+
+impl PlaceholderContent for Person {
+    fn build(&self, placeholder: PlaceholderHandle) -> BoxedView {
+        self.kept.builds.set(self.kept.builds.get() + 1);
+        self.kept.handles.borrow_mut().push(placeholder.clone());
+        let in_build = self.kept.in_build.borrow_mut().take();
+        if let Some(run) = in_build {
+            run();
+        }
+        let remove = Semantics::new()
+            .container(true)
+            .role(flui_semantics::SemanticsRole::Button)
+            .label(format!("Remove {}", self.name));
+        Row::new((
+            Tag {
+                name: self.name,
+                kept: Rc::clone(&self.kept),
+            },
+            GestureDetector::new()
+                .on_tap(move |_ctx| {
+                    placeholder.remove();
+                })
+                .child(
+                    remove.child(SizedBox::new(16.0, 16.0).child(ColoredBox::new(Color::BLACK))),
+                ),
+        ))
+        .main_axis_size(flui_objects::MainAxisSize::Min)
+        .boxed()
+    }
+}
+
+/// Shows a name with the number of the state it was given: another number is another state.
+#[derive(Clone, StatefulView)]
+struct Tag {
+    name: &'static str,
+    kept: Rc<Kept>,
+}
+
+struct TagState(u32);
+
+impl StatefulView for Tag {
+    type State = TagState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> TagState {
+        let number = self.kept.states.get() + 1;
+        self.kept.states.set(number);
+        TagState(number)
+    }
+}
+
+impl ViewState<Tag> for TagState {
+    fn build(&self, view: &Tag, _ctx: &dyn BuildContext) -> impl IntoView {
+        Text::new(format!("{} {}", view.name, self.0))
+    }
+}
+
+/// A controller, and what its chips share with the test.
+struct Party {
+    controller: TextEditingController,
+    kept: Rc<Kept>,
+    alive: Rc<()>,
+}
+
+impl Party {
+    /// `written` with a person in each `{name}`.
+    fn of(written: &'static str) -> Self {
+        let party = Self {
+            controller: TextEditingController::new(),
+            kept: Rc::default(),
+            alive: Rc::default(),
+        };
+        let mut value = EditingText::default();
+        for piece in written.split_inclusive('}') {
+            let (text, name) = piece.split_once('{').unwrap_or((piece, ""));
+            let end = value.as_str().len();
+            value.replace(end..end, text).expect("the end of the text");
+            if let Some(name) = name.strip_suffix('}') {
+                let end = value.as_str().len();
+                value
+                    .insert_placeholder(end, party.person(name))
+                    .expect("the end of the text");
+            }
+        }
+        party.controller.set_value(value);
+        party
+    }
+
+    fn person(&self, name: &'static str) -> Person {
+        Person {
+            name,
+            kept: Rc::clone(&self.kept),
+            _alive: Rc::clone(&self.alive),
+        }
+    }
+
+    fn field(&self) -> EditableText {
+        EditableText::new(
+            self.controller.clone(),
+            FocusNode::with_debug_label("a field with people"),
+        )
+        .semantic_label(FIELD)
+    }
+
+    /// The value's text with a `*` for each placeholder.
+    fn written(&self) -> String {
+        self.controller.text().replace('\u{FFFC}', "*")
+    }
+}
+
+fn mounted(view: impl IntoView) -> Tester {
+    Tester::mount(Constrain::loose(Size::new(600.0, 300.0)).child(view))
+}
+
+/// The names of the children, in the order they are read.
+fn tags(t: &mut Tester) -> Vec<String> {
+    let tree = t.snapshot();
+    let names = nodes_below_window(&tree)
+        .into_iter()
+        .filter_map(|node| node.name.clone());
+    names
+        .filter(|name| name != FIELD && !name.starts_with("Remove"))
+        .collect()
+}
+
+/// The box of the caret of the only field at each byte offset of `at`, in the window.
+fn carets<const N: usize>(t: &mut Tester, at: [usize; N]) -> [Rect; N] {
+    let stops = |field: &RenderEditable| -> Vec<(usize, Rect)> {
+        let text = field.plain_text();
+        let bytes = text.char_indices().map(|(at, _)| at).chain([text.len()]);
+        let caret = |at| field.caret_rect_at(TextPosition::downstream(at));
+        bytes
+            .map(|at| (at, caret(at).expect("the field is laid out")))
+            .collect()
+    };
+    let read = t.frame().read_all::<RenderEditable, _>(stops);
+    let (geometry, stops) = &read[0];
+    let field = geometry.rect().expect("the field is laid out");
+    at.map(|at| {
+        let stop = stops.iter().find(|(byte, _)| *byte == at);
+        let (_, caret) = stop.expect("a caret stands there");
+        caret.translate_offset(Offset::new(field.left(), field.top()))
+    })
+}
+
+fn middle(rect: flui_protocol::geometry::LogicalRect) -> LogicalPoint {
+    LogicalPoint::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0)
+}
+
+/// One child for each placeholder, at its place among the words, built by its content; a U+FFFC
+/// that is a character has none, and one inserted later joins them.
+#[test]
+fn a_field_builds_one_inline_child_per_placeholder_in_its_value() {
+    for lines in [FieldLines::ONE, FieldLines::many(..)] {
+        let party = Party::of("to {Ada}, \u{FFFC}{Grace}.");
+        let mut t = mounted(party.field().lines(lines));
+        assert_eq!(tags(&mut t).len(), 2, "two people");
+        assert_eq!(party.kept.states.get(), 2, "{lines:?}");
+        let value = party.controller.value();
+        for (placeholder, name) in value.placeholders().zip(["Ada 1", "Grace 2"]) {
+            let at = placeholder.offset();
+            let [before, after] = carets(&mut t, [at, at + 3]);
+            let child = t.rect(&find::text(name));
+            let button = t.rect(&find::button(format!("Remove {}", &name[..name.len() - 2])));
+            assert!(
+                (child.x - before.left()).abs() < 0.5,
+                "{lines:?} {name}: {child:?} after {before:?}"
+            );
+            assert!(
+                (button.x + button.width - after.left()).abs() < 0.5,
+                "{lines:?} {name}: {button:?} before {after:?}"
+            );
+            assert!(child.y >= before.top() - 0.5 && child.y < before.bottom());
+        }
+
+        party.controller.set_caret_byte_offset(0);
+        party
+            .controller
+            .insert_placeholder(party.person("Edsger"))
+            .expect("an id is left");
+        t.pump();
+        let shown = tags(&mut t);
+        assert_eq!(shown, ["Edsger 3", "Ada 1", "Grace 2"], "{lines:?}");
+        t.finish();
+    }
+}
+
+/// A chip's own button takes it out through the handle it was given, as one step of the history;
+/// a tap and a screen reader's press do the same. The handle then has nothing to remove, and
+/// neither has one whose controller is gone.
+#[test]
+fn a_chip_removes_itself_through_its_handle() {
+    let tapped: fn(&mut Tester) = |t| t.tap(&find::button("Remove Ada"));
+    let pressed: fn(&mut Tester) =
+        |t| t.semantics_action(&find::button("Remove Ada"), ActionName::Invoke);
+    for remove in [tapped, pressed] {
+        let party = Party::of("to {Ada}, {Grace}");
+        let mut t = mounted(party.field());
+        let value = party.controller.value();
+        remove(&mut t);
+        t.pump_for(TAP_ALONE);
+        assert_eq!(party.written(), "to , *");
+        t.expect(&find::text("Ada 1"), gone());
+        t.expect(&find::text("Grace 2"), exists());
+        let handle = party.kept.handles.borrow()[0].clone();
+        assert!(!handle.remove(), "the value does not hold it");
+
+        assert!(party.controller.undo());
+        assert_eq!(party.controller.value(), value, "under its id");
+        t.pump();
+        assert_eq!(tags(&mut t), ["Ada 3", "Grace 2"], "a child again");
+        assert!(party.controller.redo());
+        t.pump();
+        assert_eq!(party.written(), "to , *");
+        assert!(party.controller.undo());
+        assert!(handle.remove(), "it is the same placeholder");
+        t.finish();
+    }
+
+    let party = Party::of("{Ada}");
+    mounted(party.field()).finish();
+    let handle = party.kept.handles.borrow()[0].clone();
+    drop(party);
+    assert!(!handle.remove(), "the controller is gone");
+}
+
+/// A handle the chip's button holds does not keep the field's value alive, or the chip in it
+/// would keep itself.
+#[test]
+fn a_chip_with_a_remove_button_does_not_keep_its_controller() {
+    let Party {
+        controller,
+        kept,
+        alive,
+    } = Party::of("to {Ada}");
+    let node = FocusNode::with_debug_label("a field with a person");
+    let mut t = mounted(EditableText::new(controller.clone(), node).semantic_label(FIELD));
+    t.expect(&find::text("Ada 1"), exists());
+    drop(controller);
+    assert_eq!(Rc::strong_count(&alive), 2, "the field shows it");
+    t.finish();
+    assert!(!kept.handles.borrow().is_empty(), "a handle is still held");
+    assert_eq!(Rc::strong_count(&alive), 1, "nothing can show it");
+}
+
+/// A value set into a second field shows its chips there as well, and each leaves the field it
+/// stands in.
+#[test]
+fn a_chip_set_into_another_field_removes_itself_from_that_field() {
+    let first = Party::of("to {Ada}");
+    let second = Party::of("");
+    second.controller.set_value(first.controller.value());
+    let mut t = mounted(Column::new((first.field(), second.field())));
+    let buttons = find::button("Remove Ada").all();
+    assert_eq!(t.find_all(&buttons).len(), 2);
+    t.tap(&buttons.nth(1));
+    t.pump_for(TAP_ALONE);
+    assert_eq!(
+        (first.written(), second.written()),
+        ("to *".into(), "to ".into())
+    );
+    t.finish();
+}
+
+/// A chip keeps its state when the one before it goes, when one comes before it, and when an
+/// undo in the same frame puts it back.
+#[test]
+fn deleting_the_first_of_two_chips_keeps_the_seconds_state() {
+    let party = Party::of("{Ada}{Grace}");
+    let mut t = mounted(party.field());
+    assert_eq!(tags(&mut t), ["Ada 1", "Grace 2"]);
+    party.controller.set_caret_byte_offset(3);
+    party.controller.backspace();
+    t.pump();
+    assert_eq!(tags(&mut t), ["Grace 2"]);
+    party.controller.set_caret_byte_offset(3);
+    party.controller.backspace();
+    assert!(party.controller.undo());
+    assert!(party.controller.undo());
+    t.pump();
+    assert_eq!(tags(&mut t), ["Ada 3", "Grace 2"]);
+    t.finish();
+}
+
+/// A chip is a node of its own under the field's, with its name in neither the field's name nor
+/// its value, where one character stands for it.
+#[test]
+fn a_chip_in_a_field_is_a_node_under_the_fields_node() {
+    for lines in [FieldLines::ONE, FieldLines::many(..)] {
+        let party = Party::of("to {Ada}, {Grace}");
+        let mut t = mounted(party.field().lines(lines));
+        let field = t.read(&find::role(Role::TextInput));
+        assert_eq!(field.name.as_deref(), Some(FIELD));
+        assert_eq!(field.value.as_deref(), Some("to \u{FFFC}, \u{FFFC}"));
+        let tree = t.snapshot();
+        let children = children_of(&tree, field.id).expect("the field is in the tree");
+        let chip = |node: &Node| -> Vec<Option<String>> {
+            let children = children_of(&tree, node.id).expect("it is in the tree");
+            let below = children.into_iter().map(|node| node.name.clone());
+            [node.name.clone()].into_iter().chain(below).collect()
+        };
+        let people: Vec<_> = children.into_iter().map(chip).collect();
+        assert_eq!(
+            people,
+            [["Ada 1", "Remove Ada"], ["Grace 2", "Remove Grace"]]
+                .map(|names| names.map(|name| Some(name.to_owned())).to_vec()),
+            "{lines:?}"
+        );
+        t.finish();
+    }
+}
+
+/// The mask of an obscured field covers a chip as one character, and its content is not asked for
+/// a child: what a chip shows would say what the mask hides.
+#[test]
+fn an_obscured_field_masks_a_placeholder_and_builds_no_child() {
+    let party = Party::of("a{Ada}b");
+    let mut t = mounted(party.field().obscure_text(true));
+    let mut frame = t.frame();
+    let shown =
+        frame.read_all::<RenderEditable, _>(|field: &RenderEditable| field.plain_text().to_owned());
+    assert_eq!(shown[0].1, "\u{2022}\u{2022}\u{2022}");
+    assert!(tags(&mut t).is_empty(), "nobody is named");
+    assert_eq!(party.kept.builds.get(), 0);
+
+    // Shown plain and masked again, over the same value.
+    t.replace_root(Constrain::loose(Size::new(600.0, 300.0)).child(party.field()));
+    t.pump();
+    assert_eq!(tags(&mut t), ["Ada 1"]);
+    t.finish();
+}
+
+/// A `Text` in a field's chip is no text of the area around the field: a selection over the field
+/// copies the texts beside it alone, and a pointer over the chip finds nothing of it to select,
+/// as over the field's own words.
+#[test]
+fn a_text_in_a_fields_chip_joins_no_selection_area() {
+    let party = Party::of("to {Ada}");
+    let content = Column::new((
+        Text::new("Above"),
+        SizedBox::new(300.0, 40.0).child(party.field()),
+        Text::new("Below"),
+    ));
+    let mut scene = Scene::over(content.boxed());
+    let (above, chip, below) = (
+        scene.index_of("Above"),
+        scene.index_of("Ada"),
+        scene.index_of("Below"),
+    );
+    let (from, to) = (scene.at(above, 0.0), scene.at(below, 1.0));
+    scene.drag(shifted(from, -2.0), shifted(to, 2.0));
+    assert_eq!(scene.selected().as_deref(), Some("Above\nBelow"));
+    assert_eq!(scene.painted(chip), None);
+
+    let on_chip = scene.at(chip, 0.5);
+    scene.clicks(on_chip, 2);
+    let selected = scene.selected().unwrap_or_default();
+    assert!(!selected.contains("Ada"), "{selected:?}");
+    assert_eq!(scene.painted(chip), None);
+    scene.t.finish();
+}
+
+/// A chip removed under a drag that selects across it, under a composition beside it and while
+/// its own button is held leaves the field at work.
+#[test]
+fn a_chip_removed_while_the_field_is_in_use_leaves_the_field_at_work() {
+    let party = Party::of("to {Ada} and");
+    let remove = |party: &Party| {
+        let value = party.controller.value();
+        let id = value.placeholders().next();
+        assert!(party.controller.remove_placeholder(id.expect("one").id()));
+    };
+    let mut t = mounted(party.field());
+
+    // A drag from the end across the chip, which goes on once the chip is gone.
+    let end = party.controller.text().len();
+    let [first, last] = carets(&mut t, [0, end]);
+    let at = |caret: Rect| LogicalPoint::new(caret.left(), caret.center().y);
+    let mouse = HeldPointer::mouse();
+    mouse.press(&mut t, at(last));
+    mouse.move_to(&mut t, at(first));
+    assert_eq!(party.controller.selection(), 0..end);
+    remove(&party);
+    t.pump();
+    assert_eq!(party.written(), "to  and");
+    mouse.move_to(&mut t, LogicalPoint::new(at(first).x + 1.0, at(first).y));
+    mouse.release(&mut t);
+    assert_eq!(
+        party.controller.selection(),
+        0..party.controller.text().len()
+    );
+
+    // The button of a chip that goes while it is held.
+    assert!(party.controller.undo());
+    t.pump();
+    let button = middle(t.rect(&find::button("Remove Ada")));
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, button);
+    remove(&party);
+    t.pump();
+    finger.release(&mut t);
+    t.pump();
+    assert_eq!(party.written(), "to  and");
+
+    // A composition beside the chip.
+    assert!(party.controller.undo());
+    t.pump();
+    party.controller.set_caret_byte_offset("to *".len() + 2);
+    t.compose("n", None);
+    assert_eq!(party.written(), "to *n and");
+    remove(&party);
+    t.pump();
+    t.commit_composition("ñ");
+    t.pump();
+    assert_eq!(
+        party.written(),
+        "to nñ and",
+        "an edit commits what was composed"
+    );
+    t.finish();
+}
+
+/// A content's `build` runs with the controller free: an edit it makes is the application's, and
+/// the field is built again from it.
+#[test]
+fn a_content_that_edits_the_controller_as_it_builds_shows_the_edit() {
+    let party = Party::of("to {Ada}");
+    let own = party.controller.clone();
+    let grace = party.person("Grace");
+    *party.kept.in_build.borrow_mut() = Some(Box::new(move || {
+        own.insert_placeholder(grace).expect("an id is left");
+    }));
+    let mut t = mounted(party.field());
+    t.pump();
+    assert_eq!(party.written(), "to **");
+    let field = t.read(&find::role(Role::TextInput));
+    assert_eq!(field.value.as_deref(), Some("to \u{FFFC}\u{FFFC}"));
+    let shown = tags(&mut t);
+    assert!(
+        shown[0].starts_with("Ada") && shown[1].starts_with("Grace"),
+        "{shown:?}"
+    );
+    t.finish();
+}
+
+/// A content whose `build` panics fails a build of the field and nothing else: the value is as it
+/// was, and the field shows it again with the next build that goes through.
+#[test]
+fn a_content_whose_build_panics_leaves_the_value_and_the_next_build() {
+    let party = Party::of("to {Ada}");
+    let mut t = mounted(party.field());
+    *party.kept.in_build.borrow_mut() = Some(Box::new(|| panic!("the content's build failed")));
+    party.controller.insert_str("x");
+    let pumped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.pump()));
+    let _: Result<(), ()> = pumped.map_err(flui_foundation::panic::discard_payload);
+    assert!(party.kept.in_build.borrow().is_none(), "it ran");
+    assert_eq!(party.written(), "to *x");
+    party.controller.insert_str("y");
+    t.pump();
+    let field = t.read(&find::role(Role::TextInput));
+    assert_eq!(field.value.as_deref(), Some("to \u{FFFC}xy"));
+    assert_eq!(tags(&mut t).len(), 1);
+    t.finish_unchecked("the failed build is the test's own");
+}

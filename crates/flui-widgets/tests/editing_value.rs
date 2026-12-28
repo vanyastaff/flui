@@ -1033,11 +1033,11 @@ fn a_selection_of_chips_alone_claims_no_primary_selection() {
 // A mounted field
 // ============================================================================
 
-/// A field shows a chip as the character that stands for it and builds no content: a frame, a caret
-/// step, a deletion and a screen reader's read each meet one character, which an obscured field masks
-/// as any other.
+/// A chip in a mounted field is one character to all that count: a screen reader's value, a caret
+/// step, an input method's write and a deletion, in a field of each kind. What the field shows for
+/// it is in `field_chips`.
 #[test]
-fn a_field_with_a_chip_shows_its_character() {
+fn a_chip_in_a_mounted_field_counts_as_one_character() {
     type Configure = fn(EditableText) -> EditableText;
     let fields: [(Role, Configure, String); 3] = [
         (Role::TextInput, |field| field, marked("a*b")),
@@ -1071,5 +1071,39 @@ fn a_field_with_a_chip_shows_its_character() {
         field.controller.backspace();
         field.harness.tick();
         assert_eq!(written(&field.controller), "ab", "{role:?}");
+    }
+}
+
+/// A field of one line drops the break an input method writes beside a chip, alone or among other
+/// text, and keeps the chip; one of many lines keeps both.
+#[test]
+fn a_break_an_input_method_writes_beside_a_chip_leaves_the_chip() {
+    type Write = (Range<usize>, &'static str);
+    let rows: [(&str, Write, &str, &str); 6] = [
+        ("a0b", (1..1, "\n"), "a0b", "a\n0b"),
+        ("a0b", (2..2, "\n"), "a0b", "a0\nb"),
+        ("a0b", (1..2, "\n*\r\n"), "a0b", "a\n0\nb"),
+        ("a0b", (1..2, "x\n*y"), "ax0yb", "ax\n0yb"),
+        ("01", (0..2, "*\n*"), "01", "0\n1"),
+        ("0", (0..1, "\n"), "", "\n"),
+    ];
+    for (before, (range, text), one, many) in rows {
+        for (lines, after) in [(FieldLines::ONE, one), (FieldLines::many(..), many)] {
+            let mut field = Field::configured(controller(before), |field| field.lines(lines));
+            let ids = |field: &Field| -> Vec<PlaceholderId> {
+                let value = field.controller.value();
+                value.placeholders().map(|chip| chip.id()).collect()
+            };
+            let had = ids(&field);
+            let (range, text) = (units(range.clone()), marked(text));
+            field.edit(move |session| {
+                session.replace(range, &text).expect("in range");
+            });
+            field.harness.tick();
+            let row = format!("{before:?} in {lines:?}");
+            assert_eq!(written(&field.controller), after, "{row}");
+            assert!(ids(&field).iter().all(|id| had.contains(id)), "{row}");
+            assert_eq!(field.platform_text(), marked(after), "{row}");
+        }
     }
 }

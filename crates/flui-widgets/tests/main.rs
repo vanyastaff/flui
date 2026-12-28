@@ -147,6 +147,8 @@ mod editable_text_platform_selection;
 mod editing_value;
 #[path = "equal_views.rs"]
 mod equal_views;
+#[path = "field_chips.rs"]
+mod field_chips;
 #[path = "filtered.rs"]
 mod filtered;
 #[path = "first_click.rs"]
