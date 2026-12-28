@@ -109,7 +109,8 @@ pub(super) struct RegisteredBlocker {
     pub(super) id: BlockerId,
     pub(super) predicate: Rc<RefCell<BlockerPredicate>>,
     pub(super) on_blocked: Rc<RefCell<Option<BlockerCallback>>>,
-    /// Enclosing page, if any: covered pages (`!page.is_current()`) are skipped.
+    /// Enclosing page or popup, if any: one another page covers is skipped, and one
+    /// under a popup is not.
     pub(super) page: Rc<RefCell<Option<PageHandle>>>,
     /// Whether this blocker sits inside a [`HiddenScope`] (e.g. a parked branch).
     pub(super) hidden: Rc<Cell<bool>>,
@@ -124,6 +125,15 @@ pub(super) struct RegisteredBlocker {
 /// [`BlockerDecision::Block`], the edit returns
 /// [`RouterError::Blocked`](super::RouterError::Blocked) (or refuses the pop)
 /// and each blocking widget's `on_blocked` callback runs outside all borrows.
+///
+/// It is for work a user would lose by an edit, one made under an open dialog
+/// included; a popup of a plain navigator around the `Router` covers it, as a
+/// page does. [`RouterHandle::recheck`](super::RouterHandle::recheck) does not
+/// ask it: an entry the guard no longer admits leaves. A page that only asks
+/// before a Back takes a [`PopScope`](crate::PopScope), which is asked first
+/// and holds no edit of a [`RouterHandle`](super::RouterHandle); who may enter
+/// an entry is [`Router::guard`](super::Router::guard)'s to say, asked last.
+///
 /// Each blocker unregisters automatically in `dispose`, leaving zero stale
 /// state across unmounts or hot reloads.
 pub struct NavigationBlocker<R: Routable> {
