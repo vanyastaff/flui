@@ -654,7 +654,7 @@ impl SealedSegment {
     /// Has its draws read no clip that holds them whole, joins its runs and shares their scissors, which
     /// nothing recorded after may name.
     pub(crate) fn join_runs(&mut self, order: &mut RunOrder) {
-        order.uncut_held_draws(&mut self.0);
+        order.name_what_cuts(&mut self.0);
         order.join(&mut self.0);
         order.gather_copies(&mut self.0);
         order.share_scissors(&mut self.0);
@@ -718,16 +718,16 @@ pub(crate) struct RecordedRun {
     /// from hold them; `None` for a run whose draws were recorded here,
     /// measured once the frame is recorded.
     pub(crate) ink: Option<PixelBox>,
-    /// Whether the clip holds each of its draws whole, so that none names a slot
-    /// though the chain is of the form [`ClipForm::Slot`](crate::record::clip_chain::ClipForm::Slot)
-    /// ([`DrawSegment::uncut_held_draws`]).
-    pub(crate) uncut: bool,
+    /// What cuts its draws: the form of [`Self::clip`] until [`SealedSegment::join_runs`], and from
+    /// then on, of a chain whose shapes hold a draw whole, what the others make
+    /// ([`DrawSegment::name_what_cuts`]).
+    pub(crate) form: crate::record::clip_chain::ClipForm,
 }
 
 impl RecordedRun {
     /// Whether the clip may leave a part of a pixel its draws cover.
     pub(crate) fn is_cut_smoothly(&self) -> bool {
-        !self.uncut && self.clip.has_antialias()
+        self.form != crate::record::clip_chain::ClipForm::Scissor && self.clip.has_antialias()
     }
 
     /// Takes `ink` into what the run may change, as draws are added to it:
@@ -1388,7 +1388,7 @@ impl DrawSegment {
                     single_coverage_steps: incoming_steps.min(SingleCoverage::MAX_STEPS_PER_PASS)
                         as u16,
                     ink,
-                    uncut: false,
+                    form: clip.form(),
                 },
             );
         }

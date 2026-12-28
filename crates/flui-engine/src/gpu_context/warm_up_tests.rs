@@ -399,6 +399,13 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
             .with_shared_edges(true)
             .with_blend_mode(BlendMode::Plus),
     );
+    // `Plus` is isolated on every device: a shape on pixels at one sample, a filled path in a
+    // gradient at four.
+    let plus = Paint::fill(Color::rgba(255, 0, 0, 128)).with_blend_mode(BlendMode::Plus);
+    canvas.draw_rect(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), &plus);
+    for gradient in gradients() {
+        canvas.draw_path(&path, &plus.clone().with_shader(gradient));
+    }
     let dst_stroke = Paint::stroke(Color::RED, 4.0)
         .with_shared_edges(true)
         .with_blend_mode(BlendMode::Dst);

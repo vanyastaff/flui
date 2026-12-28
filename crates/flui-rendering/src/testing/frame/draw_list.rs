@@ -1,7 +1,7 @@
 //! [`DrawList`]: the draw commands of a presented scene, owned, and the walk that places them.
 
 use flui_foundation::RenderId;
-use flui_foundation::geometry::Rect;
+use flui_foundation::geometry::{EdgeInsets, Rect};
 use flui_layer::SceneVersion;
 use flui_painting::styling::Color;
 use flui_painting::{DrawCommandBuf, DrawOp};
@@ -120,13 +120,14 @@ impl DrawList {
     }
 
     /// The colour of every command that draws in one, in paint order: a shape's paint, a
-    /// paragraph's and its shadow's colour, a shadow's, a fill of the canvas. A command that
+    /// paragraph's and its shadow's colour, a shadow's, a fill of the canvas,
+    /// the sides of a border (left, top, right, bottom). A command that
     /// draws an image or a texture, clips or saves has none.
     #[must_use]
     pub fn colors(&self) -> Vec<Color> {
         self.commands
             .iter()
-            .filter_map(|command| match &command.op {
+            .flat_map(|command| match &command.op {
                 DrawOp::Line { paint, .. }
                 | DrawOp::Rect { paint, .. }
                 | DrawOp::RRect { paint, .. }
@@ -138,13 +139,26 @@ impl DrawList {
                 | DrawOp::DRRect { paint, .. }
                 | DrawOp::Points { paint, .. }
                 | DrawOp::Vertices { paint, .. }
-                | DrawOp::Paint { paint } => Some(paint.color),
-                DrawOp::Paragraph { fill, .. } => fill.color(),
+                | DrawOp::Paint { paint } => vec![paint.color],
+                DrawOp::Paragraph { fill, .. } => fill.color().into_iter().collect(),
+                DrawOp::Border { band } => {
+                    let band = command.payload(*band);
+                    let EdgeInsets {
+                        top,
+                        right,
+                        bottom,
+                        left,
+                    } = band.widths;
+                    std::iter::zip([left, top, right, bottom], band.colors)
+                        .filter(|(width, _)| *width > 0.0)
+                        .map(|(_, color)| color)
+                        .collect()
+                }
                 DrawOp::ParagraphShadow { color, .. }
                 | DrawOp::Shadow { color, .. }
                 | DrawOp::BoxShadow { color, .. }
-                | DrawOp::Color { color, .. } => Some(*color),
-                _ => None,
+                | DrawOp::Color { color, .. } => vec![*color],
+                _ => Vec::new(),
             })
             .collect()
     }

@@ -14,7 +14,6 @@ mod border_radius;
 mod box_border;
 mod box_decoration_paint;
 mod box_shadow_paint;
-mod circle_ring;
 mod color;
 mod color_ramp;
 mod decoration;
