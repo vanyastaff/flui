@@ -11,6 +11,7 @@ use flui_layer::{
     PopupLayer, SceneBackground, SceneNodeId, SceneOp, SceneOwner, SceneWriter, TrackTime,
     TransformLayer, TransformTrack,
 };
+use flui_painting::paint::Clip;
 use flui_painting::styling::OpaqueColor;
 
 use crate::scene_damage::{SURFACE, chunk, place, publish};
@@ -305,7 +306,7 @@ pub(crate) fn a_page_follows_what_moves_it_from_the_window() {
         TransformTrack::translation(slide(), slide()),
     ));
     let corners = CornerTrack::new(AREA, slide());
-    let rounds = Effect::from(ClipRRectLayer::anti_alias(corners));
+    let rounds = Effect::from(ClipRRectLayer::new(corners, Clip::AntiAlias));
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let root = writer.current().root();

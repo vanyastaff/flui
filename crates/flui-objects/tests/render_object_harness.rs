@@ -31,7 +31,8 @@
 //! | `RenderAnimatedOpacity` | `harness_animated_opacity_*` | yes | yes | yes | yes | tick dirty-marking |
 //! | `RenderAnimatedBackdropBlur` | `harness_animated_backdrop_blur_*` | yes | yes | yes | yes | tick dirty-marking, track, group |
 //! | `RenderAnimatedBlur` | `harness_animated_blur_*` | yes | yes | yes | yes | tick dirty-marking, track |
-//! | `RenderAnimatedClip` | `harness_animated_clip_*` | yes | yes | yes | yes | tick dirty-marking, track, both shapes |
+//! | `RenderAnimatedClipRRect` | `harness_animated_clip_*` | yes | yes | yes | yes | tick dirty-marking, track |
+//! | `RenderAnimatedClipRSuperellipse` | `harness_animated_clip_*` | yes | yes | yes | yes | tick dirty-marking, track |
 //! | `RenderAnimatedTransform` | `harness_animated_transform_*` | yes | yes | yes | yes | tick dirty-marking, cached sample |
 //! | `RenderAnimatedAlign` | `harness_animated_align_*` | yes | yes | — | yes | tick relayout, queries, refused sample |
 //! | `RenderAnimatedInset` | `harness_animated_inset_*` | yes | yes | yes | yes | tick relayout, queries, shown clip |
@@ -350,6 +351,8 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderAnimatedOpacity",
     "RenderAnimatedBackdropBlur",
     "RenderAnimatedBlur",
+    "RenderAnimatedClipRRect",
+    "RenderAnimatedClipRSuperellipse",
     "RenderAnimatedTransform",
     "RenderAnimatedAlign",
     "RenderAnimatedInset",
@@ -5151,13 +5154,15 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
 /// the layer alone; a value that is not finite is not taken, and what the corners cut off is not
 /// hit unless the clip cuts nothing.
 fn harness_animated_clip_states_its_sample_and_its_track() {
-    use flui_foundation::geometry::{RRect, RSuperellipse};
     use flui_layer::{CubicBezier, CubicBezierTrack, LayerTree, TrackTime};
     use flui_objects::{AnimatedClipShape, RenderAnimatedClip};
     use flui_rendering::RenderUpdateImpact as Impact;
     use flui_rendering::testing::inspect::{clip_rrects_at, clip_superellipses_at};
 
-    fn check<S: AnimatedClipShape>(shown: fn(&LayerTree, TrackTime) -> Vec<S>) {
+    fn check<S: AnimatedClipShape>(
+        cut_by: fn(ProxyAnimation<f64>, Clip) -> RenderAnimatedClip<S>,
+        shown: fn(&LayerTree, TrackTime) -> Vec<S>,
+    ) {
         fn change<S: AnimatedClipShape>(
             run: &mut FrameRun,
             of: impl Fn(&mut RenderAnimatedClip<S>) -> Impact,
@@ -5179,7 +5184,7 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
             .bounds(flui_animation::ValueRange::try_new(-100.0, 100.0).expect("a range"))
             .build();
         controller.set_value(10.0).expect("no build is running");
-        let node = RenderAnimatedClip::<S>::new(animation_from(&controller), Clip::AntiAlias);
+        let node = cut_by(animation_from(&controller), Clip::AntiAlias);
         let mut run = RenderTester::mount(
             box_node(RenderFlex::row()).child(
                 box_node(Mounted::new(RenderRepaintBoundary)).child(
@@ -5260,8 +5265,8 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
         assert_eq!(change(&mut run, state(None)), layer);
         assert_eq!(shapes(&run, TrackTime::REST), [card(5.0)]);
     }
-    check::<RRect>(clip_rrects_at);
-    check::<RSuperellipse>(clip_superellipses_at);
+    check(RenderAnimatedClipRRect::new, clip_rrects_at);
+    check(RenderAnimatedClipRSuperellipse::new, clip_superellipses_at);
 }
 
 /// Glass follows its animation, or a track in its place until it rests, through paints of its
@@ -17430,7 +17435,8 @@ fn render_object_types_match_exports() {
     exported.retain(|name| {
         !matches!(
             *name,
-            "RenderClip"
+            "RenderAnimatedClip"
+                | "RenderClip"
                 | "RenderPhysicalClip"
                 | "RenderSliverClip"
                 | "RenderSliverFloatingExtentHeader"
