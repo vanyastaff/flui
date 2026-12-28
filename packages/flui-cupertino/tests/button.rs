@@ -9,6 +9,7 @@ use flui_cupertino::CupertinoButton;
 use flui_objects::RenderAnimatedOpacity;
 use flui_protocol::tree::outline;
 use flui_protocol::wire::{ActionName, Role};
+use flui_rendering::layout::Mounted;
 use flui_sdk::geometry::Size;
 use flui_sdk::view::SignalWriteExt;
 use flui_sdk::widgets::SizedBox;
@@ -159,10 +160,9 @@ fn exercise_button_fade_migration(releasing: bool) {
 /// The opacity the button's fade holds in the frame presented last.
 fn fade_opacity(t: &mut Tester) -> f64 {
     t.frame()
-        .read::<RenderAnimatedOpacity, f64>(
-            &find::role(Role::Button),
-            RenderAnimatedOpacity::opacity,
-        )
+        .read::<Mounted<RenderAnimatedOpacity>, f64>(&find::role(Role::Button), |fade| {
+            fade.configuration().opacity()
+        })
         .expect("the button fades through one render object")
 }
 
