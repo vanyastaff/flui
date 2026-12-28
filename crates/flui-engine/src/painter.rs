@@ -710,7 +710,7 @@ impl FramePainter {
     }
 
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn transient_scratch_bytes(&mut self) -> (usize, usize) {
+    pub(crate) fn transient_scratch_bytes(&self) -> (usize, usize) {
         self.resources.transient_scratch_bytes()
     }
 
