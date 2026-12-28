@@ -62,13 +62,17 @@ Chosen option: 1, because the scene already resolves a leader's transform and cl
 a watch only of the leaders a frame moved, and already carries the selection handles.
 
 §1 **The anchor.** `flui_widgets::TextAnchor` names one place in one text. It is minted in
-`create_state` and cloned into the text and into whatever follows it. It is a slot, not a link:
-each mounted text mints a `LayerLink` of its own and puts it in the slot when it mounts, and takes
-it out when it unmounts if the slot still holds it. Followers and observers go to the link the slot
-holds, and are told when it changes. So two texts that hold one anchor, as the two sides of a
-cross-fade do, never publish under one link: the text mounted last is the one followed, and the
-other's leader stands unread. An anchor given twice to one text marks the later place. An anchor no
-text holds has no geometry.
+`create_state` and cloned into the text and into whatever follows it. It holds claims, not one
+link: each text it is given to mints a `LayerLink` of its own and adds it when it mounts or when a
+rebuild gives it the anchor, and withdraws it when it unmounts or a rebuild takes the anchor away.
+The newest claim is the one followed. So two texts that hold one anchor, as the two sides of a
+cross-fade do, never publish under one link, and when the later text leaves, the earlier one that
+still stands is followed again. An anchor given twice to one text marks the later place. An anchor
+with no claim has no geometry.
+
+A claim changes while the tree is built or laid out, so it runs no listener there. It marks the
+render objects of the anchor's followers for paint, and they read the link when they paint, in the
+same frame. Its observers are told from the post-frame lane, when the frame's claims have settled.
 
 §2 **What it marks.** `Text`, `EditableText` and `TextField` take
 `.anchor(&TextAnchor, AnchoredText)`, any number of times:
@@ -86,11 +90,12 @@ pub enum AnchoredText {
 An end inside a grapheme moves to its start, as a selection's end does, and one past the text is
 clamped. An empty range publishes nothing: a caret is asked for by name.
 
-The bytes are those of the text the application holds. For a field that is the controller's
-committed value: what an input method composes and what an obscured field shows instead are not in
-it, so the field maps the offsets through both where it maps its own caret. The anchor does not
-follow an edit. The owner of the value passes the new range with the new text; until it does, the
-old range stands, clamped.
+The bytes are those of the text the controller holds (`TextEditingController::text`), what an input
+method composes included: the same offsets its caret and selection are given in, so an anchor at the
+controller's caret needs no conversion. An obscured field maps them through its mask, where it maps
+its caret. The anchor does not follow an edit. The owner of the value passes the new range with the
+new text; until it does, the old range stands, clamped. An owner that anchors a word after the caret
+listens to the controller, which tells it of a composition, and not to `on_changed`, which does not.
 
 §3 **One box, its two ends and its fragments.** The leader's rectangle is the smallest one over
 every box of the range. A range on several lines, or one that mixed directions split, has several
@@ -100,23 +105,27 @@ boxes, and the rectangle covers glyphs that are not in the range. So the leader 
 /// In the leader's own space.
 pub struct LeaderParts {
     /// The caret before the first grapheme of the range in reading order.
-    pub start: Rect<f64>,
+    pub start: TextEdge, // a caret's rectangle and the `TextDirection` of its run
     /// The caret after its last one.
-    pub end: Rect<f64>,
+    pub end: TextEdge,
     /// One box per stretch of one direction on one line, in visual order line by line.
     pub fragments: Box<[TextFragment]>, // a rectangle and its `TextDirection`
 }
 ```
 
-`LeaderLayer` holds `Option<Arc<LeaderParts>>`, `None` for every leader that is not a range. A
-follower aligns within one part, chosen by `FollowerLayer`'s new
-`#[non_exhaustive] enum LeaderPart { Whole, Start, End }`. The ends are carets and not fragments
-because the first box from the left is not where a right-to-left range starts: the marker at the end
-of a wrapped sentence stands after its last word in either direction.
+`LeaderLayer` holds `Option<Arc<LeaderParts>>`, `None` for every leader that is not a range, a
+`Caret` among them. A follower aligns within one part, chosen by `FollowerLayer`'s new
+`#[non_exhaustive] enum LeaderPart { Whole, Start, End }`; on a leader without parts each of them is
+the whole rectangle. The ends are carets and not fragments because the first box from the left is
+not where a right-to-left range starts. They carry a direction because the side that is free of the
+text follows from it: past the end of a Latin range is to its right, past the end of an Arabic one to
+its left.
 
 §4 **Following.** `TextFollower::new(&TextAnchor, child)` is the public widget over
 `RenderFollowerLayer`, for a marker in an `Overlay`: `.part(LeaderPart)`,
-`.leader_point(Alignment)`, `.child_point(Alignment)`, `.offset(…)`, and `.escapes_clips()`. The
+`.leader_point(…)`, `.child_point(…)`, `.offset(…)`, and `.escapes_clips()`. Its points are
+`AlignmentDirectional`, and at `Start` and `End` they and the offset are resolved by the direction
+of that end, so one setting puts a marker after the last word in either script. The
 child turns and scales with the text. By default it is hidden, and takes no pointer, while the clips
 on the text's chain hide the point it hangs from, and it is hidden while the anchor has no geometry.
 A scroll, a new alignment and a transform above the text move it at composite time and rebuild
@@ -139,8 +148,8 @@ this record.
 pub struct TextAnchorGeometry {
     /// The rectangle over the whole range, in the leader's own space.
     pub bounds: Rect<f64>,
-    /// Its ends and its boxes, in the same space.
-    pub parts: Arc<LeaderParts>,
+    /// Its ends and its boxes, in the same space; `None` for a caret.
+    pub parts: Option<Arc<LeaderParts>>,
     /// The map from that space into the window; `None` where a transform or a clip above
     /// the text gives it no place there, as a perspective behind the eye does.
     pub to_window: Option<Matrix4>,
@@ -156,8 +165,9 @@ It reads a `LeaderWatch`. The callback runs from the post-frame lane with no bor
   breaks elsewhere inside the same rectangle is a change;
 - with `None` when the range is no longer drawn: the text left the scene, as a row does past its
   list's cache, or `max_lines` or an ellipsis cut the whole range;
-- again after a rebuild that names another anchor, or a text that takes the slot: the observer
-  moves its watch to the other link.
+- again after a rebuild that names another anchor, or a change of the claim followed: the observer
+  moves its watch in the post-frame lane, once the version that holds the new leader is applied, so a
+  text replaced or moved to another parent in one frame is one report and no `None` between.
 
 It may write signals, and what it changes is built in the next frame. A callback whose write leaves
 the text where it is hears nothing more, and no frame is asked for. One that moves its own text each
@@ -208,13 +218,14 @@ Each row is a test the change that builds the section brings.
 
 | Decision | What holds it |
 |----------|---------------|
-| §1, one text read | a cross-fade of two texts with one anchor: the follower stands by the later one, and no debug assertion fires; an anchor twice on one text; a text unmounted, replaced and reparented |
+| §1, one text read | a cross-fade of two texts with one anchor: the follower stands by the later one, and by the earlier again once the later leaves; no debug assertion fires; an anchor twice on one text; an anchor given to and taken from a mounted text |
+| §1, no lost frame | a text replaced, and one reparented, in one frame: the follower is drawn in that frame, and the observer hears no `None` |
 | §2, clamping and graphemes | rows over an emoji sequence, an end past the text and an empty range |
-| §2, a field's text | a range after the caret while an input method composes, and one in an obscured field, stand on their own glyphs |
-| §3, ends and fragments | a wrapped range; an Arabic range with a number; a Latin range with a Hebrew tail; each compared with the drawn glyphs |
+| §2, a field's text | the controller's own caret anchored while an input method composes, and a range in an obscured field, stand where the field draws them |
+| §3, ends and fragments | a wrapped range; an Arabic range with a number; a Latin range with a Hebrew tail; for each the drawn glyphs against the parts, and a marker at `End` that covers none of them |
 | §4, no build | `Frame::report` of a scroll and of a new alignment: no element above the text's own is built |
-| §4, turned, scaled and clipped texts | rows of `flui-layer`'s `follower_resolution` for each `LeaderPart`, the oracle and the `Hide` test included |
-| §5, delivery | an observer mounted after its text hears once; `None` on a cut range; another anchor; the same rectangle with other fragments |
+| §4, turned, scaled and clipped texts | rows of `flui-layer`'s `follower_resolution` for each `LeaderPart`, on a leader with parts and on one without, the oracle and the `Hide` test included |
+| §5, delivery | an observer mounted after its text hears once; `None` on a cut range; another anchor; the same rectangle with other fragments; a `Caret` |
 | §5, convergence | a scenario whose callback writes the place to a signal settles; a frame that moves nothing calls nothing |
 | §6, the field's scroll | a scroll inside a field of many lines moves the follower and computes no box |
 | §6, no allocation | a row of the warm-frame allocation tests: a colour change over an anchored range |
