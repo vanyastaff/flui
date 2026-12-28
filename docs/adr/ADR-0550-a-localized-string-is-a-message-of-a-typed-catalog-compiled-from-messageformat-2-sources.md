@@ -51,7 +51,8 @@ one trait in `flui-widgets`. The facts below are read at `c2a068059`.
 | An application's languages are a compile-time fact of every crate in its build: `flui` writes `[app] languages` of `flui.toml` into the project's `[env]` as `FLUI_APP_LANGUAGES`, each tag in one spelling (`zh-Hant-HK`), and `flui-runtime`, a dependency of the application, already reads it with `option_env!`. The runtime parses the list with `Locale`'s parser, which also takes another case and `_`, and ignores the whole list when one entry fails | `crates/flui-runtime/src/ui_runtime/application_locales.rs:16`, `:21`, `crates/flui-cli/src/config.rs:593`, `:634`, `crates/flui-cli/src/languages.rs:42` |
 | `Locale` respells three deprecated language codes and six region codes when it parses a tag, through two private functions that are not `const` | `crates/flui-platform/src/preferences/locale.rs:23`, `:32` |
 | `flui run` watches the library's sources, the manifest, the build script, `.cargo` and the lock file, so a directory `l10n/` beside `src/` is not watched. Once watched, a changed file the build read that the tool does not parse takes a restart, which retires the application, where it lies under the library's sources or beside the manifest (ADR-0393 §2's row), and a process restart where it lies elsewhere in the package: `changes` tests `outside` first, and `l10n/en.toml` is outside. A `static` a reloadable crate spells is warned of once | `crates/flui-cli/src/commands/run/image_session.rs:758`, `:418`, `:436`, `crates/flui-cli/src/commands/run/placement.rs:246`, ADR-0393 §2, ADR-0394 §5, `crates/flui-cli/src/commands/run/statics.rs:4` |
-| The locale `Localizations` is given does not carry the user's region. Resolution returns the preferred locale only on an exact match and the supported entry on a language match: `ar` for a user of `ar-EG` where the application declares `ar`, `en-US` for a user of `en-IN` or `de-DE` where it declares nothing. No `rg` arrives in its place: each host drops a formats region equal to the first preferred locale's region (Windows, Apple and Linux all through `region_override`), and Android and the web report none. So the user's formats region is the override or the first preferred locale's region, and a host that spells the first language without a region (`LANGUAGE=de:en`) sends it as the override | `crates/flui-widgets/src/localization/locale_resolution.rs:122`, `:153`, `crates/flui-widgets/src/app/widgets_app.rs:290`, `crates/flui-native/src/preferences/regional.rs:144`, `:183`, `windows/regional.rs:47`, `apple/regional.rs:58`, `locales.rs:45`, ADR-0173 ("Resolution returns a supported resource locale"), ADR-0278 §3 |
+| The locale `Localizations` is given does not carry the user's region. Resolution returns the preferred locale only on an exact match and the supported entry on a language match: `ar` for a user of `ar-EG` where the application declares `ar`, `en-US` for a user of `en-IN` or `de-DE` where it declares nothing. No `rg` arrives in its place: each host drops a formats region equal to the first preferred locale's region (Windows, Apple and Linux all through `region_override`), and Android and the web report none. So the user's formats region is the override or the first preferred locale's region (Linux's numbers aside, next row), and a host that spells the first language without a region (`LANGUAGE=de:en`) sends it as the override | `crates/flui-widgets/src/localization/locale_resolution.rs:122`, `:153`, `crates/flui-widgets/src/app/widgets_app.rs:290`, `crates/flui-native/src/preferences/regional.rs:144`, `:183`, `windows/regional.rs:47`, `apple/regional.rs:58`, `locales.rs:45`, ADR-0173 ("Resolution returns a supported resource locale"), ADR-0278 §3 |
+| Linux sets formats by category. The host takes the override from `LC_TIME` (`LC_ALL`, then `LC_TIME`, then `LANG`), as ADR-0278 §3 decides for the week and the clock, and reads no `LC_NUMERIC`. So under `LANG=en_US.UTF-8 LC_TIME=en_DK.UTF-8`, a common way to get ISO dates, or KDE Plasma's formats "Numbers: United States" beside "Time: Denmark", the override is `DK`, and `en-DK` writes 1.234.567 where glibc and every other program of that user write `LC_NUMERIC`'s 1,234,567. Windows and Apple report one formats region for dates and numbers alike | `crates/flui-native/src/preferences/regional.rs:171`, `:182`, `linux.rs:195`, ADR-0278 §3 (its Linux row); the run in More information |
 | `RegionalFormats::apply_to` allocates on every call: a `Vec` and a `String` for each key, then the tag's subtags collected and the tag cloned or written again. Parsing a tag with two keywords into ICU4X's locale allocates once more | `crates/flui-platform/src/preferences/regional.rs:340`, `crates/flui-platform/src/preferences/locale.rs:197`; the run in More information |
 | "Catalog" already names the widget catalog in `flui-widgets`, and two test modules carry it | `crates/flui-widgets/src/lib.rs:3`, `crates/flui-widgets/tests/main.rs:24` |
 | `RegionalFormats` is `Clone` and not `Copy`, since `NumberingSystem` is a `Box<str>` of three to eight bytes; `MediaQuery::regional_formats_of` clones it | `crates/flui-platform/src/preferences/regional.rs:163`, `:253`, `crates/flui-view/src/environment/media_query.rs:387` |
@@ -151,25 +152,31 @@ language data the macro repeats from `flui-platform`, and it repeats them for th
 its error alone: `checked` (§4) asks `Locale::is_preferred_tag` the same question in the
 `const`, so a tag the macro let through against `Locale` still stops the build.
 
-A key is `[a-z][a-z0-9_]*` and no Rust keyword, strict or reserved, since it becomes an item's
-name. A TOML literal string does no escaping, so a message is written as the specification
-writes it; a comment is a note to the translator. `taplo` formats the files in the `checks` job
-as it does every other TOML file.
+A key is `[a-z][a-z0-9_]*` and no Rust keyword of any edition, strict or reserved (`gen`
+included), since it becomes an item's name. A TOML literal string does no escaping, so a
+message is written as the specification writes it; a comment is a note to the translator.
+`taplo` formats the files in the `checks` job as it does every other TOML file.
 
 The compiler accepts a stated profile of the LDML 48.2 syntax: simple and complex messages,
 `.input`, `.local`, `.match` over at most four selectors and 64 variants, at most eight
 arguments, and two functions. `:string` takes no option. `:integer` takes `select` (`plural`,
 which is its default, `ordinal`, `exact`) and `useGrouping` (`auto`, `always`, `never`, `min2`:
 the four grouping strategies of `icu_decimal`). A variable with no annotation and no
-declaration is a string. Two limits keep Unicode normalization out of the build and out of the
-walk:
+declaration is a string. Three limits narrow it. The first two keep Unicode normalization out of
+the build and out of the walk, and the third ties every number to an argument:
 
 - A selector is an `:integer`. The specification compares a `:string` selector with its keys in
   Normalization Form C (`spec/functions/string.md`; `test/tests/functions/string.json`, ":string
   normalizes the comparison value"), which would put a normalizer and a buffer in the walk.
-- A variable's name is `[a-z][a-z0-9_]*`, the form of the parameter it becomes, and a key of a
-  `.match` is a category name or an integer. The specification compares names and keys as if
+- A variable's name is `[a-z][a-z0-9_]*` and, as a key, no Rust keyword of any edition, strict
+  or reserved: it becomes a parameter of the accessor (§2) and a name in the shape of §7, and
+  `$type` or `$self` would fail inside the expansion, `self` even as a raw identifier. A key of
+  a `.match` is a category name or an integer. The specification compares names and keys as if
   normalized (`spec/syntax.md`); on these forms the comparison is of bytes.
+- The operand of `:integer` is a variable: an argument, which the annotation makes an `Integer`
+  (§2), or a `.local` whose own operand is one. A literal operand (`{|5| :integer}`,
+  `.local $n = {|1| :integer}`) is refused, so a message writes a number exactly where its
+  argument list holds an `Integer`, which is what `Arguments::HAS_INTEGER` (§5) states.
 
 Markup, the `u:` options, every other option of the two functions (`signDisplay`,
 `minimumIntegerDigits` and `maximumSignificantDigits` of `:integer` among them), another value
@@ -350,22 +357,37 @@ position:
 A selector with `select=exact` has integer keys and `*`, and no category.
 
 **The plural categories** are a table in `flui-macros`, one row for each locale CLDR gives a rule
-of its own (`pt-PT` is one). A file's row is its tag's or else its language's, and a language
-without a row has `other` alone, as in CLDR. `flui-macros` does not link `icu_plurals` for it,
-since that would put the ICU4X cohort and its data on the host's path of every crate (the last
-driver).
+of its own: a language, or one of the two locales of ICU4X 2.4.0's data that are more than a
+language, `pt-PT` (cardinals) and `kok-Latn` (cardinals and ordinals). A file's row is the row of
+its plural locale (below), and a language without a row has `other` alone, as in CLDR.
+`flui-macros` does not link `icu_plurals` for it, since that would put the ICU4X cohort and its
+data on the host's path of every crate (the last driver).
 
 **A pack selects with the rules of its row.** One function of `flui-macros`, `plural_locale(tag)`,
-gives the locale of a file's row: the tag where the table has a row for it, else its language
-(`pt-PT` for `pt-PT.toml`, `sr` for `sr-Latn.toml` and `sr-ME.toml`, `hi` for `hi-Latn.toml`).
+gives the locale of a file's row. It is the first of these that has a row: the tag; its language
+and script, where the tag has both a script and a region; its language and region; the parent
+CLDR gives its language and region, where the table lists one; its language. The table lists the
+`parentLocales` of CLDR that reach a row, as ICU4X's fallback data holds them; in the data FLUI
+takes (2.4.0) they are the eleven children of `pt-PT`: `pt-AO`, `pt-CH`, `pt-CV`, `pt-FR`,
+`pt-GQ`, `pt-GW`, `pt-LU`, `pt-MO`, `pt-MZ`, `pt-ST` and `pt-TL`. So `plural_locale` gives
+`pt-PT` for `pt-PT.toml`, `pt-Latn-PT.toml`, `pt-AO.toml` and `pt-Latn-AO.toml`, `kok-Latn` for
+`kok-Latn-IN.toml`, `pt` for `pt-BR.toml`, `sr` for `sr-Latn.toml` and `sr-ME.toml`, and `hi`
+for `hi-Latn.toml`. The order is ICU4X's: the chain of `pt-AO` is `pt-AO`, `pt-PT`, `pt`, and
+`pt-PT` selects `other` for 0 where `pt` selects `one`, so a `pt-AO` pack that took its
+language's row would write "0 ficheiro" beside a `pt-PT` pack that writes "0 ficheiros".
+
 The macro writes that locale into the pack beside its tag (§4), and the run time builds the
-pack's `PluralRules` from that locale's language and region and from nothing else (§6). So the
-rules that select are the rules the file was checked against. The pack's own tag would not give
-them: ICU4X's chain does not fall back from a script that is not the language's default to the
-language, so `sr-Latn`, `bs-Cyrl`, `uz-Cyrl`, `az-Cyrl` and `pa-Arab` get the root's rule, which
-selects `other` for every integer; a region can do the same (`sr-ME`, `pa-PK`, `uz-AF`,
-`kk-CN`); and `hi-Latn`'s chain passes `en-IN`, whose ordinals are English (More information has
-the run).
+pack's `PluralRules` from that locale's language, script and region and from nothing else (§6):
+`kok-Latn` keeps its script, which ICU4X's data keys its row by. So the rules that select are the
+rules the file was checked against. The pack's own tag would not always give them: ICU4X's chain
+does not fall back from a script that is not the language's default to the language, so
+`sr-Latn`, `bs-Cyrl`, `uz-Cyrl`, `az-Cyrl` and `pa-Arab` get the root's rule, which selects
+`other` for every integer; a region can do the same (`sr-ME`, `pa-PK`, `uz-AF`, `kk-CN`); and
+`hi-Latn`'s chain passes `en-IN`, whose ordinals are English. For these the record decides the
+language's row on both sides. For every other tag, the rules ICU4X builds from the tag select
+as the rules of the row `plural_locale` gives, integer by integer, and a test holds that
+(`a_tag_selects_with_the_row_its_own_chain_reaches`, Confirmation; More information has the
+run).
 
 A row holds two sets for cardinals and two for ordinals: the categories a file must cover and the
 categories it may name. Both are the categories ICU4X's rule gives some integer, and they differ
@@ -417,7 +439,8 @@ const DE: PackTables = PackTables { /* literals */ }.checked(&SHAPE);   // #[doc
 
 `checked` panics, which stops the build of the crate that invoked the macro, unless all of these
 hold: the format number the macro wrote is the reader's; the tag is in the grammar of §1
-(`Locale::is_preferred_tag`); the plural locale is the tag or the tag's first subtag; every
+(`Locale::is_preferred_tag`); the plural locale is a tag of that grammar whose first subtag is
+the tag's (`pt-PT` for `pt-AO`, `kok-Latn` for `kok-Latn-IN`, `sr` for `sr-Latn`); every
 entry and every text run is a range of the text on character boundaries; every program holds
 known operations whose extents stay inside the programs; every argument slot is below its
 message's arity, and its operation agrees with the kind the catalog (`SHAPE`) gives that
@@ -529,7 +552,10 @@ message with an integer argument through `resolve`, and every reader that called
 of those rebuilds resolves each message with `Message::resolve` or `Localized::resolve`, which
 register the two fields only where the argument list holds an `Integer`: `Arguments` has the
 associated `const HAS_INTEGER: bool`, which the implementation for each tuple of `Integer` and
-`&str` states, and a `Localized` holds a message without arguments. `Messages::of` keeps what
+`&str` states, and a `Localized` holds a message without arguments. The two agree because §1
+refuses a literal operand of `:integer`: a message writes a number only through an `Integer`
+argument, so a message whose arguments hold none, `()` included, writes no digit a change of
+the formats could alter. `Messages::of` keeps what
 it read: the formats by value, since `RegionalFormats` becomes `Copy` (`NumberingSystem` keeps
 its three to eight bytes inline, Migration), and the preferred locales as the `Arc` the field
 holds. The read allocates nothing whatever the user set. With no `MediaQuery` above the reader
@@ -628,15 +654,21 @@ arguments as a slice.
   declares `ar`, and `en-US` for a user of `en-IN` or `de-DE` where it declares nothing. Its
   region says which resources matched. The user's region is not in the formats either, where it
   is the first preferred locale's region (Context). One function of `flui-platform` gives it
-  back:
+  back, and the formats gain the one field a host needs to say where numbers differ from the
+  rest:
 
   ```rust
   impl RegionalFormats {
-      /// The region whose formats the user reads, in any language: the override where the
-      /// host reported one, or else the region of the first of `preferred`. Only where
-      /// neither names a region, the region of the first of `preferred` that is of
-      /// `language` (`Locale::same_language`) and names one.
-      pub fn formats_region(&self, language: &str, preferred: &[Locale])
+      /// The region whose numbers the user reads, where the host sets numbers apart from the
+      /// region override (Linux's `LC_NUMERIC`). No `u` key carries it, so `apply_to` leaves
+      /// it out; `is_empty`, the parts and both recordings carry it.
+      pub const fn numeric_region(&self) -> Option<RegionOverride>;
+      pub const fn with_numeric_region(self, value: RegionOverride) -> Self;
+      /// The region whose number formats the user reads, in any language: the numeric
+      /// region where the host reported one, else the override, else the region of the
+      /// first of `preferred`. Only where none of these names a region, the region of the
+      /// first of `preferred` that is of `language` (`Locale::same_language`) and names one.
+      pub fn number_region(&self, language: &str, preferred: &[Locale])
           -> Option<RegionOverride>;
   }
   impl Locale {
@@ -645,9 +677,22 @@ arguments as a slice.
   }
   ```
 
-  The first two steps rebuild the host's formats region before any language is compared: a host
-  drops the formats region only where it equals the first preferred locale's region
-  (`region_override`, `crates/flui-native/src/preferences/regional.rs:144`), so the region is
+  **What the Linux host reports.** POSIX sets numbers apart from dates (Context), and the
+  override keeps ADR-0278 §3's meaning there: `LC_TIME`'s region, for the week and the clock.
+  `from_posix_environment` (`crates/flui-native/src/preferences/regional.rs:171`) also reads the
+  region of `LC_NUMERIC` (`LC_ALL`, then `LC_NUMERIC`, then `LANG`, as the other categories) and
+  reports it as the numeric region where it differs from the region the override and the first
+  preferred locale give: `LC_TIME`'s region where that names one, else the first preferred
+  locale's. `LANG=de_DE.UTF-8` alone reports neither. `LANG=en_US.UTF-8 LC_TIME=en_DK.UTF-8`
+  reports the override `DK` and the numeric region `US`, so an English number writes 1,234,567
+  as the user's other programs do, and the week stays Denmark's. `LC_NUMERIC=de_DE.UTF-8` under
+  `LANG=en_US.UTF-8` reports the numeric region `DE` and writes 1.234.567. A `LC_NUMERIC`
+  without a region (`C`, `POSIX`) reports none. Windows, Apple, Android and the web report no
+  numeric region: their one formats region is the region of numbers too.
+
+  The second and third steps rebuild the host's formats region before any language is
+  compared: a host drops the formats region only where it equals the first preferred locale's
+  region (`region_override`, `crates/flui-native/src/preferences/regional.rs:144`), so the region is
   in the override or in the first preferred locale, whatever language a message is in. A reader
   of English with India's formats gets `IN` where the host reports `en-US` and the override
   (Windows) and where it reports `en-IN` and none (macOS, Android, a browser). A reader of
@@ -656,7 +701,7 @@ arguments as a slice.
   `DE` (`LANGUAGE=de:en`, macOS with `de` first). Both write `en-DE`, 1.234.567, so how a host
   spells the first language does not change the number. A fallback in another language and a
   nested scope read the same region: with `de-CH, en-US` preferred, and with `de, en-US` and the
-  override `CH`, an English fallback writes `en-CH`. The third step serves a user whose setting
+  override `CH`, an English fallback writes `en-CH`. The last step serves a user whose setting
   names no region, as a browser's list `de, en-IN` does: an English message takes `IN` from the
   list's English entry and a German one keeps its locale's own region.
 
@@ -680,7 +725,7 @@ arguments as a slice.
   compiled data lacks writes the locale's own digits.
 - **An application's keywords win.** A `-u-nu-` or `-u-rg-` keyword on the locale an
   application gives a `Localizations` stands in place of the reader's numbering system or of
-  `formats_region`'s answer in that scope, as ADR-0278 §1 has it for `apply_to` ("A key the
+  `number_region`'s answer in that scope, as ADR-0278 §1 has it for `apply_to` ("A key the
   locale already carries keeps its value"). The scope reads the two with
   `Locale::unicode_keyword` when its state is made. An application that fixes the formats of a
   locale it shows therefore writes them, `de-CH-u-rg-chzzzz`: the region subtag alone does not,
@@ -693,10 +738,10 @@ arguments as a slice.
   or parsed and `RegionalFormats::apply_to` is not called: it allocates on every call
   (Context) and cannot carry a region the host dropped. A subtag ICU4X's type refuses is left
   out, and a refused language gives the root locale. `PluralRules` are built from parts too,
-  from the plural locale's language and region (below).
+  from the plural locale's language, script and region (below).
 - **The formatters** are kept in the scope's state under every input of the rules above,
   compared by value: the formatting locale's language, script and own region, the region
-  and the numbering system in force (the application's keyword, or else `formats_region`'s
+  and the numbering system in force (the application's keyword, or else `number_region`'s
   answer and the reader's system), and the grouping strategy. A hit builds nothing. A miss
   walks the two chains of the region rule and builds the formatter; `icu_decimal` takes the
   grouping strategy at construction, so each strategy a message names has its formatter. A
@@ -709,12 +754,12 @@ arguments as a slice.
 - **Plural and ordinal categories** follow the translation: a message resolved from the `en` pack
   under a Japanese scope selects with English rules. The rules are those of the pack's plural
   locale (§3), never of its tag or of the scope's locale: the scope builds `PluralRules` from a
-  `LanguageIdentifier` of that locale's language and region on its first use and keeps it, so an
-  `sr-Latn` pack selects with Serbian's `one`, `few` and `other` where its tag would give the
-  root's `other` alone. `message-format` shipped the other rule and corrected it
-  in 0.2.0, where "an English fallback for a Japanese request now says `1 item` instead of
-  `1 items`" (its `CHANGELOG.md`); Flutter's generator had the same defect
-  (`flutter/flutter#53759`).
+  `LanguageIdentifier` of that locale's language, script and region on its first use and keeps
+  it, so an `sr-Latn` pack selects with Serbian's `one`, `few` and `other` where its tag would
+  give the root's `other` alone, and a `pt-AO` pack selects `other` for 0 with `pt-PT`'s rule.
+  `message-format` shipped the other rule and corrected it in 0.2.0, where "an English fallback
+  for a Japanese request now says `1 item` instead of `1 items`" (its `CHANGELOG.md`); Flutter's
+  generator had the same defect (`flutter/flutter#53759`).
 - **Direction inside a message.** A message's direction is its pack's locale's
   (`Locale::is_rtl`). A formatted value, a number or a string, is left to right when it holds no
   bidi control (U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) and no code point of U+0590
@@ -925,7 +970,8 @@ not the directory.
   compares two chains and falls back to the locale's own region.
 - **No preferred locale and no override** (no `MediaQuery` above the reader, a host that
   reported nothing, a first locale without a region and no locale of the message's language
-  with one): `formats_region` gives none and the formatting locale keeps its own region.
+  with one, and no numeric region): `number_region` gives none and the formatting locale keeps
+  its own region.
 - **A numbering system the data lacks** (`formats.numbering()` is any three to eight letters or
   digits) writes the locale's own digits.
 - **A locale ICU4X cannot take** (a private-use or grandfathered tag, whose language its subtag
@@ -965,8 +1011,10 @@ not the directory.
 | First read of a catalog in a scope | 1 allocation, the table at 8 bytes a message, for each of the scope's first eight catalogs: the map of tables has room for eight keys from the start (§5) | the same test |
 | Two catalogs named `Messages` in two modules of one crate, read in turn | each has its table, and the second read of each allocates nothing | `messages::two_catalogs_of_one_name_have_a_table_each` |
 | Format `tab_position(2, 4)`, after the scope's first number, under a `MediaQuery` whose formats set `nu` and whose preferred locales name a region | 1 allocation, the output; 2 `depend_on` | `messages::a_formatted_message_allocates_its_output_alone` |
+| What a reader depends on, by how it resolves | `actions_for("Alice")` through `Message::resolve`: 1 `depend_on`, the scope; `Messages::of` in a reader that then shows `BACK` alone: 2, the scope and the one `depend_on_fields` call; `tab_position(2, 4)` through `resolve`: 2 | `messages::a_reader_depends_on_the_formats_only_where_it_can_write_a_number` |
+| A change of the user's numbering system (`nu`) under one scope | a reader of `tab_position` through `resolve` and a reader that called `Messages::of` build again; a reader of `actions_for` through `resolve` and one of `BACK` through `resolve` do not | `messages::a_numbering_change_rebuilds_the_readers_of_numbers_alone` |
 | Format the same message with no `Localizations` above the reader, under the same `MediaQuery` | 1 allocation, the output: the formatter and the rules are built from parts for the call | `messages::a_message_resolves_from_its_source_with_no_localizations_above` |
-| A number for the user's region, through `WidgetsApp` and a `MediaQuery` with empty formats | 1234567 is ١٬٢٣٤٬٥٦٧ with supported `ar` and preferred `ar-EG`; 12,34,567 with supported `en` and preferred `en-IN`, and with nothing supported or declared (the scope is `en-US`) and preferred `en-IN`; 1'234'567 with supported `de` and preferred `de-CH`; 1,234,567 with supported `es` and preferred `es-MX`. With preferred `en-US` and the override `IN` it is 12,34,567 again: the two forms a host reports give one answer. With nothing supported or declared (the scope is `en-US`) it is 1.234.567 with preferred `de-DE` and no override, and with preferred `de, en` and the override `DE`. Under a `de` scope an English fallback writes 1'234'567 with preferred `de-CH, en-US`, and with preferred `de, en-US` and the override `CH`. With the browser list `de, en-IN` and no override, a message of the `en` source under the `en-US` scope writes 12,34,567, where a rule without the third step writes 1,234,567. A nested `Localizations` of `ar-EG` under preferred `en-US` writes 1,234,567 and one of `ar-EG-u-rg-egzzzz` ١٬٢٣٤٬٥٦٧; one of `de-CH` under preferred `de-DE` writes 1.234.567, and of `de-CH-u-rg-chzzzz` 1'234'567 | `messages::a_number_is_written_for_the_users_region_through_the_application`; `flui-platform` `preferences_contract`: `the_formats_region_is_the_override_or_the_first_preferred_locales`; `flui-native` `the_formats_region_is_the_hosts_in_every_language` (for each formats region, each first language and a second language, `region_override` and then `formats_region` give the formats region back) |
+| A number for the user's region, through `WidgetsApp` and a `MediaQuery` with empty formats | 1234567 is ١٬٢٣٤٬٥٦٧ with supported `ar` and preferred `ar-EG`; 12,34,567 with supported `en` and preferred `en-IN`, and with nothing supported or declared (the scope is `en-US`) and preferred `en-IN`; 1'234'567 with supported `de` and preferred `de-CH`; 1,234,567 with supported `es` and preferred `es-MX`. With preferred `en-US` and the override `IN` it is 12,34,567 again: the two forms a host reports give one answer. With nothing supported or declared (the scope is `en-US`) it is 1.234.567 with preferred `de-DE` and no override, and with preferred `de, en` and the override `DE`. Under a `de` scope an English fallback writes 1'234'567 with preferred `de-CH, en-US`, and with preferred `de, en-US` and the override `CH`. With the browser list `de, en-IN` and no override, a message of the `en` source under the `en-US` scope writes 12,34,567, where a rule without the last step writes 1,234,567. With the formats of `LANG=en_US.UTF-8 LC_TIME=en_DK.UTF-8` (the override `DK` and the numeric region `US`) and preferred `en-US`, a message of the `en` source writes 1,234,567, where the override alone gives `en-DK`, 1.234.567. A nested `Localizations` of `ar-EG` under preferred `en-US` writes 1,234,567 and one of `ar-EG-u-rg-egzzzz` ١٬٢٣٤٬٥٦٧; one of `de-CH` under preferred `de-DE` writes 1.234.567, and of `de-CH-u-rg-chzzzz` 1'234'567 | `messages::a_number_is_written_for_the_users_region_through_the_application`; `flui-platform` `preferences_contract`: `the_number_region_is_the_numeric_region_the_override_or_the_first_preferred_locales`; `flui-native` `the_number_region_is_the_hosts_in_every_language` (for each formats region, each first language and a second language, `region_override` and then `number_region` give the formats region back) and `the_numeric_region_is_lc_numeric_where_it_differs` (the POSIX environments of §6, `LC_TIME` and `LC_NUMERIC` apart, give `LC_NUMERIC`'s region back through `number_region` and keep `LC_TIME`'s as the override) |
 | A pack whose tag writes a script | `zh-Hans`, `zh-Hant`, `zh-Hant-HK` and `sr-Cyrl` packs: `zh-CN` and `zh-Hans` read the first, `zh-TW` the second, `zh-Hant-HK` the third and then the second, `sr-RS` the fourth, and `sr-Latn-RS` none of them | `messages::a_pack_is_read_at_its_place_in_the_cldr_chain` |
 | A chain that leaves its language | under `hi-Latn`, whose CLDR chain goes on to `en-IN`, a fixture catalog with the source `de` and an `en` pack reads the German text: the chain is cut before `en-IN` | `messages::a_chain_stops_at_another_language` |
 | A pending message | a fixture `de` file that lists `rows_selected` under `pending` resolves it from the source under `de` and under a `de-AT` that inherits from it, and `CatalogLocale::pending` is 1 for `de` and 0 for `de-AT` | `messages::a_pending_message_resolves_from_the_source_and_is_counted` |
@@ -975,7 +1023,7 @@ not the directory.
 | Construct an indicator with its default label | 0 allocations for the label (at `c2a068059`: 1) | `messages::a_default_label_asks_nothing_of_the_heap` |
 | A broken translation | each rule of §1 to §3 and §7, a source message of two variables without its declarations (§2) among them, refuses to compile, naming file, key and locale | trybuild `crates/flui-widgets/tests/message_catalog_ui/fail/*.rs`, one case for each rule (Confirmation lists them) |
 | A reworded source | a fixture message that declares `$item :string` and then `$position :integer`, and whose pattern names `$position` first, has the accessor `moved_item(item: &str, position: impl Into<Integer>)`: `moved_item("Inbox", 3)` compiles, which an order by first appearance refuses for its types, and reads "3: Inbox" | trybuild `message_catalog_ui/pass/a_reworded_pattern_keeps_its_parameters.rs`; `messages::a_reworded_pattern_puts_each_argument_where_it_is_named` |
-| Plural forms and digits | Russian 1, 2, 5, 21 select `one`, `few`, `many`, `one`; the numbering systems `arab` and `latn` write different digits, and one the data lacks writes the locale's own; 1234567 from the `en` source is 12,34,567 under `en-IN`, 1.234.567 under `en-US` with the override `DE`, and 1,234,567 with the override `EG`; from a `pa` pack it is 12,34,567 with and without the override `PK`; an English fallback under `ja` selects `one` for 1; fixture `sr-Latn` and `sr-ME` packs select `one`, `few`, `few` and `other` (their `*` variant) for 1, 2, 3 and 5, under `sr-Latn-RS` and `sr-ME` | `messages::a_message_selects_by_its_translation_and_writes_its_readers_digits`; `messages::a_pack_selects_with_the_rules_of_its_plural_row` |
+| Plural forms and digits | Russian 1, 2, 5, 21 select `one`, `few`, `many`, `one`; the numbering systems `arab` and `latn` write different digits, and one the data lacks writes the locale's own; 1234567 from the `en` source is 12,34,567 under `en-IN`, 1.234.567 under `en-US` with the override `DE`, and 1,234,567 with the override `EG`; from a `pa` pack it is 12,34,567 with and without the override `PK`; an English fallback under `ja` selects `one` for 1; fixture `sr-Latn` and `sr-ME` packs select `one`, `few`, `few` and `other` (their `*` variant) for 1, 2, 3 and 5, under `sr-Latn-RS` and `sr-ME`; a fixture `pt-AO` pack, under `pt-AO`, selects its `*` variant for 0 and `one` for 1, where its language's rule would select `one` for 0 | `messages::a_message_selects_by_its_translation_and_writes_its_readers_digits`; `messages::a_pack_selects_with_the_rules_of_its_plural_row` |
 | The order of the variants | a Russian fixture message whose variants are written `*`, `many`, `few`, `one`, `1` reads the `1` variant for 1, `one` for 21, `few` for 2 and `many` for 5; over two selectors, 1 and 1 read `one *` before `* one` and `* *` | `messages::a_variant_is_chosen_in_the_specifications_order` |
 | A fallback across directions | under `ar-EG`, `page_position(2, 4)` from the English source is U+2066, "Page 2 of 4", U+2069; with `-u-nu-arab` each number is Arabic-Indic between U+2068 and U+2069 and the words keep their order inside the same isolate | `messages::a_message_that_falls_back_keeps_its_own_digits_and_direction` |
 | A fallback laid out | in a right-to-left paragraph, "3 rows selected" from the English source has the box of "3" left of the box of "rows", and the same text without its isolate has it right; "Actions for Alice" with the name bare and with the name between U+2068 and U+2069 place their letters in one order | `messages::a_fallback_is_one_left_to_right_run_in_a_right_to_left_paragraph`, over `TextPainter::boxes_for_selection` |
@@ -1005,7 +1053,11 @@ not the directory.
   from the one `en`, `de` or `ar` pack, whether the application declares `en-IN` or `en` or
   nothing, and whether the host sends an override or a regional language. A user of German in
   Germany gets Germany's number in an application written in English alone, and in a fallback
-  to another language.
+  to another language. On Linux the number follows `LC_NUMERIC`, as glibc's does, while the
+  week follows `LC_TIME`.
+- Bad, because `RegionalFormats` gains a field no `u` key carries, the numeric region, which
+  only Linux reports. `apply_to` leaves it out, the recordings and the protocol schema carry it,
+  and a formatter that takes `apply_to` and not `number_region` misses it (§6, Migration).
 - Bad, because the region subtag of a locale an application gives does not fix the formats: a
   user of `de-DE` reads a `de-CH` scope with Germany's grouping, and a user of `en-US` reads an
   `ar-EG` scope as `ar-US`, in Latin digits, until the application writes `-u-rg-chzzzz` or
@@ -1084,7 +1136,9 @@ not the directory.
   it (§2).
   `fail/`, one case for each rule, by section:
   - §1: `file_name_not_a_tag`, `deprecated_language_code`, `deprecated_region_code`,
-    `key_not_an_identifier`, `key_is_a_keyword`, `markup`, `u_option`,
+    `key_not_an_identifier`, `key_is_a_keyword`, `variable_is_a_keyword` (`.input {$type
+    :integer}`), `integer_literal` (`{|5| :integer}`), `integer_literal_of_a_local`
+    (`.local $n = {|1| :integer}`), `markup`, `u_option`,
     `option_outside_the_profile` (`signDisplay`), `function_outside_the_profile`,
     `string_selector`, `key_neither_category_nor_integer` (the key `foo` at a plural selector,
     valid MessageFormat 2 syntax), `too_many_selectors`, `too_many_variants`,
@@ -1123,7 +1177,10 @@ not the directory.
   other cases lie outside the profile is not the parser's own verdict: a list vendored beside
   the suite names each such case and the construct it is refused for. A case on the list is
   refused with that construct named, a case off it parses, and the test fails on either the
-  other way round, so a parser that refuses a message of the profile is red. Every case of
+  other way round, so a parser that refuses a message of the profile is red. A case whose
+  `:integer` has a literal operand (`hello {4.2 :integer}`, `literal select {1 :integer
+  select=exact}`; eleven of the 13 of `functions/integer.json` in the copy `mf2-rs` 1.0.1
+  vendors) is on the list, for that operand or for a construct the parser refuses before it. Every case of
   `pattern-selection.json` is on the list for its `:test:select` or `:test:format` (so in the
   copy `mf2-rs` 1.0.1 vendors, all 22; the vendored list states it for the pin): the suite
   holds how a selection is parsed, and `messages::a_variant_is_chosen_in_the_specifications_order`
@@ -1141,12 +1198,26 @@ not the directory.
   the row `plural_locale` (§3) gives the tag, and the cardinal and ordinal categories
   `icu_plurals` gives the integers 0 to 10 000 and m × 10^k for m from 1 to 99 and k from 4 to
   7, with rules built as the run time builds them (§6): from a `LanguageIdentifier` of the
-  language and region of the locale `plural_locale` gives, never from the tag. What the row
-  must cover is within them and they are within what it may name; the two sets of a row are
+  language, script and region of the locale `plural_locale` gives, never from the tag. What the
+  row must cover is within them and they are within what it may name; the two sets of a row are
   equal unless the test lists the row with the CLDR release that changed it; a language without
-  a row gets `other` alone. The run time's side, that a pack selects with the locale the macro
-  wrote and not with its tag, is `messages::a_pack_selects_with_the_rules_of_its_plural_row`
-  (Targets): `sr-Latn` and `sr-ME` packs, whose tags give the root's rule.
+  a row gets `other` alone. Equal category sets do not show that `plural_locale` chose the right
+  row (`pt` and `pt-PT` both give `one`, `many`, `other`), so
+  `catalog::plural::a_tag_selects_with_the_row_its_own_chain_reaches`, with
+  `icu_locale_fallback` beside `icu_plurals`, compares rules integer by integer. For every
+  language the table has a row for, alone, with each of the seven scripts, with each region of
+  the territory list, and with `Latn` and each region, it walks the tag's chain (language
+  priority) to the root and asks one of three things. A chain that passes a locale of another
+  language is the decided exception, and the test's list of such tags is exactly `hi-Latn`. A
+  chain that passes `plural_locale(tag)` gives one category for each integer from 0 to 1 000
+  and each m × 10^k above, cardinal and ordinal, with rules built from the tag and with rules
+  built from `plural_locale(tag)`: `pt-AO` with `pt` would fail at 0. Any other chain passes
+  no locale the table has a row for before the root, so the tag's own rules are the root's and
+  the language's row is the decision of §3 (`sr-Latn`, `sr-ME`). A `parentLocales` entry CLDR
+  adds to a row turns the second case red until the table lists it. The run time's side, that a
+  pack selects with the locale the macro wrote and not with its tag, is
+  `messages::a_pack_selects_with_the_rules_of_its_plural_row` (Targets): `sr-Latn` and `sr-ME`
+  packs, whose tags give the root's rule, and a `pt-AO` pack, whose language gives another.
   `a_row_admits_a_category_before_it_requires_it` holds the two steps of §3 over a row written
   for the test. `the_lagging_rows_are_the_gaps_entries` reads
   `docs/gaps.md`: each row on that list has its entry there, by the heading the list gives, and
@@ -1177,18 +1248,26 @@ not the directory.
   itself, and that it is false for another case, another separator, a variant (`de-1996`) and
   an extension (`en-US-u-nu-latn`), which `Locale` parses to themselves;
   `a_declaration_is_read_by_one_parser` is a table of lists `LanguageList::parse` reads and
-  refuses; `the_formats_region_is_the_override_or_the_first_preferred_locales` is a table over
-  `RegionalFormats::formats_region` (an override whatever the list and the language; the first
-  preferred locale's region for its own language and for every other, `de-DE, en-US` giving
-  `DE` for `en`; with a first locale without a region, the first locale of the language that
-  names one, a deprecated code of the language included; none for a list without a region and
-  for an empty list); `a_locale_gives_its_unicode_keywords` reads `nu` and `rg`
-  back from `Locale::unicode_keyword`. The compiler holds the macro to the same answer
-  through `checked` (§4).
-- `flui-native`, `the_formats_region_is_the_hosts_in_every_language`, beside
-  `region_override`: for each formats region and first preferred locale, with and without a
-  region, the seam gives back what the host dropped, asked for the first locale's language and
-  for another.
+  refuses; `the_number_region_is_the_numeric_region_the_override_or_the_first_preferred_locales`
+  is a table over `RegionalFormats::number_region` (a numeric region over an override and any
+  list; an override whatever the list and the language; the first preferred locale's region
+  for its own language and for every other, `de-DE, en-US` giving `DE` for `en`; with a first
+  locale without a region, the first locale of the language that names one, a deprecated code
+  of the language included; none for a list without a region and for an empty list), and a
+  row that `apply_to` writes no keyword for a numeric region;
+  `a_locale_gives_its_unicode_keywords` reads `nu` and `rg` back from
+  `Locale::unicode_keyword`. `preferences_round_trip_through_their_parts` and the recording
+  tests of ADR-0278's Confirmation gain a numeric region in the values they carry.
+  The compiler holds the macro to the same answer through `checked` (§4).
+- `flui-native`, beside `region_override`: `the_number_region_is_the_hosts_in_every_language`,
+  for each formats region and first preferred locale, with and without a region, gives back
+  through `number_region` what the host dropped, asked for the first locale's language and for
+  another; `the_numeric_region_is_lc_numeric_where_it_differs` runs `from_posix_environment`
+  over `LANG=de_DE.UTF-8` (no numeric region), `LANG=en_US.UTF-8 LC_TIME=en_DK.UTF-8` (the
+  override `DK`, the numeric region `US`, and `number_region` `US`), `LANG=en_US.UTF-8
+  LC_NUMERIC=de_DE.UTF-8` (`DE`), `LC_ALL=en_DK.UTF-8` over both (neither: the first
+  preferred locale is `en-DK`), `LANGUAGE=de:en` with `LANG=de_DE.UTF-8`
+  (the override `DE`, no numeric region) and `LC_NUMERIC=C` (none).
 - `flui-cli`: the three tests the Targets table names for §10.
 - `flui-widgets`, a unit test beside the formatter slots:
   `a_ninth_formatter_replaces_the_one_used_longest_ago`.
@@ -1208,15 +1287,24 @@ text. The four formatted methods become six messages, since a message has no opt
 the `label` those six constructors fill becomes `Localized`, and the three `German` test types
 become bound packs.
 
-Below `flui-widgets` the change touches four crates:
+Below `flui-widgets` the change touches five crates:
 
 - `flui-platform`: `Locale::same_language`, `Locale::is_preferred_tag` and `LanguageList` (§4);
   the deprecated language and region codes become two `const` tables that those functions and
   `Locale`'s parser read, in place of the parser's two `match`es; `NumberingSystem` keeps its
-  bytes inline, and `RegionalFormats` derives `Copy`; `RegionalFormats::formats_region` and
-  `Locale::unicode_keyword` (§6). No host changes what it reports.
-- `flui-native`: the test beside `region_override` (Confirmation), and no code.
-- `flui-runtime`: `declared` reads `LanguageList` in place of `locales_of`'s split (§4).
+  bytes inline, and `RegionalFormats` derives `Copy`; `RegionalFormats::numeric_region`,
+  `with_numeric_region` and `number_region`, `RegionalParts::numeric_region`, and
+  `Locale::unicode_keyword` (§6). `is_empty` counts the new field and `keywords` leaves it out.
+- `flui-native`: the Linux host reports the numeric region from `LC_NUMERIC` in
+  `from_posix_environment` (§6), the journal codec (`journal/codec/preferences.rs`) mirrors the
+  field, and the two tests beside `region_override` (Confirmation). No other host changes what
+  it reports.
+- `flui-protocol`: the recording object `Regional` gains the optional field `numeric_region`,
+  a region code as `region` is written. It is an additive change in ADR-0080's sense, so
+  `PROTOCOL_VERSION`'s minor steps and its golden schema is published beside the others
+  (`version` module); a recording made before reads with no numeric region.
+- `flui-runtime`: `declared` reads `LanguageList` in place of `locales_of`'s split (§4), and
+  `recording_wire.rs` mirrors the field.
 - `flui-cli`: the run watches the locale files and places an edit of one at Reassemble (§10):
   `Shapes` keeps the paths, `Changed::Locale` and `Reason::Locale` in
   `commands/run/placement.rs`, the first question of `changes` and the paths of `watch_paths`
@@ -1265,18 +1353,26 @@ the one clause named:
 - ADR-0278 §2, its second and fourth sentences. "A reader depends on that field alone": a
   reader of a number depends on `preferred_locales` too (§5). "A formatter is given
   `formats.apply_to(&locale)`": a number's formatter is built from parts, its region decided
-  by `formats_region` and its digits by `numbering` (§6). Both sentences stand for a formatter
+  by `number_region` and its digits by `numbering` (§6). Both sentences stand for a formatter
   that reads the keys `apply_to` writes, a date's or a time's, when one exists. The rest of §2
   and the field stand.
+- ADR-0278 §3, in the table, the cell "the region of `LC_TIME`" of the Linux row under
+  "Numbering, region": the Linux host also reports `LC_NUMERIC`'s region as the numeric region
+  where it differs from the region the override and the first preferred locale give (§6).
+  `LC_TIME`'s region stays the override, and the paragraph under the table, which carries it
+  for the week and the clock, stands, as do the other rows.
+- ADR-0278 §1, the sentence "`apply_to` adds the formats to `locale` as `u` keywords": it adds
+  every field but the numeric region, which no `u` key carries and a number's formatter reads
+  through `number_region` (§6). The rest of §1 stands.
 
-No decision of ADR-0028, ADR-0081, ADR-0173 or ADR-0394 is replaced, and none of ADR-0278 §3:
-each host reports what it reports today, and the region a host drops is read back at the seam
-(§6). The scope of `Localizations` keeps formatters under the values that change a number, not
-a copy of the formats. Three statements are rewritten in the same change with their decisions
-standing, under the `Revised:` line the rule for a rewritten record asks for: ADR-0278 §1's
-outline of `RegionalFormats`, which gains `formats_region` and `Copy`; ADR-0278's consequence
-that nothing formats a number; and ADR-0081's account of where
-`GlobalWidgetsLocalizationsDelegate` lives.
+No decision of ADR-0028, ADR-0081, ADR-0173 or ADR-0394 is replaced. ADR-0278 §3 keeps every
+other cell: Windows, Apple, Android and the web report what they report today, and the region a
+host drops is read back at the seam (§6). The scope of `Localizations` keeps formatters under
+the values that change a number, not a copy of the formats. Three statements are rewritten in
+the same change with their decisions standing, under the `Revised:` line the rule for a
+rewritten record asks for: ADR-0278 §1's outline of `RegionalFormats` and `RegionalParts`,
+which gain the numeric region, `number_region` and `Copy`; ADR-0278's consequence that nothing
+formats a number; and ADR-0081's account of where `GlobalWidgetsLocalizationsDelegate` lives.
 
 ## Pros and cons of the options
 
@@ -1489,15 +1585,30 @@ that nothing formats a number; and ADR-0081's account of where
     12,34,567 and `pa-PK` 1,234,567, so the rule keeps 12,34,567. Comparing the last steps of
     two chains allocates nothing. With the user's region read for every language: `en-ES`,
     `en-IT` and `en-DE` write 1.234.567 and end in `en`; `en-CH` writes 1'234'567; `en-RU`
-    has no data of its own and writes 1,234,567; `ar-US` writes 1,234,567 and ends in `ar`;
+    has no data of its own and writes 1,234,567; `ar-US` writes 1,234,567 and ends in `ar`.
+    For the Linux case of Context, `en-DK` writes 1.234.567 and `en-US` 1,234,567 (2026-12-28);
   - plural rules, same data, over the sample of Confirmation, for every two- and three-letter
     language with a rule beside the root's (121), with 25 scripts and 29 regions. Every tag
     with a script whose rules differ from its language's gets the root's `other` alone
     (`sr-Latn`, `bs-Cyrl`, `uz-Cyrl`, `az-Cyrl`, `pa-Arab` among them), but `hi-Latn`, which
     gives the ordinals `one`, `two`, `few`, `other` where `hi` adds `many`. Of the regions, 14
-    pairs give the root's rule (`sr-ME`, `pa-PK`, `uz-AF`, `kk-CN`, `az-IR` among them) and no
-    other pair differs from its language. `sr` selects `one`, `few`, `few`, `other`, `one` for
-    1, 2, 3, 5 and 21, and `sr-Latn` and `sr-ME` `other` for each;
+    pairs give the root's rule (`sr-ME`, `pa-PK`, `uz-AF`, `kk-CN`, `az-IR` among them). Those
+    counts compare category sets. `sr` selects `one`, `few`, `few`, `other`, `one` for 1, 2, 3, 5
+    and 21, and `sr-Latn` and `sr-ME` `other` for each;
+  - `plural_locale` against the chains, same data (2026-12-28). The keys of `icu_plurals_data`'s
+    cardinal and ordinal tries that are more than a language are `pt-PT` and `kok-Latn`. Over
+    every language with a row and every pair of letters as a region, with `001`, `150` and
+    `419`, the only tags whose chain meets a row other than their language before it are the
+    eleven children of `pt-PT` (§3): each chain is the tag, `pt-PT`, `pt`, and each selects as
+    `pt-PT` and not as `pt` (`pt` gives `one` for 0, `pt-PT` and `pt-AO` `other`).
+    `kok-Latn-IN` gives `kok-Latn-IN`, `kok-Latn`; `pt-Latn-AO` gives `pt-AO`, `pt-PT`, `pt`;
+    `pt-Latn-PT` gives `pt-PT`, `pt`. With `plural_locale` as §3 states it, the three cases of
+    `a_tag_selects_with_the_row_its_own_chain_reaches` hold for all 83 111 tags of the run's
+    sample (each language with a row alone, with the seven scripts and with each region, and
+    `pt-Latn` and `kok-Latn` with each region), over 0 to 10 000 and every m × 10^k: `hi-Latn`
+    alone leaves its language, 763 tags reach the root alone, and the rest agree with their row.
+    With a parent list that holds `pt-AO` alone, the run names the other ten children and their
+    `pt-Latn-` forms. `kok-Latn` and `kok` select alike for every sampled integer today;
   - a formatter from parts, same data: `DecimalFormatterPreferences` from a
     `LanguageIdentifier` of language and region, with `numbering_system` set, and the
     `DecimalFormatter` and `PluralRules` built from it, allocate nothing; `ar` and `EG` with
