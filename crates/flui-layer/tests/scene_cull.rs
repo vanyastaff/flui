@@ -994,7 +994,9 @@ pub(crate) fn an_updated_content_is_culled_as_one_built_anew() {
                     replaced.push((effect, row_effect(&mut rng)));
                 }
             }
-            replaced.iter().for_each(|_| updated_effects.reach());
+            for _ in &replaced {
+                updated_effects.reach();
+            }
             let mut writer = owner.writer();
             let next = writer
                 .with_effects(&content, replaced)
