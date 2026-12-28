@@ -92,6 +92,7 @@ impl GpuContext {
             #[cfg(not(target_arch = "wasm32"))]
             self.pipeline_store.clone(),
             self.can_mipmap_wide,
+            self.warm_up_extent,
         )
     }
 
