@@ -584,7 +584,7 @@ fn a_press_that_moves_on_a_chips_button_selects_only_past_a_taps_reach() {
         let mut t = mounted(party.field());
         let [before, after] = carets(&mut t, [3, 6]);
         let y = before.center().y;
-        let middle = f64::midpoint(before.center().x, after.center().x);
+        let middle = f64::midpoint(before.left(), after.left());
         let finger = device();
         finger.press(&mut t, LogicalPoint::new(middle - reach / 2.0, y));
         finger.move_to(&mut t, LogicalPoint::new(middle + reach / 2.0, y));
