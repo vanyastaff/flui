@@ -6,7 +6,7 @@ use flui_painting::glyphs::{FontRasterizer, GlyphRasterizer};
 use flui_painting::paint::PathCommand;
 use flui_painting::styling::Color;
 use flui_painting::typography::{
-    DecorationThickness, FontStyle, TextAlign, TextDecoration, TextDecorationLines,
+    DecorationThickness, FontStyle, FontWeight, TextAlign, TextDecoration, TextDecorationLines,
     TextDecorationSkipInk, TextDecorationStyle, TextOverflow, TextSpan, TextStyle,
 };
 use flui_painting::{
@@ -132,11 +132,29 @@ pub(crate) fn an_underline_leaves_the_ink_that_crosses_it_free() {
     let slanted = style()
         .with_font_style(FontStyle::Italic)
         .with_decoration(TextDecoration::UNDERLINE);
+    let bold = style()
+        .with_font_weight(FontWeight::BOLD)
+        .with_decoration(TextDecoration::UNDERLINE);
+    let bold_slanted = bold.clone().with_font_style(FontStyle::Italic);
     let rows = [
         ("tails", underlined("agpjx Quay"), 4000.0, 1.0, 3),
         (
             "slanted",
             painter(TextSpan::styled("agpjx Quay", slanted)),
+            4000.0,
+            1.0,
+            3,
+        ),
+        (
+            "bold made of a regular face",
+            painter(TextSpan::styled("agpjx Quay", bold)),
+            4000.0,
+            1.0,
+            3,
+        ),
+        (
+            "bold made of a regular face and slanted",
+            painter(TextSpan::styled("agpjx Quay", bold_slanted)),
             4000.0,
             1.0,
             3,

@@ -8,6 +8,7 @@ use skrifa::{FontRef, GlyphId, MetadataProvider};
 use smallvec::SmallVec;
 
 use super::key::Synthesis;
+use super::rasterizer::OutlineBuf;
 
 /// The straight pieces a curve is read as. A quarter of a circle an em across strays from eight of
 /// them by a few thousandths of an em.
@@ -21,8 +22,10 @@ pub(crate) struct OutlineSpans<'f> {
     coords: SmallVec<[NormalizedCoord; 4]>,
     /// How far a point moves right for each unit it stands above the baseline.
     shear: f32,
-    /// How far a synthetic bold moves an edge out.
+    /// Half of what a synthetic bold adds to a stroke, as `OutlineBuf::embolden` takes it.
     bold: f32,
+    /// The outline a synthetic bold is made in.
+    outline: OutlineBuf,
     known: FxHashMap<(u32, [u32; 2]), Option<[f32; 2]>>,
 }
 
@@ -41,6 +44,7 @@ impl<'f> OutlineSpans<'f> {
             coords: coords.map(NormalizedCoord::from_bits).collect(),
             shear: f32::from(synthesis.skew_degrees).to_radians().tan(),
             bold: synthesis.embolden_width(size) / 2.0,
+            outline: OutlineBuf::default(),
             known: FxHashMap::default(),
         }
     }
@@ -53,20 +57,25 @@ impl<'f> OutlineSpans<'f> {
     /// The left and right end, from the pen, of what `glyph` has between `low` and `high` px
     /// above its baseline; `None` where it has nothing there, or no outline.
     pub(crate) fn within(&mut self, glyph: u32, low: f32, high: f32) -> Option<[f32; 2]> {
-        let (outlines, size, coords) = (&self.outlines, self.size, &self.coords);
-        let (shear, bold) = (self.shear, self.bold);
+        let (outlines, coords, bold) = (&self.outlines, &self.coords, self.bold);
+        let settings = DrawSettings::unhinted(self.size, LocationRef::new(coords));
+        let mut span = SpanPen::between(low, high, self.shear);
+        let outline = &mut self.outline;
         *self
             .known
             .entry((glyph, [low.to_bits(), high.to_bits()]))
             .or_insert_with(|| {
-                let mut span = SpanPen::between(low - bold, high + bold, shear);
-                let settings = DrawSettings::unhinted(size, LocationRef::new(coords));
-                outlines
-                    .get(GlyphId::new(glyph))?
-                    .draw(settings, &mut span)
-                    .ok()?;
+                let glyph = outlines.get(GlyphId::new(glyph))?;
+                if bold == 0.0 {
+                    glyph.draw(settings, &mut span).ok()?;
+                } else {
+                    outline.clear();
+                    glyph.draw(settings, outline).ok()?;
+                    outline.maybe_close();
+                    outline.embolden(bold, bold);
+                    outline.trace(&mut span);
+                }
                 span.finish()
-                    .map(|[left, right]| [left - bold, right + bold])
             })
     }
 }
@@ -80,6 +89,7 @@ struct SpanPen {
     at: [f32; 2],
     left: f32,
     right: f32,
+    is_finite: bool,
 }
 
 impl SpanPen {
@@ -92,19 +102,21 @@ impl SpanPen {
             at: [0.0; 2],
             left: f32::INFINITY,
             right: f32::NEG_INFINITY,
+            is_finite: true,
         }
     }
 
     /// What was found; `None` for nothing, and for an outline with a point that is not finite.
     fn finish(mut self) -> Option<[f32; 2]> {
         self.close();
-        let found = self.left.is_finite() && self.right.is_finite() && self.left <= self.right;
+        let found = self.is_finite && self.left <= self.right;
         found.then_some([self.left, self.right])
     }
 
     /// Takes the part of the straight line to `to` that is in the band.
     fn line(&mut self, to: [f32; 2]) {
         let from = std::mem::replace(&mut self.at, to);
+        self.is_finite &= from.into_iter().chain(to).all(f32::is_finite);
         let rise = to[1] - from[1];
         // Where along the line it enters the band and leaves it.
         let (enter, leave) = if rise == 0.0 {
