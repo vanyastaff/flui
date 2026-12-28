@@ -2130,6 +2130,7 @@ dependencies = [
  "flui-foundation",
  "flui-interaction",
  "flui-layer",
+ "flui-objects",
  "flui-painting",
  "flui-platform",
  "flui-rendering",
