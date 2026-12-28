@@ -1129,7 +1129,7 @@ fn a_menu_names_the_gesture_that_opened_it() {
     ];
     for (name, moves, page) in cases {
         let opener = Opener::new(|| sized(50.0, 50.0));
-        let page = Stack::new((opener.clone(), page(opener.clone())));
+        let page = Stack::new((opener.clone(), page(opener)));
         let mut host = open(
             Directionality::new(TextDirection::Ltr, page),
             Some(screen()),
