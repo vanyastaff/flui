@@ -1181,6 +1181,9 @@ impl Path {
     }
 
     /// Build a [`PathMeasure`] table for arc-length queries (`position_and_tangent_at`, `extract`).
+    ///
+    /// The table costs several queries to build and makes each one cheap, so what moves along a
+    /// path keeps one measure across its frames.
     #[must_use]
     pub fn measure(&self) -> PathMeasure {
         PathMeasure::new(self)
