@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::fmt;
+use std::mem::DropGuard;
 use std::rc::Rc;
 
 use flui_foundation::{ChangeNotifier, ListenerCallback, Subscription};
@@ -28,6 +29,15 @@ struct Claims {
     changed: ChangeNotifier,
 }
 
+impl Claims {
+    /// Ends the claim of `link`, and tells nobody.
+    fn withdraw(&self, link: LayerLink) {
+        self.standing
+            .borrow_mut()
+            .retain(|standing| *standing != link);
+    }
+}
+
 impl LinkClaims {
     /// A name nothing claims yet.
     #[must_use]
@@ -47,16 +57,20 @@ impl LinkClaims {
     ///
     /// # Panics
     ///
-    /// With the first panic of a listener of the change, once each has run.
+    /// With the first panic of a listener of the change, once each has run. Nothing claims the name
+    /// then that did not before.
     #[must_use = "the claim stands until it is dropped"]
     pub fn claim(&self) -> LinkClaim {
-        let claim = LinkClaim {
-            claims: self.clone(),
-            link: LayerLink::new(),
-        };
-        self.0.standing.borrow_mut().push(claim.link);
+        let link = LayerLink::new();
+        self.0.standing.borrow_mut().push(link);
+        // A listener's panic takes the link back without a second round, whose panic would abort:
+        // each listener has noted the change, and reads the name after it.
+        let unheard = DropGuard::new(link, |link| self.0.withdraw(link));
         self.0.changed.notify_listeners();
-        claim
+        LinkClaim {
+            claims: self.clone(),
+            link: DropGuard::dismiss(unheard),
+        }
     }
 
     /// The link of the newest claim, or one no leader publishes under while nothing claims.
@@ -128,10 +142,7 @@ impl LinkClaim {
 impl Drop for LinkClaim {
     fn drop(&mut self) {
         let claims = &self.claims.0;
-        claims
-            .standing
-            .borrow_mut()
-            .retain(|link| *link != self.link);
+        claims.withdraw(self.link);
         claims.changed.notify_listeners();
     }
 }

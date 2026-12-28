@@ -9588,6 +9588,32 @@ fn harness_follower_layer_follows_the_newest_claim() {
     assert_eq!(followed(&run), Some(first.link()), "the other name");
 }
 
+/// A listener that panics when a name is claimed leaves it to the claim before, and the panic
+/// reaches the one that claims.
+///
+/// Fails where the refused claim stands, or tells the listener again while the panic unwinds, which
+/// aborts.
+fn harness_follower_layer_a_claim_a_listener_refuses_does_not_stand() {
+    let claims = LinkClaims::new();
+    let older = claims.claim();
+    let heard = Rc::new(Cell::new(0));
+    let listening = claims.listen(Rc::new({
+        let heard = Rc::clone(&heard);
+        move || {
+            heard.set(heard.get() + 1);
+            panic!("the listener refuses");
+        }
+    }));
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(claims.claim())));
+    assert!(refused.is_err(), "the panic reaches the caller");
+    assert_eq!(heard.get(), 1, "told once");
+    assert_eq!(claims.followed(), older.link());
+
+    drop(listening);
+    let newer = claims.claim();
+    assert_eq!(claims.followed(), newer.link(), "the next claim stands");
+}
+
 /// Under `LeaderClip::Hide` a follower whose leader is scrolled out of the
 /// clip around it takes no hit, and takes hits again once the leader is
 /// back inside; `Escape` keeps it wherever the leader is.
@@ -19198,6 +19224,10 @@ fn family_layer_links() {
             (
                 "follower_layer_follows_the_newest_claim",
                 harness_follower_layer_follows_the_newest_claim,
+            ),
+            (
+                "follower_layer_a_claim_a_listener_refuses_does_not_stand",
+                harness_follower_layer_a_claim_a_listener_refuses_does_not_stand,
             ),
             (
                 "follower_layer_hides_with_a_clipped_leader",
