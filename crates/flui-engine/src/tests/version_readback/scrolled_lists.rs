@@ -22,12 +22,21 @@ struct ScrolledList {
 
 impl ScrolledList {
     fn new(visible: usize, rows: usize) -> Self {
-        use flui_layer::{ClipRectLayer, Effect};
+        Self::at_ratio(visible, rows, 1.0)
+    }
+
+    /// The list of a window at `ratio` device pixels to the logical one, in which every length is
+    /// stated.
+    fn at_ratio(visible: usize, rows: usize, ratio: f64) -> Self {
+        use flui_foundation::geometry::Matrix4;
+        use flui_layer::{ClipRectLayer, Effect, TransformLayer};
         use flui_painting::paint::Clip;
 
         let height = visible as f64 * ROW_HEIGHT;
         let surface = SurfaceKey::new(
-            (LIST_WIDTH, (height + 2.0 * CLIP_TOP) as u32),
+            [f64::from(LIST_WIDTH), height + 2.0 * CLIP_TOP]
+                .map(|side| (side * ratio) as u32)
+                .into(),
             flui_foundation::SurfaceGeneration::ZERO,
         );
         let mut owner = SceneOwner::new();
@@ -68,6 +77,11 @@ impl ScrolledList {
         });
         let mut top = BoundaryContent::builder();
         top.push_effect(
+            Effect::from(TransformLayer::at_rest(Matrix4::scaling(ratio, ratio, 1.0))),
+            RenderId::new(2),
+            0,
+        );
+        top.push_effect(
             Effect::from(ClipRectLayer::new(
                 Rect::from_xywh(0.0, CLIP_TOP, f64::from(LIST_WIDTH), height),
                 Clip::HardEdge,
@@ -76,6 +90,7 @@ impl ScrolledList {
             0,
         );
         top.slot(list);
+        top.pop_effect();
         top.pop_effect();
         writer.push(SceneOp::Publish {
             node: root,
@@ -93,7 +108,7 @@ impl ScrolledList {
         }
     }
 
-    /// Scrolls the list `offset` device pixels down its rows and answers the
+    /// Scrolls the list `offset` logical pixels down its rows and answers the
     /// damage of the patch.
     fn scroll_to(&mut self, offset: f64) -> DamageRegion {
         let mut writer = self.owner.writer();
@@ -196,6 +211,54 @@ fn scroll_one_row_under_fixed_clip() {
             recorded_after_capture <= admit * entered,
             "{row}: every row replays once admitted, the cut ones included \
              ({recorded_after_capture} recorded for {entered} rows brought in)"
+        );
+    }
+}
+
+/// A fling at a fractional ratio, its offsets on whole device pixels as a viewport lays them out
+/// (ADR-0425 §6), replays every row it kept: the fraction of a pixel a row stands at is the same
+/// in each frame but for the last bits of the products and sums it comes from, which the lattice
+/// a chunk is recorded on rounds off. Each frame draws what one that records every row draws.
+#[test]
+fn a_fling_at_a_fractional_ratio_replays_its_rows() {
+    const VISIBLE: usize = 10;
+    const FRAMES: usize = 40;
+    /// Logical pixels a frame.
+    const SPEED: f64 = 7.37;
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    for ratio in [1.1, 1.25, 2.625] {
+        let rows = VISIBLE + 4 + (FRAMES as f64 * SPEED / ROW_HEIGHT).ceil() as usize;
+        let mut list = ScrolledList::at_ratio(VISIBLE, rows, ratio);
+        let size = list.surface.size;
+        let mut cached = renderer.retained_capture(size).expect("capture");
+        let mut recorded = renderer.retained_capture(size).expect("capture");
+        cached.keep_recorded_ir();
+        recorded.keep_recorded_ir();
+        let mut entered = 0;
+        for frame in 0..=FRAMES {
+            let _ = list.scroll_to((frame as f64 * SPEED * ratio).round() / ratio);
+            let version = list.version();
+            full_frame(&mut cached, &version, flui_layer::FullReason::FirstFrame);
+            full_frame(&mut recorded, &version, flui_layer::FullReason::DamageOff);
+            if frame >= usize::from(DRAWS_TO_ADMIT) {
+                entered += cached.counters().chunks_recorded;
+            }
+            assert_eq!(
+                pixels_differing(
+                    &cached.read_rgba().expect("readback"),
+                    &recorded.read_rgba().expect("readback")
+                ),
+                0,
+                "ratio {ratio}, frame {frame}: draws as a frame that records every row"
+            );
+        }
+        // A row records on the draws that admit it after the scroll brings it in, and never again.
+        let brought_in = (FRAMES as f64 * SPEED / ROW_HEIGHT).ceil() as u64 + 1;
+        assert!(
+            entered <= u64::from(DRAWS_TO_ADMIT) * brought_in,
+            "ratio {ratio}: {entered} recorded for {brought_in} rows brought in"
         );
     }
 }

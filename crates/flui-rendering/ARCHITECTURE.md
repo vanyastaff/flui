@@ -2009,8 +2009,8 @@ node and of the ancestors that consumed them. A node stays recorded while it liv
 cached from a read cannot outlive its invalidation; the record forgets removed nodes once they
 outnumber the live tree. A node that stops reading is laid out once more than it needs at the
 next change. A context the walk did not build answers `DevicePixelRatio::ONE`. The sliver
-layout context carries no ratio yet: its first reader is the viewport of ADR-0425 §6, which
-brings it ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
+layout context carries no ratio: no sliver reads one, and a viewport, which lays out at a whole device
+pixel of its offset (ADR-0425 §6), is a box.
 
 **Why.** A width a render object resolves in layout (a border folded into an inset) and the band
 its paint draws have to be one number, and layout had no way to read the ratio. Recording reads

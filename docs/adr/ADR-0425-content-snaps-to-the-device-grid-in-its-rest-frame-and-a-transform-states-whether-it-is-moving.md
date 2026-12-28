@@ -8,6 +8,8 @@
   for §8's paint, with the target, the rows and the Confirmation line that name it: a clip's edge is one
   unit of the content, and no boundary keeps a factor
 - **Date:** 2026-12-08
+- **Revised:** 2026-12-28: §3, a chunk's fraction stands on a lattice; §6, an offset at an end stays there, and a range
+  that moves the place an attempt was laid out at asks for one more
 - **Supersedes:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md) §6 for the tie of a
   content edge, where to snap, the animated layer, text, what layout snaps and the inner edge of a
   border, and §5 for `snap_device_edges` only; [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
@@ -187,7 +189,7 @@ each change builds"). *new* marks a test that does not exist at `8803f09`. The h
 | The flip of a statement | a patch that changes only the motion is one damage, of the scope's footprint with its kernel | `a_motion_flip_damages_the_scope_once`, scene, *new* | grid |
 | The cost of the statement | a frame under a moving scope allocates what the same frame allocates at rest, and its `RasterCounters::render_passes` (`crates/flui-foundation/src/raster_counters.rs:18`) equal the frame's at rest; `size_of::<TransformLayer>() <= 64` and `size_of::<Ctm>() <= size_of::<glam::DMat4>() + 56`, asserted in `const` | `a_frame_under_a_moving_scope_allocates_what_it_does_at_rest`, heap, *new*; `a_moving_scope_adds_no_pass`, engine readback, *new*; the two `const` assertions; `a_steady_state_frame_allocates_nothing` (`crates/flui-animation/tests/tick_allocation.rs`) and the `slide_transition_tick` perf scenario (`crates/flui-widgets/tests/perf.rs`) keep their counts | statement (the layer's size, the two kept counts), grid |
 | Recording cost per command | the first-frame and update rows of the `raster_share` bench (`crates/flui-app`) within 2% of `main` | a run by hand on a machine with an adapter and a display server, on the branch and on `main`, dated in the change; no job holds it | grid |
-| A list scrolled at a fractional speed at a ratio of 1.25 | each row keeps its device height over 16 frames, and the last row meets the viewport's end | `scrolled_rows_keep_their_device_heights`, facade readback in `sliver_clip_readbacks`, *new* | scroll |
+| A list scrolled at a fractional speed at a ratio of 1.25 | its content moves by whole device pixels, so each row keeps its device height, the last row meets the viewport's end, and once the rows are admitted a frame records only the ones it brings in | `harness_viewport_lays_out_at_a_whole_device_pixel_of_its_offset`, harness row over the three viewports; `a_fling_at_a_fractional_ratio_replays_its_rows`, engine readback | scroll |
 | A border of one logical pixel | each side covers one device row or column at ratios 1.25 and 1.5, at three fractional origins, and a child inset by `ResolvedBorder::insets` meets it | `a_one_logical_pixel_border_is_one_device_pixel`, batcher over `paint_border`, *new* | widths |
 | A clip's shared pixel under an ancestor scale of 0.5 | the cull keeps the node, a placement damages the pixel, and a boundary's paint keeps the child | `an_ancestor_scale_below_1_keeps_the_pixel_a_content_clip_shares`, scene, and `harness_a_boundary_under_a_scaled_ancestor_keeps_the_child_its_clip_edge_shares`, harness row, *new* | §8 |
 
@@ -529,6 +531,16 @@ its bits are the rest frame's: `rest.scale` and the fraction of `rest.offset`. T
 fit geometry differently never share a recording, and a carried translation changes no bit of
 the key.
 
+The fraction of a chunk's translation, under either grid, stands on a lattice of 2^-20 of a
+device pixel (`Ctm::settled`), and the chunk is recorded under the settled transform, so a
+recording and its replay start from one fraction. Without it a row scrolled by whole device pixels
+misses its recording at a ratio with no finite binary form: its place is a product and a sum of
+rounded numbers, whose last bits differ from frame to frame. A step holds those bits and little
+more. A coarse one parts edges: at 1/1024 a row that ends at 100.498 and the row that begins there
+fit a device pixel apart, since the second settles across the point the fit turns at. Damage needs
+no margin for the half step: it moves the fit of an edge only near that point, and covering bounds
+hold the whole pixel around it.
+
 ### §4 Every pipeline takes its rectangle through one function
 
 ```rust
@@ -684,26 +696,27 @@ lays out from:
 
 ```rust
 // flui-objects, sliver/viewport/core.rs, private
-impl<O: ViewportOffset, L> ViewportCore<O, L> {
-    /// The proposal's position on the device grid of `ratio`, and never past an extent the
+/// The ends of the scroll range a viewport published last.
+struct ScrollRange { min: f64, max: f64 }
+impl ScrollRange {
+    /// The offset's position on the device grid of `ratio`, and never past an end the
     /// position itself is within.
-    fn layout_pixels(&self, proposal: &O::Layout, ratio: DevicePixelRatio) -> f64;
+    fn layout_pixels(self, pixels: f64, ratio: DevicePixelRatio) -> f64;
 }
 ```
 
-`RenderViewport` and `RenderShrinkWrappingViewport` read `ViewportLayout::pixels()` through it
-alone (`viewport.rs:525`, `:547`, `:552`; `shrink_wrapping.rs:316`, `:341`, `:346`), so the
-snap is the viewport's and not each implementor's: `ViewportOffset` and `ViewportLayout` keep
-their signatures, and `FixedViewportLayout`, `ScrollPosition` and an application's offset
-change nothing. The function answers
-`ratio.from_device_px(snap_device(ratio.to_device_px(p)))`; when `p` lies within the scroll
-extents and the snapped value does not, it answers the extent, so the end of the content is the
-one position laid out off the grid and the last row meets the viewport's end with no strip past
-it. `ViewportLayout` has no getter for the extents (`viewport_offset.rs:122-131`), and none is
-added: they are the viewport's own, the scroll extents `ViewportCore::layout` holds from its
-last attempt (`viewport.rs:349-350`), adjusted as they are applied at `:587-591`. Before a
-walk's first attempt they are the last layout's, so content that grew is laid out at the old
-end in that attempt and on the grid in the next. Corrections apply to the exact position, and
+Every viewport reads its offset through the rule alone: `RenderViewport` and
+`RenderShrinkWrappingViewport` for each attempt of their walk, and `RenderSingleChildViewport`
+once its box is measured. So the snap is the viewport's and not each implementor's:
+`ViewportOffset` and `ViewportLayout` keep their signatures, and `FixedViewportLayout`,
+`ScrollPosition` and an application's offset change nothing. The function answers
+`ratio.from_device_px(snap_device(ratio.to_device_px(p)))`, held within the range when `p` is
+within it and past an end when `p` is, and an offset that is exactly an end as it is: the ends are the one place laid out
+off the grid, and the last row meets the viewport's end with no strip past it and nothing cut.
+`ViewportLayout` has no getter for the extents, and none is added: they are the viewport's own,
+the range it published last. Before a walk's first attempt that is the last layout's, so content
+that grew is laid out at the old end in that attempt; a range that moves the place an attempt was
+laid out at asks for one more, within the same layout. Corrections apply to the exact position, and
 `ViewportOffset::pixels()`, the metrics and the physics keep it. The viewport reads the ratio
 from its layout context (§5), so it is laid out again when the ratio changes. Slivers then
 move by whole device pixels, every row keeps its device size, and a chunk that is not
@@ -976,9 +989,9 @@ The grid change:
 
 The later changes:
 
-- Scroll: `harness_a_viewport_lays_out_at_a_whole_device_pixel_of_its_offset` (harness row,
+- Scroll: `harness_viewport_lays_out_at_a_whole_device_pixel_of_its_offset` (harness row,
   *new*: the three viewports, a position at the content's end, content that grew at the old end,
-  and an offset type of the harness whose `pixels()` does not snap) and
+  and the position, which stays exact) and
   `harness_a_ratio_change_lays_out_the_nodes_that_read_it` (harness row, *new*: a read in
   layout, in dry layout and in an intrinsic, each followed by a change of ratio).
 - `Carried`: the rows of `a_grid_follows_the_rest_frame` and of
