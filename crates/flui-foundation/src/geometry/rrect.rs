@@ -740,7 +740,8 @@ mod tests {
             state ^= state << 17;
             (state >> 11) as f64 / (1_u64 << 53) as f64 * bound
         };
-        let mut scaled = 0;
+        let goals = crate::testing::goals::Goals::new();
+        let scaled = goals.must_times(15_000, "a box had radii to fit");
         for round in 0..20_000 {
             let rect = Rect::from_xywh(below(2000.0), below(2000.0), below(300.0), below(80.0));
             let mut corner = || Radius::elliptical(below(120.0), below(120.0));
@@ -766,9 +767,8 @@ mod tests {
                     "{given:?}"
                 );
             }
-            scaled += usize::from(fitted != given);
+            scaled.reach_if(fitted != given);
         }
-        assert!(scaled > 15_000, "only {scaled} boxes had radii to fit");
     }
 
     #[test]

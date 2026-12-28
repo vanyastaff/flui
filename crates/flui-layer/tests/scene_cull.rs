@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
+use flui_foundation::testing::goals::{Goal, Goals};
 use flui_layer::{
     BackdropFilterLayer, BoundaryContent, Chunk, ClipRectLayer, ContentVersion, DamageRect,
     DamageRegion, Effect, Entry, EntryAddress, EntryIndex, FollowerLayer, ImageFilterLayer,
@@ -120,25 +121,29 @@ fn reached(version: &SceneVersion, mut cull: SubtreeCull<'_>) -> Vec<EntryAddres
     entries
 }
 
-/// How often a walk stepped over an entry of each kind.
-#[derive(Debug, Default)]
+/// A walk has to step over an entry of each kind.
 struct Missed {
-    slots: u32,
-    chunks: u32,
-    effects: u32,
+    slot: Goal,
+    chunk: Goal,
+    effect: Goal,
 }
 
 impl Missed {
-    fn count(&mut self, entry: &Entry) {
-        *match entry {
-            Entry::Slot { .. } => &mut self.slots,
-            Entry::Chunk { .. } => &mut self.chunks,
-            Entry::Effect { .. } => &mut self.effects,
-        } += 1;
+    fn of(goals: &Goals) -> Self {
+        Self {
+            slot: goals.must("a walk stepped over a slot"),
+            chunk: goals.must("a walk stepped over a chunk"),
+            effect: goals.must("a walk stepped over an effect"),
+        }
     }
 
-    fn every_kind(&self) -> bool {
-        self.slots > 0 && self.chunks > 0 && self.effects > 0
+    fn mark(&self, entry: &Entry) {
+        match entry {
+            Entry::Slot { .. } => &self.slot,
+            Entry::Chunk { .. } => &self.chunk,
+            Entry::Effect { .. } => &self.effect,
+        }
+        .reach();
     }
 }
 
@@ -225,8 +230,10 @@ fn long_effect(rng: &mut Rng) -> Effect {
 /// no effect it would have met; and nothing it steps over, however deep under
 /// an effect or in a child boundary, is a chunk that could have landed there.
 pub(crate) fn a_cull_steps_over_only_what_cannot_land_in_its_rect() {
-    let mut seen = Missed::default();
-    let (mut runs, mut blocks) = (0_u32, 0_u32);
+    let goals = Goals::new();
+    let seen = Missed::of(&goals);
+    let runs = goals.must("a walk stepped over several siblings at once");
+    let blocks = goals.must("a walk stepped over a block");
     for case in 0..2_000_u64 {
         let seed = 0x9E37_79B9_7F4A_7C15 ^ (case + 1).wrapping_mul(0x2545_F491_4F6C_DD1D);
         let mut rng = Rng(seed);
@@ -270,24 +277,20 @@ pub(crate) fn a_cull_steps_over_only_what_cannot_land_in_its_rect() {
                     None,
                     "{name}: a chunk that can land in {rect:?}"
                 );
-                seen.count(entry);
-                runs += u32::from(end > content.scope_end(first));
-                blocks += u32::from(missed >= 16);
+                seen.mark(entry);
+                runs.reach_if(end > content.scope_end(first));
+                blocks.reach_if(missed >= 16);
             },
         );
     }
-    assert!(
-        seen.every_kind() && runs > 0 && blocks > 0,
-        "no walk stepped over an entry of some kind, or a run, or a block: \
-         {seen:?}, {runs} runs, {blocks} blocks"
-    );
 }
 
 /// A cull asked in walk order, which keeps the chains of the path it walks,
 /// answers each entry as a cull asked about it alone; the rects it counts a
 /// chunk meeting are the rects whose own cull it meets.
 pub(crate) fn a_cull_asked_in_walk_order_answers_as_one_asked_alone() {
-    let mut seen = Missed::default();
+    let goals = Goals::new();
+    let seen = Missed::of(&goals);
     for case in 0..2_000_u64 {
         let seed = 0x2545_F491_4F6C_DD1D ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         let mut rng = Rng(seed);
@@ -308,7 +311,7 @@ pub(crate) fn a_cull_asked_in_walk_order_answers_as_one_asked_alone() {
                 let name = format!("case {case} (seed {seed:#x}), {at:?}");
                 assert_eq!(missed, version.subtree_cull(rect).missed(at), "{name}");
                 if missed > 0 {
-                    seen.count(entry);
+                    seen.mark(entry);
                 }
                 if matches!(entry, Entry::Chunk { .. }) {
                     assert_eq!(
@@ -323,16 +326,13 @@ pub(crate) fn a_cull_asked_in_walk_order_answers_as_one_asked_alone() {
             },
         );
     }
-    assert!(
-        seen.every_kind(),
-        "no walk stepped over an entry of some kind, so none climbed back past one: {seen:?}"
-    );
 }
 
 /// A walk under a region's cull reaches what the walks under its rects reach
 /// together, and nothing that lies only between them.
 pub(crate) fn a_region_cull_reaches_what_its_rects_reach() {
-    let mut narrower = 0_u32;
+    let goals = Goals::new();
+    let narrower = goals.must("an entry lay only between the rects");
     for case in 0..500_u64 {
         let seed = 0x2545_F491_4F6C_DD1D ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         let mut rng = Rng(seed);
@@ -366,9 +366,8 @@ pub(crate) fn a_region_cull_reaches_what_its_rects_reach() {
             together,
             "case {case} (seed {seed:#x})"
         );
-        narrower += u32::from(together.len() < whole.len());
+        narrower.reach_if(together.len() < whole.len());
     }
-    assert!(narrower > 0, "no case held an entry only between the rects");
 }
 
 /// A chunk lands through its node's placement; an address that names no chunk
@@ -978,7 +977,9 @@ fn row_effect(rng: &mut Rng) -> Effect {
 /// again every block over an effect that now draws otherwise, however deep the
 /// effect lies, and leaves none wider than it is.
 pub(crate) fn an_updated_content_is_culled_as_one_built_anew() {
-    let (mut updated_effects, mut stepped) = (0_u32, 0_u32);
+    let goals = Goals::new();
+    let updated_effects = goals.must_times(1_000, "an effect was updated");
+    let stepped = goals.must_times(100, "a walk stepped over a block");
     for case in 0..300_u64 {
         let seed = 0xD1B5_4A32_D192_ED03 ^ (case + 1).wrapping_mul(0x2545_F491_4F6C_DD1D);
         let mut rng = Rng(seed);
@@ -993,7 +994,9 @@ pub(crate) fn an_updated_content_is_culled_as_one_built_anew() {
                     replaced.push((effect, row_effect(&mut rng)));
                 }
             }
-            updated_effects += u32::try_from(replaced.len()).expect("a small content");
+            for _ in &replaced {
+                updated_effects.reach();
+            }
             let mut writer = owner.writer();
             let next = writer
                 .with_effects(&content, replaced)
@@ -1023,14 +1026,10 @@ pub(crate) fn an_updated_content_is_culled_as_one_built_anew() {
                 };
                 let (one, other) = (answers(&updated), answers(owner.current()));
                 assert_eq!(one, other, "case {case} (seed {seed:#x}), {rect:?}");
-                stepped += u32::from(one.0.iter().any(|(_, missed)| *missed >= 16));
+                stepped.reach_if(one.0.iter().any(|(_, missed)| *missed >= 16));
             }
         }
     }
-    assert!(
-        updated_effects > 1_000 && stepped > 100,
-        "too little was updated or stepped over: {updated_effects} effects, {stepped} walks"
-    );
 }
 
 /// An update of an effect alone moves what a cull reads of it: a square is
