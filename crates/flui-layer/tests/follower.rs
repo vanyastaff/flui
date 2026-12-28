@@ -495,10 +495,11 @@ fn wrapped_range(link: LayerLink, direction: TextDirection) -> Layer {
     )
 }
 
-/// A follower 10 wide beside the end of its leader, 3 past it and 1 above its
+/// A follower 10 by 6 beside the end of its leader, 3 past it and 1 above its
 /// bottom, stated once for either script.
 fn beside(link: LayerLink, part: LeaderPart) -> FollowerLayer {
     follower(link)
+        .with_size(Size::new(10.0, 6.0))
         .with_leader_part(part)
         .with_leader_anchor(Alignment::BOTTOM_RIGHT)
         .with_follower_anchor(Alignment::BOTTOM_LEFT)
@@ -512,13 +513,13 @@ pub(crate) fn a_follower_stands_past_the_end_of_its_leaders_range() {
     let ltr = TextDirection::Ltr;
     let rtl = TextDirection::Rtl;
     for (part, direction, left) in [
-        (LeaderPart::Whole, ltr, (183.0, 59.0)),
-        (LeaderPart::Whole, rtl, (183.0, 59.0)),
-        (LeaderPart::Start, ltr, (135.0, 49.0)),
-        (LeaderPart::End, ltr, (130.0, 59.0)),
+        (LeaderPart::Whole, ltr, (183.0, 63.0)),
+        (LeaderPart::Whole, rtl, (183.0, 63.0)),
+        (LeaderPart::Start, ltr, (135.0, 53.0)),
+        (LeaderPart::End, ltr, (130.0, 63.0)),
         // Its right edge, not its left, is 3 from the caret.
-        (LeaderPart::Start, rtl, (117.0, 49.0)),
-        (LeaderPart::End, rtl, (112.0, 59.0)),
+        (LeaderPart::Start, rtl, (117.0, 53.0)),
+        (LeaderPart::End, rtl, (112.0, 63.0)),
     ] {
         let link = LayerLink::new();
         let mut tree = LayerTree::new(offset(0.0, 0.0));
@@ -538,7 +539,7 @@ pub(crate) fn an_end_of_a_leader_without_parts_is_the_whole_leader() {
         let root = tree.root();
         tree.push_child(root, leader(link, 100.0, 50.0));
         let id = tree.push_child(root, Layer::from(beside(link, part)));
-        assert_eq!(place(&tree, id, 0.0, 0.0), (123.0, 49.0), "{part:?}");
+        assert_eq!(place(&tree, id, 0.0, 0.0), (123.0, 53.0), "{part:?}");
     }
 }
 
@@ -576,7 +577,31 @@ pub(crate) fn an_end_turns_and_scales_with_its_leader() {
     tree.push_child(turned, wrapped_range(link, TextDirection::Ltr));
     let id = tree.push_child(root, Layer::from(beside(link, LeaderPart::End)));
 
-    // (130, 59) in the text's space, doubled and turned a quarter.
-    assert_eq!(place(&tree, id, 0.0, 0.0), (-118.0, 260.0));
-    assert_eq!(place(&tree, id, 1.0, 0.0), (-118.0, 262.0));
+    // (130, 63) in the text's space, doubled and turned a quarter.
+    assert_eq!(place(&tree, id, 0.0, 0.0), (-126.0, 260.0));
+    assert_eq!(place(&tree, id, 1.0, 0.0), (-126.0, 262.0));
+}
+
+/// Leaders are equal where nothing a follower or a reader of them reads
+/// differs, whichever `Arc` holds the parts.
+pub(crate) fn leaders_that_differ_in_one_input_are_unequal() {
+    let link = LayerLink::new();
+    let at = |x| caret(x, 0.0, TextDirection::Ltr);
+    let ending = |x| Arc::new(LeaderParts::new(at(0.0), at(x), Box::new([])));
+    let bare = LeaderLayer::with_offset(link, Size::new(20.0, 10.0), Offset::new(1.0, 2.0));
+    let ranged = bare.clone().with_parts(ending(5.0));
+
+    assert_eq!(bare, bare.clone());
+    assert_eq!(ranged, ranged.clone());
+    assert_eq!(ranged, bare.clone().with_parts(ending(5.0)));
+    for other in [
+        LeaderLayer::with_offset(LayerLink::new(), bare.size(), bare.offset()),
+        LeaderLayer::with_offset(link, Size::new(21.0, 10.0), bare.offset()),
+        LeaderLayer::with_offset(link, bare.size(), Offset::new(1.0, 3.0)),
+        ranged.clone(),
+    ] {
+        assert_ne!(bare, other);
+    }
+    assert_ne!(ranged, bare);
+    assert_ne!(ranged, bare.clone().with_parts(ending(6.0)));
 }

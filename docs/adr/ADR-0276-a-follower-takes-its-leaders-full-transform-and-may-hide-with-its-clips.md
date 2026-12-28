@@ -75,7 +75,7 @@ follower, more than `MAX_FOLLOWER_NESTING` followers on the chains (a debug buil
 resolution), or §2.
 
 The follower's anchor and offset are read within one part of the leader, `LeaderPart`: its whole
-rectangle, by default, or the caret at the start or at the end of the range of text it stands over
+rectangle, by default, or the caret at the start or at the end of the place in a text it stands over
 (`LeaderParts`, ADR-0553 §3). At a caret they are stated for left-to-right text and mirrored in
 right-to-left text; a leader without parts is read whole. `FollowerLayer::anchor_point` gives the
 leader's anchor point for §1 and §2 and for the oracle alike.

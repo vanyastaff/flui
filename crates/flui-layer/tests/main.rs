@@ -199,6 +199,10 @@ fn follower_resolution() {
                 f::an_end_turns_and_scales_with_its_leader,
             ),
             (
+                "leaders_that_differ_in_one_input_are_unequal",
+                f::leaders_that_differ_in_one_input_are_unequal,
+            ),
+            (
                 "an_unlinked_follower_takes_the_unlinked_contract",
                 f::an_unlinked_follower_takes_the_unlinked_contract,
             ),

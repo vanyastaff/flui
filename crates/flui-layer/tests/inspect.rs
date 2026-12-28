@@ -11,8 +11,8 @@ use flui_foundation::{RenderId, TextDirection};
 use flui_layer::{
     AnnotatedRegionLayer, BackdropFilterLayer, BackdropGroupKey, BoundaryContent, Chunk,
     ClipPathLayer, ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, Effect,
-    FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerLink, LeaderLayer, LeaderParts,
-    OffsetLayer, OpacityLayer, PictureLayer, SceneOp, SceneOwner, SurfaceKey,
+    FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerLink, LeaderLayer, LeaderPart,
+    LeaderParts, OffsetLayer, OpacityLayer, PictureLayer, SceneOp, SceneOwner, SurfaceKey,
 };
 use flui_painting::paint::{BlendMode, Clip, ColorFilter, FilterLength, ImageFilter, Path};
 use flui_painting::styling::Color;
@@ -447,6 +447,10 @@ fn a_leader_reports_its_size_and_the_ends_of_its_range() {
     let shown = leader(50.0, ltr);
     assert_eq!(shown.get::<Size>("size"), Ok(Size::new(200.0, 10.0)));
     assert_eq!(
+        shown.get::<Rect>("start"),
+        Ok(Rect::from_xywh(0.0, 0.0, 0.0, 10.0))
+    );
+    assert_eq!(
         shown.get::<Rect>("end"),
         Ok(Rect::from_xywh(50.0, 0.0, 0.0, 10.0))
     );
@@ -460,4 +464,22 @@ fn a_leader_reports_its_size_and_the_ends_of_its_range() {
     let mirrored = leader(50.0, TextDirection::Rtl);
     assert_eq!(mirrored.get("end_direction"), direction("Rtl"));
     assert_eq!(mirrored.get("start_direction"), direction("Rtl"));
+}
+
+/// A follower reports the end it aligns within, and says nothing of the whole
+/// leader, the default.
+#[test]
+fn a_follower_reports_the_part_of_its_leader() {
+    let follower = |part| {
+        one(FollowerLayer::new(LayerLink::new())
+            .with_leader_part(part)
+            .into())
+    };
+    assert_eq!(
+        follower(LeaderPart::End).get("leader_part"),
+        Ok(Variant {
+            ty: "LeaderPart",
+            name: "End",
+        })
+    );
 }

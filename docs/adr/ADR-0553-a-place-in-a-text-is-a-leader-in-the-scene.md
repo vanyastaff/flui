@@ -225,7 +225,7 @@ Each row is a test the change that builds the section brings.
 | §1, no lost frame | a text replaced, and one reparented, in one frame: the follower is drawn in that frame, and the observer hears no `None` |
 | §2, clamping and graphemes | rows over an emoji sequence, an end past the text and an empty range |
 | §2, a field's text | the controller's own caret anchored while an input method composes, and a range in an obscured field, stand where the field draws them |
-| §3, ends and fragments | a wrapped range; an Arabic range with a number; a Latin range with a Hebrew tail; for each the drawn glyphs against the parts, and a marker at `End` that covers none of them |
+| §3, ends and fragments | a wrapped range; an Arabic range with a number; a Latin range with a Hebrew tail; a `Caret` in Arabic text; for each the drawn glyphs against the parts, and a marker at `End` that covers none of them |
 | §4, no build | `Frame::report` of a scroll and of a new alignment: no element above the text's own is built |
 | §4, turned, scaled and clipped texts | rows of `flui-layer`'s `follower_resolution` for each `LeaderPart`, on a leader with parts and on one without, the oracle and the `Hide` test included |
 | §5, delivery | an observer mounted after its text hears once; `None` on a cut range; another anchor; the same rectangle with other fragments; a `Caret` |

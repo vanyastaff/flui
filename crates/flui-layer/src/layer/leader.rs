@@ -12,8 +12,8 @@ use crate::LayerLink;
 ///
 /// `offset` is the layer's own translation — the position it gives its
 /// children and the point a follower resolves to — and `size` is what a
-/// follower's anchor aligns within. A leader over a range of text also holds
-/// the range's [`LeaderParts`], one of whose ends a follower may align within
+/// follower's anchor aligns within. A leader over a place in a text also holds
+/// its [`LeaderParts`], one of whose ends a follower may align within
 /// instead. The
 /// tree indexes every leader by link as it is pushed
 /// ([`LayerTree::leader`](crate::LayerTree::leader)).
@@ -25,11 +25,12 @@ pub struct LeaderLayer {
     parts: Option<Arc<LeaderParts>>,
 }
 
-/// Where a range of text starts, ends and lies, in the space of the leader
+/// Where a place in a text starts, ends and lies, in the space of the leader
 /// that stands over it (ADR-0553 §3).
 ///
 /// The leader's rectangle covers every box of the range, so one that several
 /// lines or both directions split has room in it that is not of the range.
+/// A caret alone has one `start` and `end` and no fragment.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct LeaderParts {
@@ -65,9 +66,9 @@ pub enum LeaderPart {
     /// The leader's whole rectangle.
     #[default]
     Whole,
-    /// The caret the leader's range starts at.
+    /// The caret the leader's place in the text starts at.
     Start,
-    /// The caret the leader's range ends at.
+    /// The caret the leader's place in the text ends at.
     End,
 }
 
