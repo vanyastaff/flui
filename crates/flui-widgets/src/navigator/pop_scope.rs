@@ -546,7 +546,7 @@ impl<T: 'static> PopScopeState<T> {
         if asked == ResultType::of::<()>() {
             return;
         }
-        let declared = PageHandle::get_of(ctx).and_then(|page| page.result_type());
+        let declared = PageHandle::result_type_at(ctx);
         if let Some(declared) = declared.filter(|declared| *declared != asked) {
             tracing::error!(
                 error = %PageError::ResultType { declared, asked },

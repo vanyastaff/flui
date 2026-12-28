@@ -534,11 +534,12 @@ fn an_x11_window_closes_its_popups_before_itself() {
     assert_eq!(size(native).ok(), Some(100));
     drop(Arc::clone(&kept.target));
     drop(kept);
-    // The window's own connection asks for its end, which this one may overtake.
+    // The host destroys it on a connection of its own, which the server need not serve before the
+    // question of this one.
     let deadline = Instant::now() + Duration::from_secs(5);
     while size(native).is_ok() {
-        assert!(Instant::now() < deadline, "the window outlives its target");
-        std::thread::sleep(Duration::from_millis(5));
+        assert!(Instant::now() < deadline, "the window is not destroyed");
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 

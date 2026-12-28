@@ -5,6 +5,7 @@ use std::rc::Rc;
 use flui_animation::{MotionSpec, ProxyAnimation};
 use flui_foundation::CreationSite;
 use flui_foundation::geometry::Angle;
+use flui_objects::ValueTrack;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{Child, IntoView, ViewState};
 
@@ -152,7 +153,7 @@ impl ViewState<AnimatedRotation> for AnimatedRotationState {
 
     fn build(&self, _view: &AnimatedRotation, _ctx: &dyn BuildContext) -> impl IntoView {
         RotationTransition::new(Rc::new(self.proxy.clone()))
-            .track(self.motion.track())
+            .track(self.motion.track().map(ValueTrack::Scalar))
             .child_slot(self.child.clone())
     }
 

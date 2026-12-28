@@ -116,7 +116,7 @@ impl MotionTrack {
 }
 ```
 
-`flui_layer::track` holds the types. A track is `Copy`, holds no clock, no callback and no
+`flui_layer::track` holds the types. A `MotionTrack` is `Copy`. A track holds no clock, no callback and no
 interior state, and `evaluate` is a closed form: a spring's displacement in its under-damped,
 critically damped and over-damped cases, and a cubic Bézier easing whose parameter is found by
 Newton's method with a bisection behind it, as WebKit's `UnitBezier` does. A constructor that can
@@ -150,8 +150,9 @@ track's value clamped to `0.0..=1.0`. The track of an image filter layer or a ba
 is a `BlurTrack`, a Gaussian whose
 standard deviation follows a `MotionTrack`: `filter_at(at)` is the blur drawn then, and `filter()`,
 which every reader of a bound takes, the strongest of the motion. The track of a rounded clip layer, by arcs or by a
-superellipse, is a `CornerTrack`: a box that stands still, with the radius of its four corners on a `MotionTrack`;
-`clip_rrect_at(at)` is the shape drawn then and `clip_rrect()` the one at rest. There is no
+superellipse, is a `ClipTrack`: a box, and a `ClipMotion` that holds a `MotionTrack` for the inset of each side and the
+radius of each corner; `clip_rrect_at(at)` is the shape drawn then and `clip_rrect()` the one at rest. One progress between
+two shapes would be an eighth of the memory, and lose the speed of a side as a run is turned midway to a third shape. There is no
 side table of animations keyed by node: the track is content of the scene version, published and
 retired with it, and a patch that replaces the layer replaces the track.
 
@@ -162,8 +163,8 @@ own units, which takes the animation's place until it settles, and `RenderAnimat
 the motion of an alpha in the same way (`PaintEffects::fade`). `RenderAnimatedBlur::with_track` states
 the one of a blur (`PaintFilter::image`),
 and `RenderAnimatedBackdropBlur::with_track` the one of the glass it paints (`PaintContext::with_backdrop_filter`), a fragment scope, so
-it is stated and settled by a paint of the boundary. `RenderAnimatedClip::with_track` states the one of the corners
-of its clip (`PaintClip`). A hit meets the corners at rest, whatever its time: the event's time moves what a track carries, and a
+it is stated and settled by a paint of the boundary. `RenderAnimatedClip::with_track` states the one of the sides
+and corners of its clip (`PaintClip`). A hit meets the shape at rest, whatever its time: the event's time moves what a track carries, and a
 clip carries nothing.
 
 A widget states a run as a track only where the track is that run: its motion has a closed form of

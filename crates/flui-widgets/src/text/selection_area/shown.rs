@@ -168,3 +168,10 @@ pub(super) fn shown_end(owner: &PipelineOwner, subtree: &SubtreeAnchor) -> Optio
         .map(|line| line.runs.last().map_or(line.start, |run| run.range().end))
         .max()
 }
+
+/// Whether the paragraph published in `subtree` has a text the document holds, as one whose words
+/// its author silenced has not ([`RenderParagraph::is_document_text`]). One not mounted yet has.
+pub(super) fn is_document_text(owner: &PipelineOwner, subtree: &SubtreeAnchor) -> bool {
+    let paragraph = subtree.get().and_then(|id| paragraph_at(owner, id));
+    paragraph.is_none_or(RenderParagraph::is_document_text)
+}
