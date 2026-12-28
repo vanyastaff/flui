@@ -412,6 +412,7 @@ mod tests {
     fn a_command_that_would_change_a_hold_is_refused_outside_a_drive_session() {
         let held = [
             ("clock.set", json!({ "request": { "rate": 0.0 } })),
+            ("dialog.set_answerer", json!({ "answerer": "client" })),
             (
                 "events.subscribe",
                 json!({ "events": [{ "event": "window.closed" }] }),

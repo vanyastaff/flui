@@ -11,8 +11,8 @@
 
 ### Changed
 
-- **`flui-objects`, `flui-material`**: containers, decorated boxes and table rows whose decoration stays in the
-  box, plain paragraphs and the linear progress bar are not drawn while a clip hides their row.
+- **`flui-objects`, `flui-material`**: containers, decorated boxes and table rows whose decoration has no outer
+  shadow and no image, plain paragraphs and the linear progress bar are not drawn while a clip hides their row.
 - **`flui-rendering`**: a painter's canvas is saved for it when it first uses the canvas, so a painter that
   draws nothing adds no commands.
 

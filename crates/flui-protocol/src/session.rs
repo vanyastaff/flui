@@ -661,6 +661,8 @@ pub struct WindowHolds {
     pub subscriptions: Vec<SubscriptionNumber>,
     /// Whether the build status the window draws was set by this lease.
     pub build_status: bool,
+    /// Whether the lease answers the window's dialogs in the system's place (`dialog.set_answerer`).
+    pub dialogs: bool,
 }
 
 impl WindowHolds {
@@ -678,6 +680,7 @@ impl WindowHolds {
             recordings: Vec::new(),
             subscriptions: Vec::new(),
             build_status: false,
+            dialogs: false,
         }
     }
 }

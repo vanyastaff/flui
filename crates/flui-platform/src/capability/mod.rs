@@ -28,6 +28,7 @@ mod app_links;
 mod completion;
 mod main_thread;
 mod owner;
+pub mod questions;
 mod registrar;
 mod runtime_local;
 #[cfg(any(test, feature = "scripted"))]

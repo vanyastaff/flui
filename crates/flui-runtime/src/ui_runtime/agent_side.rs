@@ -79,6 +79,9 @@ pub(crate) trait AgentSide {
     /// A running perf span takes the frames presented since its last pull.
     fn after_frame(&self, ui_runtime: &UiRuntime);
 
+    /// A window closes, and its dialog with it: that is told while the window still has readers.
+    fn dialogs_changed(&self, ui_runtime: &UiRuntime);
+
     /// How far the input of `producer` and the application's code have come as its frame is
     /// captured: what ran up to there led to it.
     fn frame_cut(&self, producer: &PresentationState) -> FrameCut;
@@ -236,7 +239,12 @@ impl AgentSide for AgentOwnerSide {
             UiRuntime::complete_agent_reads(presentation);
         }
         ui_runtime.publish_tree_revisions();
+        ui_runtime.tell_dialogs();
         ui_runtime.evaluate_agent_waits(true);
+    }
+
+    fn dialogs_changed(&self, ui_runtime: &UiRuntime) {
+        ui_runtime.tell_dialogs();
     }
 
     fn frame_cut(&self, producer: &PresentationState) -> FrameCut {
@@ -274,9 +282,10 @@ impl AgentSide for AgentOwnerSide {
         // A held act whose deadline passed is answered on a turn without a frame too, and so are
         // the input an act queued that no frame started by its deadline and the reading an act
         // owes that no frame came for, in a window no frame of this wake serves. The waits are
-        // evaluated whichever panics, and the first panic continues after all four.
+        // evaluated whichever panics, and the first panic continues after all five.
         let pass = Pass::Expired(turn);
         let mut first = FirstPanic::new();
+        first.contain(|| ui_runtime.tell_dialogs());
         first.contain(|| ui_runtime.advance_held_acts(pass));
         first.contain(|| ui_runtime.expire_act_input(pass));
         first.contain(|| ui_runtime.expire_act_reads(turn));

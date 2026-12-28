@@ -53,7 +53,7 @@ impl Written {
         }
         at("/properties/snapshot", &|snapshot| {
             snapshot["description"] =
-                json!("What to read back once the app settled: `delta` when left out.");
+                json!("Read back once the app settled: `delta` when left out.");
             if let Some(snapshot) = snapshot.as_object_mut() {
                 snapshot.remove("default");
             }
@@ -78,6 +78,9 @@ impl Written {
         });
         at("/$defs/TrailEntryId", &|entry| {
             entry["description"] = json!("`t47@7f2m`, as a trail names an entry.");
+        });
+        at("/$defs/DialogId", &|dialog| {
+            dialog["description"] = json!("`d3@7f2m`, as `window_dialog` names it.");
         });
         at("/$defs/InspectHandle", &|node| {
             node["description"] = json!("`v3.2@7f2m`, as the `inspect_` tools name a node.");

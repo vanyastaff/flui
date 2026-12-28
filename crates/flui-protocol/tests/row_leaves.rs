@@ -23,6 +23,11 @@ fn every_row_states_what_it_leaves() {
     let stated: BTreeMap<&str, (Leaves, Option<Authority>)> = [
         ("app.launch", (Leaves::Nothing, Some(Authority::Launch))),
         ("clock.set", (Leaves::Touches(Hold::Clock), None)),
+        (
+            "dialog.answer_path",
+            (Leaves::Nothing, Some(Authority::Files)),
+        ),
+        ("dialog.set_answerer", (Leaves::Touches(Hold::Dialog), None)),
         ("element.double_tap", (input, None)),
         ("element.drag_to", (input, None)),
         ("element.fling", (input, None)),
@@ -188,11 +193,15 @@ fn a_call_repeats_only_when_it_changes_nothing_and_passes_or_sets() {
         json!({ "window": window, "request": { "step_ms": 16 } })
     );
     let clock_read = params!(ClockSet, json!({ "window": window }));
+    let answerer = params!(
+        DialogSetAnswerer,
+        json!({ "window": window, "answerer": "client" })
+    );
     let release = params!(InputReleaseActions, json!({ "window": window }));
     let tap = inject(vec![pointer("finger", vec![down(), up()])]);
     let press = inject(vec![pointer("finger", vec![down()])]);
 
-    let cases: [(&str, Outcome, Outcome); 15] = [
+    let cases: [(&str, Outcome, Outcome); 16] = [
         (
             "a read",
             outcome::<method::WindowSnapshot>(&read),
@@ -251,6 +260,11 @@ fn a_call_repeats_only_when_it_changes_nothing_and_passes_or_sets() {
         (
             "a release",
             outcome::<method::InputReleaseActions>(&release),
+            (Change::Sets, false),
+        ),
+        (
+            "an answerer",
+            outcome::<method::DialogSetAnswerer>(&answerer),
             (Change::Sets, false),
         ),
         (

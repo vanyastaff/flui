@@ -415,6 +415,8 @@ pub(crate) const WINDOW_EVENTS: &[EventName] = &[
     EventName::WindowAnnouncementAdded,
     EventName::WindowLogEntryAdded,
     EventName::InputEntryAdded,
+    EventName::WindowDialogOpened,
+    EventName::WindowDialogClosed,
 ];
 
 /// Why `filter` can select nothing of what `window` tells, if it cannot: a subscription would hear
