@@ -2,7 +2,8 @@
 //! (ADR-0536 §3, §9, §10): on a popup of the window, past its edge, where the
 //! window has room for one, and in the overlay otherwise. The
 //! page owns the popup, from its first build to its disposal, however its
-//! route left; a popup that is taken away takes the route with it.
+//! route left; a popup that is taken away takes the route with it, and that of
+//! a submenu closes the submenu.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -60,6 +61,55 @@ impl std::fmt::Debug for AnchorRect {
     }
 }
 
+/// The popup a page is on, for the pages that belong to it. None while the
+/// page is in the overlay.
+#[derive(Clone, Default)]
+pub(crate) struct PagePopup(Rc<SharedPopup>);
+
+type HearsPlace = Rc<dyn Fn(Rect)>;
+
+#[derive(Default)]
+struct SharedPopup {
+    id: Cell<Option<PopupId>>,
+    /// Told of each place the window system gives the popup, in the window.
+    placed: RefCell<Option<HearsPlace>>,
+}
+
+impl PagePopup {
+    /// Tell `heard` each place the window system gives the popup in the window,
+    /// which the page takes in the next frame.
+    pub(crate) fn on_placed(&self, heard: impl Fn(Rect) + 'static) {
+        drop(self.0.placed.replace(Some(Rc::new(heard))));
+    }
+
+    fn tell_placed(&self, rect: Rect) {
+        let placed = self.0.placed.borrow().clone();
+        if let Some(placed) = placed {
+            placed(rect);
+        }
+    }
+}
+
+impl std::fmt::Debug for PagePopup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("PagePopup").field(&self.0.id.get()).finish()
+    }
+}
+
+/// The page another one belongs to, as a submenu belongs to its menu.
+#[derive(Clone)]
+pub(crate) struct ParentPage {
+    pub(crate) popup: PagePopup,
+    /// Closes the page, whose popup was taken away.
+    pub(crate) dismiss: Rc<dyn Fn()>,
+}
+
+impl std::fmt::Debug for ParentPage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ParentPage").field(&self.popup).finish()
+    }
+}
+
 /// Where a popup route's page hangs from.
 #[derive(Debug, Clone)]
 pub(crate) struct PageAnchor {
@@ -69,6 +119,34 @@ pub(crate) struct PageAnchor {
     pub(crate) direction: TextDirection,
     /// The press whose callback pushed the route, known as the route is pushed.
     pub(crate) opened_by: Option<PressId>,
+    /// Where the page says which popup it is on.
+    pub(crate) popup: PagePopup,
+    /// The page it belongs to: it goes on a popup of that one's, and into the
+    /// overlay where that one is. `None` for a route's own page, whose popup
+    /// takes the route with it.
+    pub(crate) parent: Option<ParentPage>,
+    /// What stands over the whole overlay above a route's page, in its focus
+    /// scope and as long as it: the submenus of a menu.
+    pub(crate) beside: Option<BoxedView>,
+}
+
+impl PageAnchor {
+    /// A route's own page, with nothing beside it.
+    pub(crate) fn new(
+        anchor: AnchorRect,
+        placement: PopupPlacement,
+        direction: TextDirection,
+    ) -> Self {
+        Self {
+            anchor,
+            placement,
+            direction,
+            opened_by: None,
+            popup: PagePopup::default(),
+            parent: None,
+            beside: None,
+        }
+    }
 }
 
 /// `page`, its transition included, hung from its anchor.
@@ -100,27 +178,49 @@ impl OnPopup {
     /// it is taken away, where the window has room for one past its edge. A change
     /// of that room, a place the window system gives the popup and the window coming on the screen
     /// rebuild the element of `ctx`.
-    fn open(ctx: &dyn LifecycleContext, opened_by: Option<PressId>) -> Option<Self> {
+    fn open(ctx: &dyn LifecycleContext, anchor: &PageAnchor) -> Option<Self> {
+        let parent = match &anchor.parent {
+            Some(parent) => Some((parent.popup.0.id.get()?, Rc::clone(&parent.dismiss))),
+            None => None,
+        };
         let window = ctx.window()?;
         let state = window.state().ok()?;
         if !has_room(&state.popup_area) {
             return None;
         }
-        let route = PageHandle::get_of(ctx)?;
+        let (parent, dismiss) = if let Some((popup, dismiss)) = parent {
+            (Some(popup), dismiss)
+        } else {
+            let route = PageHandle::get_of(ctx)?;
+            (None, Rc::new(move || route.remove()) as Rc<dyn Fn()>)
+        };
         let area = Rc::new(RefCell::new(state.popup_area.clone()));
         let rebuild = ctx.rebuild_handle();
         let placed = rebuild.clone();
+        let page = anchor.popup.clone();
         let popup = window
             .open_popup(move |event| match event {
-                PopupEvent::Dismissed(_) => route.remove(),
+                PopupEvent::Dismissed(_) => dismiss(),
                 // The same place says something new of a page that asked for more since.
-                PopupEvent::Placed { .. } => placed.schedule(RebuildReason::StateChange),
+                PopupEvent::Placed { rect, .. } => {
+                    placed.schedule(RebuildReason::StateChange);
+                    page.tell_placed(rect);
+                }
                 _ => {}
             })
             .inspect_err(|error| {
                 tracing::debug!(%error, "a popup route's page stays inside its window");
             })
             .ok()?;
+        let popup = match anchor.opened_by {
+            Some(press) => popup.opened_by(press),
+            None => popup,
+        };
+        let popup = match parent {
+            Some(parent) => popup.child_of(parent),
+            None => popup,
+        };
+        anchor.popup.0.id.set(Some(popup.id()));
         let known = Rc::downgrade(&area);
         // A window off the screen is asked for nothing, so the page asks for a
         // frame as the window comes back.
@@ -140,10 +240,7 @@ impl OnPopup {
             })
             .ok()?;
         Some(Self {
-            popup: Rc::new(match opened_by {
-                Some(press) => popup.opened_by(press),
-                None => popup,
-            }),
+            popup: Rc::new(popup),
             area,
             _subscription: subscription,
         })
@@ -169,7 +266,7 @@ impl StatefulView for AnchoredPage {
         AnchoredPageState {
             memory: PlacementMemory::new(),
             on_popup: (!self.inside_window)
-                .then(|| OnPopup::open(ctx, self.anchor.opened_by))
+                .then(|| OnPopup::open(ctx, &self.anchor))
                 .flatten(),
         }
     }

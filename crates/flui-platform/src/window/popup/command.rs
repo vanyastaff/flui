@@ -67,6 +67,10 @@ pub struct PopupShow {
     /// the pointer and the keyboard under it, until a press outside the application takes the
     /// popup away. One that no press opened grabs nothing. Read as the popup opens.
     pub opened_by: Option<PressId>,
+    /// The popup this one belongs to, as a submenu belongs to its menu; `None` for one of the
+    /// window. The parent is shown first and taken away last, so whoever shows both closes this
+    /// one before it. Read as the popup opens.
+    pub parent: Option<PopupId>,
 }
 
 impl PopupShow {
@@ -78,7 +82,16 @@ impl PopupShow {
             generation: PopupGeneration::FIRST,
             page,
             opened_by: None,
+            parent: None,
         }
+    }
+
+    /// As a popup of the popup `parent`: the page's anchor counts from the corner of the parent's
+    /// page.
+    #[must_use]
+    pub const fn child_of(mut self, parent: PopupId) -> Self {
+        self.parent = Some(parent);
+        self
     }
 
     /// As a popup that `press` opened.
@@ -107,7 +120,8 @@ pub struct PopupPage {
     /// ([`PopupArea::Screen`](super::PopupArea::Screen)); `None` where the
     /// compositor places it.
     pub at: Option<Point<f64>>,
-    /// The rectangle the popup belongs to.
+    /// The rectangle the popup belongs to; for a popup of another popup
+    /// ([`PopupShow::parent`]) from the corner of that one's page.
     pub anchor: Rect,
     /// How the popup is placed beside the anchor.
     pub placement: PopupPlacement,

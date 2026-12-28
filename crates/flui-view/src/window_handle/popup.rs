@@ -63,6 +63,15 @@ impl WindowPopup {
         self
     }
 
+    /// As a popup of `parent`, as a submenu is of its menu: it is shown once the parent is, and
+    /// leaves the screen before it, however the parent goes. One that goes because its parent was
+    /// taken away tells its owner so; dropping the parent takes it away with no word, since whoever
+    /// drops a menu drops its submenus.
+    pub fn child_of(self, parent: PopupId) -> Self {
+        self.entry.parent.set(Some(parent));
+        self
+    }
+
     /// Ask the window to show `page`, or to move and resize the popup to it.
     /// Each request is newer than the last, and a report that answers an older
     /// one is not heard.
@@ -112,8 +121,15 @@ impl Drop for WindowPopup {
             return;
         };
         shared.popups.forget(self.entry.id);
-        if !shared.closed.get() && matches!(before, Stage::Asked(_)) {
-            shared.close_popup(self.entry.id);
+        if !shared.closed.get() {
+            for child in shared.popups.opened_from(self.entry.id) {
+                if let Stage::Asked(_) = child.stage.replace(Stage::Dismissed) {
+                    shared.close_popup(child.id);
+                }
+            }
+            if matches!(before, Stage::Asked(_)) {
+                shared.close_popup(self.entry.id);
+            }
         }
     }
 }
@@ -192,6 +208,8 @@ struct Entry {
     id: PopupId,
     /// The press that opened it ([`WindowPopup::opened_by`]).
     opened_by: Cell<Option<PressId>>,
+    /// The popup it belongs to ([`WindowPopup::child_of`]).
+    parent: Cell<Option<PopupId>>,
     stage: Cell<Stage>,
     /// The page as layout placed it last, in the coordinates of what lays it
     /// out.
@@ -306,6 +324,23 @@ impl Popups {
         open.iter().find(|entry| entry.id == id).cloned()
     }
 
+    /// The popups that stand on popup `id`, those on them too, the last opened first: the order
+    /// they leave the screen in.
+    fn opened_from(&self, id: PopupId) -> Vec<Rc<Entry>> {
+        let open = self.open.borrow();
+        let mut standing = vec![id];
+        let mut children = Vec::new();
+        // A popup opens after the one it stands on.
+        for entry in open.iter() {
+            if entry.parent.get().is_some_and(|on| standing.contains(&on)) {
+                standing.push(entry.id);
+                children.push(Rc::clone(entry));
+            }
+        }
+        children.reverse();
+        children
+    }
+
     fn forget(&self, id: PopupId) {
         let mut open = self.open.borrow_mut();
         let at = open.iter().position(|entry| entry.id == id);
@@ -360,6 +395,7 @@ impl Shared {
         let standing = Standing::of(state, &page);
         let mut show = PopupShow::new(entry.id, page).generation(generation);
         show.opened_by = entry.opened_by.get();
+        show.parent = entry.parent.get();
         // Before the window is asked: it may answer inside the call.
         entry.stage.set(Stage::Asked(generation));
         let asked_before = entry.asked.replace(Some(show.page.size));
@@ -398,6 +434,10 @@ impl Shared {
         }
         let heard = entry.heard.take();
         let mut first = FirstPanic::new();
+        // Those on it go before it, and hear of it before its owner does.
+        for child in self.popups.opened_from(entry.id) {
+            first.contain(|| self.dismiss_popup(&child, dismissal));
+        }
         if matches!(before, Stage::Asked(_)) {
             // A request the window has not carried out yet would open the
             // popup again.
@@ -412,8 +452,15 @@ impl Shared {
     }
 
     /// Ask the window for `entry`'s page as the last layout placed it, its
-    /// corner at `corner` of the window, unless it was asked for that already.
-    fn follow_popup(&self, entry: &Entry, corner: Point<f64>, state: &WindowState) {
+    /// corner at `corner` of the window and that of the page it stands on at `parent`, unless it
+    /// was asked for that already.
+    fn follow_popup(
+        &self,
+        entry: &Entry,
+        corner: Point<f64>,
+        parent: Point<f64>,
+        state: &WindowState,
+    ) {
         let laid_out = entry.laid_out.borrow().clone();
         let Some(mut page) = laid_out else {
             return;
@@ -437,7 +484,9 @@ impl Shared {
             page.size = WindowExtent::try_new(wanted).unwrap_or(page.size);
         }
         if let Some(at) = page.at {
-            page.anchor = page.anchor.translate(corner - at);
+            page.anchor = page
+                .anchor
+                .translate((corner - at) + (Point::ZERO - parent));
         }
         // Where the window system places the popup, the place it chose is no part of the request.
         page.at = matches!(state.popup_area, PopupArea::Screen(_)).then_some(corner);
@@ -470,6 +519,9 @@ impl Shared {
         // Before the window is asked: it may answer inside the call.
         entry.stage.set(Stage::Emptied(last));
         let mut first = FirstPanic::new();
+        for child in self.popups.opened_from(entry.id) {
+            first.contain(|| self.dismiss_popup(&child, PopupDismissal::System));
+        }
         let closed = first.contain(|| self.close_popup(entry.id)) == Some(true);
         // Unless what ran inside the call showed the popup again or took it away.
         if entry.stage.get() == Stage::Emptied(last) {
@@ -533,6 +585,7 @@ impl WindowHandle {
                 .next()
                 .expect("BUG: a window opens fewer than u64::MAX popups"),
             opened_by: Cell::default(),
+            parent: Cell::default(),
             stage: Cell::new(Stage::Opened),
             laid_out: RefCell::default(),
             asked: Cell::default(),
@@ -582,8 +635,15 @@ impl WindowSource {
             if self.shared.closed.get() {
                 break;
             }
-            if let Some(corner) = corner(entry.id) {
-                first.contain(|| self.shared.follow_popup(&entry, corner, &state));
+            // One whose parent has no page, or is not on its way to the screen, waits for it.
+            let parent = match entry.parent.get() {
+                Some(parent) => (self.shared.popups.find(parent))
+                    .filter(|parent| matches!(parent.stage.get(), Stage::Asked(_)))
+                    .and_then(|parent| corner(parent.id)),
+                None => Some(Point::ZERO),
+            };
+            if let Some((corner, parent)) = corner(entry.id).zip(parent) {
+                first.contain(|| self.shared.follow_popup(&entry, corner, parent, &state));
             }
         }
         first.resume();

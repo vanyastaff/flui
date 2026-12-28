@@ -8,7 +8,7 @@
 //! - the gesture itself, from the [`PointerScript`] the check is given, for
 //!   the first command, and again with keyboard focus in the row, so the
 //!   focus ring and the revealed control leave its contacts alone;
-//! - assistive technology's custom action, found by the command's label, and
+//! - assistive technology's custom action, found by the name it has there, and
 //!   again under reduced motion, both the user's setting and an animator
 //!   duration scale of 0, where it must reach the same end state within two
 //!   frames, without animation;
@@ -22,6 +22,7 @@
 //!   menu keys, assistive technology's `ShowContextMenu` and the control focus
 //!   reveals (clicked by assistive technology, and pressed with a mouse, a
 //!   finger and a virtual pointer at its centre, where nothing may cover it),
+//!   the submenus on the way to the command opened from their lines,
 //!   and its item chosen by assistive technology and pressed with a mouse and
 //!   a virtual pointer; a
 //!   [`Companion`](Alternative::Companion) through the node the registered
@@ -196,10 +197,10 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
     fn all(&mut self) {
         let probe = self.mount();
         let initial = (probe.model)();
-        let commands: Vec<(GestureCommand, Vec<SingleActivator>)> = probe
+        let commands: Vec<(String, GestureCommand, Vec<SingleActivator>)> = probe
             .alternatives
-            .commands()
-            .map(|command| (command.clone(), command.keys(PLATFORM).collect()))
+            .named_commands()
+            .map(|(name, command)| (name, command.clone(), command.keys(PLATFORM).collect()))
             .collect();
         let pointer = match probe.alternatives.alternative() {
             Alternative::VisibleControl(_) => PointerPath::Controls,
@@ -208,8 +209,7 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
         };
         drop(probe);
 
-        for (index, (command, keys)) in commands.iter().enumerate() {
-            let label = command.label();
+        for (index, (label, command, keys)) in commands.iter().enumerate() {
             let reference = if index == 0 {
                 let mut mounted = self.mount();
                 mounted.laid.replay(&self.check.gesture);
@@ -267,10 +267,7 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
             }
         }
 
-        self.escape_changes_nothing(
-            commands.first().map(|(command, _)| command.label()),
-            &initial,
-        );
+        self.escape_changes_nothing(commands.first().map(|(label, ..)| label.as_str()), &initial);
     }
 
     fn mount(&self) -> Mounted<M> {
@@ -613,6 +610,7 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
             let path = format!("its menu, opened by {name}, item chosen by assistive technology");
             if let Some(outcome) = self.path(label, &path, |run, mounted| {
                 run.open_menu(mounted, label, opener)?;
+                let label = open_submenus(mounted, label)?;
                 let target = menu_item(mounted, label)?;
                 mounted
                     .laid
@@ -628,6 +626,7 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
                 format!("its menu, opened by a secondary press, item pressed with {device:?}");
             if let Some(outcome) = self.path(label, &path, |run, mounted| {
                 run.open_menu(mounted, label, &Opener::SecondaryClick(device))?;
+                let label = open_submenus(mounted, label)?;
                 let center = {
                     let tree = tree(mounted)?;
                     let node = tree
@@ -926,6 +925,31 @@ fn menu_item<M>(mounted: &Mounted<M>, label: &str) -> Option<crate::a11y::NodeId
                 && node.supports_action(Action::Click)
         })
         .map(|node| node.id())
+}
+
+/// Open the submenus on the way to the command named `name` from the open menu,
+/// as assistive technology does, and answer the label it has in the last one:
+/// "Export, CSV" is "CSV" in the submenu "Export".
+fn open_submenus<'a, M>(mounted: &mut Mounted<M>, name: &'a str) -> Option<&'a str> {
+    let mut label = name;
+    while menu_item(mounted, label).is_none() {
+        let (submenu, rest) = {
+            let tree = tree(mounted)?;
+            tree.nodes().find_map(|node| {
+                let is_closed = node.raw().is_expanded() == Some(false);
+                let opens = is_closed && node.role() == Role::MenuItem;
+                let rest = label.strip_prefix(node.label()?)?.strip_prefix(", ")?;
+                opens.then(|| (node.id(), rest))
+            })?
+        };
+        (mounted.laid)
+            .invoke_semantics_action(request(Action::Click, submenu, None))
+            .ok()?;
+        mounted.laid.pump_for(Duration::from_millis(16));
+        mounted.laid.pump();
+        label = rest;
+    }
+    Some(label)
 }
 
 fn center_of(rect: crate::a11y::A11yRect) -> Offset<f64> {

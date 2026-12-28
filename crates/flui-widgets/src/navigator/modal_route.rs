@@ -865,14 +865,19 @@ impl ViewState<ModalScope> for ModalScopeState {
         };
         let page = (view.transitions)(ctx, &primary, &secondary, anchored);
         // The transition runs inside: on the popup's surface, where the page is on one.
-        match &view.anchor {
-            Some(anchor) => AnchoredPage {
-                anchor: anchor.clone(),
-                inside_window: view.inside_window,
-                page,
-            }
-            .boxed(),
-            None => page,
+        let Some(anchor) = &view.anchor else {
+            return page;
+        };
+        let hung = AnchoredPage {
+            anchor: anchor.clone(),
+            inside_window: view.inside_window,
+            page,
+        };
+        match &anchor.beside {
+            Some(beside) => Stack::new([hung.boxed(), beside.clone()])
+                .fit(StackFit::Expand)
+                .boxed(),
+            None => hung.boxed(),
         }
     }
 }

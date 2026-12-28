@@ -256,6 +256,66 @@ pub(crate) fn popup_done_reaches_the_route() {
     no_errors(&session);
 }
 
+/// A submenu stands on its menu's popup: the compositor is asked for it once the menu is on the
+/// screen, to place it from the menu's page, and both answers reach the handler in the window's
+/// coordinates, the submenu's again as the menu moves. The menu taken away takes the submenu first,
+/// as the protocol has it.
+///
+/// Red-check: make it a popup of the window, ask before the menu is shown, or destroy the menu
+/// first.
+pub(crate) fn a_submenu_is_a_popup_of_its_menu() {
+    let session = open(Offer::default());
+    show(&session, 1, 1, menu(100.0, 50.0));
+    let page = PopupPage::new(
+        WindowExtent::try_new(Size::new(80.0, 30.0)).expect("an extent"),
+        Rect::from_ltrb(0.0, 10.0, 100.0, 30.0),
+        PopupPlacement::new(PlacementSide::End).fallback(PlacementSide::Start),
+    );
+    let submenu = PopupShow::new(popup(2), page).child_of(popup(1));
+    let command = PopupCommand::Show(Box::new(submenu));
+    apply(&session, WindowCommand::Popup(command));
+    asked(&session, 0, |_| true);
+    place(&session, 0, (20, 58, 100, 50));
+    session.turn_until("the menu's place", |session| events(session).len() == 1);
+    run_for(&session.platform, Duration::from_millis(50)).expect("the loop turns");
+    assert_eq!(
+        session.compositor.heard().popups.len(),
+        1,
+        "no frame of the menu is on the screen"
+    );
+    assert!(present_popup(session.window.as_ref(), popup(1)));
+
+    let of_menu = asked(&session, 1, |_| true);
+    assert_eq!(of_menu.parent, Some(0));
+    assert_eq!(of_menu.place.anchor_rect, (0, 10, 100, 20));
+    place(&session, 1, (100, 10, 80, 30));
+    session.turn_until("the submenu's place", |session| events(session).len() == 2);
+    let placed = |id, rect, side| {
+        let event = PopupEvent::Placed {
+            generation: generation(1),
+            rect,
+            side,
+        };
+        (popup(id), event)
+    };
+    let beside = Rect::from_ltwh(120.0, 68.0, 80.0, 30.0);
+    assert_eq!(events(&session)[1], placed(2, beside, PlacementSide::End));
+
+    place(&session, 0, (0, 58, 100, 50));
+    session.turn_until("both moved", |session| events(session).len() == 4);
+    let moved = Rect::from_ltwh(100.0, 68.0, 80.0, 30.0);
+    assert!(events(&session)[2..].contains(&placed(2, moved, PlacementSide::End)));
+
+    session.compositor.play(Step::DismissPopup(0));
+    session.heard_until("the end of both", |heard| {
+        heard.ended == [Ended::Popup(1), Ended::Popup(0)]
+    });
+    let gone = PopupEvent::Dismissed(PopupDismissal::System);
+    session.turn_until("both dismissed", |session| events(session).len() == 6);
+    assert_eq!(events(&session)[4..], [(popup(2), gone), (popup(1), gone)]);
+    no_errors(&session);
+}
+
 /// A window takes its popups with it as it hides and as it closes, the one on top first and each
 /// before the window's own toplevel. The owner of a popup hears that the window took it, unless the
 /// window closed.

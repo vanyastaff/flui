@@ -21,8 +21,11 @@ use flui_interaction::pointer::HitTestBehavior;
 use flui_interaction::testing::input::KeyEventBuilder;
 use flui_painting::typography::TextSpan;
 use flui_platform::input::keyboard::{Code, Key, KeyPress, KeyState, NamedKey};
+use flui_platform::input::pointer::{
+    PointerButtons, PointerMove, PointerPosition, PointerSample, PointerSource,
+};
 use flui_platform::popup::{PopupArea, PopupDismissal, PopupEvent, PopupShow, WorkAreas};
-use flui_platform::{PlatformInput, WindowExtent, WindowMode};
+use flui_platform::{EventTime, PlatformInput, WindowExtent, WindowMode};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
@@ -30,7 +33,7 @@ use flui_view::{BoxedView, WindowHandle};
 use flui_widgets::{
     Actions, Align, CallbackAction, ContextMenuArea, DefaultTextStyle, Directionality, DragSlot,
     EditableText, GestureCommand, GestureDetector, Intent, LayoutBuilder, Listener, MenuAnchor,
-    MenuBar, Padding, PageHandle, PlacementSide, PopupPlacement, PopupRoute, RawButton,
+    MenuBar, MenuEntry, Padding, PageHandle, PlacementSide, PopupPlacement, PopupRoute, RawButton,
     SelectionArea, SelectionController, SizedBox, Stack, TapRegion, Text, TextEditingController,
     WidgetsApp,
 };
@@ -510,6 +513,102 @@ fn a_menu_the_compositor_places_waits_for_its_place() {
     settle(&mut host);
     assert_eq!(exports.get(), 1);
     assert!(shows_none(&host), "choosing closes the menu");
+}
+
+/// A submenu is a popup of its menu's popup, beside its line, also after the
+/// window system moved the menu, and one dismissal of the menu ends both.
+///
+/// Red-check: ask for the submenu from the window's corner, or leave its anchor
+/// where the line was.
+#[test]
+fn a_submenu_stands_on_a_popup_of_its_menu() {
+    let command = |label: &str| GestureCommand::new(label, Export);
+    for area in [screen(), output()] {
+        let placed_by_system = area == output();
+        let anchor = MenuAnchor::new(|menu, _ctx| {
+            SizedBox::new(BUTTON.width(), BUTTON.height())
+                .child(RawButton::new(Text::new("Export")).on_pressed(move |ctx| menu.toggle(ctx)))
+        })
+        .item(command("Export CSV"))
+        .item(MenuEntry::submenu("More", [command("Export PDF").into()]));
+        let exports = Rc::new(Cell::new(0));
+        let count = Rc::clone(&exports);
+        let page = Actions::new(in_the_corner(anchor)).action(CallbackAction::new(
+            move |_ctx, _: &Export| count.set(count.get() + 1),
+        ));
+        let mut host = open(page, Some(area));
+        press_button(&mut host);
+        settle(&mut host);
+        let menu = shown(&host);
+        let size = menu.page.size.get();
+        let below = Rect::from_ltwh(0.0, 100.0, size.width, size.height);
+        if placed_by_system {
+            place(&mut host, &menu, below, PlacementSide::Below);
+        }
+        tap(&mut host, Some(menu.id), 20.0, size.height - 20.0);
+        settle(&mut host);
+        let popups = host.window().popups();
+        let [_, submenu] = popups.as_slice() else {
+            panic!("a popup for each menu: {popups:?}");
+        };
+        assert_eq!(submenu.parent, Some(menu.id));
+        // The second of two lines, from as much above it as the panel has.
+        let line = size.height / 2.0 - 4.0;
+        let beside = Rect::from_ltwh(0.0, line, size.width, line + 4.0);
+        assert_eq!(submenu.page.anchor, beside, "from the menu's corner");
+        if placed_by_system {
+            let moved = below.translate(Vec2::new(60.0, 20.0));
+            place(&mut host, &menu, moved, PlacementSide::Below);
+            assert_eq!(host.window().popups()[1], *submenu, "nothing is asked");
+            let right = Rect::from_ltwh(60.0 + size.width, 120.0 + line, 100.0, 56.0);
+            place(&mut host, submenu, right, PlacementSide::End);
+        } else {
+            let at = submenu.page.at.expect("placed in the frame");
+            assert_eq!(at, Point::new(size.width, 100.0 + line));
+        }
+        tap(&mut host, Some(submenu.id), 20.0, 20.0);
+        settle(&mut host);
+        assert_eq!(exports.get(), 1, "placed by the system: {placed_by_system}");
+        assert!(shows_none(&host), "choosing closes both");
+
+        // The mouse opens it as well, by its place on the menu's own surface.
+        press_button(&mut host);
+        settle(&mut host);
+        let menu = shown(&host);
+        if placed_by_system {
+            place(&mut host, &menu, below, PlacementSide::Below);
+        }
+        for x in [20.0, 21.0] {
+            let at = Point::new(x, size.height - 20.0);
+            let at = PointerPosition::try_new(at).expect("finite");
+            let moved = PointerEvent::Move(PointerMove::new(
+                PointerSource::new(
+                    PointerId::try_from(5_u64).expect("nonzero pointer"),
+                    PointerKind::Mouse,
+                ),
+                PointerButtons::NONE,
+                PointerSample::new(EventTime::from_nanos(0), at),
+            ));
+            host.dispatch_on(InputSurface::Popup(menu.id), PlatformInput::Pointer(moved));
+            settle(&mut host);
+        }
+        assert_eq!(host.window().popups().len(), 1, "not at once");
+        for _ in 0..16 {
+            let _ = host.pump(TICK);
+        }
+        let submenu = host.window().popups()[1].id;
+        let gone = PopupEvent::Dismissed(PopupDismissal::PressOutside);
+        host.report_popup(host.primary_window(), submenu, gone);
+        settle(&mut host);
+        assert_eq!(shown(&host).id, menu.id, "the menu stays");
+
+        tap(&mut host, Some(menu.id), 20.0, size.height - 20.0);
+        settle(&mut host);
+        assert_eq!(host.window().popups().len(), 2);
+        host.report_popup(host.primary_window(), menu.id, gone);
+        settle(&mut host);
+        assert!(shows_none(&host));
+    }
 }
 
 /// A page `height` tall that fills what it is given, and what counts the

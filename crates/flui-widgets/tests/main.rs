@@ -364,6 +364,8 @@ mod stack_positioned;
 mod sticky_rows;
 #[path = "stream_builder.rs"]
 mod stream_builder;
+#[path = "submenus.rs"]
+mod submenus;
 mod swipe_actions;
 #[expect(
     deprecated,
