@@ -23,6 +23,7 @@ use x11rb::wrapper::ConnectionExt as _;
 
 use super::compositing::CompositingManager;
 use super::normal_place::NormalPlace;
+use super::popups::Popups;
 use super::present_events::{Completed, PresentEvents, initialize_present};
 use super::screen::{LitScreen, initialize_screen_saver};
 use super::sync::{SyncCounters, initialize_sync};
@@ -104,6 +105,8 @@ pub struct X11Windows {
     support_unread: Cell<bool>,
     /// A window is marked and has not read itself since.
     pub(super) unread: Cell<bool>,
+    /// A window has popups, or was asked for some.
+    pub(super) popups_owed: Cell<bool>,
     pub(super) appearance: Cell<Brightness>,
     pub(super) saves_energy: Cell<bool>,
     /// The window that had the focus last, whether or not it still has: the
@@ -188,6 +191,7 @@ impl X11Windows {
             window_manager: Cell::new(None),
             support_unread: Cell::new(false),
             unread: Cell::new(false),
+            popups_owed: Cell::new(false),
             appearance: Cell::new(Brightness::Light),
             saves_energy: Cell::new(false),
             last_focused: Cell::new(None),
@@ -539,6 +543,7 @@ impl X11Windows {
                 shown: options.visible,
                 reveal_pending: plan.hidden_until_first_frame,
                 minimize_on_map: false,
+                viewable: false,
                 obscured: false,
                 mode: opens_in,
                 normal: NormalPlace::new(plan.normal_geometry),
@@ -556,6 +561,7 @@ impl X11Windows {
             unread: Cell::new(false),
             unannounced: Cell::new(false),
             screen_on: ScreenOn::default(),
+            popups: Popups::default(),
             closed: Cell::new(false),
             chrome: RefCell::default(),
             counters: self
@@ -854,23 +860,28 @@ impl LoopWindows for X11Windows {
         let now = Instant::now();
         self.follow_resizes(now);
         self.mark_waits_over(now);
-        if !self.unread.take() {
-            return;
-        }
         // Each window follows its state with the roster free:
         // its handler hears `state_changed`, and may open or close windows.
         // One handler's panic leaves the other windows read, and the first
         // goes on after the last.
         let mut failure = FirstPanic::new();
-        for window in self.roster.walk() {
-            // The handle goes inside the containment too: it is the last one
-            // of a window a handler closed meanwhile, and letting go of that
-            // window lets go of its handler.
-            failure.contain(move || {
-                if window.unread.get() {
-                    window.follow_state();
-                }
-            });
+        if self.unread.take() {
+            for window in self.roster.walk() {
+                // The handle goes inside the containment too: it is the last one
+                // of a window a handler closed meanwhile, and letting go of that
+                // window lets go of its handler.
+                failure.contain(move || {
+                    if window.unread.get() {
+                        window.follow_state();
+                    }
+                });
+            }
+        }
+        // A popup goes where its window was just read to be.
+        if self.popups_owed.take() {
+            for window in self.roster.walk() {
+                failure.contain(move || window.settle_popups());
+            }
         }
         failure.resume();
     }
