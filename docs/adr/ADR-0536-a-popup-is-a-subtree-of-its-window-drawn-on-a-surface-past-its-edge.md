@@ -204,7 +204,8 @@ hands placement to the system.
    key is a press too: the host names it as it goes down (`KeyEvent::press`), and its repeats and its
    release name the same one, since a menu opens at either end; the runtime holds it as the press
    answered while the focus is told of the key. The window system knows it by the key-down, and by its
-   release from then on, since Weston gives the seat for the newest event of a keyboard alone. A key an
+   release from then on, since Weston gives the seat for the newest event of a keyboard alone. A press
+   ends as its key goes up or the focus leaves it, and a key let go after that is of none. A key an
    input method made up is of no press; one it kept whole and makes up later, with no button pressed
    between, is taken for the key it kept. On Wayland a menu opened while the one before it
    still leaves does not grab; on X11, where a client may take over a grab of its own, the newer menu
