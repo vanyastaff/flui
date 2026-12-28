@@ -5558,7 +5558,8 @@ that places popups itself shares (`window::popups`).
 - **The keyboard and the activation stay with the window.** The popup is `WS_EX_NOACTIVATE`, shown
   `SW_SHOWNOACTIVATE`, and answers `WM_MOUSEACTIVATE` and `WM_POINTERACTIVATE` with "do not". So it
   needs no grab: a press in another application deactivates this one (`WM_ACTIVATEAPP`), one on the
-  system's frame is a `WM_NC*DOWN` of the window it is of, and both take the menus of every window
+  system's frame is a `WM_NC*DOWN` of the window it is of, a modal dialog or the system menu sends
+  `WM_CANCELMODE` or `WM_ENTERMENULOOP`, and another window made active `WM_ACTIVATE`. Each takes the menus of every window
   away, those asked for and not shown yet included. A menu a press opened is refused where the user left
   the application before it showed. A menu ends the hold of the pointer (`CursorGrab`) any window of
   the application has.
