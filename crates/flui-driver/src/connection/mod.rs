@@ -50,8 +50,8 @@ pub(crate) const MAX_BUDGET: Duration = Duration::from_mins(24 * 60 + 1);
 pub(crate) const EVENT_ROOM: usize = 1024;
 
 /// How many events wait for the trace being recorded. A trace takes them after each command, and an
-/// animating app records a row per frame: one wait of eighteen minutes at 60 frames a second fits.
-pub(crate) const TRACE_EVENT_ROOM: usize = 1 << 16;
+/// animating app records a row per frame: one wait of four minutes at 60 frames a second fits.
+pub(crate) const TRACE_EVENT_ROOM: usize = 1 << 14;
 
 /// One request as a transport sends it.
 #[derive(Debug)]
