@@ -29,8 +29,9 @@ use super::blocker::{
 use super::guard::{Guard, GuardFn, Navigation, NavigationCause};
 use super::handle::{RouterError, RouterHandle};
 use super::level::{LevelHost, RootLevel, RouteValue};
+use super::opening::{OpenedEntry, Opening, OpeningRoute};
 use super::parked::Parked;
-use super::placement::{EntryPage, Follows, StartedRuns, entry_page};
+use super::placement::{EntryPage, Follows, OWN_TYPE, StartedRuns, entry_page};
 use super::restore::Restore;
 use super::routable::Routable;
 use super::run::{EntryKey, EntryRoute, Keys, RunKey, RunPath, RunRecord, Shown};
@@ -277,13 +278,16 @@ impl<R: Routable> Router<R> {
 
     /// Open on the stack `restore` holds, bottom to top, in place of the
     /// floor's: the one [`RouterHandle::stack`] read when the application last
-    /// ran, so Back leads through the same pages it did then. An empty one
+    /// ran, so Back leads through the same pages it did then, with the stacks of
+    /// the branches not shown, which [`RouterHandle::parked`] read. An empty one
     /// changes nothing.
     ///
     /// Every route becomes a page, bottom to top, without a transition; the
     /// top is the location the router opens at.
     ///
     /// The cost grows with the stack: the first frame builds all `N` pages,
+    /// those of the branches [`Branches`](super::Branches) keeps mounted
+    /// included,
     /// and every covered page then stays mounted with its state, since a
     /// router's pages keep their state while covered
     /// ([`PageRoute::maintain_state`](crate::PageRoute::maintain_state)). An application that saves deep
@@ -298,10 +302,10 @@ impl<R: Routable> Router<R> {
     }
 
     /// The stack the router opens on, bottom to top; never empty.
-    fn opening(&self) -> Vec<R> {
+    fn opening(&self) -> Opening<R> {
         match &self.restore {
-            Some(restore) => clone_routes(restore.stack().iter()),
-            None => stack_of(&**self.floor),
+            Some(restore) => restore.opening(),
+            None => Opening::unrestored(stack_of(&**self.floor)),
         }
     }
 
@@ -371,6 +375,9 @@ impl<R: Routable> Router<R> {
     /// redirects loop, the router opens on its floor, guarded the same way.
     /// A floor that is not admitted leaves the stack empty, over a blank page,
     /// until a navigation is admitted, and is reported.
+    /// The stacks of the branches not shown, which a [`Restore`]
+    /// brings, are asked about after it, each cut below its first entry not
+    /// admitted, the page at `/` included.
     ///
     /// The guard of a router covers every `#[nest]` level under it: hand a
     /// child value to its own function and [`map`](Guard::map) the answer. It
@@ -536,22 +543,28 @@ impl<R: Routable> StatefulView for Router<R> {
         } else {
             NavigationCause::Floor
         };
-        let (stack, cause, unknown) = match opened.map(|path| (R::back_stack(&path), path)) {
-            Some((Ok(stack), _)) if !stack.is_empty() => (stack, NavigationCause::Link, None),
+        let (opening, cause, unknown) = match opened.map(|path| (R::back_stack(&path), path)) {
+            Some((Ok(stack), _)) if !stack.is_empty() => {
+                let opening = Opening::unrestored(stack);
+                (opening, NavigationCause::Link, None)
+            }
             Some((_, path)) => (self.opening(), given, Some(path)),
             None => (self.opening(), given, None),
         };
         let mut state = RouterState::new(
             self,
-            stack,
+            opening,
             ctx.build_phase(),
             slot,
             Some((ctx.signal(0_u64), ctx.writer_source())),
         );
-        let opening = std::mem::take(&mut state.opening);
-        state.opening = state
+        let given = std::mem::replace(&mut state.opening, Opening::unrestored(Vec::new()));
+        let Opening { mut routes, parked } = given;
+        let routes = std::mem::take(&mut routes.0);
+        state.opening.routes.0 = state
             .shared
-            .admit_opening(opening, cause, || stack_of(&**self.floor));
+            .admit_opening(routes, cause, || stack_of(&**self.floor));
+        state.opening.parked = state.shared.admit_parked(parked, &state.opening.routes.0);
         if let Some(path) = unknown {
             state.report_unopened(path, ctx.post_frame_handle());
         }
@@ -575,7 +588,7 @@ impl<R: Routable> RouterState<R> {
     /// is one.
     fn new(
         router: &Router<R>,
-        opening: Vec<R>,
+        opening: Opening<R>,
         build_phase: BuildPhase,
         url_slot: Option<UrlOwnerSlot>,
         stack_reactivity: Option<(Signal<u64>, WriterSource)>,
@@ -584,7 +597,6 @@ impl<R: Routable> RouterState<R> {
             Some((signal, writer)) => (Some(signal), Some(writer)),
             None => (None, None),
         };
-        let mut opening = RetiredValues(opening);
         let navigator = NavigatorHandle::addressed(type_name::<R>(), build_phase.clone());
         let shared = Rc::new_cyclic(|this| RouterShared {
             this: Weak::clone(this),
@@ -627,7 +639,7 @@ impl<R: Routable> RouterState<R> {
             observer: Terminal::new(observer),
             url_owner,
             url,
-            opening: std::mem::take(&mut opening.0),
+            opening,
         }
     }
 }
@@ -658,7 +670,7 @@ pub struct RouterState<R: Routable> {
     /// router nested in another's page, or one mounted outside a runtime.
     url: Option<UrlOwnerRegistration>,
     /// Seeded in `init_state`, which receives no view.
-    opening: Vec<R>,
+    opening: Opening<R>,
 }
 
 impl<R: Routable> fmt::Debug for RouterState<R> {
@@ -675,7 +687,7 @@ impl<R: Routable> Drop for RouterState<R> {
         let shared = self.shared.withdraw();
         let navigator = self.navigator.withdraw();
         let observer = self.observer.withdraw();
-        let opening = RetiredValues(std::mem::take(&mut self.opening));
+        let opening = std::mem::replace(&mut self.opening, Opening::unrestored(Vec::new()));
         drop((shared, navigator, observer, opening));
     }
 }
@@ -709,12 +721,15 @@ impl<R: Routable> RouterState<R> {
     /// With no value, which is a floor the guard does not admit, a blank page
     /// stands in for the first entry an edit adds.
     fn seed_opening_pages(&mut self) {
-        if self.opening.is_empty() {
+        let Opening { mut routes, parked } =
+            std::mem::replace(&mut self.opening, Opening::unrestored(Vec::new()));
+        if routes.0.is_empty() {
             let id = self.navigator.seed_page(blank_route());
             self.shared.pages.borrow_mut().insert(id, Shown::Blank);
             return;
         }
-        for route in std::mem::take(&mut self.opening) {
+        let mut opened: Vec<OpenedEntry<R>> = Vec::with_capacity(routes.0.len());
+        for OpeningRoute { route, at } in std::mem::take(&mut routes.0) {
             let below = self.shared.top_entry();
             let mut started = StartedRuns::new();
             let runs = self
@@ -738,9 +753,11 @@ impl<R: Routable> RouterState<R> {
                 let id = self.navigator.seed_page(page);
                 self.shared.pages.borrow_mut().insert(id, shown);
             }
-            self.shared.stack.borrow_mut().push(entry);
+            self.shared.stack.borrow_mut().push(entry.clone());
+            opened.push((at, entry));
             self.shared.runs.borrow_mut().extend(started);
         }
+        self.shared.park_opening(parked, &opened);
     }
 }
 
@@ -1239,18 +1256,14 @@ impl<R: Routable> RouterShared<R> {
             move |ctx| {
                 let page = builder.borrow().clone();
                 let current = for_build.show();
-                page(
-                    host.value(&*current)
-                        .expect("BUG: a Router's entries hold values of its own route type"),
-                    ctx,
-                )
+                page(host.value(&*current).expect(OWN_TYPE), ctx)
             },
             route.to_path().as_str(),
             move || {
                 let current = for_label.route();
                 label_host
                     .value(&*current)
-                    .expect("BUG: a Router's entries hold values of its own route type")
+                    .expect(OWN_TYPE)
                     .semantics_label()
             },
             &self.transitions,

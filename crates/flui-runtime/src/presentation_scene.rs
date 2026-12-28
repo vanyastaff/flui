@@ -445,10 +445,7 @@ impl PresentationScene {
 
     /// Applies the buffered patch for `target`.
     pub(crate) fn apply(&mut self, target: SceneTarget) -> Produced {
-        let surface = SurfaceKey {
-            size: target.size,
-            generation: SurfaceGeneration::ZERO,
-        };
+        let surface = SurfaceKey::new(target.size, SurfaceGeneration::ZERO);
         // A new version, or a renewed lineage, replaces whatever was owed.
         self.owed = None;
         match self.owner.apply(surface) {

@@ -60,6 +60,7 @@ struct State {
 /// than reuse one a stale layer may still name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("texture ids are exhausted")]
+#[expect(clippy::exhaustive_structs, reason = "the error states one fact")]
 pub struct TextureIdsExhaustedError;
 
 /// What the raster backend applies before rendering: the newest frame of each

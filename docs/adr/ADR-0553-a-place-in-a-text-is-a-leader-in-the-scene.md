@@ -105,16 +105,17 @@ boxes, and the rectangle covers glyphs that are not in the range. So the leader 
 /// In the leader's own space.
 pub struct LeaderParts {
     /// The caret before the first grapheme of the range in reading order.
-    pub start: TextEdge, // a caret's rectangle and the `TextDirection` of its run
+    pub start: TextBox, // a caret's rectangle and the `TextDirection` of its run
     /// The caret after its last one.
-    pub end: TextEdge,
+    pub end: TextBox,
     /// One box per stretch of one direction on one line, in visual order line by line.
-    pub fragments: Box<[TextFragment]>, // a rectangle and its `TextDirection`
+    pub fragments: Box<[TextBox]>,
 }
 ```
 
-`LeaderLayer` holds `Option<Arc<LeaderParts>>`, `None` for every leader that is not a range, a
-`Caret` among them. A follower aligns within one part, chosen by `FollowerLayer`'s new
+`LeaderLayer` holds `Option<Arc<LeaderParts>>`, `None` for every leader that is not in a text. A
+`Caret` starts and ends in one place and has no fragment, so a marker beside it knows its direction
+too. A follower aligns within one part, chosen by `FollowerLayer`'s new
 `#[non_exhaustive] enum LeaderPart { Whole, Start, End }`; on a leader without parts each of them is
 the whole rectangle. The ends are carets and not fragments because the first box from the left is
 not where a right-to-left range starts. They carry a direction because the side that is free of the
@@ -134,7 +135,7 @@ nothing.
 
 This extends ADR-0276 §1 and §2, whose formulas take the leader's size: one function gives the
 anchor point of a follower for its part, and the resolution, the `Hide` test and the hand-built
-tree's oracle all call it. ADR-0276 is edited in the change that adds the part.
+tree's oracle all call it. ADR-0276 §1 states the part.
 
 A menu or a list that must stay on the screen is not a `TextFollower`, which has no fallback side
 and turns with the text. It is a popup (ADR-0536) opened from an event, whose placement takes the
@@ -149,8 +150,8 @@ this record.
 pub struct TextAnchorGeometry {
     /// The rectangle over the whole range, in the leader's own space.
     pub bounds: Rect<f64>,
-    /// Its ends and its boxes, in the same space; `None` for a caret.
-    pub parts: Option<Arc<LeaderParts>>,
+    /// Its ends and its boxes, in the same space; a caret has no box.
+    pub parts: Arc<LeaderParts>,
     /// The map from that space into the window; `None` where a transform or a clip above
     /// the text gives it no place there, as a perspective behind the eye does.
     pub to_window: Option<Matrix4>,
@@ -228,7 +229,7 @@ Each row is a test the change that builds the section brings.
 | §1, no lost frame | a text replaced, and one reparented, in one frame: the follower is drawn in that frame, and the observer hears no `None` |
 | §2, clamping and graphemes | rows over an emoji sequence, an end past the text and an empty range |
 | §2, a field's text | the controller's own caret anchored while an input method composes, and a range in an obscured field, stand where the field draws them |
-| §3, ends and fragments | a wrapped range; an Arabic range with a number; a Latin range with a Hebrew tail; for each the drawn glyphs against the parts, and a marker at `End` that covers none of them |
+| §3, ends and fragments | a wrapped range; an Arabic range with a number; a Latin range with a Hebrew tail; a `Caret` in Arabic text; for each the drawn glyphs against the parts, and a marker at `End` that covers none of them |
 | §4, no build | `Frame::report` of a scroll and of a new alignment: no element above the text's own is built |
 | §4, turned, scaled and clipped texts | rows of `flui-layer`'s `follower_resolution` for each `LeaderPart`, on a leader with parts and on one without, the oracle and the `Hide` test included |
 | §5, delivery | an observer mounted after its text hears once; `None` on a cut range; another anchor; the same rectangle with other fragments; a `Caret` |

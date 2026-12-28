@@ -39,6 +39,7 @@ const _: () = assert!(size_of::<Option<FontWeight>>() == size_of::<u16>());
 /// A font weight outside the CSS range of 1 to 1000.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("font weight {0} is outside 1..=1000")]
+#[non_exhaustive]
 pub struct FontWeightError(pub u16);
 
 impl FontWeight {
@@ -153,6 +154,7 @@ pub enum FontStyle {
 /// Defines a strut: a minimum line-height scaffold that vertical text
 /// metrics are laid out against, independent of the actual glyphs.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
 pub struct StrutStyle {
     /// Font family name.
     pub font_family: Option<FontFamilyName>,
@@ -201,6 +203,37 @@ impl StrutStyle {
     #[must_use]
     pub fn with_height(mut self, height: f64) -> Self {
         self.height = Some(height);
+        self
+    }
+
+    /// Sets the font families to fall back to.
+    #[must_use]
+    pub fn with_font_family_fallback(
+        mut self,
+        families: impl Into<SharedSlice<FontFamilyName>>,
+    ) -> Self {
+        self.font_family_fallback = families.into();
+        self
+    }
+
+    /// Sets the leading.
+    #[must_use]
+    pub fn with_leading(mut self, leading: f64) -> Self {
+        self.leading = Some(leading);
+        self
+    }
+
+    /// Sets the font weight.
+    #[must_use]
+    pub fn with_font_weight(mut self, font_weight: FontWeight) -> Self {
+        self.font_weight = Some(font_weight);
+        self
+    }
+
+    /// Sets the font style.
+    #[must_use]
+    pub fn with_font_style(mut self, font_style: FontStyle) -> Self {
+        self.font_style = Some(font_style);
         self
     }
 
