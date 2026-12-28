@@ -450,6 +450,8 @@ impl PipelineCell {
     /// hold values of the application whose destructors come back here. A destructor that panics
     /// keeps no other from running: `on_panic` is given the
     /// [`kind`](flui_foundation::inspect::Inspect::kind) of the render object and the panic.
+    ///
+    /// Frees nothing while the owner is borrowed further up the stack.
     pub fn free_retired(
         &self,
         count: NonZeroUsize,
@@ -457,6 +459,10 @@ impl PipelineCell {
     ) -> usize {
         let mut freed = 0;
         for _ in 0..count.get() {
+            // The object may come back to the owner, which a borrow further up would refuse.
+            if self.0.owner.try_borrow_mut().is_err() {
+                break;
+            }
             let Some(node) = self.0.retired.borrow_mut().take_newest() else {
                 break;
             };

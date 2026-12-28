@@ -55,6 +55,22 @@ fn a_late_group_keeps_its_place_when_values_were_taken_before_it() {
     assert_eq!(taken(&mut retired), ["parent", "late", "old"]);
 }
 
+/// A mark from before the last pass ended takes no value of that pass along.
+#[test]
+fn a_mark_of_an_earlier_pass_moves_nothing_of_it() {
+    let mut retired = Retired::new();
+    let stale = retired.mark();
+    retired.append(&mut vec!["leaf", "parent"]);
+    let end = retired.mark();
+    retired.end_pass(end);
+    retired.append(&mut vec!["next leaf", "next parent"]);
+    retired.end_pass(stale);
+    assert_eq!(
+        taken(&mut retired),
+        ["next parent", "next leaf", "parent", "leaf"]
+    );
+}
+
 struct Told(&'static str, Rc<RefCell<Vec<&'static str>>>);
 
 impl Drop for Told {

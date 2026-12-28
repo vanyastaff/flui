@@ -1086,24 +1086,34 @@ pub(super) fn serve_unseen_runtimes() {
 /// The owner's turn of the runtimes whose trees left something to destroy (ADR-0541 §3): each
 /// frees one portion.
 ///
-/// The loop asks for the next such turn through its turn deadline
-/// (`AppRuntime::turn_deadline`), which every host asks after the turn and serves once the
-/// input and the frames that wait have been heard.
+/// The turn then plans the next one (`FreeingTurn`), which the loop reads as its turn deadline
+/// (`AppRuntime::turn_deadline`): every loop serves that behind the input that waits.
 pub(super) fn serve_freeing() {
     with_owner_callback(|carried| {
-        // Carried work is shortened first; the loop's next turn frees.
-        if carried {
-            return;
-        }
         let host = APP_RUNTIME.with(|slot| slot.borrow().installed_host.clone());
-        let to_free = (host.logical().runtimes_to_free())
-            .expect("BUG: an owner's turn runs outside pure publication");
-        let owner_thread = std::thread::current().id();
+        let to_free = || {
+            (host.logical().runtimes_to_free())
+                .expect("BUG: an owner's turn runs outside pure publication")
+        };
         let mut first = flui_foundation::panic::FirstPanic::new();
-        for id in to_free {
-            // A runtime a destructor of the one before it retired is refused.
-            let _freed = first.contain(|| RuntimeDispatcher { owner_thread, id }.free_retired());
+        // Carried work is shortened first; the next turn frees.
+        if !carried {
+            let owner_thread = std::thread::current().id();
+            for id in to_free() {
+                // A runtime a destructor of the one before it retired is refused.
+                let _freed =
+                    first.contain(|| RuntimeDispatcher { owner_thread, id }.free_retired());
+            }
         }
+        let left = if !to_free().is_empty() {
+            super::LeftToFree::Values
+        } else if a_runtime_is_checked_out(|status| status.retired) {
+            super::LeftToFree::OnTheStack
+        } else {
+            super::LeftToFree::Nothing
+        };
+        let now = crate::app::runner::run_now();
+        APP_RUNTIME.with(|slot| slot.borrow().freeing_turn.plan(now, left));
         first.resume();
     });
 }

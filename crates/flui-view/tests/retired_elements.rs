@@ -135,7 +135,9 @@ impl Shown {
             unreachable!("no destructor panics")
         });
         assert_eq!(freed, 1);
-        self.binding.retired_count()
+        self.binding
+            .retired_count()
+            .expect("the tree is not borrowed")
     }
 }
 
@@ -183,7 +185,7 @@ fn a_destructor_that_panics_is_told_and_the_rest_is_freed() {
             told.push((view, message));
         });
     assert_eq!(freed, 3, "the two rows and the leaf");
-    assert_eq!(shown.binding.retired_count(), 0);
+    assert_eq!(shown.binding.retired_count(), Some(0));
     assert_eq!(*log.borrow(), ["panics", "child"]);
     let [(view, message)] = &told[..] else {
         panic!("one panic is told: {told:?}");

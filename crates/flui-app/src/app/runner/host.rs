@@ -1752,9 +1752,10 @@ pub(super) fn install_wake_deadline_hook() {
 
 /// Route the loop's turn deadline to this owner installation's
 /// `AppRuntime::turn_deadline`, on every host: an expiring clipboard entry's
-/// clear (ADR-0363), and on the desktop the owner turns window placements
-/// need, which no frame serves and the main window waiting for its placement
-/// read has none for. A later installation's route answers for itself.
+/// clear (ADR-0363) and the next portion of what left the trees (ADR-0541
+/// §3), and on the desktop the owner turns window placements need, which no
+/// frame serves and the main window waiting for its placement read has none
+/// for. A later installation's route answers for itself.
 fn install_turn_deadline_route() {
     let installed = APP_RUNTIME.with(|slot| slot.borrow().owner_install_generation);
     route_turn_deadline(move || {

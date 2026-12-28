@@ -34,7 +34,8 @@ impl FreeBudget {
 }
 
 impl Default for FreeBudget {
-    /// 2 ms, which leaves a frame at 120 Hz three quarters of its time.
+    /// 2 ms, a quarter of a frame at 120 Hz. While values wait, a window that animates pays it
+    /// twice a frame: at the end of its pump and in the turn of the loop between two of them.
     fn default() -> Self {
         Self::Time(Duration::from_millis(2))
     }
@@ -75,15 +76,18 @@ impl Portion {
         }
     }
 
-    /// Frees out of one queue: `waiting` answers how many values it holds, and `free` destroys
+    /// Frees out of one queue: `waiting` answers how many values it holds, `None` while its tree
+    /// is on loan further up the stack, and `free` destroys
     /// up to a count of them and answers how many it destroyed. Answers whether any still wait.
     fn free(
         &mut self,
-        waiting: impl Fn() -> usize,
+        waiting: impl Fn() -> Option<usize>,
         mut free: impl FnMut(NonZeroUsize) -> usize,
     ) -> bool {
         loop {
-            let held = waiting();
+            let Some(held) = waiting() else {
+                return true;
+            };
             if held == 0 {
                 return false;
             }
@@ -130,17 +134,18 @@ impl UiRuntime {
     /// presentation is reported against it, by the view or render object it came from, and the
     /// others are logged.
     ///
-    /// The host's loop calls it between its input and its frames while
+    /// The host calls it in a turn of its own, once the input that waits was delivered, while
     /// [`has_retired`](Self::has_retired) says so.
     pub fn free_retired(&mut self) -> Freed {
         self.free_portion(self.free_budget.get())
     }
 
     /// Whether elements or render objects that left a tree wait to be destroyed.
+    /// A tree that is on loan further up the stack counts as one that holds some.
     #[must_use]
     pub fn has_retired(&self) -> bool {
         self.presentations.iter().any(|presentation| {
-            presentation.widgets().retired_count() > 0
+            (presentation.widgets().retired_count()).is_none_or(|count| count > 0)
                 || presentation.pipeline().retired_count() > 0
         })
     }
@@ -190,11 +195,15 @@ impl UiRuntime {
                 first = Some((destroyed, panic));
             } else {
                 let detail = self.frame_failure_detail.get();
-                let (message, _) = detail.panic_text(panic.payload());
+                let (message, internal_invariant) = detail.panic_text(panic.payload());
                 let location = detail.panic_location(panic.location());
                 // A subscriber is the application's: its panic stops no freeing.
                 drop(catch(|| {
                     tracing::error!(
+                        { flui_foundation::diagnostics::PRESENTATION_ID } =
+                            presentation.id().as_u64(),
+                        ui_runtime_id = self.id().as_u64(),
+                        internal_invariant,
                         destroyed,
                         panic_message = %message,
                         panic_location = ?location,
@@ -257,7 +266,7 @@ impl PresentationState {
             |count| widgets.free_retired(count, on_panic),
         );
         let nodes = portion.free(
-            || pipeline.retired_count(),
+            || Some(pipeline.retired_count()),
             |count| pipeline.free_retired(count, on_panic),
         );
         elements || nodes

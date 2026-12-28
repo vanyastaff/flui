@@ -1132,7 +1132,8 @@ trait depends on `flui-platform` instead.
   serves every deadline not later than that turn's own time, and an answer not
   later than the last time served is not armed again, so no answer spins a
   loop; work ready now asks for a turn through the signal instead of answering
-  a past instant. Every host asks it after every owner turn: the Win32 loop
+  a past instant, and work to run behind the input answers one instant planned
+  after the last turn (ADR-0541 §3). Every host asks it after every owner turn: the Win32 loop
   and its modal loops and the X11, Wayland and Android loops before each wait;
   AppKit, UIKit and the web after each turn, once the handler bootstrapped and
   where a window's request for a frame brings no turn, through one timer of the main

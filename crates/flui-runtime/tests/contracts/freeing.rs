@@ -159,8 +159,10 @@ fn runtime(shown: &Shown) -> UiRuntime {
     )
 }
 
-/// `runtime` after its first frame, which shows `shown`.
+/// `runtime` after its first frame, which shows `shown`. Each of its operations destroys all
+/// that waits, however slow the machine; a test of the portions sets its own budget.
 fn show(mut runtime: UiRuntime, shown: &Shown) -> UiRuntime {
+    runtime.set_free_budget(FreeBudget::EVERYTHING);
     runtime
         .attach_root_widget(&Root(shown.clone()))
         .expect("mount the root");
@@ -666,7 +668,7 @@ fn no_operation_leaves_more_than_the_bound_waiting() {
     shown.clear();
     assert!(pump(&mut runtime, &mut ScriptedSink::always_presents()));
     runtime.enter(|runtime| {
-        assert_eq!(runtime.widgets().retired_count(), 65_535);
+        assert_eq!(runtime.widgets().retired_count(), Some(65_535));
     });
 }
 
@@ -712,4 +714,67 @@ fn a_pump_that_leaves_values_waiting_asks_for_a_turn() {
         let count = turns.load(std::sync::atomic::Ordering::Relaxed);
         assert_eq!(count, asked, "{budget:?}");
     }
+}
+
+/// A portion outside a pump reports a destructor that panics, frees the values behind it, and
+/// leaves a build another one asks for to the next frame.
+#[test]
+fn a_portion_of_its_own_contains_a_panic_and_wakes_for_a_build() {
+    let shown = Shown::new(Vec::new());
+    let log = Log::default();
+    let (first, last) = (logging(&log, "first"), logging(&log, "last"));
+    let asks = {
+        let shown = shown.clone();
+        OnDrop(Box::new(move || {
+            let _last = &last;
+            shown.build_again();
+        }))
+    };
+    shown.rows.borrow_mut().extend([
+        painted(first),
+        painted(asks),
+        painted(OnDrop(Box::new(|| {
+            panic!("the painter's destructor fails")
+        }))),
+    ]);
+    let mut runtime = runtime(&shown);
+    runtime.set_free_budget(values(1));
+    let reports: Rc<Cell<u32>> = Rc::default();
+    let seen = Rc::clone(&reports);
+    runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+        assert!(matches!(
+            report.kind,
+            FrameFailureKind::DestructorPanic { .. }
+        ));
+        seen.set(seen.get() + 1);
+    })));
+    shown.clear();
+    let mut sink = ScriptedSink::always_presents();
+    assert!(pump(&mut runtime, &mut sink));
+    assert_eq!((reports.get(), log.borrow().len()), (0, 0));
+    let builds = shown.builds.get();
+
+    runtime.set_free_budget(FreeBudget::EVERYTHING);
+    assert_eq!(runtime.free_retired(), Freed::All);
+    assert_eq!(reports.get(), 1);
+    assert_eq!(*log.borrow(), ["last", "first"]);
+    assert!(
+        runtime.needs_redraw(),
+        "for the build a destructor asked for"
+    );
+    assert!(pump(&mut runtime, &mut sink));
+    assert_eq!(shown.builds.get(), builds + 1);
+}
+
+/// A close destroys what an earlier portion left waiting too.
+#[test]
+fn a_close_destroys_what_earlier_portions_left() {
+    let (shown, destroyed) = counted(3);
+    let mut runtime = runtime(&shown);
+    runtime.set_free_budget(values(1));
+    shown.clear();
+    assert!(pump(&mut runtime, &mut ScriptedSink::always_presents()));
+    assert_eq!(destroyed.get(), 0);
+    assert!(runtime.close_presentation_entered(runtime.presentation_id()));
+    assert_eq!(destroyed.get(), 3);
 }

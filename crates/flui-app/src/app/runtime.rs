@@ -408,6 +408,8 @@ pub(crate) struct AppRuntime {
     pub(super) owner_turn_wake: Option<Rc<dyn Fn() -> bool>>,
     /// The pace of the turns of runtimes that run no frames (ADR-0507).
     pub(super) background_pace: super::runner::BackgroundPace,
+    /// The next turn that destroys what left the trees (ADR-0541 §3).
+    pub(super) freeing_turn: super::runner::FreeingTurn,
     /// How much of what left the trees each runtime built here destroys at a
     /// time (ADR-0541 §3).
     pub(super) free_budget: std::cell::Cell<flui_runtime::ui_runtime::FreeBudget>,
@@ -639,6 +641,7 @@ impl AppRuntime {
             clock: flui_scheduler::ClockSource::Platform,
             owner_turn_wake: None,
             background_pace: super::runner::BackgroundPace::default(),
+            freeing_turn: super::runner::FreeingTurn::default(),
             free_budget: std::cell::Cell::default(),
             hosts_loop: false,
             owner_platform: None,
@@ -1342,11 +1345,8 @@ impl AppRuntime {
                 .ok()
                 .flatten(),
         );
-        // At once while something a tree left waits to be destroyed (`serve_freeing`): the loop
-        // hears its input and its frames before it serves a deadline.
-        let freeing = (self.installed_host.logical().runtimes_to_free())
-            .is_ok_and(|waiting| !waiting.is_empty())
-            .then(super::runner::run_now);
+        // The next portion of what left the trees (`serve_freeing`).
+        let freeing = self.freeing_turn.next();
         desktop
             .into_iter()
             .chain([clipboard, raster_turn, way_back, background, freeing])

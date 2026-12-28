@@ -9,7 +9,8 @@
   [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md) §3 (every withdrawn
   value is destroyed, each destructor under containment);
   [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) (no borrow is held while user code
-  runs); [ADR-0507](ADR-0507-a-runtime-without-frames-is-served-by-the-owners-turn.md)
+  runs); [ADR-0343](ADR-0343-the-owner-promises-turn-deadlines-and-the-window-states-user-placement.md) §1 (the
+  turn deadline the portions run at); [ADR-0507](ADR-0507-a-runtime-without-frames-is-served-by-the-owners-turn.md)
   §1 (a runtime with frames is left to its frames, which this record keeps for everything it serves)
 - **Revised:** 2026-12-28: §3 hands the portions out through the turn deadline every loop already serves (ADR-0343
   §1) in place of a position of their own in each loop, and the budget is a setting of the runtime.
@@ -161,7 +162,11 @@ impl OwnerHost { pub fn runtimes_to_free(&self) -> Result<Vec<UiRuntimeId>, Disp
   runtime as any other request does.
 - **More to free.** A pump that leaves values asks for a turn of the owner that carries no frame
   (`RuntimeHostServices::with_owner_turn`). Every such turn delivers `RuntimeOperation::FreeRetired` to each
-  runtime `runtimes_to_free` names, and while there are any the turn deadline of the loop (ADR-0343 §1) is now.
+  runtime `runtimes_to_free` names, and plans the turn after it: while values wait, the turn deadline of the loop
+  (ADR-0343 §1) is one instant right after the last portion, which stands however often the loop asks. An answer
+  of "now" would never be due for a loop that reads its clock before it asks, as those of Android and the modal
+  loops of Win32 do. Values of a runtime whose own code runs the loop (a modal loop of the system) wait for that
+  code to return, and the turn is planned 16 ms later instead.
   So the loop of each backend orders the portions by the rule it already has for that deadline: Win32 asks
   for it once the message queue is empty, X11, Wayland and Android before they wait and serve it after the events
   they read, AppKit, UIKit and the web through a timer, which runs behind the input that waits. The operation
@@ -231,9 +236,9 @@ The change that builds this writes these tests through the public API:
 - a filtered row's `dispose`, `ElementUnmounted` and its state's `Drop` come in that order before the frame's
   paint, and its view's `Drop` after it; a hook whose token the state holds still runs;
 - on a visible window, with a budget of one value, a removal of several takes several freeing turns, and none
-  asks for a frame or marks frames withheld;
-- the turn deadline of the loop is now while values wait, and none once they are freed: the loops hear input
-  before they serve it, by their own tests of ADR-0343 §1;
+  asks for a frame;
+- while values wait the turn deadline of the loop is one instant later than the last turn, the same at every
+  question, and none once they are freed; for a runtime whose own code runs the loop it is a pace later;
 - a removal in a frame that paints nothing, and one by a detach, are freed too;
 - one inline subtree with a `GlobalKey` in its middle is freed with no value destroying more
   than its own;
@@ -243,7 +248,11 @@ The change that builds this writes these tests through the public API:
 - an operation never ends with more than the bound waiting;
 - a late destructor that schedules a build, writes a signal or reads the pipeline finds no borrow held.
 
-The last is held by its test, not by a type: a taken value can still be destroyed inside a borrow. That nothing is
+That the input which waits comes before a portion is the order of each native loop, which no test of its own
+holds: X11, Wayland and Android serve the deadline after the events they read, Win32 on an empty queue, and
+AppKit, UIKit and the web through a timer.
+
+The last of the list is held by its test, not by a type: a taken value can still be destroyed inside a borrow. That nothing is
 freed before the scene is handed over is held by `a_removed_view_is_destroyed_after_the_scene_is_handed_over`.
 
 ## Pros and cons of the options

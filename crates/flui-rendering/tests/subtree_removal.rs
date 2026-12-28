@@ -629,7 +629,8 @@ impl flui_rendering::traits::RenderBox for ComesBack {
     }
 }
 
-/// The destructor of a render object that is freed may take the owner to write.
+/// The destructor of a render object that is freed may take the owner to write, so none is freed
+/// while it is borrowed further up the stack.
 #[test]
 fn a_freed_render_object_finds_its_pipeline_not_borrowed() {
     let (cell, top, _) = parent_of_rows(1, &DropLog::default());
@@ -644,11 +645,14 @@ fn a_freed_render_object_finds_its_pipeline_not_borrowed() {
         .expect("live parent");
 
     assert_eq!(cell.remove_render_object(id), 1);
-    assert_eq!(left.get(), None, "it waits");
-    let freed = cell.free_retired(std::num::NonZeroUsize::MAX, &mut |kind, _| {
-        panic!("the destructor of {kind} fails");
-    });
-    assert_eq!((freed, left.get()), (1, Some(2)));
+    let free = || {
+        cell.free_retired(std::num::NonZeroUsize::MAX, &mut |kind, _| {
+            panic!("the destructor of {kind} fails");
+        })
+    };
+    let refused = cell.with(|_| free());
+    assert_eq!((refused, left.get()), (0, None), "it waits");
+    assert_eq!((free(), left.get()), (1, Some(2)));
 }
 
 /// Panics when it is asked what kind it is, and when it drops.

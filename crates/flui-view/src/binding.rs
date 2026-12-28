@@ -592,12 +592,13 @@ impl WidgetsBinding {
 
     /// How many elements left the tree and wait for [`free_retired`](Self::free_retired).
     ///
-    /// None while the tree is borrowed further up the stack, which keeps them from being freed.
+    /// `None` while the tree is borrowed further up the stack, which keeps them from being freed.
     #[must_use]
-    pub fn retired_count(&self) -> usize {
+    pub fn retired_count(&self) -> Option<usize> {
         self.inner
             .try_read()
-            .map_or(0, |inner| inner.build_owner.retired_count())
+            .ok()
+            .map(|inner| inner.build_owner.retired_count())
     }
 
     /// Frees up to `count` of the elements that left the tree, the one that left last first, and

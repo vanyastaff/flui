@@ -94,7 +94,11 @@ enum DeliveryClaim {
 
 enum Residence {
     Resident(Box<UiRuntime>),
-    CheckedOut,
+    /// Leased to an operation, before which `retired` was its
+    /// [`has_retired`](UiRuntime::has_retired).
+    CheckedOut {
+        retired: bool,
+    },
     RetiringCheckedOut,
 }
 
@@ -206,7 +210,7 @@ impl PreparedInstall {
                 Residence::Resident(runtime) => {
                     runtime.close_guard_of(self.address.presentation_id)
                 }
-                Residence::CheckedOut | Residence::RetiringCheckedOut => None,
+                Residence::CheckedOut { .. } | Residence::RetiringCheckedOut => None,
             },
             InstallPayload::Presentation { presentation, .. } => {
                 Some(presentation.close_guard().clone())

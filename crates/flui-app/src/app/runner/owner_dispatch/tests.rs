@@ -473,6 +473,47 @@ fn background_owner_pump_drains_before_polling_without_a_frame() {
     teardown_platform_ui_runtime();
 }
 
+/// A turn of the loop that a runtime's own code runs, in a modal loop of the system, frees
+/// nothing of that runtime: it plans a turn a pace later, and once the code returned each turn
+/// frees a portion and plans the next, at an instant that stands however often the loop asks.
+/// Red-check: count only the runtimes that can be served now, or answer the time of the question.
+fn what_a_runtime_on_the_stack_left_is_freed_once_it_returns() {
+    let _clear = OwnerHostClearGuard::arm();
+    let ui_runtime = crate::app::ui_runtime::UiRuntime::for_test();
+    ui_runtime
+        .attach_root_widget(&flui_widgets::SizedBox::new(10.0, 10.0))
+        .expect("mount the root");
+    ui_runtime.set_free_budget(flui_runtime::ui_runtime::FreeBudget::Values(
+        std::num::NonZeroUsize::MIN,
+    ));
+    let dispatcher = install_platform_ui_runtime(ui_runtime, &test_window());
+    let run = |run: fn(&crate::app::ui_runtime::UiRuntime)| {
+        let task = RuntimeTask::TestCallback(Box::new(run));
+        dispatch_platform_ui_runtime(dispatcher, task).expect("the runtime is there");
+    };
+    let planned = || APP_RUNTIME.with(|slot| slot.borrow().turn_deadline());
+
+    run(|ui_runtime| ui_runtime.widgets().detach_root_widget());
+    assert_eq!(planned(), None);
+    let before = web_time::Instant::now();
+    run(|_| super::serve_freeing());
+    let paced = planned().expect("values wait");
+    assert!(paced >= before + std::time::Duration::from_millis(16));
+
+    let mut turns = 0;
+    while planned().is_some() {
+        let before = web_time::Instant::now();
+        super::serve_freeing();
+        let next = planned();
+        assert!(next.is_none_or(|next| next > before && next <= web_time::Instant::now()));
+        assert_eq!(planned(), next, "the same answer to each question");
+        turns += 1;
+        assert!(turns < 40);
+    }
+    assert!(turns > 1, "a value a turn");
+    teardown_platform_ui_runtime();
+}
+
 /// A turn of the loop that a runtime's own code runs, in a modal loop of the system, serves
 /// every other runtime without frames; that one is owed a turn, since the wake which gave this
 /// one may have been its own.
@@ -3244,6 +3285,10 @@ fn owner_dispatch_matrix() {
             (
                 "a_runtime_on_the_stack_is_owed_the_owners_turn",
                 a_runtime_on_the_stack_is_owed_the_owners_turn as fn(),
+            ),
+            (
+                "what_a_runtime_on_the_stack_left_is_freed_once_it_returns",
+                what_a_runtime_on_the_stack_left_is_freed_once_it_returns as fn(),
             ),
             #[cfg(not(target_os = "ios"))]
             (
