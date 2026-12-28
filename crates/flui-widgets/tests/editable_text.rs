@@ -2320,6 +2320,45 @@ pub(crate) mod text_store {
         assert_eq!(controller.text(), "abとう");
     }
 
+    /// Application code that runs inside a call of the platform ends the composition, which the host puts off until
+    /// that call returns, and closes the window there: the word is written, and the application hears of it.
+    pub(crate) fn a_word_put_off_as_the_window_closes_is_heard() {
+        use flui_platform::text::store::{Composition, utf16::Utf16Range};
+        type Open = (Harness, Rc<FocusNode>);
+
+        let controller = TextEditingController::with_text("ab");
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let window: Rc<RefCell<Option<Open>>> = Rc::default();
+        let (log, closing) = (Rc::clone(&heard), Rc::clone(&window));
+        let (harness, focus_node) = focused_with(&controller, move |text| {
+            log.borrow_mut().push(text.to_owned());
+            let taken = closing.borrow_mut().take();
+            if let Some((harness, focus_node)) = taken {
+                focus_node.unfocus();
+                drop(harness);
+            }
+        });
+        harness.put_completions_off();
+        let field = store(&harness);
+        *window.borrow_mut() = Some((harness, focus_node));
+        edit(&field, |session| {
+            session.insert_at_selection("c").expect("in range");
+            session.insert_at_selection("とう").expect("in range");
+            session
+                .set_composition(Some(Composition {
+                    range: Utf16Range::try_new(at(3), at(5)).expect("ordered"),
+                    hides_caret: false,
+                }))
+                .expect("in range");
+        });
+        assert!(
+            window.borrow().is_none(),
+            "the window closed inside the call"
+        );
+        assert!(!controller.is_composing(), "the composition ended");
+        assert_eq!(*heard.borrow(), ["abc", "abcとう"]);
+    }
+
     /// A field unmounted while an input method composes in it (a route
     /// changed by the program) keeps the preedit it shows as committed text,
     /// without `on_changed`; a conversion the input method queued in the
