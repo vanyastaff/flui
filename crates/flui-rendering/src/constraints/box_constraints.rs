@@ -39,7 +39,7 @@ use super::Constraints;
 /// The `round_for_cache()` method rounds floating-point values to 0.01 precision
 /// (2 decimal places) to avoid cache thrashing from rounding errors while
 /// maintaining sufficient accuracy for layout calculations.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 pub struct BoxConstraints {
     /// Minimum width that satisfies the constraints.
     pub min_width: f64,
@@ -63,6 +63,19 @@ impl Hash for BoxConstraints {
         canonical_bits_f64(self.max_width).hash(state);
         canonical_bits_f64(self.min_height).hash(state);
         canonical_bits_f64(self.max_height).hash(state);
+    }
+}
+
+// `PartialEq` by hand: a NaN field is the same as itself, as the canonical bits the
+// `Hash` below stores make it, so a value holding NaN keeps `Eq`'s promise.
+impl PartialEq for BoxConstraints {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        use crate::float_eq::same;
+        same(self.min_width, other.min_width)
+            && same(self.max_width, other.max_width)
+            && same(self.min_height, other.min_height)
+            && same(self.max_height, other.max_height)
     }
 }
 
