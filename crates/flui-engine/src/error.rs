@@ -17,6 +17,10 @@
 //! it has no I/O variant; GPU-side init failures use [`Error::SurfaceCreation`]
 //! / [`Error::DeviceCreation`] / [`Error::AdapterRequest`].
 
+mod contained;
+
+pub(crate) use contained::log_contained;
+
 use std::error::Error as StdError;
 use std::fmt;
 

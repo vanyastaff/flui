@@ -179,9 +179,9 @@ fn a_panic_inside_a_faulting_lists_scope_costs_the_list_alone() {
         Some(LayerFault::Panicked)
     );
     assert!(window.sender.take_failure(window.slot).is_none());
-    let payload = (window.sender.take_left_out_panic(window.slot)).expect("the panic is told of");
-    assert_eq!(payload.downcast_ref::<&str>().copied(), Some(INJECTED));
-    discard_payload(payload);
+    let caught = (window.sender.take_left_out_panic(window.slot)).expect("the panic is told of");
+    assert_eq!(caught.text(), Some(INJECTED));
+    drop(caught);
     window.assert_next_frame_draws();
 }
 

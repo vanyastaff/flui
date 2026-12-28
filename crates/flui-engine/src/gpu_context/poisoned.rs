@@ -1,9 +1,7 @@
 //! A slot's frame drawn again at once without the display list or effect layer whose recording
 //! panicked in it (ADR-0540 §3), and who hears of that panic and of one of a tessellation (§4, §5).
 
-use std::any::Any;
-
-use flui_foundation::panic::{FirstPanic, discard_payload, payload_text};
+use flui_foundation::panic::{CaughtPanic, FirstPanic};
 use flui_layer::SceneVersion;
 
 use super::{GpuContext, draw::SlotDraw};
@@ -38,17 +36,16 @@ impl GpuContext {
         let Some(poisoned) = record.poisoned.poison(scene) else {
             return false;
         };
-        let payload = std::mem::replace(caught, FirstPanic::new())
-            .into_payload()
+        let unwound = std::mem::replace(caught, FirstPanic::new())
+            .into_caught()
             .expect("BUG: a draw that unwound left its panic");
-        let text = payload_text(&*payload).map(str::to_owned);
+        let text = unwound.text().map(str::to_owned);
+        let raised_at = unwound.location().map(ToString::to_string);
         let unheld = match poisoned {
-            Poisoned::New(_) => record.left_out_panic.hold(payload),
-            Poisoned::Again(_) => Some(payload),
+            Poisoned::New(_) => record.left_out_panic.hold(unwound),
+            Poisoned::Again(_) => Some(unwound),
         };
-        if let Some(payload) = unheld {
-            discard_payload(payload);
-        }
+        drop(unheld);
         // Last: a subscriber is user code, and its panic is the frame's.
         match poisoned {
             Poisoned::New(place) => tracing::error!(
@@ -59,6 +56,7 @@ impl GpuContext {
                 ordinal = place.ordinal,
                 entry = entry_name(place.kind),
                 panic = text.as_deref(),
+                raised_at = raised_at.as_deref(),
                 "recording a display list or an effect layer panicked; the slot's frames leave it out"
             ),
             Poisoned::Again(place) => tracing::debug!(
@@ -66,6 +64,7 @@ impl GpuContext {
                 %slot,
                 render_object = ?place.owner,
                 panic = text.as_deref(),
+                raised_at = raised_at.as_deref(),
                 "a display list or an effect layer that was left out panicked again"
             ),
         }
@@ -85,13 +84,11 @@ impl GpuContext {
             return;
         };
         let text = cut.text().map(str::to_owned);
+        let raised_at = cut.location().map(ToString::to_string);
         match (draw, self.slots.get_mut(slot)) {
             (SlotDraw::Frame { .. }, Some(record)) => {
-                // The slot's left-out panic is a bare payload: its report names no line
-                // (`docs/gaps.md`).
-                if let Some(later) = record.left_out_panic.hold(cut.into_payload()) {
-                    discard_payload(later);
-                }
+                let later = record.left_out_panic.hold(cut);
+                drop(later);
             }
             // The caller's: it keeps where the cut was raised (ADR-0537).
             _ => caught.absorb(FirstPanic::from(cut)),
@@ -101,13 +98,14 @@ impl GpuContext {
                 event = "tessellation_panicked",
                 %slot,
                 panic = text.as_deref(),
+                raised_at = raised_at.as_deref(),
                 "cutting a fill into triangles panicked; it is drawn from its tiles"
             );
         });
     }
 
     /// The first panic `slot`'s frames were drawn without since the last one was taken.
-    pub(super) fn take_slot_left_out_panic(&mut self, slot: SlotId) -> Option<Box<dyn Any + Send>> {
+    pub(super) fn take_slot_left_out_panic(&mut self, slot: SlotId) -> Option<CaughtPanic> {
         self.slots.get_mut(slot)?.left_out_panic.take()
     }
 }

@@ -165,9 +165,7 @@ list.
   reason at each site.
 - A payload handed on as a bare box leaves its location behind, and its report names no line.
   The holders that still do are listed in
-  [gaps](../gaps.md#panic-holders-that-hand-a-payload-on-without-its-location): the text-store
-  owner calls, the scheduler's cleanup custody, the capability retire, the terminal failure slot,
-  the native call point and the Windows text services.
+  [gaps](../gaps.md#panic-holders-that-hand-a-payload-on-without-its-location).
 - More than 16 records on one thread before their catch evict the oldest: a catch whose run lost
   a record to eviction gives no location for a raise it did not see resumed, so a same-text
   survivor does not stand in for the evicted record.

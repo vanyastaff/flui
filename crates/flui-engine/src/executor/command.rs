@@ -10,6 +10,7 @@ use flui_foundation::{
     DebugOverlays, FrameEpoch, PresentGrant, PresentationAddress, SurfaceGeneration, SwapMode,
     geometry::{DeviceRect, DeviceSize},
     memory::MemoryPressureLevel,
+    panic::{CaughtPanic, PanicLocation},
 };
 use flui_layer::SceneSnapshot;
 use flui_platform::{DisplayColor, SubpixelOrder};
@@ -586,13 +587,35 @@ pub enum ExecutorFailure {
     /// Code the executor does not own panicked outside a slot's own command
     /// (the host's wake, the clock, a trim, a destructor, or a log subscriber
     /// on the executor's death). The executor contained it and kept serving; the
-    /// payload is discarded once its text is read, since it cannot be
+    /// payload is discarded once its text and place are read, since it cannot be
     /// resumed on the owner's thread.
-    #[error("a raster turn panicked: {message}")]
+    #[error("a raster turn panicked{}: {message}", raised_at(location.as_ref()))]
     TurnPanicked {
         /// The panic's text, or a placeholder for a payload that has none.
         message: String,
+        /// Where the panic was raised, when its catch could tell (ADR-0537): always
+        /// `None` in a build without `debug_assertions`.
+        location: Option<PanicLocation>,
     },
+}
+
+impl ExecutorFailure {
+    /// The failure `caught` is reported as: its text and where it was raised. The caller drops
+    /// the panic, since no one resumes it on another thread.
+    pub(crate) fn of_panic(caught: &CaughtPanic) -> Self {
+        Self::TurnPanicked {
+            message: caught
+                .text()
+                .unwrap_or("a panic without a message")
+                .to_owned(),
+            location: caught.location().cloned(),
+        }
+    }
+}
+
+/// ` at file:line:column` of a panic whose catch knows where it was raised.
+fn raised_at(location: Option<&PanicLocation>) -> String {
+    location.map_or_else(String::new, |location| format!(" at {location}"))
 }
 
 static_assertions::assert_impl_all!(ExecutorFailure: std::error::Error, Send, Sync, std::any::Any);

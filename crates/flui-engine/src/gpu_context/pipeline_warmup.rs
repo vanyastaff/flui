@@ -29,7 +29,8 @@ use crate::{
         frame_errors,
         pipeline_device::{BuildCount, PipelineSource},
     },
-    pipelines::{discard_logged, fragment_program::ProgramPipelineKey, registered::ProgramTable},
+    error::log_contained,
+    pipelines::{fragment_program::ProgramPipelineKey, registered::ProgramTable},
     replay::{pipeline_deferred::DeferredPipeline, pipeline_set::PipelineSet},
     resources::mipmap::MipmapPipeline,
 };
@@ -385,9 +386,9 @@ impl Shared {
         }
         self.queue.lock().ends(entry, built);
         self.changed.notify_all();
-        if let Some(payload) = caught.into_payload() {
-            discard_logged(
-                payload,
+        if let Some(caught) = caught.into_caught() {
+            log_contained(
+                caught,
                 "building a pipeline ahead of the frames panicked; the frame that needs it builds it",
             );
         }
