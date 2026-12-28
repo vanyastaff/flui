@@ -2324,10 +2324,10 @@ pub(crate) mod text_store {
     /// that call returns, and closes the window there: the word is written, and the application hears of it.
     pub(crate) fn a_word_put_off_as_the_window_closes_is_heard() {
         use flui_platform::text::store::{Composition, utf16::Utf16Range};
+        type Open = (Harness, Rc<FocusNode>);
 
         let controller = TextEditingController::with_text("ab");
         let heard = Rc::new(RefCell::new(Vec::new()));
-        type Open = (Harness, Rc<FocusNode>);
         let window: Rc<RefCell<Option<Open>>> = Rc::default();
         let (log, closing) = (Rc::clone(&heard), Rc::clone(&window));
         let (harness, focus_node) = focused_with(&controller, move |text| {
