@@ -36,6 +36,7 @@ use std::cell::Cell;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
+use flui_foundation::PopupId;
 use flui_foundation::geometry::{Bounds, Point};
 use flui_platform::text::store::utf16::{Utf16Offset, Utf16Range};
 use flui_platform::text::store::{EditCommand, TextStoreHost};
@@ -58,6 +59,7 @@ use objc2_foundation::{
 use objc2_quartz_core::CALayer;
 use web_time::Instant;
 
+use super::popup_view::OnPopup;
 use crate::owner::apple::key_route::{KeyEquivalent, KeyKind, KeyRoute, Press};
 use crate::owner::apple::layer_frames::{FrameRoom, LayerFrames, LayerStart};
 use crate::owner::apple::low_power::LowPowerMode;
@@ -89,6 +91,13 @@ pub(crate) trait ViewInput {
     /// the input method declined): convert it and dispatch what it carries
     /// through the view.
     fn event(&self, view: &ContentView<'_>, event: &NSEvent);
+
+    /// `event` reached the view of a popup of the window: as [`Self::event`], from the corner of
+    /// its page, for the popup.
+    fn popup_event(&self, view: &ContentView<'_>, popup: OnPopup, event: &NSEvent);
+
+    /// The popup `id` leaves the screen: what is held or touched on it ends as cancelled.
+    fn popup_closed(&self, view: &ContentView<'_>, id: PopupId);
 
     /// Whether the press `event`, which makes the view's window key, is also
     /// delivered (`acceptsFirstMouse:`); `false` only activates the window.
@@ -205,6 +214,13 @@ impl ContentView<'_> {
         }
     }
 
+    /// Dispatch `input` of the popup `id` through the window's callbacks.
+    pub(crate) fn dispatch_popup_input(&self, id: PopupId, input: PlatformInput) {
+        if let Some(delivery) = self.context().delivery.upgrade() {
+            let _result = delivery.dispatch_popup_input(id, input);
+        }
+    }
+
     /// The view's height, which AppKit's bottom-left coordinates are flipped
     /// by.
     pub(crate) fn height(&self) -> f64 {
@@ -214,6 +230,12 @@ impl ContentView<'_> {
     /// The view's text input.
     pub(crate) fn text(&self) -> &dyn ViewText {
         &*self.context().text
+    }
+
+    /// The user pressed where no part of the application hears it: a title bar it draws, for the
+    /// window, or a press that only activates the window.
+    pub(crate) fn pressed_outside(&self) {
+        (self.context().pressed_outside)();
     }
 
     /// Move the window for the press `event` starts, as its system title bar
@@ -263,6 +285,8 @@ pub(crate) struct ViewContext {
     delivery: Weak<WindowDelivery>,
     /// Whether the window is seen, by its last snapshot.
     seen: Box<dyn Fn() -> bool>,
+    /// What a press on the window that no part of the application hears is told to.
+    pressed_outside: Box<dyn Fn()>,
     /// The window's frames, which the view's layer tells of, and their wait for it.
     frames: Arc<LayerFrames>,
     room: FrameRoom,
@@ -876,6 +900,18 @@ impl FluiContentView {
         self.ivars().input.event(&self.content(), event);
     }
 
+    /// `event` reached the view of `popup`, a popup of this view's window.
+    pub(super) fn popup_input(&self, popup: OnPopup, event: &NSEvent) {
+        self.ivars()
+            .input
+            .popup_event(&self.content(), popup, event);
+    }
+
+    /// The popup `id` of this view's window leaves the screen.
+    pub(crate) fn popup_closed(&self, id: PopupId) {
+        self.ivars().input.popup_closed(&self.content(), id);
+    }
+
     /// Give a key press to the content: the input method while a field has
     /// focus, the input otherwise.
     ///
@@ -1041,7 +1077,8 @@ impl PartialEq for KeyDown {
 }
 
 /// Create the content view of a window whose callbacks are `delivery` and
-/// which is on the screen while `seen` says so, with
+/// which is on the screen while `seen` says so, telling `pressed_outside` of a press that no part of
+/// the application hears, with
 /// the parts `hooks` make, on the main thread `main` proves: it becomes the
 /// window's content view and first responder, and receives its keyboard,
 /// mouse and scroll events. The caller owns the view; dropping the last
@@ -1050,6 +1087,7 @@ pub(crate) fn create(
     frame: NSRect,
     delivery: Weak<WindowDelivery>,
     seen: impl Fn() -> bool + 'static,
+    pressed_outside: impl Fn() + 'static,
     hooks: ViewHooks,
     main: MainThreadMarker,
 ) -> Retained<FluiContentView> {
@@ -1060,6 +1098,7 @@ pub(crate) fn create(
     let context = ViewContext {
         delivery,
         seen: Box::new(seen),
+        pressed_outside: Box::new(pressed_outside),
         frames: Arc::new(frames),
         room: FrameRoom::default(),
         low_power: LowPowerMode::of_this_system(),
@@ -1182,11 +1221,26 @@ pub(crate) fn effective_appearance(
     }
 }
 
+/// Whether `event` is a button press, of any button: the events `acceptsFirstMouse:` is asked
+/// about, and the only ones whose `eventNumber` AppKit defines.
+pub(crate) fn is_press(event: &NSEvent) -> bool {
+    matches!(
+        event.r#type(),
+        NSEventType::LeftMouseDown | NSEventType::RightMouseDown | NSEventType::OtherMouseDown
+    )
+}
+
 /// Have AppKit deliver mouse-moved, entered and exited events to `view` while
 /// its window is key. The view retains the tracking area for its life.
 pub(crate) fn enable_mouse_tracking(view: &NSView) {
+    track_the_mouse(view, NSTrackingAreaOptions::ActiveInKeyWindow);
+}
+
+/// Have AppKit deliver the mouse's moves over `view`, and its coming and going, while `active`
+/// says so. The view retains the tracking area for its life.
+pub(super) fn track_the_mouse(view: &NSView, active: NSTrackingAreaOptions) {
     let options = NSTrackingAreaOptions::MouseMoved
-        | NSTrackingAreaOptions::ActiveInKeyWindow
+        | active
         | NSTrackingAreaOptions::MouseEnteredAndExited
         | NSTrackingAreaOptions::InVisibleRect;
     // SAFETY: the owner is the view the area is added to, which outlives it,

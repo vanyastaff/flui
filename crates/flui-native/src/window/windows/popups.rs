@@ -182,7 +182,7 @@ pub(super) fn popup_area(
     scale: DevicePixelRatio,
 ) -> PopupArea {
     client.map_or(PopupArea::Inside, |client| {
-        popups::popup_area(Some(desktop), client, scale)
+        crate::window::work_areas::popup_area(Some(desktop), client, scale)
     })
 }
 

@@ -363,10 +363,9 @@ impl super::FramePainter {
     /// (ADR-0309 §3).
     ///
     /// The blur is a layer image filter of what the transform makes of `sigma`,
-    /// each deviation clamped to [`MAX_TEXT_SHADOW_DEVICE_SIGMA`]; a sigma the
-    /// filter cannot weigh draws the shadow sharp. The layer opens and closes
-    /// around the glyphs within this call, and the shadow never records an
-    /// error.
+    /// each deviation at most `BlurAxis::MAX_SIGMA`; a sigma the filter cannot
+    /// weigh draws the shadow sharp. The layer opens and closes around the
+    /// glyphs within this call, and the shadow never records an error.
     pub(crate) fn draw_paragraph_shadow(
         &mut self,
         paragraph: &flui_painting::ShapedParagraph,
@@ -838,22 +837,13 @@ impl super::FramePainter {
     }
 }
 
-/// The largest device-pixel sigma a text shadow's blur is drawn with
-/// (ADR-0309 §3).
-///
-/// The blur halves its input until a bounded kernel draws the sigma, over the
-/// text's box grown by its reach, against the frame's effect budget. A
-/// logical sigma of 32 is exact at a device pixel ratio of 2.
-const MAX_TEXT_SHADOW_DEVICE_SIGMA: f32 = 64.0;
-
 /// The layer filter that draws the blur of a text shadow, `blur` on the device, each deviation at
-/// most [`MAX_TEXT_SHADOW_DEVICE_SIGMA`]; `None` when the shadow is drawn sharp.
+/// most the renderer's largest; `None` when the shadow is drawn sharp.
 fn text_shadow_blur(
     blur: flui_painting::paint::DeviceKernel,
 ) -> Option<crate::record::command_ir::ImageFilterSpec> {
-    let [sigma_x, sigma_y] = blur
-        .lengths()
-        .map(|sigma| (sigma as f32).min(MAX_TEXT_SHADOW_DEVICE_SIGMA));
+    let [sigma_x, sigma_y] =
+        crate::record::filter_chain::pass_lengths(blur, flui_painting::paint::BlurAxis::MAX_SIGMA);
     let spec = crate::record::command_ir::ImageFilterSpec::Blur {
         sigma_x,
         sigma_y,
