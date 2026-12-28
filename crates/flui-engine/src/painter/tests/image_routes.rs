@@ -678,4 +678,27 @@ fn a_turned_image_costs_what_a_level_one_does() {
         assert_eq!(turned, level, "{mode:?}");
         assert_eq!(level.multisample_passes, 0);
     }
+    // `Plus` may not fold a partial coverage into its source on any device: each image with a smooth
+    // side is drawn apart, as one under a smooth clip is.
+    let passes = [0.0_f32, 0.3].map(|turn| {
+        let draw = |painter: &mut FramePainter| {
+            painter.translate(Offset::new(48.0, 48.0));
+            painter.rotate(turn);
+            for left in [-30.0, 4.0] {
+                let place = Rect::from_xywh(left, -10.0, 26.0, 20.0);
+                painter.draw_image(&image, place, BlendMode::Plus);
+            }
+        };
+        stage.frame(draw).expect("the frame renders");
+        stage
+            .frame(draw)
+            .expect("the frame renders")
+            .work
+            .render_passes
+    });
+    assert_eq!(
+        passes,
+        [1, 5],
+        "an isolation and its composite for each image"
+    );
 }

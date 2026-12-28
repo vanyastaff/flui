@@ -2,7 +2,7 @@
 //! drawn, on a device of one blend source and of two, under a clip and under none.
 
 use flui_foundation::geometry::{Matrix4, RRect, Rect};
-use flui_layer::SceneBuilder;
+use flui_layer::{SceneBuilder, TransformLayer};
 use flui_painting::{
     Canvas,
     paint::{BlendMode, Clip, ClipOp, ColorFilter, Image, ImageRepeat, Paint, Path},
@@ -297,6 +297,15 @@ fn whole_pixels_where_the_paint_or_the_atlas_asks_for_them() {
         canvas.draw_image(solid(8, Color::WHITE), PICTURE, Some(&paint));
     });
     whole("without anti-aliasing", &hard);
+    // Beside the triangles of a path the pass has four samples, and a hard side has theirs.
+    let beside = render(&renderer, Color::BLACK, map, |canvas| {
+        let speck = Path::rectangle(Rect::from_xywh(0.0, 0.0, 1.0, 1.0));
+        canvas.draw_path(&speck, &Paint::fill(Color::WHITE).with_shared_edges(true));
+        let paint = Paint::fill(Color::WHITE).with_anti_alias(false);
+        canvas.draw_image(solid(8, Color::WHITE), PICTURE, Some(&paint));
+    });
+    let levels: std::collections::BTreeSet<_> = beside.iter().map(|pixel| pixel[0]).collect();
+    assert_eq!(levels.len(), 5, "quarters of a pixel: {levels:?}");
     let atlas = render(&renderer, Color::BLACK, map, |canvas| {
         let places = [-16.0, -8.0, 0.0, 8.0].map(|x| Matrix4::translation(x, -4.0, 0.0));
         let sprite = Rect::from_xywh(0.0, 0.0, 8.0, 8.0);
@@ -310,4 +319,83 @@ fn whole_pixels_where_the_paint_or_the_atlas_asks_for_them() {
         );
     });
     whole("an atlas", &atlas);
+}
+
+/// An image that grows is between pixels in each frame of its motion though its map is level with
+/// the axes; at the same map at rest it is on whole pixels, and so is one that slides, which moves
+/// by whole pixels (ADR-0425 §3).
+///
+/// Red-check: keep the grid under a moving matrix that scales, in `Ctm::concat`, and the image that
+/// grows has whole pixels alone.
+#[test]
+fn an_image_that_grows_has_smooth_sides_and_one_that_slides_whole_pixels() {
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    let shown = |layer: fn(Matrix4) -> TransformLayer, map: Map| {
+        let mut under = Canvas::new();
+        let surface = Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE));
+        under.draw_rect(surface, &Paint::fill(Color::BLACK));
+        let mut canvas = Canvas::new();
+        canvas.draw_image(solid(8, Color::WHITE), PICTURE, None);
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(under.finish());
+        builder.push_transform(layer(matrix(map)));
+        builder.add_picture(canvas.finish());
+        builder.pop();
+        let bytes = renderer
+            .render_scene(&builder.build(), (SIDE, SIDE))
+            .expect("the scene renders");
+        bytes.as_chunks::<4>().0.to_vec()
+    };
+    let is_whole = |pixels: &[[u8; 4]]| pixels.iter().all(|pixel| [0, 255].contains(&pixel[0]));
+    let grown = [[1.13, 0.0, 32.3], [0.0, 1.13, 31.6]];
+    let slid = [[1.0, 0.0, 32.3], [0.0, 1.0, 31.6]];
+    let grows = shown(TransformLayer::moving, grown);
+    assert_eq!(miscovered("grows", grown, PICTURE, &grows), None);
+    assert!(is_whole(&shown(TransformLayer::at_rest, grown)), "at rest");
+    assert!(is_whole(&shown(TransformLayer::moving, slid)), "slides");
+}
+
+/// The two sides of a sharp corner go on past it, and pixels far beyond the corner are near both:
+/// they are not drawn, since the damage of the picture does not hold them.
+///
+/// Red-check: leave `in_box` out of `coveredBySides`, and the image reaches three pixels past its box.
+#[test]
+fn a_sharp_corner_ends_where_the_damage_of_its_picture_does() {
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let square = Rect::from_ltrb(-2.4, -2.4, 2.4, 2.4);
+    for (stretch, middle) in [
+        (8.0, [32.3, 31.6]),
+        (6.0, [31.9, 32.5]),
+        (8.0, [31.5, 32.0]),
+    ] {
+        let map = [
+            [stretch * half, -stretch * half, middle[0]],
+            [half, half, middle[1]],
+        ];
+        let pixels = render(&renderer, Color::BLACK, map, |canvas| {
+            canvas.draw_image(solid(8, Color::WHITE), square, None);
+        });
+        // The box of the picture, rounded outward, and a pixel: `DamageRect::try_covering`.
+        let [wide, high] = [2.0 * 2.4 * half * stretch, 2.0 * 2.4 * half];
+        let across = (middle[0] - wide).floor() - 1.0..(middle[0] + wide).ceil() + 1.0;
+        let down = (middle[1] - high).floor() - 1.0..(middle[1] + high).ceil() + 1.0;
+        let mut drawn = 0;
+        for (at, pixel) in pixels.iter().enumerate() {
+            let (x, y) = (at as u32 % SIDE, at as u32 / SIDE);
+            if pixel[0] > 0 {
+                drawn += 1;
+                assert!(
+                    across.contains(&f64::from(x)) && down.contains(&f64::from(y)),
+                    "{} at {x}, {y}, past {across:?} and {down:?}",
+                    pixel[0]
+                );
+            }
+        }
+        assert!(drawn > 60, "{drawn} pixels are drawn");
+    }
 }

@@ -6,7 +6,7 @@ use flui_painting::{Alignment, BoxFit, Canvas, ImagePlacement};
 use flui_painting::{DrawOp, ImageRegionPlacement};
 
 use super::super::quad::SmoothSides;
-use super::{ImageTiling, TileAxis};
+use super::{ImageTiling, Repeat, TileAxis};
 use crate::record::state_stack::GpuStateStack;
 
 /// Where `image`, shown at `scale` texels a unit, is placed in `bounds` as a widget places it.
@@ -104,13 +104,65 @@ fn a_pattern_fills_the_box_whichever_way_its_edges_round() {
 fn a_repeat_no_number_can_place_is_an_error() {
     let base = 9_007_199_254_740_990.0;
     let axis = TileAxis::try_new(base, base + 8.0, base, 1.0, true).expect("the first is placed");
-    let edges: Vec<_> = axis.collect();
+    let repeat = |start: f64, is_first| Repeat {
+        start,
+        end: start + 1.0,
+        is_first,
+        is_last: false,
+    };
     assert_eq!(
-        edges,
+        axis.collect::<Vec<_>>(),
         [
-            Ok((base, base + 1.0)),
-            Ok((base + 1.0, base + 2.0)),
+            Ok(repeat(base, true)),
+            Ok(repeat(base + 1.0, false)),
             Err(())
         ]
     );
+}
+
+/// The picture ends in the repeats at the edge of its destination, whichever way that edge and
+/// theirs round: each side of it is smooth in one repeat a row or a column, and no other side is.
+///
+/// Red-check: number the repeats from `start` and not from past its sliver in `TileAxis::try_new`,
+/// and the left side of the first and the second case is nobody's.
+#[test]
+fn each_side_of_a_turned_pattern_is_smooth_in_one_repeat_a_row() {
+    let image = Image::from_rgba8(8, 8, vec![255; 8 * 8 * 4]);
+    let mut state = GpuStateStack::new();
+    state.rotate(0.3);
+    for (left, width, origin, tile, columns) in [
+        (10.1, 24.0, 10.1 + 8.0, 8.0, 3),
+        (0.7, 14.4, 0.7 + 7.2, 7.2, 2),
+        (0.0, 99.9, 0.0, 33.3, 3),
+        // A repeat of a thousandth of a pixel at each end is the one its side is in.
+        (0.0, 16.002, 0.001, 8.0, 4),
+        (0.0, 20.0, 2.0, 8.0, 4),
+    ] {
+        let case = format!("{tile} wide from {origin}, in {width} from {left}");
+        let mut smooth = [0; 4];
+        let mut drawn = 0;
+        ImageTiling {
+            matrix: Matrix4::rotation_z(0.3),
+            state: &state,
+            image: &image,
+            atlas: [0.0, 0.0, 1.0, 1.0],
+            src: Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
+            dst: Rect::from_xywh(left, 0.0, width, 16.0),
+            tile: Some(Rect::from_xywh(origin, 0.0, tile, 8.0)),
+            repeat: ImageRepeat::Repeat,
+            smooth: SmoothSides::ALL,
+        }
+        .try_each(|quad, _source| {
+            let sides = quad.drawn([0.0, 0.0, 1.0, 1.0]).smooth;
+            let sides = [sides.left, sides.top, sides.right, sides.bottom];
+            for (count, is_smooth) in smooth.iter_mut().zip(sides) {
+                *count += u32::from(is_smooth);
+            }
+            drawn += 1;
+            true
+        })
+        .unwrap_or_else(|| panic!("{case}: refused"));
+        assert_eq!(drawn, 2 * columns, "{case}: two rows");
+        assert_eq!(smooth, [2, columns, 2, columns], "{case}");
+    }
 }

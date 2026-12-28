@@ -75,9 +75,10 @@ impl SmoothSides {
 /// side leaves a part of. `SIDE_REACH` of `texture_instanced.wgsl`.
 pub(crate) const SIDE_REACH: f64 = 1.0;
 
-/// The thinnest a quad is, in device pixels, whose sides are drawn smoothly: under it less than half
-/// a step of eight bits of a pixel is covered.
-const THINNEST: f64 = 1.0 / 512.0;
+/// The thinnest a quad is, in device pixels, whose sides are drawn smoothly: far under a step of
+/// eight bits of a pixel, and wide enough for `f32` to tell its sides apart. The first repeat of a
+/// picture may be as thin, and the picture's side is its own.
+const THINNEST: f64 = 1.0 / 1_048_576.0;
 
 /// The longest edge, in device pixels, whose places `f32` tells apart finely enough to weigh a pixel
 /// by them: a sixteenth of a pixel.

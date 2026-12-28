@@ -550,15 +550,15 @@ fn a_failed_frame_lets_its_surface_go() {
 /// A turned frame of video has the sides an image has: each pixel of them is covered by the
 /// distance of its middle from the side, and shows the colour of the frame's edge.
 ///
-/// Red-check: read the planes of `texture_yuv.wgsl` at `in.uv` in place of `at`, and the crop shows
-/// the black beside it.
+/// Red-check: read the luma of `texture_yuv.wgsl` at `in.uv`, or the chroma where the luma is read, and
+/// the crop shows the red beside it.
 #[test]
 fn a_turned_surface_has_smooth_sides() {
     let (device, queue) = test_device_and_queue();
     let id = TextureId::new(44);
-    let (white, black) = ([235, 128, 128], [16, 128, 128]);
-    // The left half is white and the right one black: the crop holds the white alone.
-    let planes = nv12_planes(&device, &queue, [white, black, white, black]);
+    let (white, red) = ([235, 128, 128], [63, 102, 240]);
+    // The left half is white and the right one red: the crop holds the white alone.
+    let planes = nv12_planes(&device, &queue, [white, red, white, red]);
     let access = nv12_access(BT709_LIMITED, &Ends::default());
     let area = Rect::from_xywh(7.0, 9.0, 17.0, 14.0);
     let turn = |painter: &mut FramePainter| painter.rotate(0.2);
