@@ -420,7 +420,7 @@ the weak reference it keeps makes `Rc::get_mut` refuse. `notify` delivers as
 `ChangeNotifier::notify_listeners` does, through the channel's own `deliver` (registration order,
 each listener contained, the first panic resumed after the round, a nested round after a
 contained panic returning to its caller, ADR-0287), and keeps the allocation alive for the round.
-It is ADR-0423 §1, Proposed, and `flui_painting::PaintSource` is its first user: the M3 buttons'
+It is ADR-0423 §1, and `flui_painting::PaintSource` is its first user: the M3 buttons'
 source, its painted record and the listener list its surface subscribes to are one allocation.
 `hosted_contract` (`tests/hosted.rs`) covers the order and the committed value a listener reads,
 a detach, a panicking listener, two panicking listeners, a listener that notifies again, a nested

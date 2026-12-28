@@ -31,10 +31,9 @@ const EXTERNAL: TextureId = TextureId::new(454);
 
 /// Every `DrawRun` kind, one row each. `draw_kind` matches them with no
 /// wildcard arm, so a new kind fails to compile until it has a row.
-const KINDS: [DrawRun; 16] = [
+const KINDS: [DrawRun; 15] = [
     DrawRun::Rect(0..0),
     DrawRun::EllipticalRect(0..0),
-    DrawRun::Circle(0..0),
     DrawRun::Arc(0..0),
     DrawRun::Shadow(0..0),
     DrawRun::LinearGradient(0..0),
@@ -84,10 +83,6 @@ fn draw_kind(painter: &mut FramePainter, kind: &DrawRun) -> (&'static str, Compa
                 &Paint::fill(Color::RED),
             );
             ("elliptical_rect", Compare::Whole)
-        }
-        DrawRun::Circle(_) => {
-            painter.draw_circle(center, 23.5, &Paint::fill(Color::RED));
-            ("circle", Compare::Whole)
         }
         DrawRun::Arc(_) => {
             painter.draw_arc(area, 0.25, 4.0, true, &Paint::fill(Color::RED));

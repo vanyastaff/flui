@@ -750,7 +750,7 @@ impl DrawBatcher {
                     if !paint.anti_alias {
                         instance = instance.aliased();
                     }
-                    Self::push_line_instance(target, state, instance);
+                    Self::push_rect_instance(target, state, instance);
                     return true;
                 }
                 Err(route) => route,
@@ -866,7 +866,7 @@ impl DrawBatcher {
         if !paint.anti_alias {
             instance = instance.aliased();
         }
-        Self::push_line_instance(target, state, instance);
+        Self::push_rect_instance(target, state, instance);
         true
     }
 
@@ -906,8 +906,8 @@ impl DrawBatcher {
         }
     }
 
-    /// Appends a line's instance to the rect batch under the state's clip.
-    fn push_line_instance(
+    /// Appends `instance` to the rect batch under the state's clip.
+    pub(super) fn push_rect_instance(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         instance: crate::record::instancing::RectInstance,

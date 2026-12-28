@@ -4,7 +4,7 @@
 // GPU instancing. Each instance carries: a 2×3 affine (2×2 linear + device
 // center in the translation), start/sweep angles, and color.
 //
-// ## Affine transform design (mirrors circle_instanced.wgsl)
+// ## Affine transform design
 //
 // The vertex shader applies a full 2×3 affine to an ORIGIN-CENTERED unit disk:
 //
@@ -13,7 +13,7 @@
 //   device     = M * local_pos + transform_translate.xy
 //
 // The device CENTER lives in `transform_translate` (added after M), so M never
-// scales it — same contract as circle_instanced.
+// scales it.
 //
 // For the baked fast path (axis-aligned SrcOver arcs):
 //   center_radius       = [0, 0, radius, 0]
@@ -74,8 +74,7 @@
 // ## Outer-fringe quad expansion
 //
 // The quad is expanded ~1.5 device-px outward so the outer AA fringe rasterizes.
-// Margin is computed in LOCAL units = 1.5 / (radius * column_length) — same
-// formula as circle_instanced.
+// Margin is computed in LOCAL units = 1.5 / (radius * column_length).
 //
 // ## AA model improvement over previous arc shader
 //
@@ -136,7 +135,7 @@ fn vs_main(
     let radius = instance.center_radius.z;
 
     // Map the unit quad [0,0]–[1,1] to the unit-disk local space [-1,1]²,
-    // expanded outward by a ~1.5 device-px AA fringe — mirrors circle_instanced.
+    // expanded outward by a ~1.5 device-px AA fringe.
     //
     // Margin in LOCAL units = 1.5 / (radius * column_length), so the fringe
     // stays ~1.5 device-px at any zoom / scale.

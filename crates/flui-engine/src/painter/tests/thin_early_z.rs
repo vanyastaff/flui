@@ -1,15 +1,15 @@
 //! Shapes thinner than a pixel in a painter's-order early-Z segment: the
-//! circle `thin_shape_coverage` reads back beside a square takes
-//! `circle_compact_z.wgsl`, and `rect_rounded_z.wgsl` draws a thin box as
+//! circle `thin_shape_coverage` reads back beside three squares takes
+//! `rect_rounded_z.wgsl`, which draws a thin box as
 //! `rect_instanced.wgsl` does.
 
 use super::*;
 use flui_foundation::geometry::{Offset, Point, RRect, Radius};
 use flui_painting::{paint::Paint, styling::Color};
 
-/// The frame `draw` records, read back, and whether it drew a compact rounded
-/// box and a compact circle in an early-Z pass.
-fn render(draw: impl FnOnce(&mut FramePainter)) -> (Vec<u8>, (bool, bool)) {
+/// The frame `draw` records, read back, and whether an early-Z pass drew a box or a circle
+/// of it through the compact rounded shader.
+fn render(draw: impl FnOnce(&mut FramePainter)) -> (Vec<u8>, bool) {
     let (device, queue) = test_device_and_queue();
     let (target, _view) = crate::tests::support::create_target(
         &device,
@@ -34,7 +34,7 @@ fn render(draw: impl FnOnce(&mut FramePainter)) -> (Vec<u8>, (bool, bool)) {
     painter.submit_encoder(encoder).expect("frame submits");
     painter.finish_frame();
     let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);
-    (pixels, painter.replay.compact_shapes_drawn())
+    (pixels, painter.replay.compact_box_drawn())
 }
 
 /// An opaque square on whole device pixels at `(left, 2)`, four pixels a side.
@@ -46,15 +46,17 @@ fn square(painter: &mut FramePainter, left: f64) {
 }
 
 #[test]
-fn a_thin_circle_beside_a_square_takes_the_compact_circle_shader() {
-    let (_, (_, circle)) = render(|painter| {
+fn a_thin_circle_beside_squares_takes_the_compact_rounded_shader() {
+    let (_, compact) = render(|painter| {
         painter.save();
         painter.translate(Offset::new(32.5, 32.5));
         painter.draw_circle(Point::new(0.0, 0.0), 0.25, &Paint::fill(Color::BLACK));
         painter.restore();
-        square(painter, 2.0);
+        for left in [2.0, 8.0, 14.0] {
+            square(painter, left);
+        }
     });
-    assert!(circle, "the circle is drawn by the compact circle shader");
+    assert!(compact, "the circle is drawn by the compact rounded shader");
 }
 
 /// A box off the grid is an instance whose translate is its device origin,
@@ -77,7 +79,7 @@ fn a_thin_rounded_box_at_the_origin_draws_alike_in_the_compact_rounded_shader() 
             &Paint::fill(Color::BLACK),
         );
     };
-    let (compact, (rounded, _)) = render(|painter| {
+    let (compact, rounded) = render(|painter| {
         thin_box(painter);
         for left in [40.0, 46.0, 52.0] {
             square(painter, left);
@@ -87,7 +89,7 @@ fn a_thin_rounded_box_at_the_origin_draws_alike_in_the_compact_rounded_shader() 
         rounded,
         "the box beside three squares is drawn by the compact rounded shader"
     );
-    let (alone, (rounded, _)) = render(thin_box);
+    let (alone, rounded) = render(thin_box);
     assert!(
         !rounded,
         "the box alone is drawn by the rect instance shader"
