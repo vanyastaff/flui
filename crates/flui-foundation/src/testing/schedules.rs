@@ -36,6 +36,9 @@
 //! - Sequentially consistent memory: an atomic with too weak an `Ordering` is
 //!   not found here.
 //!
+//! A panic of a started thread fails the run unless the thread is joined; then
+//! it is the answer of [`join`](crate::sync::thread::StartedThread::join).
+//!
 //! It samples the orders and proves nothing about those it did not run.
 
 use std::sync::Arc;
@@ -71,7 +74,9 @@ pub struct Explored {
 pub struct FailedOrder {
     /// The seed that gives the order again ([`Schedules::only`]).
     pub seed: u64,
-    /// The scenario's panic, or which threads could not go on.
+    /// The scenario's panic, a panic of a thread nobody joined, or which threads
+    /// could not go on. Where a panic's unwinding is what cannot go on, it says
+    /// so, and the panic itself is in the test's output.
     pub what: String,
 }
 
@@ -104,8 +109,8 @@ impl Schedules {
     /// Run `scenario` in each order.
     ///
     /// # Panics
-    /// When it fails in one, with the order's seed: it panicked, no thread
-    /// could go on, or the threads did not end.
+    /// When it fails in one, with the order's seed: it or a thread nobody joined
+    /// panicked, no thread could go on, or the threads did not end.
     #[track_caller]
     pub fn run(self, scenario: impl Fn() + Send + Sync + 'static) -> Explored {
         match self.explore(scenario) {
@@ -126,7 +131,8 @@ impl Schedules {
     ) -> Result<Explored, FailedOrder> {
         let scenario = Arc::new(scenario);
         let mut orders = rustc_hash::FxHashSet::default();
-        for seed in self.first..self.first.saturating_add(self.runs) {
+        for run in 0..self.runs {
+            let seed = self.first.wrapping_add(run);
             let once = Arc::clone(&scenario);
             let order = Run::explore(seed, self.steps, PATIENCE, move || once())
                 .map_err(|what| FailedOrder { seed, what })?;

@@ -303,6 +303,8 @@ impl ExecutorHandle {
             // Read before the record: a step the thread makes between the check and
             // the wait is not missed.
             let seen = self.shared.steps();
+            // So is the time: what the thread got done by the deadline counts.
+            let waited = self.shared.still_since(started);
             // The record before the death: a slot the thread took down before
             // it died has its surface back.
             let detached = sender
@@ -325,7 +327,6 @@ impl ExecutorHandle {
                     return Ok(());
                 }
             }
-            let waited = self.shared.still_since(started);
             if waited >= timeout {
                 return Err(self.die(timeout));
             }
@@ -362,6 +363,8 @@ impl ExecutorHandle {
             // Read before the record: a step the thread makes between the check and
             // the wait is not missed.
             let seen = self.shared.steps();
+            // So is the time: what the thread got done by the deadline counts.
+            let waited = self.shared.still_since(started);
             let Some(record) = sender.slot_status(slot) else {
                 return Ok(());
             };
@@ -382,7 +385,6 @@ impl ExecutorHandle {
             {
                 return Ok(());
             }
-            let waited = self.shared.still_since(started);
             if waited >= timeout {
                 return Err(self.die(timeout));
             }
@@ -418,6 +420,8 @@ impl ExecutorHandle {
             // Read before the record: a step the thread makes between the check and
             // the wait is not missed.
             let seen = self.shared.steps();
+            // So is the time: what the thread got done by the deadline counts.
+            let waited = self.shared.still_since(started);
             let answered = sender
                 .slot_status(slot)
                 .is_none_or(|record| record.phase != SlotPhase::Attaching);
@@ -427,7 +431,6 @@ impl ExecutorHandle {
             if let Some(death) = self.shared.death() {
                 return Err(death);
             }
-            let waited = self.shared.still_since(started);
             if waited >= timeout {
                 return Err(self.die(timeout));
             }
@@ -449,13 +452,14 @@ impl ExecutorHandle {
             // Read before the record: a step the thread makes between the check and
             // the wait is not missed.
             let seen = self.shared.steps();
+            // So is the time: what settled by the deadline counts.
+            let waited = started.elapsed();
             let settled = sender
                 .slot_status(slot)
                 .is_none_or(|record| record.in_flight == 0);
             if settled || self.shared.death().is_some() {
                 return true;
             }
-            let waited = started.elapsed();
             if waited >= timeout {
                 return false;
             }
@@ -511,10 +515,11 @@ impl ExecutorHandle {
             // Read before the end: a step the thread makes between the check and
             // the wait is not missed.
             let seen = self.shared.steps();
+            // So is the time: what the thread got done by the deadline counts.
+            let waited = self.shared.still_since(started);
             if self.shared.has_ended() {
                 return true;
             }
-            let waited = self.shared.still_since(started);
             if waited >= timeout {
                 return false;
             }

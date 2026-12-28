@@ -1488,6 +1488,8 @@ the threads met in an order that fails (`Schedules::only(22)`): no thread can go
   how a scenario gives up on a thread at an arbitrary moment.
 - A thread that blocks on something else (a channel's `recv`, a sleep) stops the run, which fails
   after a minute. A channel's `try_send` and `try_recv` are fine beside a `crossing()`.
+- A panic of a started thread fails the run, unless the scenario joins the thread and so has it in
+  hand.
 - It samples the orders and proves nothing about the others, and it does not see an atomic whose
   `Ordering` is too weak. `Explored::orders` says how many orders differed: assert it, since a
   scenario whose threads never meet passes too.

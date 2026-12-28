@@ -17,6 +17,9 @@ use flui_foundation::{
     },
 };
 
+#[cfg(windows)]
+use flui_foundation::sync::is_explored;
+
 #[cfg(not(target_arch = "wasm32"))]
 use super::inbox::THREADED_DEPTH;
 use super::{
@@ -543,8 +546,10 @@ impl SharedState {
 #[derive(Default)]
 pub(crate) struct Doorbell {
     rung: CrossThreadMutex<bool>,
+    /// `std`'s, so that it is no step of an explored run: a seed gives the same
+    /// order on every system.
     #[cfg(windows)]
-    signalled: AtomicBool,
+    signalled: std::sync::atomic::AtomicBool,
     bell: CrossThreadCondvar,
     #[cfg_attr(
         target_arch = "wasm32",
@@ -595,8 +600,9 @@ impl Doorbell {
         let mut rung = self.rung.lock();
         if !*rung {
             match timeout {
+                // In an explored run no time passes, so there is no tail to finish.
                 #[cfg(windows)]
-                Some(timeout) => {
+                Some(timeout) if !is_explored() => {
                     // `CrossThreadCondvar::wait_for` on Windows blocks in `WaitOnAddress`,
                     // whose timeout is quantized to the ~15.6 ms system clock
                     // tick and overshoots a 120 Hz (8.33 ms) track cadence.
@@ -632,7 +638,6 @@ impl Doorbell {
                         self.bell.wait(&mut rung);
                     }
                 }
-                #[cfg(not(windows))]
                 Some(timeout) => {
                     let _end = self.bell.wait_for(&mut rung, timeout);
                 }

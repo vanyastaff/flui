@@ -13,7 +13,7 @@
 //! `std::thread::panicking` answer as they do in the application. A thread of
 //! no run takes none of these paths.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -24,11 +24,17 @@ use parking_lot::{Condvar, Mutex, MutexGuard};
 thread_local! {
     /// The explored thread this one is; `None` outside a run.
     static CURRENT: RefCell<Option<Task>> = const { RefCell::new(None) };
+    /// Whether `CURRENT` holds a task: all that a thread of no run pays at
+    /// each operation.
+    static IS_EXPLORED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The explored thread that calls, if it is one. `None` too while its
 /// thread-locals are destroyed: it gave its last turn away by then.
 fn current() -> Option<Task> {
+    if !IS_EXPLORED.get() {
+        return None;
+    }
     CURRENT
         .try_with(|current| current.borrow().clone())
         .ok()
@@ -78,7 +84,7 @@ pub(super) fn wait(condition: usize, is_free: impl Fn() -> bool) {
 
 /// Whether the caller is a thread of a run.
 pub(super) fn is_explored() -> bool {
-    current().is_some()
+    IS_EXPLORED.get()
 }
 
 /// Let every thread waiting through the condition at `condition` go on; how
@@ -120,21 +126,29 @@ impl Task {
     /// answer drops.
     pub(super) fn begin(self) -> Turns {
         CURRENT.set(Some(self.clone()));
+        IS_EXPLORED.set(true);
         let state = self.run.state.lock();
         self.await_turn(state);
         Turns(self)
     }
 
-    /// Its thread could not be started.
+    /// Its thread was not started.
     pub(super) fn never_began(&self) {
         self.run.state.lock().end(self.id);
     }
 
     /// Wait until the thread of this task ended.
     pub(super) fn await_end(&self) {
-        if let Some(waiter) = current()
-            && self.run.state.lock().tasks[self.id].status != Status::Ended
-        {
+        let Some(waiter) = current() else {
+            return;
+        };
+        let has_ended = {
+            let mut state = self.run.state.lock();
+            let joined = &mut state.tasks[self.id];
+            joined.is_joined = true;
+            joined.status == Status::Ended
+        };
+        if !has_ended {
             waiter.stop_until(Status::Joins(self.id));
         }
     }
@@ -175,6 +189,7 @@ impl Task {
     /// Give the turn to the thread the policy picks, and wait for the next
     /// turn of this one.
     fn pass_on(&self, mut state: MutexGuard<'_, State>) {
+        state.tasks[self.id].is_unwinding = std::thread::panicking();
         if let Some(next) = state.pick() {
             if next != self.id {
                 state.tasks[next].turn.notify_one();
@@ -202,11 +217,19 @@ pub(super) struct Turns(Task);
 
 impl Drop for Turns {
     fn drop(&mut self) {
+        IS_EXPLORED.set(false);
         CURRENT.set(None);
         let Task { run, id } = &self.0;
         let mut state = run.state.lock();
+        state.tasks[*id].is_unwinding = std::thread::panicking();
         state.end(*id);
-        if let Some(next) = state.pick() {
+        if state.failure.is_some() {
+            // The scenario panicked: the others would go on over what it left
+            // half made, and what they do then hides why it failed.
+            state.holder = None;
+            state.is_over = true;
+            run.over.notify_one();
+        } else if let Some(next) = state.pick() {
             state.tasks[next].turn.notify_one();
         } else {
             let has_ended = |task: &Thread| task.status == Status::Ended;
@@ -214,6 +237,9 @@ impl Drop for Turns {
                 let threads = state.describe();
                 let stuck = format!("no thread can go on: {threads}");
                 state.failure.get_or_insert(stuck);
+            }
+            if let Some(lost) = state.unheard_panic() {
+                state.failure.get_or_insert(lost);
             }
             state.is_over = true;
             run.over.notify_one();
@@ -241,6 +267,10 @@ enum Status {
 struct Thread {
     name: String,
     status: Status,
+    /// It gave its last turn away while a panic unwound it.
+    is_unwinding: bool,
+    /// Another thread asked for its end, and hears of its panic.
+    is_joined: bool,
     turn: Arc<Condvar>,
 }
 
@@ -267,6 +297,8 @@ impl State {
         self.tasks.push(Thread {
             name: name.to_owned(),
             status: Status::Ready,
+            is_unwinding: false,
+            is_joined: false,
             turn: Arc::new(Condvar::new()),
         });
         self.policy.admit();
@@ -298,6 +330,14 @@ impl State {
         Some(next)
     }
 
+    /// The failure of a thread that ended by a panic nobody joined it for.
+    fn unheard_panic(&self) -> Option<String> {
+        self.tasks
+            .iter()
+            .find(|task| task.status == Status::Ended && task.is_unwinding && !task.is_joined)
+            .map(|task| format!("`{}` panicked, and no thread joined it", task.name))
+    }
+
     /// Each thread with what it does, for a failure's text.
     fn describe(&self) -> String {
         let mut text = String::new();
@@ -310,7 +350,12 @@ impl State {
                 Status::Ended => "ended".to_owned(),
             };
             let separator = if id == 0 { "" } else { ", " };
-            let _written = write!(text, "{separator}`{}` {what}", task.name);
+            let unwinding = match (task.is_unwinding, task.status) {
+                (true, Status::Ended) => " by a panic",
+                (true, _) => " while a panic unwinds it",
+                (false, _) => "",
+            };
+            let _written = write!(text, "{separator}`{}` {what}{unwinding}", task.name);
         }
         text
     }

@@ -195,6 +195,111 @@ fn a_panic_reaches_the_join_and_a_reentrant_lock_its_holder() {
     });
 }
 
+/// The scenario's own handle may be dropped, and what the thread asserts still
+/// counts.
+#[test]
+fn a_panic_of_a_thread_nobody_joins_fails_the_run() {
+    let found = failed(|| {
+        drop(thread::start("dies", || {
+            std::panic::resume_unwind(Box::new(7_u8))
+        }));
+    });
+    assert_eq!(found.what, "`dies` panicked, and no thread joined it");
+}
+
+/// An assertion that fails ahead of a guard that waits for ever is not told as
+/// a plain deadlock.
+#[test]
+fn a_panic_whose_unwinding_cannot_go_on_is_named() {
+    struct JoinsAtDrop(Option<thread::StartedThread<()>>);
+    impl Drop for JoinsAtDrop {
+        fn drop(&mut self) {
+            if let Some(started) = self.0.take() {
+                let _ended = started.join();
+            }
+        }
+    }
+    let found = failed(|| {
+        let waits = thread::start("waits", || {
+            let lock = CrossThreadMutex::new(());
+            CrossThreadCondvar::new().wait(&mut lock.lock());
+        })
+        .expect("it starts");
+        let _joins = JoinsAtDrop(Some(waits));
+        std::panic::resume_unwind(Box::new("the cause"));
+    });
+    assert_eq!(
+        found.what,
+        "no thread can go on: `scenario` waits for `waits` to end while a panic unwinds it, \
+         `waits` waits for a notification"
+    );
+}
+
+/// A failed scenario ends its run: a thread that would go on for ever over what
+/// the failure left does not, and the failure is the one told.
+#[test]
+fn nothing_runs_after_the_scenario_failed() {
+    let turns_taken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counts = Arc::clone(&turns_taken);
+    let found = Schedules::new(1)
+        .explore(move || {
+            let counts = Arc::clone(&counts);
+            let _left_to_run = thread::start("endless", move || {
+                loop {
+                    counts.fetch_add(1, Ordering::SeqCst);
+                    spin();
+                }
+            });
+            std::panic::resume_unwind(Box::new("the cause"));
+        })
+        .expect_err("the scenario panics");
+    assert!(found.what.contains("the cause"), "{}", found.what);
+    let taken = turns_taken.load(Ordering::SeqCst);
+    assert!(taken < 100, "it went on for {taken} turns");
+}
+
+/// A start that panics, on a name no thread can have, leaves no thread behind
+/// that the run would wait for.
+#[test]
+fn a_start_that_panics_leaves_no_thread_in_the_run() {
+    Schedules::new(RUNS).run(|| {
+        let refused = flui_foundation::panic::catch(|| thread::start("a\0b", || ()));
+        assert!(refused.is_err());
+        let other = thread::start("other", crossing).expect("it starts");
+        other.join().expect("it does not panic");
+    });
+}
+
+/// A wait whose time is over looks at its value once more, as outside a run.
+#[test]
+fn a_wait_that_ran_out_looks_once_more() {
+    fn looks() -> usize {
+        let (lock, changed) = (CrossThreadMutex::new(0), CrossThreadCondvar::new());
+        let mut held = lock.lock();
+        let end = changed.wait_while_until(
+            &mut held,
+            |looks| {
+                *looks += 1;
+                *looks < 2
+            },
+            std::time::Instant::now(),
+        );
+        assert_eq!(end, WaitEnd::Woken);
+        *held
+    }
+    assert_eq!(looks(), 2);
+    Schedules::new(1).run(|| assert_eq!(looks(), 2));
+}
+
+/// Every seed a caller may name runs its order.
+#[test]
+fn the_last_seed_runs_too() {
+    let found = Schedules::only(u64::MAX)
+        .explore(|| std::panic::resume_unwind(Box::new("reached")))
+        .expect_err("the scenario panics");
+    assert_eq!(found.seed, u64::MAX);
+}
+
 /// Outside a run the same types are the operating system's.
 #[test]
 fn a_thread_of_no_run_is_a_plain_thread() {

@@ -36,6 +36,15 @@ pub fn crossing() {
     turns::step();
 }
 
+/// Whether the caller runs in `testing::schedules`, where no time passes: a
+/// wait that follows the clock by itself asks, and waits for its notification
+/// alone there. Always `false` without the `testing` feature.
+#[inline]
+#[must_use]
+pub fn is_explored() -> bool {
+    turns::is_explored()
+}
+
 /// Says that the thread looks again, in a loop, at what another thread has to
 /// change first; the processor is told so, as by `std::hint::spin_loop`.
 #[inline]
@@ -372,7 +381,11 @@ impl CrossThreadCondvar {
         if turns::is_explored() {
             while blocked(&mut guard.0) {
                 if self.wait_until(guard, deadline) == WaitEnd::TimedOut {
-                    return WaitEnd::TimedOut;
+                    return if blocked(&mut guard.0) {
+                        WaitEnd::TimedOut
+                    } else {
+                        WaitEnd::Woken
+                    };
                 }
             }
             return WaitEnd::Woken;

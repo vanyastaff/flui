@@ -18,26 +18,37 @@ pub struct StartedThread<T> {
 ///
 /// # Errors
 /// The operating system's refusal to start it; `work` is dropped with it.
+///
+/// # Panics
+/// When `name` holds a NUL.
 pub fn start<T: Send + 'static>(
     name: &str,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> io::Result<StartedThread<T>> {
     let task = turns::Task::beside_current(name);
-    let begun = task.clone();
-    let started = Builder::new().name(name.to_owned()).spawn(move || {
-        let _turns = begun.map(turns::Task::begin);
+    let place = Place(task.clone());
+    let handle = Builder::new().name(name.to_owned()).spawn(move || {
+        let _turns = place.begin();
         work()
-    });
-    match started {
-        Ok(handle) => {
-            turns::step();
-            Ok(StartedThread { handle, task })
-        }
-        Err(refused) => {
-            if let Some(task) = task {
-                task.never_began();
-            }
-            Err(refused)
+    })?;
+    turns::step();
+    Ok(StartedThread { handle, task })
+}
+
+/// What a thread about to start holds in its run. Dropped before the thread
+/// began, on a refusal or a panic of the start, it gives the place back.
+struct Place(Option<turns::Task>);
+
+impl Place {
+    fn begin(mut self) -> Option<turns::Turns> {
+        self.0.take().map(turns::Task::begin)
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        if let Some(task) = self.0.take() {
+            task.never_began();
         }
     }
 }

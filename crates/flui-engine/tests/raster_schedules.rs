@@ -399,29 +399,26 @@ fn a_refused_window_answers_the_frame_sent_ahead_of_it() {
 #[test]
 fn an_executor_given_up_still_answers_the_other_windows_frames() {
     is_varied(Schedules::new(ORDERS).run(|| {
-        let mut owner = Owner::start(None);
+        let owner = Owner::start(None);
         let mut window = owner.open(1);
         let given_up = owner.open(2);
         owner.draw(&mut window, 1);
         owner.draw(&mut window, 2);
         let waited = Duration::ZERO;
         let slot = given_up.at.slot;
-        match owner.handle.detach(&owner.sender, slot, waited) {
-            Ok(()) => {
-                owner.settle(&mut window);
-                assert_eq!(owner.handle.shutdown(NEVER_UP), Ok(()));
-            }
-            Err(failure) => {
-                assert_eq!(failure, ExecutorFailure::Wedged { waited });
-                assert_eq!(owner.handle.health(), ExecutorHealth::Died);
-                assert!(matches!(
-                    owner.sender.send(frame(window.at, 3)),
-                    Err(RasterSendError::Gone(_))
-                ));
-                owner.settle(&mut window);
-                assert_eq!(owner.sender.take_executor_failure(), Some(failure));
-            }
-        }
+        // No time is left once the detach is sent, so it never hears the answer.
+        let failure = ExecutorFailure::Wedged { waited };
+        assert_eq!(
+            owner.handle.detach(&owner.sender, slot, waited),
+            Err(failure.clone())
+        );
+        assert_eq!(owner.handle.health(), ExecutorHealth::Died);
+        assert!(matches!(
+            owner.sender.send(frame(window.at, 3)),
+            Err(RasterSendError::Gone(_))
+        ));
+        owner.settle(&mut window);
+        assert_eq!(owner.sender.take_executor_failure(), Some(failure));
     }));
 }
 
