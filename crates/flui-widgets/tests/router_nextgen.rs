@@ -827,8 +827,8 @@ pub(crate) fn navigation_blocker_guards_system_back_page_handle_ignores_covered_
 ///    as intermediate ancestors (even when marked `root` or nested).
 /// 2. `AdaptiveRouterScene` inside a memoized `StatelessView` keeps its
 ///    `stack_signal` subscription while covered and re-renders after `pop`.
-/// 3. `NavigationBlockerState` unregisters on `Drop` even if a sibling panics
-///    during mount before `dispose` runs.
+/// 3. A page one of whose views fails to build stands, and its
+///    `NavigationBlocker` goes on deciding.
 /// 4. Local `InheritedThemeCapture` on a shell page survives the inner `Outlet`
 ///    navigator boundary and reaches popups opened from inside `Outlet`.
 /// 5. `PageHandle::{push_popup_with_handle, dismiss, dismiss_with}` target a
@@ -920,53 +920,56 @@ pub(crate) fn review_regression_contracts() {
     scene_t.expect(&find::text("MemoHome"), exists());
     scene_t.finish();
 
-    // --- 3. NavigationBlockerState unregisters on Drop when mount unwinds ---
-    #[derive(Clone, StatelessView)]
-    struct PanicInBuild {
-        arm: bool,
+    // --- 3. A blocker beside a view whose build panics stays registered ---
+    fn fail_to_build() -> SizedBox {
+        panic!("a build that fails")
     }
+
+    #[derive(Clone, StatelessView)]
+    struct PanicInBuild;
 
     impl StatelessView for PanicInBuild {
         fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-            assert!(!self.arm, "simulated sibling mount panic");
-            SizedBox::shrink()
+            fail_to_build()
         }
     }
 
     let panic_handle: Rc<RefCell<Option<RouterHandle<AppRoute>>>> = Rc::default();
     let ph = Rc::clone(&panic_handle);
-    let trigger_panic_child = Rc::new(Cell::new(true));
-    let tpc = Rc::clone(&trigger_panic_child);
-    let unwind_router = Router::new(AppRoute::Home, move |route: &AppRoute, ctx| {
+    let blocks = Rc::new(Cell::new(true));
+    let blocking = Rc::clone(&blocks);
+    let router = Router::new(AppRoute::Home, move |route: &AppRoute, ctx| {
         *ph.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+        let blocking = Rc::clone(&blocking);
         match route {
             AppRoute::Home => Text::new("Home").boxed(),
-            AppRoute::Article { .. } if tpc.get() => {
-                // Mounts NavigationBlocker (create_state registers blocker)
-                // followed by a panicking sibling in the same Row.
-                Row::new((
-                    NavigationBlocker::<AppRoute>::new(Text::new("B")).when(true),
-                    PanicInBuild { arm: true },
-                ))
-                .boxed()
-            }
-            _ => Text::new("Recovered").boxed(),
+            AppRoute::Article { id: 1 } => Row::new((
+                NavigationBlocker::<AppRoute>::new(Text::new("Editor")).when_fn(move |_| {
+                    if blocking.get() {
+                        BlockerDecision::Block
+                    } else {
+                        BlockerDecision::Allow
+                    }
+                }),
+                PanicInBuild,
+            ))
+            .boxed(),
+            _ => Text::new("Another").boxed(),
         }
     });
-    let mut unwind_t = open(unwind_router, 400, 400);
-    let ur = panic_handle.borrow().clone().expect("unwind router");
-    assert_eq!(ur.push(AppRoute::Article { id: 1 }), Ok(()));
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        unwind_t.pump_for(FRAME);
-    }));
-    trigger_panic_child.set(false);
-    // If NavigationBlocker leaked on unwind, pushing another route would return
-    // Err(RouterError::Blocked).
-    assert_eq!(
-        ur.push(AppRoute::Article { id: 2 }),
-        Ok(()),
-        "blocker dropped during mount unwind must be unregistered"
-    );
+    let mut failing = open(router, 400, 400);
+    let router = panic_handle.borrow().clone().expect("the router");
+    assert_eq!(router.push(AppRoute::Article { id: 1 }), Ok(()));
+    failing.wait_settled();
+    // The page stands, with an `ErrorView` where the build failed.
+    failing.expect(&find::text("Editor"), exists());
+    let refused = router.push(AppRoute::Article { id: 2 });
+    assert!(matches!(refused, Err(RouterError::Blocked)));
+    blocks.set(false);
+    assert_eq!(router.push(AppRoute::Article { id: 2 }), Ok(()));
+    failing.wait_settled();
+    failing.expect(&find::text("Another"), exists());
+    failing.finish();
 
     // --- 4. Local InheritedThemeCapture on shell page reaches Outlet popups ---
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -1157,6 +1160,5 @@ pub(crate) fn review_regression_contracts() {
         "RouteLink must decline ActivateIntent so Space does not bubble to outer control"
     );
     link_t.finish();
-    unwind_t.finish_unchecked("its frame panicked as a page mounted");
     outlet_t.finish();
 }
