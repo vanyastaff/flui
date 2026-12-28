@@ -1007,9 +1007,6 @@ pub(crate) fn a_tap_on_a_link_reaches_on_link_at_the_current_text_scale() {
 ///
 /// Red-check: drop the cursor from the paragraph's hit (every position shows
 /// the arrow).
-///
-/// Stays on the widget harness: the scenario tester reads no cursor of the
-/// window.
 pub(crate) fn a_link_shows_a_pointing_hand_and_a_span_its_own_cursor() {
     use flui_platform::{Cursor, CursorIcon};
 

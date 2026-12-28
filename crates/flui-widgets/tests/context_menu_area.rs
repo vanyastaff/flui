@@ -10,7 +10,6 @@
 //! the area, the reading direction and colour of the labels and the hand-off to a drag run
 //! on the scenario `Tester`. The rest keep the widget harness for a read or
 //! verb the tester lacks, which the `Harness` entry of `docs/gaps.md` lists:
-//! `the_menu_opens_below_the_row_for_assistive_technology`,
 //! `assistive_technology_reads_a_menu_of_menu_items` and
 //! `a_missing_navigator_is_reported` send a node an action; `escape_and_an_outside_tap_close_the_menu_and_restore_focus`
 //! reads the focus through a node's custom actions;
@@ -391,6 +390,13 @@ impl Live {
         self.settle();
     }
 
+    /// Open the menu as assistive technology does.
+    fn show_context_menu(&mut self) {
+        let row = Find::from_locator(Locator::role(WireRole::Group).name("Alice"));
+        self.t.semantics_action(&row, ActionName::ShowContextMenu);
+        self.settle();
+    }
+
     fn click(&mut self, at: LogicalPoint) {
         let mouse = HeldPointer::mouse();
         mouse.press(&mut self.t, at);
@@ -727,9 +733,7 @@ pub(crate) fn the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes() {
     let mut live = Scene::new()
         .row_at(0.0, row_top)
         .live_in(WindowSpec::new(400, window));
-    let row = Find::from_locator(Locator::role(WireRole::Group).name("Alice"));
-    live.t.semantics_action(&row, ActionName::ShowContextMenu);
-    live.settle();
+    live.show_context_menu();
     // Under the row the room is the menu's height and 130, then less 10,
     // plus 10 and plus 30.
     for (keyboard, over, what) in [
@@ -765,8 +769,7 @@ pub(crate) fn the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes() {
 
 /// Assistive technology's `ShowContextMenu`, which carries no position,
 /// opens the menu below the row from its leading edge, mirrored
-/// right-to-left. It stays on the widget harness: the tester has no verb that
-/// sends a node an action.
+/// right-to-left.
 pub(crate) fn the_menu_opens_below_the_row_for_assistive_technology() {
     let rows: [(&str, Scene, Edges); 2] = [
         (
@@ -781,12 +784,14 @@ pub(crate) fn the_menu_opens_below_the_row_for_assistive_technology() {
         ),
     ];
     for (name, scene, expected) in rows {
-        let mut mounted = scene.mount();
-        mounted.show_context_menu();
-        let menu = mounted
+        let mut live = scene.live();
+        live.show_context_menu();
+        let menu = live
             .menu()
-            .unwrap_or_else(|| panic!("{name}: the menu opens:\n{}", mounted.tree().describe()));
-        assert_placed(name, (menu.x0, menu.x1, menu.y0, menu.y1), expected);
+            .unwrap_or_else(|| panic!("{name}: the menu opens"));
+        let placed = (menu.x, menu.x + menu.width, menu.y, menu.y + menu.height);
+        assert_placed(name, placed, expected);
+        live.t.finish();
     }
 }
 
