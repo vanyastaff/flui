@@ -6,15 +6,23 @@ use flui_foundation::geometry::{Offset, Point, Rect};
 use crate::canvas::Canvas;
 use crate::display_list::{GlyphFill, OwnFill, PlacedFills};
 use crate::paint::{Paint, PaintStyle, Path};
-use crate::parley_text::{DecoratedStretch, GlyphFills, LinePlacement};
+use smallvec::{SmallVec, smallvec};
+
+use crate::parley_text::{
+    ClusterSite, DecoratedStretch, DecorationMetrics, GlyphFills, LineBand, LinePlacement,
+    ParagraphLayout,
+};
 use crate::styling::Color;
-use crate::typography::{TextDecoration, TextDecorationLines, TextDecorationStyle};
+use crate::typography::{
+    TextDecoration, TextDecorationLines, TextDecorationSkipInk, TextDecorationStyle,
+};
 
 /// A decoration as a stretch draws it, what it is drawn with resolved.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Drawn {
     lines: TextDecorationLines,
     style: TextDecorationStyle,
+    skip_ink: TextDecorationSkipInk,
     fill: LineFill,
     /// The multiple of the font's thickness.
     scale: f64,
@@ -57,15 +65,182 @@ impl Drawn {
         (!decoration.is_none() && !clear).then_some(Self {
             lines: decoration.lines,
             style: decoration.style,
+            skip_ink: decoration.skip_ink,
             fill,
             scale: f64::from(decoration.thickness.get()),
         })
     }
+}
+
+/// A stretch with what is drawn along it: where its underline and its overline run, broken where
+/// a glyph crosses them (ADR-0552).
+#[derive(Clone, Debug)]
+pub(super) struct Ruled {
+    stretch: DecoratedStretch<Drawn>,
+    under: Runs,
+    over: Runs,
+}
+
+/// Where a line runs, each from its left end to its right one, from the left.
+type Runs = SmallVec<[[f64; 2]; 1]>;
+
+impl Ruled {
+    /// The stretches of `layout` that `decorate` gives a decoration, ruled.
+    pub(super) fn along(
+        layout: &ParagraphLayout,
+        decorate: &dyn Fn(ClusterSite) -> Option<Drawn>,
+    ) -> Vec<Self> {
+        let stretches = layout.decorated_stretches(decorate);
+        // The lines that leave the glyphs free, each with the stretch it is of and the ink found
+        // in its way.
+        let mut crossed: Vec<Crossed> = Vec::new();
+        for (index, stretch) in stretches.iter().enumerate() {
+            if stretch.value.skip_ink == TextDecorationSkipInk::None {
+                continue;
+            }
+            for (lines, kind) in [
+                (TextDecorationLines::UNDERLINE, Kind::Under),
+                (TextDecorationLines::OVERLINE, Kind::Over),
+            ] {
+                if stretch.value.lines.contains(lines) {
+                    crossed.push(Crossed::by(stretch, index, kind));
+                }
+            }
+        }
+        for every_script in [false, true] {
+            let asks = |line: &&mut Crossed| line.every_script == every_script;
+            let mut asking: Vec<&mut Crossed> = crossed.iter_mut().filter(asks).collect();
+            if asking.is_empty() {
+                continue;
+            }
+            let bands: Vec<LineBand> = asking.iter().map(|line| line.band).collect();
+            layout.ink_within(
+                &bands,
+                |c| !every_script && is_set_close_to_the_line(c),
+                |index, ink| asking[index].ink.push(ink),
+            );
+        }
+        let mut ruled: Vec<Self> = stretches
+            .into_iter()
+            .map(|stretch| {
+                let whole: Runs = smallvec![[stretch.left, stretch.right]];
+                Self {
+                    stretch,
+                    under: whole.clone(),
+                    over: whole,
+                }
+            })
+            .collect();
+        for line in crossed {
+            let of = &mut ruled[line.stretch];
+            let runs = match line.kind {
+                Kind::Over => &mut of.over,
+                Kind::Under | Kind::Through => &mut of.under,
+            };
+            *runs = line.runs();
+        }
+        ruled
+    }
 
     /// Whether it is drawn with a gradient the spans it runs along set.
     pub(super) fn takes_a_spans_gradient(&self) -> bool {
-        matches!(self.fill, LineFill::Gradient(Some(_)))
+        matches!(self.stretch.value.fill, LineFill::Gradient(Some(_)))
     }
+}
+
+/// A line glyphs may cross, and the ink of those that do.
+struct Crossed {
+    stretch: usize,
+    kind: Kind,
+    band: LineBand,
+    every_script: bool,
+    /// How much of the line is left out on each side of the ink, and the shortest run that is
+    /// drawn between two glyphs.
+    clear: f64,
+    shortest: f64,
+    ink: Vec<[f64; 2]>,
+}
+
+impl Crossed {
+    fn by(stretch: &DecoratedStretch<Drawn>, index: usize, kind: Kind) -> Self {
+        let placement = kind.of(&stretch.metrics);
+        let line = kind.scaled(placement, stretch.value.scale);
+        let LinePlacement { top, thickness } = line;
+        // Ink that comes less than this into the line only touches it.
+        let grazed = thickness / 4.0;
+        let (top, bottom) = match (stretch.value.style, kind) {
+            (TextDecorationStyle::Double, Kind::Over) => (top - 2.0 * thickness, top + thickness),
+            (TextDecorationStyle::Double, _) => (top, top + 3.0 * thickness),
+            // The crests reach a thickness and a half from the centre, but the wave is as often
+            // away from a letter that comes that near as at it.
+            (TextDecorationStyle::Wavy, _) => (top - thickness, top + 2.0 * thickness),
+            _ => (top, top + thickness),
+        };
+        Self {
+            stretch: index,
+            kind,
+            band: LineBand {
+                line: stretch.line,
+                left: stretch.left,
+                right: stretch.right,
+                top: top + grazed,
+                bottom: bottom - grazed,
+            },
+            every_script: stretch.value.skip_ink == TextDecorationSkipInk::All,
+            clear: thickness.min(placement.thickness),
+            shortest: thickness,
+            ink: Vec::new(),
+        }
+    }
+
+    /// What of the line is drawn: all of it where the ink would leave nothing, so that a
+    /// decorated letter is never shown as a plain one.
+    fn runs(mut self) -> Runs {
+        self.ink.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
+        let (left, right) = (self.band.left, self.band.right);
+        let mut runs = Runs::new();
+        let mut from = left;
+        let mut crossed = false;
+        for [start, end] in self.ink {
+            let (start, end) = (start - self.clear, end + self.clear);
+            if end <= left || start >= right {
+                continue;
+            }
+            crossed = true;
+            if start - from >= self.shortest {
+                runs.push([from, start]);
+            }
+            from = from.max(end);
+        }
+        if right - from >= self.shortest {
+            runs.push([from, right]);
+        }
+        if runs.is_empty() || !crossed {
+            return smallvec![[left, right]];
+        }
+        runs
+    }
+}
+
+/// Whether `c` is of a script whose glyphs fill their box down to where an underline lies, so that
+/// a line that left each of them free would be left with nothing (CSS Text Decoration Level 4,
+/// `text-decoration-skip-ink: auto`): Han, kana, Bopomofo, Hangul and their punctuation.
+fn is_set_close_to_the_line(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x1100..=0x11FF
+            | 0x2E80..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA960..=0xA97F
+            | 0xAC00..=0xD7FF
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFFEF
+            | 0x1_AFF0..=0x1_B16F
+            | 0x1_F200..=0x1_F2FF
+            | 0x2_0000..=0x3_FFFF
+    )
 }
 
 impl Fills<'_> {
@@ -104,38 +279,26 @@ const MAX_PATTERN_STEPS: f64 = 4096.0;
 /// dot or dash, and the line is drawn solid.
 const MIN_PATTERN_RESOLUTION: f64 = 16.0;
 
-/// Records the lines of `stretches` this pass draws, with what `fills` holds, for a paragraph with
+/// Records the lines of `ruled` this pass draws, with what `fills` holds, for a paragraph with
 /// its top-left at `offset`.
 pub(super) fn draw(
     canvas: &mut Canvas,
-    stretches: &[DecoratedStretch<Drawn>],
+    ruled: &[Ruled],
     fills: &Fills<'_>,
     offset: Offset<f64>,
     pass: Pass,
 ) {
-    for stretch in stretches {
-        let lines: &[(TextDecorationLines, LinePlacement, Kind)] = match pass {
-            Pass::UnderGlyphs => &[
-                (
-                    TextDecorationLines::UNDERLINE,
-                    stretch.metrics.underline,
-                    Kind::Under,
-                ),
-                (
-                    TextDecorationLines::OVERLINE,
-                    stretch.metrics.overline,
-                    Kind::Over,
-                ),
-            ],
-            Pass::OverGlyphs => &[(
-                TextDecorationLines::LINE_THROUGH,
-                stretch.metrics.line_through,
-                Kind::Through,
-            )],
-        };
-        for &(line, placement, kind) in lines {
-            if stretch.value.lines.contains(line) {
-                draw_line(canvas, stretch, fills, placement, kind, offset);
+    let lines: &[(TextDecorationLines, Kind)] = match pass {
+        Pass::UnderGlyphs => &[
+            (TextDecorationLines::UNDERLINE, Kind::Under),
+            (TextDecorationLines::OVERLINE, Kind::Over),
+        ],
+        Pass::OverGlyphs => &[(TextDecorationLines::LINE_THROUGH, Kind::Through)],
+    };
+    for ruled in ruled {
+        for &(line, kind) in lines {
+            if ruled.stretch.value.lines.contains(line) {
+                draw_line(canvas, ruled, fills, kind, offset);
             }
         }
     }
@@ -153,23 +316,55 @@ enum Kind {
     Through,
 }
 
+impl Kind {
+    /// Where the font puts it.
+    fn of(self, metrics: &DecorationMetrics) -> LinePlacement {
+        match self {
+            Self::Under => metrics.underline,
+            Self::Over => metrics.overline,
+            Self::Through => metrics.line_through,
+        }
+    }
+
+    /// Where a line `scale` times as thick as `placement` lies.
+    fn scaled(self, placement: LinePlacement, scale: f64) -> LinePlacement {
+        let thickness = placement.thickness * scale;
+        let top = match self {
+            Self::Under | Self::Over => placement.top,
+            Self::Through => placement.top + (placement.thickness - thickness) / 2.0,
+        };
+        LinePlacement { top, thickness }
+    }
+}
+
+/// A line's own coordinates on the canvas, for the shapes a pattern repeats along it.
+#[derive(Clone, Copy)]
+struct Along {
+    left: f64,
+    right: f64,
+    top: f64,
+    thickness: f64,
+}
+
 fn draw_line(
     canvas: &mut Canvas,
-    stretch: &DecoratedStretch<Drawn>,
+    ruled: &Ruled,
     fills: &Fills<'_>,
-    placement: LinePlacement,
     kind: Kind,
     offset: Offset<f64>,
 ) {
+    let stretch = &ruled.stretch;
     let drawn = stretch.value;
-    let thickness = placement.thickness * drawn.scale;
-    let font_top = stretch.baseline + placement.top;
-    let top = match kind {
-        Kind::Under | Kind::Over => font_top,
-        Kind::Through => font_top + (placement.thickness - thickness) / 2.0,
+    let LinePlacement { top, thickness } = kind.scaled(kind.of(&stretch.metrics), drawn.scale);
+    let line = Along {
+        left: stretch.left + offset.dx,
+        right: stretch.right + offset.dx,
+        top: stretch.baseline + top + offset.dy,
+        thickness,
     };
-    let (left, right) = (stretch.left + offset.dx, stretch.right + offset.dx);
-    let top = top + offset.dy;
+    let Along {
+        left, right, top, ..
+    } = line;
     if !(thickness > 0.0
         && [left, right, top, thickness]
             .iter()
@@ -178,19 +373,24 @@ fn draw_line(
     {
         return;
     }
-    let fill = fills.paint(drawn.fill);
-    let bar = |top: f64| Rect::from_ltrb(left, top, right, top + thickness);
-    // Each step is placed from `left` by its index, never by adding to a
-    // running position, which a far offset would absorb.
-    let spacing = left.abs().max(right.abs()) * f64::EPSILON;
-    let steps = |period: f64| {
-        let count = ((right - left) / period).ceil();
-        (count.is_finite()
-            && count <= MAX_PATTERN_STEPS
-            && thickness >= spacing * MIN_PATTERN_RESOLUTION)
-            .then_some(count as usize)
+    let whole = [[stretch.left, stretch.right]];
+    let runs: &[[f64; 2]] = match kind {
+        Kind::Under => &ruled.under,
+        Kind::Over => &ruled.over,
+        Kind::Through => &whole,
     };
-    let step_at = |index: usize, period: f64| left + index as f64 * period;
+    let runs = runs.iter().map(|run| run.map(|x| x + offset.dx));
+    let fill = fills.paint(drawn.fill);
+    let bars = |canvas: &mut Canvas, top: f64| {
+        for [from, to] in runs.clone() {
+            canvas.draw_rect(Rect::from_ltrb(from, top, to, top + thickness), &fill);
+        }
+    };
+    let pattern = |canvas: &mut Canvas, path: &Path, fill: &Paint| {
+        if !path.is_empty() {
+            canvas.draw_path(path, fill);
+        }
+    };
     match drawn.style {
         TextDecorationStyle::Double => {
             let second = match kind {
@@ -202,79 +402,124 @@ fn draw_line(
                 Kind::Through => top - thickness,
                 Kind::Under | Kind::Over => top,
             };
-            canvas.draw_rect(bar(first), &fill);
-            canvas.draw_rect(bar(second), &fill);
+            bars(canvas, first);
+            bars(canvas, second);
         }
-        TextDecorationStyle::Dotted => match steps(2.5 * thickness) {
-            // Round dots a thickness wide, a thickness and a half apart;
-            // a dot that would end past the stretch is left out.
-            Some(count) => {
-                let mut dots = Path::new();
-                for x in (0..count).map(|index| step_at(index, 2.5 * thickness)) {
-                    if x + thickness <= right {
-                        dots.add_oval(Rect::from_ltrb(x, top, x + thickness, top + thickness));
-                    }
-                }
-                if !dots.is_empty() {
-                    canvas.draw_path(&dots, &fill);
-                }
+        TextDecorationStyle::Dotted if line.places(DOTTED) => {
+            let mut dots = Path::new();
+            for run in runs {
+                line.add_dots(run, &mut dots);
             }
-            None => canvas.draw_rect(bar(top), &fill),
-        },
-        TextDecorationStyle::Dashed => match steps(6.0 * thickness) {
-            // Dashes four thicknesses long, two apart; the last one is cut
-            // at the stretch's end.
-            Some(count) => {
-                let mut dashes = Path::new();
-                for x in (0..count).map(|index| step_at(index, 6.0 * thickness)) {
-                    let end = (x + 4.0 * thickness).min(right);
-                    if end > x {
-                        dashes.add_rect(Rect::from_ltrb(x, top, end, top + thickness));
-                    }
-                }
-                if !dashes.is_empty() {
-                    canvas.draw_path(&dashes, &fill);
-                }
+            pattern(canvas, &dots, &fill);
+        }
+        TextDecorationStyle::Dashed if line.places(DASHED) => {
+            let mut dashes = Path::new();
+            for run in runs {
+                line.add_dashes(run, &mut dashes);
             }
-            None => canvas.draw_rect(bar(top), &fill),
-        },
-        TextDecorationStyle::Wavy => match steps(3.0 * thickness) {
-            Some(count) => canvas.draw_path(
-                &wave(left, right, top + thickness / 2.0, thickness, count),
-                &fill
-                    .with_style(PaintStyle::Stroke)
-                    .with_stroke_width(thickness),
-            ),
-            None => canvas.draw_rect(bar(top), &fill),
-        },
-        // Solid, and a style this version does not draw.
-        _ => canvas.draw_rect(bar(top), &fill),
+            pattern(canvas, &dashes, &fill);
+        }
+        TextDecorationStyle::Wavy if line.places(WAVY) => {
+            let mut wave = Path::new();
+            for run in runs {
+                line.add_wave(run, &mut wave);
+            }
+            let stroke = fill
+                .clone()
+                .with_style(PaintStyle::Stroke)
+                .with_stroke_width(thickness);
+            pattern(canvas, &wave, &stroke);
+        }
+        // Solid, a style this version does not draw, and a pattern too fine to place.
+        _ => bars(canvas, top),
     }
 }
 
-/// A wave of `count` half-waves around `centre` from `left` to `right`, six
-/// thicknesses long and three high: one quadratic curve per half-wave, the
-/// last one shortened to end at `right`.
-fn wave(left: f64, right: f64, centre: f64, thickness: f64, count: usize) -> Path {
-    let half = 3.0 * thickness;
-    // A quadratic's control point twice the amplitude off the line puts the
-    // curve's peak at the amplitude.
-    let reach = 3.0 * thickness;
-    let mut path = Path::new();
-    path.move_to(Point::new(left, centre));
-    for index in 0..count {
-        let start = left + index as f64 * half;
-        let end = (start + half).min(right);
-        let bend = reach * ((end - start) / half);
-        let control_y = if index % 2 == 0 {
-            centre - bend
-        } else {
-            centre + bend
-        };
-        path.quadratic_bezier_to(
-            Point::new(f64::midpoint(start, end), control_y),
-            Point::new(end, centre),
-        );
+/// How many thicknesses after one another the shapes of a pattern come: round dots a thickness
+/// wide, dashes four long, and half-waves without a gap.
+const DOTTED: f64 = 2.5;
+const DASHED: f64 = 6.0;
+const WAVY: f64 = 3.0;
+
+impl Along {
+    /// Whether a shape every `period` thicknesses can be placed along the line, and is met few
+    /// enough times.
+    fn places(self, period: f64) -> bool {
+        let spacing = self.left.abs().max(self.right.abs()) * f64::EPSILON;
+        let count = ((self.right - self.left) / (period * self.thickness)).ceil();
+        count.is_finite()
+            && count <= MAX_PATTERN_STEPS
+            && self.thickness >= spacing * MIN_PATTERN_RESOLUTION
     }
-    path
+
+    /// Where the shapes a `period` of thicknesses apart that `run` holds some of start, with their
+    /// place in the pattern. Each is placed from the line's left end by that place, never by
+    /// adding to a running position, which a far offset would absorb; so the pattern goes on
+    /// past a glyph as though it were not there.
+    fn steps(self, [from, to]: [f64; 2], period: f64) -> impl Iterator<Item = (usize, f64)> {
+        let period = period * self.thickness;
+        // A step early: a shape is cut to the run where it is drawn.
+        let first = (((from - self.left) / period).floor() - 1.0).max(0.0) as usize;
+        (first..)
+            .map(move |index| (index, self.left + index as f64 * period))
+            .take_while(move |&(_, x)| x < to)
+    }
+
+    /// Adds the dots that `run` holds whole.
+    fn add_dots(self, run: [f64; 2], dots: &mut Path) {
+        let bottom = self.top + self.thickness;
+        for (_, x) in self.steps(run, DOTTED) {
+            let end = x + self.thickness;
+            if x >= run[0] && end <= run[1] {
+                dots.add_oval(Rect::from_ltrb(x, self.top, end, bottom));
+            }
+        }
+    }
+
+    /// Adds what of the dashes is in `run`.
+    fn add_dashes(self, run: [f64; 2], dashes: &mut Path) {
+        let bottom = self.top + self.thickness;
+        for (_, x) in self.steps(run, DASHED) {
+            let (from, end) = (x.max(run[0]), (x + 4.0 * self.thickness).min(run[1]));
+            if end > from {
+                dashes.add_rect(Rect::from_ltrb(from, self.top, end, bottom));
+            }
+        }
+    }
+
+    /// Adds the wave around the line's centre as far as `run` has it: six thicknesses long and
+    /// three high, one quadratic curve per half-wave, the line's last one shortened to end where
+    /// the line does.
+    fn add_wave(self, run: [f64; 2], wave: &mut Path) {
+        let half = WAVY * self.thickness;
+        let centre = self.top + self.thickness / 2.0;
+        let mut drawn = false;
+        for (index, start) in self.steps(run, WAVY) {
+            let end = (start + half).min(self.right);
+            // The part of this half-wave in the run, as its curve counts from 0 to 1. The curve
+            // goes along the line evenly, its control point being halfway.
+            let part = |x: f64| ((x - start) / (end - start)).clamp(0.0, 1.0);
+            let (enter, leave) = (part(run[0]), part(run[1]));
+            if enter >= leave {
+                continue;
+            }
+            // A quadratic's control point twice the amplitude off the line puts the curve's
+            // peak at the amplitude.
+            let reach = 3.0 * self.thickness * ((end - start) / half);
+            let bend = if index % 2 == 0 { -reach } else { reach };
+            // The curve's blossom, whose diagonal is the curve and whose other values are the
+            // control points of its parts.
+            let at = |a: f64, b: f64| {
+                Point::new(
+                    start + (end - start) * f64::midpoint(a, b),
+                    centre + bend * (a + b - 2.0 * a * b),
+                )
+            };
+            if !drawn {
+                wave.move_to(at(enter, enter));
+                drawn = true;
+            }
+            wave.quadratic_bezier_to(at(enter, leave), at(leave, leave));
+        }
+    }
 }

@@ -94,6 +94,23 @@ pub enum TextDecorationStyle {
     Wavy,
 }
 
+/// Whether a decoration's underlines and overlines leave the ink of the glyphs they cross free:
+/// CSS's `text-decoration-skip-ink` (ADR-0552). A line-through runs over the glyphs whatever it
+/// says.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum TextDecorationSkipInk {
+    /// A line stops short of a tail that crosses it and goes on past it. It runs on under Han,
+    /// kana, Bopomofo and Hangul, whose glyphs reach down to the line one after the other.
+    #[default]
+    Auto,
+    /// A line runs on under every glyph.
+    None,
+    /// As [`Auto`](Self::Auto), for every script.
+    All,
+}
+
 /// How thick a decoration's lines are, as a multiple of the thickness the
 /// text's font recommends: finite, positive and at most
 /// [`DecorationThickness::MAX`].
@@ -152,7 +169,8 @@ impl From<DecorationThickness> for f32 {
 }
 
 /// The lines drawn along a span's text: which lines, their shape, colour and
-/// thickness (ADR-0310).
+/// thickness (ADR-0310), and whether they leave the glyphs they cross free
+/// (ADR-0552).
 ///
 /// Each line sits where the text's font puts it: an underline at the font's
 /// underline position and thickness, a line-through at its strikeout, an
@@ -171,6 +189,8 @@ pub struct TextDecoration {
     pub color: Option<Color>,
     /// Their thickness, as a multiple of the font's.
     pub thickness: DecorationThickness,
+    /// Whether underlines and overlines leave the glyphs they cross free.
+    pub skip_ink: TextDecorationSkipInk,
 }
 
 impl TextDecoration {
@@ -192,6 +212,7 @@ impl TextDecoration {
             style: TextDecorationStyle::Solid,
             color: None,
             thickness: DecorationThickness::FROM_FONT,
+            skip_ink: TextDecorationSkipInk::Auto,
         }
     }
 
@@ -213,6 +234,13 @@ impl TextDecoration {
     #[must_use]
     pub const fn with_thickness(mut self, thickness: DecorationThickness) -> Self {
         self.thickness = thickness;
+        self
+    }
+
+    /// The same lines, leaving the glyphs they cross free as `skip_ink` says.
+    #[must_use]
+    pub const fn with_skip_ink(mut self, skip_ink: TextDecorationSkipInk) -> Self {
+        self.skip_ink = skip_ink;
         self
     }
 
