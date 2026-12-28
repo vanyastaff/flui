@@ -139,6 +139,14 @@ impl PageHandle {
             .is_some_and(|navigator| super::back_root::is_shown_on_top(&navigator, self.route))
     }
 
+    /// [`is_current`](Self::is_current), the popups over the page aside: it is
+    /// the page an edit of its Router takes off or covers.
+    pub(crate) fn is_current_under_popups(&self) -> bool {
+        self.mounted().is_some_and(|navigator| {
+            super::back_root::is_shown_under_popups(&navigator, self.route)
+        })
+    }
+
     /// Whether a route sits below this one for a pop to return to: Flutter's
     /// `ModalRoute.impliesAppBarDismissal`, what decides an app bar's back
     /// button. `false` for a Router's last page, and once the route is gone.

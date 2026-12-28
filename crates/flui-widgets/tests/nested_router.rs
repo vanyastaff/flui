@@ -22,13 +22,14 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use flui_foundation::Listenable;
-use flui_testing::scenario::Tester;
+use flui_testing::scenario::matcher::gone;
+use flui_testing::scenario::{Tester, find};
 use flui_view::navigation::RouteParseError;
 use flui_widgets::__test_access::{LocalHistoryEntry, LocalHistoryHandle, NavigatorHandle};
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    Nested, Outlet, PageError, PageHandle, PopScope, PopupRoute, Restore, ResultType, RouterError,
-    SizedBox,
+    BlockerCause, BlockerDecision, NavigationBlocker, Nested, Outlet, PageError, PageHandle,
+    PopScope, PopupRoute, Restore, ResultType, RouterError, SizedBox,
 };
 
 use crate::navigator::local_history::HandleProbe;
@@ -987,9 +988,20 @@ fn a_go_takes_a_page_off_however_long_its_own_history() {
                     return SizedBox::new(10.0, 10.0).boxed();
                 }
                 let pops = Rc::clone(&pops);
-                PopScope::new(HandleProbe {
-                    sink: Rc::clone(&sink),
-                })
+                PopScope::new(
+                    NavigationBlocker::<Asked>::new(Column::new(vec![
+                        Text::new("A page with a history").boxed(),
+                        HandleProbe {
+                            sink: Rc::clone(&sink),
+                        }
+                        .boxed(),
+                    ]))
+                    // It lets the `go` through, and is asked of no pop it makes.
+                    .when_fn(|edit| match edit.cause() {
+                        BlockerCause::Pop => BlockerDecision::Block,
+                        _ => BlockerDecision::Allow,
+                    }),
+                )
                 .on_pop_invoked(move |_ctx, _| pops.set(pops.get() + 1))
                 .boxed()
             }
@@ -1008,6 +1020,7 @@ fn a_go_takes_a_page_off_however_long_its_own_history() {
         assert_eq!(handle.go("/"), Ok(()));
         settle(&mut t);
         assert_eq!(handle.stack(), [Asked::Home], "{entries} entries");
+        t.expect(&find::text("A page with a history"), gone());
         assert_eq!(pops.get(), 2 * heard, "{entries} entries");
         drop(added);
     }
