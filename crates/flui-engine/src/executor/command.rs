@@ -10,7 +10,7 @@ use flui_foundation::{
     DebugOverlays, FrameEpoch, PresentGrant, PresentationAddress, SurfaceGeneration, SwapMode,
     geometry::{DeviceRect, DeviceSize},
     memory::MemoryPressureLevel,
-    panic::{CaughtPanic, PanicLocation},
+    panic::PanicLocation,
 };
 use flui_layer::SceneSnapshot;
 use flui_platform::{DisplayColor, SubpixelOrder};
@@ -599,10 +599,11 @@ pub enum ExecutorFailure {
     },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ExecutorFailure {
     /// The failure `caught` is reported as: its text and where it was raised. The caller drops
     /// the panic, since no one resumes it on another thread.
-    pub(crate) fn of_panic(caught: &CaughtPanic) -> Self {
+    pub(crate) fn of_panic(caught: &flui_foundation::panic::CaughtPanic) -> Self {
         Self::TurnPanicked {
             message: caught
                 .text()

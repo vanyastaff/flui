@@ -4,4 +4,4 @@
 
 ### Fixed
 
-- `flui-engine`: in a debug build the report of a panic the raster executor contained, and the log line of a panicking wake, pipeline warm-up or cache save, name where the panic was raised.
+- `flui-engine`: in a debug build whose process records where panics are raised, as one with the development agent does, the report of a panic the raster executor contained and the log line of a panicking wake, pipeline warm-up or cache save name the place.

@@ -780,6 +780,7 @@ fn a_panic_in_the_hosts_wake_reaches_the_owner_and_the_thread_serves_on() {
         failure = thread.sender.take_executor_failure();
         failure.is_some()
     });
+    let told = failure.as_ref().map(ToString::to_string);
     let Some(ExecutorFailure::TurnPanicked { message, location }) = failure else {
         panic!("a turn's panic is reported as one: {failure:?}");
     };
@@ -793,6 +794,11 @@ fn a_panic_in_the_hosts_wake_reaches_the_owner_and_the_thread_serves_on() {
             .as_ref()
             .map(flui_foundation::panic::PanicLocation::file),
         cfg!(debug_assertions).then_some(file!())
+    );
+    let place = location.map_or_else(String::new, |place| format!(" at {place}"));
+    assert_eq!(
+        told,
+        Some(format!("a raster turn panicked{place}: {message}"))
     );
     assert_eq!(thread.sender.health(), ExecutorHealth::Running);
     let _first = settled(&thread, at.slot);

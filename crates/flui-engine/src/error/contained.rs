@@ -10,14 +10,14 @@ use flui_foundation::panic::{CaughtPanic, FirstPanic};
 /// from.
 pub(crate) fn log_contained(caught: CaughtPanic, what: &'static str) {
     let text = caught.text().unwrap_or("<non-text payload>").to_owned();
-    let raised_at = caught.location().map(ToString::to_string);
+    let panic_location = caught.location().cloned();
     drop(caught);
     let mut logged = FirstPanic::new();
     logged.contain(|| {
         tracing::error!(
             target: "flui.gpu",
             panic = text,
-            raised_at,
+            ?panic_location,
             "{what}"
         );
     });
@@ -63,13 +63,14 @@ mod tests {
         fn exit(&self, _: &tracing::span::Id) {}
     }
 
-    /// The line says what panicked, with what text and, in a debug build, where (ADR-0537).
+    /// The line says what panicked, with what text and, where the process records raises, where
+    /// (ADR-0537): in a debug build.
     #[test]
     fn a_contained_panic_is_logged_with_where_it_was_raised() {
         install_hook();
         let told = Told::default();
-        let line = line!() + 1;
         let caught = catch(|| panic!("a wake fails on purpose")).unwrap_err();
+        let location = caught.location().cloned();
         tracing::subscriber::with_default(told.clone(), || {
             log_contained(caught, "a wake panicked");
         });
@@ -82,9 +83,9 @@ mod tests {
             told.contains(&"panic=\"a wake fails on purpose\"".to_owned()),
             "{told:?}"
         );
-        let at = format!("raised_at=\"{}:{line}:", file!());
+        let at = format!("panic_location={location:?}");
         assert_eq!(
-            told.iter().any(|field| field.starts_with(&at)),
+            told.contains(&at) && location.is_some(),
             cfg!(debug_assertions),
             "{told:?}"
         );

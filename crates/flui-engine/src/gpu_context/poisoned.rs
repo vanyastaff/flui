@@ -40,7 +40,7 @@ impl GpuContext {
             .into_caught()
             .expect("BUG: a draw that unwound left its panic");
         let text = unwound.text().map(str::to_owned);
-        let raised_at = unwound.location().map(ToString::to_string);
+        let panic_location = unwound.location().cloned();
         let unheld = match poisoned {
             Poisoned::New(_) => record.left_out_panic.hold(unwound),
             Poisoned::Again(_) => Some(unwound),
@@ -56,7 +56,7 @@ impl GpuContext {
                 ordinal = place.ordinal,
                 entry = entry_name(place.kind),
                 panic = text.as_deref(),
-                raised_at = raised_at.as_deref(),
+                panic_location = ?panic_location,
                 "recording a display list or an effect layer panicked; the slot's frames leave it out"
             ),
             Poisoned::Again(place) => tracing::debug!(
@@ -64,7 +64,7 @@ impl GpuContext {
                 %slot,
                 render_object = ?place.owner,
                 panic = text.as_deref(),
-                raised_at = raised_at.as_deref(),
+                panic_location = ?panic_location,
                 "a display list or an effect layer that was left out panicked again"
             ),
         }
@@ -84,7 +84,7 @@ impl GpuContext {
             return;
         };
         let text = cut.text().map(str::to_owned);
-        let raised_at = cut.location().map(ToString::to_string);
+        let panic_location = cut.location().cloned();
         match (draw, self.slots.get_mut(slot)) {
             (SlotDraw::Frame { .. }, Some(record)) => {
                 let later = record.left_out_panic.hold(cut);
@@ -98,7 +98,7 @@ impl GpuContext {
                 event = "tessellation_panicked",
                 %slot,
                 panic = text.as_deref(),
-                raised_at = raised_at.as_deref(),
+                panic_location = ?panic_location,
                 "cutting a fill into triangles panicked; it is drawn from its tiles"
             );
         });

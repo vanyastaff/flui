@@ -168,6 +168,7 @@ impl Window {
 /// opens inside the old one.
 #[test]
 fn a_panic_inside_a_faulting_lists_scope_costs_the_list_alone() {
+    flui_foundation::panic::location::install_hook();
     let Some(mut window) = Window::open() else {
         return;
     };
@@ -181,6 +182,12 @@ fn a_panic_inside_a_faulting_lists_scope_costs_the_list_alone() {
     assert!(window.sender.take_failure(window.slot).is_none());
     let caught = (window.sender.take_left_out_panic(window.slot)).expect("the panic is told of");
     assert_eq!(caught.text(), Some(INJECTED));
+    // The subscriber of the test raised it; a debug build alone keeps the line (ADR-0537).
+    let raised_in = caught
+        .location()
+        .map(flui_foundation::panic::PanicLocation::file);
+    let subscriber = "crates/flui-engine/src/tests/support.rs";
+    assert_eq!(raised_in, cfg!(debug_assertions).then_some(subscriber));
     drop(caught);
     window.assert_next_frame_draws();
 }

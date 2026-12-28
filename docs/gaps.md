@@ -1134,6 +1134,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
   - `flui-scheduler`'s cleanup custody (`RetirePanic`, `with_cleanup_custody`), and `PresentationFrameScope::close` in `flui-runtime`;
   - `flui-platform`'s capability retire (`PendingCompletions::retire`, `RuntimeLocals::retire`), folded by `flui-runtime`'s capability teardown;
   - the app runner's terminal failure slot (`hold_terminal` in `flui-app`);
+  - the app runner's log lines of a panicking window-placement storage and of an application that panics as it retires (`placement.rs`, `placement_recorder.rs` and `runner/restart.rs` in `flui-app`), which tell the text alone;
   - `flui-native`'s call point `Failure` handed on with `into_payload` by the headless, Wayland and iOS owners and the app delivery, and the Windows text services' kept failure (`TextServices::failure`);
   - a capture that `RecoveryScope::capture_classified` takes as a bare box (`flui-interaction`'s gesture-arena recovery).
 - The entry closes when each of them holds a `CaughtPanic` (or a `FirstPanic`) from its catch to its report, and `rg 'into_payload\(\)' crates packages --type rust` finds no production site whose payload is resumed or reported afterwards.
