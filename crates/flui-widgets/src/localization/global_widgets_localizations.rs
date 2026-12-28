@@ -4,6 +4,8 @@
 use flui_foundation::TextDirection;
 use flui_platform::Locale;
 
+use crate::StandardMenu;
+
 use super::{
     BoxedWidgetsLocalizations, DefaultWidgetsLocalizations, LocalizationsDelegate,
     WidgetsLocalizations,
@@ -146,6 +148,9 @@ impl WidgetsLocalizations for GlobalWidgetsLocalizations {
     }
     fn menu_dismiss_label(&self) -> &'static str {
         DefaultWidgetsLocalizations.menu_dismiss_label()
+    }
+    fn menu_title(&self, menu: StandardMenu) -> &'static str {
+        DefaultWidgetsLocalizations.menu_title(menu)
     }
     fn select_row_label(&self, row: usize) -> String {
         DefaultWidgetsLocalizations.select_row_label(row)

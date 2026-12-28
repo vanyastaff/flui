@@ -429,6 +429,9 @@ impl WidgetsLocalizations for German {
     fn menu_dismiss_label(&self) -> &'static str {
         "Menü schließen"
     }
+    fn menu_title(&self, menu: flui_widgets::StandardMenu) -> &'static str {
+        flui_widgets::DefaultWidgetsLocalizations.menu_title(menu)
+    }
     fn select_row_label(&self, row: usize) -> String {
         DefaultWidgetsLocalizations.select_row_label(row)
     }

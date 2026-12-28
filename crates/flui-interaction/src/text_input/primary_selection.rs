@@ -66,7 +66,7 @@ pub struct PrimaryClaimId(Option<NonZeroU64>);
 /// The claims of one primary selection: which one is current and what it
 /// offers. A [`PrimarySelectionBackend`] keeps one and answers through it.
 ///
-/// It runs no user code: what it gives back (a released or replaced
+/// It runs no user code: what it gives back (a released, replaced, or unadmitted
 /// [`SelectionText`]) the caller drops, or asks, once it has let go of any
 /// borrow of its own.
 pub struct PrimaryClaims {
@@ -85,15 +85,18 @@ impl PrimaryClaims {
         }
     }
 
-    /// Make `text` the current claim: its number, and the claim it replaced.
+    /// Make `text` the current claim: its number, and the claim it replaced, or
+    /// `text` itself once claim numbers are exhausted so the caller drops it
+    /// outside any borrow.
     pub fn claim(
         &mut self,
         text: Rc<dyn SelectionText>,
     ) -> (PrimaryClaimId, Option<Rc<dyn SelectionText>>) {
         let Some(number) = self.next else {
-            // Exhausted for good: the claim is never current, and the
-            // current one stays.
-            return (PrimaryClaimId(None), None);
+            // Exhausted for good: the claim is never current, the current one
+            // stays, and the unadmitted text returns to the caller to drop
+            // outside any backend borrow.
+            return (PrimaryClaimId(None), Some(text));
         };
         self.next = number.checked_add(1);
         let replaced = self.current.replace((number, text)).map(|(_, text)| text);
@@ -172,7 +175,9 @@ impl fmt::Debug for PrimaryClaims {
 /// as in std (ADR-0281).
 pub trait PrimarySelectionBackend: 'static {
     /// Offer `text` as the primary selection, replacing any claim before:
-    /// the claim's number, and what the replaced claim offered.
+    /// the claim's number, and what the replaced claim offered, or `text`
+    /// itself once claim numbers are exhausted so the caller drops it outside
+    /// any backend borrow.
     fn claim(&self, text: Rc<dyn SelectionText>)
     -> (PrimaryClaimId, Option<Rc<dyn SelectionText>>);
 
@@ -335,12 +340,54 @@ mod tests {
         let (last, _) = claims.claim(text("last"));
         assert!(claims.is_current(last));
         let (past, replaced) = claims.claim(text("past"));
-        assert!(replaced.is_none());
+        assert!(
+            replaced.is_some(),
+            "the exhausted claim hands back its unadmitted text for caller-side drop"
+        );
         assert!(!claims.is_current(past));
         assert!(
             claims.is_current(last),
             "the exhausted claim replaced nothing"
         );
         assert!(claims.release(past).is_none());
+    }
+
+    /// Past the last number, `claim` hands back the unadmitted `SelectionText`
+    /// so the caller drops it outside its own borrow instead of running user
+    /// `Drop` code inside `PrimaryClaims::claim`.
+    #[test]
+    fn exhausted_claim_returns_unadmitted_text_without_dropping_inside_claim() {
+        use std::cell::Cell;
+
+        struct DropCounter(Rc<Cell<u32>>);
+        impl Drop for DropCounter {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+
+        let mut claims = PrimaryClaims::at_last_number();
+        let (last, _) = claims.claim(text("last"));
+        let drops = Rc::new(Cell::new(0_u32));
+        let guard = DropCounter(Rc::clone(&drops));
+        let candidate: Rc<dyn SelectionText> = Rc::new(move || {
+            let _keep = &guard;
+            Some("past".to_owned())
+        });
+
+        let (past, returned) = claims.claim(candidate);
+        assert!(!claims.is_current(past));
+        assert!(claims.is_current(last));
+        assert!(
+            returned.is_some(),
+            "exhausted claim must return the unadmitted SelectionText for caller-side drop"
+        );
+        assert_eq!(
+            drops.get(),
+            0,
+            "PrimaryClaims::claim must not drop SelectionText inside &mut self"
+        );
+        drop(returned);
+        assert_eq!(drops.get(), 1);
     }
 }

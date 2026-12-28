@@ -23,7 +23,7 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::covered_part::{Bound, CoveredPart};
-use super::shown::{LaidParagraph, ShownContent, shown_end};
+use super::shown::{LaidParagraph, ShownContent, is_document_text, shown_end};
 use super::{SelectableEntry, SelectionModel};
 
 /// The text an inline child stands in, and the child's ordinal among that text's measured
@@ -177,61 +177,55 @@ impl ReadingOrder {
         (0..self.len()).filter(|&rank| self[rank].standing.is_none())
     }
 
-    /// The places of the texts that stand in the placeholder at `byte` of the text at `host`, in
-    /// order.
-    fn standing_at(&self, host: usize, byte: usize) -> impl DoubleEndedIterator<Item = usize> {
-        (host + 1..self.len()).filter(move |&rank| {
-            self[rank]
-                .standing
-                .is_some_and(|standing| standing.host == host && standing.byte == byte)
-        })
-    }
-
-    /// Those of [`standing_at`](Self::standing_at) that are presented: the texts a step goes into.
-    fn nested_at(&self, host: usize, byte: usize) -> impl DoubleEndedIterator<Item = usize> {
-        self.standing_at(host, byte)
-            .filter(|&rank| self[rank].presented)
-    }
-
-    /// For a text that is not presented, the nearest one around it that is, with the byte of the
-    /// placeholder there: a step leaves the text by it.
+    /// The nearest presented text around the one at `rank`, with the byte of its placeholder that
+    /// `rank` is in; `None` for a text with no host. The text of the area's own that a nested one is
+    /// in is always presented.
+    ///
+    /// To who reads the area, `rank` stands there: a host between the two that is not presented, as
+    /// a text its author silenced, is no place to be.
     fn presented_around(&self, rank: usize) -> Option<Standing> {
-        let mut at = rank;
-        let mut around = None;
-        while !self[at].presented {
-            let standing = self[at].standing?;
-            around = Some(standing);
-            at = standing.host;
+        let mut around = self[rank].standing?;
+        while let (false, Some(further)) = (self[around.host].presented, self[around.host].standing)
+        {
+            around = further;
         }
-        around
+        Some(around)
+    }
+
+    /// The places of the presented texts that the placeholder at `byte` of the text at `host`
+    /// presents, in order: those a step goes into.
+    fn nested_at(&self, host: usize, byte: usize) -> impl DoubleEndedIterator<Item = usize> {
+        (host + 1..self.len()).filter(move |&rank| {
+            self[rank].presented
+                && self
+                    .presented_around(rank)
+                    .is_some_and(|around| around.host == host && around.byte == byte)
+        })
     }
 
     /// The position a step forward from `byte` of the text at `rank`, by character or by word;
     /// `None` at the end of the last text.
     ///
-    /// The step goes into the first text nested in a placeholder, from the end of a nested text
-    /// to the next one there or to its host after the placeholder, over a placeholder that holds
-    /// no text as over one character, and from the end of a text with no host to the next one. From
-    /// a text that is not presented it goes to the side of the placeholder it stands in.
+    /// The step goes into the first text a placeholder presents, from the end of a nested text to
+    /// the next one there or to its host after the placeholder, over a placeholder that presents no
+    /// text as over one character, and from the end of a text with no host to the next one. From a
+    /// text that is not presented it goes on as from the end of a nested one.
     pub(super) fn after(
         &self,
         rank: usize,
         byte: usize,
         by_word: bool,
     ) -> Option<DocumentPosition> {
-        if let Some(Standing { host, byte }) = self.presented_around(rank) {
-            return Some(self[host].at(byte + CHARACTER));
-        }
         let text = self.shown_text(rank);
-        if byte >= text.len() {
-            return Some(match self[rank].standing {
-                None => self[self.outer().find(|&next| next > rank)?].at(0),
-                Some(Standing { host, byte }) => {
-                    match self.nested_at(host, byte).find(|&next| next > rank) {
-                        Some(next) => self[next].at(0),
-                        None => self[host].at(byte + CHARACTER),
-                    }
-                }
+        if byte >= text.len() || !self[rank].presented {
+            let Some(Standing { host, byte: at }) = self.presented_around(rank) else {
+                return Some(self[self.outer().find(|&next| next > rank)?].at(0));
+            };
+            let from = self.path(rank, byte);
+            let mut nested = self.nested_at(host, at);
+            return Some(match nested.find(|&next| self.path(next, 0) > from) {
+                Some(next) => self[next].at(0),
+                None => self[host].at(at + CHARACTER),
             });
         }
         if let Some(nested) = self.nested_at(rank, byte).next() {
@@ -261,23 +255,19 @@ impl ReadingOrder {
         byte: usize,
         by_word: bool,
     ) -> Option<DocumentPosition> {
-        if let Some(Standing { host, byte }) = self.presented_around(rank) {
-            return Some(self[host].at(byte));
-        }
         let end_of = |rank: usize| self[rank].at(self[rank].shown);
-        if byte == 0 {
-            return Some(match self[rank].standing {
-                None => end_of(self.outer().rfind(|&previous| previous < rank)?),
-                Some(Standing { host, byte }) => {
-                    match self
-                        .nested_at(host, byte)
-                        .rfind(|&previous| previous < rank)
-                    {
-                        Some(previous) => end_of(previous),
-                        None => self[host].at(byte),
-                    }
-                }
-            });
+        if byte == 0 || !self[rank].presented {
+            let Some(Standing { host, byte: at }) = self.presented_around(rank) else {
+                return Some(end_of(self.outer().rfind(|&previous| previous < rank)?));
+            };
+            let from = self.path(rank, byte);
+            let mut nested = self.nested_at(host, at);
+            return Some(
+                match nested.rfind(|&previous| self.path(previous, 0) < from) {
+                    Some(previous) => end_of(previous),
+                    None => self[host].at(at),
+                },
+            );
         }
         let nested = byte
             .checked_sub(CHARACTER)
@@ -423,7 +413,7 @@ impl ReadingOrder {
     }
 
     /// The selected text of `parts`: a line break between two texts with no host, and a nested
-    /// text's at its placeholder, whose character is left out. Two texts in one placeholder have a
+    /// text's at its placeholder, whose character is left out. Two texts one placeholder presents have a
     /// space between them.
     fn joined(&self, parts: &[Covered]) -> String {
         let mut by_rank: Vec<Option<&Covered>> = vec![None; self.len()];
@@ -454,21 +444,30 @@ impl ReadingOrder {
         let take = |range: Range<usize>, into: &mut String| {
             into.push_str(own.get(range).unwrap_or_default());
         };
+        let mut follows_another = false;
         for &(byte, ordinal) in &*self[rank].entry.placeholders.borrow() {
+            // Texts in two placeholders of a text that is not presented stand in the one placeholder
+            // around it.
+            follows_another &= !self[rank].presented;
             if byte >= left.start {
                 let before = left.start..byte.min(left.end);
                 left.start = (byte + CHARACTER).min(left.end);
                 take(before, into);
             }
-            if ordinal.is_some() {
-                let nested = self.standing_at(rank, byte);
-                let nested = nested.filter(|&nested| writes[nested]);
-                for (at, nested) in nested.enumerate() {
-                    if at > 0 {
-                        into.push(' ');
-                    }
-                    self.write(nested, parts, writes, into);
+            if ordinal.is_none() {
+                continue;
+            }
+            for nested in rank + 1..self.len() {
+                let stands_here =
+                    |standing: Standing| standing.host == rank && standing.byte == byte;
+                if !writes[nested] || !self[nested].standing.is_some_and(stands_here) {
+                    continue;
                 }
+                if follows_another {
+                    into.push(' ');
+                }
+                self.write(nested, parts, writes, into);
+                follows_another = true;
             }
         }
         take(left, into);
@@ -532,7 +531,7 @@ impl SelectionModel {
     /// texts by [`reading_order`](flui_semantics::reading_order) after any sort keys, and a
     /// text it does not publish (offstage, excluded, silenced) is left out.
     /// Without it, the same function orders the texts' laid-out boxes, and
-    /// texts something above them does not present are
+    /// texts that are silenced or that something above them does not present are
     /// left out; texts not laid out yet read last, in registration order.
     ///
     /// That orders the texts of the area's own, and those that stand in one placeholder. A nested
@@ -679,17 +678,16 @@ struct LaidOut<'a> {
 }
 
 impl LaidOut<'_> {
-    /// Whether the text at `index` is presented: published while semantics is on, and otherwise
-    /// shown by the content of the area, which is what the publication leaves out.
+    /// Whether the text at `index` is presented: published while semantics is on, and otherwise a
+    /// text of the document that the content of the area shows, which is what is published.
     fn presents(&self, index: usize) -> bool {
         let entry = &self.entries[index];
+        // An empty paragraph publishes no node; it is a blank line of a copy all the same.
+        let is_empty = || entry.text.borrow().is_empty();
         let shown = || self.content.shows(&entry.subtree);
         match &self.published {
-            None => shown(),
-            // An empty paragraph publishes no node; it is a blank line of a copy all the same.
-            Some(published) => {
-                published.contains_key(&entry.anchor) || (entry.text.borrow().is_empty() && shown())
-            }
+            None => (is_empty() || is_document_text(self.owner, &entry.subtree)) && shown(),
+            Some(published) => published.contains_key(&entry.anchor) || (is_empty() && shown()),
         }
     }
 

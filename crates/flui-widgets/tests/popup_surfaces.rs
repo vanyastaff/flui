@@ -30,8 +30,9 @@ use flui_view::{BoxedView, WindowHandle};
 use flui_widgets::{
     Actions, Align, CallbackAction, ContextMenuArea, DefaultTextStyle, Directionality, DragSlot,
     EditableText, GestureCommand, GestureDetector, Intent, LayoutBuilder, Listener, MenuAnchor,
-    Padding, PageHandle, PlacementSide, PopupPlacement, PopupRoute, RawButton, SelectionArea,
-    SelectionController, SizedBox, Stack, TapRegion, Text, TextEditingController, WidgetsApp,
+    MenuBar, Padding, PageHandle, PlacementSide, PopupPlacement, PopupRoute, RawButton,
+    SelectionArea, SelectionController, SizedBox, Stack, TapRegion, Text, TextEditingController,
+    WidgetsApp,
 };
 
 const TICK: Duration = Duration::from_millis(16);
@@ -176,6 +177,41 @@ fn a_menu_falls_back_into_the_overlay_where_no_surface_is_offered() {
     tap(&mut host, None, 20.0, 50.0);
     settle(&mut host);
     assert_eq!(exports.get(), 1, "an item inside the window");
+}
+
+/// From title to title a menu bar keeps the popup, and with it the grab of
+/// the press that opened the first menu.
+///
+/// Red-check: close the menu of one title before the next one opens.
+#[test]
+fn a_menu_bar_goes_from_title_to_title_on_one_popup() {
+    let command = |label: &str| GestureCommand::new(label, Export).into();
+    let bar = MenuBar::new(SizedBox::new(10.0, 10.0))
+        .file([command("Export")])
+        .edit([command("Copy"), command("Cut"), command("Paste")]);
+    let mut host = open(Directionality::new(TextDirection::Ltr, bar), Some(screen()));
+    let mut press = |keys: &[(Code, NamedKey)]| {
+        for &(code, key) in keys {
+            let event = KeyEventBuilder::new(code).key(Key::Named(key)).build();
+            host.dispatch(PlatformInput::Keyboard(event));
+            settle(&mut host);
+        }
+        shown(&host)
+    };
+    let file = press(&[
+        (Code::F10, NamedKey::F10),
+        (Code::ArrowDown, NamedKey::ArrowDown),
+    ]);
+    let edit = press(&[(Code::ArrowRight, NamedKey::ArrowRight)]);
+    assert_eq!(edit.id, file.id);
+    assert!(
+        rect(&edit).left() > rect(&file).left(),
+        "below the next title"
+    );
+    assert!(
+        rect(&edit).height() > rect(&file).height(),
+        "with its entries"
+    );
 }
 
 /// The window's page: what it opens and where it says so.
