@@ -48,7 +48,6 @@ use flui_painting::{
     typography::TextBaseline as PainterBaseline,
 };
 
-use super::leaders::{LaidOutText, TextLeader};
 use flui_interaction::{events::Cursor, pointer::CursorRequest};
 use flui_rendering::{
     RenderResult,
@@ -62,6 +61,8 @@ use flui_rendering::{
     traits::{RenderBox, TextBaseline},
 };
 use flui_semantics::{SemanticsAnchor, SemanticsConfiguration, SemanticsRegions, TextContent};
+
+use super::leaders::{LaidOutText, TextLeader};
 
 use crate::SubtreeAnchor;
 use crate::shown::InlineParts;

@@ -52,7 +52,6 @@ use flui_painting::{
     typography::{TextAffinity, TextAlign, TextBox, TextDecoration, TextPosition, TextStyle},
 };
 
-use super::leaders::{LaidOutText, TextLeader, TextLeaders};
 use flui_foundation::panic::FirstPanic;
 use flui_rendering::{
     RenderResult,
@@ -70,6 +69,8 @@ use flui_semantics::SemanticsConfiguration;
 
 use field_text::FieldText;
 use lines::LinesViewport;
+
+use super::leaders::{LaidOutText, TextLeader, TextLeaders};
 
 const DEFAULT_CARET_WIDTH: f64 = 1.0;
 const DEFAULT_CARET_HEIGHT: f64 = 18.0;
