@@ -1745,7 +1745,6 @@ mod tests {
         ));
         let mut blurred = Paint::fill(Color::RED);
         blurred.mask_filter = MaskFilter::blur(BlurStyle::Normal, 2.0);
-        blurred.anti_alias = false;
 
         for paint in [
             Paint::fill(Color::RED).with_shared_edges(true),
@@ -1773,7 +1772,9 @@ mod tests {
 
             let (error, lyon_calls) = record_path(&path_through(60.0), &paint, budget(), &state);
             assert!(error.is_none(), "{error:?}");
-            assert_eq!(lyon_calls, 1, "{:?}", paint.dash_pattern);
+            // The mask of a blur is cut from tiles, and from triangles where they refuse the path.
+            let is_tessellated = paint.mask_filter.is_none();
+            assert_eq!(lyon_calls, u64::from(is_tessellated), "{paint:?}");
         }
 
         // Non-finite path coordinates (`NaN` and `INFINITY`) fault with
