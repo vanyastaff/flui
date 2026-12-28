@@ -647,12 +647,15 @@ impl ViewState<EditableText> for EditableTextState {
         // The listener stays opaque, so a touch on the field still reaches
         // nothing behind it.
         let gestures = enabled && !appearance.platform_selection;
+        let placeholders = self.placeholder_press();
         // OUTSIDE the inner `AnchoredBox`, not inside it: the IME cursor-area
         // loop reaches the editable by taking `inner_anchor`'s FIRST child,
         // so anything inserted between the two would break that walk.
         let field = crate::interaction::Listener::new()
             .behavior(HitTestBehavior::Opaque)
-            .recognizer_when(&self.long_press.attachment, move |_down| gestures)
+            .recognizer_when(&self.long_press.attachment, move |down| {
+                gestures && placeholders.is_the_fields(down)
+            })
             .child(crate::__private::AnchoredBox::new(
                 self.anchor.clone(),
                 AnimatedBuilder::new(

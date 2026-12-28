@@ -1180,18 +1180,26 @@ pub trait PlaceholderContent: Any {
 pub struct PlaceholderId(NonZeroU64);
 
 /// A placeholder as the field that shows it hands it to the child: its id, and the way to take
-/// it out of that field's value. It does not keep the controller alive.
+/// it out of that field's value while the field takes edits. It does not keep the controller
+/// alive.
 #[derive(Clone)]
-pub struct PlaceholderHandle { /* id: PlaceholderId, controller: a weak one; private */ }
+pub struct PlaceholderHandle {
+    /* id: PlaceholderId, controller: a weak one, the field's enabled and read-only cells and what
+       they said when the handle was made; private */
+}
 
 impl PlaceholderHandle {
     pub fn id(&self) -> PlaceholderId;
+    /// Whether the field takes edits now: it is mounted, enabled and not read-only (§11).
+    pub fn takes_edits(&self) -> bool;
     /// `TextEditingController::remove_placeholder` of the field's controller (§10). False where
-    /// the value no longer holds the placeholder or the controller is gone.
+    /// the field takes no edits, the value no longer holds the placeholder or the controller is
+    /// gone.
     pub fn remove(&self) -> bool;
 }
 
-impl PartialEq for PlaceholderHandle { /* the id, and the same controller */ }
+/* The id, the same field and controller, and whether the field took edits when each was made. */
+impl PartialEq for PlaceholderHandle { }
 impl Eq for PlaceholderHandle {}
 impl fmt::Debug for PlaceholderHandle { /* the id */ }
 
@@ -1627,10 +1635,24 @@ handed a value with placeholders shows them, in every catalog that wraps the fie
 - The caret stands before or after a placeholder and never inside it; beside one it takes the
   line's height, and it can stand after one that ends the text. Backspace removes one whole.
 - A press on a chip is a press on the field too: the caret goes to the side of the chip it is
-  nearer to. The field waits for the second tap of a double tap, which selects a word, so a tap a
-  chip's own button takes is delivered once that wait is over (`GestureDetector` around
-  `Listener`, `editable_text/pointer.rs`), and a screen reader's press at once.
-- **Copy** writes `selected_text()`, which holds no placeholder's character (§10). A selection
+  nearer to. A press that a widget of the chip takes, as its button does, is that widget's: the
+  field asks the recognizers under the pointer before its own join (`PlaceholderPress`,
+  `text/placeholder_press.rs`), and its tap, double tap and long press stay out of such a press.
+  The button's tap so runs when the press ends, a second quick one runs too, and neither selects
+  the chip, as in Flutter 3.50.4, whose field waits for no second tap
+  (`widgets/text_selection.dart:3738`). A double tap on a chip that takes no press selects it as a
+  word. Where the platform draws the selection, the same answer keeps UIKit's gestures off the
+  button (`press_target`, `text/text_store.rs`).
+- **A field that takes no edits.** In a disabled field a chip takes no pointer, no focus and no
+  action of a screen reader, as nothing of the field does, and it loses a focus it held. In a
+  read-only field a chip keeps its gestures, and its handle refuses to take it out:
+  `PlaceholderHandle::takes_edits` reads from the field that built the chip whether it is mounted,
+  enabled and not read-only, and `remove` answers false while it is not. A field whose answer
+  changed builds its children again, and a handle of the other answer is not equal to the one
+  before, so a chip that compares its handle is built again too and can leave its button out. An
+  application that takes a chip out of a read-only field itself asks the controller.
+- `on_changed` hears nothing of a chip a handle takes out, as it hears nothing of any other edit an
+  application makes through the controller (§10); the controller's listeners hear it.
   that holds only placeholders has no text to write, and a copy of it is not performed, as a
   copy of an empty selection is not on `main` (`clipboard.rs:114`).
 - **Cut** removes the selection, its placeholders included, once the clipboard took the
@@ -2134,6 +2156,13 @@ Each change carries its `changelog.d` fragment (§8).
   gone), `a_chip_with_a_remove_button_does_not_keep_its_controller` (the field and the
   controller go while the test holds a handle: the content is dropped),
   `a_chip_set_into_another_field_removes_itself_from_that_field`,
+  `a_chip_does_in_a_field_what_the_field_lets_it_do` (a pointer, the focus and a screen reader's
+  press at a chip of a disabled, a read-only and an editable field; a handle made in the last one,
+  asked in each and once the field is gone),
+  `quick_presses_on_chips_buttons_are_all_the_buttons` (by mouse and touch, in a field of one line
+  and of many: two presses 60 ms apart on one button and on the buttons of two chips, and a held
+  one), `a_press_on_a_label_of_a_chip_is_the_fields` (the caret on either side, and a double tap),
+  `a_button_of_a_chip_in_the_field_keeps_its_press` (a window whose platform draws the selection),
   `pasting_an_object_replacement_character_adds_no_placeholder` (a paste, `set_text` and an
   input method's commit, one table: the character is text and the store holds what was sent),
   `a_write_that_hands_a_chips_character_back_keeps_the_chip` (the table of its target; the

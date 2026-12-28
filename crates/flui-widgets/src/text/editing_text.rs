@@ -2,6 +2,7 @@
 //! application inserted it for (ADR-0452 §9, §10).
 
 use std::any::Any;
+use std::cell::Cell;
 use std::num::NonZeroU64;
 use std::ops::{Deref, Range};
 use std::rc::Rc;
@@ -76,19 +77,43 @@ pub trait PlaceholderContent: Any {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PlaceholderId(NonZeroU64);
 
+/// Whether the field a [`PlaceholderHandle`] is made by takes edits, read from the field itself.
+#[derive(Clone)]
+pub(super) struct TakesEdits {
+    /// False while the field is disabled, and once it is unmounted.
+    pub(super) enabled: Rc<Cell<bool>>,
+    pub(super) read_only: Rc<Cell<bool>>,
+}
+
+impl TakesEdits {
+    fn now(&self) -> bool {
+        self.enabled.get() && !self.read_only.get()
+    }
+
+    fn is_same_field(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.enabled, &other.enabled) && Rc::ptr_eq(&self.read_only, &other.read_only)
+    }
+}
+
 /// A placeholder as the field that shows it hands it to the child: its id, and the way to take it
-/// out of that field's value. It does not keep the controller alive.
+/// out of that field's value while the field takes edits. It does not keep the controller alive.
 #[derive(Clone)]
 pub struct PlaceholderHandle {
     id: PlaceholderId,
     controller: WeakController,
+    field: TakesEdits,
+    /// What the field answered when it made the handle, so that a view that compares its handle is
+    /// built again once the answer is another.
+    took_edits: bool,
 }
 
 impl PlaceholderHandle {
-    fn new(id: PlaceholderId, controller: &TextEditingController) -> Self {
+    fn new(id: PlaceholderId, controller: &TextEditingController, field: &TakesEdits) -> Self {
         Self {
             id,
             controller: controller.downgrade(),
+            took_edits: field.now(),
+            field: field.clone(),
         }
     }
 
@@ -98,19 +123,38 @@ impl PlaceholderHandle {
         self.id
     }
 
-    /// [`TextEditingController::remove_placeholder`] of the field's controller. False where the
+    /// Whether the field takes edits now: it is mounted, enabled and not read-only. A child reads
+    /// it in [`PlaceholderContent::build`], which the field calls again when the answer changes, to
+    /// leave out a remove button that would do nothing.
+    #[must_use]
+    pub fn takes_edits(&self) -> bool {
+        self.field.now()
+    }
+
+    /// [`TextEditingController::remove_placeholder`] of the field's controller. False, with the
+    /// value as it is, where the field takes no edits ([`takes_edits`](Self::takes_edits)), the
     /// value no longer holds the placeholder or the controller is gone.
+    ///
+    /// It is an edit of the application's: the controller's listeners hear it, and the field's
+    /// `on_changed` does not. An application that takes a placeholder out of a read-only field
+    /// itself asks the controller.
     pub fn remove(&self) -> bool {
-        self.controller
-            .upgrade()
-            .is_some_and(|controller| controller.remove_placeholder(self.id))
+        self.takes_edits()
+            && self
+                .controller
+                .upgrade()
+                .is_some_and(|controller| controller.remove_placeholder(self.id))
     }
 }
 
-/// Two are equal when they name the same placeholder in the value of the same controller.
+/// Two are equal when the same field made them for the same placeholder of the same controller's
+/// value, and took edits at both times or at neither.
 impl PartialEq for PlaceholderHandle {
     fn eq(&self, other: &Self) -> bool {
-        self.id == other.id && self.controller.is_same_controller(&other.controller)
+        self.id == other.id
+            && self.took_edits == other.took_edits
+            && self.field.is_same_field(&other.field)
+            && self.controller.is_same_controller(&other.controller)
     }
 }
 
@@ -438,12 +482,16 @@ impl<'a> EditingPlaceholder<'a> {
         content.downcast_ref::<C>()
     }
 
-    /// The child its content builds for the field of `controller`. This is application code, to
-    /// be run with no borrow of the controller held.
-    pub(super) fn build(&self, controller: &TextEditingController) -> BoxedView {
+    /// The child its content builds for the field of `controller` that `field` answers for. This
+    /// is application code, to be run with no borrow of the controller held.
+    pub(super) fn build(
+        &self,
+        controller: &TextEditingController,
+        field: &TakesEdits,
+    ) -> BoxedView {
         self.0
             .content
-            .build(PlaceholderHandle::new(self.0.id, controller))
+            .build(PlaceholderHandle::new(self.0.id, controller, field))
     }
 }
 

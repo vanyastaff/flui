@@ -476,9 +476,13 @@ fn a_handle_acts_on_its_own_controller_and_does_not_hold_it() {
     let a = TextEditingController::with_value(value_counting("a0b", &alive));
     let b = TextEditingController::with_value(a.value());
     let id = a.value().placeholders().next().expect("a chip").id();
+    let field = TakesEdits {
+        enabled: Rc::new(Cell::new(true)),
+        read_only: Rc::default(),
+    };
     let (in_a, in_b) = (
-        PlaceholderHandle::new(id, &a),
-        PlaceholderHandle::new(id, &b),
+        PlaceholderHandle::new(id, &a, &field),
+        PlaceholderHandle::new(id, &b, &field),
     );
     assert_eq!(in_a.id(), id);
     assert_eq!(in_a, in_a.clone());

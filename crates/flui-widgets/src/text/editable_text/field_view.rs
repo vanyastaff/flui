@@ -25,8 +25,9 @@ use super::obscuring::obscure;
 use crate::semantics::Semantics;
 use crate::text::SelectionContainer;
 use crate::text::controller::TextEditingController;
-use crate::text::editing_text::{EditingPlaceholder, EditingSnapshot, EditingText, PlaceholderId};
+use crate::text::editing_text::{EditingSnapshot, EditingText, PlaceholderId, TakesEdits};
 use crate::text::selection_style::SelectionStyle;
+use crate::{AbsorbPointer, ExcludeFocus};
 
 #[derive(Clone, Debug)]
 pub(super) struct EditableTextRenderView {
@@ -166,29 +167,24 @@ impl_render_view!(EditableTextRenderView);
 /// It is a node of its own under the field's, also where an ancestor merges the field into one node,
 /// so neither its label nor its actions are the field's. A text in it joins no selection area around
 /// the field: the field owns the selection of its text, and the text beside the chip would be left
-/// out of the area's copy.
+/// out of the area's copy. In a disabled field it takes no pointer, no focus and no action of
+/// assistive technology, as nothing of the field does, and keeps its state.
 #[derive(Clone, StatelessView)]
 struct PlaceholderChild {
     #[view(key)]
     key: ValueKey<PlaceholderId>,
+    /// Whether the field is enabled.
+    enabled: bool,
     child: BoxedView,
-}
-
-impl PlaceholderChild {
-    fn new(placeholder: EditingPlaceholder<'_>, controller: &TextEditingController) -> Self {
-        Self {
-            key: ValueKey::new(placeholder.id()),
-            child: placeholder.build(controller),
-        }
-    }
 }
 
 impl StatelessView for PlaceholderChild {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let child = ExcludeFocus::new(self.child.clone()).excluding(!self.enabled);
         SelectionContainer::disabled(
             Semantics::new()
                 .merge_boundary(true)
-                .child(self.child.clone()),
+                .child(AbsorbPointer::new().absorbing(!self.enabled).child(child)),
         )
     }
 }
@@ -285,9 +281,20 @@ pub(super) fn build_field_view(
     // Everything above is read from one state of the controller: a content's `build` is
     // application code and may edit it, which builds the field again. A masked text holds no
     // placeholder, so an obscured field asks no content.
+    let takes_edits = TakesEdits {
+        enabled: Rc::clone(&actions.enabled),
+        read_only: Rc::clone(&actions.read_only),
+    };
     let placeholders = text.placeholders();
     let children = placeholders
-        .map(|placeholder| PlaceholderChild::new(placeholder, controller).boxed())
+        .map(|placeholder| {
+            let child = PlaceholderChild {
+                key: ValueKey::new(placeholder.id()),
+                enabled,
+                child: placeholder.build(controller, &takes_edits),
+            };
+            child.boxed()
+        })
         .collect();
     // The field's node for assistive technology (text field, obscured, value),
     // outside the inner anchor so the IME loop still finds the editable as that anchor's first child. The

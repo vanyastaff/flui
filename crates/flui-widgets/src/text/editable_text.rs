@@ -45,6 +45,7 @@ use crate::interaction::actions::{
 };
 use crate::support::command_modifiers;
 use crate::text::controller::TextEditingController;
+use crate::text::placeholder_press::PlaceholderPress;
 use crate::text::primary_selection::PrimarySelectionOwner;
 use crate::text::selection_style::SelectionStyle;
 use crate::text::text_store::EditableTextStore;
@@ -1113,6 +1114,15 @@ impl EditableTextState {
             primary: Rc::clone(&self.primary),
             edits: self.edit_observer(),
             commit: self.composition_commit(),
+        }
+    }
+
+    /// Asks the widgets at this field's placeholders whether they take a press.
+    fn placeholder_press(&self) -> PlaceholderPress {
+        PlaceholderPress {
+            pipeline: self.pipeline_owner.clone(),
+            inner_anchor: self.inner_anchor.clone(),
+            probe: Rc::clone(&self.press_probe),
         }
     }
 

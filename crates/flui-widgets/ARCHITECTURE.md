@@ -1684,8 +1684,19 @@ needs of the controller first, then asks each placeholder's content for its chil
 held, since `build` is application code and may edit the controller, which builds the field again.
 The child is keyed by the placeholder's id, is a merge boundary, so a node of its own under the
 field's, and joins no selection area.
-An obscured field shows its mask, a text with no placeholder, and asks no content. A chip's own tap
-waits for the field's double tap to be ruled out, as any tap under a double tap does.
+An obscured field shows its mask, a text with no placeholder, and asks no content.
+
+**A chip and what the field allows:** in a disabled field the child takes no pointer, no focus and no
+action of assistive technology (`PlaceholderChild`), and keeps its state. The handle it is built with
+(`PlaceholderHandle`) reads from the field whether it takes edits, and refuses to remove the
+placeholder while it does not; a build with another answer hands a handle that is not equal to the
+last, so a view that compares its handle follows.
+
+**A press on a chip:** the field asks the recognizers under a primary press, below its editable alone,
+whether one takes it (`PlaceholderPress`, `text/placeholder_press.rs`). It is the admission of the
+field's own tap, double tap and long press, and what the text store tells UIKit's gestures
+(`press_target`), so a chip's button hears each tap when its press ends. The raw listener under them
+sees every press and places the caret.
 
 **Tests:** `text/editing_text/tests.rs` holds the rule, the allocations and the equality of the value
 alone; `tests/editing_value.rs` each writer of a mounted field, the life of a content and what the
@@ -1837,7 +1848,7 @@ caret, the word before it past punctuation, never one past a line break, and is 
 in an obscured field. The `text_editing` family pins this with
 `a_field_leaves_its_selection_ui_to_a_platform_that_draws_it`,
 `the_fields_own_handles_go_when_the_platform_takes_the_selection_ui`,
-`a_control_over_the_field_keeps_its_press`,
+`a_control_over_the_field_keeps_its_press`, `a_button_of_a_chip_in_the_field_keeps_its_press`,
 `a_scroll_view_around_the_field_leaves_the_handles_their_reach`,
 `a_control_an_ancestor_draws_beside_the_field_keeps_its_press`,
 `only_a_recognizer_that_would_take_the_press_keeps_it`,

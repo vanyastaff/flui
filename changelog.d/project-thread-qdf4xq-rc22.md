@@ -8,9 +8,10 @@
   back, an undo brings a deleted one back with its id and content, and copied text leaves placeholders out
   ([ADR-0452](/docs/adr/ADR-0452-a-paragraph-lays-out-the-boxes-its-spans-embed-and-an-editing-value-holds-its-placeholders.md)).
 - **`flui-widgets`**: a text field shows a widget at each placeholder of its value, built by
-  `PlaceholderContent::build` with a `PlaceholderHandle` that takes the placeholder out. The widget keeps its state
-  through the edits around it, is read by assistive technology as a node under the field's, and scrolls with the
-  text. An obscured field masks it and builds none.
+  `PlaceholderContent::build` with a `PlaceholderHandle` that takes the placeholder out while the field takes edits
+  (`takes_edits`). The widget keeps its state through the edits around it, is read by assistive technology as a node
+  under the field's, and scrolls with the text. An obscured field masks it and builds none, and one in a disabled field
+  takes no input.
 - **`flui-objects`**: `RenderEditable` takes children: `set_text` and `with_placeholders` name the byte offsets they
   stand at.
 - **`flui-painting`**: `LongTextPainter::placeholders` and `placeholder_rects`.

@@ -7,6 +7,7 @@ mod edit_history;
 mod editing_text;
 mod inline_content;
 mod linked_text;
+mod placeholder_press;
 mod primary_selection;
 mod rich_text;
 mod selection_area;

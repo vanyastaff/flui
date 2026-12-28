@@ -22,17 +22,15 @@ use flui_testing::scenario::{HeldPointer, Tester, find};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, LifecycleContext, ViewExt};
 use flui_widgets::{
-    ColoredBox, Column, EditableText, EditingText, FieldLines, GestureDetector, MergeSemantics,
-    PlaceholderContent, PlaceholderHandle, Row, Semantics, SizedBox, Text, TextEditingController,
+    ColoredBox, Column, EditableText, EditingText, FieldLines, Focus, GestureDetector,
+    MergeSemantics, PlaceholderContent, PlaceholderHandle, Row, Semantics, SizedBox, Text,
+    TextEditingController,
 };
 
 use crate::selection_area_input::{Scene, shifted};
 
 /// The name of each field.
 const FIELD: &str = "Recipients";
-
-/// Past the time a field waits for a second tap, which holds a tap back from what is under it.
-const TAP_ALONE: Duration = Duration::from_millis(400);
 
 /// What the chips of a test share with it.
 #[derive(Default)]
@@ -251,7 +249,7 @@ fn a_chip_removes_itself_through_its_handle() {
         let mut t = mounted(party.field());
         let value = party.controller.value();
         remove(&mut t);
-        t.pump_for(TAP_ALONE);
+        t.pump();
         assert_eq!(party.written(), "to , *");
         t.expect(&find::text("Ada 1"), gone());
         t.expect(&find::text("Grace 2"), exists());
@@ -275,6 +273,234 @@ fn a_chip_removes_itself_through_its_handle() {
     let handle = party.kept.handles.borrow()[0].clone();
     drop(party);
     assert!(!handle.remove(), "the controller is gone");
+}
+
+/// A contact: a name, a button that opens it and can hold the focus, and one that takes it out,
+/// there only while the field takes edits.
+struct Contact {
+    name: &'static str,
+    kept: Rc<Kept>,
+    opened: Rc<Cell<u32>>,
+    node: Rc<FocusNode>,
+}
+
+impl PlaceholderContent for Contact {
+    fn build(&self, placeholder: PlaceholderHandle) -> BoxedView {
+        self.kept.handles.borrow_mut().push(placeholder.clone());
+        let opened = Rc::clone(&self.opened);
+        let open = GestureDetector::new()
+            .on_tap(move |_ctx| opened.set(opened.get() + 1))
+            .child(button(format!("Open {}", self.name)));
+        Row::new((
+            Tag {
+                name: self.name,
+                kept: Rc::clone(&self.kept),
+            },
+            Focus::new(open).focus_node(Rc::clone(&self.node)),
+            RemoveButton {
+                name: self.name,
+                placeholder,
+            },
+        ))
+        .main_axis_size(flui_objects::MainAxisSize::Min)
+        .boxed()
+    }
+}
+
+/// A view that compares its handle, so that it is built again only for one that is not equal.
+#[derive(Clone, PartialEq, StatelessView)]
+struct RemoveButton {
+    name: &'static str,
+    placeholder: PlaceholderHandle,
+}
+
+impl StatelessView for RemoveButton {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        if !self.placeholder.takes_edits() {
+            return SizedBox::new(0.0, 0.0).boxed();
+        }
+        let placeholder = self.placeholder.clone();
+        GestureDetector::new()
+            .on_tap(move |_ctx| {
+                placeholder.remove();
+            })
+            .child(button(format!("Remove {}", self.name)))
+            .boxed()
+    }
+}
+
+fn button(label: String) -> BoxedView {
+    Semantics::new()
+        .container(true)
+        .role(flui_semantics::SemanticsRole::Button)
+        .label(label)
+        .child(SizedBox::new(16.0, 16.0).child(ColoredBox::new(Color::BLACK)))
+        .boxed()
+}
+
+/// `written` with one contact after it.
+fn with_a_contact(written: &'static str) -> (Party, Rc<Cell<u32>>, Rc<FocusNode>) {
+    let party = Party::of(written);
+    let (opened, node) = (Rc::default(), FocusNode::with_debug_label("a contact"));
+    let contact = Contact {
+        name: "Ada",
+        kept: Rc::clone(&party.kept),
+        opened: Rc::clone(&opened),
+        node: Rc::clone(&node),
+    };
+    party
+        .controller
+        .insert_placeholder(contact)
+        .expect("an id is left");
+    (party, opened, node)
+}
+
+/// Clicks `at` `times` over, as fast as a hand does.
+fn clicks(t: &mut Tester, device: &HeldPointer, at: LogicalPoint, times: u32) {
+    for _ in 0..times {
+        device.press(t, at);
+        device.release(t);
+        t.pump_for(Duration::from_millis(60));
+    }
+}
+
+/// A chip of a disabled field takes no pointer, no focus and no action of assistive technology; a
+/// chip of a read-only one does, and leaves out the button that would take it out. Neither is taken
+/// out through a handle made earlier, and none by one of a field that is gone. The chip keeps its
+/// state through all of it, and `on_changed` hears of no removal by a handle.
+#[test]
+fn a_chip_does_in_a_field_what_the_field_lets_it_do() {
+    let (party, opened, node) = with_a_contact("to ");
+    let changes = Rc::new(Cell::new(0));
+    let own = FocusNode::with_debug_label("a field with a contact");
+    let field = |enabled: bool, read_only: bool| {
+        let changes = Rc::clone(&changes);
+        let field = EditableText::new(party.controller.clone(), Rc::clone(&own))
+            .semantic_label(FIELD)
+            .on_changed(move |_ctx, _text| changes.set(changes.get() + 1))
+            .enabled(enabled)
+            .read_only(read_only);
+        Constrain::loose(Size::new(600.0, 300.0)).child(field)
+    };
+    let mut t = Tester::mount(field(true, false));
+    let (open, remove) = (find::button("Open Ada"), find::button("Remove Ada"));
+    let first = party.kept.handles.borrow()[0].clone();
+    assert!(first.takes_edits());
+    t.expect(&remove, exists());
+    let _ = node.request_focus();
+    t.pump();
+    assert!(node.has_primary_focus());
+
+    t.replace_root(field(false, false));
+    t.pump();
+    assert!(!node.has_primary_focus(), "the chip held the focus");
+    let _ = node.request_focus();
+    t.pump();
+    assert!(!node.has_primary_focus(), "the chip took the focus");
+    t.expect(&remove, gone());
+    let at = middle(t.rect(&open));
+    clicks(&mut t, &HeldPointer::mouse(), at, 1);
+    t.pump_for(Duration::from_secs(1));
+    assert_eq!(opened.get(), 0, "the chip took a pointer");
+    let actions = t.read(&open).actions;
+    assert!(actions.is_empty(), "{actions:?}");
+    assert!(!first.takes_edits() && !first.remove(), "disabled");
+
+    t.replace_root(field(true, true));
+    t.pump();
+    t.expect(&remove, gone());
+    t.tap(&open);
+    t.semantics_action(&open, ActionName::Invoke);
+    assert_eq!(opened.get(), 2);
+    let _ = node.request_focus();
+    t.pump();
+    assert!(node.has_primary_focus());
+    assert!(!first.takes_edits() && !first.remove(), "read-only");
+    assert_eq!(party.written(), "to *");
+
+    t.replace_root(field(true, false));
+    t.pump();
+    assert_eq!(tags(&mut t)[0], "Ada 1", "one state");
+    assert!(first.takes_edits());
+    t.tap(&remove);
+    t.pump();
+    assert_eq!(party.written(), "to ");
+    assert_eq!(changes.get(), 0, "an edit of the application's");
+
+    assert!(party.controller.undo());
+    t.finish();
+    assert!(!first.takes_edits() && !first.remove(), "no field");
+    assert_eq!(party.written(), "to *");
+}
+
+/// A press on a chip's button is the button's: its tap runs when the press ends, a quick second one
+/// runs too, at one button or at the next chip's that came under the pointer, and a held one selects
+/// nothing.
+#[test]
+fn quick_presses_on_chips_buttons_are_all_the_buttons() {
+    for device in [HeldPointer::mouse, HeldPointer::touch] {
+        for lines in [FieldLines::ONE, FieldLines::many(..)] {
+            let party = Party::of("to {Ada}{Eve}");
+            let mut t = mounted(party.field().lines(lines));
+            let at = middle(t.rect(&find::button("Remove Ada")));
+            let finger = device();
+            clicks(&mut t, &finger, at, 1);
+            assert_eq!(party.written(), "to *", "{lines:?}: when the press ended");
+            t.pump();
+            let at = middle(t.rect(&find::button("Remove Eve")));
+            clicks(&mut t, &finger, at, 1);
+            assert_eq!(party.written(), "to ", "{lines:?}: the next chip's");
+            t.finish();
+
+            let (party, opened, _) = with_a_contact("to ");
+            let mut t = mounted(party.field().lines(lines));
+            let at = middle(t.rect(&find::button("Open Ada")));
+            clicks(&mut t, &device(), at, 2);
+            assert_eq!(opened.get(), 2, "{lines:?}");
+            assert!(party.controller.selection().is_empty(), "{lines:?}");
+            let finger = device();
+            finger.press(&mut t, at);
+            t.pump_for(Duration::from_secs(1));
+            finger.release(&mut t);
+            t.pump();
+            assert!(party.controller.selection().is_empty(), "{lines:?}: held");
+            t.finish();
+        }
+    }
+}
+
+/// A chip that takes no tap of its own is a word of the field's text: a press puts the caret on the
+/// side of the chip it is nearer to, and a double tap selects the chip.
+#[test]
+fn a_press_on_a_label_of_a_chip_is_the_fields() {
+    struct Label(Rc<Kept>);
+    impl PlaceholderContent for Label {
+        fn build(&self, _placeholder: PlaceholderHandle) -> BoxedView {
+            let kept = Rc::clone(&self.0);
+            Tag { name: "Ada", kept }.boxed()
+        }
+    }
+
+    let party = Party::of("to ");
+    let label = Label(Rc::clone(&party.kept));
+    party
+        .controller
+        .insert_placeholder(label)
+        .expect("an id is left");
+    party.controller.set_caret_byte_offset(0);
+    let mut t = mounted(party.field());
+    let [before, after] = carets(&mut t, [3, 6]);
+    let y = before.center().y;
+    let mouse = HeldPointer::mouse();
+    for (x, caret) in [(before.left() + 2.0, 3), (after.left() - 2.0, 6)] {
+        clicks(&mut t, &mouse, LogicalPoint::new(x, y), 1);
+        assert_eq!(party.controller.caret_byte_offset(), caret, "at {x}");
+        t.pump_for(Duration::from_secs(1));
+    }
+    let tag = middle(t.rect(&find::text("Ada 1")));
+    clicks(&mut t, &mouse, tag, 2);
+    assert_eq!(party.controller.selection(), 3..6);
+    t.finish();
 }
 
 /// A handle the chip's button holds does not keep the field's value alive, or the chip in it
@@ -307,7 +533,7 @@ fn a_chip_set_into_another_field_removes_itself_from_that_field() {
     let buttons = find::button("Remove Ada").all();
     assert_eq!(t.find_all(&buttons).len(), 2);
     t.tap(&buttons.nth(1));
-    t.pump_for(TAP_ALONE);
+    t.pump();
     assert_eq!(
         (first.written(), second.written()),
         ("to *".into(), "to ".into())

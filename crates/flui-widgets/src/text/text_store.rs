@@ -82,6 +82,7 @@ use super::editable_text::{
     EditObserver, FieldCommands, TextChanged, admitted, bounds_from_rect, obscure,
 };
 use super::editing_text::{EditingSnapshot, Orphans};
+use super::placeholder_press::PlaceholderPress;
 use replaced::Replaced;
 
 mod replaced;
@@ -1272,7 +1273,8 @@ impl EditableTextStore {
     }
 
     /// What a press at `point` lands on ([`TextStore::press_target_at`]):
-    /// the field when its editable is on the window's hit path; another
+    /// the field when its editable is on the window's hit path, unless a widget at one of its
+    /// placeholders takes the press ([`PlaceholderPress`]); another
     /// target when an entry on the path would contend for a touch going down
     /// there, asked of the entry's own handler through the press probe (a
     /// recognizer that takes the Down as a press, its admission accepting it:
@@ -1307,13 +1309,23 @@ impl EditableTextStore {
             .flatten()
             .ok_or(TextStoreError::NoLayout);
         let target = on_field.and_then(|on_field| {
+            let global = Offset::new(point.x, point.y);
             if on_field {
-                return Ok(PressTarget::Field);
+                let placeholders = PlaceholderPress {
+                    pipeline: self.pipeline.clone(),
+                    inner_anchor: self.inner_anchor.clone(),
+                    probe: Rc::clone(&self.press_probe),
+                };
+                let taken = placeholders.takes(global, PointerKind::Touch);
+                return Ok(if taken {
+                    PressTarget::Other
+                } else {
+                    PressTarget::Field
+                });
             }
             let Some(probe) = self.press_probe.borrow().clone() else {
                 return Ok(PressTarget::Nothing);
             };
-            let global = Offset::new(point.x, point.y);
             for entry in path.path() {
                 let claims = probe
                     .claims_press_on(entry, global, PointerKind::Touch)

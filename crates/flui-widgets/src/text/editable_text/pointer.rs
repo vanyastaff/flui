@@ -351,6 +351,12 @@ impl EditableTextState {
 
         let mut detector =
             crate::interaction::GestureDetector::new().behavior(HitTestBehavior::Opaque);
+        // A press that a widget at a placeholder takes is that widget's: a chip's button hears its
+        // tap when the press ends, not once a second tap can no longer come.
+        let placeholders = self.placeholder_press();
+        detector = detector.admission(crate::interaction::ContactAdmission::new(move |down| {
+            placeholders.is_the_fields(down)
+        }));
         // Attach the callback ONLY while enabled, rather than always
         // attaching it and returning early inside — `on_double_tap_down`
         // being set at all is what makes `RecognizerGroup::double_tap_active`

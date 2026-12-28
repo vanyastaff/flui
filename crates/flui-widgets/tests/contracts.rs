@@ -458,6 +458,7 @@ fn text_editing() {
             ("editable_text_platform_selection::a_field_leaves_its_selection_ui_to_a_platform_that_draws_it", crate::editable_text_platform_selection::a_field_leaves_its_selection_ui_to_a_platform_that_draws_it),
             ("editable_text_platform_selection::the_fields_own_handles_go_when_the_platform_takes_the_selection_ui", crate::editable_text_platform_selection::the_fields_own_handles_go_when_the_platform_takes_the_selection_ui),
             ("editable_text_platform_selection::a_control_over_the_field_keeps_its_press", crate::editable_text_platform_selection::a_control_over_the_field_keeps_its_press),
+            ("editable_text_platform_selection::a_button_of_a_chip_in_the_field_keeps_its_press", crate::editable_text_platform_selection::a_button_of_a_chip_in_the_field_keeps_its_press),
             ("editable_text_platform_selection::a_scroll_view_around_the_field_leaves_the_handles_their_reach", crate::editable_text_platform_selection::a_scroll_view_around_the_field_leaves_the_handles_their_reach),
             ("editable_text_platform_selection::a_control_an_ancestor_draws_beside_the_field_keeps_its_press", crate::editable_text_platform_selection::a_control_an_ancestor_draws_beside_the_field_keeps_its_press),
             ("editable_text_platform_selection::only_a_recognizer_that_would_take_the_press_keeps_it", crate::editable_text_platform_selection::only_a_recognizer_that_would_take_the_press_keeps_it),
