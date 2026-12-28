@@ -74,10 +74,15 @@ pub trait Routable: Clone + PartialEq + 'static {
 
     /// The stack a location opens with, bottom to top.
     ///
-    /// The default is every prefix of `path` that parses, root first, ending
-    /// with `path` itself:
-    /// a prefix that matches nothing is a gap and is skipped, but the full path
-    /// must match.
+    /// By default, parses `path` first (returning `vec![full]` immediately when
+    /// `full` is marked `#[route("...", root)]`), resolves the canonical path
+    /// via `full.to_path()` when the route type declares `#[redirect]` aliases,
+    /// and walks every prefix from `/` up to `full` (ADR-0548 §1):
+    /// - prefixes that do not parse, match a trailing `:..catchall` variant, or
+    ///   share `__same_page` identity with the preceding entry or `full` are
+    ///   skipped;
+    /// - an intermediate prefix marked `root` clears any earlier prefixes
+    ///   collected below it.
     ///
     /// # Errors
     ///

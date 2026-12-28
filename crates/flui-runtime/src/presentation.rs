@@ -501,9 +501,10 @@ pub struct PresentationState {
     /// The system-Back readiness and route location its route tree reports,
     /// delivered on change.
     pub(crate) system_navigation: crate::system_navigation::SystemNavigationCoalescer,
-    /// Edge of an in-flight predictive-back gesture enforced at the runtime seam
-    /// (ADR-0547), or `None` when idle.
-    pub(crate) predictive_back_active: Cell<Option<flui_platform::BackGestureEdge>>,
+    /// Edge and active Back-root identity of an in-flight predictive-back
+    /// gesture enforced at the runtime seam (ADR-0547), or `None` when idle.
+    pub(crate) predictive_back_active:
+        Cell<Option<(flui_platform::BackGestureEdge, std::num::NonZeroU64)>>,
     /// The retained scene its frames patch and its sink draws (ADR-0304 §8).
     pub(crate) scene: crate::presentation_scene::SceneSlot,
     /// External textures its widgets register; the host drains it before each frame renders.
@@ -784,6 +785,9 @@ pub struct PresentationState {
     tree_revision: Cell<TreeRevision>,
     /// Latest tree revision acknowledged by a successful submit verdict.
     presented_revision: Cell<TreeRevision>,
+    /// The tree whose commit the held input waits for: the newest there was when the first of it
+    /// was held. Without held input it says nothing.
+    input_waits_for: Cell<Option<TreeRevision>>,
     /// Consecutive dropped-frame count for this presentation — the
     /// `consecutive_failures` field of every
     /// [`FrameFailureReport`](super::frame_failure::FrameFailureReport)

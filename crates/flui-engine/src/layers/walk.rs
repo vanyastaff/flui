@@ -317,6 +317,7 @@ fn close_until<V: SceneVisitor>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flui_foundation::testing::goals::Goals;
     use flui_layer::{Effect, LayerTree};
 
     /// The order both production walkers must produce, recorded as a string so
@@ -710,7 +711,8 @@ mod tests {
     /// landings come from the flattened tree's uncut walk, not from the version's geometry.
     #[test]
     fn a_culled_walk_enters_every_chunk_its_damage_meets() {
-        let mut skipped = 0_usize;
+        let goals = Goals::new();
+        let skipped = goals.must("a walk skipped a chunk");
         for case in 0..2_000_u64 {
             let mut rng =
                 Rng(0x9E37_79B9_7F4A_7C15 ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9));
@@ -737,13 +739,9 @@ mod tests {
                         "case {case}: a chunk landing at {landed:?} skipped under {damage:?}"
                     );
                 }
-                skipped += usize::from(!entered);
+                skipped.reach_if(!entered);
             }
         }
-        assert!(
-            skipped > 0,
-            "no walk skipped a chunk, so the cull was never tested"
-        );
     }
 
     /// A blur over a slot draws past the chunk under it: a damage beside the

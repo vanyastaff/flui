@@ -147,11 +147,9 @@ mod wrap;
 // Re-exports: the crate root is each widget item's one public path.
 // ============================================================================
 
-// Application composition and the `InheritedTheme` trait a theme widget
-// (e.g. `flui_material::Theme`) implements.
+// Application composition.
 pub use app::{
-    AppBuilder, CapturedThemes, InheritedTheme, InheritedThemeCapture, KeepScreenOn,
-    KeepScreenOnState, SafeArea, WidgetsApp, WidgetsAppState, app_root,
+    AppBuilder, KeepScreenOn, KeepScreenOnState, SafeArea, WidgetsApp, WidgetsAppState, app_root,
 };
 pub use magnifier::{
     InvalidMagnifierScale, MagnifierDecoration, MagnifierScale, MagnifierShape, RawMagnifier,
@@ -253,11 +251,12 @@ pub use menu_anchor::{MenuAnchor, MenuAnchorState, MenuHandle};
 pub use menu_bar::{MenuBar, MenuBarState, MenuBarStyle, StandardMenu};
 pub use motion::particles;
 pub use navigator::{
-    FlightDirection, Hero, HeroController, HeroControllerScope, HeroMode, MaybePopped, PageError,
-    PageHandle, PageRoute, PageTransitionBuilder, PageTransitions, ParallaxPageTransition,
-    PopInvoked, PopOutcome, PopScope, PopupRoute, PushCompletion, RefusedPop, ResultType, Route,
-    RouteAnimation, RouteBindingSlot, RouteContentBuilder, RouteId, RoutePageBuilder, RouteResult,
-    RouteSettings, RouteTransitionsBuilder,
+    CapturedThemes, FlightDirection, Hero, HeroController, HeroControllerScope, HeroMode,
+    InheritedTheme, InheritedThemeCapture, MaybePopped, PageError, PageHandle, PageRoute,
+    PageTransitionBuilder, PageTransitions, ParallaxPageTransition, PopInvoked, PopOutcome,
+    PopScope, PopupRoute, PushCompletion, RefusedPop, ResultType, Route, RouteAnimation,
+    RouteBindingSlot, RouteContentBuilder, RouteId, RoutePageBuilder, RouteResult, RouteSettings,
+    RouteTransitionsBuilder,
 };
 pub use observe::{
     GeometryObserver, GeometryObserverState, ObservedGeometry, ObservedVisibility,
@@ -284,7 +283,7 @@ pub use reorderable::{
     ReorderableGridState, ReorderableItem, ReorderableList, ReorderableListState,
 };
 pub use router::{
-    AdaptiveRouterScene, BlockerCause, BlockerContext, BlockerDecision, Branches, BranchesState,
+    AdaptiveRouterScene, BlockedNavigation, BlockerCause, BlockerDecision, Branches, BranchesState,
     Guard, LinkMode, ListDetailStrategy, Navigation, NavigationBlocker, NavigationBlockerState,
     NavigationCause, Nested, Outlet, OutletState, ParkedRun, ParkedRunError, Recheck, Restore,
     Routable, RouteLink, Router, RouterError, RouterHandle, RouterState, Scene, SceneStrategy,

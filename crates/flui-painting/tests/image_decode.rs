@@ -4,6 +4,7 @@
 //! never a panic. The size a decode keeps (`ImageRequest::decode_size`,
 //! `decode_step`) stays within the source.
 
+use flui_foundation::testing::goals::Goals;
 use flui_foundation::testing::heap::largest_allocation_during;
 use flui_painting::paint::{
     Image, ImageDecodeError, ImageRequest, MAX_DECODED_IMAGE_BYTES, decode_step,
@@ -393,6 +394,22 @@ pub(crate) fn arbitrary_bytes_decode_or_fail_typed() {
         png.truncate(cut);
         decodes_within_the_limit_or_fails_typed(&png);
         reduces_within_the_limit_or_fails_typed(&png);
+    });
+    // An edit above breaks a chunk's checksum, which ends the decode; here the header alone
+    // is edited and its checksum restated, so the decode goes on into the pixels.
+    let goals = Goals::new();
+    let decoded = goals.must("an image decoded");
+    let refused = goals.must("the pixels were refused under a header that reads");
+    let side = || prop_oneof![3 => 1_u32..=4, 1 => any::<u32>()];
+    let depth = proptest::sample::select(vec![1_u8, 2, 4, 8, 16]);
+    let colour = proptest::sample::select(vec![0_u8, 2, 3, 4, 6]);
+    proptest!(|(width in side(), height in side(), depth in depth, colour in colour)| {
+        let png = png_declaring_colour(width, height, depth, colour);
+        decodes_within_the_limit_or_fails_typed(&png);
+        reduces_within_the_limit_or_fails_typed(&png);
+        let image = Image::decode(&png);
+        decoded.reach_if(image.is_ok());
+        refused.reach_if(image.is_err());
     });
 }
 

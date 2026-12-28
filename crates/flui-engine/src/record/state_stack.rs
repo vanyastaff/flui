@@ -190,7 +190,7 @@ impl GpuStateStack {
             budget,
             ClipLinks {
                 pool: &mut self.clip_pool,
-                hold_repeats: self.clip_moves,
+                moves: self.clip_moves,
             },
         )?;
         Ok(affine)
