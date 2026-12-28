@@ -68,6 +68,7 @@ mod velocity_and_resampling;
 mod binding_invariants;
 mod binding_services;
 mod drag_sessions;
+mod focus_invariants;
 mod gesture_observer;
 mod haptics;
 mod input_sequences;

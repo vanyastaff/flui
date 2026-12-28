@@ -1,0 +1,1245 @@
+//! Regression tests for FocusNode, FocusScopeNode, FocusManager, KeyLedger, and linear traversal
+//! invariants.
+
+use std::{
+    cell::{Cell, RefCell},
+    panic::{AssertUnwindSafe, catch_unwind},
+    rc::Rc,
+};
+
+use flui_foundation::{TextDirection, geometry::Rect, panic::payload_text};
+use flui_interaction::{
+    __runtime::{CloseMode, close_focus, mark_widget_owned, withdraw_focus},
+    focus::{
+        EntryTarget, FocusDetachOutcome, FocusDirection, FocusManager, FocusNode,
+        FocusRequestOutcome, FocusScopeNode, FocusTraversalOverrides, FocusTraversalPolicy,
+        KeyEventResult, ReadingOrderPolicy, TraversalEdgeBehavior,
+    },
+};
+use flui_platform::{
+    EventTime,
+    input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey},
+};
+
+fn key_event(state: KeyState, key: Key, code: Code) -> KeyEvent {
+    KeyEvent::new(state, key, code, EventTime::from_nanos(0))
+}
+
+#[test]
+fn set_descendants_are_focusable_false_preserves_self_primary_focus() {
+    // Subcase A: Disabling descendant focusability on a node that itself holds primary focus must
+    // keep primary focus on that node.
+    {
+        let manager = FocusManager::new();
+        let node = FocusNode::with_debug_label("container");
+        let _att = manager.root_scope().attach_node(&node).expect("attach");
+        let _ = node.request_focus();
+        assert!(node.has_primary_focus());
+        assert!(node.can_request_focus());
+
+        node.set_descendants_are_focusable(false);
+        assert!(
+            node.has_primary_focus(),
+            "set_descendants_are_focusable(false) must not unfocus self when self is primary focus"
+        );
+        assert!(
+            manager
+                .primary_focus()
+                .is_some_and(|primary| Rc::ptr_eq(&primary, &node))
+        );
+    }
+
+    // Subcase B: Disabling descendant focusability when a *descendant* holds primary focus must
+    // unfocus that descendant, and a panicking focus listener must not skip sibling descendant
+    // eligibility notifications.
+    {
+        let manager = FocusManager::new();
+        let parent = FocusNode::with_debug_label("parent");
+        let child = FocusNode::with_debug_label("child");
+        let sibling = FocusNode::with_debug_label("sibling");
+        let _att_p = manager.root_scope().attach_node(&parent).expect("attach p");
+        let _att_c = parent.attach_node(&child).expect("attach c");
+        let _att_s = parent.attach_node(&sibling).expect("attach s");
+        let _ = child.request_focus();
+        assert!(child.has_primary_focus());
+
+        let child_hits = Rc::new(Cell::new(0_u32));
+        let child_hits_cb = Rc::clone(&child_hits);
+        let _sub_child = child.subscribe(move || {
+            child_hits_cb.set(child_hits_cb.get() + 1);
+        });
+        let sibling_notified = Rc::new(Cell::new(false));
+        let sibling_notified_cb = Rc::clone(&sibling_notified);
+        let _sub_sibling = sibling.subscribe(move || {
+            sibling_notified_cb.set(true);
+        });
+        let _sub_mgr = manager.listen(|prev, next| {
+            assert!(
+                !(prev.is_some() && next.is_none()),
+                "unfocus-listener-panic"
+            );
+        });
+
+        let failed = catch_unwind(AssertUnwindSafe(|| {
+            parent.set_descendants_are_focusable(false);
+        }));
+        let err = failed.expect_err("unfocus listener panic must propagate");
+        assert_eq!(payload_text(err.as_ref()), Some("unfocus-listener-panic"));
+        assert!(
+            manager.primary_focus().is_none(),
+            "focused descendant must be unfocused when ancestor sets descendants_are_focusable(false)"
+        );
+        assert_eq!(
+            child_hits.get(),
+            2,
+            "focused child must hear both focus loss and eligibility change"
+        );
+        assert!(
+            sibling_notified.get(),
+            "unfocused sibling descendant eligibility notification must still run when unfocus listener panics"
+        );
+    }
+
+    // Subcase C: `set_can_request_focus(false)` on a focused leaf and on a scope with a focused
+    // descendant must still deliver eligibility notifications after an unfocus listener panics,
+    // and `set_skip_traversal(false)` must still fulfill pending ancestor first-focus after a
+    // listener panic.
+    {
+        let manager = FocusManager::new();
+        let scope = FocusScopeNode::with_debug_label("scope");
+        let child = FocusNode::with_debug_label("child");
+        let sibling = FocusNode::with_debug_label("sibling");
+        let _att_scope = manager
+            .root_scope()
+            .attach_node(scope.as_focus_node())
+            .expect("scope");
+        let _att_c = scope.attach_node(&child).expect("child");
+        let _att_s = scope.attach_node(&sibling).expect("sibling");
+        let _ = child.request_focus();
+
+        let sibling_notified = Rc::new(Cell::new(false));
+        let sibling_cb = Rc::clone(&sibling_notified);
+        let _sub_s = sibling.subscribe(move || sibling_cb.set(true));
+        let _sub_mgr = manager.listen(|prev, next| {
+            assert!(!(prev.is_some() && next.is_none()), "scope-unfocus-panic");
+        });
+
+        let failed = catch_unwind(AssertUnwindSafe(|| {
+            scope.as_focus_node().set_can_request_focus(false);
+        }));
+        let err = failed.expect_err("scope unfocus panic must propagate");
+        assert_eq!(payload_text(err.as_ref()), Some("scope-unfocus-panic"));
+        assert!(manager.primary_focus().is_none());
+        assert!(
+            sibling_notified.get(),
+            "set_can_request_focus(false) on scope must still notify unfocused sibling descendants"
+        );
+    }
+    {
+        let manager = FocusManager::new();
+        let node = FocusNode::with_debug_label("skip_node");
+        node.set_skip_traversal(true);
+        let _att = manager.root_scope().attach_node(&node).expect("attach");
+        let _ = manager.root_scope().set_first_focus();
+        let _sub = node.subscribe(|| panic!("skip-listener-panic"));
+
+        let failed = catch_unwind(AssertUnwindSafe(|| {
+            node.set_skip_traversal(false);
+        }));
+        let err = failed.expect_err("skip listener panic must propagate");
+        assert_eq!(payload_text(err.as_ref()), Some("skip-listener-panic"));
+        assert!(
+            node.has_primary_focus(),
+            "set_skip_traversal(false) must still fulfill pending ancestor first-focus after listener panic"
+        );
+    }
+}
+
+#[test]
+fn attach_child_bumps_generation_and_captures_attachment_before_callbacks() {
+    // Case A: Reentrant `adopt_node` inside `set_first_focus` callback during `attach_node` must
+    // leave `att_a` stale and `att_b` exclusively live.
+    {
+        let manager = FocusManager::new();
+        let scope_a = FocusScopeNode::with_debug_label("scope_a");
+        let scope_b = FocusScopeNode::with_debug_label("scope_b");
+        let child = FocusNode::with_debug_label("child");
+        let _a = manager
+            .root_scope()
+            .attach_node(scope_a.as_focus_node())
+            .expect("scope_a");
+        let _b = manager
+            .root_scope()
+            .attach_node(scope_b.as_focus_node())
+            .expect("scope_b");
+        let _ = scope_a.set_first_focus();
+
+        let att_b_slot = Rc::new(RefCell::new(None));
+        let att_b_cb = Rc::clone(&att_b_slot);
+        let scope_b_cb = Rc::clone(&scope_b);
+        let child_cb = Rc::clone(&child);
+        let moved = Rc::new(Cell::new(false));
+        let moved_cb = Rc::clone(&moved);
+        let _sub = manager.listen(move |_prev, current| {
+            if current.is_some_and(|n| Rc::ptr_eq(&n, &child_cb)) && !moved_cb.replace(true) {
+                let att_b = scope_b_cb.adopt_node(&child_cb).expect("adopt_node");
+                *att_b_cb.borrow_mut() = Some(att_b);
+            }
+        });
+
+        let att_a = scope_a.attach_node(&child).expect("attach_node");
+        let att_b = att_b_slot
+            .borrow_mut()
+            .take()
+            .expect("listener must have adopted child into scope_b");
+        assert!(
+            !att_a.is_attached(),
+            "original FocusAttachment must be stale after reentrant adopt_node"
+        );
+        assert!(
+            att_b.is_attached(),
+            "new owner FocusAttachment must remain live"
+        );
+        assert_eq!(
+            att_a.detach(),
+            FocusDetachOutcome::Stale,
+            "detaching stale original handle must not yank child out of scope_b"
+        );
+        assert!(
+            child
+                .parent()
+                .is_some_and(|p| Rc::ptr_eq(&p, scope_b.as_focus_node())),
+            "child must remain attached to scope_b"
+        );
+        assert_eq!(att_b.detach(), FocusDetachOutcome::Detached);
+    }
+
+    // Case B: Reentrant `adopt_node` inside queued `request_focus` fulfillment during
+    // `attach_node` must not bump generation past `att_b` and invalidate `att_b`.
+    {
+        let manager = FocusManager::new();
+        let scope_a = FocusScopeNode::with_debug_label("scope_a");
+        let scope_b = FocusScopeNode::with_debug_label("scope_b");
+        let child = FocusNode::with_debug_label("child");
+        let _a = manager
+            .root_scope()
+            .attach_node(scope_a.as_focus_node())
+            .expect("scope_a");
+        let _b = manager
+            .root_scope()
+            .attach_node(scope_b.as_focus_node())
+            .expect("scope_b");
+        let _ = child.request_focus();
+
+        let att_b_slot = Rc::new(RefCell::new(None));
+        let att_b_cb = Rc::clone(&att_b_slot);
+        let scope_b_cb = Rc::clone(&scope_b);
+        let child_cb = Rc::clone(&child);
+        let moved = Rc::new(Cell::new(false));
+        let moved_cb = Rc::clone(&moved);
+        let _sub = manager.listen(move |_prev, current| {
+            if current.is_some_and(|n| Rc::ptr_eq(&n, &child_cb)) && !moved_cb.replace(true) {
+                let att_b = scope_b_cb.adopt_node(&child_cb).expect("adopt_node");
+                *att_b_cb.borrow_mut() = Some(att_b);
+            }
+        });
+
+        let att_a = scope_a.attach_node(&child).expect("attach_node");
+        let att_b = att_b_slot
+            .borrow_mut()
+            .take()
+            .expect("listener must have adopted child into scope_b");
+        assert!(
+            !att_a.is_attached(),
+            "original FocusAttachment must be stale after queued-focus reentrant adopt_node"
+        );
+        assert!(
+            att_b.is_attached(),
+            "new owner FocusAttachment must not be invalidated by outer attach_child"
+        );
+        assert_eq!(att_a.detach(), FocusDetachOutcome::Stale);
+        assert_eq!(att_b.detach(), FocusDetachOutcome::Detached);
+    }
+
+    // Case C: `adopt_node` on an unbound child (delegating to `attach_child`) must return the
+    // pre-callback attachment generation so reentrant adoption does not alias the new owner.
+    {
+        let manager = FocusManager::new();
+        let scope_a = FocusScopeNode::with_debug_label("scope_a");
+        let scope_b = FocusScopeNode::with_debug_label("scope_b");
+        let child = FocusNode::with_debug_label("child");
+        let _a = manager
+            .root_scope()
+            .attach_node(scope_a.as_focus_node())
+            .expect("scope_a");
+        let _b = manager
+            .root_scope()
+            .attach_node(scope_b.as_focus_node())
+            .expect("scope_b");
+        let _ = child.request_focus();
+
+        let att_b_slot = Rc::new(RefCell::new(None));
+        let att_b_cb = Rc::clone(&att_b_slot);
+        let scope_b_cb = Rc::clone(&scope_b);
+        let child_cb = Rc::clone(&child);
+        let moved = Rc::new(Cell::new(false));
+        let moved_cb = Rc::clone(&moved);
+        let _sub = manager.listen(move |_prev, current| {
+            if current.is_some_and(|n| Rc::ptr_eq(&n, &child_cb)) && !moved_cb.replace(true) {
+                let att_b = scope_b_cb.adopt_node(&child_cb).expect("reentrant adopt");
+                *att_b_cb.borrow_mut() = Some(att_b);
+            }
+        });
+
+        let att_a = scope_a.adopt_node(&child).expect("adopt_node");
+        let att_b = att_b_slot
+            .borrow_mut()
+            .take()
+            .expect("listener must have adopted child into scope_b");
+        assert!(!att_a.is_attached());
+        assert!(att_b.is_attached());
+        assert_eq!(att_a.detach(), FocusDetachOutcome::Stale);
+        assert!(
+            child
+                .parent()
+                .is_some_and(|p| Rc::ptr_eq(&p, scope_b.as_focus_node()))
+        );
+        assert_eq!(att_b.detach(), FocusDetachOutcome::Detached);
+    }
+
+    // Case D: Per-node panic containment in `attach_child` ensures a panicking listener on one
+    // queued child does not strand a sibling queued child or skip ancestor first-focus, and
+    // `replace_node` retires the replaced widget-owned node even when a focus listener panics.
+    {
+        let manager = FocusManager::new();
+        let container = FocusNode::with_debug_label("container");
+        let first = FocusNode::with_debug_label("first");
+        let second = FocusNode::with_debug_label("second");
+        let _att_1 = container.attach_node(&first).expect("first");
+        let _att_2 = container.attach_node(&second).expect("second");
+        assert_eq!(first.request_focus(), FocusRequestOutcome::Queued);
+        assert_eq!(second.request_focus(), FocusRequestOutcome::Queued);
+        let _sub = first.subscribe(|| panic!("first-queued-panic"));
+
+        let failed = catch_unwind(AssertUnwindSafe(|| {
+            let _ = manager.root_scope().attach_node(&container);
+        }));
+        let err = failed.expect_err("first queued panic must propagate");
+        assert_eq!(payload_text(err.as_ref()), Some("first-queued-panic"));
+        assert!(
+            second.has_primary_focus(),
+            "sibling queued focus request must still be fulfilled after an earlier child panicked"
+        );
+    }
+    {
+        let manager = FocusManager::new();
+        let current = FocusNode::with_debug_label("current");
+        mark_widget_owned(&current);
+        let replacement = FocusNode::with_debug_label("replacement");
+        let att = manager.root_scope().attach_node(&current).expect("attach");
+        let _ = current.request_focus();
+        let _sub = manager.listen(|prev, next| {
+            assert!(
+                !(prev.is_some() && next.is_none()),
+                "replace-listener-panic"
+            );
+        });
+
+        let failed = catch_unwind(AssertUnwindSafe(|| {
+            let _ = att.replace_node(&replacement);
+        }));
+        let err = failed.expect_err("replace listener panic must propagate");
+        assert_eq!(payload_text(err.as_ref()), Some("replace-listener-panic"));
+        assert_eq!(
+            current.request_focus(),
+            FocusRequestOutcome::Stale,
+            "replaced widget-owned node must be retired before user callbacks run"
+        );
+    }
+}
+
+#[test]
+fn orphan_marker_restores_enclosing_scope_history_when_scope_detached() {
+    // Direct detachment of a `FocusScopeNode` containing primary focus must restore the
+    // enclosing scope's remembered `focused_child` (`before`) instead of jumping to `after`.
+    for wrap_in_container in [false, true] {
+        let manager = FocusManager::new();
+        let before = FocusNode::with_debug_label("before");
+        let modal_scope = FocusScopeNode::with_debug_label("modal");
+        let inside = FocusNode::with_debug_label("inside");
+        let after = FocusNode::with_debug_label("after");
+
+        before.set_rect(Rect::from_xywh(0.0, 0.0, 10.0, 10.0));
+        inside.set_rect(Rect::from_xywh(20.0, 0.0, 10.0, 10.0));
+        after.set_rect(Rect::from_xywh(40.0, 0.0, 10.0, 10.0));
+
+        let _att_before = manager.root_scope().attach_node(&before).expect("before");
+        let (detach_handle, _inner_handle) = if wrap_in_container {
+            let wrapper = FocusNode::with_debug_label("wrapper");
+            let att_wrapper = manager.root_scope().attach_node(&wrapper).expect("wrapper");
+            let att_modal = wrapper
+                .attach_node(modal_scope.as_focus_node())
+                .expect("modal");
+            (att_wrapper, Some(att_modal))
+        } else {
+            let att_modal = manager
+                .root_scope()
+                .attach_node(modal_scope.as_focus_node())
+                .expect("modal");
+            (att_modal, None)
+        };
+        let _att_inside = modal_scope.attach_node(&inside).expect("inside");
+        let _att_after = manager.root_scope().attach_node(&after).expect("after");
+
+        let _ = before.request_focus();
+        assert!(before.has_primary_focus());
+        let _ = inside.request_focus();
+        assert!(inside.has_primary_focus());
+
+        assert_eq!(detach_handle.detach(), FocusDetachOutcome::Detached);
+        manager.settle_orphaned_focus();
+        assert!(
+            manager
+                .primary_focus()
+                .is_some_and(|primary| Rc::ptr_eq(&primary, &before)),
+            "wrap_in_container={wrap_in_container}: detaching a FocusScopeNode must restore enclosing scope history (`before`), not jump to `after`"
+        );
+    }
+
+    // A traversal unit at or below `removed` that is re-attached before `settle_orphaned_focus`
+    // while `primary` remains detached must not be mistaken for a surviving enclosing unit.
+    {
+        let manager = FocusManager::new();
+        let sibling = FocusNode::with_debug_label("sibling");
+        let unit = FocusNode::with_debug_label("unit");
+        let child = FocusNode::with_debug_label("child");
+        sibling.set_rect(Rect::from_xywh(0.0, 0.0, 10.0, 10.0));
+        unit.set_rect(Rect::from_xywh(20.0, 0.0, 10.0, 10.0));
+        let _att_sib = manager.root_scope().attach_node(&sibling).expect("sib");
+        let att_unit = manager.root_scope().attach_node(&unit).expect("unit");
+        let _att_child = unit.attach_node(&child).expect("child");
+        let entry_hits = Rc::new(Cell::new(0_u32));
+        let entry_hits_cb = Rc::clone(&entry_hits);
+        let _entry = unit.register_traversal_entry(Rc::new(move || {
+            entry_hits_cb.set(entry_hits_cb.get() + 1);
+            EntryTarget::Unit
+        }));
+
+        let _ = child.request_focus();
+        assert_eq!(att_unit.detach(), FocusDetachOutcome::Detached);
+        let holding = FocusNode::with_debug_label("holding");
+        let _att_hold = holding.adopt_node(&child).expect("move child out of unit");
+        let _reatt_unit = manager.root_scope().attach_node(&unit).expect("reattach");
+
+        manager.settle_orphaned_focus();
+        assert!(
+            sibling.has_primary_focus(),
+            "removed unit re-attached without primary must not hijack orphan settlement from enclosing scope"
+        );
+        assert_eq!(entry_hits.get(), 0);
+    }
+}
+
+#[test]
+fn settle_orphaned_focus_and_entry_transitions_contain_panics() {
+    // Subcase A: A panicking sibling `RectProvider` during `settle_orphaned_focus` must still
+    // clear `primary_focus` to `None` instead of stranding focus on the detached node forever.
+    {
+        let manager = FocusManager::new();
+        let node_a = FocusNode::with_debug_label("node_a");
+        let node_b = FocusNode::with_debug_label("node_b");
+        let _att_a = manager.root_scope().attach_node(&node_a).expect("a");
+        let att_b = manager.root_scope().attach_node(&node_b).expect("b");
+
+        let should_panic = Rc::new(Cell::new(false));
+        let panic_cb = Rc::clone(&should_panic);
+        let _rect_reg = node_a.register_rect_provider(Rc::new(move || {
+            assert!(!panic_cb.get(), "rect-provider-panic");
+            Some(Rect::from_xywh(0.0, 0.0, 10.0, 10.0))
+        }));
+        node_b.set_rect(Rect::from_xywh(20.0, 0.0, 10.0, 10.0));
+
+        let _ = node_b.request_focus();
+        assert!(node_b.has_primary_focus());
+        assert_eq!(att_b.detach(), FocusDetachOutcome::Detached);
+        assert!(manager.has_orphaned_focus());
+
+        should_panic.set(true);
+        let failed = catch_unwind(AssertUnwindSafe(|| {
+            manager.settle_orphaned_focus();
+        }));
+        let err = failed.expect_err("rect provider panic must propagate");
+        assert_eq!(payload_text(err.as_ref()), Some("rect-provider-panic"));
+        assert!(
+            !manager.has_orphaned_focus(),
+            "orphan marker is consumed after settle attempt"
+        );
+        assert!(
+            manager.primary_focus().is_none(),
+            "primary_focus must be cleared to None when successor discovery panics, never left on detached node"
+        );
+
+        // Manager recovers cleanly once the provider stops panicking.
+        should_panic.set(false);
+        assert!(manager.focus_next());
+        assert!(node_a.has_primary_focus());
+    }
+
+    // Subcase B: First-panic preservation when `entry_target` panics first and a focus listener
+    // inside `request_focus` panics second across `settle_orphaned_focus` and `focus_next`
+    // (`perform_with_manager`).
+    {
+        let manager = FocusManager::new();
+        let first = FocusNode::with_debug_label("first");
+        let unit = FocusNode::with_debug_label("unit");
+        first.set_rect(Rect::from_xywh(0.0, 0.0, 10.0, 10.0));
+        unit.set_rect(Rect::from_xywh(20.0, 0.0, 10.0, 10.0));
+        let _att_first = manager.root_scope().attach_node(&first).expect("first");
+        let _att_unit = manager.root_scope().attach_node(&unit).expect("unit");
+
+        let _entry = unit.register_traversal_entry(Rc::new(|| {
+            panic!("entry-target-first");
+        }));
+        let _sub = manager.listen({
+            let unit_cb = Rc::clone(&unit);
+            move |_prev, next| {
+                assert!(
+                    !next.is_some_and(|n| Rc::ptr_eq(&n, &unit_cb)),
+                    "listener-second"
+                );
+            }
+        });
+
+        let _ = first.request_focus();
+        let failed = catch_unwind(AssertUnwindSafe(|| {
+            let _ = manager.focus_next();
+        }));
+        let err = failed.expect_err("entry_target panic must propagate");
+        assert_eq!(
+            payload_text(err.as_ref()),
+            Some("entry-target-first"),
+            "perform_with_manager must preserve entry_target panic over subsequent listener panic"
+        );
+    }
+    {
+        let manager = FocusManager::new();
+        let unit = FocusNode::with_debug_label("unit");
+        let child = FocusNode::with_debug_label("child");
+        let _att_u = manager.root_scope().attach_node(&unit).expect("unit");
+        let att_c = unit.attach_node(&child).expect("child");
+
+        let _entry = unit.register_traversal_entry(Rc::new(|| {
+            panic!("orphan-entry-first");
+        }));
+        let _sub = manager.listen({
+            let unit_cb = Rc::clone(&unit);
+            move |_prev, next| {
+                assert!(
+                    !next.is_some_and(|n| Rc::ptr_eq(&n, &unit_cb)),
+                    "orphan-listener-second"
+                );
+            }
+        });
+
+        let _ = child.request_focus();
+        assert_eq!(att_c.detach(), FocusDetachOutcome::Detached);
+        let failed = catch_unwind(AssertUnwindSafe(|| {
+            manager.settle_orphaned_focus();
+        }));
+        let err = failed.expect_err("orphan entry_target panic must propagate");
+        assert!(
+            payload_text(err.as_ref()) == Some("orphan-entry-first"),
+            "settle_orphaned_focus must preserve entry_target panic over subsequent listener panic"
+        );
+    }
+
+    // Subcase C: `FocusScopeNode::set_first_focus()` (`enter`) preserves `entry_target` panic over
+    // a subsequent listener panic, and `settle_orphaned_focus` preserves first panic across
+    // fallback `set_primary_focus(None)` and custom `FocusTraversalPolicy` `Drop` panics.
+    {
+        let manager = FocusManager::new();
+        let unit = FocusNode::with_debug_label("unit");
+        let _att_u = manager.root_scope().attach_node(&unit).expect("unit");
+        let _entry = unit.register_traversal_entry(Rc::new(|| panic!("enter-first")));
+        let _sub = manager.listen({
+            let unit_cb = Rc::clone(&unit);
+            move |_prev, next| {
+                assert!(
+                    !next.is_some_and(|n| Rc::ptr_eq(&n, &unit_cb)),
+                    "enter-listener-second"
+                );
+            }
+        });
+        let failed = catch_unwind(AssertUnwindSafe(|| {
+            let _ = manager.root_scope().set_first_focus();
+        }));
+        let err = failed.expect_err("set_first_focus entry_target panic must propagate");
+        assert_eq!(payload_text(err.as_ref()), Some("enter-first"));
+    }
+    {
+        // Double panic: `RectProvider` panics in `sorted_traversal_order` AND fallback
+        // `set_primary_focus(None)` listener panics; first panic stays authoritative and
+        // `primary_focus` is cleared to `None`.
+        let manager = FocusManager::new();
+        let node_a = FocusNode::with_debug_label("node_a");
+        let node_b = FocusNode::with_debug_label("node_b");
+        let _att_a = manager.root_scope().attach_node(&node_a).expect("a");
+        let att_b = manager.root_scope().attach_node(&node_b).expect("b");
+        let _rect = node_a.register_rect_provider(Rc::new(|| panic!("order-first")));
+        let _sub = manager.listen(|prev, next| {
+            assert!(!(prev.is_some() && next.is_none()), "fallback-second");
+        });
+        let _ = node_b.request_focus();
+        assert_eq!(att_b.detach(), FocusDetachOutcome::Detached);
+
+        let failed = catch_unwind(AssertUnwindSafe(|| {
+            manager.settle_orphaned_focus();
+        }));
+        let err = failed.expect_err("first panic must propagate");
+        assert_eq!(payload_text(err.as_ref()), Some("order-first"));
+        assert!(manager.primary_focus().is_none());
+    }
+    {
+        // Policy `Drop` panic when `scope` drops during `settle_orphaned_focus` must not clobber
+        // the `order()` panic or skip fallback `set_primary_focus(None)`.
+        #[derive(Debug)]
+        struct PanicOnOrderAndDrop {
+            scope_slot: Rc<RefCell<Option<Rc<FocusScopeNode>>>>,
+        }
+        impl FocusTraversalPolicy for PanicOnOrderAndDrop {
+            fn order(&self, _nodes: &mut [Rc<FocusNode>], _direction: TextDirection) {
+                let _ = self.scope_slot.borrow_mut().take();
+                panic!("policy-order-first");
+            }
+        }
+        impl Drop for PanicOnOrderAndDrop {
+            fn drop(&mut self) {
+                assert!(std::thread::panicking(), "policy-drop-second");
+            }
+        }
+
+        let manager = FocusManager::new();
+        let scope_slot = Rc::new(RefCell::new(None));
+        let child_scope = FocusScopeNode::with_debug_label("drop_scope");
+        child_scope.set_traversal_policy(Rc::new(PanicOnOrderAndDrop {
+            scope_slot: Rc::clone(&scope_slot),
+        }));
+        let keep = FocusNode::with_debug_label("keep");
+        let gone = FocusNode::with_debug_label("gone");
+        let _att_scope = manager
+            .root_scope()
+            .attach_node(child_scope.as_focus_node())
+            .expect("scope");
+        let _att_keep = child_scope.attach_node(&keep).expect("keep");
+        let att_gone = child_scope.attach_node(&gone).expect("gone");
+        let _ = gone.request_focus();
+        assert_eq!(att_gone.detach(), FocusDetachOutcome::Detached);
+        *scope_slot.borrow_mut() = Some(child_scope);
+
+        let failed = catch_unwind(AssertUnwindSafe(|| {
+            manager.settle_orphaned_focus();
+        }));
+        let err = failed.expect_err("policy order panic must propagate");
+        assert_eq!(payload_text(err.as_ref()), Some("policy-order-first"));
+        assert!(
+            manager.primary_focus().is_none(),
+            "primary_focus must still be cleared when scope drops with a panicking policy"
+        );
+    }
+
+    // Subcase D: `settle_orphaned_focus` on a withdrawn manager must not invoke user callbacks or
+    // focus-change listeners.
+    {
+        let manager = FocusManager::new();
+        let sibling = FocusNode::with_debug_label("sibling");
+        let gone = FocusNode::with_debug_label("gone");
+        let _att_s = manager.root_scope().attach_node(&sibling).expect("s");
+        let att_g = manager.root_scope().attach_node(&gone).expect("g");
+        let rect_calls = Rc::new(Cell::new(0_u32));
+        let rect_cb = Rc::clone(&rect_calls);
+        let _rect = sibling.register_rect_provider(Rc::new(move || {
+            rect_cb.set(rect_cb.get() + 1);
+            Some(Rect::from_xywh(0.0, 0.0, 10.0, 10.0))
+        }));
+        let listener_calls = Rc::new(Cell::new(0_u32));
+        let listener_cb = Rc::clone(&listener_calls);
+        let _sub = manager.listen(move |_, _| listener_cb.set(listener_cb.get() + 1));
+
+        let _ = gone.request_focus();
+        listener_calls.set(0);
+        assert_eq!(att_g.detach(), FocusDetachOutcome::Detached);
+        withdraw_focus(&manager);
+
+        manager.settle_orphaned_focus();
+        assert_eq!(
+            rect_calls.get(),
+            0,
+            "withdrawn manager must not run rect providers"
+        );
+        assert_eq!(
+            listener_calls.get(),
+            0,
+            "withdrawn manager must not invoke focus listeners during settle_orphaned_focus"
+        );
+    }
+}
+
+#[test]
+fn key_ledger_tracks_post_modality_target_unfocused_claimants_and_close() {
+    // Subcase A: When `set_modality(InputModality::Keyboard)` triggers a focus listener moving
+    // focus from `node_a` to `node_b`, `KeyLedger` must record `node_b` (the node that actually
+    // hears `Down(First)`) so `AutoRepeat` and `Up` go to `node_b` and `node_a` gets no phantom
+    // `on_key_cancel`.
+    {
+        let manager = FocusManager::new();
+        manager.note_pointer_input();
+        let node_a = FocusNode::with_debug_label("node_a");
+        let node_b = FocusNode::with_debug_label("node_b");
+        let _att_a = manager.root_scope().attach_node(&node_a).expect("a");
+        let _att_b = manager.root_scope().attach_node(&node_b).expect("b");
+
+        let a_events = Rc::new(RefCell::new(Vec::new()));
+        let a_cancels = Rc::new(Cell::new(0_u32));
+        let b_events = Rc::new(RefCell::new(Vec::new()));
+        let a_ev_cb = Rc::clone(&a_events);
+        let a_can_cb = Rc::clone(&a_cancels);
+        let b_ev_cb = Rc::clone(&b_events);
+        let _reg_a = node_a.register_on_key_event(Rc::new(move |ev| {
+            a_ev_cb.borrow_mut().push(ev.state);
+            KeyEventResult::Handled
+        }));
+        let _reg_ac = node_a.register_on_key_cancel(Rc::new(move |_| {
+            a_can_cb.set(a_can_cb.get() + 1);
+        }));
+        let _reg_b = node_b.register_on_key_event(Rc::new(move |ev| {
+            b_ev_cb.borrow_mut().push(ev.state);
+            KeyEventResult::Handled
+        }));
+
+        let _ = node_a.request_focus();
+        let node_a_cb = Rc::clone(&node_a);
+        let node_b_cb = Rc::clone(&node_b);
+        let _sub = node_a.subscribe(move || {
+            if node_a_cb.has_visible_focus() {
+                let _ = node_b_cb.request_focus();
+            }
+        });
+
+        let a_key = Key::Named(NamedKey::Enter);
+        let _ = manager.dispatch_key_event(&key_event(
+            KeyState::Down(KeyPress::First),
+            a_key.clone(),
+            Code::Enter,
+        ));
+        let _ = manager.dispatch_key_event(&key_event(
+            KeyState::Down(KeyPress::AutoRepeat),
+            a_key.clone(),
+            Code::Enter,
+        ));
+        let _ = manager.dispatch_key_event(&key_event(KeyState::Up, a_key, Code::Enter));
+
+        assert!(
+            a_events.borrow().is_empty(),
+            "node_a must not hear key events after modality listener moved focus to node_b"
+        );
+        assert_eq!(
+            a_cancels.get(),
+            0,
+            "node_a must not receive phantom on_key_cancel for a key it never received"
+        );
+        assert_eq!(
+            *b_events.borrow(),
+            vec![
+                KeyState::Down(KeyPress::First),
+                KeyState::Down(KeyPress::AutoRepeat),
+                KeyState::Up,
+            ],
+            "node_b must receive Down(First), AutoRepeat, and Up"
+        );
+    }
+
+    // Subcase B: Distinct unfocused key claimants must not share `unit == None` in `KeyLedger`,
+    // and a press with no walk target must not deliver continuations to a later claimant.
+    {
+        let manager = FocusManager::new();
+        let claim_1 = FocusNode::with_debug_label("claim_1");
+        let claim_2 = FocusNode::with_debug_label("claim_2");
+        let _att_1 = manager.root_scope().attach_node(&claim_1).expect("c1");
+        let _att_2 = manager.root_scope().attach_node(&claim_2).expect("c2");
+
+        let c1_events = Rc::new(RefCell::new(Vec::new()));
+        let c1_cancels = Rc::new(Cell::new(0_u32));
+        let c2_events = Rc::new(RefCell::new(Vec::new()));
+        let c1_ev_cb = Rc::clone(&c1_events);
+        let c1_can_cb = Rc::clone(&c1_cancels);
+        let c2_ev_cb = Rc::clone(&c2_events);
+        let _r1 = claim_1.register_on_key_event(Rc::new(move |ev| {
+            c1_ev_cb.borrow_mut().push(ev.state);
+            KeyEventResult::Handled
+        }));
+        let _r1c = claim_1.register_on_key_cancel(Rc::new(move |_| {
+            c1_can_cb.set(c1_can_cb.get() + 1);
+        }));
+        let _r2 = claim_2.register_on_key_event(Rc::new(move |ev| {
+            c2_ev_cb.borrow_mut().push(ev.state);
+            KeyEventResult::Handled
+        }));
+
+        manager.claim_unfocused_keys(&claim_1);
+        let down_key = Key::Named(NamedKey::ArrowDown);
+        let _ = manager.dispatch_key_event(&key_event(
+            KeyState::Down(KeyPress::First),
+            down_key.clone(),
+            Code::ArrowDown,
+        ));
+        manager.claim_unfocused_keys(&claim_2);
+        let _ = manager.dispatch_key_event(&key_event(
+            KeyState::Down(KeyPress::AutoRepeat),
+            down_key.clone(),
+            Code::ArrowDown,
+        ));
+        let _ = manager.dispatch_key_event(&key_event(KeyState::Up, down_key, Code::ArrowDown));
+
+        assert_eq!(*c1_events.borrow(), vec![KeyState::Down(KeyPress::First)]);
+        assert_eq!(
+            c1_cancels.get(),
+            1,
+            "claim_1 must receive on_key_cancel when unfocused key claimant changed before Up"
+        );
+        assert!(
+            c2_events.borrow().is_empty(),
+            "claim_2 must not receive AutoRepeat or Up for a key pressed on claim_1"
+        );
+
+        // Pressing a key with neither focus nor unfocused claimant, then adding a claimant, must
+        // not deliver AutoRepeat or Up to the newly added claimant.
+        let manager2 = FocusManager::new();
+        let late_claim = FocusNode::with_debug_label("late");
+        let _att_late = manager2
+            .root_scope()
+            .attach_node(&late_claim)
+            .expect("late");
+        let late_events = Rc::new(RefCell::new(Vec::new()));
+        let late_cb = Rc::clone(&late_events);
+        let _rl = late_claim.register_on_key_event(Rc::new(move |ev| {
+            late_cb.borrow_mut().push(ev.state);
+            KeyEventResult::Handled
+        }));
+        let b_key = Key::Named(NamedKey::Enter);
+        let _ = manager2.dispatch_key_event(&key_event(
+            KeyState::Down(KeyPress::First),
+            b_key.clone(),
+            Code::Enter,
+        ));
+        manager2.claim_unfocused_keys(&late_claim);
+        let _ = manager2.dispatch_key_event(&key_event(
+            KeyState::Down(KeyPress::AutoRepeat),
+            b_key.clone(),
+            Code::Enter,
+        ));
+        let _ = manager2.dispatch_key_event(&key_event(KeyState::Up, b_key, Code::Enter));
+        assert!(
+            late_events.borrow().is_empty(),
+            "late unfocused claimant must not hear AutoRepeat/Up of a key pressed while nobody held it"
+        );
+    }
+
+    // Subcase C: Closing the manager inside `on_key_cancel` during a superseded key-down must
+    // stop `deliver_admitted_key` from admitting or dispatching the new press.
+    {
+        let manager = FocusManager::new();
+        let node_a = FocusNode::with_debug_label("node_a");
+        let node_b = FocusNode::with_debug_label("node_b");
+        let _att_a = manager.root_scope().attach_node(&node_a).expect("a");
+        let _att_b = manager.root_scope().attach_node(&node_b).expect("b");
+
+        let mgr_cb = Rc::clone(&manager);
+        let _reg_ac = node_a.register_on_key_cancel(Rc::new(move |_| {
+            close_focus(&mgr_cb, CloseMode::Ordinary);
+        }));
+        let b_hits = Rc::new(Cell::new(0_u32));
+        let b_hits_cb = Rc::clone(&b_hits);
+        let _reg_b = node_b.register_on_key_event(Rc::new(move |_| {
+            b_hits_cb.set(b_hits_cb.get() + 1);
+            KeyEventResult::Handled
+        }));
+
+        let _ = node_a.request_focus();
+        let k = Key::Named(NamedKey::Enter);
+        let _ = manager.dispatch_key_event(&key_event(
+            KeyState::Down(KeyPress::First),
+            k.clone(),
+            Code::Enter,
+        ));
+        let _ = node_b.request_focus();
+        let result =
+            manager.dispatch_key_event(&key_event(KeyState::Down(KeyPress::First), k, Code::Enter));
+        assert_eq!(result, KeyEventResult::Ignored);
+        assert_eq!(
+            b_hits.get(),
+            0,
+            "closing manager during superseded cancellation must stop admitting or dispatching new key press"
+        );
+    }
+}
+
+#[test]
+fn public_linear_traversal_uses_linear_step_for_groups_overrides_and_units() {
+    // Subcase A: `ClosedLoop` traversal group must wrap via `next_focus()` and
+    // `focus_next_in_scope()` instead of escaping to sibling `outside`.
+    {
+        let manager = FocusManager::new();
+        let group = FocusNode::with_debug_label("group");
+        let a = FocusNode::with_debug_label("a");
+        let b = FocusNode::with_debug_label("b");
+        let outside = FocusNode::with_debug_label("outside");
+        a.set_rect(Rect::from_xywh(0.0, 0.0, 10.0, 10.0));
+        b.set_rect(Rect::from_xywh(20.0, 0.0, 10.0, 10.0));
+        outside.set_rect(Rect::from_xywh(40.0, 0.0, 10.0, 10.0));
+
+        let _att_g = manager.root_scope().attach_node(&group).expect("group");
+        let _att_a = group.attach_node(&a).expect("a");
+        let _att_b = group.attach_node(&b).expect("b");
+        let _att_out = manager.root_scope().attach_node(&outside).expect("outside");
+        let _grp = group.register_traversal_group(
+            Rc::new(ReadingOrderPolicy),
+            TextDirection::Ltr,
+            TraversalEdgeBehavior::ClosedLoop,
+        );
+
+        let _ = b.request_focus();
+        assert!(b.next_focus());
+        assert!(
+            a.has_primary_focus(),
+            "FocusNode::next_focus must wrap inside ClosedLoop traversal group instead of escaping to outside"
+        );
+
+        let _ = b.request_focus();
+        assert!(manager.root_scope().focus_next_in_scope(&b));
+        assert!(
+            a.has_primary_focus(),
+            "FocusScopeNode::focus_next_in_scope must wrap inside ClosedLoop traversal group"
+        );
+    }
+
+    // Subcase B: `FocusTraversalOverrides` must be honored by `next_focus()` / `previous_focus()`
+    // and `focus_next_in_scope()` / `focus_previous_in_scope()`.
+    {
+        let manager = FocusManager::new();
+        let a = FocusNode::with_debug_label("a");
+        let b = FocusNode::with_debug_label("b");
+        let c = FocusNode::with_debug_label("c");
+        a.set_rect(Rect::from_xywh(0.0, 0.0, 10.0, 10.0));
+        b.set_rect(Rect::from_xywh(20.0, 0.0, 10.0, 10.0));
+        c.set_rect(Rect::from_xywh(40.0, 0.0, 10.0, 10.0));
+
+        let _att_a = manager.root_scope().attach_node(&a).expect("a");
+        let _att_b = manager.root_scope().attach_node(&b).expect("b");
+        let _att_c = manager.root_scope().attach_node(&c).expect("c");
+        let _ovr_a =
+            a.register_traversal_overrides(FocusTraversalOverrides::default().with_next(&c));
+        let _ovr_c =
+            c.register_traversal_overrides(FocusTraversalOverrides::default().with_previous(&a));
+
+        let _ = a.request_focus();
+        assert!(a.next_focus());
+        assert!(
+            c.has_primary_focus(),
+            "FocusNode::next_focus must honor FocusTraversalOverrides"
+        );
+        assert!(c.previous_focus());
+        assert!(
+            a.has_primary_focus(),
+            "FocusNode::previous_focus must honor FocusTraversalOverrides"
+        );
+        assert!(manager.root_scope().focus_previous_in_scope(&c));
+        assert!(
+            a.has_primary_focus(),
+            "FocusScopeNode::focus_previous_in_scope must honor FocusTraversalOverrides"
+        );
+    }
+
+    // Subcase C: `previous_focus()` and `next_focus()` from inside a traversal unit must lift to
+    // the unit instead of trapping Shift+Tab back onto `row0`.
+    {
+        let manager = FocusManager::new();
+        let before = FocusNode::with_debug_label("before");
+        let list = FocusNode::with_debug_label("list");
+        let row0 = FocusNode::with_debug_label("row0");
+        let after = FocusNode::with_debug_label("after");
+        before.set_rect(Rect::from_xywh(0.0, 0.0, 100.0, 10.0));
+        list.set_rect(Rect::from_xywh(0.0, 20.0, 100.0, 10.0));
+        row0.set_rect(Rect::from_xywh(0.0, 20.0, 100.0, 10.0));
+        after.set_rect(Rect::from_xywh(0.0, 100.0, 100.0, 10.0));
+
+        let _att_before = manager.root_scope().attach_node(&before).expect("before");
+        let _att_list = manager.root_scope().attach_node(&list).expect("list");
+        let _att_row0 = list.attach_node(&row0).expect("row0");
+        let _att_after = manager.root_scope().attach_node(&after).expect("after");
+        let row0_entry = Rc::clone(&row0);
+        let _entry = list
+            .register_traversal_entry(Rc::new(move || EntryTarget::Node(Rc::clone(&row0_entry))));
+
+        let _ = row0.request_focus();
+        assert!(row0.previous_focus());
+        assert!(
+            before.has_primary_focus(),
+            "FocusNode::previous_focus from inside a traversal unit must exit to `before`"
+        );
+
+        let _ = row0.request_focus();
+        assert!(row0.next_focus());
+        assert!(
+            after.has_primary_focus(),
+            "FocusNode::next_focus from inside a traversal unit must advance to `after`"
+        );
+    }
+
+    // Subcase D: Explicit non-primary cursors, scope-as-cursor, orphan settlement, sibling scope
+    // boundary enforcement, closed managers, and unbound scopes.
+    {
+        let manager = FocusManager::new();
+        let scope_a = FocusScopeNode::with_debug_label("scope_a");
+        let scope_b = FocusScopeNode::with_debug_label("scope_b");
+        let a1 = FocusNode::with_debug_label("a1");
+        let a2 = FocusNode::with_debug_label("a2");
+        let a3 = FocusNode::with_debug_label("a3");
+        let b1 = FocusNode::with_debug_label("b1");
+        let b2 = FocusNode::with_debug_label("b2");
+        a1.set_rect(Rect::from_xywh(0.0, 0.0, 10.0, 10.0));
+        a2.set_rect(Rect::from_xywh(20.0, 0.0, 10.0, 10.0));
+        a3.set_rect(Rect::from_xywh(40.0, 0.0, 10.0, 10.0));
+        b1.set_rect(Rect::from_xywh(0.0, 20.0, 10.0, 10.0));
+        b2.set_rect(Rect::from_xywh(20.0, 20.0, 10.0, 10.0));
+
+        let _sa = manager
+            .root_scope()
+            .attach_node(scope_a.as_focus_node())
+            .expect("sa");
+        let _sb = manager
+            .root_scope()
+            .attach_node(scope_b.as_focus_node())
+            .expect("sb");
+        let att_a1 = scope_a.attach_node(&a1).expect("a1");
+        let _a2 = scope_a.attach_node(&a2).expect("a2");
+        let _a3 = scope_a.attach_node(&a3).expect("a3");
+        let _b1 = scope_b.attach_node(&b1).expect("b1");
+        let _b2 = scope_b.attach_node(&b2).expect("b2");
+
+        // Explicit non-primary cursor with nothing focused (and with another node focused).
+        assert!(a2.next_focus());
+        assert!(
+            a3.has_primary_focus(),
+            "next_focus on an explicit non-primary cursor must advance from that cursor"
+        );
+        assert!(scope_a.focus_previous_in_scope(&a2));
+        assert!(
+            a1.has_primary_focus(),
+            "focus_previous_in_scope on a non-primary cursor must step backward from that cursor"
+        );
+
+        // Sibling scope isolation: `scope_b` must reject cursor `a1` living in `scope_a`.
+        assert!(
+            !scope_b.focus_next_in_scope(&a1),
+            "focus_next_in_scope must reject cursors outside the receiver scope"
+        );
+        assert!(a1.has_primary_focus());
+
+        // Cross-manager rejection without invoking the other manager's callbacks.
+        let other_mgr = FocusManager::new();
+        let other_node = FocusNode::with_debug_label("other");
+        let _att_other = other_mgr
+            .root_scope()
+            .attach_node(&other_node)
+            .expect("other");
+        let other_rect_calls = Rc::new(Cell::new(0_u32));
+        let other_rect_cb = Rc::clone(&other_rect_calls);
+        let _reg = other_node.register_rect_provider(Rc::new(move || {
+            other_rect_cb.set(other_rect_cb.get() + 1);
+            Some(Rect::from_xywh(0.0, 0.0, 10.0, 10.0))
+        }));
+        assert!(!scope_b.focus_next_in_scope(&other_node));
+        assert_eq!(other_rect_calls.get(), 0);
+
+        // Passing the scope's own backing node as cursor enters its first candidate.
+        assert!(scope_b.focus_next_in_scope(scope_b.as_focus_node()));
+        assert!(b1.has_primary_focus());
+
+        // Orphaned primary is settled before stepping when calling `focus_next_in_scope`: use
+        // `Stop` edge on `scope_b` so the step itself is a no-op (`false`), proving settlement
+        // happened inside `focus_in_scope` rather than from a subsequent commit.
+        scope_b.set_traversal_edge_behavior(TraversalEdgeBehavior::Stop);
+        let _ = a1.request_focus();
+        assert_eq!(att_a1.detach(), FocusDetachOutcome::Detached);
+        assert!(manager.has_orphaned_focus());
+        assert!(!scope_b.focus_next_in_scope(&b2));
+        assert!(!manager.has_orphaned_focus());
+        assert!(
+            a2.has_primary_focus(),
+            "focus_next_in_scope must settle orphaned primary to a2 even when the step stops"
+        );
+
+        // Withdrawn manager returns false without running rect providers on attached children.
+        let b1_rect_calls = Rc::new(Cell::new(0_u32));
+        let b1_rect_cb = Rc::clone(&b1_rect_calls);
+        let _reg_b1 = b1.register_rect_provider(Rc::new(move || {
+            b1_rect_cb.set(b1_rect_cb.get() + 1);
+            Some(Rect::from_xywh(0.0, 20.0, 10.0, 10.0))
+        }));
+        withdraw_focus(&manager);
+        assert!(!scope_b.focus_next_in_scope(&b1));
+        assert_eq!(
+            b1_rect_calls.get(),
+            0,
+            "withdrawn manager must not invoke rect providers during focus_next_in_scope"
+        );
+        close_focus(&manager, CloseMode::Ordinary);
+        assert!(!scope_b.focus_next_in_scope(&b1));
+
+        // Unbound scope supports `focus_next_in_scope` / `focus_previous_in_scope` and rejects
+        // foreign cursors.
+        let unbound = FocusScopeNode::with_debug_label("unbound");
+        let u1 = FocusNode::with_debug_label("u1");
+        let u2 = FocusNode::with_debug_label("u2");
+        let foreign = FocusNode::with_debug_label("foreign");
+        u1.set_rect(Rect::from_xywh(0.0, 0.0, 10.0, 10.0));
+        u2.set_rect(Rect::from_xywh(20.0, 0.0, 10.0, 10.0));
+        let _u1 = unbound.attach_node(&u1).expect("u1");
+        let _u2 = unbound.attach_node(&u2).expect("u2");
+        assert!(!unbound.focus_next_in_scope(&foreign));
+        assert!(unbound.focus_next_in_scope(&u1));
+        assert!(unbound.focus_previous_in_scope(&u2));
+    }
+
+    // Subcase E: `linear_step` discards a step when a policy callback reparents `current` to a
+    // sibling scope; `focus_in_scope` re-verifies manager ownership if `settle_orphaned_focus`
+    // moves the scope to a second manager; and `focus_next` / `focus_in_direction` stop when
+    // `settle_orphaned_focus` withdraws the manager.
+    {
+        #[derive(Debug)]
+        struct ReparentingPolicy {
+            target_scope: Rc<FocusScopeNode>,
+            node: Rc<FocusNode>,
+        }
+        impl FocusTraversalPolicy for ReparentingPolicy {
+            fn order(&self, _nodes: &mut [Rc<FocusNode>], _direction: TextDirection) {
+                let _ = self.target_scope.adopt_node(&self.node);
+            }
+        }
+
+        let manager = FocusManager::new();
+        let scope_a = FocusScopeNode::with_debug_label("scope_a");
+        let scope_b = FocusScopeNode::with_debug_label("scope_b");
+        let a1 = FocusNode::with_debug_label("a1");
+        let a2 = FocusNode::with_debug_label("a2");
+        let b1 = FocusNode::with_debug_label("b1");
+        let _sa = manager
+            .root_scope()
+            .attach_node(scope_a.as_focus_node())
+            .expect("sa");
+        let _sb = manager
+            .root_scope()
+            .attach_node(scope_b.as_focus_node())
+            .expect("sb");
+        let _a1 = scope_a.attach_node(&a1).expect("a1");
+        let _a2 = scope_a.attach_node(&a2).expect("a2");
+        let _b1 = scope_b.attach_node(&b1).expect("b1");
+        scope_a.set_traversal_policy(Rc::new(ReparentingPolicy {
+            target_scope: Rc::clone(&scope_b),
+            node: Rc::clone(&a1),
+        }));
+
+        let _ = a1.request_focus();
+        assert!(
+            !scope_a.focus_next_in_scope(&a1),
+            "linear_step must discard a step when policy callback reparented current out of scope_a"
+        );
+        assert!(
+            a1.has_primary_focus(),
+            "focus must stay on reparented a1 rather than jumping back to a2 in scope_a"
+        );
+    }
+    {
+        // If `settle_orphaned_focus` inside `focus_in_scope` moves `scope` to `manager2`,
+        // `focus_in_scope` must return `false` without invoking `c`'s rect provider under
+        // `manager1`.
+        let manager1 = FocusManager::new();
+        let manager2 = FocusManager::new();
+        let orphan = FocusNode::with_debug_label("orphan");
+        let scope = FocusScopeNode::with_debug_label("moving_scope");
+        let c = FocusNode::with_debug_label("c");
+        let att_orphan = manager1.root_scope().attach_node(&orphan).expect("orphan");
+        let att_scope = manager1
+            .root_scope()
+            .attach_node(scope.as_focus_node())
+            .expect("scope");
+        let _att_c = scope.attach_node(&c).expect("c");
+
+        let rect_calls = Rc::new(Cell::new(0_u32));
+        let rect_cb = Rc::clone(&rect_calls);
+        let _rect = c.register_rect_provider(Rc::new(move || {
+            rect_cb.set(rect_cb.get() + 1);
+            Some(Rect::from_xywh(0.0, 0.0, 10.0, 10.0))
+        }));
+
+        let _ = orphan.request_focus();
+        let att_scope_slot = Rc::new(RefCell::new(Some(att_scope)));
+        let att_scope_cb = Rc::clone(&att_scope_slot);
+        let att_scope_m2 = Rc::new(RefCell::new(None));
+        let att_scope_m2_cb = Rc::clone(&att_scope_m2);
+        let scope_cb = Rc::clone(&scope);
+        let manager2_cb = Rc::clone(&manager2);
+        let _sub = manager1.listen(move |_, _| {
+            if let Some(att) = att_scope_cb.borrow_mut().take() {
+                assert_eq!(att.detach(), FocusDetachOutcome::Detached);
+                let new_att = manager2_cb
+                    .root_scope()
+                    .attach_node(scope_cb.as_focus_node())
+                    .expect("attach to manager2");
+                *att_scope_m2_cb.borrow_mut() = Some(new_att);
+            }
+        });
+
+        assert_eq!(att_orphan.detach(), FocusDetachOutcome::Detached);
+        assert!(!scope.focus_next_in_scope(scope.as_focus_node()));
+        assert_eq!(
+            rect_calls.get(),
+            0,
+            "focus_in_scope must not run traversal callbacks under stale manager1 after scope moved to manager2"
+        );
+    }
+    {
+        // Withdrawing the manager inside `settle_orphaned_focus` stops `focus_next` and
+        // `focus_in_direction` from running policy callbacks afterward.
+        for directional in [false, true] {
+            let manager = FocusManager::new();
+            let orphan = FocusNode::with_debug_label("orphan");
+            let keep = FocusNode::with_debug_label("keep");
+            let att_orphan = manager.root_scope().attach_node(&orphan).expect("orphan");
+            let _att_keep = manager.root_scope().attach_node(&keep).expect("keep");
+            let rect_calls = Rc::new(Cell::new(0_u32));
+            let rect_cb = Rc::clone(&rect_calls);
+            let _rect = keep.register_rect_provider(Rc::new(move || {
+                rect_cb.set(rect_cb.get() + 1);
+                Some(Rect::from_xywh(0.0, 0.0, 10.0, 10.0))
+            }));
+            let _ = orphan.request_focus();
+            let mgr_cb = Rc::clone(&manager);
+            let _sub = manager.listen(move |_, _| withdraw_focus(&mgr_cb));
+
+            assert_eq!(att_orphan.detach(), FocusDetachOutcome::Detached);
+            rect_calls.set(0);
+            let moved = if directional {
+                manager.focus_in_direction(FocusDirection::Right)
+            } else {
+                manager.focus_next()
+            };
+            assert!(!moved);
+            assert_eq!(
+                rect_calls.get(),
+                0,
+                "post-settle withdrawal must prevent further traversal callbacks (directional={directional})"
+            );
+        }
+    }
+}

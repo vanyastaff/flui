@@ -15,16 +15,14 @@ use std::{
 use flui_foundation::panic::{PanicRecovery, RecoveryScope};
 use flui_foundation::{Notifier, Subscription};
 use flui_platform::EventTime;
-use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyState, NamedKey};
+use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
 
 use crate::containment::{FirstPanic, catch, caught};
 use crate::focus::focus_scope::{
     FocusCause, FocusNode, FocusScopeNode, KeyEventHandler, KeyEventResult, OrphanMarker,
     TraversalDirection,
 };
-use crate::focus::key_ledger::{
-    self, Admission, HeldPress, InputModality, KeyId, KeyLedger, Superseded,
-};
+use crate::focus::key_ledger::{self, Admission, HeldPress, InputModality, KeyId, KeyLedger};
 
 /// Callback invoked after primary focus or its focus-tree ancestry changes.
 pub type FocusChangeCallback = Rc<dyn Fn(Option<Rc<FocusNode>>, Option<Rc<FocusNode>>)>;
@@ -425,6 +423,9 @@ impl FocusManager {
     /// parked on a scope here: only when no candidate remains does it become
     /// `None`.
     pub fn settle_orphaned_focus(&self) {
+        if self.closed.get() {
+            return;
+        }
         let Some(marker) = self.orphan.borrow_mut().take() else {
             return;
         };
@@ -432,42 +433,84 @@ impl FocusManager {
             return;
         };
         if self.is_eligible(&orphan) {
-            // Put back, under other ancestors perhaps.
+            // Put back, under other ancestors perhaps. Drop our local handle
+            // first so `primary_moved_in_tree` owns the final retirement if a
+            // listener detaches and drops `orphan`.
+            drop(orphan);
             self.primary_moved_in_tree();
             return;
         }
         let mut failure = FocusClosePanic::for_rejection(self.notification_failure_mode());
         let settled = if let Some(unit) = marker.unit().filter(|unit| self.is_eligible(unit)) {
             let target = unit.entry_target(&mut failure);
-            let settled = self.request_focus(&target, FocusCause::Programmatic);
+            let guard = self.notification_failure_scope(failure.preserving());
+            let settled = failure
+                .invoke(|| self.request_focus(&target, FocusCause::Programmatic))
+                .unwrap_or(false);
+            guard.preserve(failure.preserving());
             failure.retire(target);
+            guard.preserve(failure.preserving());
+            failure.retire(unit);
+            drop(guard);
             settled
         } else {
             // The removed node's own scope continues after it; an enclosing
             // scope whose child scope went restores what it remembers. Neither
             // parks the focus on a scope with no candidate.
             let successor = match marker.surviving_scope() {
-                Some((scope, true)) => marker
-                    .successor_in(&scope)
-                    .or_else(|| scope.sorted_traversal_order(None).into_iter().next()),
-                Some((scope, false)) => scope.preferred_first_focus(),
+                Some((scope, true)) => {
+                    let candidate = marker.successor_in(&scope).or_else(|| {
+                        let order = failure.invoke(|| scope.sorted_traversal_order(None));
+                        let guard = self.notification_failure_scope(failure.preserving());
+                        let mut iter = order.into_iter().flatten();
+                        let first = iter.next();
+                        for rest in iter {
+                            failure.retire(rest);
+                            guard.preserve(failure.preserving());
+                        }
+                        drop(guard);
+                        first
+                    });
+                    let guard = self.notification_failure_scope(failure.preserving());
+                    failure.retire(scope);
+                    drop(guard);
+                    candidate
+                }
+                Some((scope, false)) => {
+                    let candidate = failure.invoke(|| scope.preferred_first_focus()).flatten();
+                    let guard = self.notification_failure_scope(failure.preserving());
+                    failure.retire(scope);
+                    drop(guard);
+                    candidate
+                }
                 None => None,
             };
             successor.is_some_and(|successor| {
                 let target = successor.entry_target(&mut failure);
-                let settled = self.request_focus(&target, FocusCause::Programmatic);
+                let guard = self.notification_failure_scope(failure.preserving());
+                let settled = failure
+                    .invoke(|| self.request_focus(&target, FocusCause::Programmatic))
+                    .unwrap_or(false);
+                guard.preserve(failure.preserving());
                 failure.retire(target);
+                guard.preserve(failure.preserving());
+                failure.retire(successor);
+                drop(guard);
                 settled
             })
         };
+        let guard = self.notification_failure_scope(failure.preserving());
         if !settled
+            && !self.closed.get()
             && self
                 .primary_focus()
                 .is_some_and(|primary| Rc::ptr_eq(&primary, &orphan))
         {
-            self.set_primary_focus(None, FocusCause::Programmatic);
+            let _ = failure.invoke(|| self.set_primary_focus(None, FocusCause::Programmatic));
+            guard.preserve(failure.preserving());
         }
         failure.retire(orphan);
+        drop(guard);
         failure.finish();
     }
 
@@ -932,6 +975,9 @@ impl FocusManager {
             return false;
         }
         self.settle_orphaned_focus();
+        if self.closed.get() {
+            return false;
+        }
         // Traversal moves between units: from inside one it continues after it.
         let current = self.primary_focus().map(|node| node.traversal_unit());
         let scope = current
@@ -961,6 +1007,9 @@ impl FocusManager {
             return false;
         }
         self.settle_orphaned_focus();
+        if self.closed.get() {
+            return false;
+        }
         let primary = self.primary_focus();
         let parked = primary.as_ref().and_then(|node| node.as_scope());
         let Some(current) = primary.filter(|_| parked.is_none()) else {
@@ -1169,27 +1218,57 @@ impl FocusManager {
         event: &KeyEvent,
         first: &mut FirstPanic,
     ) -> KeyEventResult {
+        let should_set_modality = matches!(
+            event.state,
+            KeyState::Down(KeyPress::First | KeyPress::Unpaired)
+        ) && !key_ledger::is_ime_event(event)
+            && *id != KeyId::PointerBack
+            && !key_ledger::is_modifier(&event.key);
+        let mut modality_updated = false;
         let admission = loop {
-            let unit = self.focused_unit();
+            if self.closed.get() {
+                return KeyEventResult::Ignored;
+            }
             let start = self.key_walk_start();
-            let admitted =
-                self.key_ledger
-                    .borrow_mut()
-                    .admit(id.clone(), event, unit, start.as_ref());
-            let Superseded(press) = match admitted {
-                Ok(admission) => break admission,
-                Err(superseded) => superseded,
-            };
-            // The key's earlier press never had its release: its path is told
-            // the key was cancelled before the new press is admitted, so the
-            // new press belongs to wherever focus is once that settles, and
-            // nothing the cancellation does to the ledger forgets it.
-            let failure = caught(|| self.cancel_presses([press]));
-            keep_first(first, failure, "key cancellation");
+            let unit = Self::key_walk_unit(start.as_ref());
+            let superseded = self
+                .key_ledger
+                .borrow_mut()
+                .take_superseded(id, event, unit);
+            if let Some(press) = superseded {
+                // Drop `start` before running user callbacks so a listener that
+                // detaches and drops external refs does not leave `start` as
+                // the final uncontained drop on `continue`.
+                drop(start);
+                // The key's earlier press never had its release: its path is told
+                // the key was cancelled before modality updates or the new press
+                // is admitted, so the cancellation stays the first failure and
+                // the new press belongs to wherever focus settles.
+                let failure = caught(|| self.cancel_presses([press]));
+                keep_first(first, failure, "key cancellation");
+                continue;
+            }
+            if should_set_modality && !modality_updated {
+                drop(start);
+                modality_updated = true;
+                let failure = caught(|| self.set_modality(InputModality::Keyboard));
+                keep_first(first, failure, "input modality");
+                // Modality listeners may move focus or close the manager; loop
+                // back to recheck closed, supersede any prior press for the new
+                // unit, and admit against the post-modality walk start.
+                continue;
+            }
+            break self
+                .key_ledger
+                .borrow_mut()
+                .admit(id.clone(), event, unit, start.as_ref());
         };
         match admission {
             Admission::Withheld => {
-                tracing::trace!("key event withheld: its key-down went elsewhere");
+                let failure = caught(|| {
+                    tracing::trace!("key event withheld: its key-down went elsewhere");
+                });
+                keep_first(first, failure, "key tracing");
                 KeyEventResult::Ignored
             }
             Admission::Orphan => {
@@ -1197,10 +1276,13 @@ impl FocusManager {
                 // `KeyEvent`'s contract and left the key-down held until the
                 // next blur. Logged with the ledger let go: a subscriber may
                 // call back into the manager.
-                tracing::warn!(
-                    key = ?event.key,
-                    "a key without a code was released with no key-down held for it"
-                );
+                let failure = caught(|| {
+                    tracing::warn!(
+                        key = ?event.key,
+                        "a key without a code was released with no key-down held for it"
+                    );
+                });
+                keep_first(first, failure, "key tracing");
                 KeyEventResult::Ignored
             }
             Admission::Cancelled(press) => {
@@ -1212,13 +1294,6 @@ impl FocusManager {
                 KeyEventResult::Ignored
             }
             Admission::Press | Admission::Continuation => {
-                if matches!(admission, Admission::Press)
-                    && *id != KeyId::PointerBack
-                    && !key_ledger::is_modifier(&event.key)
-                {
-                    let failure = caught(|| self.set_modality(InputModality::Keyboard));
-                    keep_first(first, failure, "input modality");
-                }
                 // The ledger is updated before any handler runs and rebound
                 // after, so a panicking handler leaves it describing the
                 // key-down it received.
@@ -1226,8 +1301,8 @@ impl FocusManager {
                 match catch(|| self.walk_key_event(event)) {
                     Ok(result) => {
                         if self.traversal_transitions.get() != traversals {
-                            let unit = self.focused_unit();
                             let start = self.key_walk_start();
+                            let unit = Self::key_walk_unit(start.as_ref());
                             self.key_ledger
                                 .borrow_mut()
                                 .rebind(id, event, unit, start.as_ref());
@@ -1243,9 +1318,9 @@ impl FocusManager {
         }
     }
 
-    /// The traversal unit holding primary focus, as the key ledger names it.
-    fn focused_unit(&self) -> Option<crate::ids::FocusNodeId> {
-        self.primary_focus().map(|node| node.traversal_unit().id())
+    /// The traversal unit that owns the key walk starting at `start`.
+    fn key_walk_unit(start: Option<&Rc<FocusNode>>) -> Option<crate::ids::FocusNodeId> {
+        start.map(|node| node.traversal_unit().id())
     }
 
     /// Where a key's walk starts: the primary focus, or the unfocused-key
@@ -1264,11 +1339,19 @@ impl FocusManager {
                 continue;
             };
             if !origin.is_attached() || !self.owns(&origin) {
+                let drop_failure = caught(|| drop(origin));
+                keep_first(&mut first, drop_failure, "key cancellation");
                 continue;
             }
-            for node in std::iter::once(Rc::clone(&origin)).chain(origin.ancestors()) {
+            let mut path: SmallVec<[Rc<FocusNode>; 8]> = SmallVec::new();
+            path.push(Rc::clone(&origin));
+            path.extend(origin.ancestors());
+            drop(origin);
+            for node in path {
                 let failure = caught(|| node.handle_key_cancel(&press.event));
                 keep_first(&mut first, failure, "key cancellation");
+                let drop_failure = caught(|| drop(node));
+                keep_first(&mut first, drop_failure, "key cancellation");
             }
         }
         first.resume();
@@ -2436,5 +2519,57 @@ mod tests {
         );
         assert!(manager.primary_focus().is_none());
         assert!(manager.is_closed());
+    }
+
+    #[test]
+    fn closing_during_superseded_or_modality_leaves_key_ledger_empty() {
+        let key_down = || {
+            KeyEvent::new(
+                KeyState::Down(KeyPress::First),
+                Key::Named(NamedKey::Enter),
+                Code::Enter,
+                EventTime::from_nanos(0),
+            )
+        };
+
+        // Case A: Closing inside `on_key_cancel` of a superseded press must not
+        // admit a zombie press into `key_ledger` on the closed manager.
+        {
+            let (manager, nodes) = manager_with_nodes(2);
+            let mgr_cb = Rc::clone(&manager);
+            let _cancel = nodes[0].register_on_key_cancel(Rc::new(move |_| {
+                mgr_cb.close();
+            }));
+            let _ = nodes[0].request_focus();
+            let _ = manager.dispatch_key_event(&key_down());
+            let _ = nodes[1].request_focus();
+            let result = manager.dispatch_key_event(&key_down());
+            assert_eq!(result, KeyEventResult::Ignored);
+            assert!(
+                manager.key_ledger.borrow_mut().forget().is_empty(),
+                "closed manager must not retain a newly admitted press after superseded close"
+            );
+        }
+
+        // Case B: Closing inside a modality focus listener before admission must
+        // likewise leave `key_ledger` empty.
+        {
+            let (manager, nodes) = manager_with_nodes(1);
+            manager.note_pointer_input();
+            let _ = nodes[0].request_focus();
+            let mgr_cb = Rc::clone(&manager);
+            let node_cb = Rc::clone(&nodes[0]);
+            let _sub = nodes[0].subscribe(move || {
+                if node_cb.has_visible_focus() {
+                    mgr_cb.close();
+                }
+            });
+            let result = manager.dispatch_key_event(&key_down());
+            assert_eq!(result, KeyEventResult::Ignored);
+            assert!(
+                manager.key_ledger.borrow_mut().forget().is_empty(),
+                "closed manager must not retain a newly admitted press after modality close"
+            );
+        }
     }
 }
