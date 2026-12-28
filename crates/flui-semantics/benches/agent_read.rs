@@ -80,6 +80,7 @@ fn agent_read(c: &mut Criterion) {
         settled: false,
         events: EventSet::EMPTY,
         input: InputCounts::NONE,
+        dialog: false,
     };
     let (mut owner, changes) = window();
     let mut group = c.benchmark_group("agent_read");

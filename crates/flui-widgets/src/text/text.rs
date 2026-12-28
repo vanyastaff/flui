@@ -20,7 +20,7 @@ use super::default_text_style::DefaultTextStyle;
 use super::inline_content::InlineContent;
 use super::linked_text::{LinkRouting, LinkedText};
 use super::rich_text::RichText;
-use super::selection_area::SelectionMembership;
+use super::selection_area::{SelectionMembership, handle_leaders};
 use flui_view::handler::ref_callback;
 
 /// Displays a string, or a tree of styled spans, in the style around it.
@@ -356,7 +356,7 @@ impl Text {
             return impact
                 | paragraph.set_selectable(None)
                 | paragraph.set_selection(None)
-                | paragraph.set_selection_handles(None, None);
+                | paragraph.set_leaders(&[]);
         };
         let placeholders = paragraph
             .painter()
@@ -364,9 +364,9 @@ impl Text {
             .map_or_default(InlineSpan::placeholder_offsets);
         selection.set_text(paragraph.plain_text(), placeholders);
         let highlight = selection.highlight();
-        let (start, end) = highlight
+        let leaders = highlight
             .as_ref()
-            .map_or((None, None), |shown| shown.handles);
+            .map_or_default(|shown| handle_leaders(&shown.range, shown.handles));
         impact
             | paragraph.set_selectable(Some(selection.anchor().clone()))
             | highlight
@@ -375,7 +375,7 @@ impl Text {
                     paragraph.set_selection_color(shown.color)
                 })
             | paragraph.set_selection(highlight.map(|shown| shown.range))
-            | paragraph.set_selection_handles(start, end)
+            | paragraph.set_leaders(&leaders)
     }
 }
 

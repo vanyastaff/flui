@@ -29,7 +29,7 @@ mod paragraph;
 mod payload;
 
 pub use blur::BlurSigma;
-pub use box_shadow::BoxShadowSide;
+pub use box_shadow::{BoxShadowSide, EdgePlacement};
 pub(crate) use clip_box::ClipBox;
 pub use command::{DrawCommand, DrawCommandBuf, DrawOp};
 pub use command_ops::DamageExtent;

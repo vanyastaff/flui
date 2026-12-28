@@ -252,6 +252,8 @@ fn every_read_names_its_bound_or_is_fixed_size() {
         ("wait.settled", FixedSize),
         ("wait.until", FixedSize),
         ("window.announcements", Parameter("max_entries")),
+        // At most `MAX_QUESTION_TEXT` bytes of an application's text.
+        ("window.dialog", FixedSize),
         // At most `Environment::MAX_LOCALES` languages of `MAX_LOCALE_LEN` bytes.
         ("window.environment", FixedSize),
         ("window.list", FixedSize),
