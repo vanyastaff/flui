@@ -658,6 +658,7 @@ impl UiRuntime {
                     != FrameCommitState::Committed
                     || !presentation.held_pointer_input().borrow().is_empty();
                 if should_hold_pointer {
+                    presentation.hold_input(!self.holds_input(presentation));
                     let pointer_id =
                         flui_interaction::events::PointerEventExt::pointer_id(&pointer_event);
                     let has_active_contact_sequence =
@@ -696,6 +697,7 @@ impl UiRuntime {
                     != FrameCommitState::Committed
                     || !presentation.held_pointer_input().borrow().is_empty();
                 if should_hold_pointer {
+                    presentation.hold_input(!self.holds_input(presentation));
                     // Without a committed tree the events wait one by one,
                     // each with its own row: what is held is replayed in
                     // order once the tree commits.
@@ -790,6 +792,7 @@ impl UiRuntime {
                 let drag_drop_event = if committed {
                     drag_drop_event
                 } else {
+                    presentation.hold_input(!self.holds_input(presentation));
                     let Some(now) = self.drag.hold(presentation.id(), drag_drop_event) else {
                         tracing::trace!(
                             drag_drop_kind,
@@ -874,13 +877,15 @@ impl UiRuntime {
         }
     }
 
-    /// Move the OS drag hovers `presentation` held for a commit, by the rule that held them:
-    /// only while the presentation is `Committed` (ADR-0211 §16). Requests a frame once
-    /// something was delivered, since a receiver may restyle.
+    /// Whether `presentation` holds input for a commit: pointer events, or the hover of an OS drag.
+    fn holds_input(&self, presentation: &PresentationState) -> bool {
+        !presentation.held_pointer_input().borrow().is_empty()
+            || self.drag.held_count(presentation.id()) > 0
+    }
+
+    /// Move the OS drag hovers `presentation` held for a commit it has had (ADR-0211 §16).
+    /// Requests a frame once something was delivered, since a receiver may restyle.
     pub(super) fn release_committed_held_drags(&self, presentation: &PresentationState) {
-        if presentation.frame_commit_state() != FrameCommitState::Committed {
-            return;
-        }
         let has_held = self.drag.held_count(presentation.id()) > 0;
         let has_resting = self.drag.resting_offer_count(presentation.id()) > 0;
         if !has_held && !has_resting {

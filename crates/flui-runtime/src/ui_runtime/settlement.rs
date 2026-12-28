@@ -193,19 +193,18 @@ impl UiRuntime {
         );
     }
 
-    /// What a frame whose verdict commits it owes the current tree: a frame that shows it replays
-    /// the input held for its commit. A frame painted before a later one commits an older tree,
-    /// and the input waits for the later frame's commit; when no pending frame was painted from
-    /// the current tree (the later one was answered without a commit), the frame asks for a
-    /// repaint so the current tree is shown, input held or not.
+    /// What a frame whose verdict commits it owes: the input held for its commit replays, where it
+    /// waits for no later tree ([`PresentationState::take_input_commit`]). A frame painted before a
+    /// later one commits an older tree; when no pending frame was painted from the current tree
+    /// (the later one was answered without a commit), the frame asks for a repaint so the current
+    /// tree is shown, input held or not.
     fn owe_current_tree(
         producer: &PresentationState,
         shows_current_tree: bool,
         tail: &mut VerdictTail,
     ) {
-        if shows_current_tree {
-            tail.replay_committed_input = true;
-        } else {
+        tail.replay_committed_input = true;
+        if !shows_current_tree {
             let current = producer.tree_revision();
             let shown_by_later = producer
                 .pending_frames
@@ -398,9 +397,8 @@ impl UiRuntime {
             }
         });
         // Held input replays once the retry is in place, before the first panic resumes: a panic
-        // that came first does not strand the input the commit released. Which settlement
-        // replays it is decided with the verdict (`owe_current_tree`), and the replay runs only
-        // while the presentation is committed, the rule that held it.
+        // that came first does not strand the input the commit released. Whether the commit is the
+        // one the input waits for is asked there.
         if replay_committed_input {
             held.contain(|| self.replay_committed_held_input(producer));
         }

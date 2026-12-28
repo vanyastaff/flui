@@ -1179,6 +1179,22 @@ fn press_primary(ui_runtime: &UiRuntime) {
     });
 }
 
+fn scroll_primary(ui_runtime: &UiRuntime) {
+    let id = ui_runtime.presentation_id();
+    ui_runtime.enter(|ui_runtime| {
+        ui_runtime.handle_input_addressed(
+            id,
+            flui_platform::PlatformInput::Pointer(
+                flui_interaction::events::make_scroll_event(
+                    flui_foundation::geometry::Offset::new(4.0, 6.0),
+                    flui_foundation::geometry::Offset::new(0.0, 5.0),
+                )
+                .expect("finite test position"),
+            ),
+        );
+    });
+}
+
 /// Queues one frame, then answers the next inline with `later`.
 fn queue_then_answer_inline(ui_runtime: &UiRuntime, later: SubmitVerdict) -> ScriptedSink {
     let mut sink = ScriptedSink::new(move |call, _| {
@@ -1210,13 +1226,6 @@ fn held_input_behind_a_failed_frame_asks_for_the_frame_that_shows_the_tree() {
         }
     });
     assert!(!ui_runtime.render_frame(&mut sink));
-    // Pressed before the later frame fails, so the press ends no wait.
-    press_primary(&ui_runtime);
-    assert_eq!(
-        held_pointer_count(&ui_runtime),
-        1,
-        "the Down waits for a commit"
-    );
     ui_runtime.mark_needs_full_repaint_for(ui_runtime.presentations.primary());
     assert!(!ui_runtime.render_frame(&mut sink));
     assert!(
@@ -1224,11 +1233,18 @@ fn held_input_behind_a_failed_frame_asks_for_the_frame_that_shows_the_tree() {
         "the failed frame is tried again after the backoff"
     );
 
+    // A scroll, which ends no wait as a press would.
+    scroll_primary(&ui_runtime);
+    assert_eq!(
+        held_pointer_count(&ui_runtime),
+        1,
+        "the scroll waits for a commit"
+    );
     assert_eq!(settle(&mut ui_runtime, sink.epochs[0]), Settled::Applied);
     assert_eq!(
         held_pointer_count(&ui_runtime),
         1,
-        "the older frame does not show the tree the Down was aimed at"
+        "the older frame does not show the tree the scroll was held at"
     );
     assert!(
         failure_retry_armed(&ui_runtime),
@@ -1365,6 +1381,35 @@ fn a_subscriber_that_panics_on_a_superseded_frame_leaves_the_settled_frame_finis
             .borrow()
             .is_empty()
     );
+}
+
+/// Input waits for the tree it was held at and for no later one: a loop that always has a frame
+/// in flight is never committed while it animates, and hears a press one frame late.
+///
+/// Fails when held input waits for the presentation to be committed.
+#[test]
+fn held_input_waits_for_no_tree_later_than_the_one_it_was_held_at() {
+    let mut ui_runtime = mount_box();
+    let mut sink = ScriptedSink::new(|_, _| SubmitVerdict::Queued);
+    let mut queue_frame = |ui_runtime: &UiRuntime| {
+        ui_runtime.mark_needs_full_repaint_for(ui_runtime.presentations.primary());
+        let _ = ui_runtime.render_frame(&mut sink);
+        *sink.epochs.last().expect("the frame was queued")
+    };
+    let mut older = queue_frame(&ui_runtime);
+    for frame in 0..3 {
+        press_primary(&ui_runtime);
+        assert_eq!(held_pointer_count(&ui_runtime), 1, "frame {frame}");
+        let newer = queue_frame(&ui_runtime);
+        assert_eq!(settle(&mut ui_runtime, older), Settled::Applied);
+        assert_ne!(primary_state(&ui_runtime), FrameCommitState::Committed);
+        assert_eq!(
+            held_pointer_count(&ui_runtime),
+            0,
+            "frame {frame}: the picture the press was aimed at is shown"
+        );
+        older = newer;
+    }
 }
 
 /// Input held while a queued frame waits stays held when that frame settles but the

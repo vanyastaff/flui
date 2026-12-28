@@ -960,9 +960,10 @@ telemetry is recorded against the `FrameTelemetryCut` taken at submit: its own f
 the inputs stamped before it; a frame that fails inline meanwhile takes only the inputs stamped
 since (`FrameTelemetryCut::after`).
 Pointer input and OS drag hovers held for a commit replay, pointer input first (ADR-0211 §16),
-when the settled frame shows the current tree and the
-presentation is committed, the rule that held it; an older
-frame's settlement leaves it for the later frame, and asks for a repaint when no later frame is
+at the commit of the tree they were held at or of a later one, once the tree answers a hit test: a
+loop that always has a frame in flight is never committed while it animates, and hears a press one
+frame late (`PresentationState::take_input_commit`). An older frame's settlement leaves the input
+for the later frame, and asks for a repaint when no later frame is
 still pending. Pinned by
 `a_queued_frame_settles_by_its_stamp_and_a_stale_settlement_is_ignored`,
 `a_settlement_commits_the_revision_its_frame_was_painted_from`,
@@ -972,6 +973,7 @@ still pending. Pinned by
 `an_older_skipped_frame_leaves_its_debt_to_the_newer_one`,
 `a_replaced_frame_folds_by_its_stamp_and_never_the_frame_being_rendered`,
 `held_input_waits_for_the_settlement_that_commits_the_tree`,
+`held_input_waits_for_no_tree_later_than_the_one_it_was_held_at`,
 `held_input_behind_a_failed_frame_asks_for_the_frame_that_shows_the_tree`,
 `a_settlement_leaves_input_held_while_the_presentation_is_not_committed`,
 `a_failed_frame_takes_the_inputs_stamped_since_the_queued_frame` and

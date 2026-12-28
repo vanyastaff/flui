@@ -397,6 +397,10 @@ impl UiRuntime { pub fn settle_frame(&mut self, settlement: FrameSettlement) -> 
   keeps pending stay within the placement's depth and one. Then the executor calls the host's
   wake, with no lock held and contained (`RasterExecutor::step`); the owner drains the record on
   its own thread and calls `settle_frame` after its own borrows are released (ADR-0287 §1).
+- Pointer input and an OS drag's hover that arrive while a presentation's newest tree is not on the
+  screen wait for the commit of that tree or of a later one, and for no tree painted after they came:
+  a raster thread that is always one frame behind never shows the newest tree while a presentation
+  animates, and its input arrives one frame late, not when the animation ends.
 - A settlement whose address or epoch no pending record holds is `Stale`, traced and ignored:
   `FrameEpoch` counts within one runtime's life, and the address carries the runtime's
   generational id.

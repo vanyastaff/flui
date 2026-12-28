@@ -182,7 +182,7 @@ at the drop, and winit 0.31 has no outgoing DnD on X11
     frame of it is painted and not yet presented, ADR-0305 §4), an enter or a move of an OS drag
     that reaches it is held as its pointer input is: `DragOwner::hold` admits the offer and keeps
     the actions the source permits, and the hover's last position waits, one per hover, with its
-    spring-loading and autoscroll paused. The commit of the frame that shows the tree moves each
+    spring-loading and autoscroll paused. The commit of the tree it was held at, or of a later one, moves each
     held hover there (`DragOwner::release_next_held`, one hover at a time so each hover's
     failures keep their order), after the held pointer input, and an enter or a move delivered
     once the window is committed moves the held hovers first, so receivers answer from the tree
