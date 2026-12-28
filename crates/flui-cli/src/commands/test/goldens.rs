@@ -75,7 +75,8 @@ impl Goldens {
             .env(LOG, self.log.path());
         match self.policy {
             GoldenPolicy::Verified => cargo,
-            GoldenPolicy::Required => cargo.env(REQUIRE, "1"),
+            // The variable of an earlier bless would take the pictures that are to be verified.
+            GoldenPolicy::Required => cargo.env(REQUIRE, "1").without_env(BLESS),
             GoldenPolicy::Blessed => cargo.env(BLESS, "1"),
         }
     }

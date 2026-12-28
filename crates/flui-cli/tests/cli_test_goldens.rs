@@ -17,16 +17,18 @@ fn log(outcome: &str, name: &str) {
         .append(true)
         .open(std::env::var_os("FLUI_GOLDENS_LOG").expect("a log"))
         .expect("the log is there");
-    let store = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/goldens");
-    writeln!(log, "{outcome}\t{store}/{name}.png").expect("a line");
+    let picture: std::path::PathBuf =
+        [env!("CARGO_MANIFEST_DIR"), "tests", "goldens", &format!("{name}.png")].iter().collect();
+    writeln!(log, "{outcome}\t{}", picture.display()).expect("a line");
 }
 
 #[test]
 fn holds() {
     assert_eq!(std::env::var("LP_NUM_THREADS").as_deref(), Ok("1"));
-    let width = std::env::var("LP_NATIVE_VECTOR_WIDTH");
-    println!("vectors of {width:?}");
     let blesses = std::env::var_os("FLUI_BLESS").is_some();
+    // The run that blesses is started with a width of its own.
+    let width = std::env::var("LP_NATIVE_VECTOR_WIDTH");
+    assert_eq!(width.as_deref(), Ok(if blesses { "128" } else { "256" }));
     let requires = std::env::var_os("FLUI_REQUIRE_GOLDENS").is_some();
     log(if blesses { "unchanged" } else { "matches" }, "kept");
     log(if blesses { "blessed" } else { "unverified" }, "new");
@@ -35,7 +37,8 @@ fn holds() {
 "#;
 
 fn picture(name: &str) -> String {
-    Path::new("tests/goldens").join(name).display().to_string()
+    let picture = Path::new("tests").join("goldens").join(name);
+    picture.display().to_string()
 }
 
 #[test]
@@ -48,7 +51,9 @@ fn a_run_takes_verifies_or_goes_past_its_goldens() {
     assert_eq!(told["matching"], 1);
     assert_eq!(told["unverified"], json!([picture("new.png")]));
 
-    let required = run(app.path(), &["--goldens"]);
+    // A shell left with the variable of an earlier bless takes no picture.
+    let required = run_with(app.path(), &["--goldens"], &[("FLUI_BLESS", "1")]);
+    assert_eq!(required.only("test.goldens")["blessed"], json!([]));
     assert_eq!(required.cases(), [("holds", "failed")]);
     assert_ne!(required.code, Some(0));
 
