@@ -113,7 +113,7 @@ fn surface(handler: &RecordingWindowHandler, id: u64) -> PopupSurface {
         }
         _ => None,
     };
-    (handler.calls().into_iter().filter_map(shown).last()).expect("the popup has a surface")
+    (handler.calls().into_iter().rev().find_map(shown)).expect("the popup has a surface")
 }
 
 fn xid(surface: &PopupSurface) -> u32 {

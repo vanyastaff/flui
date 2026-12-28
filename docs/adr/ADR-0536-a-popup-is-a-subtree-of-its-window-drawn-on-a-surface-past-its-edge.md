@@ -26,7 +26,7 @@ A menu (`MenuAnchor`) and a context menu (`ContextMenuArea`) are pages of a `Pop
 their window's overlay, placed by `flui_widgets::overlay::AnchoredLayout` over `PopupPlacement` against
 the overlay less the keyboard and the safe area (`PlacementArea::of`). A menu opened near the window's
 edge is moved inside it, shrunk or laid over its anchor, where every desktop toolkit shows it past the
-edge ([gaps](../gaps.md#custom-title-bars-are-unrun-with-a-real-pointer-and-popups-leave-their-window-on-wayland-alone)).
+edge ([gaps](../gaps.md#custom-title-bars-are-unrun-with-a-real-pointer-and-popups-leave-their-window-on-linux-alone)).
 
 Each desktop has a surface for this, and each differs in who places it, how it is dismissed and where its
 keys go:
@@ -192,14 +192,16 @@ hands placement to the system.
    what its window system knows a press by (the serial and seat on Wayland, the server time on X11) for
    the newest presses, past their end, since a menu opens as a click ends; nothing above the host
    sees a serial. Wayland grabs with that serial, never the seat's latest, and a serial the compositor
-   refuses is answered by `popup_done`, which pops the route (item 9). One menu of the application
-   grabs at a time, whatever window it is of: the compositor ends the connection for a second grab
+   refuses is answered by `popup_done`, which pops the route (item 9). One menu of the
+   application grabs at a time, whatever window it is of: Wayland ends the connection for a second grab
    that is not of the first one's popup. A popup shown again after its page had no area names no press,
    since the compositor answered that one. A menu opened by no press (a timer, a screen reader's
    action) does not grab. A tap, a double tap, a long press and a pointer event name their press; a
    key that opens a menu is a press too, and is to be named as one, as are the end of a drag, a tap
-   of several fingers and a tap a `TapRegion` hears. A menu opened while the one before it still leaves
-   does not grab.
+   of several fingers and a tap a `TapRegion` hears. On Wayland a menu opened while the one before it
+   still leaves does not grab; on X11, where a client may take over a grab of its own, the newer menu
+   takes it. A menu whose grab the X server refuses is dismissed (item 9), since nothing would tell it
+   of a press outside.
 9. **The route owns the surface, from its push to its page's disposal.** The surface closes when the
    route's page is disposed, whichever way the route left (a pop, `remove_route`, the navigator's
    teardown), after its reverse transition. A dismissal the system made pops the route with no reverse
@@ -237,7 +239,8 @@ hands placement to the system.
     `WM_MOUSEACTIVATE` answered `MA_NOACTIVATE`; AppKit, a borderless `NSPanel` that cannot become key,
     a child window at `NSPopUpMenuWindowLevel`; X11, an override-redirect window of type
     `_NET_WM_WINDOW_TYPE_POPUP_MENU`, `WM_TRANSIENT_FOR`, and a pointer and keyboard grab at the press's
-    time; headless, a surface at the rectangle the frame placed, which a scenario reads. A nested menu (a
+    time, with room for a shadow, which its input region leaves out, only while a compositing manager
+    runs; headless, a surface at the rectangle the frame placed, which a scenario reads. A nested menu (a
     submenu) is not in FLUI yet; its popup's parent is a later record.
 
 ### Consequences
@@ -324,7 +327,11 @@ hands placement to the system.
   `a_popup_is_drawn_at_the_scale_of_its_window`, `a_press_on_a_popup_outlives_it`,
   `a_popup_that_panics_keeps_the_request_to_close` and `an_old_shell_keeps_popups_in_the_window` over the
   scripted compositor; `the_wayland_popup_conforms` under a headless Weston, sway, mutter and KWin (the
-  nightly Wayland legs); `the_x11_menu_grabs_and_is_dismissed_outside` under Xvfb.
+  nightly Wayland legs); `the_x11_menu_grabs_and_is_dismissed_outside`,
+  `an_x11_popup_no_press_opened_grabs_nothing`, `an_x11_popup_stands_by_its_window`,
+  `an_x11_menu_refused_its_grab_is_dismissed`, `a_newer_x11_menu_takes_the_grab_over`,
+  `an_x11_window_closes_its_popups_before_itself` and
+  `a_press_on_the_shadow_of_an_x11_popup_falls_through` under Xvfb and openbox.
 - Owed on devices: Win32 and AppKit popups past the edge, across two monitors of different scales, the
   outside press, Narrator and VoiceOver exploring a menu by point.
 
