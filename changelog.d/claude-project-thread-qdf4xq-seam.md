@@ -7,7 +7,7 @@
   child whose matrix alone changed keeps its recording. A value that is not finite is refused with
   `NonFinitePlacement`, and the child is not placed
   ([ADR-0544](/docs/adr/ADR-0544-a-lazy-slivers-layout-places-a-child-under-a-transform-and-a-list-wheel-is-one-such-sliver.md)
-  §1, proposed).
+  §1).
 - **`flui-rendering`**: `SliverLayoutContext::device_pixel_ratio()`, as the box context has it: a change
   of ratio lays out again the slivers that read it.
 

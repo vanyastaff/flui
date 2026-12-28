@@ -291,18 +291,18 @@ names the cure: one owner, written when layout commits.
      slots in reverse, and rejects a point outside the part's clip.
      `describe_approximate_paint_clip(slot)` returns `clip_of(slot)`;
      `visits_child_for_semantics(slot)` returns `publishes(slot)`. With the wheel (W15) a part
-     gains a transform and an opacity, `paint` and `hit_test` apply them, a part with either
-     holds one slot, and `apply_paint_transform` applies `transform_of(slot)`.
+     gains an opacity, which moves nothing: `paint` alone applies it, and consecutive parts of one
+     opacity share a group. A child's transform is no part of this record. The sliver states it with
+     the placement, and the pipeline applies it for every reader (ADR-0544 §1).
   3. *No second place.* No field or helper of the object besides the record says whether a
      child is painted, hit or published. `PinnedChildren::lay_out` announces the slots it lays
      out on the sliver's pass and keeps none.
-  4. *A child in two parts* (the wheel's item across the band's edge) has two entries for one
-     slot. `clip_of` is the bounding rectangle of its parts' clips and `transform_of` is the
-     transform of its first part; the writer puts the part holding the child's centre first.
+  4. *A child is in one part.* Nothing here shows one child twice: the wheel scales the item at
+     the band's edge as a whole (ADR-0544 §2.7).
   5. *Pure.* The readers are functions of the record and the size, and run no user code, which
      is what the pipeline's walks require of these hooks
      (`crates/flui-rendering/src/pipeline/owner/placement.rs`, module documentation).
-  6. *Finite.* A pass refuses a part whose clip or transform is not finite; the child is then
+  6. *Finite.* A pass refuses a part whose clip is not finite; the child is then
      not shown, and the object's own layout decides whether that is also a layout error.
 - **One commit per layout.** When more than one rule decides what a lazy sliver shows, the
   rules run as one function in a fixed order over one pass: the band's placed children; the
@@ -365,9 +365,8 @@ names the cure: one owner, written when layout commits.
 - **What lands when.** W2's first task brings `OverflowClip`, the seven overflow objects, the
   shared row and its guard. Its second brings `SliverParts` with the slot, the clip, the
   announced slots and the sliver frame, and moves the four lazy slivers onto it in the same
-  change; every later lazy sliver is born on it. `Part::transform`, `Part::opacity`,
-  `transform_of` and the two-part rule land with their first caller, the wheel (W15), so no
-  field waits for a user.
+  change; every later lazy sliver is born on it. `Part::opacity` lands with its first caller, the
+  wheel (W15), so no field waits for a user.
 - **Alternative: commit the clip rectangle,** not the bool. The rectangle is the box's size
   again, a second copy that a later size change without a commit leaves behind (ADR-0224).
   Rejected.
@@ -385,14 +384,15 @@ names the cure: one owner, written when layout commits.
 
 ### A sliver states a per-child paint transform
 
-*Users: W15, W25. Gated: the changes to `flui-rendering` are decided by ADR-0544, proposed.*
+*Users: W15, W25. Decided by ADR-0544 §1, accepted.*
 
 A sliver states the transform when it places the child:
 `SliverLayoutContext::place_child_under(index, offset, transform)`. It is committed with the offset
 and the generation stamp when the layout succeeds, so a failed pass leaves the earlier one.
 `RenderTree::child_step` is the one step from a sliver to its child; `transform_to`, the tracked
-placement, the semantics walk and the inspector take it, paint opens a transform layer at rest
-for the child, and hit testing goes through the inverse and pushes the transform on the result. ADR-0544
+placement and the semantics walk take it, the inspector's rectangle joins the same entry to the
+offset, paint opens a transform layer at rest for the child, and hit testing goes through the inverse
+and pushes the transform on the result. ADR-0544
 §1 has the rule and rejects the hook on `RenderSliver` this section first proposed: a hook states a second
 time what layout decided.
 
@@ -556,43 +556,16 @@ starts from the current pixels. `crates/flui-widgets/ARCHITECTURE.md` records th
 for a picker is the distance: `wheel_axis_delta` turns every packet into pixels from the
 host's line height, which bear no relation to an item's extent.
 
-- **Decision.** The distance of a notch becomes the policy's. `SnapPolicy` gains one provided
-  method *(proposed)*:
-
-  ```rust
-  /// The offset `items` detents away from `from`, or `None` when a notch is a distance in
-  /// pixels (the default).
-  fn step(&self, metrics: &ScrollMetrics, from: f64, items: i32) -> Option<f64> { None }
-  ```
-
-  `wheel_claim` asks it with the base it already computes: `WheelMotion`'s target while its
-  run is live and directional, else the pixels. `Some(offset)` becomes `WheelMotion`'s target
-  and is eased by the 150 ms run, whatever the packet's precision; `None` is today's path
-  untouched. No second target, no second sequence: whatever ends or replaces the run retires
-  `WheelMotion` by its existing rule (a drag and a replaced scrollable have tests today), so
-  the next notch starts from where the list is. A programmatic scroll is the case no test
-  names; `a_notch_after_a_programmatic_scroll_steps_from_where_the_list_is` pins it.
-- **How many items a packet is.** One function beside `wheel_axis_delta`, which is split so
-  that the axis and Shift selection run once for both paths:
-
-  | Packet | Items |
-  |--------|-------|
-  | Unit `Detents` (Win32; whole or fractional) | The rotation. `WheelMotion` carries the fraction, so a high-resolution wheel steps once per whole detent and a reversal drops what was carried |
-  | Precision `Notched` in another unit (macOS line packets, an iOS notched mouse) | One per packet, by sign: the host has already applied its acceleration to the magnitude, and a picker moves one row per click |
-  | Anything else (`Precise`, or `Unknown` in `Lines` or `Pixels`, which is every browser packet) | Not a step: the pixels scroll freely and the end of the sequence settles through `target` |
-
-  A browser cannot say that a packet is a notch (`crates/flui-native/src/web.rs` sets a unit
-  and no precision), so a web picker scrolls and settles; the parity row says so.
+- **Decision:** [ADR-0544](../../../adr/ADR-0544-a-lazy-slivers-layout-places-a-child-under-a-transform-and-a-list-wheel-is-one-such-sliver.md)
+  §4. The distance of a notch becomes the policy's: `SnapPolicy` gains the provided methods
+  `step`, the offset some steps away from a base or `None` where a notch is a distance in pixels, and
+  `travel`, how a release reaches its target. A notch, an arrow key and an assistive step ask
+  `step` with one base: the target of a notch's run while it is live, else what is shown.
+- **What a packet is** on each host, the settle of a stream without phases and the coast of a
+  fling are §4.2 to §4.4 of that record.
 - **Where the rule lives.** In the scrollable, the one place that reads a wheel packet, and
   in the record that already states its policy: the task rewrites "Wheel precision selects
-  local animation policy" to the whole rule and keeps its four tests green. ADR-0209 §9
-  names `target` alone, so the method is an addition to the trait the wheel's ADR records.
-- **Alternative: a second trait beside `SnapPolicy` with its own in-flight target.** Two
-  owners for "where the wheel is going": a programmatic scroll or a drag would have to
-  retire both. Rejected.
-- **Alternative: derive the step from `SnapPolicy::target_from`** with a synthetic velocity.
-  The second notch mid-settle resolves to the item the first was already heading for.
-  Rejected.
+  local animation policy" to the whole rule and keeps its four tests green.
 
 ### One rule for a run that keeps room for an indicator
 
@@ -735,7 +708,7 @@ must weigh; the first is this spec's recommendation, argued in the work item.
 | A tap is classified against the regions on the path of its down, by the binding | Who decides inside or outside, in which phases and for which origins; which regions a contact reports to, and from which hit path; how every way a contact ends reaches them; how a region consumes an outside tap and what that does to a drag (ADR-0208 §2 rule 4, the section its acceptance supersedes); which of a barrier and a region dismisses a popup route; how an accessibility activation is classified at one door, and whether a region can stop it; how a region is live; how a field's own overlays join its group; whether a down that stops a fling is a tap. The eight scenarios of W12 | The binding owns a registry and records the live regions from the full hit path at the down, a consuming region joins as a hold, a popup route is a modal barrier or a region, and one door tells the regions of an activation by render ancestry and stops for none; a surface render object with the path in its handler (a frozen-crate change); a global listener testing rectangles | W12 |
 | A subtree's filter and its group blend are paint effects | Where a colour filter, an image filter, a group blend mode and a mask sit in paint, in what order with opacity, clip and transform, and what layer carries an isolated group | The shapes `crates/flui-rendering/ARCHITECTURE.md` records under "Deferred producers": a blend mode on `PaintOpacity`, so alpha and blend are one composite, and a filter field between the clip and the transform; paint scopes like the shader mask; widgets composed from `ShaderMask` and `BackdropFilter` | W13, second half of W7, W26 |
 | A paragraph lays out the boxes its spans embed | The span tree's shape; who measures an inline box and when; what ties a child to its placeholder; what intrinsics and dry layout answer; whether an inline child scales with text; what the editing value holds for a placeholder, which type keeps the text and the placeholders in step through a controller edit and an input-session write, and what an obscured field shows | `TextSpan` children are `InlineSpan`s, a measured placeholder is tied to its child by its ordinal in a paragraph and is a Parley inline box, no implicit scaling; in a field the editing value is one type that holds the text and one id and content per placeholder position and is edited by a range replace, which keeps a placeholder whose character the write hands back, and by an insert, so the controller and the session keep both together; a widgets-layer span tree lowered to the painting one; ordinals alone in a field, with the placeholders stripped from what an input session writes | W14 |
-| A sliver states a per-child paint transform, and the list wheel is a sliver | Whether a sliver may transform a child and how hit testing, semantics and regions learn of it; where the wheel's lazy children come from; how a looping wheel is formed; what a wheel notch is on each host, and that `SnapPolicy` gains `step` beside ADR-0209 §9's `target` | The three-part seam above, the wheel as a sliver, looping as two slivers around the viewport's centre, a notch as the policy's step on the scrollable's one wheel target; a box viewport on the typed-key seam with a signed key (its marginal cost is decision 2); an eager wheel | W15, W25 |
+| A sliver states a per-child paint transform, and the list wheel is a sliver | Whether a sliver may transform a child and how hit testing, semantics and regions learn of it; where the wheel's lazy children come from; how a looping wheel is formed; what a wheel notch is on each host, and that `SnapPolicy` gains `step` beside ADR-0209 §9's `target` | Accepted (2026-12-28) as [ADR-0544](../../../adr/ADR-0544-a-lazy-slivers-layout-places-a-child-under-a-transform-and-a-list-wheel-is-one-such-sliver.md): the transform is part of the placement, the wheel one sliver over a run of slots, a notch the policy's step | W15, W25 |
 | Lazy children are requested by a typed key | Whether the request strategy, its retain set and its pinned set are generic over the key, and who owns the key-to-child mapping | Generic key with the element owning the one mapping; a second seam for boxes; row-major mapping onto `usize` | W16 |
 | A native view is a scene node the host places | How a native view sits in the scene, composites with the GPU surface, takes hit tests and joins the semantics tree, per host; what a host does with a view that has no placement in a frame; what a host that cannot embed a view answers; the answers to R17's table | Placement node read by the host after the scene is applied, texture path first; per-OS render objects with an asynchronous resize; texture-only | W17 |
 
@@ -783,16 +756,10 @@ so a different answer can be given per item.
    open for the length of the freeze. The same answer covers the ADRs: an ADR for a frozen
    pipeline is written when its first code task may start, so an exception for a task is also
    the leave to write its ADR, and without one the five pipeline ADRs wait with their code.
-2. **Is the wheel a sliver?** Recommended: yes, decided by the wheel's ADR and not here. What
-   each form costs depends on what else is built. The sliver form needs the per-child
-   transform seam, which item effects (W25) need anyway, and a looping form whose arithmetic
-   is not worked ("Unverified"). The box form needs the typed lazy key, which the two-axis
-   viewport (W16) needs anyway, and a second lazy element; looping is a signed key. With both
-   W16 and W25 built, the frozen-crate cost is the same either way and the sliver form keeps
-   one viewport, one scrollable and one semantics path for every scrolling list. Striking W25
-   and keeping W16 flips the answer: the seam would then exist for the wheel alone. The ADR
-   works the looping arithmetic before it is accepted; if it does not close, the choice is
-   between the single-sliver fallback of W15 and the box form.
+2. **Is the wheel a sliver?** Yes, decided by ADR-0544 §2 and §3: one sliver alone in an ordinary
+   viewport, looping over a run of 2^31 slots. The record weighs the box form, which needs a second
+   lazy element and a signed key, and two slivers around the viewport's centre, whose arithmetic
+   does not close.
 3. **Do inline children scale with text?** Recommended: no. Flutter's #126962 is the defect the
    implicit scale causes, and ADR-0183 leaves no single factor to apply. Alternative: an opt-in
    wrapper widget that scales its child by the ambient factor for one font size; not built
@@ -877,12 +844,11 @@ so a different answer can be given per item.
     alone. Alternative: ordinals, with placeholders stripped from what a session writes. A
     session's edits are range replacements, and an ordinal names a different chip after any
     deletion, a deletion an input method composes past included.
-19. **What is a wheel notch on a host that reports none?** Recommended: nothing special. A
-    packet with unit `Detents` or precision `Notched` steps a picker by items; any other
-    packet scrolls by its pixels and the picker settles on release, which is every browser
-    packet today. Alternative: treat a `Lines` packet as a notch on the web, which a
-    line-mode trackpad breaks. The wheel's ADR records the table of
-    "One settle rule for a scrollable, and a notch that moves one item".
+19. **What is a wheel notch on a host that reports none?** Decided by ADR-0544 §4.2: nothing
+    special. A packet with unit `Detents` or precision `Notched` steps a picker by items; any other
+    packet scrolls by its pixels and the picker settles when the stream is quiet, which is every
+    browser packet today. Android does say it, and its adapter marks a whole detent `Notched`.
+    Alternative: treat a `Lines` packet as a notch on the web, which a line-mode trackpad breaks.
 20. **Which of a barrier and a region dismisses a popup route?** Recommended: one per route,
     by its kind (ADR-0424 §5). A dialog or a sheet stays modal behind its absorbing barrier,
     and a press on it reaches no region beneath it. A menu is dismissed by a tap outside it,
@@ -969,10 +935,6 @@ What is still unknown, and what would settle each. Nothing below is built on unr
   `crates/flui-view/src/element/sliver_adaptor.rs`. R6's
   `a_row_keeps_its_state_when_rows_are_inserted_above_it` settles it; if the element rebuilds
   the row, the fix is in the element, which is unfrozen.
-- **The reverse growth group for a looping wheel (W15).** A sliver in the reverse group counts
-  its remaining paint extent from the other edge; the arithmetic of the half-item shift between
-  the two halves was not worked through. The ADR works it; the fallback is the single-sliver
-  form named in W15.
 - **One contact on two scroll owners (W16).** `ScrollOwner::begin_contact_with` takes the
   caller's `FirstPanic` and returns `None` when it cannot begin, which is what W16's rule
   needs; no code begins one contact on two owners today, and the function is private to

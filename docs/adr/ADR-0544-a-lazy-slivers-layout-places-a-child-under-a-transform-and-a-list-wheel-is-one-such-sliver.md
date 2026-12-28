@@ -172,7 +172,8 @@ impl RenderTree {
 1. **One write.** The transform is staged with the offset on the child's state for the pass and
    committed where the offset is (`LentChildren::commit_placement`, `subtree_arena.rs`), only on
    the parent's success path and under the same generation stamp. A child a later pass does not
-   place has a stale stamp, and every reader already skips it. `position_child` clears a transform,
+   place has a stale stamp, and paint, hits, semantics, regions and presented nodes skip it, while
+   `transform_to` and the inspector go on answering its last place. `position_child` clears a transform,
    and a child laid out and not positioned keeps it, as it keeps its offset, unless another parent
    placed it last. The staged matrices are a list of the pass, borrowed from a pool, so a child without
    one costs no room for one.
@@ -203,10 +204,12 @@ impl RenderTree {
    object's `hit_test` names the child and no matrix. A child that is a sliver is mapped where it is
    painted and turned back into its own axes. A clip of the sliver's part is in the
    sliver's space, outside the transform, and is asked first.
-6. **Refusal.** A matrix or an offset with a value that is not finite is refused with
-   `NonFinitePlacement`, and the child is not placed: not painted, hit or published. The commit stamps
-   it one generation behind, since a child nobody has stamped counts as placed; its earlier placement
-   stays unread. The object decides whether that is also an error of its layout.
+6. **Refusal.** An offset, a matrix or a product of the two with a value that is not finite is refused
+   with `NonFinitePlacement`, and the child is not placed: not painted, hit or published. The commit
+   stamps it one generation behind, since a child nobody has stamped counts as placed. A later pass that
+   lays the child out and names no position puts it back where this parent placed it last, and at the
+   origin under no transform if another parent did. The object decides whether a refusal is also an error
+   of its layout.
 7. **Opacity is not placement.** It moves nothing, and only paint and presented nodes read it, the latter
    from the paint order as today. It stays with what the object shows until `present` (point 9) carries
    both: a part of `SliverParts` gains an opacity, and consecutive parts of one opacity share a group.

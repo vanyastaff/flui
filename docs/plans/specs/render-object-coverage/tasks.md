@@ -99,12 +99,12 @@
 | RC23 | ADR: lazy children are requested by a typed key | R16 | `docs/adr`, `docs/gaps.md` | none | with RC24 | done; ADR-0453 accepted |
 | RC24 | The request strategy, its element, retain set and pinned set take a key type | R16 | `flui-rendering`, `flui-view`, `flui-objects`, `flui-widgets`, `flui-testing`, `flui-foundation` | RC23 | yes | done |
 | RC25 | `RenderTwoAxisViewport`, the uniform-cell layout, `TwoAxisScrollView`, one contact on two owners | R16 | `flui-objects`, `flui-view`, `flui-widgets` | RC24, RC43, RC45 | | not started |
-| RC26 | ADR: a sliver states a per-child paint transform, the list wheel is a sliver, and a notch is the snap policy's step | R15, R25 | `docs/adr`, `docs/gaps.md` | RC23 | with RC31 | written; ADR-0544 proposed, waits for the owner |
-| RC27 | `WheelGeometry`, `RenderSliverWheel`; the record's transform, opacity and two-part rule | R15 | `flui-objects`, `flui-view` | RC31, RC43 | | not started |
+| RC26 | ADR: a sliver states a per-child paint transform, the list wheel is a sliver, and a notch is the snap policy's step | R15, R25 | `docs/adr`, `docs/gaps.md` | RC23 | with RC31 | done: ADR-0544 accepted 2026-12-28 |
+| RC27 | `WheelGeometry`, `RenderSliverWheel`; the record's opacity | R15 | `flui-objects`, `flui-view` | RC31, RC43 | | not started |
 | RC28 | `ListWheelScrollView`, `WheelSnap`, `SnapPolicy::step` and the packet table in the scrollable, the looping wheel | R15 | `flui-widgets`, `flui-native` (the parity rows) | RC27 | | not started |
 | RC29 | ADR: a native view is a scene node the host places | R17 | `docs/adr`, `docs/gaps.md` | owner decision | with RC30 | not started |
 | RC30 | Native views, broken into tasks when RC29 is accepted | R17 | set by RC29 | RC29 | yes | not started |
-| RC31 | The sliver per-child transform seam: `place_child_under`, one step from parent to child for every reader, a twice-painted child walked once | R15, R25 | `flui-rendering` | RC26 | yes | written on its branch; it lands when ADR-0544, still proposed, is accepted |
+| RC31 | The sliver per-child transform seam: `place_child_under`, one step from parent to child for every reader, a twice-painted child walked once | R15, R25 | `flui-rendering` | RC26 | yes | done |
 | RC32 | Tap regions, accessibility activations: one production door, a class for every action, classification by ancestry, regions told and no action stopped, the hand resolve-and-invoke form removed from the tests | R12 | `flui-protocol`, `flui-semantics`, `flui-interaction`, `flui-runtime`, `flui-testing`, `flui-widgets` (tests) | RC15 | | done |
 | RC33 | `PopupPlacement`; the popup menu and the selection toolbar move onto it | R23 | `flui-widgets` | none | | done |
 | RC34 | `RenderFirstThatFits`, `FirstThatFits` | R24 | `flui-objects`, `flui-widgets` | RC43 | | done |
@@ -423,24 +423,19 @@ joining the field's group in RC15). Whoever lands second rebases.
 
 - **What:** written:
   [ADR-0544](../../../adr/ADR-0544-a-lazy-slivers-layout-places-a-child-under-a-transform-and-a-list-wheel-is-one-such-sliver.md),
-  Proposed, waiting for the owner. It places a child under a transform in layout instead of adding a
+  accepted by the owner on 2026-12-28. It places a child under a transform in layout instead of adding a
   hook (§1), makes the wheel one sliver whose magnified item is drawn once (§2), loops it over a run of
   2^31 slots, since the reverse group's arithmetic does not close (§3), and gives `SnapPolicy` the step
   of a notch with the table of packets per host (§4). Item effects need nothing beyond it (§5).
-- **Left to the owner:** the decision itself and the record's "Questions for the owner": the magnifier drawn
-  once against R15's item "drawn in both parts"; an item without a trapezoid; the two provided methods of
-  `SnapPolicy`; a wheel's position told in items, a looping one's without a scroll range.
-- **On acceptance:** its bullets in `docs/gaps.md`, which RC31, RC27, RC28 and RC39 remove, and the
-  rewrites of this spec that its "What acceptance writes" lists. Until then RC27 and RC28 below
-  describe the design of [design.md](design.md).
 - **Depends:** RC23 **Size:** M
 
 ### RC31. The sliver per-child transform seam, gated
 
 - **What:** ADR-0544 §1, in the form of its text rather than the hook this task first named:
   `SliverLayoutContext::place_child_under` commits a child's transform with its offset;
-  `RenderTree::child_step` answers it to `transform_to`, the tracked placement, the semantics walk
-  and the inspector; paint opens a layer for it and hit testing goes through its inverse; the sliver
+  `RenderTree::child_step` answers it to `transform_to`, the tracked placement and the semantics walk,
+  and the inspector's rectangle reads the same entry; paint opens a layer for it and hit testing goes
+  through its inverse; the sliver
   layout context answers the device-pixel ratio; the input-region and presented-node walks visit a
   twice-painted child once.
 - **Owns:** `crates/flui-rendering` (`storage/child_transforms.rs`, `storage/tree.rs`,
@@ -449,15 +444,14 @@ joining the field's group in RC15). Whoever lands second rebases.
   `a_child_painted_twice_reports_its_regions_once`.
 - **Not in it:** §1.7 (an item's opacity) belongs to RC39 and RC27; §1.10 (the refusal of such a child
   by a scroller off the owner thread) is written with that scroller, which `main` does not have.
-- **Waits for:** the owner's answer to ADR-0544. The defect fix (a child painted twice) may land alone.
 - **Depends:** RC26 **Size:** M
 
 ### RC27. The wheel sliver
 
 - **What:** W15: `WheelGeometry` and its parameter newtypes, `RenderSliverWheel` on
   `SliverParts` and the seam; its `LazyMultiBoxRender` block and configuration in a new
-  file of `flui-view`. The record gains what the wheel is the first to use: a part's
-  transform and opacity, `transform_of`, and the two-part rule.
+  file of `flui-view`. The record gains what the wheel is the first to use, a part's opacity
+  (ADR-0544 §1.7).
 - **Owns:** `crates/flui-objects/src/sliver/wheel/` (new), `crates/flui-objects/src/shown.rs`
   (after RC43), `crates/flui-objects/tests/harness/wheel.rs` (new),
   `crates/flui-view/src/element/sliver_wheel.rs` (new).
@@ -467,13 +461,11 @@ joining the field's group in RC15). Whoever lands second rebases.
 
 ### RC28. The wheel widget
 
-- **What:** `ListWheelScrollView`, its controller, `WheelSnap`, the looping wheel in the form
-  RC26 decides, and the notch of [design.md](design.md), "One settle rule for a scrollable,
-  and a notch that moves one item": the provided `SnapPolicy::step`, the split of
-  `wheel_axis_delta` so the axis is chosen once, the packet-to-items function with the
-  fraction carried on `WheelMotion`, and `WheelSnap`'s implementation. The record "Wheel
-  precision selects local animation policy" of `crates/flui-widgets/ARCHITECTURE.md` is
-  rewritten to the whole rule.
+- **What:** ADR-0544 §3 and §4: `ListWheelScrollView`, its controller, `WheelRun` with
+  `ScrollOffsetWriter::restate`, `WheelSnap`, the provided `SnapPolicy::step` and `travel`, the split
+  of `wheel_axis_delta` so the axis is chosen once, the packet-to-steps function, the quiet settle, the
+  coast, the position told in items, and Android's `Notched`. The record "Wheel precision selects
+  local animation policy" of `crates/flui-widgets/ARCHITECTURE.md` is rewritten to the whole rule.
 - **Owns:** `crates/flui-widgets/src/scroll/list_wheel/` (new) and its test module; the
   method in `crates/flui-widgets/src/scroll/nested/snap.rs`; `WheelMotion`, `wheel_claim`
   and `wheel_axis_delta` in `crates/flui-widgets/src/scroll/scrollable.rs`; that record of
