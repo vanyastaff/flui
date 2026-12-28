@@ -29,15 +29,17 @@ use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    BlockerDecision, Branches, Guard, Listener, MaybePopped, NavigationBlocker, Nested, Outlet,
-    PageError, PageHandle, PopOutcome, PopScope, PopupRoute, Recheck, Restore, RouteResult,
-    RouterError, SizedBox, TickerMode,
+    BlockerDecision, Branches, Guard, Listener, MaybePopped, NavigationBlocker, NavigationCause,
+    Nested, Outlet, PageError, PageHandle, PopOutcome, PopScope, PopupRoute, Recheck, Restore,
+    RouteResult, RouterError, SizedBox, TickerMode,
 };
 
 #[path = "branches/focus.rs"]
 mod focus;
 #[path = "branches/kept.rs"]
 mod kept;
+#[path = "branches/restored.rs"]
+mod restored;
 
 const FRAME: Duration = Duration::from_millis(50);
 
@@ -151,6 +153,7 @@ fn at(location: &str) -> AppRoute {
 struct Seen {
     app: RefCell<Option<RouterHandle<AppRoute>>>,
     tabs: RefCell<Option<RouterHandle<TabRoute>>>,
+    library: RefCell<Option<RouterHandle<LibraryRoute>>>,
     /// The handle of the run each page is in, by the prefix of its branch.
     runs: RefCell<BTreeMap<String, RouterHandle<PageRoute>>>,
     /// Each page built, by its branch and its own location.
@@ -192,8 +195,11 @@ struct Seen {
     shells: RefCell<BTreeMap<String, u32>>,
     /// Whether `Branches` shows the branches, and not an `Outlet`.
     keeps: Cell<bool>,
+    /// Those it was asked about as the application opened, and why.
+    opened: RefCell<Vec<(String, NavigationCause)>>,
     /// The locations the guard was asked about.
     asked: RefCell<Vec<String>>,
+    causes: RefCell<Vec<(String, NavigationCause)>>,
 }
 
 impl Seen {
@@ -355,12 +361,13 @@ fn tabs(seen: &Rc<Seen>) -> BoxedView {
             }
             TabRoute::Library(_) => {
                 let seen = Rc::clone(seen);
-                Outlet::new(
-                    move |route: &LibraryRoute, _: &dyn BuildContext| match route {
+                Outlet::new(move |route: &LibraryRoute, ctx: &dyn BuildContext| {
+                    *seen.library.borrow_mut() = Router::<LibraryRoute>::of(ctx).ok();
+                    match route {
                         LibraryRoute::Detail => SizedBox::new(10.0, 10.0).boxed(),
                         LibraryRoute::Shelves(_) => sections(&seen, ""),
-                    },
-                )
+                    }
+                })
                 .boxed()
             }
         }
@@ -375,7 +382,18 @@ struct App {
 impl App {
     /// The application on `stack`, over the feed's front page as its floor.
     fn open(stack: &[&str]) -> Self {
-        let seen = Rc::new(Seen::default());
+        Self::restoring(Restore::new(stack.iter().map(|it| at(it)).collect()))
+    }
+
+    /// [`open`](Self::open) with what `restore` holds.
+    fn restoring(restore: Restore<AppRoute>) -> Self {
+        Self::opening(restore, Seen::default())
+    }
+
+    /// [`restoring`](Self::restoring), with a guard that answers as `seen` says
+    /// from the start.
+    fn opening(restore: Restore<AppRoute>, seen: Seen) -> Self {
+        let seen = Rc::new(seen);
         seen.keeps.set(KEEPS.get());
         let (built, asked) = (Rc::clone(&seen), Rc::clone(&seen));
         let router = Router::new(at("/"), move |route: &AppRoute, ctx: &dyn BuildContext| {
@@ -393,10 +411,12 @@ impl App {
                 }
             }
         })
-        .restore(Restore::new(stack.iter().map(|it| at(it)).collect()))
+        .restore(restore)
         .guard(move |navigation| {
             let to = navigation.to().to_path().to_string();
             asked.asked.borrow_mut().push(to.clone());
+            let cause = navigation.cause();
+            asked.causes.borrow_mut().push((to.clone(), cause));
             assert!(
                 !to.ends_with("/item/13") || !asked.fails.get(),
                 "the guard fails"
@@ -414,6 +434,7 @@ impl App {
         let mut app = Self { t, seen };
         app.settle();
         app.seen.asked.take();
+        app.seen.opened.replace(app.seen.causes.take());
         app
     }
 

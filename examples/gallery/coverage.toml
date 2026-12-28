@@ -250,6 +250,8 @@ support = [
     "PanAxis",
     "PanIntent",
     "ParallaxPageTransition",
+    "ParkedRun",
+    "ParkedRunError",
     "PasteTextIntent",
     "PathEffect",
     "Placed",

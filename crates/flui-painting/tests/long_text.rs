@@ -1444,11 +1444,11 @@ pub(crate) fn a_measured_view_reaches_where_it_is_drawn_and_collects_no_glyph() 
     assert!(CountingAllocator::is_installed());
     let plain = Setting::plain(300.0);
     let shadowed = Setting {
-        style: plain.style.clone().with_shadow(Shadow {
-            color: Color::BLACK,
-            offset: Offset::new(4.0, -9.0),
-            blur_radius: 6.0,
-        }),
+        style: plain.style.clone().with_shadow(Shadow::new(
+            Color::BLACK,
+            Offset::new(4.0, -9.0),
+            6.0,
+        )),
         ..plain.clone()
     };
     let text = numbered(6000);

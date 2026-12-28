@@ -162,8 +162,9 @@ Targets, each held by a test in Confirmation:
   shader is drawn alone. `VertexBlendMode` lists the Porter-Duff and arithmetic modes, `Modulate` by
   default, and each is one formula with factors in the uniforms (`VertexBlendFactors`,
   `include/vertex_blend.wgsl`), so no fragment chooses among fourteen branches.
-- A program has two modules, one for a shape and one for a vertex mesh, since only the second reads
-  a `uv` and a colour from its vertices. `ProgramDraws::vertex_mesh` has the warm-up build the second
+- A program has a module for a shape, one for the tiles of a path (ADR-0555 §2) and one for a vertex mesh,
+  since only the last reads a `uv` and a colour from its vertices. `ProgramDraws::vertex_mesh` has the warm-up
+  build the last
   (ADR-0456 §1); a program that names no such use builds it at the first mesh it draws.
 - A paint without a shader, and one whose image is not there yet, draws the vertex colours, or the
   paint's colour where the mesh has none, over `u32` indices.

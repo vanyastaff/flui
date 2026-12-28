@@ -32,6 +32,7 @@ use crate::{
         command_ir::{FillPass, PathFill, RecordedRun, ResidentMeshDraw, TessEdges, spans_within},
         effects::{LinearGradientInstance, RadialGradientInstance, SweepGradientInstance},
         instancing::GlyphInstance,
+        path_cache::PathCache,
     },
     replay::clip::MaskFootprint,
     replay::edge_rects::{EdgeRects, EdgeShape},
@@ -129,6 +130,8 @@ pub(super) struct PreparedSegment<'a> {
     pub(super) textured_mesh: Option<&'a MeshBuffers>,
     /// What each fill of a shader binds, by its place in the segment.
     pub(super) shader_fills: &'a [PreparedFill],
+    /// The tiles of the paths such a fill draws.
+    pub(super) path_cache: Option<&'a PathCache>,
     pub(super) stop_binding: Option<&'a wgpu::BindGroup>,
     /// The glyph atlas and the stops in one group, for a segment that draws
     /// glyphs in gradients.
@@ -1020,6 +1023,7 @@ impl GpuReplay {
             gradient_mesh: gradient_mesh.as_ref(),
             textured_mesh: textured_mesh.as_ref(),
             shader_fills: &shader_fills,
+            path_cache: ctx.path_cache,
             stop_binding: stop_binding.as_ref(),
             glyph_gradient_binding: glyph_gradient_binding.as_ref(),
             effective_clip_table: &effective_clip_table,

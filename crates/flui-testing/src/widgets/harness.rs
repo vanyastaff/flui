@@ -391,6 +391,16 @@ impl Harness {
         self.store_host().calls()
     }
 
+    /// Has the input-method host put completions off
+    /// ([`RecordingTextStoreHost::put_completions_off`](crate::text_store_host::RecordingTextStoreHost::put_completions_off)).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::store_host_calls`].
+    pub fn put_completions_off(&self) {
+        self.store_host().put_completions_off();
+    }
+
     fn store_host(&self) -> &Rc<crate::text_store_host::RecordingTextStoreHost> {
         self.host
             .ui_runtime()

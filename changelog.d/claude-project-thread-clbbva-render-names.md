@@ -1,7 +1,7 @@
 ### Changed
 - `flui_engine::executor::SlotConfig::with_visibility`, `with_surface_color`, `with_display_color` and `with_frame_latency` are renamed to `visibility`, `surface_color`, `display_color` and `frame_latency`; `flui_engine::HeadlessRenderer::new` is renamed to `try_new`.
 - `flui_painting::TextPainter::get_offset_for_caret`, `get_position_for_offset`, `get_line_metrics`, `get_boxes_for_selection` and `get_word_boundary` are renamed to `offset_for_caret`, `position_for_offset`, `line_metrics`, `boxes_for_selection` and `word_boundary`.
-- `flui_painting::GlyphInfo` is renamed to `GlyphMetrics`, `HSLColor` and `HSVColor` to `HslColor` and `HsvColor`, `BlendMode::SrcATop` and `DstATop` to `SrcAtop` and `DstAtop`, and `RoundedPolygon::with_roundings` to `try_with_roundings`.
+- `flui_painting::HSLColor` and `HSVColor` are renamed to `HslColor` and `HsvColor`, `BlendMode::SrcATop` and `DstATop` to `SrcAtop` and `DstAtop`, and `RoundedPolygon::with_roundings` to `try_with_roundings`.
 - `flui_painting::typography::InvalidFontWeight` and `InvalidOpenTypeTag`, `flui_painting::scene3d::SurfaceDepthExceeded` and `flui_painting::TextPreparationPending` are renamed to `FontWeightError`, `OpenTypeTagError`, `SurfaceDepthError` and `TextPreparationPendingError`.
 - `flui_layer::Scene::of_version` and `SceneSnapshot::of_version` are renamed to `from_version`; `flui_layer::NonFinite` and `TextureIdsExhausted` to `NonFiniteError` and `TextureIdsExhaustedError`.
 - `flui_layer::ClipRectLayer::clips`, `ClipRRectLayer::clips`, `ClipSuperellipseLayer::clips`, `ClipPathLayer::clips` and `flui_painting::Clip::clips` are renamed to `is_clipping`.

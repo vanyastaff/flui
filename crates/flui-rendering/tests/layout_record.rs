@@ -31,10 +31,7 @@ fn sliver_state_keeps_geometry_and_constraints_apart() {
     assert!(state.geometry().is_none());
     assert!(state.constraints().is_none());
 
-    let constraints = SliverConstraints {
-        remaining_paint_extent: 300.0,
-        ..SliverConstraints::default()
-    };
+    let constraints = SliverConstraints::default().with_remaining_paint_extent(300.0);
     state.set_constraints(constraints);
     assert_eq!(state.constraints(), Some(&constraints));
     assert!(state.geometry().is_none());
