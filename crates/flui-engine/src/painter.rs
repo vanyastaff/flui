@@ -15,7 +15,7 @@ use crate::{
     pipelines::registered::ProgramTable,
     record::batches::{
         DrawBatcher, FillRoute, GlyphCull, GlyphDraw, GlyphInk, RecordTarget, SegmentPool,
-        for_each_shaded_path,
+        for_each_lasting_tiles,
     },
     record::command_ir::{DrawItem, DrawSegment},
     record::compositor::LayerCompositor,
@@ -941,17 +941,17 @@ impl FramePainter {
             .prepare_resident_meshes(&mut uploads);
         encoder.count_uploaded_bytes(resident_uploaded);
         // The paths drawn as tiles: every fill of a frame that keeps them (ADR-0512), and in a
-        // frame of triangles those in an image or a program alone (ADR-0555 §4). The ledger may
-        // refuse a new page, and with it the frame; a frame that draws no tiles asks for none.
+        // frame of triangles those in an image or a program (ADR-0555 §4) and those a shadow is
+        // cut from (ADR-0428 §1) alone. The ledger may refuse a new page, and with it the frame; a
+        // frame that draws no tiles asks for none.
         let paths = &mut self.batcher.path_cache;
         let sheet_layout = self.pipelines.current().path_tile_sheet_layout();
         let tiles_uploaded = match fills {
             FillRoute::Tiles => paths.prepare_tiles(&mut uploads, sheet_layout),
             FillRoute::Triangles => {
                 let mut uploaded = Ok(0);
-                for_each_shaded_path(items, &mut |path| {
+                for_each_lasting_tiles(items, &mut |slot, generation| {
                     if let Ok(total) = uploaded {
-                        let (slot, generation) = (path.slot, path.generation);
                         uploaded = paths
                             .prepare_tiles_at(slot, generation, &mut uploads, sheet_layout)
                             .map(|bytes| total + bytes);

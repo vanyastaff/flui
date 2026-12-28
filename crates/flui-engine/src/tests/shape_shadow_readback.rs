@@ -1609,8 +1609,8 @@ fn a_blurred_line_takes_its_sigma_per_axis() {
 /// A path box under a scale of 4 by 0.5, blurred by a sigma of 4, takes 16
 /// device pixels across, past the eight a texel's pass holds, and 2 down: the
 /// tile runs at two pixels a texel across and one down, and the result is
-/// still the box's convolution with a Gaussian of 4 local units each way,
-/// within what a coarse texel moves an edge across.
+/// still the box's convolution with a Gaussian of 4 local units each way: a
+/// texel an edge crosses holds the share of it the box covers.
 ///
 /// Red-check: swap the axes of `tile.texel` in `render_path_shadow`'s span,
 /// or blur an axis with the other's radius or sigma, and the blur is wrong
@@ -1643,13 +1643,7 @@ fn a_wide_path_blur_samples_each_axis_at_its_own_texel() {
         .iter()
         .map(|pixel| pixel[0])
         .collect::<Vec<u8>>();
-    // The mask runs at two device pixels a texel across and covers a texel
-    // whose centre the box holds, so an edge across lands up to one device
-    // pixel off: at most the Gaussian's peak density times that pixel over
-    // the device sigma of 16, about 6.4 levels, past the usual tolerance.
-    let peak_density = 1.0 / (2.0 * PI).sqrt();
-    let texel_tolerance = TOLERANCE + 255.0 * peak_density / 16.0;
-    let far = departures(&red, texel_tolerance, |x, y| {
+    let far = departures(&red, TOLERANCE, |x, y| {
         Some(255.0 * box_coverage(placement, half_width, half_height, sigma, x, y))
     });
     assert!(

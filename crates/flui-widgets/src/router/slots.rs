@@ -194,10 +194,12 @@ impl<R: Routable> RouterShared<R> {
             return PopAnswer::Refused { left: false };
         }
         // A blocker may navigate.
-        if self.blocks_navigator_pop()
-            || self.top_key() != Some(top)
-            || !self.pop_slot(&mut request.value)
-        {
+        if self.blocks_navigator_pop_into(None, &mut request.failure) {
+            request.failure.retire(scopes);
+            return PopAnswer::Refused { left: false };
+        }
+        request.failure.retire(scopes);
+        if self.top_key() != Some(top) || !self.pop_slot(&mut request.value) {
             return PopAnswer::Stayed;
         }
         PopAnswer::Popped

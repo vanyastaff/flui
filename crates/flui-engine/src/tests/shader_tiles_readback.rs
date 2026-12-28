@@ -8,8 +8,8 @@ use flui_layer::{Layer, LayerTree, PictureLayer, Scene, TransformLayer};
 use flui_painting::{
     Canvas,
     paint::{
-        BlendMode, FilterQuality, FragmentProgram, Image, ImageShader, Paint, Path, PathFillType,
-        Shader, TileMode,
+        BlendMode, BlurStyle, FilterQuality, FragmentProgram, Image, ImageShader, MaskFilter,
+        Paint, Path, PathFillType, Shader, TileMode,
     },
     styling::Color,
 };
@@ -227,8 +227,8 @@ fn a_shaded_path_blends_under_every_mode_by_the_coverage_of_its_tiles() {
     }
 }
 
-/// The scene of one star in `shader` among `points` dense stars in one colour.
-fn beside_dense_stars(points: u32, shader: Shader) -> Scene {
+/// The scene of one star in `paint` among a dense star of `points` corners in one colour.
+fn beside_dense_stars(points: u32, paint: &Paint) -> Scene {
     let mut canvas = Canvas::new();
     let dense: Vec<(f64, f64)> = (0..points)
         .map(|corner| {
@@ -237,12 +237,9 @@ fn beside_dense_stars(points: u32, shader: Shader) -> Scene {
             (14.0 + radius * angle.cos(), 14.0 + radius * angle.sin())
         })
         .collect();
-    let paint = Paint::fill(Color::rgb(30, 30, 30));
-    canvas.draw_path(&polygon(&dense, PathFillType::NonZero), &paint);
-    canvas.draw_path(
-        &star(70.0, 70.0),
-        &Paint::fill(Color::WHITE).with_shader(shader),
-    );
+    let solid = Paint::fill(Color::rgb(30, 30, 30));
+    canvas.draw_path(&polygon(&dense, PathFillType::NonZero), &solid);
+    canvas.draw_path(&star(70.0, 70.0), paint);
     let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(Matrix4::IDENTITY)));
     let root = tree.root();
     tree.push_child(root, Layer::from(PictureLayer::new(canvas.finish())));
@@ -268,17 +265,25 @@ fn kept_frame(bench: &mut Bench, scene: &Scene, route: FillRoute) -> (usize, Vec
     (hits as usize, pixels)
 }
 
-/// A frame that draws its solid fills from triangles still draws a shaded path by its tiles, in
+/// A frame that draws its solid fills from triangles still draws a shaded path by its tiles, and
+/// cuts the mask of a blurred one from them, in
 /// the first frame that sees it too, whose tiles are on no page yet.
 ///
 /// Red-check: prepare the tile pages under `FillRoute::Tiles` alone (`FramePainter`).
 #[test]
-fn a_shaded_path_has_its_tiles_in_a_frame_of_triangles() {
-    for (name, shader) in [("image", waves()), ("program", uv_program())] {
+fn a_shaded_or_a_blurred_path_has_its_tiles_in_a_frame_of_triangles() {
+    let solid = Paint::fill(Color::WHITE);
+    let soft = MaskFilter::blur(BlurStyle::Normal, 1.5).expect("a blur");
+    let paints = [
+        ("image", solid.clone().with_shader(waves())),
+        ("program", solid.clone().with_shader(uv_program())),
+        ("blur", solid.with_mask_filter(soft)),
+    ];
+    for (name, paint) in paints {
         let Some(mut bench) = Bench::new("shader tiles beside triangles") else {
             return;
         };
-        let scene = beside_dense_stars(200, shader);
+        let scene = beside_dense_stars(200, &paint);
         let (_, expected) = kept_frame(&mut bench, &scene, FillRoute::Tiles);
         let Some(mut bench) = Bench::new("shader tiles beside triangles") else {
             return;

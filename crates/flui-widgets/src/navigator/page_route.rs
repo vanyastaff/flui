@@ -646,7 +646,10 @@ impl<T: 'static> PopupRoute<T> {
 
     /// Replay `themes` around this popup's route subtree.
     #[must_use]
-    pub(crate) fn with_captured_themes(mut self, themes: crate::app::CapturedThemes) -> Self {
+    pub(crate) fn with_captured_themes(
+        mut self,
+        themes: super::inherited_theme::CapturedThemes,
+    ) -> Self {
         self.modal = self.modal.captured_themes(themes);
         self
     }

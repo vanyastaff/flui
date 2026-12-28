@@ -1194,3 +1194,137 @@ fn macro_rules_type_groups_and_raw_options_derive_cleanly() {
         Ok(MacroExpandedRoute::Sub(Nested::new(SettingsRoute::Privacy)))
     );
 }
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum NestedChildFeatures {
+    #[route("/")]
+    Index,
+    #[route("/login", root)]
+    Login,
+    #[route("/login/reset")]
+    LoginReset,
+    #[route("/items")]
+    Items,
+    #[route("/items/:id")]
+    #[redirect("/old/:id")]
+    Item { id: u32 },
+    #[route("/deep/leaf")]
+    DeepLeaf,
+    #[route("/search/:bucket")]
+    Search {
+        bucket: u32,
+        #[query]
+        q: Option<String>,
+    },
+    #[route("/:..segments", root)]
+    NotFound { segments: Vec<String> },
+}
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum NestedParentFeatures {
+    #[route("/")]
+    Home,
+    #[nest("/app")]
+    App(Nested<NestedChildFeatures>),
+    #[nest("/org/:org")]
+    Org {
+        org: u32,
+        route: Nested<NestedChildFeatures>,
+    },
+}
+
+#[test]
+fn nested_routes_forward_root_redirect_catch_all_and_same_page_query() {
+    // 1. Nested `root` variant truncates outer and inner prefix ancestors (`child_is_root`).
+    assert_eq!(
+        NestedParentFeatures::back_stack(&location("/app/login")),
+        Ok(vec![NestedParentFeatures::App(Nested::new(
+            NestedChildFeatures::Login,
+        ))]),
+        "a nested `root` route must truncate parent Home and child Index"
+    );
+    assert_eq!(
+        NestedParentFeatures::back_stack(&location("/app/login/reset")),
+        Ok(vec![
+            NestedParentFeatures::App(Nested::new(NestedChildFeatures::Login)),
+            NestedParentFeatures::App(Nested::new(NestedChildFeatures::LoginReset)),
+        ]),
+        "a descendant of a nested `root` route truncates below the nested root"
+    );
+
+    // 2. Nested `#[redirect]` synthesizes canonical ancestors (`child_back_stack_canonical`).
+    assert_eq!(
+        NestedParentFeatures::back_stack(&location("/app/old/7")),
+        Ok(vec![
+            NestedParentFeatures::Home,
+            NestedParentFeatures::App(Nested::new(NestedChildFeatures::Index)),
+            NestedParentFeatures::App(Nested::new(NestedChildFeatures::Items)),
+            NestedParentFeatures::App(Nested::new(NestedChildFeatures::Item { id: 7 })),
+        ]),
+        "nested redirected path must walk canonical child ancestors"
+    );
+
+    // 3. Nested `:..segments` catch-all (even marked `root`) is skipped at intermediate
+    //    prefixes (`child_is_catch_all`), while truncating ancestors when it is the final
+    //    target itself (`child_is_root`).
+    assert_eq!(
+        NestedParentFeatures::back_stack(&location("/app/deep/leaf")),
+        Ok(vec![
+            NestedParentFeatures::Home,
+            NestedParentFeatures::App(Nested::new(NestedChildFeatures::Index)),
+            NestedParentFeatures::App(Nested::new(NestedChildFeatures::DeepLeaf)),
+        ]),
+        "intermediate `/app/deep` matching only nested root catch-all must be skipped without clearing ancestors"
+    );
+    assert_eq!(
+        NestedParentFeatures::back_stack(&location("/app/unmatched/a/b")),
+        Ok(vec![NestedParentFeatures::App(Nested::new(
+            NestedChildFeatures::NotFound {
+                segments: vec!["unmatched".into(), "a".into(), "b".into()],
+            },
+        ))]),
+        "nested root catch-all as the final destination truncates ancestors"
+    );
+
+    // 4. Nested `__same_page` compares parent prefix params + child non-query fields (`child_same_page`).
+    let org1_a = NestedParentFeatures::Org {
+        org: 1,
+        route: Nested::new(NestedChildFeatures::Search {
+            bucket: 4,
+            q: Some("alpha".into()),
+        }),
+    };
+    let org1_b = NestedParentFeatures::Org {
+        org: 1,
+        route: Nested::new(NestedChildFeatures::Search {
+            bucket: 4,
+            q: Some("beta".into()),
+        }),
+    };
+    let org1_other_bucket = NestedParentFeatures::Org {
+        org: 1,
+        route: Nested::new(NestedChildFeatures::Search {
+            bucket: 5,
+            q: Some("beta".into()),
+        }),
+    };
+    let org2_b = NestedParentFeatures::Org {
+        org: 2,
+        route: Nested::new(NestedChildFeatures::Search {
+            bucket: 4,
+            q: Some("beta".into()),
+        }),
+    };
+    assert!(
+        org1_a.__same_page(&org1_b),
+        "nested query-only change on equal prefix and path params is the same page"
+    );
+    assert!(
+        !org1_a.__same_page(&org1_other_bucket),
+        "differing child path param is not the same page"
+    );
+    assert!(
+        !org1_a.__same_page(&org2_b),
+        "differing parent prefix param is not the same page"
+    );
+}
