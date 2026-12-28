@@ -987,9 +987,16 @@ fn a_go_takes_a_page_off_however_long_its_own_history() {
                     return SizedBox::new(10.0, 10.0).boxed();
                 }
                 let pops = Rc::clone(&pops);
-                PopScope::new(HandleProbe {
-                    sink: Rc::clone(&sink),
-                })
+                PopScope::new(
+                    NavigationBlocker::<Asked>::new(HandleProbe {
+                        sink: Rc::clone(&sink),
+                    })
+                    // It lets the `go` through, and is asked of no pop it makes.
+                    .when_fn(|edit| match edit.cause() {
+                        BlockerCause::Pop => BlockerDecision::Block,
+                        _ => BlockerDecision::Allow,
+                    }),
+                )
                 .on_pop_invoked(move |_ctx, _| pops.set(pops.get() + 1))
                 .boxed()
             }

@@ -3789,7 +3789,7 @@ location nobody took.
 
 A mounted `NavigationBlocker<R>` registers with the Router core of the nearest
 `Router<R>` (`src/router/blocker.rs`, `RouterShared::check_blockers`) and leaves
-it in `dispose` or `Drop`. It is asked of every edit while its page is current
+it in `dispose` or `Drop`. It is asked of every edit but `recheck` while its page is current, popups aside,
 and in no hidden subtree, before the guard and before a page is built; an edit it
 blocks answers `RouterError::Blocked` and moves nothing. The predicates and
 `on_blocked` run with nothing borrowed, so the edit reads the stack again after

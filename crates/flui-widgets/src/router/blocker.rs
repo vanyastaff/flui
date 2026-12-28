@@ -109,7 +109,7 @@ pub(super) struct RegisteredBlocker {
     pub(super) id: BlockerId,
     pub(super) predicate: Rc<RefCell<BlockerPredicate>>,
     pub(super) on_blocked: Rc<RefCell<Option<BlockerCallback>>>,
-    /// Enclosing page, if any: covered pages (`!page.is_current()`) are skipped.
+    /// Enclosing page, if any: covered pages (a popup covers none) are skipped.
     pub(super) page: Rc<RefCell<Option<PageHandle>>>,
     /// Whether this blocker sits inside a [`HiddenScope`] (e.g. a parked branch).
     pub(super) hidden: Rc<Cell<bool>>,
@@ -124,7 +124,10 @@ pub(super) struct RegisteredBlocker {
 /// [`BlockerDecision::Block`], the edit returns
 /// [`RouterError::Blocked`](super::RouterError::Blocked) (or refuses the pop)
 /// and each blocking widget's `on_blocked` callback runs outside all borrows.
-/// For work a user would lose by any way out of the page. A page that only asks
+///
+/// It is for work a user would lose by an edit, one made under an open dialog
+/// included. [`RouterHandle::recheck`](super::RouterHandle::recheck) does not ask it: an entry the guard no
+/// longer admits leaves. A page that only asks
 /// before a Back takes a [`PopScope`](crate::PopScope), which is asked first and
 /// holds no edit of a [`RouterHandle`](super::RouterHandle); who may enter an entry is
 /// [`Router::guard`](super::Router::guard)'s to say, asked last.

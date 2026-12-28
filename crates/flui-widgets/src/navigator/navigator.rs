@@ -1641,24 +1641,22 @@ impl NavigatorHandle {
     ///
     /// The route `keep` accepts is **not** popped. Unlike
     /// [`push_and_remove_until`](Self::push_and_remove_until), which removes
-    /// its whole sweep in one flush, this is a bare loop over
-    /// [`pop`](Self::pop): every popped route runs its full lifecycle
+    /// its whole sweep in one flush, this is a loop of single pops: every popped
+    /// route runs its full lifecycle
     /// (`did_pop`/`did_complete`/`did_pop_next`/`dispose`) and gets its own
-    /// flush before the next candidate is read, exactly as repeated calls to
-    /// `pop()` would. A predicate that never accepts empties the stack with
-    /// no error (the "able to pop all routes" case).
+    /// flush before the next candidate is read. A predicate that never accepts
+    /// empties the stack with no error (the "able to pop all routes" case).
     ///
-    /// It is a Router's own: the edit that takes these pages off, or the popups
-    /// above a page, was decided before it, so no [`NavigationBlocker`](crate::NavigationBlocker)
-    /// is asked again.
+    /// It is a Router's own, for an edit it has committed and for popups, so no
+    /// [`NavigationBlocker`](crate::NavigationBlocker) is asked.
     ///
     /// The loop also stops at a pop that is refused: under a
     /// [`Router`](crate::Router) it stops at the Router's last page, which
     /// [`pop`](Self::pop) never takes.
     ///
     /// A route takes at most 64 pops for the entries of its own history; one
-    /// with more is then removed as [`remove_route`](Self::remove_route) does
-    /// it, with no transition, and what is left of its history goes without its
+    /// with more is then removed,
+    /// with no transition, and what is left of its history goes without its
     /// `on_remove`, as at any disposal.
     ///
     /// `keep` receives each candidate's [`RouteId`]; same shape as

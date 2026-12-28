@@ -16,7 +16,7 @@ use flui_testing::scenario::{Tester, find};
 use flui_widgets::prelude::*;
 use flui_widgets::{
     BlockerCause, BlockerDecision, Guard, NavigationBlocker, PageHandle, PopOutcome, PopScope,
-    Restore, RouterError,
+    PopupRoute, Recheck, Restore, RouterError,
 };
 
 #[derive(Routable, Debug, Clone, PartialEq)]
@@ -195,5 +195,80 @@ fn a_page_leaves_with_the_go_its_blocker_let_through() {
     assert_eq!(router.stack(), [AppRoute::Home]);
     t.expect(&find::text("Draft"), gone());
     t.expect(&find::text("Home"), exists());
+    t.finish();
+}
+
+/// `/draft`, whose blocker blocks every edit, and what it was asked about.
+fn unsaved(guard: impl Fn() -> bool + 'static) -> (Tester, Rc<Page>) {
+    let page = Rc::new(Page::default());
+    let shown = Rc::clone(&page);
+    let router = Router::new(
+        AppRoute::Home,
+        move |route: &AppRoute, ctx: &dyn BuildContext| {
+            if *route != AppRoute::Draft {
+                return Text::new("Home").boxed();
+            }
+            *shown.router.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+            *shown.page.borrow_mut() = PageHandle::of(ctx);
+            let asked = Rc::clone(&shown);
+            NavigationBlocker::<AppRoute>::new(Text::new("Draft"))
+                .when_fn(move |_| {
+                    asked.asked.borrow_mut().push("blocker");
+                    BlockerDecision::Block
+                })
+                .boxed()
+        },
+    )
+    .restore(Restore::new(vec![AppRoute::Home, AppRoute::Draft]))
+    .guard(move |change| {
+        if *change.to() == AppRoute::Draft && !guard() {
+            Guard::Refuse
+        } else {
+            Guard::Allow
+        }
+    });
+    let mut t = Tester::mount(router);
+    t.settle();
+    (t, page)
+}
+
+/// A dialog belongs to the page under it, so an edit made while it is open
+/// would lose the page's work as well.
+#[test]
+fn a_blocker_holds_an_edit_made_under_an_open_dialog() {
+    let (mut t, page) = unsaved(|| true);
+    let router = page.router.take().expect("the page read its router");
+    let own = page.page.take().expect("the page has a handle");
+    let dialog = PopupRoute::<()>::new(|_, _, _| Text::new("Dialog").boxed());
+    let _closed = own.push_popup(dialog).expect("the page is mounted");
+    t.settle();
+    t.expect(&find::text("Dialog"), exists());
+
+    assert_eq!(router.go("/"), Err(RouterError::Blocked));
+    assert_eq!(router.push(AppRoute::Sent), Err(RouterError::Blocked));
+    assert_eq!(router.replace(AppRoute::Sent), Err(RouterError::Blocked));
+    t.settle();
+
+    t.expect(&find::text("Draft"), exists());
+    t.expect(&find::text("Dialog"), exists());
+    t.finish();
+}
+
+/// A `recheck` takes off what the guard no longer admits, whoever is signed out
+/// of it: the blocker is not asked, and the page leaves the screen.
+#[test]
+fn a_recheck_takes_a_page_its_blocker_would_hold() {
+    let signed_in = Rc::new(Cell::new(true));
+    let session = Rc::clone(&signed_in);
+    let (mut t, page) = unsaved(move || session.get());
+    let router = page.router.take().expect("the page read its router");
+    signed_in.set(false);
+
+    assert_eq!(router.recheck(), Ok(Recheck::Cut));
+    t.settle();
+
+    assert_eq!(router.stack(), [AppRoute::Home]);
+    assert!(page.asked.borrow().is_empty());
+    t.expect(&find::text("Draft"), gone());
     t.finish();
 }

@@ -167,7 +167,7 @@ sentence that the Back key reaches the Router through its pages' `BackIntent`, "
 sketched in its "More information" (`Router::guard(|from: Option<&R>, to: &R| -> Guard<R>)` with
 `Guard::{Allow, Redirect(R), Deny}`), decided here as §5's shape, with `Refuse`, the word the rest
 of the navigation API uses (`NavigationRefused`, `OpenUrlRefused`). ADR-0330 §2's "Inbound URLs"
-bullet, §5 and the web history it leaves as a feature stand. Of ADR-0262 §6 it supersedes the
+bullet and §5 stand. Of ADR-0262 §6 it supersedes the
 constructor `Router::from_stack` and `RouterError::EmptyStack`: a restore opens over the Router's
 floor (`Router::new(floor, page).restore(Restore::new(stack))`, §5), so a restored stack is never
 the value a refusal falls back to, and an empty one changes nothing instead of failing.
@@ -449,9 +449,9 @@ impl<C: Routable> Outlet<C> {
 - **A browser Back is a Back.** The browser holds one entry per page of a Router (ADR-0546). A Back
   over one entry is a system Back: the descent pops (or a scope refuses), and a refusal puts the
   browser's position back. A window without a Router keeps the sentinel (ADR-0255 decision 19). A
-  browser Back therefore pops a local Router's page and a run's innermost entry exactly as the Back
-  key does, and every scope consulted hears
-  `Refused` once on a veto, on every host.
+  browser Back over a page therefore pops a local Router's page and a run's innermost entry as the Back
+  key does, and every scope consulted hears `Refused` once on a veto, on every host. A jump of several
+  entries is a `go`. At the stack's first entry there is none to go back over ([gaps](../gaps.md#system-back-has-not-run-on-a-device-or-in-a-browser)).
 - **What a pop consults.** A pop consults the `PopScope`s of every page that would leave (the inner
   page and, at the run's last entry, the shell); one veto refuses it, and every scope consulted
   hears `Refused`. An Outlet's navigator is never a Back root and registers nowhere.
@@ -840,7 +840,7 @@ pub enum PopOutcome { Popped, Refused }
   still delivered, and the first panic resumes after (ADR-0281).
 - **System Back carries no value.** A page that must return one on Back vetoes it
   (`can_pop(false)`) and pops with the value from its `Refused` callback, which runs with nothing
-  borrowed. Every Back reaches the scopes through §3's descent, the browser's sentinel included,
+  borrowed. Every Back of one entry reaches the scopes through §3's descent, the browser's included,
   so the callback runs once on every host.
 
 ### Consequences
