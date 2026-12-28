@@ -29,6 +29,10 @@
   mounted, alone in a field, in an `Option` or in a `Vec`: a change it tells of marks what
   `#[affects(..)]` of the field names, and an update keeps the subscription of a source that stays.
   `layout::Source` is what can be watched.
+- **`flui-rendering`**: `layout::Tracked`, the value of an animation in a field of a configuration,
+  with the motion track that may draw it alone. The animation is read once a frame, however often it
+  ticks, and a changed value marks what `#[affects(..)]` of the field names. `layout::Sampled` is a
+  value that can be read so and `layout::Track` a track; `RenderObject::sample_animations` reads them.
 - **`flui-foundation`**: `ChangeNotifier::is_same`, whether two notifiers are clones of one.
 - **`flui-objects`**: `ClipShape`, the trait of a shape that `RenderClip` cuts its child to, open to
   an application's own shape.
@@ -103,6 +107,11 @@
   and `RenderInteractive::set_semantics` takes the next part whole, in place of `semantics_mut`, and
   answers the impact alone. A new refresh source describes the node again.
   The getters of its four switches are gone, and so is the `Clone` of `RenderInteractive`.
+- **`flui-objects`**: `RenderAnimatedOpacity` is a configuration and serves a sliver tree as well,
+  where it is inspected under this name. `new` takes the `Rc<dyn Animation<f64>>` itself, and
+  `with_always_include_semantics` the switch. An opacity that is not finite leaves the last one.
+- **`flui-widgets`**: `FadeTransition` and `SliverFadeTransition` are views of their render object, with
+  no state.
 - **`flui-widgets`**: `ClipOval::clipper` takes the `Rect` the ellipse is inscribed in, in place of an
   `Oval`.
 - **`flui-objects`**: `RenderPhysicalShape` takes its path as one `PathClip`, by `with_path_clip` and
@@ -172,6 +181,9 @@
 - **`flui-objects`**: the setters of `RenderListener` and of `RenderMouseRegion`, the switch
   `valid_for_mouse_tracker`, which nothing turned off, and the type `MouseRegionCallback`, which
   nothing took.
+- **`flui-objects`**: `RenderSliverAnimatedOpacity`, in place of which `RenderAnimatedOpacity` serves
+  both trees, and the setter `set_always_include_semantics` of the latter.
+- **`flui-widgets`**: `FadeTransitionState` and `SliverFadeTransitionState`.
 - **`flui-testing`**: `sliver_opacity_paint_alpha` and `sliver_opacity_skip_paint` of a widget test,
   which `opacity_paint_alpha` and `opacity_skip_paint` answer for both trees.
 - **`flui-rendering`**: the compositing phase of a frame (ADR-0529): `FramePass::into_compositing`,

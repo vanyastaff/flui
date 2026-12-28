@@ -346,7 +346,7 @@ pub struct RenderClip<S: ClipShape> {
 }
 
 /// The layer, and the semantics where the clip begins or ends to cut them.
-fn behavior_change(shown: &Clip, next: &Clip) -> RenderUpdateImpact {
+pub(super) fn behavior_change(shown: &Clip, next: &Clip) -> RenderUpdateImpact {
     if shown == next {
         RenderUpdateImpact::NONE
     } else if (*shown == Clip::None) == (*next == Clip::None) {

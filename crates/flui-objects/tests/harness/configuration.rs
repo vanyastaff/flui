@@ -251,26 +251,29 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(Mounted::new(RenderVisibility::new(true))).child(leaf())
     }),
     ("RenderAnimatedOpacity", || {
-        box_node(RenderAnimatedOpacity::new(held(0.5), false)).child(leaf())
+        box_node(super::fading(held(0.5), false)).child(leaf())
     }),
     ("RenderAnimatedBackdropBlur", || {
-        box_node(RenderAnimatedBackdropBlur::new(held(2.0))).child(leaf())
+        box_node(Mounted::new(RenderAnimatedBackdropBlur::new(Rc::new(
+            held(2.0),
+        ))))
+        .child(leaf())
     }),
     ("RenderAnimatedBlur", || {
-        box_node(RenderAnimatedBlur::new(held(2.0))).child(leaf())
+        box_node(Mounted::new(RenderAnimatedBlur::new(Rc::new(held(2.0))))).child(leaf())
     }),
     ("RenderAnimatedClipRRect", || {
-        box_node(RenderAnimatedClipRRect::new(
-            held(inset_clip()),
+        box_node(Mounted::new(RenderAnimatedClipRRect::new(
+            Rc::new(held(inset_clip())),
             Clip::AntiAlias,
-        ))
+        )))
         .child(leaf())
     }),
     ("RenderAnimatedClipRSuperellipse", || {
-        box_node(RenderAnimatedClipRSuperellipse::new(
-            held(inset_clip()),
+        box_node(Mounted::new(RenderAnimatedClipRSuperellipse::new(
+            Rc::new(held(inset_clip())),
             Clip::AntiAlias,
-        ))
+        )))
         .child(leaf())
     }),
     ("RenderAnimatedTransform", || {
@@ -698,11 +701,6 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     }),
     ("RenderSliverOffstage", || {
         in_viewport(sliver_node(RenderSliverOffstage::hidden()).child(adapter()))
-    }),
-    ("RenderSliverAnimatedOpacity", || {
-        in_viewport(
-            sliver_node(RenderSliverAnimatedOpacity::new(held(0.5), false)).child(adapter()),
-        )
     }),
     ("RenderViewport", || {
         box_node(RenderViewport::with_offset(

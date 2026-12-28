@@ -2,6 +2,8 @@
 
 use flui_animation::{AnimationVector, MotionValue, REST_DEVICE_PIXELS, RestDistance};
 use flui_foundation::geometry::{Corners, EdgeInsets};
+use flui_layer::{ClipMotion, TrackTime};
+use flui_rendering::layout::{Sampled, Track};
 
 /// What a [`RenderAnimatedClip`](super::RenderAnimatedClip) leaves of its box: how far each side
 /// stands inside it, and the radius of each corner.
@@ -26,16 +28,27 @@ impl InsetClip {
         insets: EdgeInsets::ZERO,
         radii: Corners::new(0.0, 0.0, 0.0, 0.0),
     };
+}
 
-    /// Whether every number of it is finite.
-    #[must_use]
-    pub fn is_finite(&self) -> bool {
+/// The whole box.
+impl Default for InsetClip {
+    fn default() -> Self {
+        Self::ZERO
+    }
+}
+
+impl Sampled for InsetClip {
+    fn is_usable(&self) -> bool {
         self.to_vector().iter().all(|value| value.is_finite())
     }
+}
 
-    /// The same shape with nothing below zero.
-    pub(super) fn drawn(&self) -> Self {
-        Self::from_vector(self.to_vector().map(|value| value.max(0.0)))
+impl Track<InsetClip> for ClipMotion {
+    fn settled(&self, at: TrackTime) -> Option<InsetClip> {
+        (self.settles_at() <= at).then(|| {
+            let (insets, radii) = self.at(TrackTime::REST);
+            InsetClip { insets, radii }
+        })
     }
 }
 

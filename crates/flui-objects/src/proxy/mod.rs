@@ -25,7 +25,6 @@ mod paint_anchor;
 mod physical_model;
 mod popup;
 mod repaint_boundary;
-mod sampled_motion;
 mod semantics;
 mod shader_mask;
 mod shimmer_mask;

@@ -3,7 +3,7 @@
 use std::marker::PhantomData;
 use std::rc::Rc;
 
-use flui_animation::{MotionSpec, ProxyAnimation};
+use flui_animation::{Animation, MotionSpec};
 use flui_foundation::CreationSite;
 use flui_foundation::geometry::{Corners, EdgeInsets, RRect, RSuperellipse};
 use flui_layer::ClipMotion;
@@ -12,7 +12,7 @@ use flui_painting::paint::Clip;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::element::ElementKind;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
-use flui_view::{Child, IntoView, RenderObjectContext, RenderView, View, ViewState};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, View, ViewState};
 
 use crate::animated::implicitly_animated::MotionBuilder;
 use crate::animated::tracked_motion::TrackedMotion;
@@ -146,7 +146,7 @@ impl<S: AnimatedClipShape> std::fmt::Debug for AnimatedClip<S> {
 #[derive(Debug)]
 pub struct AnimatedClipState {
     motion: TrackedMotion<InsetClip>,
-    proxy: ProxyAnimation<InsetClip>,
+    source: Rc<dyn Animation<InsetClip>>,
     child: Child,
 }
 
@@ -161,10 +161,10 @@ impl<S: AnimatedClipShape> StatefulView for AnimatedClip<S> {
             &self.motion,
             ctx,
         );
-        let proxy = ProxyAnimation::new(Rc::new(motion.stream()));
+        let source = Rc::new(motion.stream());
         AnimatedClipState {
             motion,
-            proxy,
+            source,
             child: self.child.clone(),
         }
     }
@@ -181,7 +181,7 @@ impl<S: AnimatedClipShape> ViewState<AnimatedClip<S>> for AnimatedClipState {
 
     fn build(&self, view: &AnimatedClip<S>, _ctx: &dyn BuildContext) -> impl IntoView {
         AnimatedClipRenderView::<S> {
-            proxy: self.proxy.clone(),
+            source: Rc::clone(&self.source),
             track: self.motion.track(),
             clip_behavior: view.clip_behavior,
             child: self.child.clone(),
@@ -201,7 +201,7 @@ impl<S: AnimatedClipShape> ViewState<AnimatedClip<S>> for AnimatedClipState {
 
 /// The persistent render object over the state's value stream.
 struct AnimatedClipRenderView<S> {
-    proxy: ProxyAnimation<InsetClip>,
+    source: Rc<dyn Animation<InsetClip>>,
     track: Option<ClipMotion>,
     clip_behavior: Clip,
     child: Child,
@@ -211,7 +211,7 @@ struct AnimatedClipRenderView<S> {
 impl<S> Clone for AnimatedClipRenderView<S> {
     fn clone(&self) -> Self {
         Self {
-            proxy: self.proxy.clone(),
+            source: Rc::clone(&self.source),
             track: self.track.clone(),
             child: self.child.clone(),
             ..*self
@@ -234,23 +234,17 @@ impl<S: AnimatedClipShape> View for AnimatedClipRenderView<S> {
     }
 }
 
-impl<S: AnimatedClipShape> RenderView for AnimatedClipRenderView<S> {
+impl<S: AnimatedClipShape> ConfiguredView for AnimatedClipRenderView<S> {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderAnimatedClip<S>;
+    type Render = RenderAnimatedClip<S>;
 
-    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        let mut clip = RenderAnimatedClip::new(self.proxy.clone(), self.clip_behavior);
-        let _ = clip.set_track(self.track.clone());
-        clip
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
         _ctx: &RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_track(self.track.clone())
-            | render_object.set_clip_behavior(self.clip_behavior)
+        _shown: Option<&RenderAnimatedClip<S>>,
+    ) -> RenderAnimatedClip<S> {
+        RenderAnimatedClip::new(Rc::clone(&self.source), self.clip_behavior)
+            .with_track(self.track.clone())
     }
 
     flui_view::single_child_view_children!();

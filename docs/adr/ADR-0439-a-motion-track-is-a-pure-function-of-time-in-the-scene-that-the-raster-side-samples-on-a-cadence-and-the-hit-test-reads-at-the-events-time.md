@@ -159,11 +159,11 @@ retired with it, and a patch that replaces the layer replaces the track.
 `RenderTransform::set_track` states a track from the render tree. A change of track on a layer
 that stays is `COMPOSITED_LAYER_UPDATE`: the layer is patched and its subtree is not repainted.
 `RenderAnimatedTransform::set_track` states a `ValueTrack`, the motion of the animated value in its
-own units, which takes the animation's place until it settles, and `RenderAnimatedOpacity::set_track`
-the motion of an alpha in the same way (`PaintEffects::fade`). `RenderAnimatedBlur::set_track` states
+own units, which takes the animation's place until it settles, and `RenderAnimatedOpacity::with_track`
+the motion of an alpha in the same way (`PaintEffects::fade`). `RenderAnimatedBlur::with_track` states
 the one of a blur (`PaintFilter::image`),
-and `RenderAnimatedBackdropBlur::set_track` the one of the glass it paints (`PaintContext::with_backdrop_filter`), a fragment scope, so
-it is stated and settled by a paint of the boundary. `RenderAnimatedClip::set_track` states the one of the sides
+and `RenderAnimatedBackdropBlur::with_track` the one of the glass it paints (`PaintContext::with_backdrop_filter`), a fragment scope, so
+it is stated and settled by a paint of the boundary. `RenderAnimatedClip::with_track` states the one of the sides
 and corners of its clip (`PaintClip`). A hit meets the shape at rest, whatever its time: the event's time moves what a track carries, and a
 clip carries nothing.
 
