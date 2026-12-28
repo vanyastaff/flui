@@ -1160,12 +1160,12 @@ its anchor: update the links and the `GapId` slug in the same pull request.
   - a capture that `RecoveryScope::capture_classified` takes as a bare box (`flui-interaction`'s gesture-arena recovery).
 - The entry closes when each of them holds a `CaughtPanic` (or a `FirstPanic`) from its catch to its report, and `rg 'into_payload\(\)' crates packages --type rust` finds no production site whose payload is resumed or reported afterwards.
 
-### Whether a public struct of the render crates may gain a field is not decided
+### Not every published crate says whether its structs may gain a field
 
 > **Environments:** all · **Who it hurts:** An application that builds such a struct by a literal or names all its fields in a pattern, at the release that adds a field · **Parity:** none (API stability)
 
-- A public enum is `#[non_exhaustive]` unless its closure is stated ([ADR-0329](adr/ADR-0329-a-public-enum-is-open-unless-its-closure-is-a-decision.md)). No rule says the same of a public struct whose fields are all public, which an application can build by a literal and match field by field. In `flui-painting`, `flui-layer`, `flui-rendering` and `flui-engine` some such structs are `#[non_exhaustive]` (`TextDecoration`, `Card3d`, `SceneSnapshot`, `PaintEffects`, `flui_rendering::testing::FrameReport`, `SlotConfig`, `ExternalTextureDescriptor`) and others are not and state no reason (`TextSpan`, `BoxConstraints`, `SliverConstraints`, `BoxParentData`, `ScenePublication`), so once 0.1.0 is published a field added to one of the second kind is a breaking change.
-- The entry closes when an ADR states the rule for structs and each such struct of the four crates is `#[non_exhaustive]` or states why it is closed: a value an application writes field by field (a style, a set of constraints) may keep its literal, and a report or a descriptor that can gain a field is `#[non_exhaustive]` with a constructor.
+- A public struct with only public fields is `#[non_exhaustive]` unless its fields are its definition ([ADR-0556](adr/ADR-0556-a-public-struct-is-open-unless-its-fields-are-its-definition.md)), and `clippy::exhaustive_structs` holds it in `flui-painting`, `flui-layer`, `flui-rendering` and `flui-engine`. The lint is not on in the other published crates, and it reports structs there that are neither open nor say why not: `flui-foundation`, `flui-protocol`, `flui-platform`, `flui-native`, `flui-objects`, `flui-view`, `flui-widgets`, `flui-driver`, `flui-semantics`, `flui-interaction`, `flui-animation`, `flui-scheduler`, `flui-runtime`, `flui-app`, `flui-system`, `flui-testing`, `flui-material`, `flui-cupertino` and `flui-devtools`. Once 0.1.0 is published, a field added to one of them is a breaking change.
+- The entry closes when each of them carries the lint and the line moves to `[workspace.lints.clippy]`.
 
 ### Only Win32 says when the user places a window, and not for every placement
 

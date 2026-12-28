@@ -387,10 +387,7 @@ mod tests {
         is_cut: false,
         track_time: TrackTime::REST,
     };
-    const SURFACE: SurfaceKey = SurfaceKey {
-        size: (64, 64),
-        generation: SurfaceGeneration::ZERO,
-    };
+    const SURFACE: SurfaceKey = SurfaceKey::new((64, 64), SurfaceGeneration::ZERO);
 
     /// A scene of one list for each owner, each of a version of its own.
     fn lists(

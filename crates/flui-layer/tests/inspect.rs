@@ -391,10 +391,7 @@ fn one(layer: Layer) -> SnapshotNode {
     entry.clone()
 }
 
-const SURFACE: SurfaceKey = SurfaceKey {
-    size: (800, 600),
-    generation: flui_foundation::SurfaceGeneration::ZERO,
-};
+const SURFACE: SurfaceKey = SurfaceKey::new((800, 600), flui_foundation::SurfaceGeneration::ZERO);
 
 /// The test walkers read every layer of their kind in pre-order: each opacity's alpha, nested
 /// and sibling, and how many pictures the tree holds.

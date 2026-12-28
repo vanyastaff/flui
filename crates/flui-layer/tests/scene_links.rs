@@ -19,10 +19,7 @@ use flui_painting::paint::Clip;
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, paint::Paint};
 
-const SURFACE: SurfaceKey = SurfaceKey {
-    size: (800, 600),
-    generation: flui_foundation::SurfaceGeneration::ZERO,
-};
+const SURFACE: SurfaceKey = SurfaceKey::new((800, 600), flui_foundation::SurfaceGeneration::ZERO);
 
 struct Rng(u64);
 

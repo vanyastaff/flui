@@ -299,12 +299,9 @@ fn a_resting_colour_glyph_is_culled_by_the_box_its_image_lies_in() {
     let texels = [strike(72, (3, -2)), strike(160, (-5, 4))];
     let strikes: Vec<SbixStrike<'_>> = texels
         .iter()
-        .map(|(ppem, origin, rgba)| SbixStrike {
-            ppem: *ppem,
-            width: u32::from(*ppem),
-            height: u32::from(*ppem),
-            origin: *origin,
-            rgba,
+        .map(|(ppem, origin, rgba)| {
+            let side = u32::from(*ppem);
+            SbixStrike::new(*ppem, side, side, rgba).with_origin(*origin)
         })
         .collect();
     let colr = |size: f64| {

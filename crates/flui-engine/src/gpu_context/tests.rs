@@ -158,10 +158,10 @@ fn chunk_scene(canvas: Canvas) -> Scene {
         });
     }
     owner
-        .apply(flui_layer::SurfaceKey {
-            size: (32, 32),
-            generation: SurfaceGeneration::ZERO,
-        })
+        .apply(flui_layer::SurfaceKey::new(
+            (32, 32),
+            SurfaceGeneration::ZERO,
+        ))
         .expect("the scene applies");
     Scene::from_version(owner.current().clone())
 }

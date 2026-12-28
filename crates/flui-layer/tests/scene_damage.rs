@@ -25,10 +25,7 @@ use flui_painting::{Canvas, paint::Paint};
 
 use crate::scene_cull::{address, subtree_meets};
 
-pub(crate) const SURFACE: SurfaceKey = SurfaceKey {
-    size: (800, 600),
-    generation: SurfaceGeneration::ZERO,
-};
+pub(crate) const SURFACE: SurfaceKey = SurfaceKey::new((800, 600), SurfaceGeneration::ZERO);
 
 fn paint(rect: Rect<f64>) -> flui_painting::DisplayList {
     let mut canvas = Canvas::new();

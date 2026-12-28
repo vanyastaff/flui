@@ -29,10 +29,7 @@ mod scrolled_lists;
 mod work_counts;
 
 const SIDE: u32 = 128;
-const SURFACE: SurfaceKey = SurfaceKey {
-    size: (SIDE, SIDE),
-    generation: flui_foundation::SurfaceGeneration::ZERO,
-};
+const SURFACE: SurfaceKey = SurfaceKey::new((SIDE, SIDE), flui_foundation::SurfaceGeneration::ZERO);
 
 const WHITE: [u8; 4] = [255, 255, 255, 255];
 const RED: [u8; 4] = [255, 0, 0, 255];
