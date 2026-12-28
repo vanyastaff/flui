@@ -105,11 +105,16 @@ impl Portion {
                     let Some(group) = NonZeroUsize::new(held.min(*left)) else {
                         return true;
                     };
-                    *left -= group.get();
                     group
                 }
             };
-            if free(group) == 0 {
+            let freed = free(group);
+            if over.is_none()
+                && let Self::Values(left) = self
+            {
+                *left = left.saturating_sub(freed);
+            }
+            if freed == 0 {
                 // The tree is on loan further up the stack.
                 return true;
             }

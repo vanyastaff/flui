@@ -574,6 +574,35 @@ fn a_runtime_on_the_stack_is_owed_the_owners_turn() {
     teardown_platform_ui_runtime();
 }
 
+/// What a loop planned to free, on its clock, and how much at a time end with it: the thread's
+/// next loop starts with nothing planned and the default budget.
+#[cfg(not(target_os = "ios"))]
+fn the_end_of_a_loop_forgets_its_next_freeing_and_its_budget() {
+    use flui_runtime::ui_runtime::FreeBudget;
+
+    let clear = OwnerHostClearGuard::arm();
+    let platform: Box<dyn flui_native::Platform> =
+        Box::new(flui_native::testing::HeadlessPlatform::new());
+    platform
+        .run_raising(crate::app::runner::app_handler(|owner| {
+            install_owner_platform(owner);
+            APP_RUNTIME.with(|slot| {
+                let state = slot.borrow();
+                let behind_input = crate::app::runner::NextFreeing::BehindInput;
+                (state.freeing_turn).plan(web_time::Instant::now(), behind_input);
+                state.free_budget.set(FreeBudget::EVERYTHING);
+            });
+            Ok(())
+        }))
+        .expect("headless run");
+    drop(clear);
+    APP_RUNTIME.with(|slot| {
+        let state = slot.borrow();
+        assert_eq!(state.freeing_turn.next(), None);
+        assert_eq!(state.free_budget.get(), FreeBudget::default());
+    });
+}
+
 #[cfg(not(target_os = "ios"))]
 fn explicit_platform_quit_detaches_every_installed_ui_runtime() {
     let _clear = OwnerHostClearGuard::arm();
@@ -3327,6 +3356,11 @@ fn owner_dispatch_matrix() {
             (
                 "what_waits_while_a_runtime_is_on_the_stack_is_freed_once_it_returns",
                 what_waits_while_a_runtime_is_on_the_stack_is_freed_once_it_returns as fn(),
+            ),
+            #[cfg(not(target_os = "ios"))]
+            (
+                "the_end_of_a_loop_forgets_its_next_freeing_and_its_budget",
+                the_end_of_a_loop_forgets_its_next_freeing_and_its_budget as fn(),
             ),
             #[cfg(not(target_os = "ios"))]
             (

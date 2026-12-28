@@ -2051,6 +2051,9 @@ impl Drop for OwnerHostClearGuard {
             if runtime.owner_install_generation == self.expected_generation {
                 // The thread's next loop may run on another clock.
                 runtime.background_pace = super::BackgroundPace::default();
+                runtime.freeing_turn = super::FreeingTurn::default();
+                // Nor under another budget (`HeadlessRun`).
+                runtime.free_budget = std::cell::Cell::default();
                 (
                     runtime.owner_platform.take(),
                     runtime.owner_turn_wake.take(),
