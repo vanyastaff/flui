@@ -198,7 +198,7 @@ A pipeline set on a pass therefore has that pass's count, and a draw cannot be k
 The families split into two closed sets:
 
 - Built at both counts: the pipelines a segment's runs bind, one per `DrawRun` kind (`Rect`,
-  `EllipticalRect`, `Circle`, `Arc`, `Shadow`, the three gradients and their meshes, `Tess`,
+  `EllipticalRect`, `Arc`, `Shadow`, the three gradients and their meshes, `Tess`,
   `ResidentMesh`, `CachedImage`, `ExternalImage`, `Glyph`, `GradientGlyph`) under the modes each kind is
   drawn in directly.
 - Built at `Four` only, the seeding draw and the empty draw of §3. At `One` only, every other family: the early-Z

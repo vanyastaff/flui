@@ -1,8 +1,7 @@
 // Shared analytic 2D signed-distance fields, outward normals, and L2 screen-space AA.
 //
-// Prepended in `shaders.rs` to each clip (`CLIP_CARRIED` and its siblings) and to
-// `circle_compact_z.wgsl`, which takes none, so every shape and shadow
-// pipeline evaluates one canonical definition.
+// Prepended in `shaders.rs` to each clip (`CLIP_CARRIED` and its siblings), so every
+// shape and shadow pipeline evaluates one canonical definition.
 
 const RECT_FLAG_ALIASED: u32 = 1u;
 const RECT_FLAG_SUPERELLIPSE: u32 = 2u;
@@ -235,6 +234,14 @@ fn normalPixel(derivatives: ScreenDerivatives, normal: vec2<f32>) -> f32 {
     return length(vec2<f32>(dot(normal, derivatives.dx), dot(normal, derivatives.dy)));
 }
 
+/// Units of `p` per device pixel along each axis of `p`, the length of the screen gradient of
+/// each of its components.
+fn axisPixels(derivatives: ScreenDerivatives) -> vec2<f32> {
+    let dx = derivatives.dx;
+    let dy = derivatives.dy;
+    return vec2<f32>(length(vec2<f32>(dx.x, dy.x)), length(vec2<f32>(dx.y, dy.y)));
+}
+
 /// The smoothstep edge one device pixel (`pixel` local units) wide, centred
 /// on `dist = 0`: 1 inside, 0 outside.
 fn edgeCoverage(dist: f32, pixel: f32) -> f32 {
@@ -259,8 +266,6 @@ const CIRCLE_CORNER_CUT: f32 = 0.21460184;
 /// The part an `n = 4` corner of `sdRoundedSuperellipse` cuts away, over
 /// `r * r`: `1 - gamma(5/4)^2 / gamma(3/2)`.
 const SQUIRCLE_CORNER_CUT: f32 = 0.07296272;
-/// The area of the unit disc a circle instance draws in its unit coordinates.
-const UNIT_DISC_AREA: f32 = 3.14159265;
 
 /// How a shape centred at the origin of `p`, of half size `half` along `p`'s
 /// axes and of area `area` in `p`'s units, is drawn where it is thinner than
@@ -297,8 +302,7 @@ struct SubpixelShape {
 /// the ellipse inscribed in its box, whose device bounding box is narrower
 /// under a rotation. The edges `p.x = ±half.x` lie `2 * half.x / |grad p.x|`
 /// device pixels apart under any affine map, so the shape's own axes measure
-/// it whatever the rotation, skew or scale. A circle is the unit box of its
-/// unit coordinates; its grown axes make an ellipse. `derivatives` are
+/// it whatever the rotation, skew or scale. `derivatives` are
 /// `p`'s (`screenDerivatives`).
 fn subpixelShape(
     p: vec2<f32>,
@@ -309,7 +313,7 @@ fn subpixelShape(
 ) -> SubpixelShape {
     let jx = derivatives.dx;
     let jy = derivatives.dy;
-    let pixel = vec2<f32>(length(vec2<f32>(jx.x, jy.x)), length(vec2<f32>(jx.y, jy.y)));
+    let pixel = axisPixels(derivatives);
     var shape: SubpixelShape;
     shape.grown = max(half, 0.5 * pixel);
     let ratio = half / max(shape.grown, vec2<f32>(1e-30));
@@ -385,16 +389,77 @@ fn bandCoverage(d: f32, width: f32, derivatives: ScreenDerivatives, normal: vec2
     return edgeCoverage(ink, pixel) * select(1.0, width / drawn, band);
 }
 
-/// Coverage at `unit` of the unit circle a circle instance draws: `d` is
-/// `|unit| - 1`, the exact distance in unit space, and the L2 screen gradient
-/// of `d` sets the edge one device pixel wide under any affine map. Where the
-/// oval is thinner than a device pixel it is drawn as `subpixelShape`
-/// describes; its grown axes make an ellipse in unit space.
-fn ovalCoverage(unit: vec2<f32>) -> f32 {
-    let shape = subpixelShape(unit, screenDerivatives(unit), vec2<f32>(1.0), UNIT_DISC_AREA, true);
-    let d = length(unit / shape.grown) - 1.0;
-    let aa = max(length(vec2<f32>(dpdx(d), dpdy(d))) * 0.5, 1e-6);
-    return subpixelCoverage(shape, 1.0 - smoothstep(-aa, aa, d));
+/// Coverage at `p` of the circle inscribed in the square of half size `half`, an ellipse under
+/// the map an oval is drawn with (`RectInstance::disc`).
+///
+/// The field of an ellipse a pixel or less across says little of how thick it is there: along
+/// its long axis the field's gradient points to the far ends. Such a one is drawn by the chords
+/// across its thin axis, averaged over the pixel's length along the other, so a tip between two
+/// pixel centres is counted. The averaged chord is a span, and one thinner than a pixel is a
+/// pixel wide at the share of its thickness, as a band is (`bandCoverage`). The two blend as the
+/// ellipse grows from one pixel across to two.
+fn discCoverage(p: vec2<f32>, derivatives: ScreenDerivatives, half: vec2<f32>) -> f32 {
+    let shape = subpixelShape(p, derivatives, half, roundedBoxArea(half, half.xxxx, false), true);
+    let pixel = max(axisPixels(derivatives), vec2<f32>(1e-30));
+    let place = p / pixel;
+    let across = 2.0 * half / pixel;
+    let is_flat = across.y < across.x;
+    let thickness = min(across.x, across.y);
+    let long_half = 0.5 * max(max(across.x, across.y), 1e-20);
+    let chord = thickness * meanDiscChord(
+        select(place.y, place.x, is_flat) / long_half,
+        0.5 / long_half,
+    );
+    let drawn = max(chord, 1.0);
+    let by_chord = edgeCoverage(abs(select(place.x, place.y, is_flat)) - 0.5 * drawn, 1.0) * chord / drawn;
+    let normal = p / max(length(p), 1e-20);
+    let by_field = sdfToAlpha(length(p) - half.x, derivatives, normal);
+    let coverage = mix(by_field, by_chord, clamp(2.0 - thickness, 0.0, 1.0));
+    return mix(coverage, shape.point_coverage, shape.point_weight);
+}
+
+/// The mean of `sqrt(1 - x * x)`, the half chord of the unit circle and zero past it, over the
+/// span of half length `reach` about `at`.
+///
+/// The angle between the span's ends comes from their cross and dot products: the difference of
+/// two arcsines loses a short span to rounding. A span is held to a thousandth of the radius for
+/// the same reason, which an ellipse some thousand pixels long does not show.
+fn meanDiscChord(at: f32, reach: f32) -> f32 {
+    let span = max(reach, 1e-3);
+    let a = clamp(at - span, -1.0, 1.0);
+    let b = clamp(at + span, -1.0, 1.0);
+    let at_a = sqrt(max(1.0 - a * a, 0.0));
+    let at_b = sqrt(max(1.0 - b * b, 0.0));
+    let angle = atan2(b * at_a - a * at_b, at_a * at_b + a * b);
+    return max(angle + b * at_b - a * at_a, 0.0) / (4.0 * span);
+}
+
+/// Coverage at `p` of the box of half size `half` whose corners are circles of the radii `r`,
+/// or for a positive `width` of the concentric band that wide inside it (`bandCoverage`). It
+/// takes no derivative, `p`'s are `derivatives`, so a shader may evaluate it after its clip.
+///
+/// A fill thinner than a device pixel covers its area (`subpixelShape`). A band's box is
+/// admitted by the recorder only when its two sides stay apart (`bands::band_sides_stay_apart`)
+/// and keeps its size.
+fn roundedBoxCoverage(
+    p: vec2<f32>,
+    derivatives: ScreenDerivatives,
+    half: vec2<f32>,
+    r: vec4<f32>,
+    width: f32,
+) -> f32 {
+    if (width > 0.0) {
+        let dist = sdRoundedBox(p, half, r);
+        return bandCoverage(dist, width, derivatives, sdRoundedBoxNormal(p, half, r));
+    }
+    // Radii that reach the middle of both sides leave a circle.
+    if (all(r >= vec4<f32>(max(half.x, half.y)))) {
+        return discCoverage(p, derivatives, half);
+    }
+    let shape = subpixelShape(p, derivatives, half, roundedBoxArea(half, r, false), false);
+    let dist = sdRoundedBox(p, shape.grown, r);
+    let normal = sdRoundedBoxNormal(p, shape.grown, r);
+    return subpixelCoverage(shape, sdfToAlpha(dist, derivatives, normal));
 }
 
 /// Coverage at `p` of the box of half size `half` whose corners are the

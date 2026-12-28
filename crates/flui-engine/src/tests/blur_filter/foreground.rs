@@ -821,8 +821,8 @@ fn foreground_filter_viewport_crop_contract() {
             if c.name == "tiny_circle_large_scale" {
                 for pixels in [&small, &replay_small] {
                     assert!(
-                        pixels[(24 * 32 + 24) * 4] < 254,
-                        "source support must include the shader's clamped circle radius"
+                        pixels[(24 * 32 + 24) * 4] == 255,
+                        "a circle of 2e-8 at a scale of 1e8 is two pixels in radius, far from here"
                     );
                 }
             }

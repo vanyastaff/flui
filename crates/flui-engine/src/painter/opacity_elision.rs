@@ -9,7 +9,7 @@ use flui_painting::paint::BlendMode;
 use crate::record::command_ir::{
     DrawItem, DrawRun, DrawSegment, GroupClip, LayerFilterChain, ScissorRect, ScissorRegion,
 };
-use crate::record::ink::{PixelBox, circle_bounds, sdf_box_bounds, transform_quad_aabb};
+use crate::record::ink::{PixelBox, sdf_box_bounds, transform_quad_aabb};
 
 fn items_recording_ok(items: &[DrawItem]) -> bool {
     items.iter().all(|item| match item {
@@ -111,13 +111,13 @@ pub(super) fn try_elide_opacity_segment(
     if !segment.runs.iter().all(|r| {
         matches!(
             r.kind,
-            DrawRun::Rect(_) | DrawRun::Circle(_) | DrawRun::Glyph(_) | DrawRun::GradientGlyph(_)
+            DrawRun::Rect(_) | DrawRun::Glyph(_) | DrawRun::GradientGlyph(_)
         )
     }) {
         return false;
     }
 
-    let total = segment.rect_batch.len() + segment.circle_batch.len() + segment.glyph_batch.len();
+    let total = segment.rect_batch.len() + segment.glyph_batch.len();
     if total == 0 {
         return true;
     }
@@ -178,20 +178,6 @@ pub(super) fn try_elide_opacity_segment(
         }
     }
 
-    for inst in &segment.circle_batch.instances {
-        let Some((raw_aabb, ink_aabb)) = circle_bounds(
-            inst.transform_translate,
-            inst.transform,
-            inst.center_radius[2],
-            true,
-        ) else {
-            return false;
-        };
-        if !push_checked(raw_aabb, ink_aabb) {
-            return false;
-        }
-    }
-
     for inst in &segment.glyph_batch.instances {
         let Some(raw_aabb) = transform_quad_aabb(
             inst.dst_rect,
@@ -219,15 +205,11 @@ pub(super) fn try_elide_opacity_segment(
     for inst in &mut segment.rect_batch.instances {
         inst.color[3] *= opacity;
     }
-    for inst in &mut segment.circle_batch.instances {
-        inst.color[3] *= opacity;
-    }
     for inst in &mut segment.glyph_batch.instances {
         inst.color[3] *= opacity;
     }
     if let Some(parent) = parent_scissor {
         clamp_scissors(&mut segment.rect_scissors, parent);
-        clamp_scissors(&mut segment.circle_scissors, parent);
         clamp_scissors(&mut segment.glyph_scissors, parent);
     }
     true
@@ -296,11 +278,10 @@ mod tests {
                 _ => None,
             })
             .expect("reintegrated segment must be present");
-        assert_eq!(segment.rect_batch.len(), 1);
-        assert_eq!(segment.circle_batch.len(), 1);
+        assert_eq!(segment.rect_batch.len(), 2);
         assert_eq!(segment.glyph_batch.len(), 1);
         assert!((segment.rect_batch.instances[0].color[3] - 0.5).abs() < 1e-5);
-        assert!((segment.circle_batch.instances[0].color[3] - (200.0 / 255.0) * 0.5).abs() < 1e-4);
+        assert!((segment.rect_batch.instances[1].color[3] - (200.0 / 255.0) * 0.5).abs() < 1e-4);
         assert!((segment.glyph_batch.instances[0].color[3] - 0.4).abs() < 1e-5);
     }
 

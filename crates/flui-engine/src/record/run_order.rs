@@ -40,7 +40,7 @@ const BLOCK: usize = 16;
 const MAX_BLOCKS: usize = 64;
 
 /// How many kinds of run there are ([`kind_index`]).
-const KINDS: usize = 15;
+const KINDS: usize = 14;
 
 /// A run already in its place.
 #[derive(Clone, Copy, Debug)]
@@ -288,19 +288,18 @@ const fn kind_index(run: &DrawRun) -> usize {
     match run {
         DrawRun::Rect(_) => 0,
         DrawRun::EllipticalRect(_) => 1,
-        DrawRun::Circle(_) => 2,
-        DrawRun::Arc(_) => 3,
-        DrawRun::Shadow(_) => 4,
-        DrawRun::LinearGradient(_) => 5,
-        DrawRun::RadialGradient(_) => 6,
-        DrawRun::SweepGradient(_) => 7,
-        DrawRun::Tess(_) => 8,
-        DrawRun::ResidentMesh(_) => 9,
-        DrawRun::CachedImage(_) => 10,
-        DrawRun::ExternalImage(_) => 11,
-        DrawRun::Glyph(_) | DrawRun::GradientGlyph(_) => 12,
-        DrawRun::PathTiles(_) => 13,
-        DrawRun::ShaderFill(_) => 14,
+        DrawRun::Arc(_) => 2,
+        DrawRun::Shadow(_) => 3,
+        DrawRun::LinearGradient(_) => 4,
+        DrawRun::RadialGradient(_) => 5,
+        DrawRun::SweepGradient(_) => 6,
+        DrawRun::Tess(_) => 7,
+        DrawRun::ResidentMesh(_) => 8,
+        DrawRun::CachedImage(_) => 9,
+        DrawRun::ExternalImage(_) => 10,
+        DrawRun::Glyph(_) | DrawRun::GradientGlyph(_) => 11,
+        DrawRun::PathTiles(_) => 12,
+        DrawRun::ShaderFill(_) => 13,
     }
 }
 
@@ -329,7 +328,6 @@ fn joins(segment: &DrawSegment, run: &DrawRun) -> bool {
             .all(|fill| fill.blend == BlendMode::SrcOver && !fill.is_mask()),
         DrawRun::Rect(_)
         | DrawRun::EllipticalRect(_)
-        | DrawRun::Circle(_)
         | DrawRun::Arc(_)
         | DrawRun::Shadow(_)
         | DrawRun::ExternalImage(_)
@@ -386,7 +384,7 @@ mod tests {
                 ScissorRect, TessEdges, TessellatedBatch,
             },
             ink::PixelBox,
-            instancing::{CircleInstance, GlyphInstance, GlyphPage, GlyphPageKind},
+            instancing::{GlyphInstance, GlyphPage, GlyphPageKind, RectInstance},
             pixel_shift::PixelOrigin,
             vertex::Vertex,
         },
@@ -456,18 +454,17 @@ mod tests {
                 DrawRun::Glyph(segment.glyph_batch.len() - 1..segment.glyph_batch.len())
             }
             Draw::Circle(_) => {
-                let radius = width.min(height) / 2.0;
-                let centre = Point::new(f64::from(x + radius), f64::from(y + radius));
-                let circle = CircleInstance::new(centre, radius, Color::WHITE, [1.0; 2]);
-                let _ = segment
-                    .circle_batch
-                    .add_budgeted(&mut segment.budget, circle);
+                let radius = f64::from(width.min(height)) / 2.0;
+                let centre = [f64::from(x) + radius, f64::from(y) + radius];
+                let circle = RectInstance::disc([radius, 0.0, 0.0, radius], centre, Color::WHITE)
+                    .expect("a circle on whole pixels packs");
+                let _ = segment.rect_batch.add_budgeted(&mut segment.budget, circle);
                 DrawSegment::push_scissor_region(
                     &mut segment.budget,
-                    &mut segment.circle_scissors,
+                    &mut segment.rect_scissors,
                     scissor,
                 );
-                DrawRun::Circle(segment.circle_batch.len() - 1..segment.circle_batch.len())
+                DrawRun::Rect(segment.rect_batch.len() - 1..segment.rect_batch.len())
             }
             Draw::Path(_) | Draw::PathUnder(_) => {
                 let area = [x, y, width, height];
@@ -498,7 +495,7 @@ mod tests {
             .iter()
             .flat_map(|run| match &run.kind {
                 DrawRun::Glyph(range) => glyphs[range.clone()].to_vec(),
-                DrawRun::Circle(range) => circles[range.clone()].to_vec(),
+                DrawRun::Rect(range) => circles[range.clone()].to_vec(),
                 other => panic!("no test draw records {other:?}"),
             })
             .collect()
@@ -622,7 +619,7 @@ mod tests {
         for draw in draws {
             record(&mut segment, draw, None);
         }
-        segment.circle_batch.instances[0].transform_translate[0] = f32::NAN;
+        segment.rect_batch.instances[0].transform_translate[0] = f32::NAN;
         RunOrder::default().join(&mut segment);
         assert_eq!(segment.runs.len(), 3);
     }

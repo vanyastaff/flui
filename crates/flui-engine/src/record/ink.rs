@@ -296,18 +296,15 @@ pub(crate) fn sdf_box_bounds(
         .then_some((raw, padded))
 }
 
-/// Unpadded geometric ellipse AABB and conservative rasterized ink AABB of an
-/// SDF circle (`subpixel_grow = true`, `circle_instanced.wgsl`) or pie-slice
-/// arc (`subpixel_grow = false`, `arc_instanced.wgsl`).
+/// Unpadded geometric ellipse AABB and conservative rasterized ink AABB of a
+/// pie-slice arc (`arc_instanced.wgsl`).
 ///
-/// Conformal transforms keep Euclidean rotation invariance (including
-/// `subpixelShape` axis growth when thinner than a device pixel); sheared or
+/// Conformal transforms keep Euclidean rotation invariance; sheared or
 /// anisotropic transforms fall back to the exact expanded vertex quad.
-pub(crate) fn circle_bounds(
+pub(crate) fn arc_bounds(
     center: [f32; 2],
     transform: [f32; 4],
     radius: f32,
-    subpixel_grow: bool,
 ) -> Option<([f32; 4], [f32; 4])> {
     let raw = transformed_circle_aabb(center, transform, radius)?;
     let r_safe = radius.abs().max(1e-6);
@@ -326,16 +323,8 @@ pub(crate) fn circle_bounds(
         && (m00 * m01 + m10 * m11).abs() <= 1e-4 * (col0_len * col1_len)
         && (col0_len - col1_len).abs() <= 1e-4 * col0_len.max(col1_len);
     let (rx, ry) = if conformal {
-        let (r_gx, r_gy) = if subpixel_grow {
-            (
-                r_safe.max(0.5 * col1_len / det),
-                r_safe.max(0.5 * col0_len / det),
-            )
-        } else {
-            (r_safe, r_safe)
-        };
-        let gx = (m00 * r_gx).hypot(m01 * r_gy) + 1.01;
-        let gy = (m10 * r_gx).hypot(m11 * r_gy) + 1.01;
+        let gx = (m00 * r_safe).hypot(m01 * r_safe) + 1.01;
+        let gy = (m10 * r_safe).hypot(m11 * r_safe) + 1.01;
         (gx.min(quad_rx), gy.min(quad_ry))
     } else {
         (quad_rx, quad_ry)
@@ -410,27 +399,13 @@ impl DrawSegment {
                     }
                 }
             }
-            DrawRun::Circle(range) => {
-                for (piece, region) in spans_within(&self.circle_scissors, range.clone()) {
-                    for circle in &self.circle_batch.instances[piece] {
-                        let boxes = circle_bounds(
-                            circle.transform_translate,
-                            circle.transform,
-                            circle.center_radius[2].max(1e-6),
-                            true,
-                        )?;
-                        visit(reach.of(boxes), region.scissor);
-                    }
-                }
-            }
             DrawRun::Arc(range) => {
                 for (piece, region) in spans_within(&self.arc_scissors, range.clone()) {
                     for arc in &self.arc_batch.instances[piece] {
-                        let boxes = circle_bounds(
+                        let boxes = arc_bounds(
                             arc.transform_translate,
                             arc.transform,
                             arc.center_radius[2],
-                            false,
                         )?;
                         visit(reach.of(boxes), region.scissor);
                     }
