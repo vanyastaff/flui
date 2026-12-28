@@ -25,7 +25,7 @@
 //! | `RenderContainer` | `harness_container_*` | yes | yes | yes | yes | yes |
 //! | `RenderLayoutBuilder` | `harness_layout_builder_*` | yes | — | — | yes | dry |
 //! | `RenderLimitedBox` | `harness_limited_box_*` | yes | — | — | yes | — |
-//! | `RenderOffstage` | `harness_offstage_*` | yes | yes | — | yes | — |
+//! | `RenderOffstage` | `harness_offstage_*`, `harness_sliver_offstage_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | no | yes | box and sliver, dropped correction |
 //! | `RenderOpacity` | `harness_opacity_*`, `harness_sliver_opacity_*`, `harness_static_opacity_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | box and sliver, queries, compositing, pass-through |
 //! | `RenderVisibility` | `harness_visibility_*` | yes | — | yes | yes | queries |
 //! | `RenderAnimatedOpacity` | `harness_animated_opacity_*`, `harness_sliver_animated_opacity_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | tick dirty-marking, track, both trees |
@@ -111,7 +111,6 @@
 //! | `RenderTreeSliver` | `harness_tree_sliver_*`, `harness_lazy_slivers_*`, `harness_a_lazy_sliver_*` | yes | yes | yes | yes | authored extents, reveals, roster edits, shown record |
 //! | `RenderSliverMainAxisGroup` | `harness_sliver_main_axis_group_*` | yes | — | — | yes | — |
 //! | `RenderSliverCrossAxisGroup` | `harness_sliver_cross_axis_group_*` | yes | yes | yes | — | axes, tracks |
-//! | `RenderSliverOffstage` | `harness_sliver_offstage_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | — | yes | pass-through, dropped correction |
 //! | `RenderSliverLayoutBuilder` | `harness_sliver_layout_builder_*`, `harness_sliver_constraints_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | no | yes | published constraints, pass-through |
 //! | `RenderSliverFractionalPadding` | `harness_sliver_fractional_padding_*` | yes | yes | no | yes | viewport fraction, refused fraction |
 //! | `RenderViewport` | `harness_viewport_*` | yes | — | — | yes | — |
@@ -433,7 +432,6 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderSliverList",
     "RenderSliverVariedExtentList",
     "RenderTreeSliver",
-    "RenderSliverOffstage",
     "RenderSliverLayoutBuilder",
     "RenderSliverFractionalPadding",
     "RenderViewport",
@@ -4714,7 +4712,7 @@ fn harness_limited_box_caps_unbounded_width_in_row() {
 
 fn harness_offstage_hidden_collapses_and_misses_hits() {
     let run = RenderTester::mount(
-        box_node(RenderOffstage::hidden())
+        box_node(Mounted::new(RenderOffstage::hidden()))
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
     )
     .with_constraints(loose(200.0))
@@ -4730,7 +4728,7 @@ fn harness_offstage_hidden_collapses_and_misses_hits() {
 /// An offstage subtree is dropped from the semantics walk. The
 /// node's own config is still built; only its descendants vanish.
 ///
-/// Red-check: delete `RenderOffstage::excludes_semantics_subtree`; the child's
+/// Red-check: leave the `offstage` hook out of `excludes_semantics_subtree`; the child's
 /// labelled semantics node reappears in the tree.
 fn harness_offstage_hidden_drops_its_semantics_subtree() {
     let annotated = || {
@@ -4740,10 +4738,11 @@ fn harness_offstage_hidden_drops_its_semantics_subtree() {
         .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0))))
     };
 
-    let hidden = RenderTester::mount(box_node(RenderOffstage::hidden()).child(annotated()))
-        .with_constraints(loose(200.0))
-        .with_semantics_enabled()
-        .run_to_semantics();
+    let hidden =
+        RenderTester::mount(box_node(Mounted::new(RenderOffstage::hidden())).child(annotated()))
+            .with_constraints(loose(200.0))
+            .with_semantics_enabled()
+            .run_to_semantics();
 
     let owner = hidden.semantics_owner().expect("semantics enabled");
     assert!(
@@ -4756,10 +4755,11 @@ fn harness_offstage_hidden_drops_its_semantics_subtree() {
 
     // Control: visible, the same child is announced — so the assertion above is
     // not vacuous.
-    let visible = RenderTester::mount(box_node(RenderOffstage::visible()).child(annotated()))
-        .with_constraints(loose(200.0))
-        .with_semantics_enabled()
-        .run_to_semantics();
+    let visible =
+        RenderTester::mount(box_node(Mounted::new(RenderOffstage::visible())).child(annotated()))
+            .with_constraints(loose(200.0))
+            .with_semantics_enabled()
+            .run_to_semantics();
 
     let owner = visible.semantics_owner().expect("semantics enabled");
     assert!(
@@ -5716,7 +5716,7 @@ fn harness_sliver_offstage_removes_hidden_semantics_and_stale_actions() {
     config.set_role(SemanticsRole::Button);
     config.add_action(SemanticsAction::Click, SemanticsActionHandler::new(|_| {}));
     let mut run = RenderTester::mount(viewport(
-        sliver_node(RenderSliverOffstage::hidden())
+        sliver_node(Mounted::new(RenderOffstage::hidden()))
             .label("offstage")
             .child(
                 sliver_node(RenderSliverToBoxAdapter::new()).child(
@@ -5735,11 +5735,7 @@ fn harness_sliver_offstage_removes_hidden_semantics_and_stale_actions() {
     let mut failures = Vec::new();
     for offstage in [true, false, true, false, true] {
         let id = run.id("offstage");
-        flui_rendering::testing::update_render_object::<RenderSliverOffstage>(
-            run.owner_mut(),
-            id,
-            |object| object.set_offstage(offstage),
-        );
+        configure(&mut run, id, RenderOffstage::new(offstage));
         run.pump();
         let owner = run.owner().semantics_owner().unwrap();
         let included = owner
@@ -7329,10 +7325,12 @@ fn harness_aligning_boxes_saturate_an_overflowing_dry_baseline() {
 
 fn harness_animated_decorated_box_tick_repaints_without_layout() {
     let controller = ticking_controller(100, 0.0);
-    let mut run = RenderTester::mount(box_node(RenderAnimatedDecoratedBox::new(tweened(
-        &controller,
-        BoxDecoration::with_color(Color::RED),
-        BoxDecoration::with_color(Color::BLUE),
+    let mut run = RenderTester::mount(box_node(Mounted::new(RenderAnimatedDecoratedBox::new(
+        Rc::new(tweened(
+            &controller,
+            BoxDecoration::with_color(Color::RED),
+            BoxDecoration::with_color(Color::BLUE),
+        )),
     ))))
     .with_size(Size::new(40.0, 40.0))
     .run_frame();
@@ -7375,9 +7373,11 @@ fn harness_animated_decorated_box_releases_proxy_after_tree_drop() {
         ),
         parent,
     )) as std::rc::Rc<dyn Animation<BoxDecoration>>);
-    let run = RenderTester::mount(box_node(RenderAnimatedDecoratedBox::new(decoration)))
-        .with_size(Size::new(40.0, 40.0))
-        .run_frame();
+    let run = RenderTester::mount(box_node(Mounted::new(RenderAnimatedDecoratedBox::new(
+        Rc::new(decoration),
+    ))))
+    .with_size(Size::new(40.0, 40.0))
+    .run_frame();
     assert!(
         weak.upgrade().is_some(),
         "the mounted node keeps its animation"
@@ -7608,7 +7608,7 @@ fn harness_shimmer_mask_masks_only_mid_sweep() {
     };
     let masked = |proxy| {
         RenderTester::mount(
-            box_node(RenderShimmerMask::new(proxy))
+            box_node(Mounted::new(RenderShimmerMask::new(Rc::new(proxy))))
                 .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
         )
         .with_constraints(loose(200.0))
@@ -11431,6 +11431,43 @@ fn harness_input_regions() {
     assert_eq!(run.owner().input_regions(), Vec::new());
 }
 
+/// A child kept offstage reports no input region, in either tree: a hidden caption button must not
+/// take the press of what is shown in its place.
+fn harness_offstage_reports_no_input_region() {
+    use flui_rendering::input_regions::{CaptionButton, InputRegion, InputRegionKind};
+    let close = InputRegionKind::CaptionButton(CaptionButton::Close);
+    let button = || {
+        box_node(Mounted::new(RenderInputRegion::new(close)))
+            .child(box_node(RenderColoredBox::red(100.0, 40.0)))
+    };
+    let regions = |root: TreeNode| {
+        RenderTester::mount(root)
+            .with_size(Size::new(100.0, 200.0))
+            .run_frame()
+            .owner()
+            .input_regions()
+    };
+    for (offstage, expected) in [
+        (true, vec![]),
+        (
+            false,
+            vec![InputRegion::new(
+                close,
+                Rect::from_ltrb(0.0, 0.0, 100.0, 40.0),
+            )],
+        ),
+    ] {
+        let in_boxes = box_node(RenderAlign::new(Alignment::TOP_LEFT))
+            .child(box_node(Mounted::new(RenderOffstage::new(offstage))).child(button()));
+        let in_slivers = viewport(
+            sliver_node(Mounted::new(RenderOffstage::new(offstage)))
+                .child(sliver_node(RenderSliverToBoxAdapter::new()).child(button())),
+        );
+        assert_eq!(regions(in_boxes), expected, "box, offstage={offstage}");
+        assert_eq!(regions(in_slivers), expected, "sliver, offstage={offstage}");
+    }
+}
+
 /// A viewport whose first sliver is on top paints its slivers last to first, and its
 /// regions come out in that order, so a region painted over another follows it; when the
 /// viewport turns to painting first to last, the regions turn with it.
@@ -12758,7 +12795,7 @@ fn harness_sliver_list_placement_displace_slides_an_item_home() {
 
 fn harness_sliver_offstage_hidden_reports_zero_geometry() {
     let run = RenderTester::mount(viewport(
-        sliver_node(RenderSliverOffstage::hidden())
+        sliver_node(Mounted::new(RenderOffstage::hidden()))
             .label("off")
             .child(fixed_extent_list(
                 30.0,
@@ -12769,11 +12806,7 @@ fn harness_sliver_offstage_hidden_reports_zero_geometry() {
     .run_layout();
 
     assert_eq!(run.sliver_geometry(run.id("off")).scroll_extent, 0.0);
-    assert_descendant_properties(
-        &run.render_snapshot(),
-        "RenderSliverOffstage",
-        &["offstage"],
-    );
+    assert_descendant_properties(&run.render_snapshot(), "RenderOffstage", &["offstage"]);
 }
 
 // An alpha=0 sliver must not emit an Opacity layer: alpha 0 → no layer
@@ -13897,7 +13930,7 @@ fn harness_theater_baselines_follow_only_onstage_children() {
 
 fn harness_offstage_and_layout_builder_forward_live_baselines() {
     for candidate in [
-        box_node(RenderOffstage::visible()),
+        box_node(Mounted::new(RenderOffstage::visible())),
         box_node(RenderLayoutBuilder::new(Rc::new(
             LayoutConstraintsCell::new(),
         ))),
@@ -19178,6 +19211,10 @@ fn family_visibility() {
             (
                 "offstage_hidden_collapses_and_misses_hits",
                 harness_offstage_hidden_collapses_and_misses_hits,
+            ),
+            (
+                "offstage_reports_no_input_region",
+                harness_offstage_reports_no_input_region,
             ),
             (
                 "visibility_keeps_child_geometry_while_hidden",

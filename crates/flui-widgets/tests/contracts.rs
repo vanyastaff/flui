@@ -1914,6 +1914,10 @@ fn transitions_follow_the_painted_transform() {
                 crate::transitions::swapping_the_animation_keeps_the_render_object,
             ),
             (
+                "a_decoration_transition_swaps_its_animation_in_place",
+                crate::transitions::swapping_the_decoration_keeps_the_render_object,
+            ),
+            (
                 "transition_unmounted_during_a_tick_marks_nothing",
                 crate::transitions::unmounted_transition_leaves_its_sibling_ticking,
             ),

@@ -602,11 +602,12 @@ change of the flag republishes semantics only when the visit changes
 (`harness_static_opacity_changes_report_their_exact_impact`).
 Nonzero opacity retains accessibility even
 when raster alpha rounds toward zero. Box opacity retains its independent
-pointer hit-testing contract. `RenderSliverOffstage` excludes the whole
-hidden subtree while retaining child layout. The assembled-tree and stale
+pointer hit-testing contract. `RenderOffstage`, in either tree, excludes the whole
+hidden subtree and its input regions while retaining child layout. The assembled-tree and stale
 action contracts are pinned by
 `harness_static_opacity_visibility_controls_semantics_and_actions` and
-`harness_sliver_offstage_removes_hidden_semantics_and_stale_actions`.
+`harness_sliver_offstage_removes_hidden_semantics_and_stale_actions`, the regions by
+`harness_offstage_reports_no_input_region`.
 
 `RenderVisibility` lays its child out even when hidden. Its child participates
 in semantics only when visible or explicitly retained with `maintain_semantics`.
@@ -856,12 +857,11 @@ distinguishing a stale retained transform from successful rasterization.
 factor, a stack rectangle) or a decoration would otherwise rebuild its child
 subtree each tick, as a rebuild-per-tick builder does.
 
-**Choice:** `RenderAnimatedAlign`, `RenderAnimatedInset` and
-`RenderAnimatedDecoratedBox` each own their proxy and a cached sample
-(`src/animation_sample.rs`): the listener reads the animation, publishes a
-changed, admitted value and marks layout (align, inset) or paint (decoration)
-on that node only. Frame walks read the cache; a non-finite layout sample is
-refused and the last one stays; the listener holds the proxy weakly.
+**Choice:** `RenderAnimatedDecoratedBox` holds its decoration in a `Tracked` field (ADR-0521 §6), whose
+change marks paint. `RenderAnimatedAlign` and `RenderAnimatedInset`, whose value changes layout, each
+own their proxy and a cached sample (`src/animation_sample.rs`): the listener reads the animation,
+publishes a changed, admitted value and marks layout on that node only. Frame walks read the cache; a
+non-finite sample is refused and the last one stays; the listener holds the proxy weakly.
 `RenderAnimatedAlign` delegates to a `RenderAlign` carrying the resolved
 configuration rather than duplicating its sizing rules. `RenderAnimatedInset`
 admits negative insets, which `RenderPadding` rejects, because a positioned

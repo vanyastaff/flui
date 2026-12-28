@@ -95,7 +95,6 @@ support = [
     "CrossFadeState",
     "DEFAULT_TREE_TOGGLE_DURATION",
     "DecodeJob",
-    "DecoratedBoxTransitionState",
     "DefaultFocusTraversalState",
     "DefaultScrollBehavior",
     "DefaultWidgetsLocalizations",
