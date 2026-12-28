@@ -60,6 +60,9 @@ pub(super) trait LaidOutText {
     fn caret(&self, position: TextPosition) -> Rect;
     /// One box per stretch of one direction of `range` on one line, in visual order.
     fn boxes(&self, range: Range<usize>) -> Vec<TextBox>;
+    /// The end of the text that is laid out: before the break after the last line kept, where lines
+    /// are dropped past it.
+    fn laid_end(&self) -> usize;
     /// The ranges an ellipsis stands for, in order.
     fn hidden(&self) -> impl Iterator<Item = Range<usize>>;
     /// The part of the text that is shown, where it is cut.
@@ -238,7 +241,7 @@ fn measure(text: &impl LaidOutText, place: &AnchoredText) -> Option<(Rect, Leade
 
 /// The bytes `range` marks: from grapheme to grapheme, without the line breaks at its ends, which
 /// draw nothing, and with an ellipsis that stands for some of it whole, as one character is. `None`
-/// where that leaves nothing the text shows.
+/// where that leaves nothing the text shows; blanks alone beside an ellipsis are nothing.
 fn shown_range(text: &impl LaidOutText, range: &Range<usize>) -> Option<Range<usize>> {
     let plain = text.text();
     let glyphs = |start: usize, end: usize| plain.get(start..end).unwrap_or_default();
@@ -254,12 +257,14 @@ fn shown_range(text: &impl LaidOutText, range: &Range<usize>) -> Option<Range<us
         if hidden.end <= marked.start || marked.end <= hidden.start {
             continue;
         }
-        shown |= glyphs(after, hidden.start).contains(|c| !is_line_break(c));
+        shown |= glyphs(after, hidden.start).contains(|c: char| !c.is_whitespace());
         after = hidden.end;
         start = start.min(hidden.start);
         end = end.max(hidden.end);
     }
-    shown |= glyphs(after, marked.end).contains(|c| !is_line_break(c));
+    let beside_hidden = after > marked.start;
+    shown |= glyphs(after, marked.end)
+        .contains(|c: char| !is_line_break(c) && !(beside_hidden && c.is_whitespace()));
     shown.then_some(start..end)
 }
 
@@ -267,10 +272,17 @@ fn shown_range(text: &impl LaidOutText, range: &Range<usize>) -> Option<Range<us
 /// affinity leans to, else of the one on its other side, else the paragraph's.
 fn end_at(text: &impl LaidOutText, position: TextPosition) -> TextBox {
     let plain = text.text();
-    let offset = grapheme_floor(plain, position.offset);
+    let asked = grapheme_floor(plain, position.offset);
+    let offset = asked.min(text.laid_end());
+    // Past the last line kept, a caret stands behind that line's last character.
+    let affinity = if offset < asked {
+        TextAffinity::Upstream
+    } else {
+        position.affinity
+    };
     let after = offset..next_grapheme_boundary(plain, offset);
     let before = previous_grapheme_boundary(plain, offset)..offset;
-    let beside = match position.affinity {
+    let beside = match affinity {
         TextAffinity::Downstream => [after, before],
         TextAffinity::Upstream => [before, after],
     };
@@ -279,7 +291,7 @@ fn end_at(text: &impl LaidOutText, position: TextPosition) -> TextBox {
         .filter(|range| !range.is_empty())
         .find_map(|range| text.boxes(range).first().map(|part| part.direction))
         .unwrap_or_else(|| text.direction());
-    TextBox::new(text.caret(TextPosition { offset, ..position }), direction)
+    TextBox::new(text.caret(TextPosition { offset, affinity }), direction)
 }
 
 /// The links the leaders are published under, in the order given.

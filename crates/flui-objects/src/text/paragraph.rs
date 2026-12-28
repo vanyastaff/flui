@@ -286,15 +286,20 @@ impl RenderParagraph {
     }
 
     fn paint_leaders(&self, ctx: &mut PaintContext<'_, Variable>) {
-        let within = self.keeps_within(ctx.size());
+        let size = ctx.size();
         self.interaction()
             .leaders
-            .paint(ctx, Offset::ZERO, || ShownText {
-                paragraph: self,
-                text: self.plain_text(),
-                lines: self.painter.line_metrics(),
-                within,
-            });
+            .paint(ctx, Offset::ZERO, || self.shown_text(size));
+    }
+
+    /// The laid-out text as a box of `size` shows it.
+    fn shown_text(&self, size: Size) -> ShownText<'_> {
+        ShownText {
+            painter: &self.painter,
+            text: self.plain_text(),
+            lines: self.painter.line_metrics(),
+            within: self.keeps_within(size),
+        }
     }
 
     /// The selected bytes that are highlighted, their ends on grapheme boundaries of the current
@@ -749,75 +754,7 @@ impl RenderParagraph {
     /// Before layout, as [`TextPainter::offset_for_caret`].
     #[must_use]
     pub fn shown_caret(&self, position: TextPosition, size: Size) -> Rect {
-        self.caret_on(
-            &self.painter.line_metrics(),
-            position,
-            self.keeps_within(size),
-        )
-    }
-
-    /// The caret of `position`, on one of `lines`, as [`shown_caret`](Self::shown_caret) answers
-    /// it in a paragraph that keeps `within` a box.
-    fn caret_on(&self, lines: &[LineMetrics], position: TextPosition, clip: Option<Rect>) -> Rect {
-        let caret = self.painter.offset_for_caret(position);
-        let Some(line) = line_of(lines, position) else {
-            return Rect::from_ltwh(caret.dx, caret.dy, 0.0, 0.0);
-        };
-        let whole = Rect::from_ltwh(caret.dx, caret.dy, 0.0, line.height);
-        let Some(clip) = clip else {
-            return whole;
-        };
-        let (top, bottom) = (
-            whole.top().max(clip.top()),
-            whole.bottom().min(clip.bottom()),
-        );
-        let x = caret.dx.clamp(clip.left(), clip.right());
-        if bottom - top <= ROUNDING
-            || (x != caret.dx && !self.shows_beside(line, position, x, caret.dx, &clip))
-        {
-            return whole;
-        }
-        Rect::from_ltrb(x, top, x, bottom)
-    }
-
-    /// Whether some of the character `position` is beside on `line` lies in `clip`, the one
-    /// [`shown_caret`](Self::shown_caret) names, and no other lies between the `side` of
-    /// the box and the `caret` past it: text of the other direction can put one there.
-    fn shows_beside(
-        &self,
-        line: &LineMetrics,
-        position: TextPosition,
-        side: f64,
-        caret: f64,
-        clip: &Rect,
-    ) -> bool {
-        let text = self.plain_text();
-        let (byte, ink_end) = (position.offset, line.end_excluding_whitespace);
-        if ink_end <= line.start_index {
-            return true;
-        }
-        let behind = position.affinity == TextAffinity::Upstream || byte >= ink_end;
-        let beside = if behind && byte > line.start_index {
-            let end = byte.min(ink_end);
-            text_boundaries::previous_grapheme_boundary(&text, end)..end
-        } else {
-            byte..text_boundaries::next_grapheme_boundary(&text, byte)
-        };
-        // An ellipsis is one character, whichever of those it hides is asked for.
-        let beside = self
-            .painter
-            .hidden_text()
-            .find(|hidden| hidden.start < beside.end && beside.start < hidden.end)
-            .unwrap_or(beside);
-        let any_across = |range: std::ops::Range<usize>, left: f64, right: f64| {
-            let boxes = self.painter.boxes_for_selection(range.start, range.end);
-            boxes.iter().any(|text_box| {
-                text_box.rect.right().min(right) - text_box.rect.left().max(left) > ROUNDING
-            })
-        };
-        let (left, right) = (side.min(caret), side.max(caret));
-        any_across(beside.start..beside.end, clip.left(), clip.right())
-            && !any_across(line.start_index..beside.start, left, right)
+        self.shown_text(size).shown_caret(position)
     }
 
     /// The position in the text nearest to `at`, a point in the paragraph's coordinates, as far as
@@ -971,12 +908,76 @@ impl Inspect for RenderParagraph {
     }
 }
 
-/// A laid-out paragraph as its box shows it, read once for all of its leaders.
+/// A laid-out paragraph as its box shows it.
 struct ShownText<'a> {
-    paragraph: &'a RenderParagraph,
+    painter: &'a TextPainter,
     text: Rc<str>,
     lines: Vec<LineMetrics>,
     within: Option<Rect>,
+}
+
+impl ShownText<'_> {
+    /// What [`RenderParagraph::shown_caret`] answers for `position`.
+    fn shown_caret(&self, position: TextPosition) -> Rect {
+        let caret = self.painter.offset_for_caret(position);
+        let Some(line) = line_of(&self.lines, position) else {
+            return Rect::from_ltwh(caret.dx, caret.dy, 0.0, 0.0);
+        };
+        let whole = Rect::from_ltwh(caret.dx, caret.dy, 0.0, line.height);
+        let Some(clip) = self.within else {
+            return whole;
+        };
+        let (top, bottom) = (
+            whole.top().max(clip.top()),
+            whole.bottom().min(clip.bottom()),
+        );
+        let x = caret.dx.clamp(clip.left(), clip.right());
+        if bottom - top <= ROUNDING
+            || (x != caret.dx && !self.shows_beside(line, position, x, caret.dx, &clip))
+        {
+            return whole;
+        }
+        Rect::from_ltrb(x, top, x, bottom)
+    }
+
+    /// Whether some of the character `position` is beside on `line` lies in `clip`, the one
+    /// [`shown_caret`](Self::shown_caret) names, and no other lies between the `side` of
+    /// the box and the `caret` past it: text of the other direction can put one there.
+    fn shows_beside(
+        &self,
+        line: &LineMetrics,
+        position: TextPosition,
+        side: f64,
+        caret: f64,
+        clip: &Rect,
+    ) -> bool {
+        let (byte, ink_end) = (position.offset, line.end_excluding_whitespace);
+        if ink_end <= line.start_index {
+            return true;
+        }
+        let behind = position.affinity == TextAffinity::Upstream || byte >= ink_end;
+        let beside = if behind && byte > line.start_index {
+            let end = byte.min(ink_end);
+            text_boundaries::previous_grapheme_boundary(&self.text, end)..end
+        } else {
+            byte..text_boundaries::next_grapheme_boundary(&self.text, byte)
+        };
+        // An ellipsis is one character, whichever of those it hides is asked for.
+        let beside = self
+            .painter
+            .hidden_text()
+            .find(|hidden| hidden.start < beside.end && beside.start < hidden.end)
+            .unwrap_or(beside);
+        let any_across = |range: std::ops::Range<usize>, left: f64, right: f64| {
+            let boxes = self.painter.boxes_for_selection(range.start, range.end);
+            boxes.iter().any(|text_box| {
+                text_box.rect.right().min(right) - text_box.rect.left().max(left) > ROUNDING
+            })
+        };
+        let (left, right) = (side.min(caret), side.max(caret));
+        any_across(beside.start..beside.end, clip.left(), clip.right())
+            && !any_across(line.start_index..beside.start, left, right)
+    }
 }
 
 impl LaidOutText for ShownText<'_> {
@@ -985,24 +986,28 @@ impl LaidOutText for ShownText<'_> {
     }
 
     fn direction(&self) -> TextDirection {
-        self.paragraph
-            .painter
-            .text_direction()
-            .unwrap_or(TextDirection::Ltr)
+        self.painter.text_direction().unwrap_or(TextDirection::Ltr)
     }
 
     fn caret(&self, position: TextPosition) -> Rect {
-        self.paragraph.caret_on(&self.lines, position, self.within)
+        self.shown_caret(position)
     }
 
     fn boxes(&self, range: std::ops::Range<usize>) -> Vec<TextBox> {
-        self.paragraph
-            .painter
-            .boxes_for_selection(range.start, range.end)
+        self.painter.boxes_for_selection(range.start, range.end)
+    }
+
+    fn laid_end(&self) -> usize {
+        let last = self.lines.last();
+        let kept = last.filter(|line| line.end_including_newline < self.text.len());
+        kept.map_or(self.text.len(), |line| {
+            let hidden = self.hidden().map(|hidden| hidden.end).last();
+            line.end_index.max(hidden.unwrap_or(0))
+        })
     }
 
     fn hidden(&self) -> impl Iterator<Item = std::ops::Range<usize>> {
-        self.paragraph.painter.hidden_text()
+        self.painter.hidden_text()
     }
 
     fn shown(&self) -> Option<Rect> {

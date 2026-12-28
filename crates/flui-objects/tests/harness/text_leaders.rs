@@ -198,6 +198,27 @@ pub(super) fn harness_paragraph_ends_a_range_by_the_direction_of_its_runs() {
         assert!(from, "{range:?} of {text:?} ends at {caret}");
     }
 
+    // Past the last line kept, the end stands behind that line's last character, in its run.
+    for (text, base, direction) in [("שלום\nabc", LTR, RTL), ("abc\nשלום", RTL, LTR)] {
+        let kept = RenderParagraph::new(TextSpan::new(text), base).with_max_lines(Some(1));
+        let place = AnchoredText::Range(0..text.len());
+        let (run, link) = with_place(kept, place, ROOMY);
+        let leader = leader(&run, link).expect("the first line is drawn");
+        let end = parts(&leader).end;
+        assert_eq!(end.direction, direction, "{text:?}");
+        let line = leader.bounds();
+        let side = if direction == RTL {
+            line.left()
+        } else {
+            line.right()
+        };
+        let at = placed(&leader, &end).left();
+        assert!(
+            (at - side).abs() < 0.01,
+            "{text:?} ends at {at}, not {side}"
+        );
+    }
+
     // A caret in a right-to-left text says so with no range beside it, and so does one in no text.
     for (text, at) in [(arabic, 0), (arabic, arabic.len()), ("", 0)] {
         let paragraph = RenderParagraph::new(TextSpan::new(text), RTL);
@@ -314,6 +335,33 @@ pub(super) fn harness_paragraph_publishes_what_its_box_shows_of_a_range() {
     let place = AnchoredText::Range(5..10);
     let (run, link) = with_place(lines.with_overflow(TextOverflow::Ellipsis), place, most);
     assert!(leader(&run, link).is_none(), "bbbb is behind the ellipsis");
+
+    // Blanks past the ellipsis are no glyph either.
+    let blank = paragraph("aaaa bbbb\n ").with_wrap(false);
+    let place = AnchoredText::Range(5..11);
+    let (run, link) = with_place(blank.with_overflow(TextOverflow::Ellipsis), place, most);
+    assert!(leader(&run, link).is_none(), "a blank line is no glyph");
+
+    // A range that starts behind an ellipsis and goes on after it starts before the ellipsis.
+    let lines = paragraph("aaaa bbbb\ncc").with_wrap(false);
+    let place = AnchoredText::Range(7..12);
+    let (run, link) = with_place(lines.with_overflow(TextOverflow::Ellipsis), place, most);
+    let hidden = of_paragraph(&run, |text| text.painter().hidden_text().next());
+    let hidden = hidden.expect("the first line ends in an ellipsis");
+    assert!(hidden.start < 7, "the range starts in it: {hidden:?}");
+    let ellipsis = glyphs(&run, hidden)[0].rect;
+    let at = leader(&run, link).expect("cc is shown");
+    let start = placed(&at, &parts(&at).start);
+    assert!((start.left() - ellipsis.left()).abs() < 0.01, "{start:?}");
+    let first = placed(&at, &parts(&at).fragments[0]);
+    assert_near(first, ellipsis, "the ellipsis whole");
+
+    // A word the side cuts to a rounding is not shown.
+    let sliver = glyphs(&whole, 6..10)[0].rect.left() + 0.001;
+    let clipped = paragraph(text)
+        .with_wrap(false)
+        .with_overflow(TextOverflow::Clip);
+    assert_eq!(widths(&led(clipped, Size::new(sliver, 200.0)))[1], None);
 
     let first_line = paragraph(text)
         .with_overflow(TextOverflow::Clip)

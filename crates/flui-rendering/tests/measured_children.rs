@@ -877,7 +877,7 @@ pub(crate) fn a_measure_stops_at_what_the_scene_reads() {
     let mut strips = Strips::default();
     let led = drawn(|ctx| {
         ctx.with_leader(LeaderLayer::new(LayerLink::new(), Size::ZERO), |ctx| {
-            ctx.paint_child(0)
+            ctx.paint_child(0);
         });
     })
     .child(strips.next());

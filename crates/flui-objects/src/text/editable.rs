@@ -907,6 +907,10 @@ impl LaidOutText for &RenderEditable {
         self.text.boxes_for_selection(range)
     }
 
+    fn laid_end(&self) -> usize {
+        self.plain_text().len()
+    }
+
     fn hidden(&self) -> impl Iterator<Item = Range<usize>> {
         std::iter::empty()
     }
