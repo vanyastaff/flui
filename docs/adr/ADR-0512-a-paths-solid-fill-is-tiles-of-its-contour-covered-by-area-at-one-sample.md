@@ -187,7 +187,7 @@ A path without anti-aliasing stays tiles in a frame ADR-0515 draws from triangle
 soften it (`PathGeometry::HardTiles`). A stroke of it thinner than a pixel would miss pixels at its own
 width, so it is drawn a pixel wide and as much fainter, by the rule ADR-0454 §5 has for triangles.
 
-A fill's batch is a `ResidentMeshBatch` whose `geometry` is `PathGeometry::Tiles`, in a run of its
+A fill's batch is a `ResidentMeshBatch` whose `geometry` is `PathGeometry::Tiles` or `HardTiles`, in a run of its
 own kind, `DrawRun::PathTiles`. That kind draws no tessellated edge
 (`DrawSegment::run_draws_tessellated_edges`), so it opens no four-sample pass, and a pass bounded
 to the rects of its edges (ADR-0482) draws the tiles at one sample over the target. In a pass that

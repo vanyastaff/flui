@@ -97,7 +97,11 @@ fn a_path_without_anti_aliasing_is_whole_pixels_whatever_its_frame_draws() {
                     1,
                 ),
             ] {
-                let what = format!("{fill_type:?}, {name}, {:?}", paint.shader.is_some());
+                let what = format!(
+                    "{fill_type:?}, {name}, gradient {}, shares edges {}",
+                    paint.shader.is_some(),
+                    paint.shares_edges
+                );
                 bench.painter.follow_fills(Some(route));
                 *bench.painter.edge_policy_mut() = crate::replay::edge_rects::EdgePolicy {
                     shape: crate::replay::edge_rects::EdgeShape::Whole,
