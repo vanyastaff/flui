@@ -251,6 +251,7 @@ impl<T: 'static> PageRoute<T> {
         if let Some(transitions) = transitions {
             modal = modal.transitions(transitions);
         }
+        modal.let_traversal_leave();
         Self { modal }
     }
 
