@@ -17,7 +17,6 @@ use flui_foundation::geometry::{Circle, DevicePixelRatio, Offset, Point, RRect, 
 use super::box_shadow_paint::{
     CastShape, circle_rrect, paint_inset_shadow, paint_outer_shadow, shadow_outset,
 };
-use super::circle_ring::circle_ring;
 use super::resolved_border::ResolvedSide;
 use crate::canvas::Canvas;
 
@@ -32,10 +31,6 @@ use crate::canvas::Canvas;
 /// static-misconfiguration notice, not a per-event diagnostic, so one notice
 /// in the process's lifetime is its useful frequency.
 static WARNED_CIRCLE_BORDER_RADIUS: AtomicBool = AtomicBool::new(false);
-
-/// Whether the "different side colours on a circle's border" warning was given (see
-/// `paint_circle_border` below), once for the reason of [`WARNED_CIRCLE_BORDER_RADIUS`].
-static WARNED_CIRCLE_BORDER_COLORS: AtomicBool = AtomicBool::new(false);
 
 /// Whether this call is the first to give the warning `given` records.
 ///
@@ -90,14 +85,10 @@ impl Silhouette {
         }
     }
 
-    /// The silhouette inside the band `border` paints, where an inset shadow is cast. A circle's
-    /// border of several colours paints no band ([`paint_circle_border`]).
+    /// The silhouette inside the band `border` paints, where an inset shadow is cast.
     fn padding_box(&self, rect: Rect<f64>, border: Option<&ResolvedBorder>) -> RRect {
         let outer = self.rrect(rect);
         match border {
-            Some(border) if matches!(self, Self::Circle(_)) && border.shared_color().is_none() => {
-                outer
-            }
             Some(border) => border.inner_edge(&outer),
             None => outer,
         }
@@ -325,13 +316,15 @@ impl BoxDecoration {
                     canvas.restore();
                 }
                 // The clip is fitted to the device grid with the fill of the same shape.
-                Silhouette::RRect(rrect) => {
+                Silhouette::RRect(rrect) if !rrect.is_rect() => {
                     canvas.save();
                     canvas.clip_rrect_with(*rrect, ClipOp::Intersect, Clip::AntiAlias);
                     paint_image_layers(canvas, rect, layers);
                     canvas.restore();
                 }
-                Silhouette::Rect => paint_image_layers(canvas, rect, layers),
+                Silhouette::RRect(_) | Silhouette::Rect => {
+                    paint_image_layers(canvas, rect, layers);
+                }
             }
         }
 
@@ -415,14 +408,8 @@ pub(super) fn fitted_rrect(rect: Rect<f64>, radius: BorderRadius) -> RRect {
 /// full disc in the border colour; a wider one would need a stroke centre of negative radius, and
 /// at zero it would paint a disc outside the fill, so it paints nothing.
 ///
-/// Sides of one colour and different widths are one ring, its hole the circle's box inset by
-/// each side's width with each corner's radii shrunk by the sides beside it: a path about the
-/// circle's centre, which stays where the fill is ([`circle_ring`]). A hole of no area leaves a
-/// full disc.
-///
-/// Sides of different colours are not painted: the per-side strips of [`paint_border`] would
-/// draw a square frame around a round fill. That warns once per process
-/// ([`WARNED_CIRCLE_BORDER_COLORS`]).
+/// Sides that differ are one [`BorderBand`] that stays where the fill is, off the device grid
+/// (ADR-0425 §4).
 fn paint_circle_border(canvas: &mut Canvas, circle: Circle<f64>, border: &ResolvedBorder) {
     if border.non_finite {
         canvas.refuse_non_finite_draw();
@@ -444,18 +431,9 @@ fn paint_circle_border(canvas: &mut Canvas, circle: Circle<f64>, border: &Resolv
         );
         return;
     }
-    let Some(color) = border.shared_color() else {
-        if first_to_warn(&WARNED_CIRCLE_BORDER_COLORS) {
-            tracing::warn!(
-                "a border of different side colours on a BoxShape::Circle is not painted \
-                 (this warn fires once per process)"
-            );
-        }
-        return;
-    };
-    let outside = border.sides().map(ResolvedSide::outside);
-    let inside = border.sides().map(ResolvedSide::inside);
-    canvas.draw_path(&circle_ring(circle, outside, inside), &Paint::fill(color));
+    let mut band = border.band(&circle_rrect(circle));
+    band.is_on_grid = false;
+    canvas.draw_border(band);
 }
 
 /// Resolves an alignment-relative [`Gradient`] into a pixel-space
@@ -571,9 +549,10 @@ fn paint_decoration_image(
 /// outer edge moved by the resolved width, a whole number of device pixels, so the engine fits
 /// the two edges of every band that many pixels apart. A uniform border, and one under a radius
 /// whose painted sides share one colour, is one ring (`draw_drrect`) between
-/// [`ResolvedBorder::outer_edge`] and [`ResolvedBorder::inner_edge`]. Any other border is
-/// four filled edge rectangles, and the radius is ignored on that path. `rrect`'s radii are already
-/// fitted ([`fitted_rrect`]).
+/// [`ResolvedBorder::outer_edge`] and [`ResolvedBorder::inner_edge`]. One whose sides differ in
+/// colour under a radius, or where two of them meet in a corner, is one [`BorderBand`]. The rest,
+/// straight sides that share no corner or their colour, are filled rectangles, the cheapest draw.
+/// `rrect`'s radii are already fitted ([`fitted_rrect`]).
 ///
 /// `pub(crate)`: also reused by `TableBorder::paint` for `TableBorder`'s outer edge, so the
 /// split is written once.
@@ -587,14 +566,21 @@ pub(crate) fn paint_border(
         canvas.refuse_non_finite_draw();
         return;
     }
+    if !border.sides().into_iter().any(ResolvedSide::paints) {
+        return;
+    }
+    let shape = rrect.unwrap_or_else(|| RRect::from_rect(rect));
     let one_ring = rrect.is_some() || border.uniform_side().is_some();
     if one_ring && let Some(color) = border.shared_color() {
-        let shape = rrect.unwrap_or_else(|| RRect::from_rect(rect));
         canvas.draw_drrect(
             border.outer_edge(&shape),
             border.inner_edge(&shape),
             &Paint::fill(color),
         );
+        return;
+    }
+    if !shape.is_rect() || border.has_joint() {
+        canvas.draw_border(border.band(&shape));
         return;
     }
     let [left, top, right, bottom] = border.sides();
@@ -604,7 +590,7 @@ pub(crate) fn paint_border(
         right.logical(),
         bottom.logical(),
     );
-    let rect = border.outer_edge(&RRect::from_rect(rect)).rect;
+    let rect = border.outer_edge(&shape).rect;
     let (x0, y0, x1, y1) = (rect.min.x, rect.min.y, rect.max.x, rect.max.y);
     if top.paints() {
         canvas.draw_rect(Rect::from_ltrb(x0, y0, x1, y0 + t), &Paint::fill(top.color));

@@ -81,6 +81,10 @@ const _: () = assert!(std::mem::size_of::<RectInstance>() == 84);
 /// [`EllipticalRectInstance::inner_insets`] cuts from it.
 pub(crate) const ELLIPTICAL_FLAG_RING: u32 = 4;
 
+/// Bit 4 of [`EllipticalRectInstance::shape_flags`]: each side of the band has a colour of its own.
+/// Bit 3 is the vertex stage's (`BOX_FLAG_MIDDLE`, `include/box_parts.wgsl`).
+pub(crate) const ELLIPTICAL_FLAG_SIDES: u32 = 16;
+
 const _: () = assert!(std::mem::size_of::<EllipticalRectInstance>() == 148);
 // Location 8 reads `clip_id` and `shape_flags` as one `Uint32x2`.
 const _: () = assert!(
@@ -389,19 +393,21 @@ pub(crate) struct EllipticalRectInstance {
     /// Index into the segment's `@group(2)` `clip_table` (`0` = unclipped).
     pub clip_id: u32,
 
-    /// [`RECT_FLAG_ALIASED`], [`ELLIPTICAL_FLAG_RING`] or zero.
+    /// [`RECT_FLAG_ALIASED`], [`ELLIPTICAL_FLAG_RING`], [`ELLIPTICAL_FLAG_SIDES`] or zero.
     pub shape_flags: u32,
 
     /// With [`ELLIPTICAL_FLAG_RING`], the hole: the box nested in `bounds` whose sides lie
-    /// `[left, top, right, bottom]` inside it, in the units of `bounds`.
+    /// `[left, top, right, bottom]` inside it, in the units of `bounds`. With
+    /// [`ELLIPTICAL_FLAG_SIDES`], the widths of the sides, hole or none.
     pub inner_insets: [f32; 4],
 
-    /// The horizontal semi-axis of each corner of the hole, in the order and units of
-    /// `radii_x`.
-    pub inner_radii_x: [f32; 4],
-
-    /// The vertical semi-axis of each corner of the hole.
-    pub inner_radii_y: [f32; 4],
+    /// The bits of the horizontal and of the vertical semi-axis of each corner of the hole, in the
+    /// order and units of `radii_x`.
+    ///
+    /// With [`ELLIPTICAL_FLAG_SIDES`], the colours of the left and the top side, then of the right
+    /// and the bottom one, each four half floats: the corners of that hole are the outer ones less
+    /// the widths beside them, which the shader takes itself.
+    pub hole: [[u32; 4]; 2],
 
     /// The width of a stroke centred on the contour, in the units of `bounds`: it covers
     /// every point within half the width of the contour, which lies half the width inside
@@ -413,6 +419,15 @@ pub(crate) struct EllipticalRectInstance {
 /// `radius_scale` and each cut to `side`, the extent of the box along that axis.
 fn scaled_radii(radii: [f64; 4], radius_scale: f64, side: f32) -> [f32; 4] {
     radii.map(|radius| ((radius * radius_scale) as f32).min(side))
+}
+
+/// `color` as four half floats, two to a word as `unpack2x16float` reads them. The channels of a
+/// colour, a wide gamut's included, lie within the largest half float (ADR-0470).
+fn half_floats(color: Color) -> [u32; 2] {
+    let [r, g, b, a] = color
+        .to_rgba_f32_array()
+        .map(|channel| u32::from(half::f16::from_f32(channel).to_bits()));
+    [r | g << 16, b | a << 16]
 }
 
 impl EllipticalRectInstance {
@@ -438,8 +453,7 @@ impl EllipticalRectInstance {
             clip_id: placed.clip_id,
             shape_flags: placed.shape_flags & RECT_FLAG_ALIASED,
             inner_insets: [0.0; 4],
-            inner_radii_x: [0.0; 4],
-            inner_radii_y: [0.0; 4],
+            hole: [[0; 4]; 2],
             stroke_width: 0.0,
         }
     }
@@ -468,9 +482,34 @@ impl EllipticalRectInstance {
     ) -> Self {
         let [_, _, width, height] = self.bounds;
         self.inner_insets = insets.map(|inset| inset as f32);
-        self.inner_radii_x = scaled_radii(x, radius_scale, width);
-        self.inner_radii_y = scaled_radii(y, radius_scale, height);
+        self.hole = [
+            scaled_radii(x, radius_scale, width).map(f32::to_bits),
+            scaled_radii(y, radius_scale, height).map(f32::to_bits),
+        ];
         self.shape_flags |= ELLIPTICAL_FLAG_RING;
+        self
+    }
+
+    /// Draws the band of a border whose sides are `widths` wide (`[left, top, right, bottom]`, in
+    /// the units of `bounds`), each in its colour. The band is `bounds` less the hole the widths
+    /// leave, or all of it where `has_hole` says they leave none.
+    #[must_use]
+    pub(crate) fn with_sides(
+        mut self,
+        widths: [f64; 4],
+        colors: [Color; 4],
+        has_hole: bool,
+    ) -> Self {
+        self.inner_insets = widths.map(|width| width as f32);
+        let [left, top, right, bottom] = colors.map(half_floats);
+        self.hole = [
+            [left[0], left[1], top[0], top[1]],
+            [right[0], right[1], bottom[0], bottom[1]],
+        ];
+        self.shape_flags |= ELLIPTICAL_FLAG_SIDES;
+        if has_hole {
+            self.shape_flags |= ELLIPTICAL_FLAG_RING;
+        }
         self
     }
 
@@ -497,8 +536,8 @@ impl EllipticalRectInstance {
             // `a_device_of_two_fragment_uniforms_draws_under_a_clip_mask` requests.
             8 => Uint32x2,
             9 => Float32x4,
-            10 => Float32x4,
-            11 => Float32x4,
+            10 => Uint32x4,
+            11 => Uint32x4,
             12 => Float32,
         ];
 

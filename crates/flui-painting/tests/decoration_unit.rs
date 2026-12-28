@@ -5,8 +5,8 @@
 //! All assertions are sans-IO over the recorded display list — the
 //! same contract the fragment paint model relies on.
 
-use flui_foundation::geometry::{Offset, Point, RRect, Radius, Rect, Size};
-use flui_painting::{BlurSigma, BoxShadowSide, BoxShape};
+use flui_foundation::geometry::{EdgeInsets, Offset, Point, RRect, Radius, Rect, Size};
+use flui_painting::{BlurSigma, BorderBand, BoxShadowSide, BoxShape};
 use flui_painting::{Canvas, DrawOp, styling::DecorationPaintOptions};
 use flui_painting::{
     paint::PaintStyle,
@@ -1220,18 +1220,55 @@ pub(crate) fn overlapping_radii_are_fitted_once_for_every_edge() {
     }
 }
 
-/// A circle's border whose sides share one colour and differ in width is one
-/// ring about the circle's centre: the circle less its box moved in by each
-/// side, each corner a quarter ellipse about the centre, cut by a side that
-/// passes it. An inset shadow is cast in the same hole. The ring is a path,
-/// which a renderer draws where it stands as it draws the circle's fill
-/// (ADR-0425 §4). Sides of different colours paint no band.
+/// The bands `decoration` paints in `rect`.
+fn bands_in(rect: Rect<f64>, decoration: &BoxDecoration) -> Vec<BorderBand> {
+    let list = flui_painting::testing::record(|canvas| {
+        decoration.paint(
+            canvas,
+            rect,
+            flui_foundation::geometry::DevicePixelRatio::ONE,
+            DecorationPaintOptions::default(),
+        );
+    });
+    list.iter()
+        .filter_map(|command| match command.op {
+            DrawOp::Border { band } => Some(*command.payload(*band)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The colours of the sides `widths` wide, which one without a width has none of.
+fn shown(widths: [f64; 4], colors: [Color; 4]) -> [Color; 4] {
+    [0, 1, 2, 3].map(|side| {
+        if widths[side] > 0.0 {
+            colors[side]
+        } else {
+            Color::TRANSPARENT
+        }
+    })
+}
+
+/// A circle's border whose sides differ in width or colour is one band about the circle, which a
+/// renderer draws where it stands as it draws the circle's fill (ADR-0425 §4). An inset shadow is
+/// cast in the band's hole, each corner a quarter ellipse about the centre less the sides beside
+/// it, and none where the sides leave no hole.
 ///
-/// Red-check: record the ring with `draw_drrect` and there is no path.
-pub(crate) fn a_circle_border_of_uneven_widths_is_one_ring() {
+/// Red-check: leave the band on the grid, or cast the shadow in the whole circle.
+pub(crate) fn a_circle_border_of_sides_that_differ_is_one_band() {
     let rect = square_rect();
-    let uneven = |[left, top, right, bottom]: [f64; 4], last: Color| {
-        BoxDecoration::new()
+    for (widths, last) in [
+        ([4.0, 2.0, 0.0, 10.0], Color::RED),
+        ([4.0, 2.0, 0.0, 10.0], Color::BLUE),
+        // A side past the centre at 50.
+        ([4.0, 60.0, 2.0, 10.0], Color::RED),
+        ([4.0, 60.0, 2.0, 10.0], Color::BLUE),
+        // Sides that pass each other.
+        ([70.0, 60.0, 32.0, 4.0], Color::BLUE),
+        ([8.0; 4], Color::BLUE),
+    ] {
+        let [left, top, right, bottom] = widths;
+        let decoration = BoxDecoration::new()
             .set_shape(BoxShape::Circle)
             .set_border(Some(Border {
                 top: Some(side(Color::RED, top)),
@@ -1244,105 +1281,107 @@ pub(crate) fn a_circle_border_of_uneven_widths_is_one_ring() {
                 Offset::ZERO,
                 4.0,
                 0.0,
-            )]))
+            )]));
+        let mut band = BorderBand::new(
+            RRect::from_rect_circular(rect, 50.0),
+            EdgeInsets::new(top, right, bottom, left),
+            shown(widths, [Color::RED, Color::RED, Color::RED, last]),
+        );
+        band.is_on_grid = false;
+        assert_eq!(bands_in(rect, &decoration), [band]);
+        let casts: Vec<RRect> = cast_in(rect, &decoration)
+            .iter()
+            .map(|cast| cast.silhouette)
+            .collect();
+        let reach = |width: f64| (50.0 - width).max(0.0);
+        let hole = RRect::from_rect_and_corners(
+            Rect::from_ltrb(left, top, 100.0 - right, 100.0 - bottom),
+            Radius::new(reach(left), reach(top)),
+            Radius::new(reach(right), reach(top)),
+            Radius::new(reach(right), reach(bottom)),
+            Radius::new(reach(left), reach(bottom)),
+        );
+        let expected = if left + right < 100.0 {
+            vec![hole]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(casts, expected, "{widths:?}");
+    }
+}
+
+/// A border whose sides differ in colour is one band where two of them meet, which rounds its
+/// corners, and rectangles where no two do. One that hides every side paints nothing.
+pub(crate) fn a_border_of_several_colors_is_one_band_where_its_sides_meet() {
+    let rect = square_rect();
+    let round = Some(BorderRadius::circular(20.0));
+    let border = |[left, top, right, bottom]: [f64; 4]| Border {
+        top: Some(side(Color::GREEN, top)),
+        right: Some(side(Color::BLUE, right)),
+        bottom: Some(side(Color::BLACK, bottom)),
+        left: Some(side(Color::RED, left)),
     };
-    // No side passes the centre at 50, then one does, then two that meet in a corner. The last two
-    // rows leave the whole disc: sides that pass each other, and two whose corner, 40 past the
-    // centre on both axes, lies outside the one quarter ellipse left.
-    for widths in [
-        [4.0, 2.0, 0.0, 10.0],
-        [4.0, 60.0, 2.0, 10.0],
-        [60.0, 4.0, 8.0, 0.0],
-        [70.0, 60.0, 2.0, 4.0],
-        [3.0, 5.0, 70.0, 55.0],
-        [10.0, 2.0, 80.0, 6.0],
-        [30.0, 2.0, 80.0, 6.0],
-        [90.0, 90.0, 2.0, 2.0],
+    let colors = [Color::RED, Color::GREEN, Color::BLUE, Color::BLACK];
+    for (widths, radius) in [
+        ([4.0, 2.0, 1.0, 8.0], None),
+        ([4.0, 2.0, 1.0, 8.0], round),
+        ([4.0, 0.0, 1.0, 0.0], round),
     ] {
         let [left, top, right, bottom] = widths;
-        let decoration = uneven(widths, Color::RED);
-        let mut canvas = Canvas::new();
-        decoration.paint(
-            &mut canvas,
-            rect,
-            flui_foundation::geometry::DevicePixelRatio::ONE,
-            DecorationPaintOptions::default(),
-        );
-        let list = canvas.finish();
-        let rings: Vec<_> = list
-            .iter()
-            .filter_map(|command| match command.op {
-                DrawOp::Path { path, paint } => Some((command.payload(*path), paint)),
-                _ => None,
-            })
-            .collect();
-        let [(ring, paint)] = rings[..] else {
-            panic!("{widths:?}: expected one path, got {rings:?}");
-        };
+        let decoration = BoxDecoration::new()
+            .set_border(Some(border(widths)))
+            .set_border_radius(radius);
+        let outer = RRect::from_rect_circular(rect, if radius.is_some() { 20.0 } else { 0.0 });
+        let insets = EdgeInsets::new(top, right, bottom, left);
         assert_eq!(
-            (paint.color, paint.style),
-            (Color::RED, PaintStyle::Fill),
-            "{widths:?}"
+            bands_in(rect, &decoration),
+            [BorderBand::new(outer, insets, shown(widths, colors))]
         );
-        // Where a quarter's ellipse of the hole has no radius the hole ends at its side.
-        let in_hole = |x: f64, y: f64| {
-            if !(x > left && x < 100.0 - right && y > top && y < 100.0 - bottom) {
-                return false;
-            }
-            let rx = if x < 50.0 { 50.0 - left } else { 50.0 - right };
-            let ry = if y < 50.0 { 50.0 - top } else { 50.0 - bottom };
-            ((x - 50.0) / rx).powi(2) + ((y - 50.0) / ry).powi(2) < 1.0
-        };
-        for row in 0..100 {
-            for column in 0..100 {
-                let (x, y) = (f64::from(column) + 0.37, f64::from(row) + 0.61);
-                let from_centre = (x - 50.0).hypot(y - 50.0);
-                let on_edge = (from_centre - 50.0).abs() < 0.1
-                    || [(0.02, 0.0), (0.0, 0.02), (-0.02, 0.0), (0.0, -0.02)]
-                        .iter()
-                        .any(|(dx, dy)| in_hole(x + dx, y + dy) != in_hole(x, y));
-                assert!(
-                    on_edge
-                        || ring.contains(Point::new(x, y))
-                            == (from_centre < 50.0 && !in_hole(x, y)),
-                    "{widths:?} at ({x}, {y})"
-                );
-            }
-        }
-        let casts = cast_in(rect, &decoration);
-        if left + right >= 100.0 {
-            assert!(
-                casts.is_empty(),
-                "{widths:?}: no hole to cast in: {casts:?}"
-            );
-            continue;
-        }
-        let [cast] = &casts[..] else {
-            panic!("{widths:?}: one shadow");
-        };
-        let reach = |width: f64| (50.0 - width).max(0.0);
-        assert_eq!(
-            cast.silhouette,
-            RRect::from_rect_and_corners(
-                Rect::from_ltrb(left, top, 100.0 - right, 100.0 - bottom),
-                Radius::new(reach(left), reach(top)),
-                Radius::new(reach(right), reach(top)),
-                Radius::new(reach(right), reach(bottom)),
-                Radius::new(reach(left), reach(bottom)),
-            ),
-            "{widths:?}"
-        );
+        assert_eq!(commands_in(rect, &decoration).len(), 1);
     }
 
-    let mixed = uneven([4.0, 2.0, 0.0, 10.0], Color::BLUE);
-    assert_eq!(
-        cast_in(rect, &mixed)[0].silhouette,
-        RRect::from_rect_circular(rect, 50.0)
+    let apart = BoxDecoration::new().set_border(Some(border([4.0, 0.0, 1.0, 0.0])));
+    let drawn = commands_in(rect, &apart);
+    assert!(
+        matches!(drawn[..], [DrawOp::Rect { .. }, DrawOp::Rect { .. }]),
+        "{drawn:?}"
     );
+    for radius in [None, round] {
+        let hidden = BoxDecoration::new()
+            .set_border(Some(border([0.0; 4])))
+            .set_border_radius(radius);
+        assert!(commands_in(rect, &hidden).is_empty());
+    }
+}
+
+/// The corners of a table's outer border are round whatever the colours of its sides.
+pub(crate) fn a_table_border_of_two_colors_has_round_corners() {
+    let line = side(Color::RED, 2.0);
+    let border = TableBorder::new(line, line, side(Color::BLUE, 2.0), line, line, line)
+        .with_border_radius(BorderRadius::circular(12.0));
+    let list = flui_painting::testing::record(|canvas| {
+        border.paint(
+            canvas,
+            square_rect(),
+            &[],
+            &[],
+            flui_foundation::geometry::DevicePixelRatio::ONE,
+        );
+    });
+    let bands: Vec<BorderBand> = list
+        .iter()
+        .filter_map(|command| match command.op {
+            DrawOp::Border { band } => Some(*command.payload(*band)),
+            _ => None,
+        })
+        .collect();
     assert_eq!(
-        commands_in(rect, &mixed).len(),
-        1,
-        "only the shadow: a border of several colours is not painted on a circle"
+        bands,
+        [BorderBand::new(
+            RRect::from_rect_circular(square_rect(), 12.0),
+            EdgeInsets::all(2.0),
+            [Color::RED, Color::RED, Color::RED, Color::BLUE],
+        )]
     );
 }
 
@@ -1616,10 +1655,10 @@ pub(crate) fn a_border_stands_where_its_alignment_says() {
     }
 }
 
-/// Each side of an uneven border has its own alignment: the four bands of a square box meet at the
-/// corners of the outer edge, and a circle's band is the path between the two edges.
+/// Each side of an uneven border has its own alignment: the outer edge of its band is the box's
+/// moved out by what of each side lies outside, round corners with it.
 ///
-/// Red-check: paint the four bands, or the path, from the box's own edge.
+/// Red-check: paint the band, or the rectangles of two sides apart, from the box's own edge.
 pub(crate) fn each_side_of_a_border_has_its_own_alignment() {
     let rect = Rect::from_ltrb(20.0, 20.0, 120.0, 120.0);
     let sides = |last: Color| Border {
@@ -1628,34 +1667,36 @@ pub(crate) fn each_side_of_a_border_has_its_own_alignment() {
         bottom: Some(side(last, 4.0).with_stroke_align(0.25)),
         left: Some(side(Color::RED, 8.0).with_stroke_align(1.0)),
     };
-    let bands: Vec<Rect<f64>> = commands_in(
-        rect,
-        &BoxDecoration::new().set_border(Some(sides(Color::BLUE))),
-    )
-    .iter()
-    .map(|op| match op {
-        DrawOp::Rect { rect, .. } => *rect,
-        other => panic!("a band is a rectangle, not {other:?}"),
-    })
-    .collect();
-    let mut expected = vec![
-        Rect::from_ltrb(12.0, 17.0, 120.0, 23.0),
-        Rect::from_ltrb(12.0, 117.0, 120.0, 121.0),
-        Rect::from_ltrb(12.0, 23.0, 20.0, 117.0),
-        Rect::from_ltrb(118.0, 23.0, 120.0, 117.0),
-    ];
-    for band in bands {
-        let at = expected
-            .iter()
-            .position(|other| *other == band)
-            .unwrap_or_else(|| panic!("{band:?} is none of {expected:?}"));
-        expected.remove(at);
-    }
-    assert!(expected.is_empty(), "not drawn: {expected:?}");
+    let around = Rect::from_ltrb(12.0, 17.0, 120.0, 121.0);
+    let widths = EdgeInsets::new(6.0, 2.0, 4.0, 8.0);
+    let mixed = sides(Color::BLUE);
+    let colors = [Color::RED, Color::RED, Color::RED, Color::BLUE];
+    assert_eq!(
+        bands_in(rect, &BoxDecoration::new().set_border(Some(mixed))),
+        [BorderBand::new(RRect::from_rect(around), widths, colors)]
+    );
+    let apart = Border {
+        top: None,
+        bottom: None,
+        ..mixed
+    };
+    let drawn: Vec<Rect<f64>> = commands_in(rect, &BoxDecoration::new().set_border(Some(apart)))
+        .iter()
+        .map(|op| match op {
+            DrawOp::Rect { rect, .. } => *rect,
+            other => panic!("a side alone is a rectangle, not {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        drawn,
+        [
+            Rect::from_ltrb(12.0, 20.0, 20.0, 120.0),
+            Rect::from_ltrb(118.0, 20.0, 120.0, 120.0),
+        ]
+    );
 
     let one = flui_foundation::geometry::DevicePixelRatio::ONE;
     let square = BoxDecoration::new().set_border(Some(sides(Color::RED)));
-    let around = Rect::from_ltrb(12.0, 17.0, 120.0, 121.0);
     assert_eq!(square.ink_bounds(rect, one), Some(around));
     let round = square.set_border_radius(Some(BorderRadius::circular(20.0)));
     assert_eq!(
@@ -1678,45 +1719,22 @@ pub(crate) fn each_side_of_a_border_has_its_own_alignment() {
         )
     );
 
-    let list = flui_painting::testing::record(|canvas| {
-        BoxDecoration::new()
-            .set_shape(BoxShape::Circle)
-            .set_border(Some(sides(Color::RED)))
-            .paint(
-                canvas,
-                rect,
-                flui_foundation::geometry::DevicePixelRatio::ONE,
-                DecorationPaintOptions::default(),
-            );
-    });
-    let [ring] = &list.iter().collect::<Vec<_>>()[..] else {
-        panic!("one ring");
-    };
-    let DrawOp::Path { path, .. } = ring.op else {
-        panic!("a path, not {ring:?}");
-    };
-    let ring = ring.payload(*path);
-    // Across the middle: 8 outside at the left, 2 inside at the right; down it: 3 to each side at
-    // the top, 1 outside and 3 inside at the bottom.
-    for (x, y, is_in) in [
-        (11.5, 70.0, false),
-        (12.5, 70.0, true),
-        (19.5, 70.0, true),
-        (20.5, 70.0, false),
-        (117.5, 70.0, false),
-        (118.5, 70.0, true),
-        (120.5, 70.0, false),
-        (70.0, 16.5, false),
-        (70.0, 17.5, true),
-        (70.0, 22.5, true),
-        (70.0, 23.5, false),
-        (70.0, 116.5, false),
-        (70.0, 117.5, true),
-        (70.0, 120.5, true),
-        (70.0, 121.5, false),
-    ] {
-        assert_eq!(ring.contains(Point::new(x, y)), is_in, "({x}, {y})");
-    }
+    let mut band = BorderBand::new(
+        RRect::from_rect_and_corners(
+            around,
+            Radius::new(58.0, 53.0),
+            Radius::new(50.0, 53.0),
+            Radius::new(50.0, 51.0),
+            Radius::new(58.0, 51.0),
+        ),
+        widths,
+        colors,
+    );
+    band.is_on_grid = false;
+    let round = BoxDecoration::new()
+        .set_shape(BoxShape::Circle)
+        .set_border(Some(mixed));
+    assert_eq!(bands_in(rect, &round), [band]);
 }
 
 /// The image of a rounded box is drawn within the box's own silhouette, antialiased as its fill
@@ -1781,7 +1799,13 @@ pub(crate) fn a_rounded_box_cuts_its_image() {
             "a radius of {radius}"
         );
     }
-    assert_eq!(steps(None), [Step::Image, Step::Border]);
+    for square in [
+        None,
+        Some(BorderRadius::ZERO),
+        Some(BorderRadius::circular(-4.0)),
+    ] {
+        assert_eq!(steps(square), [Step::Image, Step::Border], "{square:?}");
+    }
 }
 
 /// A border around a box may be wider than the box: all of it is drawn, and the bounds hold it.
@@ -1840,4 +1864,20 @@ pub(crate) fn a_side_that_fades_in_keeps_its_alignment() {
     let inside = Border::all(side(Color::RED, 4.0));
     let half = Border::lerp(inside, with, 0.5).left.expect("a side");
     assert_eq!((half.width, half.stroke_align), (4.0, 0.5));
+    // A side that is not drawn has no place, whatever its width says.
+    let hidden = BorderSide::new(Color::RED, 4.0, BorderStyle::None);
+    let around = side(Color::RED, 4.0).with_stroke_align(1.0);
+    for (from, to) in [(hidden, around), (around, hidden)] {
+        assert_eq!(BorderSide::lerp(from, to, 0.5).stroke_align, 1.0);
+    }
+    // A share past either end is that end, and one that is not a number is inside.
+    for (from, to, middle) in [
+        (f64::INFINITY, f64::INFINITY, 1.0),
+        (f64::NEG_INFINITY, f64::INFINITY, 0.5),
+        (f64::NAN, 1.0, 0.5),
+    ] {
+        let at = |align| side(Color::RED, 4.0).with_stroke_align(align);
+        let half = BorderSide::lerp(at(from), at(to), 0.5);
+        assert_eq!(half.stroke_align, middle, "{from} to {to}");
+    }
 }

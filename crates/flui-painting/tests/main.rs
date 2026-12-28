@@ -1707,6 +1707,10 @@ fn damage_extent_contract() {
                 damage_extent::a_shadows_extent_is_carried_by_a_scale_of_the_axes_apart,
             ),
             (
+                "a_border_extent_is_its_outer_edge",
+                damage_extent::a_border_extent_is_its_outer_edge,
+            ),
+            (
                 "a_box_shadow_extent_is_its_moved_silhouette_and_its_blur",
                 damage_extent::a_box_shadow_extent_is_its_moved_silhouette_and_its_blur,
             ),
@@ -1946,8 +1950,16 @@ fn decoration_contract() {
                 decoration_unit::overlapping_radii_are_fitted_once_for_every_edge,
             ),
             (
-                "a_circle_border_of_uneven_widths_is_one_ring",
-                decoration_unit::a_circle_border_of_uneven_widths_is_one_ring,
+                "a_circle_border_of_sides_that_differ_is_one_band",
+                decoration_unit::a_circle_border_of_sides_that_differ_is_one_band,
+            ),
+            (
+                "a_border_of_several_colors_is_one_band_where_its_sides_meet",
+                decoration_unit::a_border_of_several_colors_is_one_band_where_its_sides_meet,
+            ),
+            (
+                "a_table_border_of_two_colors_has_round_corners",
+                decoration_unit::a_table_border_of_two_colors_has_round_corners,
             ),
             (
                 "a_circle_cuts_its_image_where_it_stands",

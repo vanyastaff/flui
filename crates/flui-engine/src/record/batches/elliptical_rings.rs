@@ -1,17 +1,18 @@
 //! Strokes and rings of rounded boxes that one `EllipticalRectInstance` draws
-//! (ADR-0427 §1): the stroke of a box whose corners are not all circular, and
-//! the ring of a `draw_drrect` whose inner box nests in its outer one but is
-//! not the concentric band `bands.rs` draws as a `RectInstance`.
+//! (ADR-0427 §1): the stroke of a box whose corners are not all circular, the
+//! ring of a `draw_drrect` whose inner box nests in its outer one but is not
+//! the concentric band `bands.rs` draws as a `RectInstance`, and the band of a
+//! border whose sides differ.
 //!
-//! Neither is a level set of one box's distance. A stroke covers every point
+//! None is a level set of one box's distance. A stroke covers every point
 //! within half its width of the contour, which `rect_elliptical.wgsl` reads
 //! from the contour's Euclidean distance; a ring is the outer box's coverage
 //! less the inner box's. The offset of an ellipse is not an ellipse, so a
 //! ring whose inner corners are the outer ones less the width is not the band
 //! `-w <= d <= 0` of the outer box.
 
-use flui_foundation::geometry::{RRect, Rect};
-use flui_painting::paint::Paint;
+use flui_foundation::geometry::{EdgeInsets, RRect, Rect};
+use flui_painting::{BorderBand, paint::Paint, styling::Color};
 
 use super::{
     super::{
@@ -22,8 +23,17 @@ use super::{
     DrawBatcher, RecordTarget,
     bands::{band_sides_stay_apart, fitted_local_insets, grid_scale, side_scales, uniform_inset},
     corners::BoxCorners,
-    rings::{fitted_ring, reaches_past_a_side, rrect_strictly_nests},
+    rings::{fitted_ring, fitted_rrect, reaches_past_a_side, rrect_strictly_nests},
 };
+
+/// Whether `hole` is two device pixels or more on an axis under the drawing transform. A hole that
+/// was fitted to the grid is a whole number of pixels there, but for the rounding of the division
+/// into local units, which the slack takes.
+fn spans_two_pixels(hole: &RRect, state: &GpuStateStack) -> bool {
+    const TWO: f64 = 2.0 - 1.0 / 1024.0;
+    let [across, down] = side_scales(state);
+    hole.width() * across >= TWO || hole.height() * down >= TWO
+}
 
 /// The horizontal and vertical semi-axes of the corners of `rrect`, `[top_left, top_right,
 /// bottom_right, bottom_left]`.
@@ -167,9 +177,7 @@ impl DrawBatcher {
             return false;
         }
         // The shader draws a hole this short by an area that a cut arc does not have.
-        let [across, down] = side_scales(state);
-        let is_seen = inner.width() * across >= 2.0 || inner.height() * down >= 2.0;
-        if !is_seen && reaches_past_a_side(&inner) {
+        if !spans_two_pixels(&inner, state) && reaches_past_a_side(&inner) {
             return false;
         }
         let (box_instance, radius_scale, insets) = match placed {
@@ -219,6 +227,88 @@ impl DrawBatcher {
                 .with_hole(insets, radius_scale, inner_x, inner_y);
         Self::record_elliptical_rect(target, state, instance);
         true
+    }
+
+    /// Records the band of a border whose sides differ as one instance, its edges on the grid where
+    /// the band asks for it (ADR-0425 §4). The hole is [`BorderBand::hole`], which nests in the box
+    /// by construction. A box without area, or one that is not finite, draws nothing.
+    pub(super) fn record_border(
+        target: &mut RecordTarget<'_>,
+        state: &GpuStateStack,
+        band: &BorderBand,
+    ) {
+        let outer = fitted_rrect(&band.outer);
+        if !(outer.rect.is_finite() && outer.width() > 0.0 && outer.height() > 0.0) {
+            return;
+        }
+        let EdgeInsets {
+            top,
+            right,
+            bottom,
+            left,
+        } = band.widths;
+        let widths = [left, top, right, bottom];
+        let hole_within = |outer: RRect, [left, top, right, bottom]: [f64; 4]| {
+            let widths = EdgeInsets::new(top, right, bottom, left);
+            BorderBand::new(outer, widths, band.colors).hole()
+        };
+        let hole = hole_within(outer, widths);
+        // A band without a hole is fitted as a fill, and its widths say where its colours meet.
+        let placed = match hole {
+            _ if !band.is_on_grid => Err(NotSnapped::Shape),
+            Some(hole) => state
+                .fit_ring(outer.rect, hole.rect)
+                .map(|(outer, hole)| (outer, Some(hole))),
+            None => state.fit_edges(outer.rect).map(|outer| (outer, None)),
+        };
+        let (placed_box, radius_scale, widths, outer) = match placed {
+            Ok((fitted_outer, fitted_hole)) => {
+                let scale = grid_scale(state);
+                let placement = FittedPlacement::new(&fitted_outer, scale);
+                (
+                    RectInstance::rounded_rect_corners(&placement, Color::TRANSPARENT, [0.0; 4]),
+                    placement.radius_scale(),
+                    fitted_hole.map_or(widths, |hole| {
+                        fitted_local_insets(scale, &fitted_outer, &hole)
+                    }),
+                    fitted_rrect(&RRect {
+                        rect: fitted_outer.local(),
+                        ..outer
+                    }),
+                )
+            }
+            Err(route) => {
+                let Some(placed) = super::shapes::affine_rect_instance(
+                    target.segment,
+                    state,
+                    outer.rect,
+                    Color::TRANSPARENT,
+                    [0.0; 4],
+                    route,
+                ) else {
+                    return;
+                };
+                (placed, 1.0, widths, outer)
+            }
+        };
+        // The shader draws a hole under two device pixels on both axes by an area that an arc cut by
+        // a side does not have, so the band covers such a hole.
+        let has_hole = hole
+            .and_then(|_| hole_within(outer, widths))
+            .is_some_and(|hole| {
+                let (x, y) = corner_axes(&hole);
+                spans_two_pixels(&hole, state)
+                    || (x.iter().all(|&x| x <= hole.width())
+                        && y.iter().all(|&y| y <= hole.height()))
+            });
+        let (x, y) = corner_axes(&outer);
+        let instance = EllipticalRectInstance::placed_as(&placed_box, radius_scale, x, y)
+            .with_sides(
+                widths.map(|width| width * radius_scale),
+                band.colors,
+                has_hole,
+            );
+        Self::record_elliptical_rect(target, state, instance);
     }
 
     /// Appends `instance` to the segment's elliptical batch as a run of its

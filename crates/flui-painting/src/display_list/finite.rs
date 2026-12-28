@@ -214,6 +214,7 @@ pub(crate) fn replacement(op: DrawOp, reason: RefusalReason) -> Replacement {
         | DrawOp::BoxShadow { .. }
         | DrawOp::Arc { .. }
         | DrawOp::DRRect { .. }
+        | DrawOp::Border { .. }
         | DrawOp::Points { .. }
         | DrawOp::Vertices { .. }
         | DrawOp::Color { .. }
@@ -240,7 +241,8 @@ impl DrawOp {
         match self {
             DrawOp::ClipRect { rect, .. } => rect_finite(rect),
             // A payload is checked apart, by `payload_finite`.
-            DrawOp::ClipRRect { .. }
+            DrawOp::Border { .. }
+            | DrawOp::ClipRRect { .. }
             | DrawOp::ClipRSuperellipse { .. }
             | DrawOp::ClipPath { .. } => true,
             DrawOp::Line { p1, p2, paint } => {
@@ -333,6 +335,7 @@ impl DrawOp {
             | DrawOp::RSuperellipse { .. }
             | DrawOp::Arc { .. }
             | DrawOp::DRRect { .. }
+            | DrawOp::Border { .. }
             | DrawOp::Circle { .. }
             | DrawOp::Oval { .. }
             | DrawOp::Path { .. }
@@ -412,6 +415,7 @@ pub(crate) fn payload_finite(payload: &StoredPayload) -> bool {
         StoredPayload::RRect(rrect) => rrect.is_finite(),
         StoredPayload::RSuperellipse(rse) => rse.is_finite(),
         StoredPayload::NestedRRects(rrects) => rrects.outer.is_finite() && rrects.inner.is_finite(),
+        StoredPayload::BorderBand(band) => band.is_finite(),
         StoredPayload::ImageRegion(region) => {
             rect_finite(&region.src)
                 && rect_finite(&region.dst)

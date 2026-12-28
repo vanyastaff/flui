@@ -912,6 +912,17 @@ impl DrawBatcher {
         }
     }
 
+    /// Records the band of a border whose sides differ.
+    pub(crate) fn draw_border(
+        target: &mut RecordTarget<'_>,
+        state: &GpuStateStack,
+        band: &flui_painting::BorderBand,
+    ) {
+        if target.segment.recording_result().is_ok() {
+            Self::record_border(target, state, band);
+        }
+    }
+
     /// Records the ring `outer` less `inner`, whose bounds went through the grid as
     /// `placed`, as the one instance that covers it; `false` where none does.
     fn try_record_ring(

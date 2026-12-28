@@ -18,9 +18,13 @@ use flui_objects::{
 };
 use flui_painting::BoxShadowSide;
 use flui_painting::paint::{
-    BlendMode, Clip, ClipOp, FilterLength, Image, ImageFilter, Paint, Path, PointMode, Shader,
+    BlendMode, BlurStyle, Clip, ClipOp, FilterLength, Image, ImageFilter, MaskFilter, Paint, Path,
+    PointMode, Shader,
 };
-use flui_painting::styling::{Color, LinearGradient, linear_to_srgb};
+use flui_painting::styling::{
+    Border, BorderRadius, BorderRadiusExt as _, BorderSide, BorderStyle, BoxDecoration, Color,
+    DecorationPaintOptions, LinearGradient, linear_to_srgb,
+};
 use flui_painting::typography::{FontWeight, TextSpan, TextStyle};
 use flui_painting::{TextConstraints, TextPainter};
 use flui_rendering::audit::{ContrastOutcome, ContrastReading, ContrastUnknown, TextContrast};
@@ -1897,6 +1901,116 @@ fn a_shapes_reach_is_its_extent_plus_its_stroke_width_or_spread() {
         }));
         assert_eq!(found(name, &texts), expect, "{name}: {texts:#?}");
     }
+}
+
+/// A border shows what it surrounds: a text inside the ring of one colour, or inside the band of
+/// several, is judged against the fill under it, and one a side or a round corner reaches is not.
+///
+/// Red-check: take a ring, or a band, for the whole of its outer box.
+#[test]
+fn a_text_inside_a_border_is_judged_and_one_under_it_is_not() {
+    let colors = [Color::RED, Color::BLUE];
+    // The gap between the text and the border's outer edge, the radius and the outcome.
+    let backdrop = Expect::NotChecked(ContrastUnknown::UnresolvedBackdrop);
+    for (gap, radius, expect) in [
+        (5.0, 0.0, Expect::Meets(4.5)),
+        (3.0, 0.0, backdrop),
+        (5.0, 5.0, Expect::Meets(4.5)),
+        (5.0, 12.0, backdrop),
+    ] {
+        for top in colors {
+            let texts = judged(leaf(move |ctx| {
+                fill(ctx, Color::WHITE);
+                let around = black_text_box(ctx).inflate(gap, gap);
+                let side = |color| Some(BorderSide::new(color, 4.0, BorderStyle::Solid));
+                BoxDecoration::new()
+                    .set_border_radius(Some(BorderRadius::circular(radius)))
+                    .set_border(Some(Border {
+                        top: side(top),
+                        right: side(Color::RED),
+                        bottom: side(Color::RED),
+                        left: side(Color::RED),
+                    }))
+                    .paint(
+                        ctx.canvas(),
+                        around,
+                        DevicePixelRatio::ONE,
+                        DecorationPaintOptions::default(),
+                    );
+                write_black(ctx);
+            }));
+            assert_eq!(
+                found("in a border", &texts),
+                expect,
+                "a gap of {gap}, a radius of {radius}, a top side of {top:?}: {texts:#?}"
+            );
+        }
+    }
+}
+
+/// A blur reaches past the shape it is given to, so a text within three sigma of a blurred ring or
+/// fill is not judged against what lies under it, and one further off is. The reach of a stroke and
+/// of a blur is scaled with the shape.
+///
+/// Red-check: leave the mask filter out of the audit's reach.
+#[test]
+fn a_blurred_or_stroked_shape_is_judged_as_far_as_it_reaches() {
+    type Draw = fn(&mut CustomPaintContext<'_>, Rect<f64>);
+    let ring: Draw = |ctx, inner| {
+        let outer = RRect::from_rect(inner.inflate(4.0, 4.0));
+        ctx.canvas()
+            .draw_drrect(outer, RRect::from_rect(inner), &blurred());
+    };
+    let beside: Draw = |ctx, inner| {
+        let left = Rect::from_ltrb(
+            inner.left() - 40.0,
+            inner.top(),
+            inner.left(),
+            inner.bottom(),
+        );
+        ctx.canvas().draw_rect(left, &blurred());
+    };
+    let frame: Draw = |ctx, inner| {
+        // The audit takes a stroke for its whole width, 6 local units, 12 at this scale.
+        let stroke = Paint::stroke(Color::RED, 6.0);
+        ctx.canvas().save();
+        ctx.canvas().scale(2.0, 2.0);
+        let left = Rect::from_ltrb(
+            (inner.left() - 40.0) / 2.0,
+            inner.top() / 2.0,
+            inner.left() / 2.0,
+            inner.bottom() / 2.0,
+        );
+        ctx.canvas().draw_rect(left, &stroke);
+        ctx.canvas().restore();
+    };
+    let backdrop = Expect::NotChecked(ContrastUnknown::UnresolvedBackdrop);
+    for (name, draw, gap, expect) in [
+        ("a blurred ring", ring, 5.0, backdrop),
+        ("a blurred ring", ring, 7.0, Expect::Meets(4.5)),
+        ("a blurred fill", beside, 5.0, backdrop),
+        ("a blurred fill", beside, 7.0, Expect::Meets(4.5)),
+        ("a scaled stroke", frame, 11.0, backdrop),
+        ("a scaled stroke", frame, 13.0, Expect::Meets(4.5)),
+    ] {
+        let texts = judged(leaf(move |ctx| {
+            fill(ctx, Color::WHITE);
+            let around = black_text_box(ctx).inflate(gap, gap);
+            draw(ctx, around);
+            write_black(ctx);
+        }));
+        assert_eq!(
+            found(name, &texts),
+            expect,
+            "{name}, a gap of {gap}: {texts:#?}"
+        );
+    }
+}
+
+/// Red, blurred by a sigma of 2, which reaches 6 past the shape.
+fn blurred() -> Paint {
+    Paint::fill(Color::RED)
+        .with_mask_filter(MaskFilter::blur(BlurStyle::Normal, 2.0).expect("a finite sigma"))
 }
 
 /// A shadow's blur is scaled with its silhouette, so under a scale of 4 by 0.25 one of sigma 2

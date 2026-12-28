@@ -227,8 +227,7 @@ impl Shift for EllipticalRectInstance {
             clip_id: _,
             shape_flags: _,
             inner_insets: _,
-            inner_radii_x: _,
-            inner_radii_y: _,
+            hole: _,
             stroke_width: _,
         } = self;
         place(bounds, *transform, transform_translate, visit);

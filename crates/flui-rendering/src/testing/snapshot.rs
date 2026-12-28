@@ -360,6 +360,23 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             ),
         },
 
+        DrawOp::Border { band } => {
+            let band = cmd.payload(*band);
+            let widths = band.widths;
+            DrawCommandSummary {
+                line: format!(
+                    "DrawBorder outer={} widths={},{},{},{} colors={}{}",
+                    fmt_rrect(&band.outer),
+                    f(widths.left),
+                    f(widths.top),
+                    f(widths.right),
+                    f(widths.bottom),
+                    band.colors.map(hex_color).join(","),
+                    if band.is_on_grid { "" } else { " off-grid" },
+                ),
+            }
+        }
+
         DrawOp::Points {
             mode,
             points,

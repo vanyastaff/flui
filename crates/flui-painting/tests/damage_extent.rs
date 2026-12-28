@@ -992,6 +992,43 @@ pub(crate) fn transparent_black_predicates() {
     }
 }
 
+/// A border whose sides differ in colour changes the pixels of its outer edge, a side aligned
+/// outside its box included, and one more off an axis-parallel map.
+pub(crate) fn a_border_extent_is_its_outer_edge() {
+    use flui_foundation::geometry::DevicePixelRatio;
+    use flui_painting::styling::{
+        Border, BorderSide, BorderStyle, BoxDecoration, DecorationPaintOptions,
+    };
+
+    let side = |color, width| BorderSide::new(color, width, BorderStyle::Solid);
+    let border = Border {
+        top: Some(side(Color::RED, 4.0).with_stroke_align(1.0)),
+        right: Some(side(Color::BLUE, 4.0)),
+        bottom: Some(side(Color::RED, 4.0)),
+        left: Some(side(Color::BLUE, 4.0).with_stroke_align(1.0)),
+    };
+    let rect = Rect::from_xywh(10.0, 20.0, 40.0, 60.0);
+    let outer = Rect::from_ltrb(6.0, 16.0, 50.0, 80.0);
+    for map in [
+        Matrix4::IDENTITY,
+        Matrix4::scaling(4.0, 0.25, 1.0),
+        Matrix4::rotation_z(0.5),
+    ] {
+        let list = flui_painting::testing::record(|canvas| {
+            canvas.transform(map);
+            BoxDecoration::new().set_border(Some(border)).paint(
+                canvas,
+                rect,
+                DevicePixelRatio::ONE,
+                DecorationPaintOptions::default(),
+            );
+        });
+        assert_eq!(list.len(), 1);
+        assert_eq!(bounded(&list), map.transform_rect(&outer), "{map:?}");
+        assert_eq!(list.bounds(), Some(map.transform_rect(&outer)), "{map:?}");
+    }
+}
+
 /// A box's outer shadow changes the pixels of its silhouette at its offset and,
 /// past them, three sigma of its blur and one pixel in every direction of the
 /// target; a sharp one changes nothing past the silhouette, and an inner one
