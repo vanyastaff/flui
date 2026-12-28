@@ -1,6 +1,6 @@
 # ADR-0330: Navigation is a typed Router, reached from the context, with dialogs as pageless popups
 
-- **Status:** Accepted (2026-11-13)
+- **Status:** Implemented (2026-12-28)
 - **Date:** 2026-11-13
 - **Revised:** 2026-11-16 — the runner row of §5's confirmation that checked the window focused last is named for the rule ADR-0339 §2 put in its place (a URL for the application goes to the main window).
 - **Supersedes:** [ADR-0093](ADR-0093-router-is-the-primary-navigation-api.md) in full (it stated

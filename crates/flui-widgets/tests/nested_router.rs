@@ -22,7 +22,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use flui_foundation::Listenable;
-use flui_testing::scenario::Tester;
+use flui_testing::scenario::{Tester, find, gone};
 use flui_view::navigation::RouteParseError;
 use flui_widgets::__test_access::{LocalHistoryEntry, LocalHistoryHandle, NavigatorHandle};
 use flui_widgets::prelude::*;
@@ -988,9 +988,13 @@ fn a_go_takes_a_page_off_however_long_its_own_history() {
                 }
                 let pops = Rc::clone(&pops);
                 PopScope::new(
-                    NavigationBlocker::<Asked>::new(HandleProbe {
-                        sink: Rc::clone(&sink),
-                    })
+                    NavigationBlocker::<Asked>::new(Column::new(vec![
+                        Text::new("A page with a history").boxed(),
+                        HandleProbe {
+                            sink: Rc::clone(&sink),
+                        }
+                        .boxed(),
+                    ]))
                     // It lets the `go` through, and is asked of no pop it makes.
                     .when_fn(|edit| match edit.cause() {
                         BlockerCause::Pop => BlockerDecision::Block,
@@ -1015,6 +1019,7 @@ fn a_go_takes_a_page_off_however_long_its_own_history() {
         assert_eq!(handle.go("/"), Ok(()));
         settle(&mut t);
         assert_eq!(handle.stack(), [Asked::Home], "{entries} entries");
+        t.expect(&find::text("A page with a history"), gone());
         assert_eq!(pops.get(), 2 * heard, "{entries} entries");
         drop(added);
     }
