@@ -652,14 +652,15 @@ pub(crate) fn adaptive_router_scene_and_route_link_react_to_live_stack_changes_a
     t.expect(&find::role(Role::Link).all().nth(0), name("About [active]"));
     t.expect(&find::text("Pane About"), exists());
 
-    // Return to List and activate the in-page RouteLink via keyboard Tab + Enter.
+    // Return to List and activate the in-page RouteLink from the keyboard.
     assert_eq!(child.pop(), Ok(true));
     t.wait_settled();
     t.expect(
         &find::role(Role::Link).all().nth(0),
         name("About [inactive]"),
     );
-    t.press_keys(&["Tab", "Enter"]);
+    // The pop gave the link the focus; Tab goes on to the header and back.
+    t.press_keys(&["Tab", "Shift+Tab", "Enter"]);
     t.wait_settled();
     assert_eq!(child.current(), Some(ShellChild::Detail { id: 9 }));
     t.expect(&find::text("Pane Detail 9"), exists());
