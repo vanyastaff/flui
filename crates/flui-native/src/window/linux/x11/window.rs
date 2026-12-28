@@ -873,7 +873,8 @@ impl X11Window {
             windows.frame_inset.record(frame.added());
         }
         let metrics = WindowMetrics::try_new(read.content, scale).ok();
-        let popup_area = Self::popup_area(snapshot.as_ref(), read.origin, scale);
+        let popup_area =
+            crate::window::work_areas::popup_area(snapshot.as_ref(), read.origin, scale);
         Sample::read(geometry, |state| {
             let state = state
                 .with_mode(mode)

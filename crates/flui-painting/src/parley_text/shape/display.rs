@@ -251,7 +251,7 @@ pub(super) struct Placed {
 }
 
 /// How many glyphs of a line are worked out off the heap: a label's.
-const LABEL_GLYPHS: usize = 64;
+pub(super) const LABEL_GLYPHS: usize = 64;
 
 impl Shaping {
     /// How far around its pen any glyph of the shaping inks, found the first time it is asked;

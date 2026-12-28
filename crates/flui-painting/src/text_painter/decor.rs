@@ -8,19 +8,19 @@ use std::sync::{Arc, OnceLock};
 use flui_foundation::geometry::{Offset, Rect};
 
 use super::built_once;
-use super::decoration::Drawn;
+use super::decoration::{Drawn, Ruled};
 use super::footprint::Footprint;
 use crate::canvas::Canvas;
 use crate::display_list::{BlurSigma, GlyphFill, ShapedParagraph};
 use crate::paint::Paint;
-use crate::parley_text::{DecoratedStretch, GlyphFills, ParagraphLayout};
+use crate::parley_text::{GlyphFills, ParagraphLayout};
 use crate::styling::{Color, Shadow};
 use crate::typography::SpanPaint;
 use crate::typography::{TextDecoration, TextStyle};
 
 type CachedBackgrounds = Box<[(Rect<f64>, Color)]>;
 /// The stretches, and the colour of the paragraph they were found in, where it is one.
-type CachedDecorations = (Option<Color>, Box<[DecoratedStretch<Drawn>]>);
+type CachedDecorations = (Option<Color>, Box<[Ruled]>);
 
 #[derive(Debug, Default)]
 struct DecorCache {
@@ -168,12 +168,12 @@ impl SpanDecor {
         layout: &ParagraphLayout,
         fills: &GlyphFills,
         root: &GlyphFill,
-    ) -> Cow<'_, [DecoratedStretch<Drawn>]> {
+    ) -> Cow<'_, [Ruled]> {
         if self.decorations.is_empty() {
             return Cow::Borrowed(&[]);
         }
         let stretches = || {
-            layout.decorated_stretches(&|site| {
+            Ruled::along(layout, &|site| {
                 let decoration = self.decorations.get(site.span).copied().flatten()?;
                 Drawn::of(decoration, site.span, fills, root)
             })

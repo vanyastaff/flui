@@ -220,6 +220,8 @@ objc2-app-kit = { workspace = true, features = [
     "NSRunningApplication",
     "NSView",
     "NSWindow",
+    # The window of a popup, which never becomes key.
+    "NSPanel",
     "NSResponder",
     "NSEvent",
     "NSAccessibility",

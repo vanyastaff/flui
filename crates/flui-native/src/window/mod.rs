@@ -19,6 +19,8 @@ pub(crate) mod desktop;
 pub(crate) mod installation;
 #[cfg(x11_host)]
 pub(crate) mod plan;
+#[cfg(any(windows, x11_host, target_os = "macos"))]
+pub(crate) mod popups;
 #[cfg(any(
     windows,
     linux_host,

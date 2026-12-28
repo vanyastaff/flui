@@ -10,7 +10,7 @@
 //! clears and draws nothing else ends with a draw that writes no fragment, so
 //! no pass resolves without a draw (gfx-rs/wgpu#11415). Every other pass
 //! draws at one sample into the image itself. A pass the format or the seed
-//! source cannot serve at four samples, or whose attachment the memory
+//! source cannot serve at four samples, or whose attachment and scratches the memory
 //! ledger's hard limit refuses, draws at one, and `GpuWork::sample_downgrades`
 //! counts it.
 
@@ -22,7 +22,11 @@ use crate::{
     },
     pixel_space::AttachmentOrigin,
     replay::pipeline_set::PipelineSet,
-    resources::{GpuResources, pass_attachments::AttachmentRefused, texture_pool::PooledTexture},
+    resources::{
+        GpuResources,
+        pass_attachments::{AttachmentRefused, SampleScratches},
+        texture_pool::PooledTexture,
+    },
 };
 
 /// Size quantum in texels of a rect-sized four-sample attachment (ADR-0454 §3).
@@ -194,8 +198,8 @@ enum Downgrade {
     Format,
     /// The pass loads and the target has no texture it can copy from.
     SeedSource,
-    /// The memory ledger's hard limit refuses the attachment's bytes
-    /// (ADR-0461 §3).
+    /// The memory ledger's hard limit refuses the pass's attachments and
+    /// scratches (ADR-0551 §1).
     HardLimit,
 }
 
@@ -353,7 +357,15 @@ impl RenderTargetPass for RenderTarget<'_> {
             return Ok(None);
         };
         let att_size = partial_attachment_size(rect, (retained.width(), retained.height()));
-        let taken = take_four_samples(resources, att_size.0, att_size.1, format, stroke_depth);
+        let scratches = SampleScratches {
+            format: retained.format(),
+            count: if matches!(load, wgpu::LoadOp::Load) {
+                2
+            } else {
+                1
+            },
+        };
+        let taken = take_four_samples(resources, att_size, format, stroke_depth, scratches)?;
         let (attachment, depth_attachment) = match taken {
             Ok(taken) => taken,
             Err(refused) => {
@@ -364,18 +376,16 @@ impl RenderTargetPass for RenderTarget<'_> {
                     limit = refused.limit,
                     ?stroke_depth,
                     label,
-                    "the memory ledger's hard limit refused a partial pass's multisample attachments"
+                    "the memory ledger's hard limit refused what a partial pass needs for four samples"
                 );
                 return Ok(None);
             }
         };
-        resources.admit_seed_scratch(att_size.0, att_size.1, retained.format())?;
         let resolve_scratch =
             resources
                 .layer_texture_pool_mut()
                 .acquire(att_size.0, att_size.1, retained.format());
         let seed_scratch = if matches!(load, wgpu::LoadOp::Load) {
-            resources.admit_seed_scratch(att_size.0, att_size.1, retained.format())?;
             let scratch = resources.layer_texture_pool_mut().acquire(
                 att_size.0,
                 att_size.1,
@@ -502,26 +512,23 @@ impl RenderTargetPass for RenderTarget<'_> {
 }
 
 /// The four-sample colour of a pass and, where a stroke of it asks for one, the
-/// depth of the same size: both or neither (ADR-0481 §3).
+/// depth of the same size, with room for its `scratches`: all or none
+/// (ADR-0551 §1, ADR-0481 §3).
 fn take_four_samples(
     resources: &mut GpuResources,
-    width: u32,
-    height: u32,
+    size: (u32, u32),
     format: wgpu::TextureFormat,
     stroke_depth: StrokeDepth,
-) -> Result<(wgpu::TextureView, Option<wgpu::TextureView>), AttachmentRefused> {
+    scratches: SampleScratches,
+) -> crate::error::Result<Result<(wgpu::TextureView, Option<wgpu::TextureView>), AttachmentRefused>>
+{
     Ok(match stroke_depth {
-        StrokeDepth::Present => {
-            let formats = [format, wgpu::TextureFormat::Depth16Unorm];
-            let [color, depth] =
-                resources.take_pass_attachments(width, height, formats, Samples::Four)?;
-            (color, Some(depth))
-        }
-        StrokeDepth::Absent => {
-            let [color] =
-                resources.take_pass_attachments(width, height, [format], Samples::Four)?;
-            (color, None)
-        }
+        StrokeDepth::Present => resources
+            .take_four_samples(size, [format, wgpu::TextureFormat::Depth16Unorm], scratches)?
+            .map(|[color, depth]| (color, Some(depth))),
+        StrokeDepth::Absent => resources
+            .take_four_samples(size, [format], scratches)?
+            .map(|[color]| (color, None)),
     })
 }
 
@@ -555,7 +562,11 @@ fn four_sample_attachment(
         }
         wgpu::LoadOp::Clear(_) | wgpu::LoadOp::DontCare(_) => None,
     };
-    let taken = take_four_samples(resources, width, height, format, stroke_depth);
+    let scratches = SampleScratches {
+        format: seed_source.map_or(format, wgpu::Texture::format),
+        count: usize::from(seed_source.is_some()),
+    };
+    let taken = take_four_samples(resources, (width, height), format, stroke_depth, scratches)?;
     let (attachment, depth_attachment) = match taken {
         Ok(taken) => taken,
         Err(refused) => {
@@ -563,14 +574,11 @@ fn four_sample_attachment(
                 requested = refused.requested,
                 limit = refused.limit,
                 ?stroke_depth,
-                "the memory ledger's hard limit refused a pass's multisample attachments"
+                "the memory ledger's hard limit refused what a pass needs for four samples"
             );
             return Ok(FourSample::Downgraded(Downgrade::HardLimit));
         }
     };
-    if let Some(source) = seed_source {
-        resources.admit_seed_scratch(source.width(), source.height(), source.format())?;
-    }
     let sample_seed = pipelines.sample_seed(device, stroke_depth);
     let seed = seed_source.map(|source| {
         let scratch = resources.layer_texture_pool_mut().acquire(

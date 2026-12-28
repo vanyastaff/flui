@@ -576,11 +576,12 @@ fn bounded_opportunities_preserve_every_frame_when_waking_fails() {
 }
 
 fn nested_native_callbacks_share_one_delivery_budget() {
-    struct Effects {
+    struct Effects<'a> {
+        owner: &'a OwnerHost,
         delivered: RefCell<Vec<PresentationAddress>>,
         requests: Cell<usize>,
     }
-    impl OwnerEffects for Effects {
+    impl OwnerEffects for Effects<'_> {
         fn finish_install(
             &self,
             _: flui_foundation::PresentationAddress,
@@ -596,6 +597,7 @@ fn nested_native_callbacks_share_one_delivery_budget() {
         }
         fn runtimes_stopped(&self, _: flui_runtime::owner::RecoveryState) {}
         fn frame(&self, address: PresentationAddress, _: &mut UiRuntime) {
+            assert!(!self.owner.drives_now(), "an operation runs");
             self.delivered.borrow_mut().push(address);
         }
         fn commit_install(
@@ -642,12 +644,15 @@ fn nested_native_callbacks_share_one_delivery_budget() {
     let first_driver = owner.frame_dispatcher(first).expect("first");
     let second_driver = owner.frame_dispatcher(second).expect("second");
     let effects = Effects {
+        owner: &owner,
         delivered: RefCell::new(Vec::new()),
         requests: Cell::new(0),
     };
     {
+        assert!(!owner.drives_now(), "no callback runs");
         let outer = owner.begin_callback(&effects).expect("native callback");
         assert!(!outer.resumes_carried_work());
+        assert!(owner.drives_now());
         for _ in 0..20 {
             assert_eq!(
                 first_driver.deliver(crate::VSYNC, &effects),
@@ -663,6 +668,7 @@ fn nested_native_callbacks_share_one_delivery_budget() {
                 } else {
                     Delivery::Queued
                 };
+                assert_eq!(owner.drives_now(), expected == Delivery::Driven);
                 assert_eq!(second_driver.deliver(crate::VSYNC, &effects), Ok(expected));
             }
         }

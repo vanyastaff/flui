@@ -145,7 +145,7 @@ pub(in crate::app) use associations::PendingRegistration;
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 pub(in crate::app) use dev_agents::code_reloaded;
 pub use fonts::{FontRegistrationError, register_font};
-pub(in crate::app) use frame_pacing::BackgroundPace;
+pub(in crate::app) use frame_pacing::{BackgroundPace, FreeingTurn, NextFreeing};
 #[cfg(test)]
 pub(crate) use host::app_handler;
 #[cfg(driver_agent)]

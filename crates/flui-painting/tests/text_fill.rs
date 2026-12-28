@@ -12,8 +12,8 @@ use flui_painting::styling::{
 };
 use flui_painting::testing::{record, text_context_shapings};
 use flui_painting::typography::{
-    TextAlign, TextDecoration, TextDecorationLines, TextDecorationStyle, TextFill, TextOverflow,
-    TextSpan, TextStyle,
+    TextAlign, TextDecoration, TextDecorationLines, TextDecorationSkipInk, TextDecorationStyle,
+    TextFill, TextOverflow, TextSpan, TextStyle,
 };
 use flui_painting::{
     DisplayList, DrawOp, FontCollection, GlyphFill, Invalidation, LongTextPainter, PlacedGradient,
@@ -481,7 +481,8 @@ pub(crate) fn each_word_has_the_fill_of_its_own() {
         }
         parent
     };
-    let underlined = style().with_decoration(TextDecoration::UNDERLINE);
+    let underlined = style()
+        .with_decoration(TextDecoration::UNDERLINE.with_skip_ink(TextDecorationSkipInk::None));
     let text = set(TextSpan::styled("", underlined), words, Color::BLACK);
     let white = TextSpan::styled("", TextStyle::new().with_color(Color::WHITE));
     let text = text.with_child(set(white, under_white, Color::WHITE));
