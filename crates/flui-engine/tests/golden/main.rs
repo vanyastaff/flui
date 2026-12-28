@@ -35,6 +35,7 @@ use flui_painting::{
 };
 
 mod holder;
+mod matrix;
 
 use holder::{hold, hold_rgba, renderer_or_skip};
 

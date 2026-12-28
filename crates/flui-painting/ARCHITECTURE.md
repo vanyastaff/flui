@@ -942,7 +942,7 @@ to explicit left or right alignment of each line in the allocated box
 lays out a right-to-left paragraph that starts with Latin or neutrals in the
 wrong run order. The shaping cache keys on the direction, so a flip shapes
 again. Locked by `the_direction_sets_the_base_direction_and_the_line_start`
-(`src/parley_text/shape.rs`).
+(`src/parley_text/shape/tests.rs`).
 
 ### 13. `Color::lerp` interpolates in Oklab, premultiplied
 
@@ -1030,7 +1030,7 @@ The painter shapes with:
   glyphs while the min-content width stays the widest word;
 - an explicit size on every styled run, the default 14 px where no ancestor
   sets one, so a run's letter spacing and line height apply at the size it
-  shapes at (the `default_size` of `validate_request` in `parley_text/shape.rs`);
+  shapes at (the `default_size` of `validate_request` in `parley_text/shape/spec.rs`);
 - `max_lines` of zero as no limit (`TextPainter::set_max_lines`,
   `ParagraphSpec::max_lines`).
 
@@ -1300,7 +1300,7 @@ host names exactly among them, never are),
 `platform_tables_match_the_recorded_lists` and
 `a_platform_chain_picks_han_by_locale` (`src/text_layout/fallback_chain.rs`),
 `a_glyph_the_named_family_lacks_measures_in_roboto_on_the_bundled_collection`
-(`src/parley_text/shape.rs`),
+(`src/parley_text/shape/tests.rs`),
 the table `family_resolution` (`src/text_layout/collection/tests.rs`: the rule's
 answers over a collection, and the emoji face a host fallback order puts
 first kept out of a Latin run),

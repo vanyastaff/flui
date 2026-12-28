@@ -576,6 +576,10 @@ fn scene_patch_damage() {
                 popup_changes::a_page_changes_as_a_recording_leaves_its_effect,
             ),
             (
+                "a_texture_draws_the_page_it_is_on",
+                popup_changes::a_texture_draws_the_page_it_is_on,
+            ),
+            (
                 "a_page_follows_what_moves_it_from_the_window",
                 popup_changes::a_page_follows_what_moves_it_from_the_window,
             ),
@@ -1048,6 +1052,14 @@ fn track_damage() {
             (
                 "corners_damage_their_boxes_alone",
                 d::corners_damage_their_boxes_alone,
+            ),
+            (
+                "sides_damage_strips_along_their_way",
+                d::sides_damage_strips_along_their_way,
+            ),
+            (
+                "corners_that_differ_damage_their_own_places",
+                d::corners_that_differ_damage_their_own_places,
             ),
             (
                 "a_tick_closes_over_the_backdrops_it_meets",
