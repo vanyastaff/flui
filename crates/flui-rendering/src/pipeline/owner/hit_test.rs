@@ -768,11 +768,8 @@ impl PipelineOwner {
                     return false;
                 }
                 if let Some(child_position) = override_pos {
-                    // NOT moved into a new frame: an override caller already
-                    // hands back sliver-local coordinates. Holds today only
-                    // because the sole workspace supplier
-                    // (`RenderSliverOffstage::hit_test`) is a transparent
-                    // passthrough that never repositions its child.
+                    // NOT moved into a new frame: a sliver that names the position itself
+                    // hands back sliver-local coordinates, of a child it never repositioned.
                     debug_assert_eq!(
                         child_node.offset(),
                         Offset::ZERO,

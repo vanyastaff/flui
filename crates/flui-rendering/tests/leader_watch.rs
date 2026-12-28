@@ -570,10 +570,12 @@ fn absence_epoch_advances_across_deferred_offstage_round_trip() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root, registry) = tree::mount(
         &mut owner,
-        box_node(RenderOffstage::new(false)).label("gate").child(
-            box_node(Mounted::new(RenderLeaderLayer::new(link)))
-                .child(box_node(RenderSizedBox::fixed(10.0, 20.0))),
-        ),
+        box_node(Mounted::new(RenderOffstage::new(false)))
+            .label("gate")
+            .child(
+                box_node(Mounted::new(RenderLeaderLayer::new(link)))
+                    .child(box_node(RenderSizedBox::fixed(10.0, 20.0))),
+            ),
     );
     owner.set_root_id(Some(root));
     owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(200.0, 200.0))));
@@ -597,11 +599,15 @@ fn absence_epoch_advances_across_deferred_offstage_round_trip() {
     // Leave the scene without draining the post-frame lane (simulating a
     // deferred delivery), then return at the exact same geometry.
     cell.with_mut(|owner| {
-        update_render_object::<RenderOffstage>(owner, gate, |g| g.set_offstage(true));
+        update_render_object::<Mounted<RenderOffstage>>(owner, gate, |gate| {
+            gate.update(&mut RenderOffstage::new(true))
+        });
     });
     host.run_cell_frame(&cell).expect("frame 2 (offstage)");
     cell.with_mut(|owner| {
-        update_render_object::<RenderOffstage>(owner, gate, |g| g.set_offstage(false));
+        update_render_object::<Mounted<RenderOffstage>>(owner, gate, |gate| {
+            gate.update(&mut RenderOffstage::new(false))
+        });
     });
     host.run_cell_frame(&cell).expect("frame 3 (returned)");
 

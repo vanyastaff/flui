@@ -136,7 +136,7 @@ pub(super) fn harness_editable_lines_count_in_the_height_of_its_text() {
     let sizing = |scale: f64| Some(TextSizing::linear(scale).expect("a finite scale"));
     let height_of = |run: &mut FrameRun, scale: f64| {
         update_render_object::<RenderEditable>(run.owner_mut(), root, |editable| {
-            editable.set_text("x", &large) | editable.set_text_sizing(sizing(scale))
+            editable.set_text("x", &[], &large) | editable.set_text_sizing(sizing(scale))
         });
         run.pump();
         height(run)
@@ -323,7 +323,7 @@ pub(super) fn harness_editable_lines_follow_a_position_written_elsewhere() {
     let root = run.root();
     update_render_object::<RenderEditable>(run.owner_mut(), root, |editable| {
         editable.set_caret_size(2.0, None)
-            | editable.set_text(&text, &TextStyle::new().with_color(HIGHLIGHT))
+            | editable.set_text(&text, &[], &TextStyle::new().with_color(HIGHLIGHT))
     });
     run.pump();
     assert!((position.pixels() - 4.0 * line).abs() < EPS);
@@ -619,7 +619,7 @@ pub(super) fn harness_editable_lines_show_a_caret_whose_offset_stands() {
     let text = numbered(10);
     let line = line_height();
     let changes: [fn(&mut RenderEditable) -> RenderUpdateImpact; 2] = [
-        |editable| editable.set_text(&numbered(10)[1..], &TextStyle::default()),
+        |editable| editable.set_text(&numbered(10)[1..], &[], &TextStyle::default()),
         |editable| editable.set_caret_affinity(TextAffinity::Upstream),
     ];
     for change in changes {
@@ -802,7 +802,7 @@ pub(super) fn harness_editable_lines_keep_the_selection_inside_a_shorter_text() 
             .with_caret_byte_offset(14)
             .with_selection(Some(5..14))
             .with_composing_range(Some(9..14));
-        let _ = editable.set_text("one\u{a0}tw", &TextStyle::default());
+        let _ = editable.set_text("one\u{a0}tw", &[], &TextStyle::default());
         assert_eq!(
             (editable.caret_byte_offset(), editable.selection()),
             (7, Some(&(5..7))),
@@ -819,10 +819,10 @@ pub(super) fn harness_editable_lines_take_the_settings_of_one_line() {
     let changes: [(&str, Change); 5] = [
         ("a colour", |editable| {
             let red = TextStyle::default().with_color(Color::rgb(200, 0, 0));
-            editable.set_text("a line", &red)
+            editable.set_text("a line", &[], &red)
         }),
         ("a size", |editable| {
-            editable.set_text("a line", &TextStyle::default().with_font_size(31.0))
+            editable.set_text("a line", &[], &TextStyle::default().with_font_size(31.0))
         }),
         ("a weight", |editable| {
             editable.set_font_weight_adjustment(300)

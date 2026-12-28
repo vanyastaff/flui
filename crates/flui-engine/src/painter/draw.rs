@@ -286,6 +286,14 @@ impl super::FramePainter {
         batcher.draw_drrect(&mut target, state, outer, inner, paint);
     }
 
+    /// Draw the band of a border whose sides differ, one `EllipticalRectInstance`.
+    pub(crate) fn draw_border(&mut self, band: &flui_painting::BorderBand) {
+        let super::RecordBorrows {
+            mut target, state, ..
+        } = self.recording();
+        super::DrawBatcher::draw_border(&mut target, state, band);
+    }
+
     /// Draw a line segment from `p1` to `p2`.
     ///
     /// Undashed `SrcOver` solid lines (`Butt`, `Square`, `Round` caps and `0.0`

@@ -255,8 +255,8 @@ hands placement to the system.
     a child window at `NSPopUpMenuWindowLevel`; X11, an override-redirect window of type
     `_NET_WM_WINDOW_TYPE_POPUP_MENU`, `WM_TRANSIENT_FOR`, and a pointer and keyboard grab at the press's
     time, with room for a shadow, which its input region leaves out, only while a compositing manager
-    runs; headless, a surface at the rectangle the frame placed, which a scenario reads. A nested menu (a
-    submenu) is not in FLUI yet; its popup's parent is a later record.
+    runs; headless, a surface at the rectangle the frame placed, which a scenario reads. The popup of a
+    submenu names the popup of its menu as its parent (ADR-0557 §14).
 
 ### Consequences
 
@@ -409,4 +409,4 @@ hands placement to the system.
   <https://learn.microsoft.com/windows/win32/winmsg/extended-window-styles>.
 
 Revisit if a phone or the web gains a surface a canvas application can put a page on outside its window,
-if Wayland gains a way to report where the screen is, or when nested menus arrive.
+or if Wayland gains a way to report where the screen is.

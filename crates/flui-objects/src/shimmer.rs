@@ -6,6 +6,7 @@ use flui_foundation::geometry::{Offset, Size};
 use flui_painting::paint::{Shader, TileMode};
 use flui_painting::styling::Color;
 use flui_rendering::constraints::AxisDirection;
+use flui_rendering::layout::Sampled;
 
 /// A highlight band swept across a box: its colour, the direction it travels
 /// and its width as a fraction of the box's extent along that direction.
@@ -131,4 +132,10 @@ pub struct ShimmerSweep {
     /// How far it has travelled: `0` before the leading edge, `1` past the
     /// trailing one.
     pub progress: f64,
+}
+
+impl Sampled for ShimmerSweep {
+    fn is_usable(&self) -> bool {
+        self.progress.is_finite()
+    }
 }

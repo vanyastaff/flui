@@ -153,11 +153,10 @@ pub use sliver::{
     RenderSliverFillRemainingWithScrollable, RenderSliverFillViewport, RenderSliverFixedExtentList,
     RenderSliverFloatingPersistentHeader, RenderSliverFloatingPinnedPersistentHeader,
     RenderSliverFractionalPadding, RenderSliverGrid, RenderSliverLayoutBuilder, RenderSliverList,
-    RenderSliverMainAxisGroup, RenderSliverOffstage, RenderSliverPadding,
-    RenderSliverPinnedPersistentHeader, RenderSliverScrollingPersistentHeader,
-    RenderSliverSemanticsAnnotations, RenderSliverToBoxAdapter, RenderViewport,
-    SliverCrossAxisExtentError, SliverPaddingFractionError, SnapAction, SnapCommand,
-    StretchTrigger,
+    RenderSliverMainAxisGroup, RenderSliverPadding, RenderSliverPinnedPersistentHeader,
+    RenderSliverScrollingPersistentHeader, RenderSliverSemanticsAnnotations,
+    RenderSliverToBoxAdapter, RenderViewport, SliverCrossAxisExtentError,
+    SliverPaddingFractionError, SnapAction, SnapCommand, StretchTrigger,
 };
 pub use sliver::{
     FloatingHeaderSnapMode, HeaderFrameRecord, HeaderLayout, HeaderPrototypes,
