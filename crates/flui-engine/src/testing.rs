@@ -468,12 +468,13 @@ pub fn inspect_scene_overlay_marks(
     Ok(painter.overlay_marks().layer_bounds().len())
 }
 
-use std::{any::Any, collections::VecDeque, sync::Arc, time::Duration};
+use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use flui_foundation::{
     ManualClock,
     geometry::DeviceSize,
     memory::MemoryPressureLevel,
+    panic::{CaughtPanic, catch},
     sync::{CrossThreadCondvar, CrossThreadMutex},
 };
 use flui_layer::{DamageRegion, Scene, TextureUpdates};
@@ -1422,9 +1423,9 @@ impl RasterBackend for ScriptedSlots {
         owes
     }
 
-    fn take_left_out_panic(&mut self, _slot: SlotId) -> Option<Box<dyn Any + Send>> {
+    fn take_left_out_panic(&mut self, _slot: SlotId) -> Option<CaughtPanic> {
         let message = self.script.lock().left_out_panic.take()?;
-        Some(Box::new(message))
+        catch(|| std::panic::panic_any(message)).err()
     }
 
     fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> Result<()> {

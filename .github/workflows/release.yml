@@ -150,7 +150,7 @@ jobs:
               | jq -r --arg crate "$crate" '.packages[] | select(.name == $crate) | .version')
             if ! versions=$(curl --fail --silent --show-error --retry 3 \
               --user-agent "flui-release-ci (github.com/vanyastaff/flui)" \
-              "https://crates.io/api/v1/crates/$crate/versions"); then
+              "https://crates.io/api/v1/crates/$crate/versions?per_page=100"); then
               echo "::error::crates.io did not list the releases of $crate"
               echo "- \`$crate\` $current: not compared, crates.io did not answer" >> "$summary"
               continue

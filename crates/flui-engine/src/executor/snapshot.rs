@@ -10,6 +10,8 @@ use std::{collections::VecDeque, fmt, num::NonZeroU64, sync::Arc, time::Duration
 
 use flui_foundation::{FrameStamp, panic::FirstPanic};
 
+use crate::error::log_contained;
+
 /// Maximum number of snapshot requests pending at once per window, and the
 /// capacity of a slot's snapshot answer record (ADR-0472 §1).
 pub const MAX_PENDING_SNAPSHOTS: usize = 4;
@@ -170,17 +172,9 @@ impl SnapshotWaker {
     /// Wake the executor so it polls pending snapshot maps.
     pub fn wake(&self) {
         let mut caught = FirstPanic::new();
-        let _woken = caught.contain(|| (self.0)());
-        if let Some(payload) = caught.into_payload() {
-            let text = flui_foundation::panic::payload_text(&*payload)
-                .unwrap_or("non-text payload")
-                .to_owned();
-            flui_foundation::panic::discard_payload(payload);
-            tracing::error!(
-                target: "flui.gpu",
-                panic = %text,
-                "the wake of a completed snapshot map panicked",
-            );
+        caught.contain(|| (self.0)());
+        if let Some(caught) = caught.into_caught() {
+            log_contained(caught, "the wake of a completed snapshot map panicked");
         }
     }
 }
