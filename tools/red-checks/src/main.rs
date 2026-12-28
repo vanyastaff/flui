@@ -1,0 +1,92 @@
+//! `cargo run -p red-checks [-- <name>]`: breaks the code as the tests' comments say, one break at a time,
+//! and fails when a test does not notice its own.
+
+use std::path::Path;
+use std::process::ExitCode;
+use std::time::Instant;
+
+use anyhow::{Context as _, Result};
+use clap::Parser;
+use red_checks::{Sources, Tree};
+
+/// Breaks the code as each test's `Red-check:` diff says, and tells which tests do not notice.
+#[derive(Debug, Parser)]
+struct Options {
+    /// Only the breaks whose package, file or function has this in its name.
+    filter: Option<String>,
+    /// Name the breaks and run none.
+    #[arg(long)]
+    list: bool,
+}
+
+fn main() -> Result<ExitCode> {
+    let options = Options::parse();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = root
+        .canonicalize()
+        .context("the checkout this was built from")?;
+    let mut tree = None;
+    let (mut proofs, mut faults) = (0, 0);
+    for sources in Sources::of_checkout(&root)? {
+        let package = sources.package.display().to_string();
+        let mut chosen = Vec::new();
+        for named in sources.breaks()? {
+            let label = format!(
+                "{package}/{}::{}",
+                named.site.file.display(),
+                named.site.function
+            );
+            if options
+                .filter
+                .as_ref()
+                .is_some_and(|filter| !label.contains(filter))
+            {
+                continue;
+            }
+            let test = sources
+                .test_of(&named.site)
+                .with_context(|| format!("{label}: no test of the package runs it"))?;
+            chosen.push((label, named, test));
+        }
+        if options.list {
+            for (label, named, _) in &chosen {
+                println!("{label} breaks {}", named.file.display());
+            }
+            continue;
+        }
+        if chosen.is_empty() {
+            continue;
+        }
+        let tree = match &mut tree {
+            Some(tree) => tree,
+            none => none.insert(Tree::of_checkout(&root)?),
+        };
+        let mut tests: Vec<&str> = chosen.iter().map(|(.., test)| test.as_str()).collect();
+        tests.sort_unstable();
+        tests.dedup();
+        tree.passes(&sources.package, &tests)?;
+        for (label, named, test) in &chosen {
+            let started = Instant::now();
+            let verdict = tree
+                .judge(&sources.package, named, test)
+                .context(label.clone())?;
+            println!(
+                "{:5.1} s  {label}: {verdict}",
+                started.elapsed().as_secs_f32()
+            );
+            if verdict.is_proof() {
+                proofs += 1;
+            } else {
+                faults += 1;
+            }
+        }
+    }
+    if !options.list {
+        println!("{proofs} noticed, {faults} not");
+    }
+    Ok(if faults == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}

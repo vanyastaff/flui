@@ -170,6 +170,11 @@ impl HttpClient for PanickingHttp {
 ///
 /// Red-check: poll the fetch in `run` without `contained` (the panic unwinds
 /// out of `run_until_idle`).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -            None => Box::pin(contained(fetch(&completion.source))),
+/// +            None => fetch(&completion.source),
+/// ```
 fn a_client_that_panics() {
     let client = Arc::new(PanickingHttp {
         sends: AtomicUsize::new(0),
@@ -830,6 +835,11 @@ fn a_panicking_waker_keeps_its_outcome() {
 ///
 /// Red-check: expect the lead's waiter to still be there when its lanes
 /// refuse (the refusal of a lead that left panics).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -                    pending.take_waiter(lead)
+/// +                    Some(pending.take_waiter(lead).expect("the lead waits"))
+/// ```
 fn shutting_down_refuses_the_lead() {
     for lead_leaves in [false, true] {
         let http = ScriptedHttp::new();
@@ -888,6 +898,12 @@ fn shutting_down_refuses_the_lead() {
 ///
 /// Red-check: refuse the lead of whichever load holds the source (the newer
 /// load answers `LanesRefused`).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -                Some(pending) if Arc::ptr_eq(&pending.ticket, ticket) => {
+/// +                Some(pending) => {
+///                      let lead = pending.lead;
+/// ```
 fn a_refusal_reaches_no_newer_load_of_the_source() {
     let http = ScriptedHttp::new();
     let busy = QueuedLanes::new();
