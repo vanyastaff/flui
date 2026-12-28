@@ -454,6 +454,13 @@ impl BuildOwner {
                 absorbed_mid_drain += absorbed_this_pop;
             }
             first_pop = false;
+            // The element built last may have retaken a keyed one from another
+            // depth, whose subtree waits here under the depths it had: a child
+            // of it would build before its parent, from the view its parent is
+            // about to replace, and take back what has moved away since.
+            if self.dirty_elements.has_moved_depths() {
+                self.rekey_dirty_depths(tree);
+            }
             let Some(dirty) = self.dirty_elements.pop() else {
                 break;
             };

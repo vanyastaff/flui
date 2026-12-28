@@ -45,9 +45,25 @@ impl DirtyElement {
 pub(crate) struct DirtyQueue {
     heap: BinaryHeap<Reverse<DirtyElement>>,
     next_order: u64,
+    /// Whether a subtree has changed its depth since the entries were keyed.
+    depths_moved: bool,
 }
 
 impl DirtyQueue {
+    /// Note that a subtree moved to another depth, so that its entries, and
+    /// their order against the rest, are stale until the next
+    /// [`rekey`](Self::rekey).
+    ///
+    /// A parent that takes in many moved children notes each of them, and the
+    /// queue is keyed again once, before the next element is built.
+    pub(crate) fn note_depths_moved(&mut self) {
+        self.depths_moved |= !self.heap.is_empty();
+    }
+
+    pub(crate) fn has_moved_depths(&self) -> bool {
+        self.depths_moved
+    }
+
     /// Queue `id` behind every entry already queued at `depth`.
     pub(crate) fn push(&mut self, id: ElementId, depth: usize) {
         let order = self.next_order;
@@ -69,6 +85,7 @@ impl DirtyQueue {
     /// Re-key every entry to `depth_of` its id, in place: the heap keeps its
     /// allocation and each entry its queue order.
     pub(crate) fn rekey(&mut self, mut depth_of: impl FnMut(ElementId) -> usize) {
+        self.depths_moved = false;
         if self.heap.is_empty() {
             return;
         }

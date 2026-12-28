@@ -317,12 +317,18 @@ impl BuildOwner {
         tree: &mut ElementTree,
         pipeline: &PipelineCell,
     ) -> bool {
-        self.service_layout_builders_in_pass(tree, pipeline)
-            .any_rebuilt
+        let any_rebuilt = self
+            .service_layout_builders_in_pass(tree, pipeline)
+            .any_rebuilt;
+        if any_rebuilt {
+            self.finalize_tree(tree);
+        }
+        any_rebuilt
     }
 
     /// [`Self::service_layout_builders`], reporting also which scopes rebuilt
-    /// as their own target, the fixpoint's progress signal.
+    /// as their own target, the fixpoint's progress signal, and leaving the
+    /// elements it removed for the fixpoint to finalize.
     fn service_layout_builders_in_pass(
         &mut self,
         tree: &mut ElementTree,
@@ -371,9 +377,6 @@ impl BuildOwner {
                 BuildScopeTarget::Global,
                 Some(&live_scopes),
             );
-            if drain.any_rebuilt {
-                self.finalize_tree(tree);
-            }
             self.collapse_empty_build_scope_queues();
             return LayoutBuilderService::of(drain.any_rebuilt);
         }
@@ -484,9 +487,6 @@ impl BuildOwner {
                 .filter(|scope| !self.has_pending_layout_scope(*scope)),
         );
         if ready_scopes.is_empty() {
-            if any_rebuilt {
-                self.finalize_tree(tree);
-            }
             self.collapse_empty_build_scope_queues();
             return LayoutBuilderService::of(any_rebuilt);
         }
@@ -534,7 +534,6 @@ impl BuildOwner {
             }
         });
 
-        self.finalize_tree(tree);
         self.collapse_empty_build_scope_queues();
         LayoutBuilderService {
             any_rebuilt,
@@ -605,10 +604,34 @@ impl BuildOwner {
     /// a node the build removed — runs this, does its work, and then
     /// [`PipelineCell::run_frame`].
     ///
+    /// Elements the frame's build took out of the tree and that a `GlobalKey`
+    /// may still claim wait for the last pass, since a builder's or a lazy
+    /// host's child claims its key only as it is built here; they are finalized
+    /// once the tree settles, or once a pass fails. What their disposal hands to
+    /// an element that stays is built and laid out before this returns, once.
+    ///
     /// # Errors
     ///
     /// The first layout error of a pass.
     pub fn settle_layout_with_builders(
+        &mut self,
+        tree: &mut ElementTree,
+        pipeline: &PipelineCell,
+    ) -> Result<(), flui_foundation::TreeError<flui_rendering::error::RenderError>> {
+        let settled = self.settle_passes(tree, pipeline);
+        let disposes = self.has_inactive_elements();
+        self.finalize_tree(tree);
+        if settled.is_err() || !disposes || !self.build_what_waits(tree) {
+            return settled;
+        }
+        let settled = self.settle_passes(tree, pipeline);
+        self.finalize_tree(tree);
+        settled
+    }
+
+    /// The passes of [`Self::settle_layout_with_builders`], which finalize
+    /// nothing.
+    fn settle_passes(
         &mut self,
         tree: &mut ElementTree,
         pipeline: &PipelineCell,

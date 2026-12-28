@@ -17,9 +17,9 @@ pub(super) enum ServiceFinalize {
     /// Unmount the evicted children and verify the frame's `GlobalKey`
     /// reservations (the post-`run_frame` call).
     Frame,
-    /// Unmount the evicted children only; the ledger keeps accumulating
-    /// until the frame's own finalize (a fixpoint pass).
-    UnmountOnly,
+    /// Leave the evicted children and the ledger to the fixpoint this pass is
+    /// one of: a later pass may still claim a child by its `GlobalKey`.
+    ByFixpoint,
 }
 
 /// What a service pass keeps between frames.
@@ -77,13 +77,12 @@ impl BuildOwner {
     /// [`Self::service_child_requests`] as run between two layout passes of
     /// the same frame's fixpoint.
     ///
-    /// Identical servicing, but the finalize step only unmounts the evicted
-    /// children: it does **not** verify (and so does not clear) the
-    /// `GlobalKey` reservation ledger. Verification is a per-*frame* verdict
-    /// (ADR-0050): two lazy slivers that both declare one key in the same
-    /// frame must be seen by one verification, and the fixpoint may service
-    /// them in different passes. The frame's post-`run_frame` call keeps
-    /// the full finalize.
+    /// Identical servicing with no finalize step: the fixpoint finalizes once,
+    /// after its last pass. Verification of the `GlobalKey` reservations is a
+    /// per-*frame* verdict (ADR-0050): two lazy slivers that both declare one
+    /// key in the same frame must be seen by one verification, and the fixpoint
+    /// may service them in different passes. So is the unmount of a child that
+    /// carries a key, which another host may take in a later pass.
     pub(crate) fn service_child_requests_between_passes(
         &mut self,
         tree: &mut ElementTree,
@@ -92,7 +91,7 @@ impl BuildOwner {
         self.service_child_requests_impl(
             tree,
             pipeline,
-            ServiceFinalize::UnmountOnly,
+            ServiceFinalize::ByFixpoint,
             ServicePass::Build,
         )
     }
@@ -119,7 +118,7 @@ impl BuildOwner {
         self.service_child_requests_impl(
             tree,
             pipeline,
-            ServiceFinalize::UnmountOnly,
+            ServiceFinalize::ByFixpoint,
             ServicePass::EvictOnly,
         )
     }
@@ -140,7 +139,7 @@ impl BuildOwner {
     ) -> bool {
         let finalize = |owner: &mut Self, tree: &mut ElementTree| match finalize {
             ServiceFinalize::Frame => owner.finalize_tree(tree),
-            ServiceFinalize::UnmountOnly => owner.unmount_inactive_elements(tree).resume(),
+            ServiceFinalize::ByFixpoint => {}
         };
         // Before any early return: this pass follows a layout, with or without a host to serve.
         self.keep_alive.clear_mark();
