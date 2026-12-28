@@ -6,12 +6,9 @@
 //! own rows are in `flui-platform`'s `popup_placement`; the popup menu's and
 //! the selection toolbar's are in `context_menu_area` and `selection_menu`.
 
-use std::time::Duration;
-
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{EdgeInsets, Rect, Size};
 use flui_platform::{KeyboardPlacement, SoftKeyboard, WindowInsets};
-use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
@@ -196,7 +193,6 @@ fn a_laid_out_child_is_held_to_the_limit() {
 /// leaves an empty area at the window's top.
 #[test]
 fn a_placement_stays_above_the_keyboard() {
-    const FRAME: Duration = Duration::from_millis(16);
     let docked = |bottom: f64| {
         WindowInsets::ZERO.with_keyboard(
             SoftKeyboard::try_at_rest(KeyboardPlacement::Docked {
@@ -246,35 +242,26 @@ fn a_placement_stays_above_the_keyboard() {
             0.0,
         ),
     ] {
-        let mut host = HeadlessHost::new(HeadlessWindow::new(400, 300).with_insets(mounted));
-        host.enable_semantics();
-        host.attach(&Floating::under_or_over(Rect::from_ltwh(
-            100.0, anchor_top, 40.0, 20.0,
-        )))
-        .expect("a fresh host has no root yet");
-        let floating_top = |host: &mut HeadlessHost| {
-            host.pump_until_settled(FRAME, 16)
-                .expect("the placement settles");
-            let tree = host
-                .published_a11y_tree(host.primary_window())
-                .expect("semantics are on");
-            let node = tree
-                .find_by_label("floating")
-                .expect("the child is published");
-            tree.window_bounds(&node).expect("the child has bounds").y0
-        };
+        let anchor = Rect::from_ltwh(100.0, anchor_top, 40.0, 20.0);
+        let window = WindowSpec::new(400, 300).safe_area(mounted.safe_area());
+        let mut t = Tester::mount_in(
+            Floating::under_or_over(anchor),
+            TestWindow::new(window).keyboard(mounted.keyboard()),
+        );
         if let Some(later) = later {
             assert!(
-                (floating_top(&mut host) - 190.0).abs() < 0.5,
+                (floating_top(&mut t) - 190.0).abs() < 0.5,
                 "{name}: under the anchor before the change"
             );
-            host.set_window_insets(host.primary_window(), later);
+            t.platform().set_window_insets(later);
+            t.pump();
         }
-        let y = floating_top(&mut host);
+        let y = floating_top(&mut t);
         assert!(
             (y - top).abs() < 0.5,
             "with {name} the child's top is at {top}, not {y}"
         );
+        t.finish();
     }
 }
 

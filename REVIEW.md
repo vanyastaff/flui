@@ -40,7 +40,7 @@ most five Nits per review.
 ## Left to the gates
 
 CI already fails on these, so a review spends its findings elsewhere: formatting, clippy lints (bare
-`unwrap()`, `mem::forget`, `catch_unwind`, a std lock, an exhaustive public enum and a lint exception
+`unwrap()`, `mem::forget`, `catch_unwind`, a std lock, an exhaustive public enum, an exhaustive public struct in a crate that turns its lint on, and a lint exception
 without a reason included), spelling, links, workflow lint, the prose stop-list of the added Markdown
 and comment lines, a number two ADRs share, a `tests/*.rs` file no target compiles, and what a test of
 the owning crate already asserts.

@@ -248,10 +248,7 @@ fn the_tree_slot_of_a_lazy_child_is_zero_and_the_host_answers_its_position() {
         assert_eq!(datum_at(&page, child), index);
         assert_eq!(
             sliver.lazy_slot_of(child),
-            Some(LazySlot::Index(SliverSlot {
-                logical: index,
-                semantic: Some(index),
-            }))
+            Some(LazySlot::Index(SliverSlot::identity(index)))
         );
     }
     assert_eq!(sliver.lazy_slot_of(host), None, "no resident of itself");

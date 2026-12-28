@@ -33,7 +33,8 @@ use crate::support::retirement::RetiredValues;
 /// `C` is the child route type of the branched variant, all of whose variants
 /// are `#[nest]`. `page` builds the shell of a branch from its value, and the
 /// `Outlet` that shell places shows the branch's pages. Each branch is mounted
-/// when it is first visited and leaves with the run. A branch that is not
+/// when it is first visited, or in the first frame with what a [`Restore`](super::Restore)
+/// parks for it, and leaves with the run. A branch that is not
 /// shown is laid out but not painted, takes no pointer, focus or Back, and its
 /// tickers stand still; a motion track already on its way runs to its end (see
 /// `docs/gaps.md`). Its shell is not built again until it is shown,

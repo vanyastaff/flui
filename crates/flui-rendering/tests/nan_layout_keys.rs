@@ -132,13 +132,15 @@ fn flex_parent_data_holding_nan_is_one_key() {
 #[test]
 fn stack_parent_data_holding_nan_is_one_key() {
     let build = |horizontal: fn(f64, f64) -> HorizontalInsets| {
-        move |[dx, dy, top, bottom, first, second, width, height]: [f64; 8]| StackParentData {
-            offset: Offset::new(dx, dy),
-            top: Some(top),
-            bottom: Some(bottom),
-            horizontal: horizontal(first, second),
-            width: Some(width),
-            height: Some(height),
+        move |[dx, dy, top, bottom, first, second, width, height]: [f64; 8]| {
+            let mut data = StackParentData::new()
+                .with_top(top)
+                .with_bottom(bottom)
+                .with_horizontal(horizontal(first, second))
+                .with_width(width)
+                .with_height(height);
+            data.offset = Offset::new(dx, dy);
+            data
         }
     };
     let physical = |left, right| HorizontalInsets::Physical {

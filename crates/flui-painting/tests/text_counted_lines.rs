@@ -243,11 +243,7 @@ fn same(one: &DisplayList, other: &DisplayList) -> bool {
 pub(crate) fn what_is_drawn_beside_the_glyphs_moves_with_the_lines() {
     let mut marked = TextStyle::new();
     marked = marked.with_background_color(Color::rgb(255, 255, 0));
-    let cast = TextStyle::new().with_shadow(Shadow {
-        color: Color::BLACK,
-        offset: Offset::new(1.0, 1.0),
-        blur_radius: 2.0,
-    });
+    let cast = TextStyle::new().with_shadow(Shadow::new(Color::BLACK, Offset::new(1.0, 1.0), 2.0));
     let underlined = TextStyle::new().with_decoration(TextDecoration::UNDERLINE);
     let paragraphs = [PROSE; 24].join("\n");
     for (name, style) in [

@@ -62,7 +62,7 @@ fn gradients() -> [(&'static str, Shader); 6] {
 }
 
 /// A star whose tips reach 46 from `(cx, cy)`.
-fn star(cx: f64, cy: f64) -> Path {
+pub(super) fn star(cx: f64, cy: f64) -> Path {
     let corners: Vec<(f64, f64)> = (0..14)
         .map(|corner| {
             let angle = f64::from(corner) * std::f64::consts::PI / 7.0;
@@ -73,7 +73,7 @@ fn star(cx: f64, cy: f64) -> Path {
     polygon(&corners, PathFillType::NonZero)
 }
 
-fn stroke(width: f64) -> Paint {
+pub(super) fn stroke(width: f64) -> Paint {
     Paint::stroke(Color::WHITE, width)
         .with_stroke_cap(StrokeCap::Round)
         .with_stroke_join(StrokeJoin::Round)
@@ -83,7 +83,7 @@ fn stroke(width: f64) -> Paint {
 /// holds, over every pixel, and how many pixels `share` covers. A pixel where
 /// the colour jumps may be on either side of the jump: which one is a matter of
 /// how the place was rounded.
-fn worst(drawn: &[[u8; 4]], ink: &[[u8; 4]], share: &[[u8; 4]]) -> (f32, usize) {
+pub(super) fn worst(drawn: &[[u8; 4]], ink: &[[u8; 4]], share: &[[u8; 4]]) -> (f32, usize) {
     let apart = |one: [u8; 4], other: [u8; 4]| {
         (0..4).any(|channel| one[channel].abs_diff(other[channel]) > JUMP)
     };
@@ -119,7 +119,7 @@ fn worst(drawn: &[[u8; 4]], ink: &[[u8; 4]], share: &[[u8; 4]]) -> (f32, usize) 
 }
 
 /// Rounding of the two images the expected one is made of, and the dither.
-const NEAR: f32 = 2.5;
+pub(super) const NEAR: f32 = 2.5;
 
 /// More than the gradients here change from a pixel to the next, but where one
 /// begins again or is cut off.

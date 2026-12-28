@@ -21,6 +21,7 @@ use flui_foundation::geometry::{Offset, canonical_bits_f64};
 /// elements sit between it and the child's first render descendant, and
 /// consumed once at adopt time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
 pub struct SliverSlot {
     /// The logical index: what layout and the band walk key on.
     pub logical: usize,
@@ -51,12 +52,20 @@ impl SliverSlot {
             semantic: None,
         }
     }
+
+    /// The slot of a child that stands at `semantic` in the semantic set, or outside it.
+    #[must_use]
+    pub const fn with_semantic(mut self, semantic: Option<usize>) -> Self {
+        self.semantic = semantic;
+        self
+    }
 }
 
 /// Parent data for sliver multi-box adaptor children (SliverList, etc).
 ///
 /// Combines logical offset, index, and keep-alive functionality.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct SliverMultiBoxAdaptorParentData {
     /// Logical offset in scrollable axis.
     pub layout_offset: f64,
@@ -164,6 +173,7 @@ impl crate::parent_data::ParentData for SliverMultiBoxAdaptorParentData {}
 /// Unlike logical offset, paint offset is the actual position where
 /// the child should be painted relative to the viewport.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SliverPhysicalParentData {
     /// Physical paint offset from viewport origin.
     pub paint_offset: Offset,

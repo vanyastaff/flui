@@ -67,10 +67,7 @@ impl RasterHost {
             .slots
             .get_mut(&address)
             .expect("BUG: `configure` found the slot");
-        let key = SurfaceKey {
-            size: surface,
-            generation,
-        };
+        let key = SurfaceKey::new(surface, generation);
         let stamp = FrameStamp::new(address, epoch, generation);
         // The images a replaced context kept go first, so the registry's
         // newer frames replace them, folded into the carried buffer. The
@@ -92,6 +89,9 @@ impl RasterHost {
                 &mut placed.texture_damage,
             );
             damage = slot.base.thresholded(damage.union(users), key.size);
+        }
+        if !updates.is_empty() {
+            Self::renew_popups(&mut placed.popups, address, &publication.scene, &updates);
         }
         Self::keep_popup_scene(
             slot,

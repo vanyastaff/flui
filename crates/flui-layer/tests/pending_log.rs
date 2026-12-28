@@ -17,15 +17,9 @@ use flui_layer::{
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, paint::Paint};
 
-const SURFACE: SurfaceKey = SurfaceKey {
-    size: (800, 600),
-    generation: SurfaceGeneration::ZERO,
-};
+const SURFACE: SurfaceKey = SurfaceKey::new((800, 600), SurfaceGeneration::ZERO);
 
-const RESIZED: SurfaceKey = SurfaceKey {
-    size: (1024, 768),
-    generation: SurfaceGeneration::ZERO,
-};
+const RESIZED: SurfaceKey = SurfaceKey::new((1024, 768), SurfaceGeneration::ZERO);
 
 /// An owner whose root holds `n` leaves, each a 10 x 10 chunk; the raster
 /// side has acknowledged that version.
@@ -366,10 +360,7 @@ pub(crate) fn a_recreated_surface_of_the_same_size_draws_in_full() {
         100.0
     ));
 
-    let recreated = SurfaceKey {
-        generation: SURFACE.generation.next(),
-        ..SURFACE
-    };
+    let recreated = SurfaceKey::new(SURFACE.size, SURFACE.generation.next());
     assert_eq!(
         raster.damage_for(&publication, recreated),
         DamageRegion::Full(FullReason::SurfaceChanged)

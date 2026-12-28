@@ -392,10 +392,7 @@ fn one(layer: Layer) -> SnapshotNode {
     entry.clone()
 }
 
-const SURFACE: SurfaceKey = SurfaceKey {
-    size: (800, 600),
-    generation: flui_foundation::SurfaceGeneration::ZERO,
-};
+const SURFACE: SurfaceKey = SurfaceKey::new((800, 600), flui_foundation::SurfaceGeneration::ZERO);
 
 /// The test walkers read every layer of their kind in pre-order: each opacity's alpha, nested
 /// and sibling, and how many pictures the tree holds.
@@ -482,9 +479,7 @@ fn a_follower_reports_the_part_of_its_leader() {
             name: "End",
         })
     );
-    assert!(
-        follower(LeaderPart::Whole)
-            .get::<Variant<'_>>("leader_part")
-            .is_err()
-    );
+    let whole = follower(LeaderPart::Whole);
+    let part = whole.field("leader_part").expect("reported");
+    assert!(part.is_default(), "{part:?}");
 }
