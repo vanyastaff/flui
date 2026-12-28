@@ -351,9 +351,8 @@ impl WatchEntry {
         let (geometry, parts) = reading.unzip();
         let parts = parts.flatten();
         let previous = self.geometry.get();
-        if same_reading(previous, geometry)
-            && same_parts(self.parts.borrow().as_ref(), parts.as_ref())
-        {
+        // The parts are in the leader's own space, which no scale factor changes: equal is exact.
+        if same_reading(previous, geometry) && *self.parts.borrow() == parts {
             return false;
         }
         if previous.is_some() && geometry.is_none() {
@@ -398,16 +397,6 @@ impl Drop for WatchEntry {
 
 /// A leader's geometry, and the parts of the leader it was read of.
 type Reading = (LeaderGeometry, Option<Arc<LeaderParts>>);
-
-/// Whether `a` and `b` are the same ends and boxes: they are in the leader's own space, which no
-/// scale factor changes, so equal is exact.
-fn same_parts(a: Option<&Arc<LeaderParts>>, b: Option<&Arc<LeaderParts>>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
-        (None, None) => true,
-        _ => false,
-    }
-}
 
 /// The logical geometry `version` gives the leader publishing `link` at
 /// `device_pixel_ratio` in a window of `window` logical pixels, `None`

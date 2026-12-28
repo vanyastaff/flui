@@ -9529,17 +9529,18 @@ fn harness_follower_layer_hit_tests_where_its_offset_content_paints() {
     assert_eq!(run.hit_first(35.0, 5.0), Some(run.id("follower_child")));
     assert_eq!(run.hit_first(15.0, 5.0), None);
 }
+
 /// A mounted follower of a name takes the link of the newest leader that claims it: a claim that is
 /// made or dropped marks it for paint, with no change of its configuration.
 ///
-/// Fails where the claims do not mark the follower, or an older claim does not come back.
+/// Fails where the claims do not mark the follower, an older claim does not come back, or a follower
+/// given another name listens to the one before.
 fn harness_follower_layer_follows_the_newest_claim() {
     let claims = LinkClaims::new();
-    let mut run = RenderTester::mount(box_node(Mounted::new(RenderFollowerLayer::of_claims(
-        claims.clone(),
-    ))))
-    .with_size(Size::new(300.0, 300.0))
-    .run_frame();
+    let follower = Mounted::new(RenderFollowerLayer::of_claims(claims.clone()));
+    let mut run = RenderTester::mount(box_node(follower).label("follower"))
+        .with_size(Size::new(300.0, 300.0))
+        .run_frame();
     let followed = |run: &FrameRun| {
         let tree = run.layer_tree().expect("the follower is painted");
         tree.iter().find_map(|(_, node)| match node.layer() {
@@ -9560,6 +9561,18 @@ fn harness_follower_layer_follows_the_newest_claim() {
     drop(older);
     run.pump();
     assert_eq!(followed(&run), vacant, "nothing claims the name");
+
+    // Given another name, it hears of the leaders of that one.
+    let renamed = LinkClaims::new();
+    let id = run.id("follower");
+    let mut next = RenderFollowerLayer::of_claims(renamed.clone());
+    update_render_object::<Mounted<RenderFollowerLayer>>(run.owner_mut(), id, |follower| {
+        follower.update(&mut next)
+    });
+    run.pump();
+    let first = renamed.claim();
+    run.pump();
+    assert_eq!(followed(&run), Some(first.link()), "the other name");
 }
 
 /// Under `LeaderClip::Hide` a follower whose leader is scrolled out of the
