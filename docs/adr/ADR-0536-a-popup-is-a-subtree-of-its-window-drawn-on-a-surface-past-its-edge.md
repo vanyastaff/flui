@@ -191,16 +191,18 @@ hands placement to the system.
    from: a tap's up, a secondary tap's up and a long press's timer all name it. The gesture's callback
    runs under `WriterSource::write_for_press`; a route pushed in it takes the press from
    `WriterSource::answered_press`, and its popup carries it as `PopupShow::opened_by`. The host keeps
-   what its window system knows a press by (the serial and seat on Wayland, the server time on X11) for
+   what its window system knows a press by (the serial and seat on Wayland, the server time and device on X11) for
    the newest presses, past their end, since a menu opens as a click ends; nothing above the host
    sees a serial. Wayland grabs with that serial, never the seat's latest, and a serial the compositor
    refuses is answered by `popup_done`, which pops the route (item 9). One menu of the
    application grabs at a time, whatever window it is of: Wayland ends the connection for a second grab
    that is not of the first one's popup. A popup shown again after its page had no area names no press,
    since the compositor answered that one. A menu opened by no press (a timer, a screen reader's
-   action) does not grab. A tap, a double tap, a long press and a pointer event name their press; a
-   key that opens a menu is a press too, and is to be named as one, as are the end of a drag, a tap
-   of several fingers and a tap a `TapRegion` hears. On Wayland a menu opened while the one before it
+   action) does not grab. A tap, a double tap, a long press and a pointer event name their press. A
+   key is a press too: the host names it as it goes down (`KeyEvent::press`), its repeats and its
+   release name the same one, since a menu opens at either end, and the runtime holds it as the press
+   answered while the focus is told of the key. The end of a drag, a tap
+   of several fingers and a tap a `TapRegion` hears are to be named as well. On Wayland a menu opened while the one before it
    still leaves does not grab; on X11, where a client may take over a grab of its own, the newer menu
    takes it, and the older has it back as that one goes. A menu whose grab the X server refuses is
    dismissed (item 9), since nothing would tell it
@@ -289,7 +291,7 @@ hands placement to the system.
   `a_resized_window_dismisses_its_menus`, `a_popup_opened_while_minimized_is_shown_on_return`,
   `a_popup_follows_the_monitors_around_its_window`, `a_window_minimized_and_back_dismisses_its_popups`,
   `a_page_kept_inside_its_window_opens_no_popup`,
-  `a_menu_names_the_press_that_opened_it`, `a_grown_page_asks_for_its_new_size` and
+  `a_menu_names_the_press_that_opened_it`, `a_menu_names_the_key_that_opened_it`, `a_grown_page_asks_for_its_new_size` and
   `a_removed_route_closes_its_surface_after_its_transition`. The headless host gets a verb that
   dismisses a popup as a system would.
 - `flui-widgets`, over a headless host that places as a compositor does:
@@ -325,7 +327,7 @@ hands placement to the system.
 - `flui-engine`: `a_popup_layer_is_left_out_of_the_window`, `the_surface_of_a_popup_shows_its_page_alone`,
   `a_popup_boundary_paints_at_the_origin`, `damage_under_a_popup_counts_toward_its_surface`.
 - `flui-native`: `a_popup_reports_its_input_while_it_is_shown`,
-  `a_popup_has_a_surface_for_as_long_as_it_is_shown`, `a_wayland_menu_grabs_with_the_serial_of_its_press`, `popup_done_reaches_the_route`,
+  `a_popup_has_a_surface_for_as_long_as_it_is_shown`, `a_wayland_menu_grabs_with_the_serial_of_its_press`, `a_wayland_menu_a_key_opened_grabs_with_its_serial`, `popup_done_reaches_the_route`,
   `the_keys_of_a_menu_that_grabs_are_its_windows`, `one_menu_of_the_application_grabs`, `an_input_method_writes_on_a_popup`,
   `a_press_keeps_the_serial_it_was_reported_by`, `a_field_on_a_popup_keeps_its_input_method`,
   `a_popup_that_went_has_no_place`, `a_hidden_window_keeps_no_popup_asked_for_meanwhile`,
@@ -334,7 +336,7 @@ hands placement to the system.
   `a_popup_is_drawn_at_the_scale_of_its_window`, `a_press_on_a_popup_outlives_it`,
   `a_popup_that_panics_keeps_the_request_to_close` and `an_old_shell_keeps_popups_in_the_window` over the
   scripted compositor; `the_wayland_popup_conforms` under a headless Weston, sway, mutter and KWin (the
-  nightly Wayland legs); `the_x11_menu_grabs_and_is_dismissed_outside`,
+  nightly Wayland legs); `the_x11_menu_grabs_and_is_dismissed_outside`, `an_x11_menu_a_key_opened_grabs`,
   `an_x11_popup_no_press_opened_grabs_nothing`, `an_x11_popup_stands_by_its_window`,
   `an_x11_menu_refused_its_grab_is_dismissed`, `a_newer_x11_menu_takes_the_grab_over`,
   `an_x11_window_closes_its_popups_before_itself`, `a_press_under_an_x11_menu_ends_where_it_began`,

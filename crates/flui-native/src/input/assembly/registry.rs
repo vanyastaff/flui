@@ -580,7 +580,6 @@ impl ContactRegistry {
     }
 
     /// Mint the press of a key, named apart from every press of a pointer; `None` past the last id.
-    #[cfg(any(windows, target_os = "linux"))]
     pub fn key_pressed(&mut self) -> Option<PressId> {
         self.presses.next().ok()
     }

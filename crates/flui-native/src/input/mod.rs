@@ -34,7 +34,6 @@ pub mod availability;
 pub mod keys;
 #[doc(hidden)]
 pub mod physical_keys;
-#[cfg(any(windows, target_os = "linux"))]
 pub(crate) mod presses;
 pub(crate) mod regions;
 pub(crate) mod scroll;

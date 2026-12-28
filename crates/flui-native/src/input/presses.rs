@@ -6,7 +6,6 @@ use std::collections::VecDeque;
 
 use flui_foundation::PressId;
 use flui_platform::input::keyboard::KeyEvent;
-#[cfg(target_os = "linux")]
 use flui_platform::{PlatformInput, input::pointer::PointerEvent};
 
 /// The presses kept: those held, and those that ended just now, since a menu opens as a click
@@ -63,7 +62,6 @@ impl<N: Copy> Presses<N> {
 
     /// The press that begins in `inputs` is `named` to the window system. A further button of it
     /// changes nothing: it is the same press.
-    #[cfg(target_os = "linux")]
     pub fn name<'a>(&mut self, inputs: impl IntoIterator<Item = &'a PlatformInput>, named: N) {
         let press = inputs.into_iter().find_map(|input| match input {
             PlatformInput::Pointer(PointerEvent::Down(down)) => down.press(),
@@ -79,14 +77,12 @@ impl<N: Copy> Presses<N> {
     }
 
     /// What the window system knows `press` by, while it is one of the newest.
-    #[cfg(target_os = "linux")]
     pub fn named(&self, press: PressId) -> Option<N> {
         let mut kept = self.kept.iter();
         kept.find(|kept| kept.press == press).map(|kept| kept.named)
     }
 
     /// Forget each press that is not `kept`: the device it was made on went.
-    #[cfg(target_os = "linux")]
     pub fn retain(&mut self, mut kept: impl FnMut(&N) -> bool) {
         self.kept.retain(|press| kept(&press.named));
     }

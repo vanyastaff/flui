@@ -1723,13 +1723,17 @@ mod cases {
             );
             std::fs::write(path, &written).expect("the recording is written");
         }
-        // Each run stamps its keys anew: the golden is compared without times.
+        // Each run stamps its keys and mints their presses anew: the golden holds no press, and is
+        // compared without times.
         let timeless = |journal: &NativeRecording| -> Vec<KeyEvent> {
             keys(journal)
                 .into_iter()
-                .map(|mut key| {
-                    key.time = flui_platform::EventTime::from_nanos(0);
-                    key
+                .map(|key| {
+                    let origin = flui_platform::EventTime::from_nanos(0);
+                    KeyEvent::new(key.state, key.key, key.code, origin)
+                        .with_location(key.location)
+                        .with_modifiers(key.modifiers)
+                        .with_composition(key.composition)
                 })
                 .collect()
         };
