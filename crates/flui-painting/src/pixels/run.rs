@@ -259,7 +259,7 @@ mod tests {
     use std::ffi::OsString;
     use std::path::Path;
 
-    use super::{BLESS, DUMP_DIR, GoldenRun, Held, RASTERIZER_THREADS, REQUIRE};
+    use super::{BLESS, DUMP_DIR, GoldenRun, Held, LOG, RASTERIZER_THREADS, REQUIRE};
     use crate::pixels::{AdapterIdentity, GoldenFrame, GoldenStore};
 
     const NAMED: &str = "llvmpipe (LLVM 22.1.2, 256 bits)";
@@ -383,6 +383,70 @@ mod tests {
             !dir.path().join("dot.png").exists(),
             "a bless off the named adapter writes no reference"
         );
+    }
+
+    #[test]
+    fn a_run_that_blesses_begins_the_store_and_any_other_names_the_remedy() {
+        let dir = tempfile::tempdir().expect("scratch directory");
+        let goldens = dir.path().join("goldens");
+        let named = adapter(NAMED);
+        for policy in [&[][..], &[REQUIRE]] {
+            let refused = run(policy, dir.path())
+                .store(&goldens, &named)
+                .expect_err("a run that verifies takes no first golden");
+            assert!(
+                refused.to_string().contains("flui test --bless"),
+                "{refused}"
+            );
+            assert!(!goldens.exists());
+        }
+        let store = run(&[BLESS], dir.path())
+            .store(&goldens, &named)
+            .expect("the store begins");
+        assert_eq!(store.adapter(), &named);
+    }
+
+    #[test]
+    fn the_log_holds_a_line_per_frame() {
+        let dir = tempfile::tempdir().expect("scratch directory");
+        let store = store_in(dir.path());
+        let named = adapter(NAMED);
+        let log = dir.path().join("log");
+        let logged = |policy: &'static str| {
+            GoldenRun::from_vars(
+                |name| match name {
+                    LOG => Some(log.clone().into_os_string()),
+                    name if name == policy => Some(OsString::from("1")),
+                    _ => None,
+                },
+                dir.path().join("failures"),
+            )
+        };
+        let hold = |policy, drawn_on: &AdapterIdentity, rgba| {
+            // What the hold answers is another test's: here, that each answer is logged.
+            let _ = logged(policy).hold(&store, drawn_on, &frame(rgba));
+        };
+        hold(BLESS, &named, &RED);
+        hold(BLESS, &named, &RED);
+        hold(REQUIRE, &named, &RED);
+        hold(REQUIRE, &named, &BLUE);
+        hold(REQUIRE, &adapter("another"), &RED);
+        let _ = logged(REQUIRE).without_renderer(dir.path(), "dot", "no adapter");
+
+        let reference = dir.path().join("dot.png");
+        let lines: Vec<_> = [
+            "blessed",
+            "unchanged",
+            "matches",
+            "differs",
+            "unverified",
+            "unverified",
+        ]
+        .iter()
+        .map(|word| format!("{word}\t{}", reference.display()))
+        .collect();
+        let text = std::fs::read_to_string(&log).expect("the log is written");
+        assert_eq!(text.lines().collect::<Vec<_>>(), lines);
     }
 
     #[test]

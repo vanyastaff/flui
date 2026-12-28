@@ -109,7 +109,10 @@ impl HeadlessRenderer {
     /// no device.
     #[cfg(feature = "testing")]
     pub async fn try_new_in_software() -> Result<Self> {
-        let recipe = crate::device::recipe::DeviceRecipe::OffscreenInSoftware(WANTED_FEATURES);
+        let recipe = crate::device::recipe::DeviceRecipe::Offscreen {
+            wanted_features: WANTED_FEATURES,
+            in_software: true,
+        };
         Ok(Self::over(GpuContext::windowless(recipe).await?))
     }
 

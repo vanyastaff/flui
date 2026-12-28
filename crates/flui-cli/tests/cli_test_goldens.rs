@@ -76,7 +76,10 @@ fn a_run_that_was_to_take_goldens_says_that_no_test_holds_one() {
     let app = package(&[("tests/holds.rs", "#[test]\nfn holds_none() {}\n")]);
     let blessed = run(app.path(), &["--bless"]);
     assert_eq!(blessed.code, Some(0));
-    assert!(blessed.events("test.goldens").is_empty());
+    assert_eq!(
+        blessed.events("test.goldens"),
+        [] as [&serde_json::Value; 0]
+    );
     let warned = format!("{blessed:?}");
     assert!(warned.contains("No test held a golden"), "{warned}");
     assert!(!format!("{:?}", run(app.path(), &[])).contains("No test held a golden"));

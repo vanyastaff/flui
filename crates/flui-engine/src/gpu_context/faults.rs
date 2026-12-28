@@ -159,7 +159,7 @@ impl GpuContext {
         wanted_features: wgpu::Features,
     ) -> Result<Self> {
         let (device, queue) = offscreen_device(&adapter, wanted_features).await?;
-        let recipe = DeviceRecipe::Offscreen(wanted_features);
+        let recipe = DeviceRecipe::offscreen(wanted_features);
         Ok(Self::from_device(instance, adapter, device, queue, recipe))
     }
 

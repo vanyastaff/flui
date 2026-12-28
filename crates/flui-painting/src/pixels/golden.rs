@@ -403,7 +403,8 @@ impl GoldenStore {
         };
         let text = std::fs::read_to_string(&path).map_err(|error| {
             record_error(if error.kind() == ErrorKind::NotFound {
-                "there is none; `flui test --bless` takes the first goldens and writes it".to_owned()
+                "there is none; `flui test --bless` takes the first goldens and writes it"
+                    .to_owned()
             } else {
                 error.to_string()
             })
@@ -441,9 +442,17 @@ impl GoldenStore {
             static WRITERS: AtomicU32 = AtomicU32::new(0);
             let writer = WRITERS.fetch_add(1, Ordering::Relaxed);
             let staged = dir.join(format!("{RECORD_FILE}.{}.{writer}", std::process::id()));
-            std::fs::write(&staged, format!("{RECORD_HEAD}{adapter}\n{RECORD_TAIL}"))
-                .and_then(|()| std::fs::rename(&staged, &path))
-                .map_err(write_error)?;
+            let written = std::fs::write(&staged, format!("{RECORD_HEAD}{adapter}\n{RECORD_TAIL}"))
+                .and_then(|()| std::fs::rename(&staged, &path));
+            if let Err(error) = written {
+                // The first failure is the one to tell.
+                let _ = std::fs::remove_file(&staged);
+                // Another writer's record is as good: Windows may refuse to replace a file that
+                // a third one reads.
+                if !path.exists() {
+                    return Err(write_error(error));
+                }
+            }
         }
         Self::open(dir)
     }

@@ -1781,6 +1781,21 @@ the renderer `Goldens::renderer` gives. A golden's name and the held frame are c
 renderer, so a host without a GPU refuses what one with a GPU refuses, and a failure is the
 step's `TestError::Golden` with its capture, as every verb of the tester raises. The
 facade's own cases are its `golden` target (`tests/golden.rs`, `a_held_frame_holds_its_golden`).
+
+An author runs them by `flui test` and sets no variable:
+
+```sh
+flui test --bless     # takes the pictures that are missing or differ, and prints what it took
+flui test             # verifies them; on a machine without the named adapter it says which it did not verify
+flui test --goldens   # as above, and an unverified picture fails the run: CI
+```
+
+The first bless writes `tests/goldens/goldens.toml` with the adapter it drew on. It takes one that
+draws in software where the machine has one (lavapipe on Linux, WARP on Windows), because its
+frames do not depend on a graphics card, and a later run picks the adapter the record names among
+those the machine has. `flui test` fixes lavapipe's thread count and vector width, which are part
+of its name. The summary comes from the file `FLUI_GOLDENS_LOG` names, a line per held frame.
+
 The screens of `examples/showcase` are goldens of its `showcase_it` suite (feature `golden`), so a
 change that moves one blesses its picture in the same pull request. `FLUI_SHOWCASE_SHOTS=<dir>`
 writes each screen there on any adapter, to look at a change before the golden is taken. The
