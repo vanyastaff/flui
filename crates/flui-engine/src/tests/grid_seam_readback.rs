@@ -409,10 +409,7 @@ fn a_box_and_what_stands_on_it_move_by_whole_rows_together() {
             Box::new(move |c| {
                 frame(
                     c,
-                    Paint {
-                        stroke_join: StrokeJoin::Bevel,
-                        ..Paint::stroke(Color::RED, 2.0)
-                    },
+                    Paint::stroke(Color::RED, 2.0).with_stroke_join(StrokeJoin::Bevel),
                 );
             }),
         ),
@@ -477,13 +474,7 @@ fn an_inset_shadow_of_a_circle_ends_where_its_fill_does() {
             BoxDecoration::with_color(Color::RED).set_border(Some(foot)),
         ),
     ];
-    let shadow = BoxShadow {
-        color: Color::RED,
-        offset: Offset::new(0.0, 0.0),
-        blur_radius: 0.0,
-        spread_radius: 20.0,
-        inset: true,
-    };
+    let shadow = BoxShadow::inner(Color::RED, Offset::new(0.0, 0.0), 0.0, 20.0);
     for (case, circle) in cases {
         let circle = circle.set_shape(BoxShape::Circle);
         let shaded = circle.clone().set_box_shadow(Some(vec![shadow]));

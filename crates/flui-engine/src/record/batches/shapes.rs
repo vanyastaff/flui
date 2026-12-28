@@ -386,10 +386,7 @@ impl DrawBatcher {
             }
             if let Some((centre, width)) = fitted_stroke(state, rect, paint.stroke_width) {
                 let path = flui_painting::paint::Path::rectangle(centre);
-                let paint = Paint {
-                    stroke_width: width,
-                    ..paint.clone()
-                };
+                let paint = paint.clone().with_stroke_width(width);
                 self.draw_path(target, state, &path, &paint);
                 return;
             }
