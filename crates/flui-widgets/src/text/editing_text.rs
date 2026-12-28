@@ -81,15 +81,7 @@ pub struct PlaceholderHandle {
 }
 
 impl PlaceholderHandle {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "made by the field that builds a placeholder's child, which is not built \
-                      yet (docs/gaps.md, ADR-0452 §11)"
-        )
-    )]
-    pub(super) fn new(id: PlaceholderId, controller: &TextEditingController) -> Self {
+    fn new(id: PlaceholderId, controller: &TextEditingController) -> Self {
         Self {
             id,
             controller: controller.downgrade(),
@@ -440,6 +432,14 @@ impl<'a> EditingPlaceholder<'a> {
     pub fn content<C: PlaceholderContent>(&self) -> Option<&'a C> {
         let content: &dyn Any = &*self.0.content;
         content.downcast_ref::<C>()
+    }
+
+    /// The child its content builds for the field of `controller`. This is application code, to
+    /// be run with no borrow of the controller held.
+    pub(super) fn build(&self, controller: &TextEditingController) -> BoxedView {
+        self.0
+            .content
+            .build(PlaceholderHandle::new(self.0.id, controller))
     }
 }
 

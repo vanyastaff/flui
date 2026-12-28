@@ -5,7 +5,7 @@
 use super::{EditableText, PlatformSelection};
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
-use flui_foundation::TextDirection;
+use flui_foundation::{TextDirection, ValueKey};
 use flui_interaction::focus::FocusNode;
 use flui_interaction::pointer::PressProbe;
 use flui_layer::LayerLink;
@@ -23,13 +23,16 @@ use super::FieldHandles;
 use super::field_semantics::{FieldSemantics, FieldSemanticsActions};
 use super::obscuring::obscure;
 use crate::semantics::Semantics;
+use crate::text::SelectionContainer;
 use crate::text::controller::TextEditingController;
-use crate::text::editing_text::{EditingSnapshot, EditingText};
+use crate::text::editing_text::{EditingPlaceholder, EditingSnapshot, EditingText, PlaceholderId};
 use crate::text::selection_style::SelectionStyle;
 
 #[derive(Clone, Debug)]
 pub(super) struct EditableTextRenderView {
     pub(super) text: EditingSnapshot,
+    /// The child of each placeholder of `text`, in its order.
+    pub(super) children: Vec<BoxedView>,
     pub(super) text_sizing: Option<flui_painting::TextSizing>,
     pub(super) font_weight_adjustment: i32,
     pub(super) caret: TextPosition,
@@ -75,9 +78,16 @@ pub(super) struct FieldMount {
 }
 
 impl EditableTextRenderView {
+    /// The byte offset of each placeholder's character.
+    fn placeholder_offsets(&self) -> Vec<usize> {
+        let offsets = self.text.placeholders();
+        offsets.map(|placeholder| placeholder.offset()).collect()
+    }
+
     pub(super) fn build_render_object(&self, direction: TextDirection) -> RenderEditable {
         let style = self.text_style.clone();
         let mut editable = RenderEditable::new(self.text.as_str(), style, direction)
+            .with_placeholders(&self.placeholder_offsets())
             .with_text_align(self.text_align)
             .with_text_sizing(self.text_sizing.clone())
             .with_font_weight_adjustment(self.font_weight_adjustment)
@@ -115,7 +125,11 @@ impl RenderView for EditableTextRenderView {
         render_object: &mut Self::RenderObject,
     ) -> flui_rendering::RenderUpdateImpact {
         *self.press_probe.borrow_mut() = ctx.press_probe();
-        let mut impact = render_object.set_text(self.text.as_str(), &self.text_style);
+        let mut impact = render_object.set_text(
+            self.text.as_str(),
+            &self.placeholder_offsets(),
+            &self.text_style,
+        );
         impact |= render_object.set_text_direction(crate::Directionality::of_render_object(ctx));
         impact |= render_object.set_text_align(self.text_align);
         impact |= render_object.set_text_sizing(self.text_sizing.clone());
@@ -134,9 +148,45 @@ impl RenderView for EditableTextRenderView {
         impact |= render_object.set_selection_handles(start, end);
         impact
     }
+
+    fn has_children(&self) -> bool {
+        !self.children.is_empty()
+    }
+
+    fn visit_child_views(&self, visitor: &mut dyn FnMut(&BoxedView)) {
+        self.children.iter().for_each(visitor);
+    }
 }
 
 impl_render_view!(EditableTextRenderView);
+
+/// The child of one placeholder in a field, known by the placeholder's id: another chip that goes
+/// before it, or an undo that brings it back in time, leaves it its state.
+///
+/// It is a node of its own under the field's, so its label joins neither the field's label nor
+/// its value. A text in it joins no selection area around the field: the field owns the selection
+/// of its text, and the text beside the chip would be left out of the area's copy.
+#[derive(Clone, StatelessView)]
+struct PlaceholderChild {
+    #[view(key)]
+    key: ValueKey<PlaceholderId>,
+    child: BoxedView,
+}
+
+impl PlaceholderChild {
+    fn new(placeholder: EditingPlaceholder<'_>, controller: &TextEditingController) -> Self {
+        Self {
+            key: ValueKey::new(placeholder.id()),
+            child: placeholder.build(controller),
+        }
+    }
+}
+
+impl StatelessView for PlaceholderChild {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        SelectionContainer::disabled(Semantics::new().container(true).child(self.child.clone()))
+    }
+}
 
 /// Everything about how the field looks, as one value: caret size and colour,
 /// text style and sizing, selection style, the obscuring pair and the
@@ -219,6 +269,30 @@ pub(super) fn build_field_view(
     // A collapsed selection is the caret's business, and the render object
     // skips it anyway — `None` says so at the seam rather than relying on it.
     let selection = (!selection.is_empty() && !platform_draws).then_some(selection);
+    let show_caret =
+        focused && !appearance.read_only && !controller.caret_hidden_by_ime() && !platform_draws;
+    // Composing-region underline gated on the same `focused` check
+    // as `show_caret`: an unfocused field must not keep painting a
+    // stale composing underline for text it no longer owns input
+    // for.
+    // Suppressed entirely while obscured: the obscured branch builds a
+    // plain span and never applies the
+    // composing decoration. Two reasons, and the second is the one
+    // that matters — the underline's extent would report how many
+    // characters the in-progress IME composition holds, which is a
+    // leak the mask exists to prevent; and the range is in SOURCE
+    // byte space, so painting it against masked text would underline
+    // the wrong run.
+    let composing_range = (focused && !appearance.obscure_text)
+        .then(|| controller.composing_range())
+        .flatten();
+    // Everything above is read from one state of the controller: a content's `build` is
+    // application code and may edit it, which builds the field again. A masked text holds no
+    // placeholder, so an obscured field asks no content.
+    let placeholders = text.placeholders();
+    let children = placeholders
+        .map(|placeholder| PlaceholderChild::new(placeholder, controller).boxed())
+        .collect();
     // The field's node for assistive technology (text field, obscured, value),
     // outside the inner anchor so the IME loop still finds the editable as that anchor's first child. The
     // value is the text the render object shows — the mask when obscured.
@@ -291,33 +365,15 @@ pub(super) fn build_field_view(
         mount.inner_anchor,
         EditableTextRenderView {
             text,
+            children,
             text_sizing: appearance.text_sizing.clone(),
             font_weight_adjustment: appearance.font_weight_adjustment,
             caret,
             lines: mount.lines,
             scroll: mount.scroll,
             reveals_caret: focused && mount.reveals_caret,
-            show_caret: focused
-                && !appearance.read_only
-                && !controller.caret_hidden_by_ime()
-                && !platform_draws,
-            // Composing-region underline gated on the same `focused` check
-            // as `show_caret`: an unfocused field must not keep painting a
-            // stale composing underline for text it no longer owns input
-            // for.
-            // Suppressed entirely while obscured: the obscured branch builds a
-            // plain span and never applies the
-            // composing decoration. Two reasons, and the second is the one
-            // that matters — the underline's extent would report how many
-            // characters the in-progress IME composition holds, which is a
-            // leak the mask exists to prevent; and the range is in SOURCE
-            // byte space, so painting it against masked text would underline
-            // the wrong run.
-            composing_range: if focused && !appearance.obscure_text {
-                controller.composing_range()
-            } else {
-                None
-            },
+            show_caret,
+            composing_range,
             selection,
             caret_height: appearance.caret_height,
             caret_color: appearance.caret_color,

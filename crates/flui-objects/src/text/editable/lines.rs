@@ -169,7 +169,7 @@ fn line_of(text: &FieldText) -> FieldText {
 /// Gives the empty `line` the style, direction and sizing of `text`. A line that has
 /// them keeps its layout.
 fn take_style(line: &mut FieldText, text: &FieldText) {
-    let _ = line.set("", text.style());
+    let _ = line.set("", &[], text.style());
     let _ = line.set_text_direction(text.text_direction());
     let _ = line.set_text_sizing(text.text_sizing().cloned());
     let _ = line.set_font_weight_adjustment(text.font_weight_adjustment());

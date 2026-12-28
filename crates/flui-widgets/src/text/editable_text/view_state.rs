@@ -658,8 +658,10 @@ impl ViewState<EditableText> for EditableTextState {
                 AnimatedBuilder::new(
                     Rc::clone(&self.rebuild_notifier) as Rc<dyn flui_foundation::Listenable>,
                     move || {
+                        // A content builds its child in here and may edit the controller.
+                        let controller = controller.borrow().clone();
                         build_field_view(
-                            &controller.borrow(),
+                            &controller,
                             &focus_node,
                             enabled,
                             &appearance,

@@ -1,0 +1,111 @@
+//! The inline children of a field: what each is measured under, where it stands less what the
+//! text is scrolled by, and what is painted for them (ADR-0452 §5).
+//!
+//! A child's parent data has its place in the laid-out text, and what reads it takes the scroll
+//! off: a field of many lines is scrolled between two layouts by whoever holds its position, and
+//! a scroll paints the field again and lays nothing out.
+
+use std::ops::Range;
+
+use flui_foundation::Variable;
+use flui_foundation::geometry::Offset;
+use flui_painting::paint::Paint;
+use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::context::{BoxHitTestContext, BoxLayoutContext, PaintContext};
+use flui_rendering::parent_data::BoxParentData;
+use flui_rendering::traits::TextBaseline;
+use smallvec::SmallVec;
+
+use super::RenderEditable;
+use crate::text::inline_children;
+
+impl RenderEditable {
+    /// What an inline child is measured under in a field that may be `max_width` wide: no wider
+    /// than its lines, or, on a line that does not break, than the field.
+    pub(super) fn child_constraints(&self, max_width: f64) -> BoxConstraints {
+        inline_children::child_constraints(if self.many.is_some() {
+            self.text_width(max_width)
+        } else {
+            max_width
+        })
+    }
+
+    /// The baseline each inline child is asked for: a chip stands on that of the words beside it.
+    pub(super) fn child_baselines(&self) -> impl Iterator<Item = Option<TextBaseline>> + use<> {
+        std::iter::repeat(Some(TextBaseline::Alphabetic))
+    }
+
+    /// Puts each inline child where the lines just laid out have its placeholder, and records
+    /// which have a place.
+    pub(super) fn place_inline_children(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
+    ) {
+        if ctx.child_count() > 0 {
+            let rects = self.text.placeholder_rects();
+            inline_children::place_children(ctx, &mut self.inline_parts, &rects);
+        }
+    }
+
+    /// The slot of each inline child the field shows, with its place in the field, in text order.
+    fn shown_places(&self) -> impl DoubleEndedIterator<Item = (usize, Offset)> {
+        let scroll = self.scroll();
+        self.text
+            .placeholder_rects()
+            .into_iter()
+            .enumerate()
+            .filter(|&(slot, _)| self.inline_parts.shows(slot))
+            .filter_map(move |(slot, rect)| {
+                let rect = rect?;
+                Some((slot, Offset::new(rect.left(), rect.top()) - scroll))
+            })
+    }
+
+    /// Whether an inline child takes the hit, the topmost first. One scrolled out of the field is
+    /// under no point of it.
+    pub(super) fn hit_test_inline_children(
+        &self,
+        ctx: &mut BoxHitTestContext<'_, Variable, BoxParentData>,
+    ) -> bool {
+        self.text.has_layout()
+            && self
+                .shown_places()
+                .rev()
+                .any(|(slot, place)| ctx.hit_test_child_at_offset(slot, place))
+    }
+
+    /// The bytes of the character of each inline child that is shown, in text order.
+    fn shown_children(&self) -> impl Iterator<Item = Range<usize>> {
+        let characters = self.text.placeholders().iter().copied();
+        inline_children::shown_characters(&self.inline_parts, characters)
+    }
+
+    /// The parts of `range` that no shown inline child stands in, in text order: what is
+    /// highlighted behind the glyphs.
+    pub(super) fn between_children(&self, range: Range<usize>) -> SmallVec<[Range<usize>; 4]> {
+        inline_children::between_children(range, self.shown_children())
+    }
+
+    /// Paints the shown inline children in the order of the text, then the highlight over each
+    /// that is selected: behind it, a child that paints a background would hide it.
+    pub(super) fn paint_inline_children(&self, ctx: &mut PaintContext<'_, Variable>) {
+        if ctx.child_count() == 0 {
+            return;
+        }
+        for (slot, place) in self.shown_places() {
+            ctx.paint_child_at(slot, place);
+        }
+        let Some(selected) = self.highlighted() else {
+            return;
+        };
+        let paint = Paint::fill(self.selection_color);
+        for child in self.shown_children() {
+            if !selected.contains(&child.start) {
+                continue;
+            }
+            for text_box in self.boxes_for_range(child) {
+                ctx.canvas().draw_rect(text_box.rect, &paint);
+            }
+        }
+    }
+}
