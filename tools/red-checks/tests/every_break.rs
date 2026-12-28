@@ -10,10 +10,6 @@ fn every_break_still_finds_its_code_and_its_test() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let (mut found, mut faults) = (0, Vec::new());
     for sources in Sources::of_checkout(&root).expect("the sources are read") {
-        // The tests of this tool hold breaks that break nothing.
-        if sources.package == Path::new("tools/red-checks") {
-            continue;
-        }
         for named in sources.breaks().expect("the diffs read") {
             found += 1;
             let file = sources.package.join(&named.file);

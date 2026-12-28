@@ -333,6 +333,9 @@ fn a_decode_over_the_budget_evicts_nothing() {
 /// ```diff
 /// src/image_cache/loads.rs
 /// -            state.drop_encoded(&mut encoded);
+/// +            if false {
+/// +                state.drop_encoded(&mut encoded);
+/// +            }
 /// ```
 fn an_upgrade_after_pressure_reads_again() {
     let fixture = Fixture::new();
@@ -843,6 +846,7 @@ fn a_departed_requests_drop_in_the_decode_fails_no_waiter() {
 /// ```diff
 /// src/image_cache/loads.rs
 /// -                (Some(kind), _) => Some(Delivery::Settled(Err(kind))),
+/// +                (Some(_), answer) => answer.clone().map(Delivery::Settled),
 /// ```
 fn every_request_panicking_fails_each_with_its_own() {
     let fixture = Fixture::new();

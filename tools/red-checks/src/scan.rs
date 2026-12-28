@@ -202,7 +202,7 @@ impl Site {
         let is_word = |sign: char| sign.is_alphanumeric() || sign == '_';
         text.lines()
             .skip(self.lines.start)
-            .take(self.lines.len())
+            .take(self.lines.len() - 1)
             .any(|line| {
                 line.split(|sign| !is_word(sign))
                     .any(|word| word == function)

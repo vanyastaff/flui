@@ -16,10 +16,9 @@ fn total(pixels: usize, held: usize) -> usize {
 
 /// A test file whose one test names `diff`.
 fn test_file(diff: &str) -> String {
-    let said: String = diff
+    let said = diff
         .lines()
-        .map(|line| format!("    /// {line}\n"))
-        .collect();
+        .fold(String::new(), |said, line| said + "    /// " + line + "\n");
     format!(
         "mod tests {{\n    /// Both count.\n    ///\n    /// Red-check: count one.\n    \
          /// ```diff\n{said}    /// ```\n    #[test]\n    #[ignore = \"slow (very)\"]\n    \
@@ -109,7 +108,7 @@ fn a_test_names_the_cases_it_runs() {
     let [table] = tests.as_slice() else {
         panic!("one test: {tests:?}");
     };
-    assert_eq!((table.function.as_str(), &table.lines), ("table", &(7..10)));
+    assert_eq!((table.function.as_str(), &table.lines), ("table", &(8..11)));
     assert!(table.names(text, "a_case"));
     assert!(!table.names(text, "a_case_of_another"));
     assert!(!table.names(text, "case"));
