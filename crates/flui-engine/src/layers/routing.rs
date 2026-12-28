@@ -144,6 +144,9 @@ fn dispatch_command(command: DrawCommand<'_>, dispatcher: &mut LayerDispatcher<'
             let rrects = command.payload(*rrects);
             dispatcher.render_drrect(rrects.outer, rrects.inner, paint, transform);
         }
+        DrawOp::Border { band } => {
+            dispatcher.render_border(command.payload(*band), transform);
+        }
         DrawOp::Points {
             mode,
             points,

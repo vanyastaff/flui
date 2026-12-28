@@ -1438,6 +1438,7 @@ fn reads_destination(command: flui_painting::DrawCommand<'_>) -> bool {
         | DrawOp::Spatial { .. }
         | DrawOp::Shadow { .. }
         | DrawOp::BoxShadow { .. }
+        | DrawOp::Border { .. }
         | DrawOp::RestoreLayer
         | DrawOp::Save
         | DrawOp::Restore => false,

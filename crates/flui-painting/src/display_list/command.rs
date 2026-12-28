@@ -19,7 +19,7 @@ use super::payload::{
     self, ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Payload, PayloadId,
     SpatialPlacement, SpriteAtlas, StoredPayload, TexturePlacement, VertexMesh,
 };
-use super::{BlurSigma, BoxShadowSide, GlyphFill, ShapedParagraph};
+use super::{BlurSigma, BorderBand, BoxShadowSide, GlyphFill, ShapedParagraph};
 use super::{ColorFilter, ImageRepeat};
 use crate::display_list::{BlendMode, Clip, ClipOp, Paint, PointMode, TextureId};
 
@@ -436,6 +436,12 @@ pub enum DrawOp {
         paint: Arc<Paint>,
     },
 
+    /// Draw the band of a border whose sides differ, over what is under it.
+    Border {
+        /// The band and the colour of each side.
+        band: PayloadId<BorderBand>,
+    },
+
     /// Draw a sequence of points.
     Points {
         /// Point drawing mode.
@@ -549,6 +555,7 @@ impl DrawOp {
             Self::Spatial { spatial, .. } => Some(spatial.index()),
             Self::ImageFiltered { filter, .. } => Some(filter.index()),
             Self::DRRect { rrects, .. } => Some(rrects.index()),
+            Self::Border { band } => Some(band.index()),
             Self::ClipRect { .. }
             | Self::Line { .. }
             | Self::Rect { .. }
@@ -599,6 +606,7 @@ impl DrawOp {
             Self::Spatial { spatial, .. } => *spatial = PayloadId::at(map(spatial.index())),
             Self::ImageFiltered { filter, .. } => *filter = PayloadId::at(map(filter.index())),
             Self::DRRect { rrects, .. } => *rrects = PayloadId::at(map(rrects.index())),
+            Self::Border { band } => *band = PayloadId::at(map(band.index())),
             Self::ClipRect { .. }
             | Self::Line { .. }
             | Self::Rect { .. }

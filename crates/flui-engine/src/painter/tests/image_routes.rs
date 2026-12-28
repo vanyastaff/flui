@@ -1,5 +1,6 @@
 //! An image whose texels are opaque or premultiplied is interpolated by the sampler, and one
 //! of straight texels by the shader's walk over them (ADR-0501 §1). Both read the same picture.
+use super::clip_frames::Stage;
 use super::image_sampling::{Placement, SIZE, Texels, on_route, painter, render};
 use super::*;
 use crate::{
@@ -9,9 +10,9 @@ use crate::{
         texture_cache::{TexelAlpha, TextureCache, TextureKey},
     },
 };
-use flui_foundation::geometry::Rect;
+use flui_foundation::geometry::{Offset, Rect};
 use flui_painting::{
-    paint::{FilterQuality, Image, ImageRange, Ktx2Format, Ktx2Image, Paint},
+    paint::{BlendMode, FilterQuality, Image, ImageRange, Ktx2Format, Ktx2Image, Paint},
     styling::Color,
 };
 
@@ -75,7 +76,7 @@ fn the_sampler_and_the_walk_read_the_same_picture() {
             ),
             (
                 "turned",
-                Placement::new([60.0, 6.0], 0.5, [fit * 0.6, fit * 0.6]),
+                Placement::new([60.25, 6.0], 0.5, [fit * 0.6, fit * 0.6]),
             ),
             (
                 "stretched",
@@ -650,4 +651,54 @@ fn a_minified_crop_takes_nothing_from_its_neighbours() {
             }
         }
     }
+}
+
+/// Images between pixels cost a frame what the same images on whole pixels cost: no pass of its
+/// own, no four samples, no mask, no draw more, and a mode a device of two blend sources mixes in
+/// place is mixed in place.
+#[test]
+fn a_turned_image_costs_what_a_level_one_does() {
+    let image = Image::from_rgba8(8, 8, vec![200; 8 * 8 * 4]);
+    let Some(mut stage) = Stage::with_two_blend_sources(true, (96, 96)) else {
+        return;
+    };
+    for mode in [BlendMode::SrcOver, BlendMode::Src, BlendMode::DstIn] {
+        let [level, turned] = [0.0_f32, 0.3].map(|turn| {
+            let draw = |painter: &mut FramePainter| {
+                painter.translate(Offset::new(48.0, 48.0));
+                painter.rotate(turn);
+                for left in [-30.0, 4.0] {
+                    let place = Rect::from_xywh(left, -10.0, 26.0, 20.0);
+                    painter.draw_image(&image, place, mode);
+                }
+            };
+            stage.frame(draw).expect("the frame renders");
+            stage.frame(draw).expect("the frame renders").work
+        });
+        assert_eq!(turned, level, "{mode:?}");
+        assert_eq!(level.multisample_passes, 0);
+    }
+    // `Plus` may not fold a partial coverage into its source on any device: each image with a smooth
+    // side is drawn apart, as one under a smooth clip is.
+    let passes = [0.0_f32, 0.3].map(|turn| {
+        let draw = |painter: &mut FramePainter| {
+            painter.translate(Offset::new(48.0, 48.0));
+            painter.rotate(turn);
+            for left in [-30.0, 4.0] {
+                let place = Rect::from_xywh(left, -10.0, 26.0, 20.0);
+                painter.draw_image(&image, place, BlendMode::Plus);
+            }
+        };
+        stage.frame(draw).expect("the frame renders");
+        stage
+            .frame(draw)
+            .expect("the frame renders")
+            .work
+            .render_passes
+    });
+    assert_eq!(
+        passes,
+        [1, 5],
+        "an isolation and its composite for each image"
+    );
 }

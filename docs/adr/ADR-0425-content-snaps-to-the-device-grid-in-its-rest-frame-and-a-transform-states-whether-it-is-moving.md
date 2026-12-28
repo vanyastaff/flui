@@ -42,7 +42,7 @@
 - **Revised:** 2026-12-23: §3 and §7 have a scope's stored kernel follow from the version, as ADR-0304
   §4 now has it, so it loses the pixel a motion added when the motion ends; it grew by the maximum and
   shrank only when the scope was published again. §4 names `DrawOp::BoxShadow`: a row for the outer
-  shadow without a blur, and the circle whose sharp shadow, uneven border and image stand where it
+  shadow without a blur, and the circle whose sharp shadow, border of sides that differ and image stand where it
   does. §8 reads the bound for a shrunk chain under a turning one too, as ADR-0304 §4 now keeps the
   pixels beside a corner; it named the scale alone. §4's clip rows say what cuts a rectangle off the
   grid since ADR-0489 has a scissor and a slot hold it, and a backdrop filter's bounds have a row of
@@ -593,6 +593,7 @@ snaps in the moving frame. Three rules hold on every row:
 | Rectangle fill | an instance (`shapes.rs:136-203`); for a blend other than `SrcOver`, four vertices to the supersampled tile or the tessellated batch (`:204-264`) | `fit_edges`; the instance and the vertices take its corners | |
 | Rounded rectangle and rounded superellipse fill | an instance (`:300`, `:455-509`) | `fit_edges` on the bounds; radii as recorded, clamped to the fitted size | the corner curves |
 | Ring of two concentric shapes (`DrawOp::DRRect`, how a uniform border is painted) | the tessellator (`draw_drrect`, `:991`) | `fit_ring` on the two shapes' bounds; the tessellator takes the fitted shapes | corner curves; a ring whose inner shape leaves its outer one |
+| Band of a border whose sides differ (`DrawOp::Border`, ADR-0559) | an `EllipticalRectInstance` (`record_border`, `elliptical_rings.rs`) | `fit_ring` on the outer edge and the hole; `fit_edges` on the outer edge of a band without a hole | corner curves; the band about a circle of one colour, which stands where the circle does |
 | Stroke of a rectangle or a rounded rectangle | the tessellator (`:266-290`) | `fit_ring` on the outer and inner bounds of the ink; a dash or a bevel of a rectangle is stroked about the middle of the fitted ink, at its width | the shape of a join; a hairline stroke; a dash or a bevel whose sides fit to different widths or that leaves no hole, and one of a rounded rectangle; a stroke of any other path |
 | Line | undashed, solid and `SrcOver`: an oriented quad (`try_draw_sdf_line`, `paths.rs:46-51`, `:555`, built by `with_affine_transform` at `:693`); any other: the tessellator | parallel to an axis, with butt or square caps: the ink rectangle through `fit_edges`, drawn as a rectangle instance in the solid case. A hairline (width 0) is the one device row or column that holds its centre line | an oblique line; round caps |
 | Gradient or other shader fill | the fill's carrier | `fit_edges` on the geometry; shader coordinates keep the unfitted local mapping, so stops do not move when the box snaps | |
@@ -609,7 +610,7 @@ snaps in the moving frame. Three rules hold on every row:
 | Shadow or blur with a sigma above zero | its bounds | `fit_cover` | the blurred shape |
 | Inset shadow | an instance clipped to the box's silhouette (`draw_box_shadow`, `paths.rs`) | `fit_edges` on the silhouette's bounds, so it is cut where the box's fill ends | the blurred shape; the silhouette of a circle in one colour, which the command says (`EdgePlacement::AsRecorded`), as its fill is not fitted |
 | Text and its shadow (`painter/draw.rs:300`) | glyph quads placed by `placed_glyphs` (`paragraph.rs:359`) under `Direct` with one scale on both axes; under any other grid, and under `Direct` with two scales, the affine placement (`text.rs:82-131`, `:305`) | the engine fits the paragraph's top, `whole + fit(scale × y + fraction)` in `f64`, and passes it as the whole part of the cross axis with a zero offset; a run on the affine placement starts at the same row; `placed_glyphs` adds `round(baseline × scale)` per run and keeps its floor, of zero. The terms stay apart, so a recording and its replay at another whole pixel place glyphs from the same bits | the main axis, which keeps its quarter-pixel bins; under the affine placement the baselines within the paragraph, and all of it off the grid |
-| Oval, circle (with a circle's border of uneven widths and the clip of its image, paths about its centre), arc, path, points, vertices, atlas, a 3D scene | their instances and tessellations; a circle under a similarity is a box in device pixels whose edges are not fitted (`RectInstance::disc`) | | all of it |
+| Oval, circle (with a circle's border of sides that differ, a band about its centre, and the clip of its image, a path), arc, path, points, vertices, atlas, a 3D scene | their instances and tessellations; a circle under a similarity is a box in device pixels whose edges are not fitted (`RectInstance::disc`) | | all of it |
 
 "Rounding to the device grid" of `crates/flui-engine/ARCHITECTURE.md` ("hard edges snap, bounds cover") becomes
 "content edges fit, bounds cover", with this table.

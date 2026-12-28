@@ -342,7 +342,7 @@ box they fill is fitted.
   geometry that is not finite is a typed error, never a clamped shape.
 - **The form of a chain says what cuts by it** (`ClipForm`, [ADR-0489]): a scissor where every link is an
   upright rectangle on whole pixels, a slot of the clip table where there is one other shape, a mask for the
-  rest. Every reader of a chain asks the same form.
+  rest. A recorded run starts at its chain's form and keeps what is left of it for its draws.
 - **A slot is a shape a draw carries** (`ClipSlot`), made in one place for a rounded rectangle, a superellipse
   or a turned rectangle. It gives a pixel the area the shape covers. A shape it cannot hold near enough (a
   corner far longer than wide, sides that lean into a square corner) takes a mask.
@@ -350,7 +350,10 @@ box they fill is fitted.
   chain, over the bounds of the draws that read it. The work of a frame's masks is bounded, and the one that
   would pass the bound is refused before it is done.
 - **A clip costs its edge.** Draws a clip holds whole are cut by a scissor or by nothing, and a pixel in the
-  middle of a slot's shape reads nothing of it.
+  middle of a slot's shape reads nothing of it. Of several shapes, one in another, a draw names the one that
+  cuts it (`DrawSegment::name_what_cuts`). The draws of a run read a mask where two shapes cut one of them, a
+  link of the chain is a path, a cut-out or a shape without a slot, or the clip table of the segment is full;
+  and, but for the fills of shaders, where a shape cuts draws that keep their coverage apart from their colour.
 - **Hard clips that share a side share no pixel and leave none out**, at any angle, and where one is a scissor
   and the other a slot.
 
@@ -380,6 +383,7 @@ box they fill is fitted.
 | The solid and gradient fills of a frame whose tiles would cost more than a four-sample pass | triangles, cached on the GPU ([ADR-0466], [ADR-0515]) |
 | A blend tiles have no key for | triangles in a four-sample pass, bounded to its edges where that is cheaper ([ADR-0454], [ADR-0481], [ADR-0482]) |
 | A path in an image or a program that no tiles draw | triangles at one sample ([ADR-0524]) |
+| An image or a video | a quad on whole pixels, or one that covers its own sides where it lies between them ([ADR-0559]); the sprites of an atlas keep hard sides |
 | A drop shadow | an analytic instance, or a mask of the path's tiles blurred by the graph ([ADR-0428]) |
 
 `PathShape::of` (`record/path_shape.rs`) answers the shape a path was made as, and the fill, the stroke and the clip
@@ -594,7 +598,7 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 | Coverage and blending | [ADR-0057], [ADR-0103], [ADR-0527] |
 | Shapes, paths, shadows | [ADR-0427], [ADR-0428], [ADR-0466], [ADR-0512], [ADR-0515], [ADR-0520], [ADR-0555] |
 | Gradients | [ADR-0066], [ADR-0116], [ADR-0470], [ADR-0509], [ADR-0522], [ADR-0525] |
-| Images | [ADR-0115], [ADR-0431], [ADR-0457], [ADR-0474], [ADR-0477], [ADR-0501] |
+| Images | [ADR-0115], [ADR-0431], [ADR-0457], [ADR-0474], [ADR-0477], [ADR-0501], [ADR-0559] |
 | Text | [ADR-0067], [ADR-0309], [ADR-0413], [ADR-0416], [ADR-0430], [ADR-0471], [ADR-0476], [ADR-0528] |
 | Layers, filters, backdrops | [ADR-0099], [ADR-0230], [ADR-0437], [ADR-0447], [ADR-0468], [ADR-0506] |
 | 3D scenes | [ADR-0434], [ADR-0435], [ADR-0473], [ADR-0542] |
@@ -693,3 +697,4 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 [ADR-0540]: ../../docs/adr/ADR-0540-a-display-list-whose-recording-panics-is-left-out-and-its-frame-is-drawn-again-at-once.md
 [ADR-0542]: ../../docs/adr/ADR-0542-a-3d-scenes-passes-are-planned-from-what-it-holds-and-what-one-pass-alone-touches-has-no-memory.md
 [ADR-0555]: ../../docs/adr/ADR-0555-a-path-filled-by-an-image-or-a-program-is-the-tiles-a-solid-one-is.md
+[ADR-0559]: ../../docs/adr/ADR-0559-a-picture-between-pixels-covers-its-sides-in-its-own-draw.md

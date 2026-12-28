@@ -15,8 +15,8 @@ use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Re
 
 use super::Canvas;
 use crate::display_list::{
-    BlendMode, ColorFilter, DrawOp, FilterQuality, ImageRegionPlacement, ImageRepeat, NestedRRects,
-    Paint, PointMode, TextureId,
+    BlendMode, BorderBand, ColorFilter, DrawOp, FilterQuality, ImageRegionPlacement, ImageRepeat,
+    NestedRRects, Paint, PointMode, TextureId,
 };
 use crate::display_list::{BlurSigma, BoxShadowSide, GlyphFill, ShapedParagraph};
 
@@ -344,6 +344,11 @@ impl Canvas {
         });
     }
 
+    /// Draws the band of a border whose sides differ.
+    pub(crate) fn draw_border(&mut self, band: BorderBand) {
+        self.record_with(band, |band| DrawOp::Border { band });
+    }
+
     /// Draws a sequence of points with the specified mode.
     pub fn draw_points_with_mode(
         &mut self,
@@ -401,7 +406,8 @@ impl Canvas {
         self.record(DrawOp::Paint { paint });
     }
 
-    /// Draws multiple sprites from a texture atlas.
+    /// Draws multiple sprites from a texture atlas, none with smooth sides: sprites side by side leave
+    /// no seam, and one that is turned has stepped sides.
     ///
     /// `sprites[i]` is drawn under `transforms[i]`. If `colors` is `Some`,
     /// `blend_mode` combines `colors[i]` with the i-th sprite, the sprite as

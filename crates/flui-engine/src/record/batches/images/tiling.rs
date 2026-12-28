@@ -3,7 +3,7 @@
 use flui_foundation::geometry::{Matrix4, Rect};
 use flui_painting::paint::{Image, ImageRepeat};
 
-use super::{ImageQuad, source_uv, valid_rect};
+use super::{ImageQuad, SmoothSides, source_uv, valid_rect};
 use crate::record::state_stack::GpuStateStack;
 
 /// The quads that draw `src` of an image over `dst`.
@@ -19,6 +19,8 @@ pub(super) struct ImageTiling<'a> {
     /// where it is not stated.
     pub(super) tile: Option<Rect<f64>>,
     pub(super) repeat: ImageRepeat,
+    /// The sides of the picture drawn smoothly where they lie between pixels.
+    pub(super) smooth: SmoothSides,
 }
 
 impl ImageTiling<'_> {
@@ -31,7 +33,7 @@ impl ImageTiling<'_> {
     ) -> Option<()> {
         let Self { src, dst, .. } = *self;
         if self.repeat == ImageRepeat::NoRepeat {
-            let quad = self.quad(dst)?;
+            let quad = self.quad(dst, SmoothSides::ALL)?;
             self.holds(src).then_some(())?;
             return draw(&quad, src).then_some(());
         }
@@ -56,15 +58,15 @@ impl ImageTiling<'_> {
             self.repeat != ImageRepeat::RepeatX,
         )?;
         for row in rows {
-            let (top, bottom) = row.ok()?;
+            let row = row.ok()?;
             for column in columns.clone() {
-                let (left, right) = column.ok()?;
-                let whole = Rect::from_ltrb(left, top, right, bottom);
+                let column = column.ok()?;
+                let whole = Rect::from_ltrb(column.start, row.start, column.end, row.end);
                 let shown = Rect::from_ltrb(
-                    left.max(dst.left()),
-                    top.max(dst.top()),
-                    right.min(dst.right()),
-                    bottom.min(dst.bottom()),
+                    whole.left().max(dst.left()),
+                    whole.top().max(dst.top()),
+                    whole.right().min(dst.right()),
+                    whole.bottom().min(dst.bottom()),
                 );
                 if !valid_rect(shown) {
                     continue;
@@ -72,8 +74,14 @@ impl ImageTiling<'_> {
                 // The edge of the destination may leave a sliver of a repeat too thin to draw. It is
                 // left out where the whole repeat would have drawn.
                 let is_cut = shown != whole;
-                let Some(quad) = self.quad(shown) else {
-                    if is_cut && self.quad(whole).is_some() {
+                let outline = SmoothSides {
+                    left: column.is_first,
+                    top: row.is_first,
+                    right: column.is_last,
+                    bottom: row.is_last,
+                };
+                let Some(quad) = self.quad(shown, outline) else {
+                    if is_cut && self.quad(whole, outline).is_some() {
                         continue;
                     }
                     return None;
@@ -91,8 +99,14 @@ impl ImageTiling<'_> {
         Some(())
     }
 
-    fn quad(&self, dst: Rect<f64>) -> Option<ImageQuad> {
-        ImageQuad::try_new(self.matrix, dst, self.state.fit_edges(dst))
+    /// The quad of `dst`, of whose sides those in `outline` end the picture.
+    fn quad(&self, dst: Rect<f64>, outline: SmoothSides) -> Option<ImageQuad> {
+        ImageQuad::try_new(
+            self.matrix,
+            dst,
+            self.state.fit_edges(dst),
+            self.smooth.and(outline),
+        )
     }
 
     /// Whether `src` lies in the image and has an area.
@@ -120,12 +134,25 @@ fn part_shown(src: Rect<f64>, whole: Rect<f64>, fitted: Rect<f64>, shown: Rect<f
     )
 }
 
+/// One repeat along an axis, and whether the picture starts or ends in it: with the destination
+/// along an axis that repeats, and with the one repeat, which may stop short of it, along another.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Repeat {
+    start: f64,
+    end: f64,
+    is_first: bool,
+    is_last: bool,
+}
+
 /// The repeats of one axis from the one that holds the start of the destination to its end; the one
 /// at the origin alone where the axis does not repeat. An error is a repeat no number can place.
 ///
 /// Repeats are numbered from the origin and each is placed from its number, so rounding does not
 /// add up along the axis and neighbours share their edge exactly. The last one is not cut at the
 /// end of the destination: the caller cuts it, and can tell a cut repeat from a whole one.
+///
+/// A repeat of which the destination holds no more than [`SLIVER`] is none of them: an edge that
+/// rounded past the destination's would leave the picture to end in a repeat nobody sees.
 #[derive(Clone)]
 struct TileAxis {
     origin: f64,
@@ -133,8 +160,13 @@ struct TileAxis {
     end: f64,
     /// The next repeat's number; `None` after the last.
     next: Option<f64>,
+    is_first: bool,
     repeat: bool,
 }
+
+/// The share of a repeat too small to be one: past what rounding moves an edge by, and far below
+/// what a pixel shows.
+const SLIVER: f64 = 1e-9;
 
 impl TileAxis {
     fn try_new(start: f64, end: f64, origin: f64, step: f64, repeat: bool) -> Option<Self> {
@@ -151,6 +183,7 @@ impl TileAxis {
             step,
             end,
             next: Some(0.0),
+            is_first: true,
             repeat,
         };
         if !repeat {
@@ -158,10 +191,11 @@ impl TileAxis {
         }
         // The quotient and the edge round apart, so the number may be one off either way where the
         // destination starts on an edge.
-        let number = ((start - origin) / step).floor();
+        let seen = start + SLIVER * step;
+        let number = ((seen - origin) / step).floor();
         let number = [number - 1.0, number, number + 1.0]
             .into_iter()
-            .find(|&number| axis.edge(number) <= start && axis.edge(number + 1.0) > start)?;
+            .find(|&number| axis.edge(number) <= seen && axis.edge(number + 1.0) > seen)?;
         axis.next = Some(number);
         Some(axis)
     }
@@ -170,12 +204,18 @@ impl TileAxis {
     fn edge(&self, number: f64) -> f64 {
         self.origin + number * self.step
     }
+
+    /// Whether the destination ends at `edge`, or before it.
+    fn ends_by(&self, edge: f64) -> bool {
+        edge >= self.end - SLIVER * self.step
+    }
 }
 
 impl Iterator for TileAxis {
-    type Item = Result<(f64, f64), ()>;
+    type Item = Result<Repeat, ()>;
     fn next(&mut self) -> Option<Self::Item> {
         let number = self.next.take()?;
+        let is_first = std::mem::replace(&mut self.is_first, false);
         let (start, end) = (self.edge(number), self.edge(number + 1.0));
         if start >= self.end {
             return None;
@@ -183,8 +223,14 @@ impl Iterator for TileAxis {
         if end <= start || !end.is_finite() {
             return Some(Err(()));
         }
-        self.next = self.repeat.then_some(number + 1.0);
-        Some(Ok((start, end)))
+        let is_last = !self.repeat || self.ends_by(end);
+        self.next = (!is_last).then_some(number + 1.0);
+        Some(Ok(Repeat {
+            start,
+            end,
+            is_first,
+            is_last,
+        }))
     }
 }
 
