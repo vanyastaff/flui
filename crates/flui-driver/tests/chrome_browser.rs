@@ -246,9 +246,11 @@ fn a_page_hears_the_events_of_a_persons_devices() {
     }
 }
 
-/// A page that draws to its canvas by WebGPU, as FLUI does, keeps its device from frame to frame, on a host
-/// with no GPU too.
+/// A page that draws to its canvas by WebGPU, as FLUI does, keeps its device from frame to frame, on a Linux
+/// host with no GPU but Mesa's driver too. On Windows without a GPU it loses it
+/// (`docs/gaps.md#a-page-in-chrome-loses-its-webgpu-device-on-windows-without-a-gpu`).
 #[test]
+#[cfg(not(windows))]
 fn a_page_drawing_by_webgpu_keeps_its_device() {
     const DRAW: &str = "async () => {
         const canvas = document.createElement('canvas');
@@ -273,26 +275,11 @@ fn a_page_drawing_by_webgpu_keeps_its_device() {
         }
         return { frames, lost };
     }";
-    let mut said = Vec::new();
-    for start in 0..10 {
-        let Some((page, _lane, _, _served)) = opened("webgpu") else {
-            return;
-        };
-        said.push(format!("{start}: {:?}", page.call(DRAW)));
-    }
-    let dri: Vec<_> = std::fs::read_dir("/dev/dri")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .collect();
-    let icd: Vec<_> = std::fs::read_dir("/usr/share/vulkan/icd.d")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .collect();
-    panic!("DIAG {said:#?} {dri:?} {icd:?}");
+    let Some((page, _lane, _, _served)) = opened("webgpu") else {
+        return;
+    };
+    let drawn = page.call(DRAW).expect("the page draws");
+    assert_eq!(drawn, json!({ "frames": 10, "lost": null }));
 }
 
 /// A cluster of each length lands in the field as it is, and a composition left open leaves the text the

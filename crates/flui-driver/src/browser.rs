@@ -130,7 +130,11 @@ mod start {
         // On Linux Chrome's compositor draws by OpenGL and its WebGPU by Vulkan, and where the two
         // cannot share a texture (a host with no GPU) a canvas's first frame costs the page its
         // device: every frame lost it, and after a few losses close together Chrome gave the page
-        // none. The compositor draws by Vulkan too.
+        // none. The compositor draws by Vulkan too, which takes a Vulkan driver: Mesa's where there is no GPU.
+        #[cfg(target_os = "linux")]
+        "--enable-features=Vulkan",
+        #[cfg(target_os = "linux")]
+        "--use-angle=vulkan",
     ];
 
     /// A running browser and the profile it runs in: both go as it drops.
@@ -244,37 +248,6 @@ mod start {
             .arg(format!("--window-size={width},{height}"))
             .arg(format!("--user-data-dir={}", profile.path().display()))
             .stderr(stderr.try_clone()?);
-        {
-            static STARTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            const SETS: [&[&str]; 5] = [
-                &[],
-                &["--enable-features=Vulkan", "--use-angle=vulkan"],
-                &[
-                    "--enable-features=Vulkan",
-                    "--use-vulkan=swiftshader",
-                    "--use-angle=swiftshader",
-                ],
-                &[
-                    "--enable-features=Vulkan",
-                    "--use-vulkan=swiftshader",
-                    "--use-angle=swiftshader",
-                    "--ignore-gpu-blocklist",
-                ],
-                &[
-                    "--enable-features=Vulkan",
-                    "--use-vulkan=swiftshader",
-                    "--use-angle=vulkan",
-                ],
-            ];
-            let start = STARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            command.command.args(SETS[(start / 2) % SETS.len()]);
-            if start % 2 == 1 {
-                command
-                    .command
-                    .env("VK_DRIVER_FILES", "/nonexistent.json")
-                    .env_remove("DISPLAY");
-            }
-        }
         if runs_as_root() {
             // Chrome refuses its sandbox to root, a container's user as often as not.
             command.command.arg("--no-sandbox");
