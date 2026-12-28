@@ -36,7 +36,7 @@
 | TP19 | Двойники по швам | не начата | `ScriptedSink`, `HeadlessSink` и двойники окна на месте |
 | TP20 | Золотые снимки | частично | `crates/flui-painting/src/pixels/{golden,run}.rs`, шов `flui_layer::testing::Rasterize`, `Settled::golden` и `Settled::screenshot`, цели `golden` `flui-engine` и фасада (`tests/golden.rs`) с шагом CI; нет: цель `golden` `flui-material`, `flui test --goldens`, перенос `.snap` `flui-objects`, опыты E5 и E10 |
 | TP21 | Устойчивость: `strategy`, `model`, `proptest!` | не начата | модулей `strategy` в китах нет |
-| TP22 | Умолчания и удаление старых форм | не начата | `lay_out`, `LaidOut`, `HeadlessHost`, `A11yQuery`, `control_cost.rs`, `replay.rs` на месте |
+| TP22 | Умолчания и удаление старых форм | не начата | `lay_out`, `LaidOut`, `A11yQuery`, `control_cost.rs`, `replay.rs` на месте |
 
 Разделы и подтверждения сделанных задач лежат в этом файле на коммите 0afed8f:
 https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87/docs/plans/specs/testing-platform/tasks.md
@@ -50,13 +50,13 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
   `book/src/cookbook/testing.md`, строку «Current forms» в `AGENTS.md` той формы, которую он меняет,
   записи `docs/gaps.md`, факт которых он меняет (каждая задача ниже называет свои), и добавляет
   фрагмент `changelog.d/`. Принятый ADR, который предписывает убираемую форму (например,
-  ADR-0083, ADR-0264, ADR-0272 про `HeadlessHost`), получает в том же PR пару `Supersedes` /
+  ADR-0083, ADR-0264, ADR-0272), получает в том же PR пару `Supersedes` /
   `Superseded-by` на ту часть, которую PR меняет; его тело не переписывается.
 - Старые формы, которые уходят: `lay_out` и все `lay_out_*`, `LaidOut`, `Harness`,
   `harness::mount*`, `dispatch_pointer_*`, `PointerScript` и его четыре построителя,
   `find_by_render_type` и его `try_`/`find_all_` формы, `A11yQuery`, `ProbeRoot`,
-  `ScriptedSink`, `HeadlessSink`, `pump_report`; `HeadlessHost` как публичный
-  тип с TP17; `Window`, `ElementLocator`, `Element` драйвера с TP18.
+  `ScriptedSink`, `HeadlessSink`, `pump_report`; `Window`, `ElementLocator`, `Element`
+  драйвера с TP18.
   Форма получает `#[deprecated(note = "use …")]` в том PR, где на `main` есть её замена; до
   этого её строка в `docs/gaps.md` называет, чего замене не хватает. Ещё не перенесённый модуль
   тестов несёт на строке `mod`, а где модуля нет (бенч, модульный тест в `src/`) на самом
