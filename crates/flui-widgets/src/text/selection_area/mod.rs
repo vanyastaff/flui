@@ -41,10 +41,10 @@ use flui_interaction::{
     text_input::{ClipboardCapability, ClipboardHandle},
 };
 use flui_layer::LayerLink;
-use flui_objects::SubtreeAnchor;
+use flui_objects::{AnchoredText, SubtreeAnchor, TextLeader};
 use flui_painting::styling::Color;
 use flui_painting::text_boundaries;
-use flui_painting::typography::PlaceholderOrdinal;
+use flui_painting::typography::{PlaceholderOrdinal, TextPosition};
 use flui_rendering::pipeline::PipelineCell;
 use flui_scheduler::PostFrameHandle;
 use flui_semantics::{
@@ -73,6 +73,7 @@ use crate::interaction::actions::{ActionScope, EnclosingActions};
 use crate::text::{MagnifierChoice, MenuSettings, SelectionMagnifier, show_menu_action};
 use crate::{DefaultSelectionControls, Overlay, Semantics};
 use flui_view::handler::ref_callback;
+use smallvec::SmallVec;
 
 /// What a [`SelectionArea`] holds selected, in reading order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1063,7 +1064,23 @@ impl SelectableEntry {
 }
 
 /// The links a text publishes the selection's start and end under.
-type HandleEnds = (Option<LayerLink>, Option<LayerLink>);
+pub(in crate::text) type HandleEnds = (Option<LayerLink>, Option<LayerLink>);
+
+/// What a text publishes for the handles at the ends of `range`: the caret before its first byte
+/// under the first of `links`, and the one after its last under the second. The start stands on the
+/// line after it and the end on the line it ends, so an end at a soft wrap stays with its glyphs.
+pub(in crate::text) fn handle_leaders(
+    range: &Range<usize>,
+    links: HandleEnds,
+) -> SmallVec<[TextLeader; 2]> {
+    [
+        (links.0, TextPosition::downstream(range.start)),
+        (links.1, TextPosition::upstream(range.end)),
+    ]
+    .into_iter()
+    .filter_map(|(link, at)| Some(TextLeader::new(link?, AnchoredText::Caret(at))))
+    .collect()
+}
 
 /// The selected bytes of one text, the colour that highlights them and the
 /// links it publishes the selection's ends under.

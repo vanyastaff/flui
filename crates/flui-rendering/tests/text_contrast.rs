@@ -1883,7 +1883,7 @@ fn a_shapes_reach_is_its_extent_plus_its_stroke_width_or_spread() {
         (
             "a shadow inside a box stays inside it",
             |ctx, text| {
-                box_shadow_above(ctx, text, BoxShadowSide::Inset { spread: 0.0 }, 7.0);
+                box_shadow_above(ctx, text, BoxShadowSide::inset(0.0), 7.0);
             },
             Expect::Meets(4.5),
         ),

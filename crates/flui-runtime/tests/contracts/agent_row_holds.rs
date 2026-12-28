@@ -132,6 +132,7 @@ impl Driving {
             ("events.subscribe", frames(window)),
             ("events.subscribe", frames(window)),
             ("overlay.show_build_status", failed_build(window)),
+            ("dialog.set_answerer", answerer(window, "client")),
         ] {
             let _ = result_of(self.ask(method, &params));
         }
@@ -148,6 +149,11 @@ fn frames(window: WindowId) -> Value {
 
 fn clock(window: WindowId, request: &Value) -> Value {
     json!({ "window": window, "request": request })
+}
+
+/// Who answers what the application asks in `window`.
+fn answerer(window: WindowId, answerer: &str) -> Value {
+    json!({ "window": window, "answerer": answerer })
 }
 
 fn failed_build(window: WindowId) -> Value {
@@ -236,18 +242,20 @@ fn without(mut holds: WindowHolds, kind: Hold) -> WindowHolds {
         Hold::Recording => holds.recordings = none.recordings,
         Hold::Subscription => holds.subscriptions = none.subscriptions,
         Hold::Overlay => holds.build_status = none.build_status,
+        Hold::Dialog => holds.dialogs = none.dialogs,
         kind => panic!("a kind this test does not know: {kind:?}"),
     }
     holds
 }
 
-const KINDS: [Hold; 6] = [
+const KINDS: [Hold; 7] = [
     Hold::Input,
     Hold::Clock,
     Hold::Span,
     Hold::Recording,
     Hold::Subscription,
     Hold::Overlay,
+    Hold::Dialog,
 ];
 
 /// What `holds` says of `kind` alone.
@@ -303,6 +311,12 @@ const CALLS: &[Call] = &[
     }),
     call("clock.set", [Some("invalid_argument"); 2], |held| {
         clock(held.window, &json!({ "rate": -1.0 }))
+    }),
+    call("dialog.set_answerer", SUCCEEDS, |held| {
+        answerer(held.window, "client")
+    }),
+    call("dialog.set_answerer", SUCCEEDS, |held| {
+        answerer(held.window, "system")
     }),
     call("element.double_tap", SUCCEEDS, |_| at("Go", json!({}))),
     call("element.drag_to", SUCCEEDS, |_| {

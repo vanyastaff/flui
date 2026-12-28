@@ -32,7 +32,7 @@ pub use links::{ShownLinksListener, TextLinkFocus, TextLinkKey, TextLinkRoute};
 use std::cell::OnceCell;
 use std::rc::Rc;
 
-use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
+use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_foundation::inspect::{FieldValue, Fields, Inspect, Payload, Seq, Untyped, Value};
 use flui_foundation::{RenderId, TextDirection, Variable};
 use flui_interaction::events::CursorIcon;
@@ -40,8 +40,8 @@ use flui_painting::paint::Clip;
 use flui_painting::styling::Color;
 use flui_painting::text_boundaries;
 use flui_painting::typography::{
-    InlineSpan, LineMetrics, PlaceholderSpan, TextAffinity, TextAlign, TextOverflow, TextPosition,
-    TextSpan,
+    InlineSpan, LineMetrics, PlaceholderSpan, TextAffinity, TextAlign, TextBox, TextOverflow,
+    TextPosition, TextSpan,
 };
 use flui_painting::{
     Invalidation, TextConstraints, TextPainter, paint::Paint,
@@ -49,7 +49,6 @@ use flui_painting::{
 };
 
 use flui_interaction::{events::Cursor, pointer::CursorRequest};
-use flui_layer::LayerLink;
 use flui_rendering::{
     RenderResult,
     constraints::BoxConstraints,
@@ -59,9 +58,11 @@ use flui_rendering::{
     },
     parent_data::BoxParentData,
     pipeline::LocalRenderInvalidationHandle,
-    traits::{PaintTransform, RenderBox, TextBaseline},
+    traits::{RenderBox, TextBaseline},
 };
 use flui_semantics::{SemanticsAnchor, SemanticsConfiguration, SemanticsRegions, TextContent};
+
+use super::leaders::{LaidOutText, TextLeader};
 
 use crate::SubtreeAnchor;
 use crate::shown::InlineParts;
@@ -84,6 +85,17 @@ macro_rules! dry_boxes {
             Ok((size, distance))
         })
     }};
+}
+
+/// How assistive technology reads a paragraph.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// Nothing is published for it: it says nothing and holds nothing that is read by itself.
+    Nothing,
+    /// One label.
+    Label,
+    /// Regions of its own among the nodes of its inline children.
+    Regions,
 }
 
 /// Render object that lays out and paints a styled text span.
@@ -263,66 +275,41 @@ impl RenderParagraph {
         self.interaction().selection_color
     }
 
-    /// Publishes where the selection's ends sit, for handles that follow
-    /// them: a zero-width leader one line tall at the caret before the
-    /// first selected byte under `start`, and after the last under `end`.
-    /// The links come from whatever owns the handles; `None` publishes
-    /// nothing for that end, and a paragraph without a selection publishes
-    /// neither.
-    pub fn set_selection_handles(
-        &mut self,
-        start: Option<LayerLink>,
-        end: Option<LayerLink>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        if self.interaction().start_handle == start && self.interaction().end_handle == end {
+    /// Publishes `leaders`, places in the text that a selection handle, a marker or an observer
+    /// follows, in place of the ones it published. Each has a link of its own.
+    ///
+    /// A caret stands where [`shown_caret`](Self::shown_caret) has it, and a range where its glyphs
+    /// are, as far as the box shows them. The clip around the leaders of a paragraph that clips its
+    /// text hides the follower of a place the box does not show.
+    pub fn set_leaders(&mut self, leaders: &[TextLeader]) -> flui_rendering::RenderUpdateImpact {
+        if self.interaction().leaders.iter().eq(leaders) {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
-        self.interaction_mut().start_handle = start;
-        self.interaction_mut().end_handle = end;
+        self.interaction_mut().leaders.set(leaders);
         flui_rendering::RenderUpdateImpact::PAINT
     }
 
-    fn publishes_handles(&self) -> bool {
-        self.interaction().start_handle.is_some() || self.interaction().end_handle.is_some()
+    /// What the box shows of the text is other than at the last paint.
+    fn leaders_moved(&mut self) {
+        if !self.interaction().leaders.is_empty() {
+            self.interaction_mut().leaders.laid_out();
+        }
     }
 
-    /// Pushes a leader at each selection end that has a link. The start
-    /// sits on the line after it (downstream) and the end on the line it
-    /// ends (upstream), so an end at a soft wrap stays with its glyphs.
-    ///
-    /// Each stands where [`shown_caret`](Self::shown_caret) has it; the clip around the leaders of a
-    /// paragraph that clips its text hides the handle of one the box does not show.
-    fn paint_handle_leaders(&self, ctx: &mut PaintContext<'_, Variable>) {
-        let Some(range) = self.interaction().selection.as_ref() else {
-            return;
-        };
-        // The ends sit where the highlight ends: on the grapheme boundaries
-        // of the current text.
-        let text = self.plain_text();
-        let floor = |byte: usize| text_boundaries::grapheme_floor(&text, byte);
-        let ends = [
-            (
-                self.interaction().start_handle,
-                TextPosition::downstream(floor(range.start)),
-            ),
-            (
-                self.interaction().end_handle,
-                TextPosition::upstream(floor(range.end)),
-            ),
-        ];
-        let lines = self.painter.line_metrics();
-        let within = self.keeps_within(ctx.size());
-        for (link, position) in ends {
-            let Some(link) = link else {
-                continue;
-            };
-            let caret = self.caret_on(&lines, position, within);
-            ctx.with_transform(
-                PaintTransform::at_rest(Matrix4::translation(caret.left(), caret.top(), 0.0)),
-                |ctx| {
-                    ctx.with_leader(link, caret.size(), |_| {});
-                },
-            );
+    fn paint_leaders(&self, ctx: &mut PaintContext<'_, Variable>) {
+        let size = ctx.size();
+        self.interaction()
+            .leaders
+            .paint(ctx, Offset::ZERO, || self.shown_text(size));
+    }
+
+    /// The laid-out text as a box of `size` shows it.
+    fn shown_text(&self, size: Size) -> ShownText<'_> {
+        ShownText {
+            painter: &self.painter,
+            text: self.plain_text(),
+            lines: self.painter.line_metrics(),
+            within: self.keeps_within(size),
         }
     }
 
@@ -413,20 +400,34 @@ impl RenderParagraph {
         }
     }
 
+    /// Whether the text, where it is selectable, is a text of the document assistive technology
+    /// reads: one whose words are silenced whole is none, and neither is one that says nothing and
+    /// holds no link or inline child. It is of the spans alone, so the answer is the same while no
+    /// semantics is published.
+    #[must_use]
+    pub fn is_document_text(&self) -> bool {
+        let says_nothing = self
+            .painter
+            .text()
+            .is_none_or(InlineSpan::semantics_text_is_empty);
+        let is_silenced = says_nothing && self.has_words();
+        !is_silenced && self.reading() != Reading::Nothing
+    }
+
     /// The runs selectable text publishes (ADR-0214 §2 as amended): its
     /// authored text, cut where a link or an overridden span starts or ends and after an inline
     /// child, so each region holds its own, and around each placeholder, which is a run of its
     /// own. `None` for text that is not selectable,
-    /// not laid out, or whose words are silenced whole: such text publishes nothing, and the
-    /// inline children in it are read all the same. A text of inline children alone has no words
+    /// not laid out, or whose words are silenced whole: such text publishes no run, and the links and
+    /// inline children in it are read all the same. A text of placeholders alone has no words
     /// to silence.
     fn selectable_runs(&self) -> Option<TextContent> {
         self.interaction().selectable.as_ref()?;
         let span = self.painter.text()?;
-        if span.semantics_text_is_empty() && (!self.embeds_children() || self.has_words()) {
+        if !self.is_document_text() {
             return None;
         }
-        let mut cuts = if self.reads_by_regions() {
+        let mut cuts = if self.reading() == Reading::Regions {
             self.interaction().runs.region_edges()
         } else {
             Vec::new()
@@ -442,19 +443,34 @@ impl RenderParagraph {
         self.semantics_text_content(&self.plain_text(), &cuts)
     }
 
-    /// Whether the text is read through regions of its own instead of one
-    /// label: when it routes links, when it embeds inline children, which are read among them, or
-    /// when it is selectable and a span's
+    /// How assistive technology reads the text: what the configuration, the regions and the runs
+    /// it publishes each go by.
+    ///
+    /// It is read through regions of its own instead of one label when it routes links, when it
+    /// embeds inline children, which are read among them, or when it is selectable and a span's
     /// accessibility override reads part of it differently from its glyphs
-    /// (ADR-0282, and its amendment for overrides; ADR-0452 §6).
+    /// (ADR-0282, and its amendment for overrides; ADR-0452 §6). A link and a child are read also
+    /// where the text says nothing.
     ///
     /// It reads the spans and not the layout: a text whose one child an ellipsis hides at some
     /// width keeps its regions, and the nodes assistive technology is on.
-    fn reads_by_regions(&self) -> bool {
-        self.routes_links()
-            || self.embeds_children()
-            || (self.interaction().selectable.is_some()
-                && self.interaction().runs.override_count() > 0)
+    fn reading(&self) -> Reading {
+        let is_overridden = || {
+            self.interaction().selectable.is_some() && self.interaction().runs.override_count() > 0
+        };
+        if self.routes_links() || self.embeds_children() {
+            Reading::Regions
+        } else if self
+            .painter
+            .text()
+            .is_none_or(InlineSpan::semantics_text_is_empty)
+        {
+            Reading::Nothing
+        } else if is_overridden() {
+            Reading::Regions
+        } else {
+            Reading::Label
+        }
     }
 
     /// Whether a span of the text leaves its box to a child.
@@ -726,6 +742,7 @@ impl RenderParagraph {
         if invalidation == Invalidation::None {
             return impact;
         }
+        self.leaders_moved();
         if self.interaction().runs.link_count() > 0 || self.embeds_children() {
             impact |= flui_rendering::RenderUpdateImpact::SEMANTICS;
         }
@@ -777,75 +794,7 @@ impl RenderParagraph {
     /// Before layout, as [`TextPainter::offset_for_caret`].
     #[must_use]
     pub fn shown_caret(&self, position: TextPosition, size: Size) -> Rect {
-        self.caret_on(
-            &self.painter.line_metrics(),
-            position,
-            self.keeps_within(size),
-        )
-    }
-
-    /// The caret of `position`, on one of `lines`, as [`shown_caret`](Self::shown_caret) answers
-    /// it in a paragraph that keeps `within` a box.
-    fn caret_on(&self, lines: &[LineMetrics], position: TextPosition, clip: Option<Rect>) -> Rect {
-        let caret = self.painter.offset_for_caret(position);
-        let Some(line) = line_of(lines, position) else {
-            return Rect::from_ltwh(caret.dx, caret.dy, 0.0, 0.0);
-        };
-        let whole = Rect::from_ltwh(caret.dx, caret.dy, 0.0, line.height);
-        let Some(clip) = clip else {
-            return whole;
-        };
-        let (top, bottom) = (
-            whole.top().max(clip.top()),
-            whole.bottom().min(clip.bottom()),
-        );
-        let x = caret.dx.clamp(clip.left(), clip.right());
-        if bottom - top <= ROUNDING
-            || (x != caret.dx && !self.shows_beside(line, position, x, caret.dx, &clip))
-        {
-            return whole;
-        }
-        Rect::from_ltrb(x, top, x, bottom)
-    }
-
-    /// Whether some of the character `position` is beside on `line` lies in `clip`, the one
-    /// [`shown_caret`](Self::shown_caret) names, and no other lies between the `side` of
-    /// the box and the `caret` past it: text of the other direction can put one there.
-    fn shows_beside(
-        &self,
-        line: &LineMetrics,
-        position: TextPosition,
-        side: f64,
-        caret: f64,
-        clip: &Rect,
-    ) -> bool {
-        let text = self.plain_text();
-        let (byte, ink_end) = (position.offset, line.end_excluding_whitespace);
-        if ink_end <= line.start_index {
-            return true;
-        }
-        let behind = position.affinity == TextAffinity::Upstream || byte >= ink_end;
-        let beside = if behind && byte > line.start_index {
-            let end = byte.min(ink_end);
-            text_boundaries::previous_grapheme_boundary(&text, end)..end
-        } else {
-            byte..text_boundaries::next_grapheme_boundary(&text, byte)
-        };
-        // An ellipsis is one character, whichever of those it hides is asked for.
-        let beside = self
-            .painter
-            .hidden_text()
-            .find(|hidden| hidden.start < beside.end && beside.start < hidden.end)
-            .unwrap_or(beside);
-        let any_across = |range: std::ops::Range<usize>, left: f64, right: f64| {
-            let boxes = self.painter.boxes_for_selection(range.start, range.end);
-            boxes.iter().any(|text_box| {
-                text_box.rect.right().min(right) - text_box.rect.left().max(left) > ROUNDING
-            })
-        };
-        let (left, right) = (side.min(caret), side.max(caret));
-        any_across(beside.start..beside.end, clip.left(), clip.right())
-            && !any_across(line.start_index..beside.start, left, right)
+        self.shown_text(size).shown_caret(position)
     }
 
     /// The position in the text nearest to `at`, a point in the paragraph's coordinates, as far as
@@ -968,8 +917,7 @@ impl Inspect for RenderParagraph {
             &self.interaction().selection.as_ref().map(|range| range.end),
         );
         out.field("selection_color", &self.interaction().selection_color);
-        out.field("start_handle", &self.interaction().start_handle);
-        out.field("end_handle", &self.interaction().end_handle);
+        out.field("leaders", &self.interaction().leaders);
         out.field("max_lines", &self.painter.max_lines());
         out.field("overflow", &self.painter.overflow());
         // The plain text lets a test find a paragraph by its content without walking the
@@ -994,6 +942,113 @@ impl Inspect for RenderParagraph {
             )]
             out.value("style", Value::Debug(Untyped::new(&span.style())));
         }
+    }
+}
+
+/// A laid-out paragraph as its box shows it.
+struct ShownText<'a> {
+    painter: &'a TextPainter,
+    text: Rc<str>,
+    lines: Vec<LineMetrics>,
+    within: Option<Rect>,
+}
+
+impl ShownText<'_> {
+    /// What [`RenderParagraph::shown_caret`] answers for `position`.
+    fn shown_caret(&self, position: TextPosition) -> Rect {
+        let caret = self.painter.offset_for_caret(position);
+        let Some(line) = line_of(&self.lines, position) else {
+            return Rect::from_ltwh(caret.dx, caret.dy, 0.0, 0.0);
+        };
+        let whole = Rect::from_ltwh(caret.dx, caret.dy, 0.0, line.height);
+        let Some(clip) = self.within else {
+            return whole;
+        };
+        let (top, bottom) = (
+            whole.top().max(clip.top()),
+            whole.bottom().min(clip.bottom()),
+        );
+        let x = caret.dx.clamp(clip.left(), clip.right());
+        if bottom - top <= ROUNDING
+            || (x != caret.dx && !self.shows_beside(line, position, x, caret.dx, &clip))
+        {
+            return whole;
+        }
+        Rect::from_ltrb(x, top, x, bottom)
+    }
+
+    /// Whether some of the character `position` is beside on `line` lies in `clip`, the one
+    /// [`shown_caret`](Self::shown_caret) names, and no other lies between the `side` of
+    /// the box and the `caret` past it: text of the other direction can put one there.
+    fn shows_beside(
+        &self,
+        line: &LineMetrics,
+        position: TextPosition,
+        side: f64,
+        caret: f64,
+        clip: &Rect,
+    ) -> bool {
+        let (byte, ink_end) = (position.offset, line.end_excluding_whitespace);
+        if ink_end <= line.start_index {
+            return true;
+        }
+        let behind = position.affinity == TextAffinity::Upstream || byte >= ink_end;
+        let beside = if behind && byte > line.start_index {
+            let end = byte.min(ink_end);
+            text_boundaries::previous_grapheme_boundary(&self.text, end)..end
+        } else {
+            byte..text_boundaries::next_grapheme_boundary(&self.text, byte)
+        };
+        // An ellipsis is one character, whichever of those it hides is asked for.
+        let beside = self
+            .painter
+            .hidden_text()
+            .find(|hidden| hidden.start < beside.end && beside.start < hidden.end)
+            .unwrap_or(beside);
+        let any_across = |range: std::ops::Range<usize>, left: f64, right: f64| {
+            let boxes = self.painter.boxes_for_selection(range.start, range.end);
+            boxes.iter().any(|text_box| {
+                text_box.rect.right().min(right) - text_box.rect.left().max(left) > ROUNDING
+            })
+        };
+        let (left, right) = (side.min(caret), side.max(caret));
+        any_across(beside.start..beside.end, clip.left(), clip.right())
+            && !any_across(line.start_index..beside.start, left, right)
+    }
+}
+
+impl LaidOutText for ShownText<'_> {
+    fn text(&self) -> &str {
+        &self.text
+    }
+
+    fn direction(&self) -> TextDirection {
+        self.painter.text_direction().unwrap_or(TextDirection::Ltr)
+    }
+
+    fn caret(&self, position: TextPosition) -> Rect {
+        self.shown_caret(position)
+    }
+
+    fn boxes(&self, range: std::ops::Range<usize>) -> Vec<TextBox> {
+        self.painter.boxes_for_selection(range.start, range.end)
+    }
+
+    fn laid_end(&self) -> usize {
+        let last = self.lines.last();
+        let kept = last.filter(|line| line.end_including_newline < self.text.len());
+        kept.map_or(self.text.len(), |line| {
+            let hidden = self.hidden().map(|hidden| hidden.end).last();
+            line.end_index.max(hidden.unwrap_or(0))
+        })
+    }
+
+    fn hidden(&self) -> impl Iterator<Item = std::ops::Range<usize>> {
+        self.painter.hidden_text()
+    }
+
+    fn shown(&self) -> Option<Rect> {
+        self.within
     }
 }
 
@@ -1069,6 +1124,7 @@ impl RenderBox for RenderParagraph {
         self.place_inline_children(ctx);
         // The text's own size, then clamped into the box constraints.
         let size = constraints.constrain(self.painter.size());
+        self.leaders_moved();
         self.publish_shown_links(size);
         Ok(size)
     }
@@ -1194,7 +1250,7 @@ impl RenderBox for RenderParagraph {
                 ctx.with_clip_rect(rect, Clip::HardEdge, |ctx| {
                     self.paint_text(ctx);
                     self.paint_inline_children(ctx);
-                    self.paint_handle_leaders(ctx);
+                    self.paint_leaders(ctx);
                 });
             }
             Some(rect) => {
@@ -1203,16 +1259,16 @@ impl RenderBox for RenderParagraph {
                 self.paint_selection(ctx);
                 self.painter.paint(ctx.canvas(), Offset::ZERO);
                 ctx.canvas().restore();
-                if self.publishes_handles() {
+                if !self.interaction().leaders.is_empty() {
                     ctx.with_clip_rect(rect, Clip::HardEdge, |ctx| {
-                        self.paint_handle_leaders(ctx);
+                        self.paint_leaders(ctx);
                     });
                 }
             }
             None => {
                 self.paint_text(ctx);
                 self.paint_inline_children(ctx);
-                self.paint_handle_leaders(ctx);
+                self.paint_leaders(ctx);
             }
         }
         // The ring follows each line of the focused link, just outside its
@@ -1309,7 +1365,7 @@ impl RenderBox for RenderParagraph {
     /// each region holds the paragraph's runs in its bytes, and each span
     /// whose accessibility override replaces its text is a region too.
     fn semantics_regions(&self, size: Size) -> SemanticsRegions {
-        if !self.reads_by_regions() || !self.painter.has_layout() {
+        if self.reading() != Reading::Regions || !self.painter.has_layout() {
             return SemanticsRegions::default();
         }
         let run_ranges: Vec<std::ops::Range<usize>> =
@@ -1351,18 +1407,14 @@ impl RenderBox for RenderParagraph {
     /// setter's doc comment), which would otherwise publish an empty,
     /// unlabelled node for every text-less paragraph in the tree.
     fn describe_semantics_configuration(&self, config: &mut SemanticsConfiguration) {
-        let Some(span) = self.painter.text() else {
-            return;
-        };
-        let text = span.to_semantics_text();
-        if text.is_empty() && !self.embeds_children() {
-            return;
-        }
-        if self.reads_by_regions() {
-            config.set_semantics_boundary(true);
-            config.set_explicit_child_nodes(true);
-        } else {
-            config.set_label(text);
+        let reading = self.reading();
+        match (reading, self.painter.text()) {
+            (Reading::Label, Some(span)) => config.set_label(span.to_semantics_text()),
+            (Reading::Regions, _) => {
+                config.set_semantics_boundary(true);
+                config.set_explicit_child_nodes(true);
+            }
+            _ => return,
         }
         // Selectable text is a nested merger with its runs: a node of its own
         // inside any merge, read and selected by character (ADR-0214). Its
@@ -1374,7 +1426,7 @@ impl RenderBox for RenderParagraph {
             config.add_anchor(anchor.clone());
             config.set_semantics_boundary(true);
             if let Some(content) = self.selectable_runs() {
-                if self.reads_by_regions() {
+                if reading == Reading::Regions {
                     // Kept out of an outer merge without merging its link
                     // regions into it (ADR-0282).
                     config.set_merge_boundary(true);

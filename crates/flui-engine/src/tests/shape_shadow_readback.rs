@@ -829,7 +829,7 @@ fn an_inset_shadow_lights_its_hole_by_its_convolution() {
         canvas.draw_rrect(card.rrect(), &Paint::fill(Color::WHITE));
         canvas.draw_box_shadow(
             card.rrect(),
-            BoxShadowSide::Inset { spread },
+            BoxShadowSide::inset(spread),
             Offset::new(offset.0, offset.1),
             BlurSigma::try_new(sigma).expect("a finite positive sigma"),
             Color::BLACK,
@@ -1860,7 +1860,7 @@ fn the_least_blur_leaves_a_shape_its_edge() {
         UPRIGHT.apply(&mut canvas);
         canvas.draw_box_shadow(
             RRect::from_rect_circular(card, 12.0),
-            BoxShadowSide::Inset { spread: 0.0 },
+            BoxShadowSide::inset(0.0),
             Offset::ZERO,
             BlurSigma::try_new(sigma).expect("a finite positive sigma"),
             Color::BLACK,

@@ -92,6 +92,14 @@ impl LeaderLayer {
         }
     }
 
+    /// This leader moved by `offset`; its ends and boxes are in its own space and stay.
+    #[inline]
+    #[must_use]
+    pub fn translate_offset(mut self, offset: Offset<f64>) -> Self {
+        self.offset += offset;
+        self
+    }
+
     /// This leader over a range of text whose ends and boxes are `parts`. A caret alone is a range that
     /// starts and ends there and has no box.
     #[inline]

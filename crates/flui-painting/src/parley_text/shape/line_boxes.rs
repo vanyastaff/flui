@@ -204,7 +204,8 @@ fn in_text(layout: &Layout<Unpainted>) -> Option<Vec<(usize, LineBox)>> {
     Some(boxes)
 }
 
-/// The boxes in the text of `layout` as its lines have them, each by its index among
+/// The boxes in the text of `layout` as its lines have them, as fine as `f32` is at the baseline of
+/// each line, which a box of a million pixels puts as far down: each by its index among
 /// [`Layout::inline_boxes`].
 fn placed_boxes(layout: &Layout<Unpainted>) -> impl Iterator<Item = (usize, LineBox)> {
     layout.lines().flat_map(|line| {
@@ -238,7 +239,11 @@ fn metrics_around(
     let mut asked = layout.clone();
     let mut aligned = |align: VerticalAlign| -> SmallVec<[Option<LineBox>; 4]> {
         for &(index, _) in around {
-            asked.edit_inline_box(index, |set| set.vertical_align = align);
+            asked.edit_inline_box(index, |set| {
+                // Of no height: its own would round the metrics off as it is taken out of them.
+                (set.height, set.baseline) = (0.0, None);
+                set.vertical_align = align;
+            });
         }
         let mut reaches = SmallVec::from_elem(None, around.len());
         for (index, reach) in placed_boxes(&asked) {

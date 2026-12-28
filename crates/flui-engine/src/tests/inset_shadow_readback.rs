@@ -239,7 +239,7 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
     );
     c_rot30.draw_box_shadow(
         RRect::from_rect_circular(Rect::from_xywh(-30.0, -15.0, 60.0, 30.0), 6.0),
-        BoxShadowSide::Inset { spread: 2.0 },
+        BoxShadowSide::inset(2.0),
         Offset::new(6.0, 6.0),
         flui_painting::BlurSigma::try_new(4.0).unwrap(),
         Color::BLACK,
@@ -436,7 +436,7 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
     );
     c_zone.draw_box_shadow(
         big_tl,
-        BoxShadowSide::Inset { spread: 40.0 },
+        BoxShadowSide::inset(40.0),
         Offset::ZERO,
         flui_painting::BlurSigma::ZERO,
         Color::BLACK,
@@ -456,7 +456,7 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
     c_zero_spread.draw_rrect(big_tl, &Paint::fill(Color::WHITE));
     c_zero_spread.draw_box_shadow(
         big_tl,
-        BoxShadowSide::Inset { spread: 0.0 },
+        BoxShadowSide::inset(0.0),
         Offset::ZERO,
         flui_painting::BlurSigma::try_new(2.0).unwrap(),
         Color::BLACK,
@@ -479,7 +479,7 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
     );
     c_shared.draw_box_shadow(
         RRect::from_rect_circular(Rect::from_xywh(8.0, 8.0, 48.0, 48.0), 0.0),
-        BoxShadowSide::Inset { spread: 0.0 },
+        BoxShadowSide::inset(0.0),
         Offset::new(8.0, 0.0),
         flui_painting::BlurSigma::ZERO,
         Color::BLACK,

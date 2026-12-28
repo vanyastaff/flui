@@ -1800,11 +1800,18 @@ width is not finite makes the painters refuse the border as the canvas refuses a
 geometry is not finite. `BoxDecoration::paint` and `TableBorder::paint` take the
 `DevicePixelRatio` and resolve once, so the inset shadow's padding edge and the band are one
 width, and a render object that resolved the same border in layout (`RenderContainer`) lays its
-child out at `ResolvedBorder::insets`. Each band's inner edge is its outer edge moved by the
-resolved width, so the engine, which fits both edges, draws them that many pixels apart at any
-fractional offset. A uniform border is one ring; a border whose painting sides share one colour,
-under a radius or on a circle, is one ring too, its inner shape inset per side with each corner's
-radii shrunk by the sides beside it (`ResolvedBorder::inner_edge`), as Flutter's
+child out at `ResolvedBorder::insets`.
+
+`BorderSide::stroke_align` is the share of a side's width outside the box: 0 inside it, 1 around it.
+It resolves with the width, to a whole number of device pixels on each side of the edge, and of an
+odd width centred on the edge the extra pixel lies inside. The insets are the part inside, an inset
+shadow is cast from it, and `BoxDecoration::ink_bounds` counts the part outside. Each band's inner
+edge is its outer edge moved by the resolved width, so the engine, which fits both edges, draws them
+that many pixels apart at any fractional offset.
+
+A uniform border is one ring; a border whose painting sides share one colour, under a radius or on a
+circle, is one ring too, its two shapes the box's moved per side with each round corner grown or
+shrunk by the sides beside it (`ResolvedBorder::outer_edge`, `inner_edge`), as Flutter's
 `paintNonUniformBorder` does. A circle's is a path about the circle's centre
 (`styling/circle_ring.rs`): the engine fits a rounded ring's edges to the device grid and draws a
 circle where it stands (ADR-0425 §4), so a fitted ring would leave the circle's fill off centre. A
@@ -1820,12 +1827,15 @@ resolved width, which the engine fits like a rectangle; a stroked path is never 
 
 `BoxDecoration::paint` records each `BoxShadow` whose silhouette has an area as one op, a
 `DrawOp::BoxShadow` in every case but one: a silhouette, the side of it the shadow falls on
-(`BoxShadowSide::Outer`, or `Inset` with the spread its hole is drawn in by), the offset, a
+(`BoxShadowSide::Outer`, or `Inset` with the spread its hole is drawn in by and the
+`EdgePlacement` of the fill it is cut with: `AsRecorded` for a circle without a gradient,
+`DeviceGrid` for the rest), the offset, a
 `BlurSigma` and the colour. The one is the outer shadow of a `BoxShape::Circle` without a blur,
 which is a `DrawOp::Circle`: a sharp box shadow is a rounded fill, whose edges the engine fits to
 the device grid, and a circle is drawn where it stands (ADR-0425 §4), so the shadow and the circle
-over it keep one centre. A circle's image is clipped to the circle's path for the same reason, and
-`RawMagnifier` cuts its glass out of its shadows by it.
+over it keep one centre. A circle's image is clipped to the circle's path for the same reason, a
+rounded box's to the rounded rectangle its fill is drawn as, and `RawMagnifier` cuts its glass out of
+its shadows by the path.
 
 No value of the op is derived from an elevation: `DrawOp::Shadow`, whose sigma, downward shift and
 alpha are a function of its elevation, is what `PhysicalModel` and `Material` cast (ADR-0428), and
