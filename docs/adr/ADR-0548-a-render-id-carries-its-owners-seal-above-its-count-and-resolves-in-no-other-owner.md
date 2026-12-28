@@ -6,7 +6,10 @@
   ledger; its §2 ledger, base and close and the render row of §3 are restated here for a sealed
   arena),
   [ADR-0320](ADR-0320-packed-keys-reserve-their-top-bit-and-synthetic-semantics-ids-set-it.md) (a
-  packed key reserves its top bit; §1's layout is restated here for a sealed key),
+  packed key reserves its top bit; §1's layout and §2's clause on `RenderId::from_u64` are
+  restated here for a sealed key),
+  [ADR-0252](ADR-0252-layout-walk-leases-nodes-on-demand.md) (item 1 of its decision says the
+  slab's ledger holds a slot's generation, which §2 here restates),
   [ADR-0204](ADR-0204-synthetic-semantics-nodes.md) (its context calls a render-backed
   accessibility id a packed `RenderId`, which §4 here restates),
   [ADR-0097](ADR-0097-no-process-global-state-gate.md) (process-global state; §3 here asks for one
@@ -22,7 +25,7 @@
   is an image of its own, which §3 here meets),
   [ADR-0396](ADR-0396-a-perf-scenario-is-one-workload-every-instrument-measures-and-its-costs-are-a-file-beside-it.md)
   (§3's bound on instructions is the bar of the resolve)
-- **Sources:** the workspace on main `ef77dfebb` (2026-12-27); `hawkw/sharded-slab@ed6e8230`
+- **Sources:** the workspace on main `7215efd39` (2026-12-27); `hawkw/sharded-slab@ed6e8230`
   (0.1.7), `salsa-rs/salsa@f7cb8dcb` (0.29.0), `zed-industries/gpui@ae352876`,
   `bevyengine/bevy@a0577b5c` (0.20.1), `linebender/xilem@ca9a62e3`, `orlp/slotmap@2d56154b`
   (1.1.1), `criterion-rs/criterion.rs@7f0d7455` (0.8.2), `uazu/qcell@a37533f6` (0.5.5),
@@ -37,7 +40,7 @@ of one process hold equal ids for different nodes. A resolve is one load and one
 generation, `occupied && generations.generation(id.index()) == Some(id.generation())`
 (`crates/flui-rendering/src/storage/node_slab.rs:92-94`), and it accepts the other owner's id.
 
-| Fact | Evidence at `ef77dfebb` |
+| Fact | Evidence at `7215efd39` |
 |---|---|
 | Four doc comments promise that a foreign id is refused | `crates/flui-rendering/src/pipeline/owner/invalidation.rs:43`, `:60`; `owner/query.rs:42`, `:142` |
 | `render_invalidation_handle` checks the slot and its attachment epoch only, and every node's epoch starts at `AttachmentEpoch::FIRST` | `owner/invalidation.rs:46-56`; `crates/flui-rendering/src/storage/entry.rs:64` |
@@ -47,6 +50,7 @@ generation, `occupied && generations.generation(id.index()) == Some(id.generatio
 | Files of 13 crates, one package and the facade name `RenderId`; a node holds two child ids inline in 24 bytes | `rg`; `crates/flui-rendering/src/storage/links.rs:14-17` |
 | A `RenderNode` is at most 208 bytes, 216 where a debug build keeps its creation site; the slab refuses a slot past index 2³² − 1 with a panic | `render_node_slot_stays_within_its_budget`, `crates/flui-rendering/tests/layout_record.rs:11-19`; `storage/node_slab.rs:197-199` |
 | The slab's free list is last-in first-out: an insert takes the slot the last removal left | `storage/node_slab.rs:187-195`, `:264-266` |
+| The slab steps a slot at its release, by `peek` and `commit`. The insert of a listed slot reads the id through a shared reference and steps nothing, so the ledger's `mint_recycled` has no caller in the slab | `storage/node_slab.rs:251`, `:265`; `:186-195`, `:216`, `:97-103`; ADR-0313 §3, the row of the render tree's slab (`:115`) |
 | The local inbox knows a slot's occupant by a 4-byte `Generation`, in an entry of 16 bytes that also holds an epoch, two flags and a byte of four mark bits | `crates/flui-rendering/src/pipeline/local_invalidation.rs:23-46`, `:56-63` |
 | A render object's accessibility id, AccessKit `NodeId`, agent handle and inspector link are the same packed number, and the two texts spell the generation after a dot (`e12.3`, `r12.3`) | `crates/flui-semantics/src/identity.rs:48-56`, `crates/flui-semantics/src/agent.rs:849-857`, `crates/flui-protocol/src/tree/handle.rs:35-47`, `crates/flui-foundation/src/inspect/tree.rs:64-68` |
 | A hit path's render ids are looked up in the published tree by that number, and a parsed inspector link builds a `RenderId` from its text and resolves it in the tree | `crates/flui-semantics/src/agent/actionability.rs:352`; `crates/flui-foundation/src/inspect/link_text.rs:57-67`; `crates/flui-runtime/src/ui_runtime/agent_inspect.rs:370-388`; `crates/flui-rendering/src/inspect.rs:111-127` |
@@ -204,8 +208,12 @@ impl<T: GenDomain<Key = SealedKey>> GenId<T> {
 - Seal 0 is never leased. `RenderId::new(n)` and `fixture` build seal 0, so they name no node of
   any render owner: a fixture id is stale in every tree. Both panic past the slot width, as
   `new` panics past 2³² today.
-- `Debug` and `Display` of a sealed key print the seal apart from the slot and the count
-  (`GenId<Render>(index=0, seal=3, count=1)`). A trace field prints one of the two.
+- `Debug` and `Display` stay two texts, as they are today (`id.rs:845-865`), and each prints
+  the seal apart from the slot and the count. `Debug` of a sealed key is
+  `GenId<Render>(index=0, seal=3, count=1)` where a plain key prints
+  `GenId<Render>(index=0, generation=1)`. `Display` is `Render(0:1@3)`, the `slot:count` a
+  plain key prints with the seal after an `@`. A fixture id prints seal 0. A trace field
+  records the id through `Display`.
 
 **The layout is 12, 25 and 26.** The slot half of today's key is 32 bits, and a tree that draws
 uses few of them: 2²⁶ slots are 13.0 GiB of nodes at 208 bytes, and at the 11 400 instructions a
@@ -220,17 +228,19 @@ meet with a tree that still draws, and the count takes what the slot gives up:
 
 | Seal / count / slot | Live owners | Ids a slot carries, fresh seal | Guaranteed by a lease (§3) | First closed slot at 120 Hz, one recycle a frame | Counts a table gives before no seal is left (§3), and their time in one owner at 120 Hz, one recycle a frame | Slots of a tree |
 |---|---|---|---|---|---|---|
-| **12 / 25 / 26** | 4 095 | 33 554 431 | 16 777 216 | 77.7 h, 38.8 h on the worst lease | 6.87 × 10¹⁰, 18.1 years | 2²⁶, 13.0 GiB of nodes |
-| 12 / 19 / 32 (option 2) | 4 095 | 524 287 | 262 144 | 73 min, 36 min | 1.07 × 10⁹, 103 days | 2³², 832 GiB |
-| 12 / 23 / 28 | 4 095 | 8 388 607 | 4 194 304 | 19.4 h, 9.7 h | 1.72 × 10¹⁰, 4.5 years | 2²⁸, 52.0 GiB |
-| 12 / 27 / 24 | 4 095 | 134 217 727 | 67 108 864 | 12.9 days, 6.5 days | 2.75 × 10¹¹, 72.6 years | 2²⁴, 3.25 GiB |
-| 10 / 27 / 26 | 1 023 | 134 217 727 | 67 108 864 | 12.9 days, 6.5 days | 6.87 × 10¹⁰, 18.1 years | 2²⁶ |
-| 14 / 23 / 26 | 16 383 | 8 388 607 | 4 194 304 | 19.4 h, 9.7 h | 6.87 × 10¹⁰, 18.1 years | 2²⁶ |
+| **12 / 25 / 26** | 4 095 | 33 554 431 | 4 194 304 | 77.7 h, 9.7 h on the worst lease | 1.20 × 10¹¹, 31.7 years | 2²⁶, 13.0 GiB of nodes |
+| 12 / 19 / 32 (option 2) | 4 095 | 524 287 | 65 536 | 73 min, 9.1 min | 1.88 × 10⁹, 181 days | 2³², 832 GiB |
+| 12 / 23 / 28 | 4 095 | 8 388 607 | 1 048 576 | 19.4 h, 2.4 h | 3.01 × 10¹⁰, 7.9 years | 2²⁸, 52.0 GiB |
+| 12 / 27 / 24 | 4 095 | 134 217 727 | 16 777 216 | 12.9 days, 38.8 h | 4.81 × 10¹¹, 127 years | 2²⁴, 3.25 GiB |
+| 10 / 27 / 26 | 1 023 | 134 217 727 | 16 777 216 | 12.9 days, 38.8 h | 1.20 × 10¹¹, 31.7 years | 2²⁶ |
+| 14 / 23 / 26 | 16 383 | 8 388 607 | 1 048 576 | 19.4 h, 2.4 h | 1.20 × 10¹¹, 31.8 years | 2²⁶ |
 
-A day of one slot recycled every frame at 120 Hz closes a third of a slot on a fresh seal. The
-sixth column depends on the slot width alone: the seal and the count share what the slot leaves.
-24 bits of slot are within the reach of a tree that is built and never drawn, and 28 leave a
-quarter of the counts for a bound of 52.0 GiB of nodes.
+The fourth and the sixth column are at §3's rule that a seal returned in the last eighth of its
+counts is spent, in every row; "Pros and cons of the options" weighs that fraction. A day of one
+slot recycled every frame at 120 Hz closes a third of a slot on a fresh seal. The sixth column
+follows the slot width: the seal and the count share what the slot leaves. 24 bits of slot are
+within the reach of a tree that is built and never drawn, and 28 leave a quarter of the counts
+for a bound of 52.0 GiB of nodes.
 
 Every time in this table and in §3 is at one recycle of one slot a frame; the counts are exact
 at any rate. The slab's free list is last-in first-out, so a frame that inserts and removes `k`
@@ -243,43 +253,53 @@ once for `BatchSize::SmallInput`
 warm-up doubles the iterations until 3 s have passed, setup included (`src/routine.rs:279-304`,
 `src/lib.rs:423`). A bench whose whole iteration, with setup and drop, takes 45.8 µs or less
 therefore holds 6 554 owners in the round of 65 536 iterations, and 16 383 seals move that bound
-to 11.4 µs. 17 benches in four files batch inputs that hold an owner
+to 11.4 µs. 19 benches in six files batch inputs that hold an owner. 17 of them, in four files,
+name `BatchSize::SmallInput`
 (`crates/flui-rendering/benches/{layout,paint,intrinsic_parent_data}.rs`,
-`crates/flui-view/benches/scoped_build_drain.rs`); they bound their batch (Migration). No CI job
-runs a bench, so a later bench that keeps more owners alive is found at its first run, by a
-panic that names the bound (§3).
+`crates/flui-view/benches/scoped_build_drain.rs`); they bound their batch (Migration). The
+other two name `BatchSize::PerIteration` already
+(`crates/flui-view/benches/dense_update_reconcile.rs:188`,
+`global_key_reparent_latency.rs:255`). No CI job runs a bench, so a later bench that keeps more
+owners alive is found at its first run, by a panic that names the bound (§3).
 
 ### §2. `SealedGenSlots` stores the count, and one compare reads seal and count
 
 ```rust
 // flui_foundation::generation
 pub struct SealedGenSlots<T: SealedDomain> {
-    /* the lease, the seal in its place in a key, the highest count minted, a count per slot */
-}                                                                  // not Clone, no Default
+    /* the lease (§3), the seal in its place in a key, a count per slot */
+}                                                         // not Clone, no Default, no Drop
 impl<T: SealedDomain> SealedGenSlots<T> {
     pub fn lease() -> Result<Self, SealRefused>;                // from the domain's table (§3)
     #[cfg(any(test, feature = "testing"))]
     pub fn on(lease: SealLease<T>) -> Self;                     // from a test's own table
-    pub fn mint_fresh(&mut self) -> Result<GenId<T>, SlotsExhausted>;   // count = floor + 1
-    pub fn mint_recycled(&mut self, slot: u32) -> GenId<T>;
+    pub fn mint_fresh(&mut self) -> Result<GenId<T>, SlotsExhausted>;  // a new slot at the
+                                                                // leased floor + 1; writes
     pub fn carries(&self, id: GenId<T>) -> bool;                // the compare of a resolve
-    pub fn id_at(&self, slot: u32) -> Option<GenId<T>>;
+    pub fn id_at(&self, slot: u32) -> Option<GenId<T>>;         // reads the slot's count
     pub fn peek(&self, slot: u32) -> Option<Release>;           // None at the last count
-    pub fn commit(&mut self, release: Release);
+    pub fn commit(&mut self, release: Release);                 // the step of a slot; writes
     pub fn slot_count(&self) -> usize;
-    pub fn named(&self, name: SlotName) -> Option<GenId<T>>;    // §4
+    pub fn named(&self, name: SlotName) -> Option<GenId<T>>;    // §4; reads
     #[cfg(any(test, feature = "testing"))]
-    pub fn seed_count(&mut self, slot: u32, count: Count);
+    pub fn seed_count(&mut self, slot: u32, count: Count);      // writes; panics on a count
+                                                                // at or below the leased floor
 }
+pub struct SlotsExhausted;                     // the next slot is past the key's slot width
 
 // flui-rendering::storage
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Held(RenderId);              // an id its tree resolved; a `SlotKey`
+impl Held { pub(crate) fn id(self) -> RenderId; }
 impl RenderTree { pub(crate) fn held(&self, id: RenderId) -> Option<Held>; }
 
 // flui-rendering::pipeline: what the owner keeps of an argument
 //   the root slot                 Option<Held>
 //   the open removal batch        its parent is an Option<Held>
 //   the open teardown             its members are a SlotSet<Held>
+impl PipelineOwner {
+    pub fn set_root_id(&mut self, id: Option<RenderId>) -> bool;   // whether the slot holds it
+}
 ```
 
 - `NodeSlab` holds a `SealedGenSlots<Render>` where it holds a `GenSlots`, and `names_occupant`
@@ -292,8 +312,23 @@ impl RenderTree { pub(crate) fn held(&self, id: RenderId) -> Option<Held>; }
   and the ledger stays 4 bytes per slot.
 - **One bookkeeping, two ledgers.** `GenSlots` and `SealedGenSlots` hold the same private
   per-slot counter, with its first value, its last, its peek and its commit; `GenSlots` is that
-  counter from 1 to `Generation::LAST`, and the sealed ledger adds the lease and the seal. The
-  close and the peek-then-commit rule of ADR-0313 §2 stay one implementation.
+  counter from 1 to `Generation::LAST`, and the sealed ledger adds the lease and the seal. Both
+  hand out the one `Release` type, whose fields stay private. The close and the
+  peek-then-commit rule of ADR-0313 §2 stay one implementation.
+- **A slot's count is written by three calls, and each raises the floor.** `mint_fresh` writes
+  a new slot's first count, `commit` writes the step of a release, and `seed_count` writes a
+  test's count. The lease carries the floor its seal will return with (§3), and each of the
+  three raises it to the count it wrote when that is higher. `id_at`, `carries`, `peek` and
+  `named` read. The slab keeps the calls it makes today (ADR-0313 §3): `mint_fresh` for a new
+  slot, `peek` before a slot is emptied and `commit` after, and the insert of a listed slot
+  reads its id through `id_at` and writes nothing. The sealed ledger therefore has no
+  `mint_recycled`: its one arena never calls it, and a second call that steps would count
+  every recycle twice. A floor raised at a mint alone would miss the recycled id: an arena
+  that inserts, removes and inserts again holds an id at the committed count, would return the
+  count before it, and the next arena on the seal would mint that id again.
+  `seed_count` refuses, with a panic, a count at or below the floor the lease was taken at,
+  which an earlier arena may have minted. Slots it grows the ledger by carry the fresh first
+  count, as `seed_generation` grows them at `Generation::FIRST`.
 - A table that indexes by slot outside the slab stores what tells the occupant: the id, as the
   learned reaches do (`pipeline/owner/paint/reach.rs:516-517`, `:576-581`) and as
   `SlotIndex::find` compares (`crates/flui-foundation/src/slot_table.rs:73-76`), or the
@@ -303,25 +338,38 @@ impl RenderTree { pub(crate) fn held(&self, id: RenderId) -> Option<Held>; }
   assertion holds (`:41`). A later table cannot store less by mistake, since a sealed key
   offers no count but as a name.
 - **What the owner keeps of an argument is a `Held`.** `Held` has no constructor but
-  `RenderTree::held`, which resolves. The three entries that keep an id past the call are typed
-  by it, so none of them stores an id the tree does not hold:
+  `RenderTree::held`, which resolves, and one read, `id`. The three entries that keep an id
+  past the call are typed by it, so none of them stores an id the tree does not hold:
   - `with_teardown`: a foreign or stale member is dropped at `begin_teardown` and evicts
     nothing, where a `SlotSet<RenderId>` would replace the member of its slot.
   - `set_root_id(Some(id))`: an id the tree does not hold leaves the root slot, the layout
     premise, `semantics_root_vacated` and the hit records' revision as they are, as a mark of a
-    stale id leaves the queues. Without the resolve a foreign id would differ from the root
+    stale id leaves the queues, and the call answers `false`. It answers `true` when the slot
+    holds what was asked, `None` included, as `set_render_children` answers whether it wrote
+    (`owner/tree_edit.rs:40`). Without the resolve a foreign id would differ from the root
     where today it is equal, and the owner's real root would stop being laid out, painted and
-    hit as the root.
+    hit as the root. `root_id` answers `Option<RenderId>` as today, through `Held::id`.
   - `with_batched_removals(parent, f)`: a parent the tree does not hold opens no batch and `f`
     runs unbatched, as it does when a batch is open for another parent.
 
   A `Held` says the id resolved when it was taken, not that it still does: the root slot is
   cleared when its node is removed (`owner/tree_edit.rs:371-373`), and a batch and a teardown
-  end with their call. The dirty lists and the paint queue are written by the scheduler's
-  commits, which take the tree and resolve first (`pipeline/scheduler.rs:275-281`,
-  `:390-397`), and `pending_lazy_hosts` is filled by the layout walk alone
+  end with their call. **A question put to kept state resolves first, then asks.** A
+  `SlotSet<Held>` answers `contains` for a `Held` alone, so `teardown_takes(id)`
+  (`owner/teardown.rs:62-69`) is `tree.held(id)` and `tree.held(parent)`, each asked of the
+  set, and an id or a parent that no longer resolves is not taken: a parent that has left the
+  tree removes nothing with it. An argument compared with the batch's parent or the root slot
+  is resolved to a `Held` first (`begin_removal_batch`, `set_root_id`), and an id a walk or
+  the tree's own links produced is compared through `Held::id`, as the six passes compare the
+  root. No second way to make a `Held` exists for a query.
+
+  The dirty lists and the paint queue are written by the scheduler's commits, which take the
+  tree and resolve first (`pipeline/scheduler.rs:275-281`, `:390-397`), and
+  `pending_lazy_hosts` is filled by the layout walk alone
   (`owner/layout.rs:631`) and asked by the full key (`pipeline/owner.rs:493-501`). The test of
-  the Targets table holds a row for each of the 50.
+  the Targets table holds a row for each of the 50. A method added later has no row until its
+  author writes one, so the rule is one a reader holds (Migration): owner state that keeps an
+  argument is a `Held`, and the method gets its row.
 - **A fixture id that names an occupant is a test's mistake, and a testing build says so.**
   Under `cfg(any(test, feature = "testing"))` a resolve that misses on a seal-0 id whose slot
   is occupied at the id's count panics and names the fix: the test meant the node and holds an
@@ -336,17 +384,25 @@ impl RenderTree { pub(crate) fn held(&self, id: RenderId) -> Option<Held>; }
 - `mint_fresh` refuses a slot past index 2²⁶ − 1 with `SlotsExhausted`, and the slab answers it
   with the panic it has today past index 2³² − 1 (`storage/node_slab.rs:197-199`), naming the
   bound.
-- The ledger keeps the highest count it minted, updated at each mint, and its `Drop` returns
-  the lease with it and reads no slot. The slab declares its slots before its ledger, so a
-  node's `Drop` runs while the seal is still leased.
-- `GenSlots` keeps its surface for an arena this record does not seal (§6). A sealed ledger is
-  not `Clone`: a copy would be a second arena on one seal. `seed_count` is what `age_free_head`
-  seeds a slot's last count with.
+- The floor is the highest count the ledger wrote for any slot, or the floor the lease was
+  taken at when it wrote none. The lease holds it, the three writing calls raise it, and the
+  lease's `Drop` returns it (§3): the ledger has no `Drop` of its own and no slot is read at
+  the return. A slot released and not used again leaves a floor one above its last id, so a
+  lifetime that releases its hottest slot `r` times takes `r + 1` counts of its seal. The slab
+  declares its slots before its ledger, so a node's `Drop` runs while the seal is still
+  leased.
+- `GenSlots` keeps its surface, `mint_recycled` included, for an arena this record does not
+  seal (§6). A sealed ledger is not `Clone`: a copy would be a second arena on one seal.
+  `seed_count` is what `age_free_head` seeds a slot's last count with
+  (`storage/node_slab.rs:312-319`). It raises the floor to `Count::LAST`, so the owner of such
+  a test returns its seal spent (§3), one of the 4 095 its process has.
 
 ### §3. A seal is leased from a table and returns with a floor
 
 ```rust
 // flui_foundation::generation
+pub const SPENT_FLOOR: u32 = 7 << (COUNT_BITS - 3);  // 29 360 128: a seal returned with a
+                                                     // floor at or above it is spent
 pub struct SealPool<T: SealedDomain> {
     /* [AtomicU32; 1 << SEAL_BITS]: a floor and a leased bit per seal */
 }
@@ -355,7 +411,9 @@ impl<T: SealedDomain> SealPool<T> {
     #[cfg(any(test, feature = "testing"))]
     pub fn lease(&'static self) -> Result<SealLease<T>, SealRefused>;
 }
-pub struct SealLease<T: SealedDomain> { /* the pool, the seal, its floor */ }  // Send, not Clone
+pub struct SealLease<T: SealedDomain> {
+    /* the pool, the seal, the floor it was taken at, the floor it returns with */
+}                                               // Send, not Clone; its Drop returns the seal
 pub enum SealRefused {
     AllLeased,    // no seal is free and one is leased: an arena that drops may free one
     AllSpent,     // no seal is leased and none can be: nothing in this process frees one
@@ -377,8 +435,20 @@ impl PipelineOwner {
     pub fn try_new(text: TextContextHandle) -> Result<Self, SealRefused>;
     pub fn try_new_with_capacity(capacity: usize, text: TextContextHandle)
         -> Result<Self, SealRefused>;
-    #[cfg(any(test, feature = "testing"))]
+}
+#[cfg(any(test, feature = "testing"))]
+impl PipelineOwner {
     pub fn try_new_in(text: TextContextHandle, seals: &'static SealPool<markers::Render>)
+        -> Result<Self, SealRefused>;
+    pub fn new(text: TextContextHandle) -> Self;         // new_in on the domain's table
+    pub fn new_with_capacity(capacity: usize, text: TextContextHandle) -> Self;
+    pub fn new_in(text: TextContextHandle, seals: &'static SealPool<markers::Render>) -> Self;
+}
+#[cfg(any(test, feature = "testing"))]
+impl RenderTree {
+    pub fn new() -> Self;
+    pub fn with_capacity(capacity: usize) -> Self;
+    pub(crate) fn try_new_in(seals: &'static SealPool<markers::Render>)
         -> Result<Self, SealRefused>;
 }
 
@@ -390,25 +460,46 @@ impl PresentationFactory {
         -> Result<PresentationState, RefusedAssembly>;
 }
 // `UiRuntimeError` and `PublicationError` each gain `RenderOwners(SealRefused)`.
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RenderOwners {                // where this runtime's owners lease
+    #[cfg(test)]
+    seals: Option<&'static SealPool<markers::Render>>,
+}
+impl RenderOwners {
+    pub(crate) fn build(self, text: TextContextHandle) -> Result<PipelineOwner, SealRefused>;
+}
+impl RuntimeHostServices<'_> {
+    #[cfg(test)]
+    pub(crate) fn with_render_seals(self, seals: &'static SealPool<markers::Render>) -> Self;
+}
 ```
 
 - **Two live arenas never share a seal.** `lease` sets the seal's leased bit by compare-exchange
   and the lease clears it when it drops.
-- **A later arena on a seal starts above the earlier one.** A returned seal keeps its floor, the
-  highest count the arena minted, and the next lease mints from `floor + 1`. Equal ids
-  therefore mean one arena, one slot and one count, with no probability in it.
-- **A seal past half its counts is spent.** A seal returned with a floor above 16 777 215 is
-  never leased again. Without this a late lease would close each slot at its first release.
-  Every lease so gives each of its slots at least 16 777 216 ids.
-- **What a table gives a process.** A lifetime that recycles its hottest slot `r` times uses
+- **A later arena on a seal starts above the earlier one.** A lease is taken at its seal's
+  floor and returns with the highest count its ledger wrote for a slot (§2), in the one store
+  that clears the leased bit; a lease no ledger wrote through returns the floor it was taken
+  at. The next lease mints from `floor + 1`. Equal ids therefore mean one arena, one slot and
+  one count, with no probability in it.
+- **A seal returned in the last eighth of its counts is spent.** A seal whose floor is at or
+  above `SPENT_FLOOR`, 29 360 128, is never leased again. Without a threshold a late lease
+  would close each slot at its first release. Every lease so gives each of its slots at least
+  4 194 304 ids, 9.7 hours of one recycle a frame at 120 Hz, after which the slot closes for
+  under 300 bytes (§1). The fraction is chosen on what each side costs: a closed slot costs
+  its bytes, and a table with no seal left refuses every later owner for good ("Pros and cons
+  of the options" has the other fractions).
+- **What a table gives a process.** A lifetime that releases its hottest slot `r` times takes
   `r + 1` of its seal's counts, whatever its other slots did. One lifetime can spend its seal,
   so the number of lifetimes a table guarantees is 4 095. No seal is the last one before the
-  lifetimes have together used 4 095 × 2²⁴ counts, about 6.87 × 10¹⁰. After that the table
-  refuses for good (§7). An owner that lives on takes nothing more from the table than its one
-  seal: the counts are spent by owners that are replaced. In time, at one recycle of one slot a
-  frame at 120 Hz: 18.1 years for one owner at a time, and that time divided by the number of
-  owners that keep the rate at once and by the recycles a frame gives one slot. 100 such
-  owners, each replaced at least every 38.8 hours, spend the table in 66 days.
+  lifetimes have together taken 4 095 × 29 360 128 counts, about 1.20 × 10¹¹. After that the
+  table refuses for good (§7). An owner that lives on takes nothing more from the table than
+  its one seal: the counts are spent by owners that are replaced. In time, at one recycle of
+  one slot a frame at 120 Hz: 31.7 years for one owner at a time, and that time divided by the
+  number of owners that keep the rate at once and by the recycles a frame gives one slot. A
+  seal serves at least 68.0 hours of that rate before it is spent, so 100 such owners spend
+  the table in 116 days at the earliest, however often they are replaced. Replaced every 30
+  hours they take three lifetimes from a seal, and the table lasts 154 days.
 - **The lowest floor is leased first, then the lowest seal.** The first 4 095 arenas of a table
   start at count 1, so the names of §4 read as they do today.
 - **The table is its domain's.** A sealed ledger is made by `SealedGenSlots::lease`, which
@@ -416,10 +507,12 @@ impl PresentationFactory {
   `flui-foundation`, beside the key counter the crate already keeps
   (`crates/flui-foundation/src/key.rs:43`). The orphan rule leaves `Render` that one `seals`.
 - **A second table is a test's.** `SealPool::lease`, `SealedGenSlots::on`, `try_new_in` and
-  the table the runtime's services carry exist under `cfg(any(test, feature = "testing"))`.
-  Two tables in one image mint equal ids, and a shipped image has no function that leases
-  from a second: "equal ids mean one arena" holds there by what compiles and not by a rule on
-  statics.
+  `new_in` exist under `cfg(any(test, feature = "testing"))`, and the runtime's
+  `with_render_seals` under `cfg(test)` of `flui-runtime` alone. Two tables in one image mint
+  equal ids, and a shipped image has no function that leases from a second: "equal ids mean
+  one arena" holds there by what compiles and not by a rule on statics. A test's table is a
+  `static` declared inside the test function, so no two tests share one: a table outlives its
+  test, and a test that fills a shared one refuses its neighbour.
 - **The table is its image's.** `RENDER_SEALS` is a `static`, and every image that links
   `flui-foundation` has its own copy, the cost ADR-0097 names for any static. Inside
   one image a seal is unique across threads, as a `Send` id needs: a pool kept per thread loses
@@ -437,21 +530,29 @@ impl PresentationFactory {
 - **No lock and no allocation.** A lease is one pass over 4 095 atomics and one
   compare-exchange, and a return is one store. The table is 16 KiB of zeroed static data per
   sealed domain.
-- **A refusal says which kind.** `AllSpent` is exact: a spent seal never changes. `AllLeased`
-  is what a pass read, and under leases and returns on other threads a seal can come free
-  behind it; on one thread it is exact, and a caller may ask again after an owner drops.
+- **A refusal says which kind.** A pass that finds no free seal below `SPENT_FLOOR` answers
+  `AllLeased` when it read a leased bit and `AllSpent` when it read none. `AllSpent` is exact:
+  a spent seal never changes. `AllLeased` is what a pass read, and under leases and returns on
+  other threads a seal can come free behind it; on one thread it is exact, and a caller may
+  ask again after an owner drops.
 - `RENDER_SEALS` is process-global state that is neither immutable data nor a monotonic
   counter, the two shapes ADR-0097 §2 exempts, so that section has to list it: permanent state,
   the seal table of a sealed id domain, as ADR-0419 §3 listed `OWNER_VALUES`.
 - **No constructor panics outside tests.** `RenderTree` loses `Default`.
-  `PipelineOwner::new`, `new_with_capacity`, `RenderTree::new` and `with_capacity` exist under
-  `cfg(any(test, feature = "testing"))` alone, for their 264 and 18 call sites in tests,
-  benches and the two kits (`crates/flui-rendering/src/testing/harness.rs:187`,
+  `PipelineOwner::new`, `new_with_capacity`, `new_in`, `RenderTree::new` and `with_capacity`
+  exist under `cfg(any(test, feature = "testing"))` alone, for the 262 and 16 call sites of
+  `PipelineOwner::new(` and `RenderTree::new(` in tests, benches and the two kits
+  (`crates/flui-rendering/src/testing/harness.rs:187`,
   `crates/flui-view/src/testing/lazy_page.rs:77`), where `docs/PANIC-POLICY.md` lets a panic
-  be the report. The doc examples use `try_new`. The panic of a refused lease names the bound
-  and its usual cause, a batch of bench inputs that each hold an owner, with the batch sizes
-  that respect it (`BatchSize::NumIterations`, `PerIteration`): no CI job runs a bench, so that
-  message at a bench's first run is what tells its author.
+  be the report. The three production calls of the first and the one of the second
+  (`presentation/assembly.rs:129`, `renderer_binding.rs:153`, `plugin_pipeline.rs:119`;
+  `owner/construction.rs:54`) and the eight doc examples use the `try_` form. `new` is
+  `new_in` on `markers::Render::seals()`, and every testing constructor panics through one
+  private function, so `new_in` on a test's own table shows the message `new` gives. The
+  message names the refusal, the bound of 4 095 live owners and its usual cause, a batch of
+  bench inputs that each hold an owner, with the batch sizes that respect it
+  (`BatchSize::NumIterations`, `PerIteration`): no CI job runs a bench, so that message at a
+  bench's first run is what tells its author.
 - **The runtime passes the refusal on, typed.** `PresentationState::new` takes the built
   owner and leases nothing. `UiRuntime::construct` builds the owner before it installs the
   scheduler's wake hook (`construct.rs:160`) and answers `UiRuntimeError::RenderOwners`.
@@ -459,9 +560,18 @@ impl PresentationFactory {
   answers `RefusedAssembly` with the untouched window; what it refuses today is the reason
   `RuntimeRetired`. `assemble_presentation` returns that `Result` in place of its
   `unreachable!`, and `prepare_presentation` maps `RenderOwners` to
-  `PublicationError::RenderOwners` and `RuntimeRetired` to `UnknownRuntime` as today. In a
-  testing build the runtime's services carry an optional table, which a test fills with its
-  own; a shipped runtime has no such field and leases from `RENDER_SEALS` through `try_new`.
+  `PublicationError::RenderOwners` and `RuntimeRetired` to `UnknownRuntime` as today.
+- **Every owner of a runtime is built by one value.** `RuntimeHostServices` holds a
+  `RenderOwners` and `RuntimeServices` carries it to `construct`, which builds the primary
+  presentation's owner with its `build` and keeps the value in the `UiRuntime`.
+  `UiRuntime::presentation_factory` (`ui_runtime/presentation_factory.rs:43`) copies it into
+  each `PresentationFactory`, whose `assemble` builds a later owner with it. In a shipped
+  build `RenderOwners` has no field and `build` is `PipelineOwner::try_new`.
+  In the crate's own lib tests, whose dev-dependencies turn `flui-rendering/testing` on
+  (`crates/flui-runtime/Cargo.toml:134`), it holds an optional table that
+  `with_render_seals` sets, and `build` is then `try_new_in`. A test calls
+  `UiRuntime::construct` on such services, as `for_test_on` does (`construct.rs:334-360`).
+  The crate's `testing` feature is not widened and no other crate reaches the seam.
   `RenderingBinding::new` (`crates/flui-runtime/src/renderer_binding.rs:152-154`) and
   `PluginPipeline::mount` (`crates/flui-sdk/src/hooks/plugin_pipeline.rs:103-120`) return
   `Result<Self, SealRefused>`, and the entry `app_plugin!` generates answers null for it, a
@@ -537,9 +647,10 @@ alive cannot be reused under it; a 12-bit number can. Both `WrongOwner` refusals
 - **The render slab, by this record.**
 - **The element tree, by a later record.** It has the same defect: `resolve_index` compares the
   generation only (`crates/flui-view/src/tree/element_tree.rs:181-187`). Its close refuses the
-  removal with a panic where the render slab retires a slot, and a lease guarantees a slot
-  16 777 216 counts where the tree has 2³¹ − 1 today, so its record first decides whether that
-  close retires. Until then it keeps `GenSlots`, and `docs/gaps.md` names the open defect.
+  removal with a panic where the render slab retires a slot, and a slot carries 33 554 431
+  counts on a fresh seal and 4 194 304 on the latest lease where the tree has 2³¹ − 1 today, so
+  its record first decides whether that close retires, and with it which spent fraction its
+  table takes. Until then it keeps `GenSlots`, and `docs/gaps.md` names the open defect.
 - **`UiRuntimeId`, never.** One counter mints every runtime incarnation of the process, so
   there is no second arena for an id to be foreign to. A second mint would reopen this.
 - The signal graph, the synthetic semantics source, the scene's node slots and the engine's slot
@@ -554,13 +665,17 @@ alive cannot be reused under it; a 12-bit number can. Both `WrongOwner` refusals
   `UiRuntimeError::RenderOwners`, `RefusedAssembly` and `PublicationError::RenderOwners` (§3).
 - **Every seal is spent.** The refusal is `AllSpent` for the rest of the process and nothing
   frees a seal: the owners that live go on, and no new one is created. It is reached after
-  4 095 lifetimes at the earliest, each of which recycled one slot 16 777 215 times or more.
+  4 095 lifetimes at the earliest, each of which released one slot 29 360 127 times or more.
 - **A slot reaches its seal's last count:** its removal retires it and every id of it keeps
   refusing. The owner's seal is then spent at its drop.
+- **A slot is released and inserted again before its owner drops:** the id of the second
+  occupant carries the committed count, and the seal returns with that count as its floor
+  (§2), so the next arena on the seal mints above it.
 - **A tree reaches 2²⁶ slots:** the insert panics and names the bound. No frame is drawn of
   such a tree (§1).
 - **An id the tree does not hold, given to an entry that keeps one:** nothing is kept. The
-  teardown drops the member, the root slot stays, the batch does not open (§2).
+  teardown drops the member, the root slot stays and `set_root_id` answers `false`, the batch
+  does not open (§2).
 - **A fixture id that names an occupied slot and its count:** refused, and in a testing build
   a panic that names the fix (§2).
 - **More live owners than seals in a test or a bench:** the testing constructor panics and
@@ -576,27 +691,31 @@ alive cannot be reused under it; a 12-bit number can. Both `WrongOwner` refusals
   key is built in `u64` below `DOMAIN_BIT`, and the last key is seal 4 095 at count 33 554 431
   and slot 67 108 863. A `Count` steps through `next`, which answers `None` at `LAST`, and a
   raw count enters through `TryFrom`. A floor is at most 33 554 431 and fits its entry beside
-  the leased bit. A name's packed value keeps its count below bit 57, so it sets no
-  `DOMAIN_BIT`. A `TaggedSealedCount` is 37 and 16 bits of 64, non-zero because a count is.
+  the leased bit. `0 < SPENT_FLOOR` and `SPENT_FLOOR <= Count::LAST.get()` are a `const`
+  assertion, so a lease always has a count to mint: `floor + 1` is at most `SPENT_FLOOR`. A
+  name's packed value keeps its count below bit 57, so it sets no `DOMAIN_BIT`. A
+  `TaggedSealedCount` is 37 and 16 bits of 64, non-zero because a count is.
 
 ### Targets
 
 | Target | Bar | Held by |
 |---|---|---|
-| An id of another live owner | names no node, mints no capability, enters no set and leaves the root slot and the open batch as they are, in each of the 50 public methods that take an id | `a_render_id_of_another_owner_resolves_nowhere` |
-| An id of a dropped owner whose seal the receiver took | the same | `an_owner_on_a_returned_seal_refuses_every_id_of_the_owner_before_it` |
+| An id of another live owner | names no node, mints no capability, enters no set and leaves the root slot and the open batch as they are, in each of the 50 public methods that take an id; `set_root_id` answers `false` | `a_render_id_of_another_owner_resolves_nowhere` |
+| An id of a dropped owner whose seal the receiver took, the id of a slot that owner removed and filled again among them | the same, and no id the receiver mints equals one of them | `an_owner_on_a_returned_seal_refuses_every_id_of_the_owner_before_it` |
+| The floor a seal returns with | the highest count written for a slot: by a fresh mint, by the commit of a release with no insert after it, by a seed; the floor it was taken at when nothing was written | `a_seal_returns_with_the_highest_count_written_for_a_slot` |
 | Bytes per id, per child list, per node, per inbox entry | 8, 24, 0 added, 16 | the `const` assertions: `size_of::<RenderId>() == 8`, new beside `id.rs:875-879`; `links.rs:16-17`; `local_invalidation.rs:41`; and `render_node_slot_stays_within_its_budget` |
 | Work per resolve | one XOR and one read of the ledger's header more: every counter of the scenarios equal, `instructions` inside the 3% ADR-0396 §3 allows, no baseline file in the diff | `perf_the_first_frame_of_1000_rows`, the three `perf_scaling_*` scenarios of `crates/flui-rendering/tests/perf.rs`, under `perf.yml` |
 | A lease and its return | no allocation | `a_seal_lease_asks_nothing_of_the_heap` |
 | Live owners on one table | 4 095, the next refused `AllLeased` | `the_lease_after_the_last_seal_is_refused_as_all_leased` |
-| Ids a slot carries in any lease | at least 16 777 216 | `a_seal_returned_past_half_its_counts_is_never_leased_again` |
+| Ids a slot carries in any lease | at least 4 194 304: a seal returned at floor `SPENT_FLOOR − 1` is leased again and mints at `SPENT_FLOOR`, and one returned at `SPENT_FLOOR` is not | `a_seal_returned_at_its_spent_floor_is_never_leased_again` |
 | A table whose every seal is spent | refuses `AllSpent` | `a_table_of_spent_seals_refuses_as_all_spent` |
 | Names outside the owner | `e12`, `r12` and the AccessKit number unchanged at floor 0, equal for two owners' nodes at one slot and count | `a_render_object_is_named_outside_its_owner_by_slot_and_count` |
 | Names on a returned seal | the name of a first occupant at floor `F` has count `F + 1`, and it resolves back to the node | `a_first_occupant_on_a_returned_seal_is_named_with_its_count` |
 | An integer that holds a seal | `as_u64`, `from_u64`, `generation` and `new_gen` do not compile on a `RenderId`, nor does a conversion of an `ArenaSeal` or a `SealedCount` to an integer (`u64::from`, `as`) | `tests/ui/a_sealed_id_has_no_packed_value.rs` |
 | The form of a key | one of two per domain, and no third outside `flui-foundation` | `tests/ui/a_key_form_is_not_implemented_outside_its_crate.rs` |
 | A fixture id that names an occupied slot and its count, in a testing build | a panic that names the fix; a fixture id of a vacant slot is refused without one | `a_fixture_id_that_names_an_occupant_panics_in_a_testing_build` |
-| More than 4 095 live owners in a test or a bench | the testing constructor's panic names the bound and the batch sizes that respect it | `the_testing_constructor_names_the_owner_bound_when_no_seal_is_free` |
+| More than 4 095 live owners in a test or a bench | the testing constructor's panic names the refusal, the bound (`4095`) and the batch sizes that respect it (`BatchSize::NumIterations`, `BatchSize::PerIteration`) | `the_testing_constructor_names_the_owner_bound_when_no_seal_is_free`, through `new_in` on the test's own table |
+| The text of a sealed id | `Debug` is `GenId<Render>(index=0, seal=3, count=1)` and `Display` is `Render(0:1@3)` | `a_sealed_id_prints_its_seal_apart_from_its_slot_and_count` |
 | Binary size | within the `size` job's limits; the table adds zeroed data only | CI's `size` job |
 
 ### Consequences
@@ -608,20 +727,23 @@ alive cannot be reused under it; a 12-bit number can. Both `WrongOwner` refusals
 - Good, because two windows' render ids differ in the logs and traces of a run.
 - Good, because a number that holds a seal has no function to come from, so a seam written
   later cannot publish one.
-- Good, because a slot carries at least 16 777 216 ids in any lease, so the element tree can
-  take the same form once its close is decided.
+- Good, because a slot carries 33 554 431 ids on a fresh seal and at least 4 194 304 in any
+  lease, so the element tree can take the same form once its close is decided.
 - Bad, because a process can lose the ability to create a render owner for good, once every
-  seal of its table is spent (§3, §7): after 4 095 × 2²⁴ counts, 18.1 years of one owner at
-  one recycle a frame at 120 Hz, and 66 days for 100 owners that keep that rate and are
-  replaced at least every 38.8 hours.
+  seal of its table is spent (§3, §7): after 4 095 × 29 360 128 counts, 31.7 years of one
+  owner at one recycle a frame at 120 Hz, and at the earliest 116 days for 100 owners that
+  keep that rate.
 - Bad, because a table holds at most 4 095 render owners at once, and a bench that keeps more
   alive is refused at its first run, by a panic and not by CI, which runs no bench.
 - Bad, because a later by-id entry that keeps its id is closed only if its state is typed
-  `Held`: the compiler holds the three of today, and a fourth is held by its row of the test.
+  `Held`: the compiler holds the three of today, and a fourth is held by a rule a reader
+  holds (Migration), since its row of the test exists only once its author writes it.
+- Bad, because `set_root_id` answers a `bool` its callers did not have to read before, and an
+  id the tree does not hold no longer vacates the root.
 - Bad, because a render tree holds at most 2²⁶ slots where it held 2³², and the bound is a
   panic.
 - Bad, because a render slot carries 33 554 431 ids where it carried 2³¹ − 1, so a slot can
-  close in a session of days; the cost is its bytes.
+  close in a session of days, and of hours on a seal's latest lease; the cost is its bytes.
 - Bad, because a sealed key has its own layout: `Generation` is no part of a `RenderId`, a
   generational marker names its form, the local inbox repacks its entry, the scene's pairing
   key holds an id, and a resolve gains an XOR.
@@ -644,14 +766,25 @@ alive cannot be reused under it; a 12-bit number can. Both `WrongOwner` refusals
   of `flui-rendering`: `default_render_tree.rs`, beside `default_pipeline.rs`. The `const`
   assertions of §7 and of the Targets table. `Held` has one constructor, and the root slot,
   the batch's parent and the teardown's members are typed by it. Outside a testing build a
-  sealed ledger has one constructor, `lease`, and no function takes a table.
+  sealed ledger has one constructor, `lease`, and no function takes a table. The sealed
+  ledger has no `mint_recycled`: a slot steps in `commit` alone.
 - **CI.** The `size` job. `gh workflow run Perf --ref <branch>` with no baseline file in the
   diff.
 - **Tests of `flui-foundation`** (`tests/generation.rs`, `tests/heap_counting.rs`,
-  `tests/inspect.rs`), each on a table of its own:
-  `two_sealed_ledgers_never_mint_one_key`,
-  `a_later_ledger_on_one_seal_starts_above_every_count_of_the_earlier`,
-  `a_seal_returned_past_half_its_counts_is_never_leased_again`,
+  `tests/inspect.rs`), each on a table of its own, a `static` inside the test function:
+  `two_sealed_ledgers_never_mint_one_key`.
+  `a_later_ledger_on_one_seal_starts_above_every_count_of_the_earlier`: the first ledger
+  mints a slot, steps it three times by `peek` and `commit` and reads `id_at` after each
+  step, the way the slab recycles; it drops, and the second ledger on the seal, which the
+  test gets by holding every other seal leased, mints a first id whose count is above each
+  of the four the first one read.
+  `a_seal_returns_with_the_highest_count_written_for_a_slot`: one case each for a ledger that
+  only minted, one whose last write was a `commit` with no read after it, one that seeded a
+  count, and a lease no ledger wrote through; the next lease's first count is that floor
+  plus one.
+  `a_seal_returned_at_its_spent_floor_is_never_leased_again`,
+  `a_seeded_count_at_or_below_the_leased_floor_is_refused`,
+  `a_sealed_id_prints_its_seal_apart_from_its_slot_and_count`,
   `the_lowest_floor_is_leased_first_then_the_lowest_seal`,
   `a_sealed_slot_closes_at_its_seals_last_count`,
   `the_lease_after_the_last_seal_is_refused_as_all_leased`,
@@ -666,22 +799,36 @@ alive cannot be reused under it; a 12-bit number can. Both `WrongOwner` refusals
   `id_a.index() == id_b.index()`, `id_a != id_b`, and one row for each of the 50 public
   methods that take an id, called with the other owner's id of an occupied slot: both mints
   answer `None`, the marks and a drained request leave the receiver clean, a query answers
-  `NodeNotFound`, `with_teardown(&[own, foreign], ..)` removes `own`, `set_root_id` leaves the
-  receiver's root, which the next frame lays out and paints, and a removal inside
-  `with_batched_removals(foreign, ..)` writes its parent's list at once.
+  `NodeNotFound`, `with_teardown(&[own, foreign], ..)` removes `own`, `set_root_id` answers
+  `false` and leaves the receiver's root, which the next frame lays out and paints, and a
+  removal inside `with_batched_removals(foreign, ..)` writes its parent's list at once.
   `an_owner_on_a_returned_seal_refuses_every_id_of_the_owner_before_it`, through `try_new_in`
-  on a table whose other seals the test holds leased, and on the same table
-  `a_first_occupant_on_a_returned_seal_is_named_with_its_count`.
+  on a table whose other seals the test holds leased: the first owner inserts two nodes,
+  removes one and inserts a third, which takes the freed slot, so it holds an id at a
+  committed count; it drops, and the second owner fills the same slots. Each of the first
+  owner's three ids is put to the 50 rows of the test above and refused in each, and none
+  equals an id the second owner minted.
+  `a_first_occupant_on_a_returned_seal_is_named_with_its_count`, on a table of its own set up
+  the same way.
+  The teardown's queries through `Held` are held by the five tests it has
+  (`crates/flui-rendering/tests/subtree_removal.rs:429-544`), which stay as they are.
   `a_detached_batch_and_a_layout_premise_of_another_owner_are_refused`.
   `a_render_object_is_named_outside_its_owner_by_slot_and_count`.
   `a_fixture_id_that_names_an_occupant_panics_in_a_testing_build`.
-  `the_testing_constructor_names_the_owner_bound_when_no_seal_is_free`.
+  `the_testing_constructor_names_the_owner_bound_when_no_seal_is_free`: a table of its own
+  with its 4 095 seals held as bare leases, `PipelineOwner::new_in` on it under
+  `catch_unwind`, and the message holds `4095`, `BatchSize::NumIterations` and
+  `BatchSize::PerIteration`. No test fills `RENDER_SEALS`.
 - **Tests of the seams.** `flui-semantics`:
   `a_pointer_act_reaches_the_node_of_a_sealed_render_object`. `flui-runtime`:
   `a_rooted_render_inspection_finds_the_node_its_link_names`,
   `a_runtime_is_refused_as_render_owners_when_its_table_has_no_seal`,
-  `a_presentation_is_refused_with_its_window_and_the_reason_when_its_table_has_no_seal`, the
-  last two on a table the test filled. `flui-testing`:
+  `a_presentation_is_refused_with_its_window_and_the_reason_when_its_table_has_no_seal`. The
+  last two are lib tests under `src/ui_runtime/tests/`, each on a table of its own handed in
+  through `with_render_seals`: the first holds every seal as a bare lease and
+  `UiRuntime::construct` answers `RenderOwners(AllLeased)`; the second leaves one seal free,
+  which the primary owner takes, and `assemble` answers `RefusedAssembly` with its window and
+  `RenderOwners(AllLeased)`. `flui-testing`:
   `a_found_element_resolves_to_its_render_object_through_its_name`.
 - **A local run.** No CI job runs a bench, and one run in test mode does not reach the bound,
   which shows in criterion's warm-up. The author of the change that builds this record runs
@@ -695,8 +842,9 @@ alive cannot be reused under it; a 12-bit number can. Both `WrongOwner` refusals
   every generational marker but `Render`, the three outside the crate included
   (`crates/flui-engine/src/device/slot.rs:14`, `crates/flui-layer/src/scene/id.rs:114`,
   `crates/flui-semantics/src/regions.rs:66`). `flui-rendering`: the slab's ledger, the
-  constructors, `render_id_named`, `Held` and the three fields typed by it, the inbox entry,
-  the testing build's panic. `flui-layer`: the pairing key. `flui-runtime`: the refusals of §3.
+  constructors, `render_id_named`, `Held` and the three fields typed by it, `set_root_id`'s
+  answer, the inbox entry, the testing build's panic. `flui-layer`: the pairing key.
+  `flui-runtime`: the refusals of §3 and `RenderOwners`.
 - Each `as_u64`, `from_u64`, `generation` and `new_gen` of a `RenderId` stops compiling and is
   decided where it stands: a name at a seam of §4, the id through `Display` in a trace field,
   the id itself where its word was a key, `fixture` in a test.
@@ -708,35 +856,76 @@ alive cannot be reused under it; a 12-bit number can. Both `WrongOwner` refusals
   `crates/flui-testing/tests/headless_host.rs:1722`). A site that panics is rewritten on the
   id its tree minted. An assertion of a refusal keeps a fixture id only where its slot is
   vacant, as in the second of the two.
-- The 17 benches of §1 name a batch that holds fewer than 4 095 inputs
-  (`BatchSize::NumIterations` or `PerIteration`). Seven crates whose tests call
-  `PipelineOwner::new` build `flui-rendering` with `testing` already; `packages/flui-devtools`
-  (`tests/tree_observer_inspector.rs:136`) does not and uses `try_new`.
-- The documents that teach the old rule are rewritten in the change that builds this one:
-  "Slot generations" in `crates/flui-foundation/ARCHITECTURE.md` and the example of the crate's
-  `README.md`; in `crates/flui-rendering/ARCHITECTURE.md` "Render-tree storage uses a
-  `NodeSlab`" and the constructors named under "Layout and paint contexts lend the UI
-  runtime's text context"; the handle's documentation in `crates/flui-protocol/src/tree.rs`
-  and the link's in `crates/flui-foundation/src/inspect/tree.rs` and `link_text.rs`; in
-  `docs/agents/rust.md` the "A new identity" row of "Current forms" (a sealed domain's ledger
-  is `SealedGenSlots`, not `GenSlots` with an owner check beside the id), the "ID offset"
-  paragraph and the "No process-global state" rule, which `docs/crates.md` states too; in
-  `docs/agents/tests.md` a rule a reader holds, that a bench whose input holds an owner names
-  a batch below 4 095, and the same in "Benchmarks" of `docs/testing.md`; a `docs/gaps.md`
-  entry for the element tree; a `changelog.d` fragment.
+- The 17 benches of §1 that name `BatchSize::SmallInput` name a batch that holds fewer than
+  4 095 inputs (`BatchSize::NumIterations` or `PerIteration`). Seven crates whose tests call
+  `PipelineOwner::new` name `flui-rendering` with `testing` in their dev-dependencies.
+  `packages/flui-devtools` (`tests/tree_observer_inspector.rs:136`) gets the feature only
+  through its dev-dependency on `flui-testing` (`Cargo.toml:99`, `:108`), and its own
+  `flui-rendering` line names it in the change that builds this record, so the call does not
+  rest on another crate's manifest.
+- **The documents that teach the old rule are rewritten in the change that builds this one,
+  and that change finds them by a search, not by this list.** The rule that changes has four
+  parts: a `RenderId` packs a slot with a `Generation`; a render-backed accessibility id, an
+  element handle or an inspector link is the packed `RenderId`; an owner and a tree are built
+  by `PipelineOwner::new` and `RenderTree::new`; the render slab's ledger is a `GenSlots`. The
+  search is `rg` over `docs/`, every `ARCHITECTURE.md` and `README.md`, `docs/plans/specs/`
+  and the doc comments of `crates/` and `packages/`, for `RenderId` beside `Generation`,
+  `generation` or `generational`, for `new_gen`, `from_u64`, `as_u64`, "packed `RenderId`",
+  "render object's id", "render identities", `PipelineOwner::new`, `RenderTree::new`, and for
+  `GenSlots` beside the slab. At `7215efd39` it finds these, each rewritten to the rule of
+  §1 to §4:
+  - `crates/flui-foundation/ARCHITECTURE.md`, "Slot generations" (from `:64`); the crate's
+    `README.md`: the example that calls `RenderId::new_gen` and `generation` (`:67-75`), the
+    row "Generational (slab index + generation)" (`:99`) and the paragraph "Mint one with
+    `new_gen(slab_index, generation)`" (`:228-231`).
+  - `docs/architecture.md:128`, "pack the slab index with a 31-bit `Generation`".
+  - `docs/agents/rust.md`: the "A new identity" row of "Current forms" (a sealed domain's
+    ledger is `SealedGenSlots`, not `GenSlots` with an owner check beside the id), the "ID
+    offset" paragraph (`:21-23`) and the "No process-global state" rule (`:33`), which
+    `docs/crates.md:13` states too.
+  - `crates/flui-rendering/ARCHITECTURE.md`: "Render-tree storage uses a `NodeSlab` with
+    generational `RenderId` keys" (`:1422-1426`) and the constructors and compile-fail cases
+    named under "Layout and paint contexts lend the UI runtime's text context" (`:1933`,
+    `:1983`).
+  - `crates/flui-semantics/ARCHITECTURE.md:995` and
+    `docs/plans/specs/flui-driver/design.md:358-359`, "its own node, whose id is the render
+    object's id": it is the render object's name. `design.md:1082`, "The semantic `ElementId`
+    is the published node's generational `RenderId`": it is that node's `SlotName`.
+  - `crates/flui-runtime/ARCHITECTURE.md:1155-1157`, "the newest generation reported per
+    render slot" and "Element handles are render identities": the newest count, and names.
+  - The doc comments of the handle in `crates/flui-protocol/src/tree.rs` (`:111`, `:120`) and
+    `tree/handle.rs`, and of the link in `crates/flui-foundation/src/inspect/tree.rs` and
+    `link_text.rs`.
+  - The clauses of other ADRs, by the pairs below.
+
+  Hits that stay true and are left: "generational `RenderId`" where it says that a remount is
+  a new id or that a reused slot is protected (ADR-0027 `:222`, ADR-0223 `:56`, ADR-0227
+  `:28`, ADR-0321 `:62`, `:168`, `crates/flui-rendering/ARCHITECTURE.md:487`, the crate's
+  `README.md:24`, `crates/flui-foundation/README.md:9`); ADR-0092, which ADR-0416 supersedes
+  whole; the fragments under `changelog.d/`, which record their own changes; and the plain
+  keys of the other domains (ADR-0304 `:160`, ADR-0305 `:342`).
+- New in the same change: in `docs/agents/render.md` a rule a reader holds, that owner state
+  which keeps an id from an argument is a `Held` and its method gets a row in
+  `a_render_id_of_another_owner_resolves_nowhere`; in `docs/agents/tests.md` a rule a reader
+  holds, that a bench whose input holds an owner names a batch below 4 095, and the same in
+  "Benchmarks" of `docs/testing.md`; a `docs/gaps.md` entry for the element tree; a
+  `changelog.d` fragment.
 - Four records say that a run numbers its elements from the start (ADR-0502, ADR-0421,
   `crates/flui-cli/README.md`, `crates/flui-driver/ARCHITECTURE.md`). They stay true: a new
   process starts every floor at 0.
 
-**The pairs written when this record is accepted.** A proposed record supersedes nothing; each
-row names the clause a pair of header links would cover, and the rest of each section stands.
+**The pairs the accepting change writes.** A proposed record supersedes nothing; each row names
+the old record and the clause a pair of header links covers, and the rest of each section
+stands.
 
 | Superseded | By | For |
 |---|---|---|
 | [ADR-0313](ADR-0313-a-generational-slot-never-mints-an-id-twice.md) §2, "`GenSlots`, one bookkeeping" as the one ledger (`:80`), and a slot's first and last value | §2 | a sealed arena has a ledger of its own over the same bookkeeping, mints from its lease's floor and closes a slot at `Count::LAST`. `GenSlots`, the peek and the commit stand |
-| ADR-0313 §3, the row of the render tree's slab | §2 | the slab holds a `SealedGenSlots` and a resolve compares seal and count. The other rows stand |
+| ADR-0313 §3, the row of the render tree's slab (`:115`) | §2 | the slab holds a `SealedGenSlots` and a resolve compares seal and count. Its calls stand: `mint_fresh` for a new slot, `peek` before a slot is emptied, `commit` after. The other rows stand |
+| [ADR-0252](ADR-0252-layout-walk-leases-nodes-on-demand.md), item 1 of its decision, "a `GenSlots` ledger parallel to the slots" (`:37`) and "The ledger holds a slot's generation" to "the id's generation for it" (`:43-48`), with the two lines of "Slots and lease" that repeat them (`:142`, `:149`) | §2 | the ledger is a `SealedGenSlots`, holds a slot's count, retires the slot at `Count::LAST`, and an id resolves while the bit is set and the ledger carries its seal and count. The rest of the item stands |
 | [ADR-0320](ADR-0320-packed-keys-reserve-their-top-bit-and-synthetic-semantics-ids-set-it.md) §1, for a sealed key, and through it the upper half that ADR-0313 §1 types as a `Generation` | §1 | 63 bits are a seal, a 25-bit `Count` and a 26-bit slot. A plain key and `DOMAIN_BIT` stand |
-| ADR-0320, "a render-backed `AccessibilityNodeId` is the packed `RenderId`" (`:21-22`), and the same sentence of [ADR-0204](ADR-0204-synthetic-semantics-nodes.md) (`:20-21`) | §4 | it is the packed `SlotName` of the render object. §2 of ADR-0320 stands: a name sets no `DOMAIN_BIT` |
+| ADR-0320, "a render-backed `AccessibilityNodeId` is the packed `RenderId`" (`:21-22`), and the same sentence of [ADR-0204](ADR-0204-synthetic-semantics-nodes.md) (`:20-21`) | §4 | it is the packed `SlotName` of the render object |
+| ADR-0320 §2, "and `RenderId::from_u64` refuses a synthetic value" (`:105-106`) | §1, §4 | a `RenderId` has no `from_u64`. `SlotName::from_u64` refuses a synthetic value, whose `DOMAIN_BIT` is above the widest count. The first half of the clause stands: no render id and no name carries `DOMAIN_BIT` |
 | [ADR-0097](ADR-0097-no-process-global-state-gate.md) §2, its list of permanent global state | §3 | the list gains the seal table of a sealed id domain |
 | [ADR-0238](ADR-0238-flui-driver-protocol.md) §4, the sentence on a handle's suffix (`:95-96`) | §4 | the suffix is the element's count, where that is not 1. "As short as the tree is small" holds for the first 4 095 arenas of a process |
 | [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md) §3, "`PipelineOwner::new` and `new_with_capacity` take the handle" (`:204`) | §3 | `try_new` and `try_new_with_capacity` take it, and the two named there exist in a testing build. No constructor without the handle and no `Default` stand |
@@ -762,7 +951,28 @@ row names the clause a pair of header links would cover, and the rest of each se
   six bits, and a process-wide table appears.
 - Bad, because names that leave the process need the two functions of §4.
 
-Six forms of this option were weighed and left out.
+The fraction of its counts past which a returned seal is spent is a parameter of this option.
+It trades the two failures §1 prices: what a lease guarantees a slot, whose end costs under
+300 bytes, against the counts a table gives before it refuses every later owner for good.
+
+| A seal is spent in its last | A lease guarantees a slot | Its time at 120 Hz, one recycle a frame | Counts of a table | One owner at a time | 100 busy owners, earliest |
+|---|---|---|---|---|---|
+| half | 16 777 216 ids | 38.8 h | 6.87 × 10¹⁰ | 18.1 years | 66 days |
+| quarter | 8 388 608 | 19.4 h | 1.03 × 10¹¹ | 27.2 years | 99 days |
+| **eighth** | 4 194 304 | 9.7 h | 1.20 × 10¹¹ | 31.7 years | 116 days |
+| sixteenth | 2 097 152 | 4.9 h | 1.29 × 10¹¹ | 34.0 years | 124 days |
+| never, while a count is left | 1 | one release | 1.37 × 10¹¹ | 36.3 years | 133 days |
+
+The eighth is chosen. The driver on exhaustion asks that a process which replaces its
+presentations for years does not meet the refusal, and from half to an eighth the table gains
+75% for a guarantee that still outlasts a working day of one recycle a frame. Each halving
+after it adds a fourteenth or less and halves the guarantee again. Half buys the larger
+guarantee with the budget of the failure that costs more. The last row is a table that leases
+its lowest floor whatever it is: a late owner then closes a slot at each release, grows by a
+slot for every node it removes and ends at the panic of 2²⁶ slots, which is a leak and a panic
+in place of a typed refusal.
+
+Six more forms of this option were weighed and left out.
 
 - A slot that outruns its seal could take a second seal, so no slot closes. It spends the
   seals that bound the number of owners to save under 300 bytes per 33 554 431 recycles.
@@ -778,15 +988,16 @@ Six forms of this option were weighed and left out.
   tests fill them with fixture ids and no tree; the three places an argument is kept are
   typed, and the rest is a row each of the test.
 - A slab that recycles a slot only while `R` others are free, so that recycles rotate over
-  `R` slots. It divides what a lifetime takes from its seal by `R`, and with it the 66 days of
-  §3, for `R` idle slots an owner. It changes which slot an insert after a removal takes,
-  which the slab's tests of a closing slot rely on (`age_free_head`,
+  `R` slots. It divides what a lifetime takes from its seal by `R`, and multiplies the 116
+  days of §3 by it, for `R` idle slots an owner. It changes which slot an insert after a
+  removal takes, which the slab's tests of a closing slot rely on (`age_free_head`,
   `storage/node_slab.rs:312`), and no run has shown a process near the bound. Revisit names
   it.
 
 Two rungs for a bench that keeps too many owners were weighed too. The batch size is an
-argument of `Bencher::iter_batched`, and that method on clippy's `disallowed-methods` would
-mark the 25 of its 42 calls under `crates/` and `packages/` whose inputs hold no owner. A
+argument of `Bencher::iter_batched` and `iter_batched_ref`, and the two on clippy's
+`disallowed-methods` would mark the 23 of their 42 calls under `crates/` and `packages/` whose
+inputs hold no owner. A
 helper of the bench files that hands out the batch size is a convention with one more name.
 The constructor's panic at the first run is what is left (§3).
 
@@ -796,12 +1007,14 @@ The constructor's panic at the first run is what is left (§3).
   compare of `Generation` refuses a foreign id.
 - Good, because every table that stores a `Generation` is closed with it, the local inbox among
   them, and `GenId` keeps one layout.
-- Bad, because the count is 19 bits. A lease guarantees a slot 262 144 ids, 36 minutes of one
-  recycle a frame at 120 Hz, after which the owner's seal is spent at its drop.
-- Bad, because a table then gives 1.07 × 10⁹ counts, 103 days of one owner at that rate: a
-  process that replaces such a presentation every hour spends a seal each time and is refused
-  for good after 4 095 hours, about 170 days.
-- Bad, because the element tree cannot take the form: its close is a panic, and 262 144
+- Bad, because the count is 19 bits. A slot carries 524 287 ids on a fresh seal, 73 minutes
+  of one recycle a frame at 120 Hz, and 65 536 on the latest lease, 9.1 minutes; the slot then
+  closes and the owner's seal is spent at its drop.
+- Bad, because a table then gives 1.88 × 10⁹ counts, 181 days of one owner at that rate: a
+  process that replaces such a presentation every hour takes two lifetimes from a seal and is
+  refused for good after 8 190 hours, about 341 days. With a seal spent at half its counts
+  the same process is refused after 4 095 hours.
+- Bad, because the element tree cannot take the form: its close is a panic, and 524 287
   recycles of one slot are within a session.
 
 ### 3. The documents state what the code does
@@ -869,9 +1082,10 @@ The constructor's panic at the first run is what is left (§3).
 
 - The defect report: <https://github.com/vanyastaff/flui/issues/1076>. Its acceptance tests are
   rows of `a_render_id_of_another_owner_resolves_nowhere`.
-- The layout is three constants. Another row of §1's table moves the bound of 4 095 owners, of
-  2²⁶ slots or of the counts, and changes how ids read in the traces of a run and nothing
-  else.
+- The layout is three constants and the spent fraction a fourth, `SPENT_FLOOR`. Another row of
+  §1's table moves the bound of 4 095 owners, of 2²⁶ slots or of the counts, and changes how
+  ids read in the traces of a run and nothing else; another row of option 1's table of
+  fractions moves a lease's guarantee and the table's counts and no id.
 - Revisit when the element tree's record lands (the two ledgers should then share one form and
   one row of "Current forms"), when a process needs more than 4 095 render owners at once, when
   a run shows a process within a year of `AllSpent` (the slab then rotates its recycles over
