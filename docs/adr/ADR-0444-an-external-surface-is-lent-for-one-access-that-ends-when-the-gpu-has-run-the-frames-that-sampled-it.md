@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
+- **Revised:** 2026-12-28 (§7: who builds a surface over a DMA-BUF or a hardware buffer promises its layout in `unsafe`)
 - **Supersedes:** [ADR-0233](ADR-0233-external-texture-registry.md) for its sentence on the kind
   of a frame only (a frame is a CPU image, and a GPU texture is not imported): a frame is a CPU
   image or a lent GPU surface. The registry, its ids, its updates and the slot's uploads stand.
@@ -250,7 +251,9 @@ types it re-exports: the engine's manifest gains no OS binding, as its read of D
 statistics has none (`surface::present`).
 
 - **Linux, Vulkan, built.** `SurfaceMemory::DmaBuf` holds a descriptor, an offset and a stride per
-  plane and the DRM format modifier. wgpu-hal enables `VK_KHR_external_memory_fd`,
+  plane and the DRM format modifier. The driver reads the buffer by them and need not check them, so
+  `DmaBuf::new` is `unsafe`: the producer promises that they are the exporter's, as
+  `AndroidHardwareBuffer::from_raw_addr` asks for a live buffer. wgpu-hal enables `VK_KHR_external_memory_fd`,
   `VK_EXT_external_memory_dma_buf` and `VK_EXT_image_drm_format_modifier` on a device wherever its
   adapter offers them, and wgpu names no feature for the import, so the slot reads the hal
   device's enabled extensions before it imports. Each plane goes through
