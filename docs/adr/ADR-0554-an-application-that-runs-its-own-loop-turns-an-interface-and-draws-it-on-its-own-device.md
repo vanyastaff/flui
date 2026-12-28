@@ -181,10 +181,19 @@ let view = painter.texture();      // sampled by the application, premultiplied 
 painter.composite(&mut encoder, &target_view)?; // or blended over its target in one pass
 ```
 
-`PaintLink` is `Send` and moved into the painter, so an interface has one painter at a time. It carries
-the settlements and, apart from them, that the painter lost what it had shown: a new painter, device or
-format. The interface answers that with a whole frame at its next turn, at rest and with its time
-stopped too, since no backoff applies to it.
+`PaintLink` is `Send` and moved into the painter. `ui.link()` makes one each time it is called, and the
+interface listens to the newest, so it has one painter at a time and never waits for the last one:
+
+- A painter dropped with its interface alive, the render thread restarted or a screen closed, is
+  followed by `EmbeddedPainter::try_new(ui.link(), …)`. Between the two the interface's turns go on and
+  its frames settle by `Drop`.
+- A painter whose link is no longer the newest answers `draw` with `Unlinked`, and the frame settles
+  undrawn.
+- A link that comes first, a painter dropped and a new device or format each tell the interface that
+  nothing stands of what it had shown. The interface answers with a whole frame at its next turn, at
+  rest and with its time stopped too, since no backoff applies to it.
+- A frame holds the whole scene and its damage. A painter with nothing retained draws it whole; one that
+  holds a track time alone (§4) has no scene to draw there and settles undrawn.
 
 An interface at rest draws nothing: the application samples what is there. The texture is cleared to
 transparent, so it stands over a scene as an overlay or on a surface inside it. A small change draws
@@ -196,23 +205,28 @@ slot's retained plan, and the retained image is itself what the painter lends, w
 submitted before does not, which is the order of the calls. A resized interface gets a new texture
 with the first frame of the new size; until then `texture()` is the old one.
 
-### 6. A borrowed device keeps its owner's handlers, and the owner passes on what they hear
+### 6. A borrowed device keeps its owner's handlers, and the engine hears through them
 
-wgpu keeps one uncaptured-error handler and one device-lost callback a device. The engine needs both:
-a loss reaches no error scope and no handler, only the callback (`wgpu-core`'s `ErrorType::DeviceLost`),
-and errors decide whether a pipeline is kept (`device/built_once.rs`). The application keeps the two
-and passes on what they hear:
+wgpu keeps one uncaptured-error handler and one device-lost callback a device, and the engine needs what
+both hear: errors decide whether a pipeline is kept (`device/built_once.rs`), and a loss reaches no error
+scope and no handler, only the callback (`wgpu-core`'s `ErrorType::DeviceLost`). The two stay the
+application's, and `DeviceWatch` is what the engine hears through. An application that installs its
+handlers itself gives them to the watch, which cannot then be forgotten:
 
 ```rust
-let watch = DeviceWatch::new();
-let of_errors = watch.clone();
-device.on_uncaptured_error(Arc::new(move |error| {
-    if !of_errors.takes(&error) { my_error(error); }
-}));
-let of_loss = watch.clone();
-device.set_device_lost_callback(move |reason, text| { of_loss.lost(); my_loss(reason, text); });
-
+let watch = DeviceWatch::install(&device, my_error, my_loss);
 let host_device = HostDevice { instance, adapter, device, queue, watch };
+```
+
+`my_error` hears every error that is not the engine's, `my_loss` every loss. Where another part of the
+application owns the handlers, it passes on what they hear:
+
+```rust
+let watch = DeviceWatch::forwarded();
+// in the handler that is there already:
+if !watch.takes(&error) { my_error(error); }
+// in the device-lost callback that is there already:
+watch.lost();
 ```
 
 `takes` answers whether the error is the engine's: raised on a thread inside one of its frames, or on
@@ -220,11 +234,27 @@ a thread it started (pipeline warm-up, the encode worker). It is the engine's ow
 (`FrameErrors`), which already answers this question to its handler, so a frame's faults are found and
 classified on a borrowed device as ADR-0460 states, with no error scope.
 
+**A handler that forwards nothing** is not found by the constructor. wgpu does not say whether a handler
+is installed, and an error raised on purpose to see who hears it panics in wgpu's default handler
+(`default_error_handler`, `wgpu-core` 31.0.1 `src/error.rs:191`) or lands in the application's own as a
+fault that is not one. What it costs is bounded: an error of the engine's reaches whatever handler the
+application has, the frame counts as drawn, and a pipeline the device refused stays kept until
+`replace_device`. The documentation of `forwarded` says so.
+
+**A loss is found without the callback too**, by the submission `draw` makes. wgpu-core refuses one
+on a lost device before it numbers it, so `Queue::submit` answers `None`
+(`src/device/queue.rs:1661-1663`). It answers `None` for a submission it finds invalid as well, so
+after a `None` the engine submits nothing once more: an empty submission is refused only by a lost
+device. `draw` then answers `DeviceLost`. A frame that is drawn pays nothing for it, an interface at
+rest submits nothing, and a loss while it rests is found by its next frame or by the watch.
+
+**In a browser** the errors of a frame arrive after it, on no thread of it, so the engine reads them
+from error scopes there, as it does on its own device (ADR-0460), and `takes` answers `false`.
+Submissions always answer `None` there and are not asked. A loss is a promise any number may wait on, so
+the engine waits on it beside the application and needs no callback passed on.
+
 - `try_new` checks the features and limits the engine needs and refuses with a typed error naming
-  each one missing. It asks for no device of its own as a fallback. It then raises one validation
-  error on purpose and refuses with `NotWatched` when the watch did not hear it. The loss callback
-  cannot be probed: an application that leaves it out sees a lost device as frames that change
-  nothing, which the constructor's documentation states.
+  each one missing. It asks for no device of its own as a fallback.
 - A feature the engine only prefers is no refusal: without it the engine draws another way, as it does
   on an adapter that lacks it. The error and the documentation name the two lists apart.
 - Pipelines are warmed on the application's device, by threads the engine starts. `HostDevice` can
@@ -235,7 +265,7 @@ classified on a borrowed device as ADR-0460 states, with no error scope.
 - `composite` records into the application's encoder, so an error there surfaces at the application's
   `finish` or `submit` and `takes` answers `false`.
 - The context never rebuilds the device. After a loss `draw` answers `DeviceLost`; the application
-  makes its device again and calls `painter.replace_device(host_device)`.
+  makes its device again, with a watch of its own, and calls `painter.replace_device(host_device)`.
 - It destroys nothing it did not make.
 
 The types are those of `wgpu` 31. Rust makes a device of another major a compile error, and Bevy
@@ -252,8 +282,8 @@ it is the first thing an engine's author meets.
 - Good, because the graph of an application that embeds holds no window system of FLUI's.
 - Bad, because the retained texture costs its size in memory (8 MiB at 1080p and four bytes a pixel) and the
   application one blended quad a frame.
-- Bad, because the application installs two handlers by hand. A wrapper that made the device would
-  hide them, and an engine that has a device already has nothing to give it.
+- Bad, because an application whose handlers are installed already passes on what they hear by hand, and
+  one that forgets to is told by the documentation alone: a refused pipeline then stays kept.
 - Bad, because a third host joins the runner and the test kit.
 - Neutral, because the crate stays `evolving` until two applications outside this repository use it.
 
@@ -275,8 +305,11 @@ dependents name this record in the change that adds the crate.
   counters and a readback.
 - Device, on lavapipe with the application's own handlers installed:
   `an_error_of_the_application_is_not_a_frames_fault` and its reverse,
-  `a_pipeline_refused_once_is_built_again`, `a_device_nobody_watches_is_refused`,
-  `a_replaced_device_redraws_an_interface_at_rest_with_its_time_stopped`.
+  `a_pipeline_refused_once_is_built_again`,
+  `a_loss_no_callback_passed_on_is_answered_by_the_next_draw` and
+  `an_invalid_submission_is_not_a_loss`,
+  `a_replaced_device_redraws_an_interface_at_rest_with_its_time_stopped`,
+  `a_painter_made_again_draws_the_whole_interface`, `a_painter_with_an_older_link_draws_nothing`.
 - `examples/host_loop`: a loop of its own that draws a turning cube, the interface over it and the
   same interface on a face of the cube, on one device. A test runs it offscreen.
 - The crate's `reach-forbid` states the edge it may not grow.
