@@ -163,6 +163,9 @@ Its frame driver is `HeadlessHost`, which pumps a
   `pump` raises the first before it frames unless the test took them with
   `HeadlessHost::take_paint_panics`; the scenario `Tester` raises it at its
   next verb or its end, and `Tester::take_paint_panics` takes them.
+  A removed view or render object whose destructor panics once the frame is out
+  (ADR-0541 §4) is kept, at most sixteen of them, raised and taken the same way, by
+  `take_destructor_panics` of each.
   After any raise, including a pump that unwound past its commit anchor, the
   next pump frames and runs the grants the unwound one queued. Pinned by
   `tests/headless_host.rs`, `host::tests` and the failure tests in

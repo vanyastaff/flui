@@ -229,7 +229,7 @@ enum Delivery {
     )]
     LocationRequested(String),
     #[cfg_attr(
-        not(test),
+        any(not(test), target_arch = "wasm32"),
         expect(
             dead_code,
             reason = "constructed once Android API 34+ OnBackAnimationCallback lands in classes.dex (docs/gaps.md)"
@@ -1221,7 +1221,7 @@ impl WindowDelivery {
     /// Deliver a live predictive-back gesture update (Android 14+
     /// `OnBackAnimationCallback`, ADR-0547) in the window's causal FIFO.
     #[cfg_attr(
-        not(test),
+        any(not(test), target_arch = "wasm32"),
         expect(
             dead_code,
             reason = "called once Android API 34+ OnBackAnimationCallback lands in classes.dex (docs/gaps.md)"

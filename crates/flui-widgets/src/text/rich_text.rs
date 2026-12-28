@@ -1,18 +1,20 @@
 //! [`RichText`] — lays out and paints a tree of styled inline spans as one
-//! paragraph.
+//! paragraph, with the widgets that stand among them.
 
 use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::RenderParagraph;
 use flui_painting::TextSizing;
-use flui_painting::typography::{InlineSpan, TextAlign, TextOverflow};
+use flui_painting::typography::{TextAlign, TextOverflow};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{RenderObjectContext, RenderView, impl_render_view};
+use flui_view::{BoxedView, RenderObjectContext, RenderView, impl_render_view};
 
+use super::inline_content::InlineContent;
 use crate::Directionality;
 
-/// Lays out and paints a tree of styled [`InlineSpan`]s (most commonly a
-/// [`TextSpan`](flui_painting::typography::TextSpan)) as one paragraph.
+/// Lays out and paints a tree of styled spans, a
+/// [`TextSpan`](flui_painting::typography::TextSpan) or an [`InlineContent`] with widgets among
+/// its words, as one paragraph.
 ///
 /// The paragraph alone, as Flutter's `RichText` is (`flutter/flutter@3.50.1`,
 /// `packages/flutter/lib/src/widgets/basic.dart:6514`): each span carries its
@@ -42,7 +44,7 @@ use crate::Directionality;
 /// ```
 #[derive(Clone, Debug)]
 pub struct RichText {
-    pub(super) text: InlineSpan,
+    pub(super) content: InlineContent,
     pub(super) align: TextAlign,
     /// The authored direction; unset, the ambient one.
     pub(super) direction: Option<TextDirection>,
@@ -57,14 +59,14 @@ pub struct RichText {
 }
 
 impl RichText {
-    /// Display `text` (any type convertible into an [`InlineSpan`] — most
-    /// commonly a [`TextSpan`](flui_painting::typography::TextSpan)) with start
+    /// Display `text`, a
+    /// [`TextSpan`](flui_painting::typography::TextSpan) or an [`InlineContent`], with start
     /// alignment, in the ambient [`Directionality`]'s reading direction, at
     /// its spans' authored sizes.
     #[track_caller]
-    pub fn new(text: impl Into<InlineSpan>) -> Self {
+    pub fn new(text: impl Into<InlineContent>) -> Self {
         Self {
-            text: text.into(),
+            content: text.into(),
             align: TextAlign::Start,
             direction: None,
             max_lines: None,
@@ -158,7 +160,8 @@ impl RenderView for RichText {
 
     fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> RenderParagraph {
         // Configured in place: each builder method moves the paragraph.
-        let mut paragraph = RenderParagraph::new(self.text.clone(), self.resolved_direction(ctx));
+        let mut paragraph =
+            RenderParagraph::new(self.content.span.clone(), self.resolved_direction(ctx));
         let _: RenderUpdateImpact = self.configure(&mut paragraph);
         paragraph
     }
@@ -168,9 +171,17 @@ impl RenderView for RichText {
         ctx: &RenderObjectContext<'_>,
         paragraph: &mut RenderParagraph,
     ) -> RenderUpdateImpact {
-        paragraph.set_text(self.text.clone())
+        paragraph.set_text(self.content.span.clone())
             | paragraph.set_text_direction(self.resolved_direction(ctx))
             | self.configure(paragraph)
+    }
+
+    fn has_children(&self) -> bool {
+        !self.content.children().is_empty()
+    }
+
+    fn visit_child_views(&self, visitor: &mut dyn FnMut(&BoxedView)) {
+        self.content.children().iter().for_each(visitor);
     }
 }
 

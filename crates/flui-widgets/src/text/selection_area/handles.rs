@@ -431,13 +431,19 @@ impl SelectionModel {
                     model.shown_end_line(side),
                 );
                 let moved = stands.replace(at) != at;
-                if model.handles.shown.get()
-                    && (changed || (moved && model.handles.menu.toolbar_shown()))
-                {
-                    let mut failure = FirstPanic::new();
-                    model.handles.refresh(&mut failure);
-                    failure.resume();
+                if !model.handles.shown.get() {
+                    return;
                 }
+                let mut failure = FirstPanic::new();
+                // An ellipsis that hides or shows the widget an end is in moves the handle to the
+                // text around it or back.
+                if changed || moved {
+                    model.republish_ends(&mut failure);
+                }
+                if changed || (moved && model.handles.menu.toolbar_shown()) {
+                    model.handles.refresh(&mut failure);
+                }
+                failure.resume();
             }));
             watches.push((watch, listening));
         }

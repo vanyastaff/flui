@@ -627,7 +627,8 @@ pub(crate) fn the_keys_of_a_menu_that_grabs_are_its_windows() {
 }
 
 /// The seat's text input goes with the keyboard to a menu that grabs: what the input method writes
-/// there reaches the window's field, and the caret is told from the corner of the popup's surface.
+/// there reaches the window's field, and the caret is told from the corner of the popup's surface once
+/// that has a place.
 ///
 /// Red-check: tell the text inputs of no popup, or not where it is.
 pub(crate) fn an_input_method_writes_on_a_popup() {
@@ -638,23 +639,21 @@ pub(crate) fn an_input_method_writes_on_a_popup() {
     host.focus_store(Some(Rc::clone(&store) as Rc<dyn TextStore>));
     show(&session, 1, 1, menu(100.0, 50.0));
     asked(&session, 0, |_| true);
+    // A compositor may move the text input at the grab, before it says where the popup is.
+    let enter = Step::TextInputEnterPopup { popup: 0 };
+    session.compositor.play(enter);
+    session.heard_until("the caret", |heard| !heard.carets.is_empty());
     place(&session, 0, (20, 58, 100, 50));
     session.turn_until("its place", |session| !events(session).is_empty());
     let Some((_, PopupEvent::Placed { rect, .. })) = events(&session).pop() else {
         panic!("the popup has a place");
     };
-
-    let enter = Step::TextInputEnterPopup { popup: 0 };
-    session.compositor.play(enter);
-    let heard = session.heard_until("the caret", |heard| !heard.carets.is_empty());
     let from_the_corner =
         Offset::new(f64::from(SHADOW), f64::from(SHADOW)) - Offset::from(rect.origin());
-    let told = heard
-        .carets
-        .last()
-        .map(|&(x, y)| Offset::new(f64::from(x), f64::from(y)));
-    assert_eq!(told, Some(from_the_corner));
-
+    session.heard_until("the caret at the place", |heard| {
+        let told = heard.carets.last();
+        told.map(|&(x, y)| Offset::new(f64::from(x), f64::from(y))) == Some(from_the_corner)
+    });
     session.compositor.play(Step::InputMethodWrites("a"));
     session.turn_until("the text", |_| store.text() == "a");
     no_errors(&session);

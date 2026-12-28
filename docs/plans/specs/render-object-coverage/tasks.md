@@ -94,12 +94,12 @@
 | RC18 | `RenderImage` inversion and filter quality | R10 | `flui-painting`, `flui-engine`, `flui-objects`, `flui-widgets` | RC7, RC16 | yes | done |
 | RC19 | ADR: a paragraph lays out the boxes its spans embed, and an editing value holds its placeholders | R13, R14 | `docs/adr`, `docs/gaps.md` | none | with RC20 | done; ADR-0452 accepted |
 | RC20 | Span children are `InlineSpan`s; a measured placeholder is tied to its child by its ordinal and shapes as an inline box | R13 | `flui-painting` and moved call sites | RC19 | yes | done |
-| RC21 | `RenderParagraph` inline children, the span builder, `Text::rich` and `RichText` | R13 | `flui-objects`, `flui-view`, `flui-widgets` | RC20, RC43 | | not started |
+| RC21 | `RenderParagraph` inline children, the span builder, `Text::rich` and `RichText` | R13 | `flui-objects`, `flui-view`, `flui-widgets`, `flui-semantics`, `flui-rendering` | RC20, RC43 | yes | done |
 | RC22 | `RenderEditable` inline children; the editing value holds its placeholders with their ids and contents and is edited by range in the controller and the input session; the field builds its spans and children from it; the obscured field | R14 | `flui-objects`, `flui-widgets` | RC21 | | not started |
 | RC23 | ADR: lazy children are requested by a typed key | R16 | `docs/adr`, `docs/gaps.md` | none | with RC24 | done; ADR-0453 accepted |
-| RC24 | The request strategy, its element, retain set and pinned set take a key type | R16 | `flui-rendering`, `flui-view` | RC23 | yes | done |
+| RC24 | The request strategy, its element, retain set and pinned set take a key type | R16 | `flui-rendering`, `flui-view`, `flui-objects`, `flui-widgets`, `flui-testing`, `flui-foundation` | RC23 | yes | done |
 | RC25 | `RenderTwoAxisViewport`, the uniform-cell layout, `TwoAxisScrollView`, one contact on two owners | R16 | `flui-objects`, `flui-view`, `flui-widgets` | RC24, RC43, RC45 | | not started |
-| RC26 | ADR: a sliver states a per-child paint transform, the list wheel is a sliver, and a notch is the snap policy's step | R15, R25 | `docs/adr`, `docs/gaps.md` | RC23 | with RC31 | not started |
+| RC26 | ADR: a sliver states a per-child paint transform, the list wheel is a sliver, and a notch is the snap policy's step | R15, R25 | `docs/adr`, `docs/gaps.md` | RC23 | with RC31 | written; ADR-0544 proposed, waits for the owner |
 | RC27 | `WheelGeometry`, `RenderSliverWheel`; the record's transform, opacity and two-part rule | R15 | `flui-objects`, `flui-view` | RC31, RC43 | | not started |
 | RC28 | `ListWheelScrollView`, `WheelSnap`, `SnapPolicy::step` and the packet table in the scrollable, the looping wheel | R15 | `flui-widgets`, `flui-native` (the parity rows) | RC27 | | not started |
 | RC29 | ADR: a native view is a scene node the host places | R17 | `docs/adr`, `docs/gaps.md` | owner decision | with RC30 | not started |
@@ -131,10 +131,11 @@ ADR for a pipeline crate, accepted before that code task starts ("Execution rule
    after it is accepted: RC16, then RC17, then RC18 and RC40; RC19, then RC20, then RC21 and
    RC22; RC23, then RC24 and RC45, then RC25; RC26 after RC23, then RC31, then RC27 and RC28, and RC39
    after RC31 and RC38; RC44 after RC37; RC15 after RC14 (its exception, decision 21, is written),
-   then RC32, which is not gated. RC15, RC17, RC24, RC31, RC40 and RC44 each edit
+   then RC32, which is not gated. RC15, RC17, RC21, RC24, RC31, RC40 and RC44 each edit
    `flui-rendering`, and no two of them run at once unless their files in it differ (RC17 and
    RC40 share `traits/paint_effects.rs` and the same paragraphs of its `ARCHITECTURE.md`;
-   RC24 is the files its section lists; RC31 is `traits/render_sliver.rs`, the sliver hit-test
+   RC21 and RC24 are the files their sections list and share `pipeline/owner/semantics.rs`;
+   RC31 is `traits/render_sliver.rs`, the sliver hit-test
    context and two walks; RC44 is `pipeline/owner/leader_watch.rs` and one paragraph of the
    `ARCHITECTURE.md`; RC15 is `pipeline/owner/hit_test.rs` and `placement.rs`). RC42 is
    `virtualization/` alone and meets none of them. RC20 and RC18
@@ -307,20 +308,25 @@ joining the field's group in RC15). Whoever lands second rebases.
   `cargo heli test --doc -p flui-painting`.
 - **Depends:** RC19 **Size:** L
 
-### RC21. Paragraph inline children
+### RC21. Paragraph inline children (gated)
 
 - **What:** ADR-0452 §5 to §8 in `flui-objects` and `flui-widgets`: `RenderParagraph` with
   `Arity = Variable` in the form the text family then has (a dropped `Laid` of ADR-0521, or
   `shown::InlineParts`), `SemanticsRegions::among_children` and its walk, the span builder,
   the multi-child element for `RichText`, the `children` hook for `Text`, `Text::rich`, a
   text nested in a paragraph under a `SelectionArea`.
-- **Owns:** `crates/flui-objects/src/shown.rs` (the new record, in the form of `main`),
+- **Frozen-crate files:** `crates/flui-semantics/src/regions.rs`, `tree.rs`;
+  `crates/flui-rendering/src/pipeline/owner/semantics.rs` and `semantics/regions.rs` (the walk),
+  `context/intrinsics.rs`, `pipeline/owner/query.rs` and `subtree_arena.rs` (a child measured dry
+  inside an intrinsic computation).
+- **Owns:** those, `crates/flui-objects/src/shown.rs` (the new record, in the form of `main`),
   `text/paragraph.rs`, `crates/flui-objects/tests/harness/inline_children.rs` (new),
-  `crates/flui-semantics/src/regions.rs`, `crates/flui-rendering/src/pipeline/owner/semantics.rs`,
   `crates/flui-widgets/src/text/` (the span builder, `rich_text.rs`, `text.rs`,
-  `selection_area/`), the hook in `flui-view`.
+  `selection_area/`), the hook in `flui-view`, and in `flui-painting` what a placeholder speaks
+  (`typography/text_spans.rs`).
 - **Tests:** R13's eleven harness rows and six widget tests, as named there.
-- **Checks:** clippy and nextest for `flui-objects`, `flui-widgets`, `flui-view`.
+- **Checks:** clippy and nextest for `flui-objects`, `flui-widgets`, `flui-view`,
+  `flui-semantics`, `flui-rendering`.
 - **Depends:** RC20, RC43 **Size:** L
 
 ### RC22. Editable inline children
@@ -416,15 +422,19 @@ joining the field's group in RC15). Whoever lands second rebases.
 
 ### RC26. ADR: a sliver's per-child transform, and the wheel
 
-- **What:** the ADR of W15 and of the seam of [design.md](design.md), written after RC23 is
-  accepted, because a wheel keyed by a signed index on the typed-key seam is one of its
-  options. It weighs the two forms with the costs of [design.md](design.md), "Decisions for
-  the owner", 2, works the reverse group's arithmetic for the looping wheel before it is
-  accepted and names the fallback. It records the notch: `SnapPolicy::step` beside
-  ADR-0209 §9's `target`, the one `WheelMotion` target, and the table of packets per host.
-  Written when RC31 may start.
-- **Owns:** one new file in `docs/adr/`; on acceptance its bullets in `docs/gaps.md`, which
-  RC31, RC27 and RC28 remove. **Depends:** RC23 **Size:** M
+- **What:** written:
+  [ADR-0544](../../../adr/ADR-0544-a-lazy-slivers-layout-places-a-child-under-a-transform-and-a-list-wheel-is-one-such-sliver.md),
+  Proposed, waiting for the owner. It places a child under a transform in layout instead of adding a
+  hook (§1), makes the wheel one sliver whose magnified item is drawn once (§2), loops it over a run of
+  2^31 slots, since the reverse group's arithmetic does not close (§3), and gives `SnapPolicy` the step
+  of a notch with the table of packets per host (§4). Item effects need nothing beyond it (§5).
+- **Left to the owner:** the decision itself and the record's "Questions for the owner": the magnifier drawn
+  once against R15's item "drawn in both parts"; an item without a trapezoid; the two provided methods of
+  `SnapPolicy`; a wheel's position told in items, a looping one's without a scroll range.
+- **On acceptance:** its bullets in `docs/gaps.md`, which RC31, RC27, RC28 and RC39 remove, and the
+  rewrites of this spec that its "What acceptance writes" lists. Until then RC31, RC27 and RC28 below
+  describe the design of [design.md](design.md).
+- **Depends:** RC23 **Size:** M
 
 ### RC31. The sliver per-child transform seam — gated
 
