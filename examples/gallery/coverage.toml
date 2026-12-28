@@ -211,6 +211,7 @@ support = [
     "MemoryImage",
     "MenuAnchorState",
     "MenuCause",
+    "MenuEntry",
     "MenuHandle",
     "MenuItem",
     "MenuPresenter",

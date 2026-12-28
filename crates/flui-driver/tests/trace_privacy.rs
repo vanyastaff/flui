@@ -15,6 +15,14 @@ use serde_json::json;
 
 use crate::trace::{counter, flat_screen, record, trace_dir};
 
+/// The rows of the trace in `dir` but the first, which says when it began: a
+/// time that has any four digits once in a while.
+fn rows_after_the_first(dir: &std::path::Path) -> String {
+    let rows = std::fs::read_to_string(dir.join("trace.jsonl")).expect("the rows");
+    let (_, rows) = rows.split_once('\n').expect("a row after the first");
+    rows.to_owned()
+}
+
 /// A capture shows the text a trace redacts, so a trace that keeps neither text nor captures
 /// holds none, and the result of the command that took one says how many it left out.
 #[test]
@@ -212,7 +220,7 @@ fn text_put_where_the_protocol_has_none_is_redacted() {
         }
         Ok(())
     });
-    let rows = std::fs::read_to_string(dir.join("trace.jsonl")).expect("the rows");
+    let rows = rows_after_the_first(&dir);
     for text in ["hunter2", "4711"] {
         assert!(!rows.contains(text), "{rows}");
     }
@@ -314,7 +322,7 @@ fn a_number_an_inspected_node_reports_is_redacted() {
         json!(REDACTED),
         "the trace says a field was left out"
     );
-    let rows = std::fs::read_to_string(dir.join("trace.jsonl")).expect("the rows");
+    let rows = rows_after_the_first(&dir);
     for text in ["4711", "hunter2"] {
         assert!(!rows.contains(text), "{rows}");
     }
