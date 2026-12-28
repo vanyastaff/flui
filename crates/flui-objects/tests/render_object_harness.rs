@@ -25,7 +25,7 @@
 //! | `RenderContainer` | `harness_container_*` | yes | yes | yes | yes | yes |
 //! | `RenderLayoutBuilder` | `harness_layout_builder_*` | yes | — | — | yes | dry |
 //! | `RenderLimitedBox` | `harness_limited_box_*` | yes | — | — | yes | — |
-//! | `RenderOffstage` | `harness_offstage_*`, `harness_sliver_offstage_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | — | yes | box and sliver, dropped correction |
+//! | `RenderOffstage` | `harness_offstage_*`, `harness_sliver_offstage_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | no | yes | box and sliver, dropped correction |
 //! | `RenderOpacity` | `harness_opacity_*`, `harness_sliver_opacity_*`, `harness_static_opacity_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | box and sliver, queries, compositing, pass-through |
 //! | `RenderVisibility` | `harness_visibility_*` | yes | — | yes | yes | queries |
 //! | `RenderAnimatedOpacity` | `harness_animated_opacity_*`, `harness_sliver_animated_opacity_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | tick dirty-marking, track, both trees |
