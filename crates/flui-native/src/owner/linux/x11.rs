@@ -82,11 +82,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use flui_platform::capability::WayBack;
 use flui_platform::input::capabilities::InputCapabilities;
+use flui_platform::popup::PopupDismissal;
 use flui_platform::{Cursor, CursorError, CursorGrab, PlatformFailure};
 use std::sync::{Arc, Weak};
 
-use flui_foundation::geometry::DevicePixelRatio;
+use flui_foundation::geometry::{Bounds, DevicePixelRatio};
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::{PopupId, PressId};
 use flui_platform::transfer::data::DragTransport;
 use flui_platform::{
     DisplayRevision, DisplaySnapshot, SessionEndAnswer, SessionEndPhase, SystemNotice,
@@ -97,6 +99,7 @@ use rustix::io::Errno;
 use x11rb::connection::{Connection as _, RequestConnection};
 use x11rb::cookie::VoidCookie;
 use x11rb::errors::ReplyError;
+use x11rb::protocol::xinput;
 use x11rb::protocol::xproto::{ConnectionExt as _, EventMask};
 use x11rb::protocol::{ErrorKind, Event, xproto};
 use x11rb::xcb_ffi::XCBConnection;
@@ -456,6 +459,35 @@ pub(crate) trait LoopInput: KeyTypist {
     /// `window` closed: nothing is delivered to it any more.
     fn window_closed(&self, window: WindowRef);
 
+    /// `popup` is on the screen: its input is selected and delivered through its window from now
+    /// on. One a press opened takes the pointer and the keyboard at the time of that press, from
+    /// whatever else of the application held them; one no press the input still knows opened
+    /// takes nothing.
+    ///
+    /// # Errors
+    /// [`PopupGrabRefused`] when the server gives them to nobody new. The popup takes nothing then,
+    /// and is still told of until [`Self::popup_closed`].
+    fn popup_opened(
+        &self,
+        popup: LoopPopup,
+        opened_by: Option<PressId>,
+    ) -> Result<(), PopupGrabRefused>;
+
+    /// The page of the popup of X id `xid` is at `page` of its window now.
+    fn popup_placed(&self, xid: xproto::Window, page: Bounds<i32>);
+
+    /// The popup of X id `xid` goes: nothing is delivered to it any more, and what it holds of the
+    /// pointer and the keyboard is let go of.
+    fn popup_closed(&self, xid: xproto::Window);
+
+    /// A button is up, whoever takes the event: a press that outlived the menu it closed holds the
+    /// pointer no more.
+    fn button_released(&self, release: &xinput::ButtonReleaseEvent);
+
+    /// A press on the chrome of a window is a press outside for the menu that holds the pointer,
+    /// and is spent on it. `false` when no menu holds it.
+    fn dismiss_menu(&self) -> bool;
+
     /// An event the server sent, other than a pointer's motion; `true` when
     /// it was input's alone, `false` when the windows hear it too (a focus
     /// change the input also follows).
@@ -635,6 +667,27 @@ pub(crate) struct InputTarget {
     pub(crate) delivery: Rc<WindowDelivery>,
     pub(crate) scale: WindowScale,
 }
+
+/// A popup of a window as the input hears it (ADR-0536 §6): what the pointers do on its X window
+/// is the popup's input, and the keys the server reports there are its window's.
+#[derive(Debug, Clone)]
+pub(crate) struct LoopPopup {
+    /// The window it is of.
+    pub(crate) window: WindowRef,
+    pub(crate) id: PopupId,
+    pub(crate) xid: xproto::Window,
+    /// Where on its X window the page is, in device pixels: the shadow around it takes no input.
+    pub(crate) page: Bounds<i32>,
+    /// Set by the input as the popup is to go: a press landed outside every window of the
+    /// application while it held the pointer, or that pointer is no more. The window takes it away
+    /// at the turn's read.
+    pub(crate) taken_away: Rc<Cell<Option<PopupDismissal>>>,
+}
+
+/// The server refused a popup the grab its press asked for: another client holds the pointer or
+/// the keyboard, or took them since the press.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PopupGrabRefused;
 
 /// A window's scale (device pixels per logical pixel) as the window last
 /// read it, which its input, drag and text features read positions with on
@@ -1117,6 +1170,9 @@ impl X11Loop {
             // read racing a close): the request's own reply says so too.
             tracing::debug!(?error, "the X server refused a request");
             return;
+        }
+        if let Event::XinputButtonRelease(release) = event {
+            self.input.button_released(release);
         }
         let mut failure = FirstPanic::new();
         // A peer's window that is gone takes what the features heard of it,

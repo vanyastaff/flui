@@ -37,6 +37,9 @@
 //! - **A grab that takes the pointer mid-press ends the press.** A `Leave` in
 //!   grab mode (the window manager's move, another client's grab) cancels the
 //!   pressed contact; the implicit grab of a press delivers its release.
+//! - **A menu holds the pointer it was opened by.** A popup grabs from the time
+//!   of the press its command names (`live::popups`); a press past every window
+//!   of the application takes it away, and is no input.
 //! - **A device unplugged is gone.** One the hierarchy reports removed ends
 //!   its contacts and is removed before the list is read again, so a device
 //!   plugged back in under the same id is a new device.

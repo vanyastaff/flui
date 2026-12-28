@@ -4,7 +4,7 @@
 //! locked pointer's), each made once and kept on the input's state.
 
 use cursor_icon::CursorIcon;
-use flui_platform::{CursorError, CursorImage};
+use flui_platform::{Cursor, CursorError, CursorImage};
 use x11rb::connection::Connection as _;
 use x11rb::errors::ReplyOrIdError;
 use x11rb::protocol::render::{self, ConnectionExt as _};
@@ -15,6 +15,19 @@ use crate::input::linux::argb::premultiplied;
 use crate::owner::linux::x11::X11Connection;
 
 impl State {
+    /// The server's cursor for `cursor`.
+    pub(super) fn native_cursor(
+        &mut self,
+        connection: &X11Connection,
+        cursor: &Cursor,
+    ) -> Result<xproto::Cursor, CursorError> {
+        match cursor {
+            Cursor::Icon(icon) => self.theme_cursor(connection, *icon),
+            Cursor::Hidden => self.blank_cursor(connection),
+            Cursor::Image(image) => self.image_cursor(connection, image),
+        }
+    }
+
     /// The theme's cursor for `icon`, loaded at its first use: by its
     /// CSS name, the names themes used before, then the core cursor
     /// font's glyph.
