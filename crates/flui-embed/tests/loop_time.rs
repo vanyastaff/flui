@@ -100,7 +100,8 @@ fn an_animation_stands_still_while_the_applications_time_does() {
     let half_way = app.turn_after(WIDENS / 2).frame.expect("half way");
     let half_way = commands(&testing::draw(half_way).scene);
     for back in [Duration::ZERO, FRAME, WIDENS] {
-        let turn = app.ui.turn(app.now - back);
+        let earlier = app.now.checked_sub(back).expect("the clock has run longer");
+        let turn = app.ui.turn(earlier);
         assert!(turn.frame.is_none(), "the picture stands: {back:?} back");
     }
     app.now += WIDENS;
@@ -155,7 +156,7 @@ fn a_timeline_that_starts_in_the_past_delivers_a_double_tap() {
 #[test]
 fn a_press_between_turns_is_counted_from_when_it_happened() {
     let panel = Panel::default();
-    let mut app = Application::new(panel.clone());
+    let mut app = Application::new(panel);
     app.settle();
     let NextTurn::At(from_the_turn) = ({
         app.pointer(true);

@@ -182,7 +182,7 @@ fn a_turn_that_unwinds_asks_for_the_next() {
         .in_a_press
         .replace(Some(Box::new(|| panic!("the press fails"))));
     app.take_wakes();
-    let turn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(app.turn())));
+    let turn = flui_foundation::panic::catch(|| drop(app.turn()));
     assert!(turn.is_err(), "the turn delivered the press");
     assert_eq!(app.take_wakes(), 1);
     panel.rebuild();

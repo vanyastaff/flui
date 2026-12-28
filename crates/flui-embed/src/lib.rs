@@ -9,7 +9,7 @@
 //! ```
 //! use flui_embed::{EmbedOptions, EmbeddedUi, NextTurn};
 //! use flui_foundation::geometry::{DevicePixelRatio, Size};
-//! use flui_widgets::layout::SizedBox;
+//! use flui_widgets::SizedBox;
 //! use web_time::Instant;
 //!
 //! let scale = DevicePixelRatio::try_new(2.0).expect("a screen's scale");
