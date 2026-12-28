@@ -1,5 +1,5 @@
 ### Changed
 
-- `DmaBuf::new` in `flui-layer` and `LayerSurface::from_composition` in `flui-platform` are now `unsafe`.
-  Both hand what they are given to a graphics driver that need not check it: the caller promises that the
-  descriptors are DMA-BUFs laid out as stated, and that the handle is of a DirectComposition surface.
+- `DmaBuf::new` in `flui-layer` is now `unsafe`. The engine hands the descriptors and the layout to the
+  Vulkan driver as they are, so safe code could name any file or a plane past the end of its buffer. A caller
+  now promises DMA-BUFs laid out as stated.

@@ -76,8 +76,7 @@ impl SurfaceLayers for WindowLayers {
                 tracing::warn!(%error, "DirectComposition made no surface for a window's layer");
             })
             .ok()
-            // SAFETY: the call above made the handle for a surface.
-            .map(|handle| unsafe { LayerSurface::from_composition(handle) })
+            .map(LayerSurface::from_composition)
     }
 
     fn show(&mut self, layer: &LayerSurface) -> bool {
@@ -186,10 +185,7 @@ mod tests {
             assert!(layers.show(&first));
             let program = std::env::current_exe().expect("this test's program");
             let file = std::fs::File::open(program).expect("it opens for reading");
-            // SAFETY: a file is no surface, which is the case under test: no swap chain
-            // is made on it, and DirectComposition refuses to show it.
-            let file = unsafe { LayerSurface::from_composition(file.into()) };
-            assert!(!layers.show(&file));
+            assert!(!layers.show(&LayerSurface::from_composition(file.into())));
         }
         window.close_now();
         assert!(target.layers().is_none(), "the window is closed");

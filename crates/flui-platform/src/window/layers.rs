@@ -39,18 +39,8 @@ pub struct LayerSurface(
 #[cfg(windows)]
 impl LayerSurface {
     /// The surface that `DCompositionCreateSurfaceHandle` gave `handle` for.
-    ///
-    /// # Safety
-    ///
-    /// `handle` must be of a `DirectComposition` surface, one that call gave or a
-    /// duplicate of it: a renderer makes a swap chain on it through a call that
-    /// need not check.
     #[must_use]
-    #[expect(
-        unsafe_code,
-        reason = "the handle reaches DXGI unchecked; the caller vouches for its kind"
-    )]
-    pub const unsafe fn from_composition(handle: std::os::windows::io::OwnedHandle) -> Self {
+    pub const fn from_composition(handle: std::os::windows::io::OwnedHandle) -> Self {
         Self(handle)
     }
 }

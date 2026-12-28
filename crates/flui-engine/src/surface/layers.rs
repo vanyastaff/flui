@@ -242,8 +242,8 @@ fn surface_on(
     use std::os::windows::io::{AsHandle, AsRawHandle};
 
     let handle = layer.as_handle().as_raw_handle();
-    // SAFETY: `handle` is an open handle of a composition surface, as whoever made the
-    // `LayerSurface` promised, and the caller holds that layer in the
+    // SAFETY: `handle` is an open composition surface handle, which a
+    // `LayerSurface` is made of, and the caller holds that layer in the
     // `HeldSurface` beside this surface, whose field order drops the surface
     // first.
     unsafe { instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::SurfaceHandle(handle)) }
