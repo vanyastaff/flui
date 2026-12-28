@@ -25,7 +25,10 @@ use flui_foundation::{
     FrameEpoch, ManualClock, PresentationAddress, PresentationId, UiRuntimeId,
     geometry::DeviceSize,
     sync::{CrossThreadCondvar, CrossThreadMutex, spin, thread},
-    testing::schedules::{Explored, Schedules},
+    testing::{
+        goals::Goals,
+        schedules::{Explored, Schedules},
+    },
 };
 use flui_platform::{DisplayConnection, OwnerWait};
 
@@ -245,6 +248,9 @@ fn is_varied(explored: Explored) {
 #[test]
 fn every_frame_settles_in_order_and_the_last_is_shown() {
     for through_the_platform in [false, true] {
+        let goals = Goals::new();
+        let taken_over = goals.must("a frame was taken over by a later one");
+        let overtaken = goals.must("a frame settled before the last was sent");
         is_varied(Schedules::new(ORDERS).run(move || {
             let wait =
                 through_the_platform.then(|| Arc::new(Event::default()) as Arc<dyn OwnerWait>);
@@ -256,7 +262,10 @@ fn every_frame_settles_in_order_and_the_last_is_shown() {
                     owner.drain(&mut window);
                 }
             }
+            owner.drain(&mut window);
+            overtaken.reach_if(!window.settled.is_empty());
             owner.settle(&mut window);
+            taken_over.reach_if(window.settled.len() < 4);
             assert!(
                 (window.settled.iter()).all(|frame| frame.status == FrameStatus::Presented),
                 "{:?}",
@@ -284,7 +293,11 @@ fn every_frame_settles_in_order_and_the_last_is_shown() {
 /// executor's stop, it is never answered.
 #[test]
 fn a_stop_answers_every_frame_it_overtakes() {
-    is_varied(Schedules::new(ORDERS).run(|| {
+    let goals = Goals::new();
+    let unattached = goals.must("the stop came before a window was attached");
+    let undrawn = goals.must("the stop came before a frame was drawn");
+    let drawn = goals.must("a frame was drawn before the stop");
+    is_varied(Schedules::new(ORDERS).run(move || {
         let mut owner = Owner::start(None);
         let mut windows = [owner.open(1), owner.open(2)];
         for window in &mut windows {
@@ -300,6 +313,12 @@ fn a_stop_answers_every_frame_it_overtakes() {
                 Err(RasterSendError::Gone(_))
             ));
             let calls = owner.calls(window.at.slot);
+            unattached.reach_if(calls.is_empty());
+            for frame in &window.settled {
+                let is_shown = frame.status == FrameStatus::Presented;
+                drawn.reach_if(is_shown);
+                undrawn.reach_if(!is_shown && !calls.is_empty());
+            }
             let detaches = (calls.iter()).filter(|call| matches!(call, SlotCall::Detach(_)));
             let attaches = (calls.iter()).filter(|call| matches!(call, SlotCall::Attach(..)));
             assert_eq!(detaches.count(), attaches.count(), "{calls:?}");
@@ -314,7 +333,10 @@ fn a_stop_answers_every_frame_it_overtakes() {
 /// `pending_releases`, it returns ahead of the thread.
 #[test]
 fn a_surface_is_handed_back_once_the_thread_let_go_of_it() {
-    is_varied(Schedules::new(ORDERS).run(|| {
+    let goals = Goals::new();
+    let taken_over = goals.must("the second frame took over the first");
+    let drawn = goals.must("both frames were drawn before the surface went");
+    is_varied(Schedules::new(ORDERS).run(move || {
         let mut owner = Owner::start(None);
         let mut window = owner.open(1);
         let slot = window.at.slot;
@@ -329,6 +351,11 @@ fn a_surface_is_handed_back_once_the_thread_let_go_of_it() {
             Some(SurfaceState::Released)
         );
         owner.settle(&mut window);
+        let shown = (window.settled.iter())
+            .filter(|frame| frame.status == FrameStatus::Presented)
+            .count();
+        taken_over.reach_if(window.settled.len() == 1);
+        drawn.reach_if(shown == 2);
         assert_eq!(owner.handle.shutdown(NEVER_UP), Ok(()));
     }));
 }
@@ -340,11 +367,17 @@ fn a_surface_is_handed_back_once_the_thread_let_go_of_it() {
 /// owner cannot tell which frame it came with.
 #[test]
 fn a_panicking_frame_is_answered_and_its_panic_is_there_to_take() {
-    is_varied(Schedules::new(ORDERS).run(|| {
+    let goals = Goals::new();
+    let ahead = goals.must("the frame was sent before its window was attached");
+    let behind = goals.must("the frame was sent to an attached window");
+    is_varied(Schedules::new(ORDERS).run(move || {
         let mut owner = Owner::start(None);
         owner.backend.script_render(ScriptedAnswer::Panic);
         let mut window = owner.open(1);
         let slot = window.at.slot;
+        let is_attached = !owner.calls(slot).is_empty();
+        ahead.reach_if(!is_attached);
+        behind.reach_if(is_attached);
         owner.draw(&mut window, 1);
         owner.settle(&mut window);
         assert!(window.settled[0].panicked, "{:?}", window.settled);
@@ -367,7 +400,10 @@ fn a_panicking_frame_is_answered_and_its_panic_is_there_to_take() {
 /// waits for it for ever.
 #[test]
 fn a_refused_window_answers_the_frame_sent_ahead_of_it() {
-    is_varied(Schedules::new(ORDERS).run(|| {
+    let goals = Goals::new();
+    let ahead = goals.must("the frame was accepted before the refusal");
+    let behind = goals.must("the frame was sent after the refusal");
+    is_varied(Schedules::new(ORDERS).run(move || {
         let mut owner = Owner::start(None);
         owner.backend.script_attach(ScriptedAnswer::Panic);
         let mut window = owner.open(1);
@@ -375,6 +411,9 @@ fn a_refused_window_answers_the_frame_sent_ahead_of_it() {
         if let Ok(receipt) = owner.sender.send(frame(window.at, 1)) {
             assert!(matches!(receipt, SendOutcome::Accepted), "{receipt:?}");
             window.owed.push_back(epoch(1));
+            ahead.reach();
+        } else {
+            behind.reach();
         }
         assert_eq!(
             owner.handle.await_attach(&owner.sender, slot, NEVER_UP),
@@ -398,7 +437,11 @@ fn a_refused_window_answers_the_frame_sent_ahead_of_it() {
 /// behind a render under way settles ahead of it.
 #[test]
 fn an_executor_given_up_still_answers_the_other_windows_frames() {
-    is_varied(Schedules::new(ORDERS).run(|| {
+    let goals = Goals::new();
+    let owed = goals.must("the thread was given up with a frame unanswered");
+    let drawn = goals.must("a frame was drawn for the thread given up");
+    let undrawn = goals.must("a frame was given up undrawn");
+    is_varied(Schedules::new(ORDERS).run(move || {
         let owner = Owner::start(None);
         let mut window = owner.open(1);
         let given_up = owner.open(2);
@@ -417,7 +460,14 @@ fn an_executor_given_up_still_answers_the_other_windows_frames() {
             owner.sender.send(frame(window.at, 3)),
             Err(RasterSendError::Gone(_))
         ));
+        owner.drain(&mut window);
+        owed.reach_if(!window.owed.is_empty());
         owner.settle(&mut window);
+        for frame in &window.settled {
+            let is_shown = frame.status == FrameStatus::Presented;
+            drawn.reach_if(is_shown);
+            undrawn.reach_if(!is_shown);
+        }
         assert_eq!(owner.sender.take_executor_failure(), Some(failure));
     }));
 }
@@ -430,7 +480,10 @@ fn an_executor_given_up_still_answers_the_other_windows_frames() {
 /// laid out for the old size is drawn at the new one.
 #[test]
 fn a_frame_is_drawn_at_the_size_it_was_laid_out_for() {
-    is_varied(Schedules::new(ORDERS).run(|| {
+    let goals = Goals::new();
+    let stale = goals.must("a frame of the old size came to a window of the new");
+    let in_time = goals.must("a frame of the old size was drawn before the new");
+    is_varied(Schedules::new(ORDERS).run(move || {
         let mut owner = Owner::start(None);
         let mut window = owner.open(1);
         let slot = window.at.slot;
@@ -468,6 +521,9 @@ fn a_frame_is_drawn_at_the_size_it_was_laid_out_for() {
         let shown = (window.settled.iter())
             .filter(|frame| frame.status == FrameStatus::Presented)
             .count();
+        let is_stale = |frame: &FrameOutcome| frame.status == FrameStatus::SurfaceStale;
+        stale.reach_if(window.settled.iter().any(is_stale));
+        in_time.reach_if(!before.is_empty());
         assert_eq!(after.len(), 1, "{calls:?}");
         assert_eq!(before.len() + 1, shown, "{:?}", window.settled);
     }));
@@ -481,7 +537,11 @@ fn a_frame_is_drawn_at_the_size_it_was_laid_out_for() {
 /// for ever for the rebuilt device.
 #[test]
 fn a_window_draws_again_once_its_lost_device_is_rebuilt() {
-    is_varied(Schedules::new(ORDERS).run(|| {
+    let goals = Goals::new();
+    let lost = goals.must("a frame was answered by the loss of its device");
+    let rebuilding = goals.must("the owner found the device on its way back");
+    let rebuilt = goals.must("the owner found the device back at its first look");
+    is_varied(Schedules::new(ORDERS).run(move || {
         let mut owner = Owner::start(None);
         owner.backend.hold_device_requests();
         owner.backend.lose_device_in_next_render();
@@ -504,6 +564,7 @@ fn a_window_draws_again_once_its_lost_device_is_rebuilt() {
         let slot = window.at.slot;
         (owner.backend).refuse_on_rebuild(slot, Error::IncompatibleSurface);
         let mut drawn = 0;
+        let mut waited = false;
         loop {
             owner.drain(&mut window);
             let record = owner.sender.slot_status(slot).expect("the slot is held");
@@ -533,6 +594,7 @@ fn a_window_draws_again_once_its_lost_device_is_rebuilt() {
                 assert!(drawn < 50, "the window never shows: {:?}", window.settled);
                 owner.draw(&mut window, drawn);
             } else {
+                waited |= !is_healthy;
                 owner.woken.take();
             }
         }
@@ -540,6 +602,9 @@ fn a_window_draws_again_once_its_lost_device_is_rebuilt() {
             .filter(|call| matches!(call, SlotCall::Restore(_)))
             .count();
         assert_eq!(restores, 1, "the rebuilt device wants one surface");
+        rebuilding.reach_if(waited);
+        rebuilt.reach_if(!waited);
+        lost.reach_if((window.settled.iter()).any(|frame| frame.status == FrameStatus::DeviceLost));
         worker.join().expect("the worker does not panic");
         assert_eq!(owner.handle.shutdown(NEVER_UP), Ok(()));
     }));

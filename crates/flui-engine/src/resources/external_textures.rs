@@ -2079,13 +2079,15 @@ mod tests {
         let refusal_of = |format: SurfaceFormat, planes: Vec<DmaBufPlane>| {
             let ends = Ends::default();
             let log = Arc::clone(&ends);
+            // SAFETY: the null device breaks the promise, which is the case under
+            // test: it has no memory, and a driver that is handed it answers that
+            // it is no DMA-BUF (`vkGetMemoryFdPropertiesKHR`) before an image is
+            // bound.
+            #[expect(unsafe_code, reason = "a producer's promise, broken here on purpose")]
+            let buffer = unsafe { DmaBuf::new(0, planes) };
             let access = SurfaceAccess::begin(
-                flui_layer::ExternalSurface::new(
-                    (8, 8),
-                    format,
-                    SurfaceMemory::DmaBuf(DmaBuf::new(0, planes)),
-                )
-                .ended(move |end| log.lock().push(end)),
+                flui_layer::ExternalSurface::new((8, 8), format, SurfaceMemory::DmaBuf(buffer))
+                    .ended(move |end| log.lock().push(end)),
             );
             let refused = import::import_surface(&device, &access)
                 .expect_err("the null device is no DMA-BUF");
