@@ -876,13 +876,17 @@ impl<R: Routable> RouterShared<R> {
                     }
                     continue;
                 }
-                let mut first = FirstPanic::new();
-                if self.popup_on_top(navigator) {
-                    self.dismiss_popups(navigator, &mut first);
-                }
                 // The scope of a page that leaves may move the stack, and the
                 // navigator with it: what stays is read at each pop.
-                first.contain(|| navigator.pop_until(|id| self.stays(id)));
+                let mut first = FirstPanic::new();
+                if first
+                    .contain(|| navigator.pop_until(|id| self.stays(id)))
+                    .is_none()
+                {
+                    // A page under the one that failed leaves as the next edit
+                    // ends this one, which looks for pages alone.
+                    self.dismiss_popups(navigator, &mut first);
+                }
                 first.resume();
                 continue;
             }

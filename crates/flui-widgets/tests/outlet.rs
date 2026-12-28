@@ -1526,8 +1526,8 @@ fn a_popup_that_fails_as_an_edit_dismisses_it_keeps_none_of_the_others() {
         ("go, two fail", TWO_FAIL, &[], 2, |router| {
             let _ = router.go("/settings/security");
         }),
-        // The page the entry left goes with the popups above it.
-        ("go to a page below", TWO_FAIL, &[], 1, |router| {
+        // The page the entry left stays until the next edit ends this one.
+        ("go to a page below", TWO_FAIL, &[], 2, |router| {
             let _ = router.go("/settings");
         }),
         ("replace", TOP_FAILS, &[], 2, |router| {
@@ -1566,6 +1566,42 @@ fn a_popup_that_fails_as_an_edit_dismisses_it_keeps_none_of_the_others() {
         assert_eq!(outer.route_ids().len(), 2, "{name}: home and the shell");
         assert_eq!(inner.route_ids().len(), left, "{name}: the pages alone");
     }
+}
+
+#[test]
+fn a_go_takes_the_popups_under_a_page_that_leaves_though_they_fail() {
+    let (mut t, seen, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
+    let (inner, router) = (seen.inner(), seen.router());
+    // The upper one shows another before it fails.
+    drop(inner.push(popup_that(None)));
+    let shows = inner.clone();
+    drop(inner.push(PopupRoute::<()>::new(
+        move |_ctx, _animation, _secondary| {
+            let shows = shows.clone();
+            PopScope::new(SizedBox::new(10.0, 10.0))
+                .on_pop_invoked(move |_ctx, _| {
+                    drop(shows.push(popup_that(None)));
+                    fails();
+                })
+                .boxed()
+        },
+    )));
+    settle(&mut t);
+    assert_eq!(router.push(settings(SettingsRoute::Privacy)), Ok(()));
+    settle(&mut t);
+    assert_eq!(
+        inner.route_ids().len(),
+        4,
+        "a push keeps its level's popups"
+    );
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0287: the test observes the panic a popup's callback raises in an edit"
+    )]
+    let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| router.go("/settings")));
+    assert!(gone.is_err(), "the panic reaches the caller");
+    settle(&mut t);
+    assert_eq!(inner.route_ids().len(), 1, "the page the entry shows");
 }
 
 #[test]

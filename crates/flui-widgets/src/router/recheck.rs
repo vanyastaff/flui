@@ -261,24 +261,12 @@ impl<R: Routable> RouterShared<R> {
     /// One whose code panics or pushes a page over the next does not keep that
     /// one.
     fn dismiss_each(&self, navigator: &NavigatorHandle, first: &mut FirstPanic) {
-        self.dismiss_those(navigator, &self.popups_on(navigator), first);
-    }
-
-    /// The popups above the top page of `navigator`, outermost first.
-    pub(super) fn popups_on(&self, navigator: &NavigatorHandle) -> Vec<RouteId> {
-        let pages = self.pages.borrow();
-        let shown = navigator.present_route_ids().into_iter().rev();
-        shown.take_while(|id| !pages.contains_key(id)).collect()
-    }
-
-    /// Dismiss each of `popups` that `navigator` still shows.
-    pub(super) fn dismiss_those(
-        &self,
-        navigator: &NavigatorHandle,
-        popups: &[RouteId],
-        first: &mut FirstPanic,
-    ) {
-        for &popup in popups {
+        let popups: Vec<RouteId> = {
+            let pages = self.pages.borrow();
+            let shown = navigator.present_route_ids().into_iter().rev();
+            shown.take_while(|id| !pages.contains_key(id)).collect()
+        };
+        for popup in popups {
             if navigator.current() == Some(popup) {
                 first.contain(|| navigator.pop_until(|id| id != popup));
             }

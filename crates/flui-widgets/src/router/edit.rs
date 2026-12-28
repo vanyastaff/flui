@@ -54,6 +54,10 @@ fn same_routes<R>(one: &RouterRetiredValues<Rc<R>>, other: &RouterRetiredValues<
     one.0.len() == other.0.len() && one.0.iter().zip(&other.0).all(|(a, b)| Rc::ptr_eq(a, b))
 }
 
+/// How many popups whose code fails an edit takes off, so that one that
+/// shows another failing one each time it goes ends.
+const MOST_FAILURES: usize = 64;
+
 impl<R: Routable> RouterShared<R> {
     /// Whether an edit may run now: the router is mounted, its guard is not
     /// deciding (ADR-0443 §5) and its UI runtime is not building (ADR-0330
@@ -102,13 +106,20 @@ impl<R: Routable> RouterShared<R> {
     }
 
     /// Pop the popups above the top page of `navigator`: they belong to it
-    /// (ADR-0330 §2). One whose code panics keeps none of those under it; the
-    /// first panic is `first`'s.
+    /// (ADR-0330 §2). One whose code panics as it goes keeps none of those
+    /// under it: the first panic is `first`'s.
     pub(super) fn dismiss_popups(&self, navigator: &NavigatorHandle, first: &mut FirstPanic) {
-        let popups = self.popups_on(navigator);
         let is_page = |id| self.pages.borrow().contains_key(&id);
-        if first.contain(|| navigator.pop_until(is_page)).is_none() {
-            self.dismiss_those(navigator, &popups, first);
+        for _ in 0..MOST_FAILURES {
+            let top = navigator.current();
+            if first.contain(|| navigator.pop_until(is_page)).is_some() {
+                return;
+            }
+            // It failed before the popup left.
+            if let Some(top) = top.filter(|&top| navigator.current() == Some(top) && !is_page(top))
+            {
+                first.contain(|| navigator.take_off(top, None));
+            }
         }
     }
 
