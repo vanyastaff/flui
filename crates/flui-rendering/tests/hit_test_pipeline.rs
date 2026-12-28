@@ -337,8 +337,18 @@ pub(crate) fn a_subtree_walk_hits_nothing_only_where_the_window_does_not_show_it
     }
 
     for (name, policy, window, subtree) in [
-        ("onstage", box_node(RenderOffstage::new(false)), 1, 1),
-        ("offstage", box_node(RenderOffstage::new(true)), 0, 0),
+        (
+            "onstage",
+            box_node(Mounted::new(RenderOffstage::new(false))),
+            1,
+            1,
+        ),
+        (
+            "offstage",
+            box_node(Mounted::new(RenderOffstage::new(true))),
+            0,
+            0,
+        ),
         (
             "ignoring",
             box_node(Mounted::new(RenderIgnorePointer::new(true))),

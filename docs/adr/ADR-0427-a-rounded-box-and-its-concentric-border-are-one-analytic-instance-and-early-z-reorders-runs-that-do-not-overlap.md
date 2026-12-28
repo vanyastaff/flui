@@ -97,7 +97,7 @@ outer shape and the outer shape deflated by `w`. The recorder routes there:
 
 A box whose corners are not all circular draws through `EllipticalRectInstance`, the light
 variant beside `RectInstance` (`rect_elliptical.wgsl`), so a circular box keeps its one-radius
-field. It carries four independent `(rx, ry)` corners and draws four forms:
+field. It carries four independent `(rx, ry)` corners and draws five forms:
 
 - the fill of a solid `SrcOver` `draw_rrect`;
 - a stroked `draw_rrect` that is no band, with a solid `SrcOver` paint and no dash (corners all
@@ -114,7 +114,9 @@ field. It carries four independent `(rx, ry)` corners and draws four forms:
   and inner corners of their own all take it. A corner of the hole that a band leaves of the box's
   may be longer than the hole's side, which cuts the arc (`fitted_hole` in `rings.rs`). A ring that
   does not nest is the path of their difference, and so is one whose hole has such an arc and is
-  under two device pixels on both axes.
+  under two device pixels on both axes;
+- the band of a border whose sides differ, each side in its colour
+  ([ADR-0561](ADR-0561-a-border-whose-sides-differ-is-one-band-and-each-pixel-takes-the-colour-of-its-nearest-side.md)).
 
 A stroke is the band half its width out of the contour, drawn as a band is (`bandCoverage`), and
 off the grid a stroke thinner than a pixel in a box too small for its two sides to stay apart is drawn as a

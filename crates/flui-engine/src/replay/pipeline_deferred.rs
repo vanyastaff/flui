@@ -64,7 +64,7 @@ pub(crate) enum DeferredPipeline {
     PortableCoverage,
     /// The shapes of this geometry drawn into the isolation targets, with or without
     /// single-coverage `Depth16Unorm` (ADR-0481 §4).
-    ShapeIsolation(ShapeGeometry, StrokeDepth),
+    ShapeIsolation(ShapeGeometry, Samples, StrokeDepth),
     /// A decoded image drawn into the isolation targets.
     ImageIsolation {
         /// How its texels are read.
@@ -74,7 +74,7 @@ pub(crate) enum DeferredPipeline {
     },
     /// A gradient of this kind drawn into the isolation targets, with or without
     /// single-coverage `Depth16Unorm` (ADR-0481 §4).
-    GradientIsolation(GradientKind, StrokeDepth),
+    GradientIsolation(GradientKind, Samples, StrokeDepth),
     /// Every pipeline of a 3D scene.
     Scene3d,
 }
@@ -200,10 +200,12 @@ impl DeferredPipeline {
                 geometry: ShaderGeometryKind::Quad,
                 stroke_depth: StrokeDepth::Absent,
             },
-            Self::ShapeIsolation(geometry, _) => {
-                Self::ShapeIsolation(geometry, StrokeDepth::Absent)
+            Self::ShapeIsolation(geometry, ..) => {
+                Self::ShapeIsolation(geometry, Samples::One, StrokeDepth::Absent)
             }
-            Self::GradientIsolation(kind, _) => Self::GradientIsolation(kind, StrokeDepth::Absent),
+            Self::GradientIsolation(kind, ..) => {
+                Self::GradientIsolation(kind, Samples::One, StrokeDepth::Absent)
+            }
             Self::EarlyZ(_)
             | Self::MeshGradient
             | Self::BackgroundClear
@@ -260,10 +262,24 @@ impl DeferredPipeline {
                     filtered: false,
                 },
             ]);
-            for stroke_depth in [StrokeDepth::Absent, StrokeDepth::Present] {
-                list.extend(MESHES.map(|geometry| Self::ShapeIsolation(geometry, stroke_depth)));
+            // A shape on pixels is isolated at one sample, and the edges of the rest at
+            // four (ADR-0454 §4). No mesh the path cache keeps lies on pixels.
+            for (samples, stroke_depth) in PASSES {
+                list.push(Self::ShapeIsolation(
+                    ShapeGeometry::Baked,
+                    samples,
+                    stroke_depth,
+                ));
+                if samples == Samples::Four {
+                    list.push(Self::ShapeIsolation(
+                        ShapeGeometry::Resident,
+                        samples,
+                        stroke_depth,
+                    ));
+                }
                 list.extend(
-                    GradientKind::ALL.map(|kind| Self::GradientIsolation(kind, stroke_depth)),
+                    GradientKind::ALL
+                        .map(|kind| Self::GradientIsolation(kind, samples, stroke_depth)),
                 );
             }
         }
@@ -494,14 +510,14 @@ impl PipelineSet {
             DeferredPipeline::Filter(kind) => self.filters(device).find(kind),
             DeferredPipeline::PathShadow => _ = self.path_shadow(device),
             DeferredPipeline::PortableCoverage => _ = self.portable_coverage(device),
-            DeferredPipeline::ShapeIsolation(geometry, stroke_depth) => {
-                _ = self.shape_isolation(device, geometry, stroke_depth);
+            DeferredPipeline::ShapeIsolation(geometry, samples, stroke_depth) => {
+                _ = self.shape_isolation(device, geometry, samples, stroke_depth);
             }
             DeferredPipeline::ImageIsolation { route, filtered } => {
                 _ = self.image_isolation(device, route, filtered);
             }
-            DeferredPipeline::GradientIsolation(kind, stroke_depth) => {
-                _ = self.gradient_isolation(device, kind, stroke_depth);
+            DeferredPipeline::GradientIsolation(kind, samples, stroke_depth) => {
+                _ = self.gradient_isolation(device, kind, samples, stroke_depth);
             }
             DeferredPipeline::Scene3d => _ = self.ensure_scene3d(device),
         }
@@ -673,8 +689,8 @@ mod tests {
     /// (ADR-0527 §2, ADR-0466, ADR-0481 §4). A two-source device has fewer, the modes of a
     /// source factor sharing one. Its only one more is the shape's four-sample `SingleCoverage`
     /// pipeline of `Clear` and `Src`, which a device with one source isolates.
-    const UNLIKELY_ENTRIES: usize = 451;
-    const UNLIKELY_PIPELINES: u32 = 470;
+    const UNLIKELY_ENTRIES: usize = 455;
+    const UNLIKELY_PIPELINES: u32 = 474;
 
     /// Every entry names a pipeline no other entry names, and the likeliest to be drawn come
     /// first: a frame that draws a path opens a four-sample pass (ADR-0454 §1), every partial

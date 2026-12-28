@@ -549,23 +549,14 @@ impl<T: 'static> PopupRoute<T> {
         placement: PopupPlacement,
         direction: TextDirection,
     ) -> Self {
-        self.hung_from(AnchorRect::new(anchor), placement, direction)
+        let anchor = AnchorRect::new(anchor);
+        self.hung_from(PageAnchor::new(anchor, placement, direction))
     }
 
     /// [`anchored`](Self::anchored), by a rectangle the caller moves.
     #[must_use]
-    pub(crate) fn hung_from(
-        mut self,
-        anchor: AnchorRect,
-        placement: PopupPlacement,
-        direction: TextDirection,
-    ) -> Self {
-        self.modal = self.modal.anchored(PageAnchor {
-            anchor,
-            placement,
-            direction,
-            opened_by: None,
-        });
+    pub(crate) fn hung_from(mut self, anchor: PageAnchor) -> Self {
+        self.modal = self.modal.anchored(anchor);
         self
     }
 

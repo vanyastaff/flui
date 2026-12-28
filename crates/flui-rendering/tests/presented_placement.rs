@@ -109,7 +109,7 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
                 box_node(RenderFlex::row())
                     .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("shown"))
                     .child(
-                        box_node(RenderOffstage::new(true))
+                        box_node(Mounted::new(RenderOffstage::new(true)))
                             .child(box_node(RenderColoredBox::red(30.0, 30.0)).label("hidden")),
                     ),
             ),

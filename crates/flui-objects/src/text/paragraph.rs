@@ -66,26 +66,13 @@ use super::leaders::{LaidOutText, TextLeader};
 
 use crate::SubtreeAnchor;
 use crate::shown::InlineParts;
+use crate::text::inline_children::{
+    boxes_of_widths, child_constraints, dry_boxes, lay_out_children,
+};
 use crate::text::runs::{LaidLines, text_runs};
-use inline_children::{boxes_of_widths, child_constraints};
+
 use interaction::Interaction;
 use links::{ShownGlyphs, SpanRuns};
-
-/// The boxes of a paragraph's inline children at `width`, each measured without laying it out:
-/// the three contexts that measure so share the names of their methods and no type.
-macro_rules! dry_boxes {
-    ($paragraph:expr, $ctx:expr, $width:expr) => {{
-        let of_child = child_constraints($width);
-        $paragraph.inline_boxes($ctx.child_count(), |slot, baseline| {
-            let size = $ctx.child_dry_layout(slot, of_child)?;
-            let distance = match baseline {
-                Some(baseline) => $ctx.child_dry_baseline(slot, of_child, baseline)?,
-                None => None,
-            };
-            Ok((size, distance))
-        })
-    }};
-}
 
 /// How assistive technology reads a paragraph.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1108,15 +1095,7 @@ impl RenderBox for RenderParagraph {
         self.inline_parts.begin();
         let constraints = *ctx.constraints();
         let of_child = child_constraints(constraints.max_width);
-        // Each child once, before the text context is lent: a child may be a text itself.
-        let boxes = self.inline_boxes(ctx.child_count(), |slot, baseline| {
-            let size = ctx.layout_child(slot, of_child)?;
-            let distance = match baseline {
-                Some(baseline) => ctx.child_distance_to_actual_baseline(slot, baseline)?,
-                None => None,
-            };
-            Ok((size, distance))
-        })?;
+        let boxes = lay_out_children(ctx, of_child, self.child_baselines())?;
         ctx.text()?
             .measurement()
             .placeholders(&boxes)
@@ -1134,7 +1113,11 @@ impl RenderBox for RenderParagraph {
         constraints: BoxConstraints,
         ctx: &mut BoxDryLayoutContext<'_>,
     ) -> RenderResult<Size> {
-        let boxes = dry_boxes!(self, ctx, constraints.max_width)?;
+        let boxes = dry_boxes!(
+            ctx,
+            child_constraints(constraints.max_width),
+            self.child_baselines()
+        )?;
         let text_size = ctx
             .text()?
             .measurement()
@@ -1153,7 +1136,11 @@ impl RenderBox for RenderParagraph {
             TextBaseline::Alphabetic => PainterBaseline::Alphabetic,
             TextBaseline::Ideographic => PainterBaseline::Ideographic,
         };
-        let boxes = dry_boxes!(self, ctx, constraints.max_width)?;
+        let boxes = dry_boxes!(
+            ctx,
+            child_constraints(constraints.max_width),
+            self.child_baselines()
+        )?;
         Ok(ctx
             .text()?
             .measurement()
@@ -1211,7 +1198,7 @@ impl RenderBox for RenderParagraph {
         width: f64,
         ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> RenderResult<f64> {
-        let boxes = dry_boxes!(self, ctx, width)?;
+        let boxes = dry_boxes!(ctx, child_constraints(width), self.child_baselines())?;
         Ok(ctx
             .text()?
             .measurement()

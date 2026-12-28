@@ -149,7 +149,7 @@ over each other and not added, so the shadow is a few levels of 255 lighter ther
 ### §6. The text stays one string
 
 The controller, the view, the text store and the comparison that decides whether `on_changed` is called
-share one text (`SharedText`), and an edit copies it once for them; the painter edits its own in place,
+share one text (`EditingSnapshot`), and an edit copies it once for them; the painter edits its own in place,
 and the semantics tree takes a copy of the value. While an input method composes, the committed text
 differs from the one shown and is built before and after each step. The passes that remain (these
 copies, a comparison, the UTF-16 offsets a platform asks for) run over bytes at memory speed. No

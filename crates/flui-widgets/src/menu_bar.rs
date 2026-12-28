@@ -241,8 +241,9 @@ impl MenuBar {
 }
 
 impl BarMenu {
+    /// Its commands, those of its submenus among them.
     fn commands(&self) -> impl Iterator<Item = &GestureCommand> + '_ {
-        self.entries.iter().filter_map(MenuEntry::command)
+        MenuEntry::commands(&self.entries).into_iter()
     }
 }
 
