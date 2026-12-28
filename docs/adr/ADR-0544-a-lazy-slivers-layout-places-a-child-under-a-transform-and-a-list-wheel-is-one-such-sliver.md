@@ -692,6 +692,8 @@ on top), `a_sliver_that_read_the_ratio_is_laid_out_again_when_it_changes`,
 `a_child_whose_transform_changed_keeps_its_recording`,
 `a_child_a_clip_hides_only_at_its_untransformed_place_is_painted`,
 `a_block_of_hidden_children_is_not_stepped_over_when_a_transform_brings_one_in`,
+`a_block_learned_where_nothing_shows_holds_no_child_under_a_transform`,
+`a_sliver_past_the_clip_is_painted_when_a_transform_brings_its_child_in`,
 `a_paint_anchor_is_measured_through_the_place_of_a_transformed_child` and, with the scroller off the owner
 thread, `a_viewport_with_a_transformed_sliver_child_is_refused`.
 
