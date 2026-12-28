@@ -22,7 +22,8 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use flui_foundation::Listenable;
-use flui_testing::scenario::{Tester, find, gone};
+use flui_testing::scenario::matcher::gone;
+use flui_testing::scenario::{Tester, find};
 use flui_view::navigation::RouteParseError;
 use flui_widgets::__test_access::{LocalHistoryEntry, LocalHistoryHandle, NavigatorHandle};
 use flui_widgets::prelude::*;
