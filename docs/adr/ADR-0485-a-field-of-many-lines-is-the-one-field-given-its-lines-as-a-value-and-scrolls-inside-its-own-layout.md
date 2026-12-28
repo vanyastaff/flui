@@ -72,7 +72,8 @@ EditableText::new(controller, focus).lines(FieldLines::many(3..=8))
 of many, and corrects it in `perform_layout`, by the least that shows the caret, in the pass that
 placed the caret. It does so when the caret or the text changed, and when a relayout would push a
 caret out of view that was in it; a caret the user or a focused chip (ADR-0452 §11) scrolled away
-from stays away. A field that does not take input corrects nothing.
+from stays away. While a field does not take input, one of many lines corrects nothing, and one of a
+single line shows a caret or a text that changed and corrects nothing at a relayout.
 
 The widget puts a `Scrollable` around a field of many lines for the finger, the trackpad and the
 wheel. That scrollable is part of the control: it takes no focus and publishes no scroll node of its

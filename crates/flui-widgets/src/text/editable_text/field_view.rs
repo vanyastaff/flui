@@ -73,7 +73,7 @@ pub(super) struct EditableTextRenderView {
 
 /// What `build_field_view` mounts the editable under: the inner anchor that
 /// publishes its `RenderId`, the cell its render view hands the press probe
-/// to, and the scrolling of a field of many lines.
+/// to, and what the text is scrolled by.
 pub(super) struct FieldMount {
     pub(super) inner_anchor: flui_objects::SubtreeAnchor,
     pub(super) press_probe: Rc<RefCell<Option<PressProbe>>>,

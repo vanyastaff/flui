@@ -102,8 +102,9 @@ impl EditableTextState {
                     };
                     let placed = SelectionDrag {
                         motion: match admitted.motion {
-                            ContactMotion::Selects { .. } => ContactMotion::Selects {
+                            ContactMotion::Selects { held_at, .. } => ContactMotion::Selects {
                                 source_anchor: to.offset,
+                                held_at,
                             },
                             scrolls @ ContactMotion::Scrolls { .. } => scrolls,
                         },
@@ -125,6 +126,7 @@ impl EditableTextState {
             let focus_node = Rc::clone(&self.focus_node);
             let drag_anchor = Rc::clone(&drag_anchor);
             let paste = self.clipboard_action();
+            let placeholders = self.placeholder_press();
             let handles = Rc::clone(&self.touch_handles);
             let scroll = self.scroll.clone();
             move |_ctx: &mut EventContext<'_>, dispatch: PointerDispatch<'_>| {
@@ -184,6 +186,7 @@ impl EditableTextState {
                     } else {
                         ContactMotion::Selects {
                             source_anchor: provisional.offset,
+                            held_at: (!placeholders.is_the_fields(dispatch)).then_some(position),
                         }
                     },
                 };
@@ -196,12 +199,12 @@ impl EditableTextState {
             }
         };
 
-        // Whether a finger that went down at `from` and is at `to` moved too
-        // far to be a tap.
-        let left_tap = move |from: Offset<f64>, to: Offset<f64>| {
+        // Whether a contact of `kind` that went down at `from` and is at `to`
+        // moved too far to be a tap.
+        let left_tap = move |kind: PointerKind, from: Offset<f64>, to: Offset<f64>| {
             settings
-                .snapshot_for(PointerKind::Touch)
-                .exceeds_hit_slop(PointerKind::Touch, to - from)
+                .snapshot_for(kind)
+                .exceeds_hit_slop(kind, to - from)
         };
 
         let moved = {
@@ -219,9 +222,27 @@ impl EditableTextState {
                     return;
                 };
                 let source_anchor = match drag.motion {
-                    ContactMotion::Selects { source_anchor } => source_anchor,
+                    ContactMotion::Selects {
+                        source_anchor,
+                        held_at,
+                    } => {
+                        if let Some(from) = held_at {
+                            let kind = dispatch.global.pointer_kind();
+                            if kind.is_none_or(|kind| !left_tap(kind, from, position)) {
+                                return;
+                            }
+                            drag_anchor.set(Some(SelectionDrag {
+                                motion: ContactMotion::Selects {
+                                    source_anchor,
+                                    held_at: None,
+                                },
+                                ..drag
+                            }));
+                        }
+                        source_anchor
+                    }
                     ContactMotion::Scrolls { tap } => {
-                        if tap.is_some_and(|from| left_tap(from, position)) {
+                        if tap.is_some_and(|from| left_tap(PointerKind::Touch, from, position)) {
                             drag_anchor.set(Some(SelectionDrag {
                                 motion: ContactMotion::Scrolls { tap: None },
                                 ..drag
@@ -258,7 +279,7 @@ impl EditableTextState {
                     ContactMotion::Selects { .. } => true,
                     ContactMotion::Scrolls { tap } => {
                         let tapped = tap.zip(dispatch.global.position());
-                        match tapped.filter(|&(from, to)| !left_tap(from, to)) {
+                        match tapped.filter(|&(from, to)| !left_tap(PointerKind::Touch, from, to)) {
                             Some((_, to)) => {
                                 place(drag, to, &mut calls);
                                 drag_anchor.get() == Some(drag)

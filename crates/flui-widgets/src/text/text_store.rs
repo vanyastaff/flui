@@ -596,14 +596,13 @@ impl EditableTextStore {
     /// Diff the controller against what was last reported and tell the
     /// observer.
     fn report_app_changes(&self, calls: &mut OwnerCalls) {
-        let now = Told::of(&self.read_doc());
+        let now = self.read_doc();
         let observer = self.observer.borrow().clone();
         let (changed, moved, composition_changed) = {
             let Told(old) = &*self.reported.borrow();
-            let Told(now) = &now;
             // The platform's document holds the characters: another placeholder at
             // the same character is no change of it.
-            let changed = old.text != now.text;
+            let changed = old.text != now.text && old.text.as_str() != now.text.as_str();
             let moved = changed || (old.anchor, old.caret) != (now.anchor, now.caret);
             let composition_changed = old.composing != now.composing || old.origin != now.origin;
             (changed, moved, composition_changed)
@@ -612,6 +611,7 @@ impl EditableTextStore {
             && let Some(observer) = &observer
         {
             let old = self.reported.borrow().clone();
+            let now = Told::of(&now);
             let change = if changed {
                 TextStoreChange::Text(TextChange::between(
                     old.0.text.as_str(),
@@ -670,8 +670,8 @@ impl EditableTextStore {
             }
             publish(calls);
             self.publish_as(Publication::Idle);
-        } else {
-            *self.reported.borrow_mut() = now;
+        } else if moved || composition_changed {
+            *self.reported.borrow_mut() = Told::of(&now);
         }
         calls.run(|| drop(observer));
     }
@@ -1465,8 +1465,8 @@ mod tests {
     use super::{Doc, combine_range_rect, nearest_boundary};
     use crate::{PlaceholderContent, PlaceholderHandle, SizedBox, TextEditingController};
 
-    /// What a session wrote loses its breaks in one pass, however many there are, and keeps the
-    /// placeholders among them; the caret stays before the characters it stood before.
+    /// What a session wrote loses its breaks and keeps
+    /// the placeholders among them; the caret stays before the characters it stood before.
     #[test]
     fn a_write_loses_its_breaks_and_keeps_its_placeholders() {
         struct Chip;

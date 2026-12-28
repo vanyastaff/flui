@@ -13,7 +13,7 @@ use crate::surface_point::surface_point_in_root;
 
 /// Asks the widgets at a mounted field's placeholders whether they take a press.
 ///
-/// A press one of them takes (a chip's button, a field inside a chip) is that widget's: the field's
+/// A press one of them takes, as a chip's button does, is that widget's: the field's
 /// own taps, double tap and long press stay out of its contest, so the widget's tap runs when the
 /// press ends and a quick second one runs too. A press none of them takes, on a chip that is a label,
 /// is the field's.

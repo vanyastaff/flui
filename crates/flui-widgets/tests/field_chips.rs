@@ -557,6 +557,86 @@ fn quick_presses_on_chips_buttons_are_all_the_buttons() {
     }
 }
 
+/// A press on a chip's button selects nothing while it can still be the button's tap, however near
+/// the middle of the chip it moves; one that leaves a tap's reach selects from where it began.
+#[test]
+fn a_press_that_moves_on_a_chips_button_selects_only_past_a_taps_reach() {
+    struct Wide(Rc<Cell<u32>>);
+    impl PlaceholderContent for Wide {
+        fn build(&self, _placeholder: PlaceholderHandle) -> BoxedView {
+            let opened = Rc::clone(&self.0);
+            GestureDetector::new()
+                .on_tap(move |_ctx| opened.set(opened.get() + 1))
+                .child(SizedBox::new(60.0, 16.0).child(ColoredBox::new(Color::BLACK)))
+                .boxed()
+        }
+    }
+
+    for (device, reach) in [
+        (HeldPointer::mouse as fn() -> HeldPointer, 0.8),
+        (HeldPointer::touch, 6.0),
+    ] {
+        let (party, opened) = (Party::of("to "), Rc::new(Cell::new(0)));
+        party
+            .controller
+            .insert_placeholder(Wide(Rc::clone(&opened)))
+            .expect("an id is left");
+        let mut t = mounted(party.field());
+        let [before, after] = carets(&mut t, [3, 6]);
+        let y = before.center().y;
+        let middle = f64::midpoint(before.center().x, after.center().x);
+        let finger = device();
+        finger.press(&mut t, LogicalPoint::new(middle - reach / 2.0, y));
+        finger.move_to(&mut t, LogicalPoint::new(middle + reach / 2.0, y));
+        assert!(party.controller.selection().is_empty(), "within {reach}");
+        finger.release(&mut t);
+        t.pump_for(Duration::from_secs(1));
+        assert_eq!(opened.get(), 1, "a move of {reach} is a tap");
+        assert!(party.controller.selection().is_empty(), "within {reach}");
+
+        finger.press(&mut t, LogicalPoint::new(middle - 1.0, y));
+        finger.move_to(&mut t, LogicalPoint::new(after.right() + 20.0, y));
+        assert_eq!(party.controller.selection(), 3..6, "a drag");
+        finger.release(&mut t);
+        t.pump_for(Duration::from_secs(1));
+        assert_eq!(opened.get(), 1, "a drag is no tap");
+        t.finish();
+    }
+}
+
+/// A field that hands the focus to a chip in its box stays at the chip when it is laid out narrower,
+/// though its caret was in view beside the chip.
+#[test]
+fn a_narrower_field_stays_at_the_chip_that_holds_the_focus() {
+    for lines in [FieldLines::ONE, FieldLines::many(1..=1)] {
+        let (party, _, node) = with_a_contact("");
+        party.controller.insert_str(" others");
+        let own = FocusNode::with_debug_label("a field with a contact");
+        let field = |width: f64| {
+            let field = EditableText::new(party.controller.clone(), Rc::clone(&own))
+                .semantic_label(FIELD)
+                .lines(lines);
+            Constrain::loose(Size::new(width, 100.0)).child(field)
+        };
+        let mut t = Tester::mount(field(300.0));
+        let _ = own.request_focus();
+        t.settle();
+        let _ = node.request_focus();
+        t.settle();
+        assert!(node.has_primary_focus(), "{lines:?}");
+        assert!(shows(own.rect(), node.rect()), "{lines:?}");
+        t.replace_root(field(node.rect().right() + 4.0));
+        t.settle();
+        assert!(
+            shows(own.rect(), node.rect()),
+            "{lines:?}: {:?} hides {:?}",
+            own.rect(),
+            node.rect()
+        );
+        t.finish();
+    }
+}
+
 /// A chip that takes no tap of its own is a word of the field's text: a press puts the caret on the
 /// side of the chip it is nearer to, and a double tap selects the chip.
 #[test]

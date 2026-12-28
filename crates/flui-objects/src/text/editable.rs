@@ -550,6 +550,8 @@ impl RenderEditable {
     /// shows its text stays where it is.
     ///
     /// A field of one line always scrolls to a caret or a text that changed.
+    /// This one alone also keeps a caret in view when a layout moves it: a field
+    /// that takes no input stays where a focused child of it was scrolled to.
     /// Turning this on shows the caret in either.
     pub fn set_reveals_caret(&mut self, reveals: bool) -> flui_rendering::RenderUpdateImpact {
         if self.reveals_caret == reveals {
@@ -1030,11 +1032,12 @@ impl RenderBox for RenderEditable {
     /// has no hit-test transform or expanded hit area (ADR-0440).
     const HIT_TEST_STAYS_IN_SIZE: bool = true;
 
-    /// Scrolls the text the way its field does: by the least that shows the
-    /// caret, when the caret or the text changed and when a layout that changed
-    /// neither would push a caret in view out of it, so a caret someone
-    /// scrolled away from stays away. A field of many lines does so while it
-    /// takes input ([`Self::set_reveals_caret`]).
+    /// Scrolls the text the way its field does, by the least that shows the
+    /// caret. While the field takes input ([`Self::set_reveals_caret`]) it does
+    /// so when the caret or the text changed, and when a layout that changed
+    /// neither would push a caret in view out of it: a caret someone scrolled
+    /// away from stays away. Otherwise a field of one line does so when the
+    /// caret or the text changed, and one of many never.
     fn perform_layout(
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
@@ -1044,8 +1047,12 @@ impl RenderBox for RenderEditable {
         let of_child = self.child_constraints(constraints.max_width);
         let boxes = lay_out_children(ctx, of_child, Self::child_baselines())?;
         let (min_width, max_width) = self.text_width_constraints(&constraints);
-        let reveal = (self.many.is_none() || self.reveals_caret)
-            && (self.text_scroll.caret_moved || self.text_scroll.showed(&self.caret_extent()));
+        let moved = self.text_scroll.caret_moved;
+        let reveal = if self.reveals_caret {
+            moved || self.text_scroll.showed(&self.caret_extent())
+        } else {
+            self.many.is_none() && moved
+        };
         let mut line_height = 0.0;
         let mut text = ctx.text()?;
         let mut measurement = text.measurement();

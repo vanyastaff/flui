@@ -103,8 +103,14 @@ struct SelectionDrag {
 /// What a contact in the field does as it moves.
 #[derive(Clone, Copy, PartialEq)]
 enum ContactMotion {
-    /// Extends the selection from where the press placed the caret.
-    Selects { source_anchor: usize },
+    /// Extends the selection from where the press placed the caret. A press at
+    /// `held_at` that a widget of a placeholder takes selects nothing while it
+    /// can still be that widget's tap: `None` for any other, and once it moved
+    /// out of a tap's reach.
+    Selects {
+        source_anchor: usize,
+        held_at: Option<Offset<f64>>,
+    },
     /// Scrolls a field of many lines. It places the caret when it lifts within
     /// a tap's reach of `tap`, where it went down: `None` once it left that
     /// reach, and for a contact that caught the field still scrolling.

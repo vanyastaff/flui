@@ -1661,6 +1661,7 @@ handed a value with placeholders shows them, in every catalog that wraps the fie
   nearer to. A press that a widget of the chip takes, as its button does, is that widget's: the
   field asks the recognizers under the pointer before its own join (`PlaceholderPress`,
   `text/placeholder_press.rs`), and its tap, double tap and long press stay out of such a press.
+  The press selects nothing until it moves out of a tap's reach, and drags a selection from there.
   The button's tap so runs when the press ends, a second quick one runs too, and neither selects
   the chip, as in Flutter 3.50.4, whose field waits for no second tap
   (`widgets/text_selection.dart:3738`). A double tap on a chip that takes no press selects it as a
@@ -1676,6 +1677,7 @@ handed a value with placeholders shows them, in every catalog that wraps the fie
   application that takes a chip out of a read-only field itself asks the controller.
 - `on_changed` hears nothing of a chip a handle takes out, as it hears nothing of any other edit an
   application makes through the controller (§10); the controller's listeners hear it.
+- **Copy** writes `selected_text()`, which holds no placeholder's character (§10). A selection
   that holds only placeholders has no text to write, and a copy of it is not performed, as a
   copy of an empty selection is not on `main` (`clipboard.rs:114`).
 - **Cut** removes the selection, its placeholders included, once the clipboard took the
@@ -1722,9 +1724,10 @@ handed a value with placeholders shows them, in every catalog that wraps the fie
   snapshot: listeners hear it and the field builds again from the new value.
 - **A content's `Drop` runs application code.** A content is dropped where its last holder
   lets go: the controller's value at `set_text` and `set_value`, a step that leaves the
-  history (§10), the value a session of the store opened with (§10). The field's view holds none:
-  it keeps the text alone (§11), since what an element's view holds is dropped inside the element's
-  update. Each of those holders is replaced under a borrow of the controller or of the store. A
+  history (§10), the value a session of the store opened with (§10). Each of those holders is
+  replaced under a borrow of the controller or of the store. The field's view is none of them: it
+  keeps the text alone (§10), since what an element's view holds is dropped inside the element's
+  update. A
   write keeps the contents whose last holder it let go (`Orphans`, `text/editing_text.rs`) and
   drops them once the borrow has ended and the new state is in place: the controller's through
   the `Outbox` of ADR-0287 (`Outbox::release`,
