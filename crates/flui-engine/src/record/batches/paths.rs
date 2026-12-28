@@ -4,7 +4,7 @@
 use crate::shaders::keys::PipelineKey;
 use flui_foundation::geometry::{Offset, Point, Rect};
 use flui_painting::{
-    BoxShadowSide,
+    BoxShadowSide, EdgePlacement,
     paint::{BlendMode, DeviceKernel, Paint, PaintStyle},
 };
 use flui_painting::{paint::Path, paint::Shader, styling::Color};
@@ -661,7 +661,7 @@ impl DrawBatcher {
         }
         let spread = match side {
             BoxShadowSide::Outer => 0.0,
-            BoxShadowSide::Inset { spread } => spread,
+            BoxShadowSide::Inset { spread, .. } => spread,
         };
         if ![offset.dx, offset.dy, spread]
             .into_iter()
@@ -683,9 +683,12 @@ impl DrawBatcher {
 
         let fitted = match side {
             BoxShadowSide::Outer => Self::fit_shadow_rrect(&silhouette),
-            // The canvas records it with the corners it has, some of them longer than a side
-            // (`BoxShadowSide::Inset`).
-            BoxShadowSide::Inset { .. } => silhouette.is_finite().then_some(silhouette),
+            // Cut where the fill of its box ends (ADR-0425 §4). The canvas records it with the
+            // corners it has, some of them longer than a side (`BoxShadowSide::Inset`).
+            BoxShadowSide::Inset { cut, .. } => silhouette.is_finite().then(|| match cut {
+                EdgePlacement::DeviceGrid => state.fit_rrect_bounds(silhouette),
+                EdgePlacement::AsRecorded => silhouette,
+            }),
         };
         let Some(fitted) = fitted else {
             return;

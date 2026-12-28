@@ -1351,7 +1351,9 @@ pub(crate) fn a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifi
         let controller = scene.controller.clone();
         scene.laid.replay_with(&gesture, |laid, index| {
             if index + 1 == last {
-                during = Some((magnifiers(laid), controller.selection()));
+                let kinds = laid.layer_kinds();
+                let leaders = kinds.iter().filter(|kind| **kind == "Leader").count();
+                during = Some((magnifiers(laid), controller.selection(), leaders));
             }
         });
         scene.settle();
@@ -1371,9 +1373,10 @@ pub(crate) fn a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifi
         start_of("alpha bet"),
         start_of("alpha bet") + letter / 3.0,
     ];
-    let ((shown, selection), after) = press(&mut scene, start_of("alpha b"), &stops);
+    let ((shown, selection, leaders), after) = press(&mut scene, start_of("alpha b"), &stops);
     let caret = "alpha bet".len();
     assert_eq!(selection, caret..caret, "a caret moved with the touch");
+    assert_eq!(leaders, 1, "the field publishes its caret, not two ends");
     assert_eq!(shown.len(), 1, "one magnifier during the press: {shown:?}");
     let field = scene.laid.absolute_offset(scene.editable());
     let finger_x = field.dx + stops[2];
@@ -1414,12 +1417,13 @@ pub(crate) fn a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifi
                 .caret_handle(CaretHandle::NEVER)
                 .long_press(LongPressSelection::Word)
         });
-    let ((shown, selection), after) = press(
+    let ((shown, selection, leaders), after) = press(
         &mut scene,
         width_of("alpha be"),
         &[start_of("alpha beta ga")],
     );
     assert_eq!(selection, 6..16, "the word extended to the next");
+    assert_eq!(leaders, 2, "both ends of the word");
     assert_eq!(shown.len(), 1, "one magnifier during the press: {shown:?}");
     let finger_x = field.dx + start_of("alpha beta ga");
     assert!(
@@ -1438,7 +1442,7 @@ pub(crate) fn a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifi
         }),
         |field| field.caret_handle(CaretHandle::NEVER),
     );
-    let ((_, selection), _) = press(&mut scene, start_of("alpha b"), &[start_of("alpha be")]);
+    let ((_, selection, _), _) = press(&mut scene, start_of("alpha b"), &[start_of("alpha be")]);
     assert_eq!(selection, 8..8, "the scope's caret press");
 
     // The focus leaving mid-press takes the magnifier with the press.

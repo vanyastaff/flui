@@ -21,6 +21,7 @@ const NO_FACTS: WaitFacts = WaitFacts {
     settled: false,
     events: EventSet::EMPTY,
     input: InputCounts::NONE,
+    dialog: false,
 };
 
 /// The tree as an agent reads it. Its revision is taken off: it counts what the window published, so two

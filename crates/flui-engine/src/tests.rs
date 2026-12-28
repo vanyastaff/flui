@@ -14,6 +14,7 @@ mod clip_layer_readback;
 mod coverage_blend_readback;
 mod cut_corner_readback;
 mod damage_readback;
+mod decoration_edge_readback;
 mod filter_damage_readback;
 mod frame_fault_readback;
 mod gradient_blend_readback;

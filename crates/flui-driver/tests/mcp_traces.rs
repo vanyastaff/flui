@@ -64,7 +64,7 @@ fn answer(name: &str, _: &Value) -> Reply {
 fn holds_a_recording(window: &str) -> Value {
     json!({
         "window": window, "recordings": [1], "subscriptions": [], "pointers": [], "keys": [],
-        "gesture": false, "input_queued": false, "span": false, "build_status": false,
+        "gesture": false, "input_queued": false, "span": false, "build_status": false, "dialogs": false,
     })
 }
 

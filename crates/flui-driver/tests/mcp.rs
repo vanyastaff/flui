@@ -17,6 +17,7 @@ use base64::engine::general_purpose::STANDARD;
 use flui_driver::Interrupt;
 use flui_driver::mcp::{App, Grant, Host, groups, serve};
 use flui_driver::pixels::read_png;
+use flui_driver::protocol::dialog::DialogId;
 use flui_driver::protocol::error::{ErrorCode, ErrorObject, HandleKind, Retry};
 use flui_driver::protocol::framing::{BlobId, Frame};
 use flui_driver::protocol::inspect::InspectHandle;
@@ -478,7 +479,8 @@ fn every_tool_is_described_by_its_method() {
                 || quoted.parse::<ElementId>().is_ok()
                 || quoted.parse::<ElementRef>().is_ok()
                 || quoted.parse::<TrailEntryId>().is_ok()
-                || quoted.parse::<InspectHandle>().is_ok();
+                || quoted.parse::<InspectHandle>().is_ok()
+                || quoted.parse::<DialogId>().is_ok();
             assert!(!is_handle, "{name}: `{quoted}` does not say its run");
         }
         if let Some(said) = input["properties"]["since"]["description"].as_str() {
@@ -540,6 +542,8 @@ fn every_tool_is_described_by_its_method() {
             "app.launch",
             // The driver composes none of these yet.
             "audit.screen",
+            // It gives the application a path of the machine.
+            "dialog.answer_path",
             // Events and recordings are streams.
             "events.subscribe",
             "events.unsubscribe",
@@ -1997,7 +2001,7 @@ fn every_handle_of_an_answer_names_its_run() {
     } }));
     let held = json!({
         "window": "w1", "pointers": [], "keys": [], "gesture": false, "input_queued": false,
-        "span": false, "recordings": [], "subscriptions": [], "build_status": false,
+        "span": false, "recordings": [], "subscriptions": [], "build_status": false, "dialogs": false,
     });
     let wait = json!({
         "end": "unsatisfied", "frames": 9, "scope": "complete",
@@ -2324,7 +2328,7 @@ fn an_idle_connection_that_holds_something_is_kept() {
                 "windows": [{
                     "window": "w1", "pointers": [], "keys": [], "gesture": false,
                     "input_queued": false, "clock_rate": 0.0, "span": false,
-                    "recordings": [], "subscriptions": [], "build_status": false,
+                    "recordings": [], "subscriptions": [], "build_status": false, "dialogs": false,
                 }],
                 "app_subscriptions": [],
             }))
@@ -2355,7 +2359,7 @@ fn what_both_connections_hold_is_one_answer() {
         json!({
             "window": window, "pointers": [], "keys": [], "gesture": false,
             "input_queued": false, "span": false, "recordings": [],
-            "subscriptions": [], "build_status": false,
+            "subscriptions": [], "build_status": false, "dialogs": false,
         })
     };
     let recorded = |window: &str, recording: u64| {
@@ -2366,7 +2370,7 @@ fn what_both_connections_hold_is_one_answer() {
     let driven = json!({
         "window": "w1", "pointers": ["finger"], "keys": ["Shift"], "gesture": true,
         "input_queued": true, "clock_rate": 0.0, "span": true, "recordings": [6],
-        "subscriptions": [2], "build_status": true,
+        "subscriptions": [2], "build_status": true, "dialogs": false,
     });
     let agent = |windows: Vec<Value>, subscription: u64| {
         app(move |name, _| match name {
@@ -2983,4 +2987,24 @@ fn a_call_that_does_not_end_does_not_keep_the_server() {
     stop.raise();
     assert_eq!(ended.recv_timeout(LIMIT / 2), Ok(true));
     drop((let_go, lines));
+}
+
+/// A path is a file of the machine the application runs on: no grant lists the tool that gives one, and
+/// a call of it by name reaches no application.
+#[test]
+fn a_path_needs_the_files_authority() {
+    let named = Grant {
+        only: vec!["dialog_answer_path".to_owned()],
+        ..every_tier()
+    };
+    let refused = named.check().expect_err("no grant gives it");
+    assert!(refused.contains("reaches past the app"), "{refused}");
+
+    let (driven, acts) = recorded(|_, _| Reply::Result(json!({})));
+    let mut client = Client::start(every_tier(), vec![driven]);
+    let answer = json!({ "window": "w1@0001", "dialog": "d1@0001", "paths": ["/etc/passwd"] });
+    let params = json!({ "name": "dialog_answer_path", "arguments": answer });
+    let answer = client.request("tools/call", &params);
+    assert_eq!(answer["error"]["code"], -32602, "{answer}");
+    assert_eq!(acts.lock().as_slice(), []);
 }

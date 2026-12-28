@@ -33,6 +33,9 @@
 - **Revised:** 2026-11-18 — sections 3 and 9 say where each service went as built (`app_path` to
   `std::env::current_exe`) and that `Task`, `TaskLabel` and `PathPromptOptions` left with the file
   prompts instead of staying as the hosts' marshaling.
+- **Revised:** 2026-12-28 (section 16): a dialog of a driven app is answered as the question of its window
+  ([ADR-0558](ADR-0558-a-windows-dialog-is-a-question-its-development-client-may-answer-in-the-systems-place.md)),
+  not by a provider the driver substitutes.
 - **Supersedes:** [ADR-0082](ADR-0082-platform-api-contract-crate.md) §1 (what the contract crate
   holds), §2 (the crates' names and what the core host keeps), §4 step 2 (callbacks without
   `Send`, jointly with [ADR-0254](ADR-0254-window-contract.md)) and §5's Linux row (winit as the
@@ -766,11 +769,11 @@ secrets in diagnostics) are decided by the records the table cites.
   driver's synthetic input enters the host input path in `flui-runtime` (ADR-0239), which is the
   same `WindowHandler::input` obligation ADR-0254 gives every window, so a driven app and a real
   one share one path.
-- **Scripted providers are reachable from a driven app.** The scripting primitive of ADR-0154 sits
-  behind the contract's `scripted` feature, which `flui-testing` enables. A driven app reaches it
-  once the driver crate turns on `flui-platform/scripted` where it substitutes a dialog's or a
-  permission's answer, so a driver scenario answers it without the OS; `flui-app`'s `driver`
-  feature does not turn it on, since nothing in `flui-app` reads it. The
+- **What a driven app asks of the system is answered through the driver.** A dialog is a question of its window,
+  which the driver reads and answers in the system's place (ADR-0558), so no provider is substituted for it.
+  The scripting primitive of ADR-0154 sits behind the contract's `scripted` feature, which `flui-testing`
+  enables, and answers in a test that composes its own host. A permission's answer is not a question of the
+  window yet; `flui-app`'s `driver` feature does not turn `scripted` on, since nothing in `flui-app` reads it. The
   window double is one: `flui_platform::testing::MockWindow`, the double of the contract crate's
   own trait (ADR-0243), which `flui-testing` no longer re-exports; no crate
   outside the core host and the kits implements `PlatformWindow`. The core host's doubles and

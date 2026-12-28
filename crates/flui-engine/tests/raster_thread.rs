@@ -75,7 +75,7 @@ fn eventually(what: &str, mut ready: impl FnMut() -> bool) {
 }
 
 /// The attach of `slot` as an offscreen target for window `presentation`.
-fn attach_command(slot: SlotId, presentation: usize) -> RasterCommand {
+pub(super) fn attach_command(slot: SlotId, presentation: usize) -> RasterCommand {
     RasterCommand::Attach {
         slot,
         address: PresentationAddress {
@@ -92,10 +92,10 @@ fn attach_command(slot: SlotId, presentation: usize) -> RasterCommand {
 
 /// A slot the thread attached, with what its frames are stamped with.
 #[derive(Clone, Copy)]
-struct Attached {
-    slot: SlotId,
-    address: PresentationAddress,
-    generation: SurfaceGeneration,
+pub(super) struct Attached {
+    pub(super) slot: SlotId,
+    pub(super) address: PresentationAddress,
+    pub(super) generation: SurfaceGeneration,
 }
 
 fn attach(sender: &RasterSender) -> Attached {
@@ -123,11 +123,11 @@ fn attach(sender: &RasterSender) -> Attached {
 }
 
 /// The `n`th epoch after zero.
-fn epoch(n: u64) -> FrameEpoch {
+pub(super) fn epoch(n: u64) -> FrameEpoch {
     (0..n).fold(FrameEpoch::ZERO, |epoch, _| epoch.next())
 }
 
-fn frame(at: Attached, epoch: u64) -> RasterCommand {
+pub(super) fn frame(at: Attached, epoch: u64) -> RasterCommand {
     let frame_epoch = self::epoch(epoch);
     RasterCommand::Frame {
         slot: at.slot,
@@ -1573,7 +1573,7 @@ fn a_scene_dropped_at_the_death_panics_into_its_own_slot() {
 ///
 /// Red-check: have `SharedState::wait_for_step` wait on its condition
 /// variable whatever the platform's wait, and the detach dies `Wedged`; have
-/// `ExecutorHandle::await_stop` wait on the stop channel alone, and the stop
+/// `ExecutorHandle::await_end` wait on the condition variable alone, and the stop
 /// answers `Wedged`.
 #[test]
 fn an_owner_that_waits_through_its_platforms_wait_serves_the_raster_thread() {

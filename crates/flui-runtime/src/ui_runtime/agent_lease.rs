@@ -205,6 +205,8 @@ pub(crate) struct DriverHolds {
     /// A rate of the animation clock other than the presentation's own, which the window runs
     /// at while the lease holds it.
     pub(super) clock: Option<PlaybackRate>,
+    /// Whether it answers the window's dialogs in the system's place (ADR-0558 §2).
+    pub(super) dialogs: bool,
 }
 
 /// A lease taken out of its table, to be released.
@@ -259,6 +261,11 @@ impl Leases {
             .map(|lease| &mut lease.holds)
     }
 
+    /// Whether the driver lease answers the window's dialogs.
+    pub(super) fn answers_dialogs(&self) -> bool {
+        (self.driver.as_ref()).is_some_and(|lease| lease.holds.dialogs)
+    }
+
     /// What every lease holds as an observer would, with its stream.
     pub(super) fn each_observed(&self) -> impl Iterator<Item = (&ObserverHolds, &Arc<LeaseLines>)> {
         self.driver
@@ -300,13 +307,17 @@ impl Leases {
     /// the lease is out of the table. Its held input is the window's input's, added by the
     /// caller.
     fn record_of(&self, id: LeaseId, window: WindowId) -> Option<WindowHolds> {
-        let (observed, clock) =
+        let (observed, clock, dialogs) =
             if let Some(lease) = self.driver.as_ref().filter(|lease| lease.id == id) {
-                let DriverHolds { observed, clock } = &lease.holds;
-                (observed, *clock)
+                let DriverHolds {
+                    observed,
+                    clock,
+                    dialogs,
+                } = &lease.holds;
+                (observed, *clock, *dialogs)
             } else {
                 let lease = self.observers.iter().find(|lease| lease.id == id)?;
-                (&lease.holds, None)
+                (&lease.holds, None, false)
             };
         let ObserverHolds {
             span,
@@ -319,6 +330,7 @@ impl Leases {
         holds.recordings = recordings.iter().map(RecordingHold::number).collect();
         holds.subscriptions = subscriptions.iter().map(Subscriber::number).collect();
         holds.build_status = self.overlay == Some(id);
+        holds.dialogs = dialogs;
         Some(holds)
     }
 
@@ -580,7 +592,8 @@ impl UiRuntime {
 /// input is let go, the latest press first, and the gesture under way, with its queued
 /// injections and the acts asked through it answered `gone`; every request still parked through
 /// the lease (a wait, a layer read) is answered `gone`, and a reading an action of it owes is
-/// answered without it. Then the span; each recording, which on a close is offered its rows and
+/// answered without it; a dialog the lease was to answer is shown by the system. Then the span; each
+/// recording, which on a close is offered its rows and
 /// ends with its `end` row and on a holder's end goes with none, its reader gone with the holder;
 /// on a close `window.closed` in a stream that selects it; each subscription; the stream's end
 /// and its reader's wake; the frame demand the restored rate or the cleared status needs.
@@ -596,19 +609,24 @@ fn release_lease(
     let id = taken.id();
     let clears_overlay =
         UiRuntime::with_leases(state, |leases| leases.clears_overlay(id)).unwrap_or(false);
-    let (end, lines, observed, clock) = match taken {
+    let (end, lines, observed, clock, dialogs) = match taken {
         Taken::Driver(Lease {
             id: _,
             end,
             lines,
-            holds: DriverHolds { observed, clock },
-        }) => (end, lines, observed, Some(clock)),
+            holds:
+                DriverHolds {
+                    observed,
+                    clock,
+                    dialogs,
+                },
+        }) => (end, lines, observed, Some(clock), dialogs),
         Taken::Observer(Lease {
             id: _,
             end,
             lines,
             holds,
-        }) => (end, lines, holds, None),
+        }) => (end, lines, holds, None, false),
     };
     if ending == Ending::Close {
         // The holder may still send its end: it finds the place spent and sends nothing.
@@ -632,6 +650,10 @@ fn release_lease(
             first.absorb(runtime.release_lease_input(state, &EndedLease(id)));
         }
         first.absorb(answer_parked(state, id));
+        if dialogs {
+            // The person answers what the client left: a provider, the application's or the system's, runs.
+            first.contain(|| runtime.hand_dialog_to_system(state));
+        }
     }
     first.retire(span);
     for recording in recordings {
