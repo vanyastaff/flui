@@ -16,6 +16,8 @@ use flui_platform::{
     Cursor, DragDropEvent, InsetCurve, KeyboardPlacement, PlatformInput, SoftKeyboard,
     SystemNotice, SystemPreferences, WindowExecutionState, WindowInsets,
 };
+use flui_runtime::presentation::{PointerResampling, PointerResamplingError};
+use flui_semantics::platform::AccessibilityActionListener;
 use flui_view::CloseReason;
 use flui_view::navigation::{NavigationIntent, NavigationRefused};
 
@@ -269,6 +271,62 @@ where
     pub fn primary_selection(&mut self) -> ScriptedPrimarySelection {
         self.query("platform.primary_selection", |host| {
             host.primary_selection()
+        })
+    }
+
+    /// Whether the window keeps its screen on, as the platform was last told.
+    #[track_caller]
+    pub fn keeps_screen_on(&mut self) -> bool {
+        self.query("platform.keeps_screen_on", |host| {
+            host.window().keeps_screen_on()
+        })
+    }
+
+    /// Hand the window one raw `input` event, as its host does for an event of the system: a key
+    /// with the layout, the locks and the composition state the test gives it, a pointer sample
+    /// at a time of its own. No frame runs and the pointer or key is not let go at the test's
+    /// end. A test of what the user does acts through the [`Tester`]; this is for what those
+    /// verbs cannot say.
+    #[track_caller]
+    pub fn deliver(&mut self, input: PlatformInput) -> &mut Self {
+        self.report("platform.deliver", |host| host.dispatch(input))
+    }
+
+    /// Set how the window's presentation times its pointer moves.
+    ///
+    /// # Errors
+    ///
+    /// [`PointerResamplingError`]: a pointer is down in the window and `policy` is not the one
+    /// it went down under.
+    #[track_caller]
+    pub fn set_pointer_resampling(
+        &mut self,
+        policy: PointerResampling,
+    ) -> Result<(), PointerResamplingError> {
+        self.query("platform.set_pointer_resampling", |host| {
+            host.set_pointer_resampling(host.primary_window(), policy)
+        })
+    }
+
+    /// Where the platform's accessibility adapter sends what assistive technology asks for: any
+    /// thread may call it, also after the window has gone, and the window's next frame applies
+    /// the request. [`Tester::semantics_action`] addresses a node by a find and waits for the
+    /// answer; this is for what an adapter does and that verb cannot, a stale node included.
+    #[track_caller]
+    pub fn accessibility_listener(&mut self) -> AccessibilityActionListener {
+        self.query("platform.accessibility_listener", |host| {
+            host.accessibility_action_listener()
+                .expect("BUG: a window registers its accessibility listener as it opens")
+        })
+    }
+
+    /// Whether the window has told the platform that a text field takes input, which shows a
+    /// phone's keyboard and turns an input method on.
+    #[track_caller]
+    pub fn takes_text(&mut self) -> bool {
+        self.query("platform.takes_text", |host| {
+            let calls = host.window().ime_allowed_calls();
+            calls.is_some_and(|calls| calls.last() == Some(&true))
         })
     }
 

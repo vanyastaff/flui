@@ -382,3 +382,68 @@ fn scenario_tester_composes_commits_and_cancels_ime_text() {
     assert_eq!(controller.text(), "日本");
     t.finish();
 }
+
+/// A window opened under a keyboard is laid out over it from the first frame, its safe area kept.
+#[test]
+fn a_window_opens_under_the_keyboard_it_is_given() {
+    use flui_platform::{KeyboardPlacement, SoftKeyboard};
+
+    let keyboard = SoftKeyboard::try_at_rest(KeyboardPlacement::Docked {
+        inset: EdgeInsets::new(0.0, 0.0, 300.0, 0.0),
+    })
+    .expect("a docked keyboard");
+    let seen = Rc::new(RefCell::new(None));
+    let t = Tester::mount_in(
+        Reader {
+            seen: Rc::clone(&seen),
+        },
+        TestWindow::new(notched_phone()).keyboard(keyboard),
+    );
+    let (media, _) = seen.borrow_mut().take().expect("built");
+    assert_eq!(media.view_insets.bottom, 300.0, "in the first build");
+    assert_eq!(media.view_padding, SAFE_AREA);
+    t.finish();
+}
+
+/// What the system sends and the user's own verbs cannot say reaches a field: assistive
+/// technology's request, a raw key and an input method's commit. The window says that it takes
+/// text once the field has the focus.
+#[test]
+fn a_field_hears_the_systems_own_requests_and_events() {
+    use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState};
+    use flui_platform::{EventTime, ImeEvent, PlatformInput};
+    use flui_testing::a11y::{Action, ActionRequest, NodeId, TreeId};
+    use flui_widgets::{RawTextField, TextEditingController};
+
+    let controller = TextEditingController::new();
+    let mut t = Tester::mount(
+        Semantics::new()
+            .label("Input")
+            .identifier("input")
+            .child(RawTextField::new(controller.clone())),
+    );
+    assert!(!t.platform().takes_text(), "nothing has the focus");
+    let listener = t.platform().accessibility_listener();
+    // Before a request for the field, one for a node that is not there.
+    listener(ActionRequest {
+        action: Action::Focus,
+        target_tree: TreeId::ROOT,
+        target_node: NodeId(u64::MAX),
+        data: None,
+    });
+    t.pump();
+    assert!(!t.platform().takes_text());
+
+    t.tap(&find::id("input"));
+    assert!(t.platform().takes_text(), "the field has the focus");
+    t.platform()
+        .deliver(PlatformInput::Keyboard(KeyEvent::new(
+            KeyState::Down(KeyPress::First),
+            Key::character("a"),
+            Code::KeyA,
+            EventTime::from_nanos(1),
+        )))
+        .deliver(PlatformInput::Ime(ImeEvent::Commit("日".into())));
+    assert_eq!(controller.text(), "a日");
+    t.finish();
+}

@@ -2,7 +2,7 @@
 //! [`Tester`](super::Tester) mounts its view in.
 
 use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets};
-use flui_platform::{InvalidInsets, TargetPlatform, WindowInsets};
+use flui_platform::{InvalidInsets, SoftKeyboard, TargetPlatform, WindowInsets};
 use flui_protocol::geometry::LogicalInsets;
 use flui_protocol::session::Placement;
 use flui_protocol::window::Environment;
@@ -207,6 +207,8 @@ impl Default for WindowSpec {
 #[derive(Clone)]
 pub struct TestWindow {
     spec: WindowSpec,
+    /// The soft keyboard the window opens under ([`TestWindow::keyboard`]).
+    keyboard: SoftKeyboard,
     /// Whether the window plays a browser's page ([`TestWindow::in_browser`]).
     pub(crate) in_browser: bool,
     pub(crate) storage: WindowStorage,
@@ -219,6 +221,7 @@ impl std::fmt::Debug for TestWindow {
         let (overrides, plugins) = self.registrations.counts();
         f.debug_struct("TestWindow")
             .field("spec", &self.spec)
+            .field("keyboard", &self.keyboard)
             .field("in_browser", &self.in_browser)
             .field("storage", &self.storage)
             .field("overrides", &overrides)
@@ -246,6 +249,7 @@ impl TestWindow {
     pub const fn new(spec: WindowSpec) -> Self {
         Self {
             spec,
+            keyboard: WindowInsets::ZERO.keyboard(),
             in_browser: false,
             storage: WindowStorage::Fresh,
             registrations: AppRegistrations::new(),
@@ -260,7 +264,7 @@ impl TestWindow {
         let spec = &self.spec;
         let mut headless = HeadlessWindow::new(spec.width, spec.height)
             .with_scale_factor(spec.scale)
-            .with_insets(spec.insets)
+            .with_insets(spec.insets.with_keyboard(self.keyboard))
             .with_text_input();
         if let Some(platform) = spec.platform {
             headless = headless.with_platform(platform);
@@ -311,6 +315,15 @@ impl TestWindow {
         provider: impl flui_platform::capability::CapabilityProvider<C>,
     ) -> Self {
         self.registrations.capability::<C, _>(provider);
+        self
+    }
+
+    /// Open the window with `keyboard` already up, as a page opened while the user types is:
+    /// the first frame is laid out over it. [`TestPlatform`](super::TestPlatform) moves the
+    /// keyboard of a window that is open.
+    #[must_use]
+    pub const fn keyboard(mut self, keyboard: SoftKeyboard) -> Self {
+        self.keyboard = keyboard;
         self
     }
 

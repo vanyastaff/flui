@@ -31,12 +31,11 @@ use flui_platform::{EventTime, KeyboardPlacement, SoftKeyboard, WindowInsets};
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::input::PointerButton as WireButton;
 use flui_protocol::locator::Locator;
-use flui_protocol::wire::Role as WireRole;
+use flui_protocol::wire::{ActionName, Role as WireRole};
 use flui_testing::a11y::{A11yRect, A11yTree, Action, ActionRequest, Role, TreeId};
 use flui_testing::gesture_alternatives::{
     AlternativesSubject, GestureAlternativesCheck, assert_gesture_alternatives,
 };
-use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::replay::{MouseScript, PointerScript};
 use flui_testing::scenario::tree::nodes_below_window;
 use flui_testing::scenario::{Find, TestWindow, Tester, WindowSpec, find};
@@ -708,13 +707,11 @@ pub(crate) fn the_menu_keeps_its_side_until_its_preferred_side_has_room_to_spare
 
 /// A menu a keyboard pushed over its row stays there, through the rebuilds
 /// each move of the keyboard causes, while under the row has room only just,
-/// and goes back under the row once the room there has some to spare. It
-/// runs on `HeadlessHost`: a scenario `Tester` window cannot move a keyboard.
+/// and goes back under the row once the room there has some to spare.
 ///
 /// Red-check: give each build of the menu a new memory (it goes back under
 /// the row at the first lowering of the keyboard).
 pub(crate) fn the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes() {
-    const FRAME: Duration = Duration::from_millis(16);
     let docked = |bottom: f64| {
         WindowInsets::ZERO.with_keyboard(
             SoftKeyboard::try_at_rest(KeyboardPlacement::Docked {
@@ -723,37 +720,16 @@ pub(crate) fn the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes() {
             .expect("a docked keyboard"),
         )
     };
-    let settle = |host: &mut HeadlessHost| {
-        host.pump_until_settled(FRAME, 32)
-            .expect("the menu settles");
-    };
     let height = menu_height();
     let row_top = (height + 20.0).round();
     let row_bottom = row_top + ROW.1;
     let window = (2.0 * height + 200.0).ceil() as u32;
-    let shown = SharedSignal::new(true);
-    let (view, _log) = Scene::new().row_at(0.0, row_top).view(&shown);
-    let mut host = HeadlessHost::new(HeadlessWindow::new(400, window));
-    host.enable_semantics();
-    host.attach(&view).expect("a fresh host has no root yet");
-    settle(&mut host);
-    let row = host
-        .published_a11y_tree(host.primary_window())
-        .expect("semantics are on")
-        .nodes()
-        .find(|node| node.supports_action(Action::ShowContextMenu))
-        .expect("the row offers ShowContextMenu")
-        .id();
-    let listener = host
-        .accessibility_action_listener()
-        .expect("the window takes assistive technology's actions");
-    listener(ActionRequest {
-        action: Action::ShowContextMenu,
-        target_tree: TreeId::ROOT,
-        target_node: row,
-        data: None,
-    });
-    settle(&mut host);
+    let mut live = Scene::new()
+        .row_at(0.0, row_top)
+        .live_in(WindowSpec::new(400, window));
+    let row = Find::from_locator(Locator::role(WireRole::Group).name("Alice"));
+    live.t.semantics_action(&row, ActionName::ShowContextMenu);
+    live.settle();
     // Under the row the room is the menu's height and 130, then less 10,
     // plus 10 and plus 30.
     for (keyboard, over, what) in [
@@ -771,24 +747,22 @@ pub(crate) fn the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes() {
         ),
     ] {
         if let Some(keyboard) = keyboard {
-            host.set_window_insets(host.primary_window(), docked(keyboard));
-            settle(&mut host);
+            live.t.platform().set_window_insets(docked(keyboard));
+            live.settle();
         }
-        let tree = host
-            .published_a11y_tree(host.primary_window())
-            .expect("semantics are on");
-        let menu = tree
-            .find(Role::Menu)
-            .unwrap_or_else(|error| panic!("{what}: the menu stays open: {error}"));
-        let menu = tree.window_bounds(&menu).expect("the menu has bounds");
+        let Some(menu) = live.menu() else {
+            panic!("{what}: the menu closed");
+        };
         let (edge, expected) = if over {
-            (menu.y1, row_top)
+            (menu.y + menu.height, row_top)
         } else {
-            (menu.y0, row_bottom)
+            (menu.y, row_bottom)
         };
         assert!((edge - expected).abs() < 0.5, "{what}: {menu:?}");
     }
+    live.t.finish();
 }
+
 /// Assistive technology's `ShowContextMenu`, which carries no position,
 /// opens the menu below the row from its leading edge, mirrored
 /// right-to-left. It stays on the widget harness: the tester has no verb that

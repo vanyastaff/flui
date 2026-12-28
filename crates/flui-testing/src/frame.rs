@@ -39,7 +39,7 @@ use std::panic::Location;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::Matrix4;
-use flui_layer::TrackTime;
+use flui_layer::{SceneBackground, TrackTime};
 use flui_painting::paint::ImageFilter;
 use flui_protocol::locator::Match;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner, SemanticsAssembly};
@@ -231,6 +231,13 @@ where
     #[must_use]
     pub fn shown_at(&self) -> Option<TrackTime> {
         self.tester.connection().host()?.shown_at()
+    }
+
+    /// What the frame clears the window to before it draws; `None` before a frame was submitted.
+    #[must_use]
+    pub fn background(&self) -> Option<SceneBackground> {
+        let version = self.tester.connection().host()?.sink().version()?;
+        Some(version.background())
     }
 
     /// Every draw command of the scene the window presented last, in paint order, each placed in
