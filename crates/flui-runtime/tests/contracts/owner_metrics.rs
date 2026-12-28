@@ -1432,7 +1432,7 @@ fn regional_formats_reach_media_query() {
     let formats = RegionalFormats::default()
         .with_first_weekday(Weekday::Monday)
         .with_hour_cycle(HourCycle::H23);
-    let with_formats = SystemPreferences::default().with_regional(formats.clone());
+    let with_formats = SystemPreferences::default().with_regional(formats);
     owner
         .update_preferences(with_formats.clone(), &effects)
         .expect("publish regional formats");
