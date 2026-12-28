@@ -238,7 +238,11 @@ fn metrics_around(
     let mut asked = layout.clone();
     let mut aligned = |align: VerticalAlign| -> SmallVec<[Option<LineBox>; 4]> {
         for &(index, _) in around {
-            asked.edit_inline_box(index, |set| set.vertical_align = align);
+            asked.edit_inline_box(index, |set| {
+                // Of no height: its own would round the metrics off as it is taken out of them.
+                (set.height, set.baseline) = (0.0, None);
+                set.vertical_align = align;
+            });
         }
         let mut reaches = SmallVec::from_elem(None, around.len());
         for (index, reach) in placed_boxes(&asked) {
