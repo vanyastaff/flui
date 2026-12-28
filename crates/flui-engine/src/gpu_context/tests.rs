@@ -1125,6 +1125,124 @@ fn each_slot_draws_its_own_textures_under_the_same_id_across_a_rebuild() {
     );
 }
 
+/// A slot attached to draw the textures of another, as a popup's is, draws the images sent to that
+/// one: in the turn that brings them, though its index is the lower, and on a rebuilt
+/// device. Its detach leaves them where they are, and the other's
+/// takes them.
+///
+/// Red-check: serve the slots in the order of their indices and the first draw finds no image; keep
+/// `SlotTable::texture_owner` out of `lend_textures` and no draw does.
+#[test]
+fn a_slot_draws_the_textures_of_another() {
+    use flui_foundation::ManualClock;
+    use flui_layer::TextureRegistry;
+    use flui_painting::paint::Image;
+
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+    let Some(context) = context_or_skip() else {
+        return;
+    };
+    let (mut executor, sender) =
+        RasterExecutor::new(context, std::rc::Rc::new(ManualClock::new()), || {}, || {});
+    let address = PresentationAddress {
+        ui_runtime_id: UiRuntimeId::new(1),
+        presentation_id: PresentationId::new(1),
+    };
+    let [popup, window] = [(); 2].map(|()| sender.mint_slot().expect("a slot id is left"));
+    assert!(popup.index() < window.index());
+    for (slot, config) in [
+        (window, SlotConfig::new()),
+        (popup, SlotConfig::new().textures_of(window)),
+    ] {
+        let _receipt = sender
+            .send(RasterCommand::Attach {
+                slot,
+                address,
+                target: SlotTarget::Offscreen {
+                    size: DeviceSize::new(8, 8),
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                },
+                config,
+            })
+            .expect("the attach is accepted");
+    }
+    let registry = TextureRegistry::new(std::sync::Arc::new(|| {}));
+    let texture = registry.register().expect("an id is left");
+    let send = |slot, updates| {
+        let generation = sender
+            .slot_status(slot)
+            .expect("the owner holds the slot")
+            .required_generation;
+        let scene = texture_scene(texture.id(), 8.0);
+        let RasterCommand::Frame { slot, snapshot } = frame(slot, address, generation, scene)
+        else {
+            unreachable!("BUG: `frame` makes a frame command");
+        };
+        sender
+            .send(RasterCommand::Frame {
+                slot,
+                snapshot: snapshot.textures(updates),
+            })
+            .expect("the frame is accepted");
+    };
+    let first_pixel = |executor: &RasterExecutor<GpuContext>, slot| {
+        let pixels = (executor.backend().read_slot(slot)).expect("the slot reads back");
+        [pixels[0], pixels[1], pixels[2], pixels[3]]
+    };
+    let draw = |executor: &mut RasterExecutor<GpuContext>, slots: &[SlotId]| {
+        send(slots[0], registry.take_updates());
+        for slot in &slots[1..] {
+            send(*slot, flui_layer::TextureUpdates::default());
+        }
+        let _ = executor.step();
+        (slots.iter())
+            .map(|slot| {
+                let mut settled = Vec::new();
+                sender.drain_outcomes(*slot, &mut settled);
+                let last = settled.last().expect("the frame settles");
+                (last.status, first_pixel(executor, *slot))
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let shown = |color| (FrameStatus::Presented, color);
+    for color in [RED, BLUE] {
+        texture.submit_frame(Image::from_rgba8(2, 2, color.repeat(4)));
+        assert_eq!(
+            draw(&mut executor, &[window, popup]),
+            [shown(color), shown(color)]
+        );
+    }
+
+    executor.backend().lose_device();
+    let _ = executor.step();
+    executor.backend_mut().await_device_request();
+    let _ = draw(&mut executor, &[window, popup]);
+    assert_eq!(executor.backend().builds().devices, 2);
+    assert_eq!(
+        draw(&mut executor, &[popup]),
+        [shown(BLUE)],
+        "the new device"
+    );
+
+    let detach = |executor: &mut RasterExecutor<GpuContext>, slot| {
+        let _receipt = sender
+            .send(RasterCommand::Detach { slot })
+            .expect("the detach is accepted");
+        let _ = executor.step();
+        let kept = crate::executor::RasterBackend::kept_textures(executor.backend(), window);
+        kept.frames.len()
+    };
+    assert_eq!(
+        detach(&mut executor, popup),
+        1,
+        "the window keeps its image"
+    );
+    assert_eq!(draw(&mut executor, &[window]), [shown(BLUE)]);
+    assert_eq!(detach(&mut executor, window), 0);
+}
+
 /// A frame that unwinds while it holds a slot's lent textures, outside
 /// the contained draw (building the window blit, say), drops them with
 /// the painter: the slot's next frame uploads its kept images again

@@ -93,6 +93,9 @@ impl RasterHost {
             );
             damage = slot.base.thresholded(damage.union(users), key.size);
         }
+        if !updates.is_empty() {
+            Self::renew_popups(&mut placed.popups, address, &publication.scene, &updates);
+        }
         Self::keep_popup_scene(
             slot,
             super::popup_slots::PopupScene {
