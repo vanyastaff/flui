@@ -33,6 +33,24 @@ pub enum AnchoredText {
     Caret(TextPosition),
 }
 
+impl AnchoredText {
+    /// The place at the offsets `map` gives for its own, asked for the start of a range first: the same
+    /// place in a text shown for this one, as a mask is.
+    #[must_use]
+    pub fn map_offsets(&self, mut map: impl FnMut(usize) -> usize) -> Self {
+        match self {
+            Self::Range(range) => {
+                let start = map(range.start);
+                Self::Range(start..map(range.end))
+            }
+            Self::Caret(position) => Self::Caret(TextPosition {
+                offset: map(position.offset),
+                ..*position
+            }),
+        }
+    }
+}
+
 /// A place in a text, and the link the text publishes it under.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextLeader {
@@ -202,7 +220,7 @@ fn measure(text: &impl LaidOutText, place: &AnchoredText) -> Option<(Rect, Leade
                         Some(shown) => part.rect.intersect(&shown)?,
                         None => part.rect,
                     };
-                    (rect.width().min(rect.height()) > ROUNDING)
+                    (rect.width() > ROUNDING && rect.height() > ROUNDING)
                         .then(|| TextBox::new(rect, part.direction))
                 })
                 .collect();

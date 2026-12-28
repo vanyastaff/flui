@@ -9,6 +9,7 @@ use flui_foundation::TextDirection;
 use flui_interaction::focus::FocusNode;
 use flui_interaction::pointer::PressProbe;
 use flui_objects::{AnchoredText, FieldLines, RenderEditable, TextLeader};
+use flui_painting::text_boundaries::grapheme_floor;
 use flui_painting::{
     styling::Color,
     typography::{TextAlign, TextPosition, TextStyle},
@@ -57,6 +58,8 @@ pub(super) struct EditableTextRenderView {
     /// The links shown touch handles follow the start (or the caret) and
     /// the end under.
     pub(super) handle_links: HandleEnds,
+    /// The places the field anchors, in the same space as `text`.
+    pub(super) anchored: Vec<TextLeader>,
     /// Where the field's store finds the probe of the window's pointer
     /// targets: set from the render-object context on every build and
     /// update, so it follows the UI runtime the field is mounted in.
@@ -71,6 +74,8 @@ pub(super) struct FieldMount {
     pub(super) press_probe: Rc<RefCell<Option<PressProbe>>>,
     pub(super) lines: FieldLines,
     pub(super) scroll: ScrollPosition,
+    /// The places the field anchors, in bytes of the controller's text.
+    pub(super) anchored: Vec<TextLeader>,
     /// Whether a field that takes input scrolls to its caret.
     pub(super) reveals_caret: bool,
 }
@@ -93,13 +98,14 @@ impl EditableTextRenderView {
             .with_selection(self.selection.clone())
             .with_selection_color(self.selection_color)
             .with_composing_range(self.composing_range.clone());
-        let _ = editable.set_leaders(&self.handle_leaders());
+        let _ = editable.set_leaders(&self.leaders());
         editable
     }
 
-    /// The caret under the start's link while the selection is collapsed, else both its ends.
-    fn handle_leaders(&self) -> SmallVec<[TextLeader; 2]> {
-        match &self.selection {
+    /// The caret under the start's link while the selection is collapsed, else both its ends; then
+    /// the anchored places.
+    fn leaders(&self) -> SmallVec<[TextLeader; 2]> {
+        let mut leaders = match &self.selection {
             Some(range) if !range.is_empty() => handle_leaders(range, self.handle_links),
             _ => self
                 .handle_links
@@ -107,7 +113,9 @@ impl EditableTextRenderView {
                 .map(|link| TextLeader::new(link, AnchoredText::Caret(self.caret)))
                 .into_iter()
                 .collect(),
-        }
+        };
+        leaders.extend(self.anchored.iter().cloned());
+        leaders
     }
 }
 
@@ -143,7 +151,7 @@ impl RenderView for EditableTextRenderView {
         impact |= render_object.set_selection(self.selection.clone());
         impact |= render_object.set_selection_color(self.selection_color);
         impact |= render_object.set_composing_range(self.composing_range.clone());
-        impact |= render_object.set_leaders(&self.handle_leaders());
+        impact |= render_object.set_leaders(&self.leaders());
         impact
     }
 }
@@ -206,16 +214,32 @@ pub(super) fn build_field_view(
     // with, is what keeps the two from being masked in different places.
     let source = controller.shared_text();
     let source_selection = controller.selection();
+    let mut anchored = mount.anchored;
     let (text, caret, selection) = if appearance.obscure_text {
-        // Caret and both selection ends mapped in the one walk the mask needs
-        // anyway, and by the one rule — see `obscure`.
-        let mut offsets = [
+        // Caret, both selection ends and the anchored places mapped in the one walk the mask
+        // needs anyway, and by the one rule (see `obscure`).
+        let mut offsets = vec![
             controller.caret_byte_offset(),
             source_selection.start,
             source_selection.end,
         ];
+        for leader in &anchored {
+            let _ = leader.place.map_offsets(|offset| {
+                offsets.push(grapheme_floor(&source, offset));
+                offset
+            });
+        }
         let masked = obscure(&source, &mut offsets, appearance.obscuring_character);
-        let [caret, start, end] = offsets;
+        let mut mapped = offsets.into_iter();
+        let mut next = || {
+            mapped
+                .next()
+                .expect("BUG: `obscure` maps each offset it is given")
+        };
+        let (caret, start, end) = (next(), next(), next());
+        for leader in &mut anchored {
+            leader.place = leader.place.map_offsets(|_| next());
+        }
         (masked.into(), TextPosition::downstream(caret), start..end)
     } else {
         (source, controller.caret_position(), source_selection)
@@ -334,6 +358,7 @@ pub(super) fn build_field_view(
             text_style: appearance.text_style.clone().unwrap_or_default(),
             text_align: appearance.text_align,
             handle_links: handles.published_links(),
+            anchored,
             press_probe: mount.press_probe,
         },
     );

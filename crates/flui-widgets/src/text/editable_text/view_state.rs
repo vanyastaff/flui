@@ -310,6 +310,7 @@ impl ViewState<EditableText> for EditableTextState {
 
     fn did_update_view(&mut self, _old_view: &EditableText, new_view: &EditableText) {
         self.accepts_semantics_actions.set(new_view.enabled);
+        self.claims.follow(&new_view.anchors);
         // A disabled field shows no handles and finishes no long press, and a
         // replaced controller's selection is not the one shown handles were
         // for.
@@ -640,6 +641,7 @@ impl ViewState<EditableText> for EditableTextState {
         };
         (self.touch_handles).menu_configured(ctx, &menu, chain, &origin);
         let touch_handles = Rc::clone(&self.touch_handles);
+        let anchored: Vec<_> = self.claims.leaders(&view.anchors).collect();
 
         // While the platform draws the selection UI, its gestures place the
         // caret and make the selection inside the field: the field's own
@@ -669,6 +671,7 @@ impl ViewState<EditableText> for EditableTextState {
                                 lines,
                                 scroll: scroll.clone(),
                                 reveals_caret: reveals_caret.get(),
+                                anchored: anchored.clone(),
                             },
                             &semantics_actions,
                             &touch_handles,
@@ -706,6 +709,7 @@ impl ViewState<EditableText> for EditableTextState {
         // reaches the presentation): every later step still runs, and the
         // first failure is resumed once dispose is complete.
         let mut calls = OwnerCalls::new();
+        calls.run(|| self.claims.withdraw());
         // No edit from here on reaches the owner: the field is going away
         // (ADR-0142 item 4).
         self.reports_edits.set(false);
