@@ -575,6 +575,12 @@ impl RetainedCapture {
         self.painter.edge_policy_mut()
     }
 
+    /// As [`FramePainter::memory_mut`].
+    #[cfg(feature = "testing")]
+    pub(crate) fn memory_mut(&mut self) -> &mut crate::resources::memory::MemoryLedger {
+        self.painter.memory_mut()
+    }
+
     /// As [`FrameProtocol::pin_region_shape`](FrameProtocol::pin_region_shape).
     pub(crate) fn pin_region_shape(&mut self, shape: Option<RegionShape>) {
         self.frame.pin_region_shape(shape);

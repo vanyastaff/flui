@@ -358,6 +358,46 @@ fn the_last_capabilities_heard_are_the_current_ones() {
     assert_eq!(told.last(), Some(&delivery.input_capabilities()));
 }
 
+/// What a host does to what the handler holds waits for the method that runs, and is heard after it;
+/// outside of one, and once the window closed, it runs at once.
+fn the_work_of_a_host_waits_for_the_running_method() {
+    let (delivery, handler) = window();
+    let done = Rc::new(Cell::new(0));
+    let work = {
+        let (delivery, done) = (Rc::downgrade(&delivery), Rc::clone(&done));
+        move || {
+            let done = Rc::clone(&done);
+            let told = Weak::clone(&delivery);
+            let work = move || {
+                done.set(done.get() + 1);
+                let delivery = told.upgrade().expect("live delivery");
+                delivery.dispatch_state_changed();
+            };
+            let delivery = delivery.upgrade().expect("live delivery");
+            delivery.between_methods(work);
+        }
+    };
+    let (nested, seen) = (work.clone(), Rc::clone(&done));
+    handler.react_to_input(move |event| {
+        if matches!(event, PlatformInput::Ime(_)) {
+            nested();
+            assert_eq!(seen.get(), 0, "it waits for the handler");
+        }
+        DispatchEventResult::default()
+    });
+    delivery.dispatch_input(ime());
+    assert_eq!(done.get(), 1);
+    assert_eq!(
+        handler.take_calls(),
+        [snapshot(), input(), HandlerCall::StateChanged]
+    );
+    work();
+    assert_eq!(done.get(), 2);
+    delivery.dispatch_close();
+    work();
+    assert_eq!(done.get(), 3, "a closed window's popups go too");
+}
+
 /// Each method of the handler raises a delivery of every kind from inside
 /// itself: none runs inside it, each runs after it returns, in the order
 /// raised; a nested input is answered with its deferred form, a key with the
@@ -1077,6 +1117,10 @@ fn window_handler_obligation_table() {
         (
             "the last capabilities heard are the current ones",
             the_last_capabilities_heard_are_the_current_ones,
+        ),
+        (
+            "the work of a host waits for the running method",
+            the_work_of_a_host_waits_for_the_running_method,
         ),
         (
             "a delivery raised inside a method waits for it",

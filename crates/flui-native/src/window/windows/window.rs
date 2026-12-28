@@ -230,7 +230,7 @@ pub(crate) const fn window_capabilities(
     capabilities.requests_attention = Native;
     capabilities.excludes_from_capture = Native;
     capabilities.keeps_screen_on = Native;
-    capabilities.popups = Absent(CapabilityAbsence::NOT_YET_ON_THIS_HOST);
+    capabilities.popups = Native;
     capabilities.cursor_image = Availability::Native;
     // From the frame statistics of the swap chain the renderer presents
     // through, which it hands the surface target before each present.
@@ -609,9 +609,16 @@ impl WindowsWindow {
                 window_state: Rc::downgrade(&state),
                 snapshot: Arc::clone(&snapshot),
                 exit_policy,
-                queue,
+                queue: queue.clone(),
                 deliveries,
                 covering_post,
+                popups: super::popups::Popups::default(),
+                popup_post: super::proc::WindowPost::new(
+                    hwnd,
+                    identity,
+                    super::popups::SETTLE_POPUPS,
+                    queue,
+                ),
                 timed_frame: std::cell::RefCell::default(),
                 in_ole_drag: std::cell::Cell::new(false),
                 frame_post: frame_post.clone(),
@@ -1736,6 +1743,13 @@ impl PlatformWindow for WindowsWindow {
                 })
                 .ok_or(ApplyError::Closed)?
                 .map_err(ApplyError::Platform);
+            }
+            // The snapshot says nothing of a popup.
+            WindowCommand::Popup(command) => {
+                return super::proc::with_window_context(self.hwnd, "popup", |ctx| {
+                    ctx.ask_popup(self.hwnd, command);
+                })
+                .ok_or(ApplyError::Closed);
             }
             other => return Err(crate::window::state::not_carried_out(&other)),
         }

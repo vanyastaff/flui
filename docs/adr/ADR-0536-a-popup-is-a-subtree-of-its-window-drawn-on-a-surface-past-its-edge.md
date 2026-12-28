@@ -26,7 +26,7 @@ A menu (`MenuAnchor`) and a context menu (`ContextMenuArea`) are pages of a `Pop
 their window's overlay, placed by `flui_widgets::overlay::AnchoredLayout` over `PopupPlacement` against
 the overlay less the keyboard and the safe area (`PlacementArea::of`). A menu opened near the window's
 edge is moved inside it, shrunk or laid over its anchor, where every desktop toolkit shows it past the
-edge ([gaps](../gaps.md#custom-title-bars-are-unrun-with-a-real-pointer-and-popups-leave-their-window-on-linux-alone)).
+edge ([gaps](../gaps.md#custom-title-bars-are-unrun-with-a-real-pointer-and-popups-stay-in-their-window-on-macos)).
 
 Each desktop has a surface for this, and each differs in who places it, how it is dismissed and where its
 keys go:
@@ -160,7 +160,9 @@ hands placement to the system.
    surface to the renderer as it hands a window's, and destroys the native surface only after the slot
    released it, or at once on `popup_done`, which the protocol asks for, the slot then losing its surface
    as a window's does. The surface is transparent and larger than the page by the shadow it casts; its
-   input region is the page. This pipeline cannot show a popup without these rules, which is why this
+   input region is the page, but for Win32, which lets a press through to windows of the application alone:
+   elsewhere the room for the shadow takes it, as a press outside. This pipeline cannot show a popup
+   without these rules, which is why this
    record touches it while ADR-0304, ADR-0305 and ADR-0306 have gap entries.
 6. **A popup is an input surface of its window, named by its `PopupId`: `InputSurface::Popup` (ADR-0207
    §5).** It shows the page's subtree from the frame that commits the page to the one that commits a tree
@@ -341,6 +343,7 @@ hands placement to the system.
   `the_press_that_closed_an_x11_menu_opens_the_next`, `the_hover_follows_a_press_across_an_x11_menu`,
   `a_drag_begun_under_an_x11_menu_drops` and
   `a_press_on_the_shadow_of_an_x11_popup_falls_through` under Xvfb and openbox.
+- `win32_popups` on Windows (nightly), type-checked elsewhere.
 - Owed on devices: Win32 and AppKit popups past the edge, across two monitors of different scales, the
   outside press, Narrator and VoiceOver exploring a menu by point.
 
