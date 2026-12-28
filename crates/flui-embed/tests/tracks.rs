@@ -109,7 +109,7 @@ fn tap(app: &mut Application, x: f64) {
 /// Each turn has a frame of the same scene at the turn's time until one shows the tracks at rest;
 /// then the scene is drawn once more without them, and the loop sleeps.
 #[test]
-fn a_track_has_a_frame_each_turn_until_it_rests() {
+fn a_track_runs_to_rest_and_the_turns_stop() {
     let (mut app, slider, first) = sliding();
     let builds = slider.builds.get();
     let rests = first
@@ -147,7 +147,7 @@ fn a_track_has_a_frame_each_turn_until_it_rests() {
 /// The frame that shows the tracks at rest is the last there is for them, so one that is dropped is
 /// offered again, and one that is held is waited for without a turn.
 #[test]
-fn the_frame_at_rest_is_offered_until_it_is_drawn() {
+fn a_dropped_last_frame_of_a_track_is_drawn_again_at_rest() {
     let (mut app, _slider, first) = sliding();
     for dropped in 0..3 {
         let turn = app.turn_after(WIDENS);
