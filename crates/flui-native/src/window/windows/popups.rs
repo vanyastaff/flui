@@ -26,18 +26,21 @@ use windows::Win32::{
     Foundation::{
         ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
     },
-    Graphics::Gdi::{ClientToScreen, HBRUSH, PtInRect, ScreenToClient},
-    System::LibraryLoader::GetModuleHandleW,
+    Graphics::{
+        Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
+        Gdi::{ClientToScreen, HBRUSH, PtInRect, ScreenToClient},
+    },
+    System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
     UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, GW_OWNER, GWL_EXSTYLE, GWLP_HWNDPARENT,
-        GetWindow, GetWindowLongPtrW, GetWindowRect, HCURSOR, HICON, HTCLIENT, HTTRANSPARENT,
-        IsWindowVisible, MA_NOACTIVATE, OBJID_CLIENT, PA_NOACTIVATE, RegisterClassW, SW_HIDE,
-        SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetWindowLongPtrW,
-        SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WM_APP, WM_DESTROY, WM_DPICHANGED,
-        WM_ERASEBKGND, WM_GETOBJECT, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEACTIVATE,
-        WM_NCHITTEST, WM_POINTERACTIVATE, WM_POINTERDOWN, WM_RBUTTONDOWN, WM_SETCURSOR,
-        WM_XBUTTONDOWN, WNDCLASS_STYLES, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDNEXT, GW_OWNER, GWL_EXSTYLE,
+        GWLP_HWNDPARENT, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+        HCURSOR, HICON, HTCLIENT, HTTRANSPARENT, IsWindowVisible, MA_NOACTIVATE, OBJID_CLIENT,
+        PA_NOACTIVATE, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER,
+        SendMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WM_APP,
+        WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETOBJECT, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
+        WM_MOUSEACTIVATE, WM_NCHITTEST, WM_POINTERACTIVATE, WM_POINTERDOWN, WM_RBUTTONDOWN,
+        WM_SETCURSOR, WM_XBUTTONDOWN, WNDCLASS_STYLES, WNDCLASSW, WS_EX_NOACTIVATE,
+        WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     },
 };
 use windows::core::{PCWSTR, w};
@@ -56,6 +59,10 @@ pub(crate) const SETTLE_POPUPS: u32 = WM_APP + 7;
 
 /// The class of every popup's window, whose procedure is [`popup_proc`].
 const POPUP_CLASS_NAME: PCWSTR = w!("FluiPopupClass");
+
+/// How far down the desktop's windows a press on a shadow looks for the one under it: their order may
+/// change meanwhile, which could lead in a circle.
+const MOST_WINDOWS: usize = 1024;
 
 pub(crate) type Popups = popups::Popups<Rc<PopupWindow>>;
 
@@ -135,7 +142,7 @@ impl WindowContext {
     ) -> Option<LRESULT> {
         let (id, popup) = self.popups.find(|popup| popup.hwnd == hwnd)?;
         match msg {
-            WM_NCHITTEST => Some(popup.hit_test(&self.window_handles(), screen_point(lparam))),
+            WM_NCHITTEST => Some(popup.hit_test(screen_point(lparam))),
             WM_SETCURSOR if (lparam.0 as u32 & 0xffff) == HTCLIENT => {
                 self.show_cursor().then_some(LRESULT(1))
             }
@@ -396,25 +403,15 @@ impl PopupWindow {
 
     /// What `at` on the screen is on: the page, or the room for its shadow, where a press goes on
     /// to the window under it. The system looks for that one among the windows of the thread alone,
-    /// so where none of `windows` is, the popup takes the press itself
-    /// ([`Self::press_off_the_page`]).
-    fn hit_test(&self, windows: &[HWND], at: POINT) -> LRESULT {
-        let over_window = windows.iter().any(|&window| {
-            let mut under = RECT::default();
-            // SAFETY: `under` is a live, writable local, read once the call filled it; a stale handle
-            // fails the calls.
-            unsafe {
-                IsWindowVisible(window).as_bool()
-                    && GetWindowRect(window, &raw mut under).is_ok()
-                    && PtInRect(&raw const under, at).as_bool()
-            }
-        });
+    /// past any other, so where one of another application is next under it the popup takes the press
+    /// itself ([`Self::press_off_the_page`]).
+    fn hit_test(&self, at: POINT) -> LRESULT {
         let Placed { surface, page } = self.placed.get();
         let on_surface = POINT {
             x: at.x.saturating_sub(surface.origin.x),
             y: at.y.saturating_sub(surface.origin.y),
         };
-        if holds(page, on_surface) || !over_window {
+        if holds(page, on_surface) || !of_this_thread(self.hwnd, at) {
             LRESULT(HTCLIENT as isize)
         } else {
             LRESULT(HTTRANSPARENT as isize)
@@ -433,6 +430,43 @@ impl PopupWindow {
             _ => return false,
         }
         !holds(self.placed.get().page, at)
+    }
+}
+
+/// Whether the window the user sees at `at` under `above` is of this thread.
+fn of_this_thread(above: HWND, at: POINT) -> bool {
+    // SAFETY: plain queries of windows any program may have; a handle gone meanwhile fails them.
+    let mut under = std::iter::successors(Some(above), |&window| unsafe {
+        GetWindow(window, GW_HWNDNEXT).ok()
+    })
+    .skip(1)
+    .take(MOST_WINDOWS);
+    under
+        .find(|&window| is_seen(window, at))
+        .is_some_and(|window| {
+            // SAFETY: as above; no process id is asked for.
+            unsafe { GetWindowThreadProcessId(window, None) == GetCurrentThreadId() }
+        })
+}
+
+/// Whether `window` shows at `at` and takes the pointer there.
+fn is_seen(window: HWND, at: POINT) -> bool {
+    let mut area = RECT::default();
+    let mut cloaked = 0_u32;
+    // SAFETY: `area` and `cloaked` are live, writable locals of the sizes the calls are given; a stale
+    // handle fails them.
+    unsafe {
+        let _shown_where_unanswered = DwmGetWindowAttribute(
+            window,
+            DWMWA_CLOAKED,
+            (&raw mut cloaked).cast(),
+            size_of::<u32>() as u32,
+        );
+        cloaked == 0
+            && IsWindowVisible(window).as_bool()
+            && GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 == 0
+            && GetWindowRect(window, &raw mut area).is_ok()
+            && PtInRect(&raw const area, at).as_bool()
     }
 }
 

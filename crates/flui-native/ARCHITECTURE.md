@@ -5568,9 +5568,9 @@ that places popups itself shares (`window::popups`).
   pointer, whatever window the system sent it to.
 - **The room for a shadow is seen through.** The popup has no redirection bitmap, and its swap chains
   go on a `DirectComposition` tree. `WM_NCHITTEST` lets a press on that room through to the window
-  under it (`HTTRANSPARENT` reaches windows of the same thread alone); where no window of the
-  application is under it the popup takes the press itself, as one outside, and what is there does not
-  hear that press.
+  under it (`HTTRANSPARENT` reaches windows of the same thread alone, past any other); where one of
+  another application is next under it the popup takes the press itself, as one outside, and what is
+  there does not hear that press.
 - **A screen reader finds the page in the window's tree:** the popup hands `WM_GETOBJECT` to its window.
 - **The popup's window is destroyed with no method of the handler running**, since a renderer that draws
   inside one lets go of the surface only as the method returns.

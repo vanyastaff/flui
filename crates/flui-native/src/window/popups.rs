@@ -429,5 +429,6 @@ fn take(host: &impl PopupHost, id: PopupId, failure: &mut FirstPanic) {
         let release = PopupSurfaceChange::Release;
         failure.contain(|| host.delivery().dispatch_popup_surface(id, release));
     }
-    host.release_popup(taken.native);
+    // What the handler was still to hear may run here.
+    failure.contain(|| host.release_popup(taken.native));
 }
