@@ -121,9 +121,8 @@ fn rect_stroke_ink(rect: Rect<f64>, paint: &Paint) -> Result<(RRect, RRect), Not
         return Err(NotSnapped::Thin);
     }
     if paint.dash_pattern.is_some()
-        || paint.stroke_join == flui_painting::paint::StrokeJoin::Bevel
-        || (paint.stroke_join == flui_painting::paint::StrokeJoin::Miter
-            && paint.stroke_miter_limit < std::f64::consts::SQRT_2)
+        || !(paint.stroke_join == flui_painting::paint::StrokeJoin::Round
+            || super::bands::miters_square_corners(paint))
         || !(rect.width() > width && rect.height() > width)
     {
         return Err(NotSnapped::Shape);
@@ -446,6 +445,12 @@ impl DrawBatcher {
                 )
             {
                 return;
+            }
+            if let Some((outer, inner)) = super::bands::mitred_stroke_ring(&rrect, paint) {
+                let placed = state.fit_ring(outer.rect, inner.rect);
+                if Self::try_record_elliptical_ring(target, state, (outer, inner), placed, paint) {
+                    return;
+                }
             }
             if let Some(width) = super::bands::contour_stroke_width(&rrect, paint)
                 && Self::try_record_elliptical_stroke(target, state, &rrect, width, paint)

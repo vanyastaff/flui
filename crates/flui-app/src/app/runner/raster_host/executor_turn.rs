@@ -326,8 +326,7 @@ impl RasterHost {
 
     /// The panics of `address`'s frames since the last ones were taken: the first that failed a
     /// frame or a command of the window's, and the first that a frame shown all the same left a
-    /// display list or an effect layer out for (ADR-0540 §5). The second comes from the executor
-    /// as a bare payload, so it names no line (ADR-0537, `docs/gaps.md`).
+    /// display list or an effect layer out for (ADR-0540 §5).
     pub(super) fn take_frame_panics(
         &mut self,
         address: PresentationAddress,
@@ -343,8 +342,8 @@ impl RasterHost {
         // Taken whether or not the window left one out itself, whose panic is the one reported.
         let popups = self.take_popups_left_out(address);
         let mut first = FirstPanic::new();
-        for payload in [left_out, popups].into_iter().flatten() {
-            first.record(payload);
+        for caught in [left_out, popups].into_iter().flatten() {
+            first.absorb(FirstPanic::from(caught));
         }
         [failed, first.into_caught()]
     }

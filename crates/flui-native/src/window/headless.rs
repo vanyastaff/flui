@@ -14,13 +14,12 @@ use std::{
 
 use cursor_icon::CursorIcon;
 use flui_foundation::PopupId;
-use flui_foundation::geometry::{Bounds, Point, Rect, Size, device_size, snap};
+use flui_foundation::geometry::{Bounds, Point, Size, device_size, snap};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::input::regions::{DeviceInputRegion, InputRegion};
 use flui_platform::popup::{
-    PopupArea, PopupDismissal, PopupEvent, PopupShow, PopupSurface, PopupSurfaceChange,
-    ShownPopups, WorkAreas,
+    PopupArea, PopupDismissal, PopupEvent, PopupShow, PopupSurface, PopupSurfaceChange, ShownPopups,
 };
 use flui_platform::text::store::TextStoreHost;
 use flui_platform::{
@@ -46,6 +45,7 @@ use crate::owner::headless::{
 use crate::owner::window_delivery::{Publication, WindowDelivery};
 use crate::text::WindowTextInput;
 use crate::window::state::{ReportedFacts, Sample, SampledGeometry, WindowStateCell};
+use crate::window::work_areas::work_areas;
 #[cfg(feature = "scripted")]
 use crate::{host::Host, platform::HostPlatform};
 
@@ -1050,14 +1050,7 @@ fn popup_area(
         let on = displays.snapshot.get(model.display?)?;
         // This host draws no frame, so the content starts at the corner.
         let content = DesktopFrame::of(on).desktop(model.position);
-        let monitors = displays.snapshot.displays().iter().map(|display| {
-            let (frame, usable) = (DesktopFrame::of(display), display.bounds.usable());
-            Rect {
-                min: frame.desktop(usable.min),
-                max: frame.desktop(usable.max),
-            }
-        });
-        WorkAreas::around(content, model.scale_factor, monitors)
+        work_areas(&displays.snapshot, content, model.scale_factor)
     };
     areas().map_or(PopupArea::Inside, PopupArea::Screen)
 }

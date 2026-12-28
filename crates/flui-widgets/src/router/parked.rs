@@ -14,7 +14,7 @@ use std::rc::Rc;
 use super::level::NestedValue;
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterRetiredValues, RouterShared};
-use super::run::{EntryKey, RunKey, RunPath};
+use super::run::{EntryKey, RunKey, RunPath, Shown};
 use crate::support::retirement::RetiredValues;
 
 /// The entries of one branch that its branched run does not show, bottom to
@@ -35,6 +35,16 @@ impl<R> Parked<R> {
             let place = |of: RunKey| entry.runs.iter().position(|held| *held == of);
             place(run) > place(self.branched)
         })
+    }
+
+    /// Whether what `shown` stands for came to be out of sight with this
+    /// branch, and not with one inside it.
+    pub(super) fn keeps(&self, shown: Shown) -> bool {
+        match shown {
+            Shown::Entry(key) => self.entries.iter().any(|entry| entry.key == key),
+            Shown::Shell(run) => self.holds(run),
+            Shown::Blank => false,
+        }
     }
 }
 

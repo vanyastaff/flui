@@ -324,12 +324,8 @@ impl SharedState {
         if let Some(wait) = &doorbell.owner_wait {
             let mut caught = FirstPanic::new();
             caught.contain(|| wait.notify());
-            if let Some(payload) = caught.into_payload() {
-                let message = flui_foundation::panic::payload_text(&*payload)
-                    .unwrap_or("a panic without a message")
-                    .to_owned();
-                flui_foundation::panic::discard_payload(payload);
-                return self.hold_failure(ExecutorFailure::TurnPanicked { message });
+            if let Some(caught) = caught.into_caught() {
+                return self.hold_failure(ExecutorFailure::of_panic(caught));
             }
         }
         false
@@ -444,12 +440,8 @@ impl SharedState {
             logged.contain(|| {
                 tracing::error!(%cause, "the raster executor died; rendering stopped for every window");
             });
-            if let Some(payload) = logged.into_payload() {
-                let message = flui_foundation::panic::payload_text(&*payload)
-                    .unwrap_or("a panic without a message")
-                    .to_owned();
-                flui_foundation::panic::discard_payload(payload);
-                let _kept = self.hold_failure(ExecutorFailure::TurnPanicked { message });
+            if let Some(caught) = logged.into_caught() {
+                let _kept = self.hold_failure(ExecutorFailure::of_panic(caught));
             }
         }
     }
@@ -721,7 +713,7 @@ mod death_log {
             shared.die(ExecutorFailure::Wedged { waited });
         });
         assert_eq!(shared.death(), Some(ExecutorFailure::Wedged { waited }));
-        let Some(ExecutorFailure::TurnPanicked { message }) = shared.take_failure() else {
+        let Some(ExecutorFailure::TurnPanicked { message, .. }) = shared.take_failure() else {
             panic!("the subscriber's panic is held");
         };
         assert!(

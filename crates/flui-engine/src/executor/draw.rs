@@ -13,7 +13,7 @@
 
 use flui_foundation::{
     GpuFault,
-    panic::{CaughtPanic, FirstPanic, discard_payload},
+    panic::{CaughtPanic, FirstPanic},
 };
 
 use super::{
@@ -199,14 +199,13 @@ pub(super) fn draw<B: RasterBackend>(
     if verdict == Some(FrameStatus::DeviceLost) {
         shared.ask_backend(&mut after, || backend.lose_device());
     }
-    if let Some(payload) = shared
+    if let Some(caught) = shared
         .ask_backend(&mut after, || backend.take_left_out_panic(id))
         .flatten()
     {
-        let extra = slot.inbox.lock().left_out.hold(payload);
-        if let Some(extra) = extra {
-            discard_payload(extra);
-        }
+        // Dropped with the inbox unlocked: its payload's destructor is user code.
+        let extra = slot.inbox.lock().left_out.hold(caught);
+        drop(extra);
     }
     if !matches!(drawn, Drawn::Shown { .. }) {
         slot.owe_full(RESET);

@@ -1474,12 +1474,6 @@ impl GpuReplay {
             ) {
                 Ok(Some(rect_pass)) => prepared.push(rect_pass),
                 Ok(None) => refused = true,
-                // The attachment fit and its scratch did not: the one-sample
-                // pass draws this rect's edges too.
-                Err(crate::error::Error::PreparedResourceLimit { .. }) => {
-                    ctx.encoder.count_sample_downgrade();
-                    refused = true;
-                }
                 Err(err) => return Err(err),
             }
         }

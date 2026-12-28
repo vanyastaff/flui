@@ -159,6 +159,11 @@ impl PlatformWindow for X11Window {
                 let light = || self.windows.upgrade().map(|windows| windows.light_screen());
                 self.screen_on.keep(on, || Ok::<_, ApplyError>(light()))?;
             }
+            // The snapshot says nothing of a popup.
+            WindowCommand::Popup(command) => {
+                self.ask_popup(command);
+                return Ok(());
+            }
             // `admit` refused the material: its capability is unavailable.
             other => return Err(not_carried_out(&other)),
         }

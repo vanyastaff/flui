@@ -2,14 +2,12 @@
 //! `Outlet`'s (ADR-0443 §2): what a page's back button, its `pop` and a swipe
 //! back act on.
 
-use std::rc::Rc;
-
 use smallvec::SmallVec;
 
 use super::handle::RouterError;
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterShared};
-use super::run::{RunPath, Shown};
+use super::run::Shown;
 use crate::navigator::awaited_result::AwaitedResult;
 use crate::navigator::maybe_pop::{PopAnswer, PopRequest};
 use crate::navigator::page_stack::PageStack;
@@ -29,6 +27,50 @@ impl<R: Routable> RouterShared<R> {
         Some(first..=last)
     }
 
+    /// The bottom and the top entry `route` stands for, on the stack or, for
+    /// a page `Branches` keeps in a branch it does not show, parked.
+    fn ends_of(&self, route: RouteId) -> Option<(RouterEntry<R>, RouterEntry<R>)> {
+        let shown = *self.pages.borrow().get(&route)?;
+        let ends = |entries: &[RouterEntry<R>]| {
+            let mut held = entries.iter().filter(|entry| shown.stands_for(entry));
+            let bottom = held.next()?;
+            Some((bottom.clone(), held.next_back().unwrap_or(bottom).clone()))
+        };
+        let (stack, parked) = (self.stack.borrow(), self.parked.borrow());
+        let mut branches = parked.iter().filter(|it| it.keeps(shown));
+        ends(&stack).or_else(|| branches.find_map(|it| ends(&it.entries)))
+    }
+
+    /// Whether an entry lies below the topmost one that `shown` stands for,
+    /// or would, for a parked one, once its branch is shown.
+    fn has_below(&self, shown: Shown) -> bool {
+        let (stack, parked) = (self.stack.borrow(), self.parked.borrow());
+        if let Some(place) = stack.iter().rposition(|it| shown.stands_for(it)) {
+            return place > 0;
+        }
+        let Some(mut branch) = parked.iter().find(|it| it.keeps(shown)) else {
+            return false;
+        };
+        let mut below = branch.entries.iter().rposition(|it| shown.stands_for(it));
+        // The branch comes back where the branched run starts: on the stack, or
+        // in a branch parked in its turn, of a run around it.
+        while below == Some(0) {
+            let run = Shown::Shell(branch.branched);
+            let starts =
+                |entries: &[RouterEntry<R>]| entries.iter().position(|it| run.stands_for(it));
+            below = starts(&stack);
+            if below.is_some() {
+                break;
+            }
+            let Some(outer) = parked.iter().find(|it| it.keeps(run)) else {
+                break;
+            };
+            branch = outer;
+            below = starts(&branch.entries);
+        }
+        below.is_some_and(|place| place > 0)
+    }
+
     /// The navigators of the `Outlet`s inside `route` that show the topmost
     /// entry it stands for, innermost first; none for a page of an entry.
     fn outlets_inside(&self, route: RouteId) -> SmallVec<[NavigatorHandle; 3]> {
@@ -36,15 +78,11 @@ impl<R: Routable> RouterShared<R> {
         let Some(Shown::Shell(run)) = shown else {
             return SmallVec::new();
         };
-        let Some(places) = self.places_of(route) else {
+        let Some((_, top)) = self.ends_of(route) else {
             return SmallVec::new();
         };
-        let runs = self
-            .stack
-            .borrow()
-            .get(*places.end())
-            .map_or_else(RunPath::new, |entry| entry.runs.clone());
-        runs.iter()
+        top.runs
+            .iter()
             .rev()
             .take_while(|held| **held != run)
             .chain(std::iter::once(&run))
@@ -94,14 +132,20 @@ impl<R: Routable> RouterShared<R> {
             }
         }
         let top = self.top_key();
+        // A page `Branches` shows in a slot above another leaves with the shell
+        // of the slot and without those around it.
+        let slot = self.depth_of_slot_below();
         let answer = self
-            .top_placements()
+            .placements_inside(slot.unwrap_or(0))
             .iter()
             .map(|inner| inner.ask_to_pop(request))
             .find(|answer| *answer != PopAnswer::Unhandled);
         let answer = match answer {
             Some(answer) => answer,
-            None => outer.ask_to_pop(request),
+            None if slot.is_none() => outer.ask_to_pop(request),
+            // What was asked may have navigated.
+            None if self.top_key() == top => self.ask_slot(request),
+            None => PopAnswer::Stayed,
         };
         Ok(match answer {
             // The page a run shows for its last entry stays on its navigator
@@ -124,8 +168,8 @@ impl<R: Routable> PageStack for RouterShared<R> {
     }
 
     fn can_pop(&self, route: RouteId) -> bool {
-        self.places_of(route)
-            .is_some_and(|places| *places.end() > 0)
+        let shown = self.pages.borrow().get(&route).copied();
+        shown.is_some_and(|shown| self.has_below(shown))
     }
 
     fn swipes(&self, route: RouteId) -> bool {
@@ -149,6 +193,13 @@ impl<R: Routable> PageStack for RouterShared<R> {
             && self
                 .places_of(route)
                 .is_some_and(|places| Some(*places.end()) == self.top_place())
+    }
+
+    fn is_kept_hidden(&self, route: RouteId) -> bool {
+        let Some(shown) = self.pages.borrow().get(&route).copied() else {
+            return false;
+        };
+        self.slot_is_hidden(shown)
     }
 
     fn handles_back(&self) -> bool {
@@ -182,17 +233,13 @@ impl<R: Routable> PageStack for RouterShared<R> {
     }
 
     fn result_type(&self, route: RouteId) -> Option<ResultType> {
-        let places = self.places_of(route)?;
-        let bottom = Rc::clone(&self.stack.borrow().get(*places.start())?.route);
-        Some(bottom.result_type())
+        let (bottom, _) = self.ends_of(route)?;
+        Some(bottom.route.result_type())
     }
 
     fn claim_result(&self, route: RouteId) -> Option<Box<dyn AwaitedResult>> {
-        let places = self.places_of(route)?;
-        let entry = self.stack.borrow().get(*places.end())?.key;
-        let mut results = self.results.borrow_mut();
-        let place = results.iter().position(|(key, _)| *key == entry)?;
-        Some(results.remove(place).1)
+        let (bottom, _) = self.ends_of(route)?;
+        self.claim(bottom.key)
     }
 
     fn pages_inside(&self, route: RouteId) -> Vec<(NavigatorHandle, RouteId)> {

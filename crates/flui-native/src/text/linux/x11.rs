@@ -873,7 +873,7 @@ impl LoopText for X11Ime {
             // As the input does: a grab's focus change is the grab's, and a
             // child taking the focus keeps it in the window.
             Event::FocusOut(focus)
-                if focus.mode == NotifyMode::NORMAL
+                if matches!(focus.mode, NotifyMode::NORMAL | NotifyMode::WHILE_GRABBED)
                     && focus.detail != NotifyDetail::INFERIOR
                     && focus.detail != NotifyDetail::POINTER =>
             {

@@ -690,7 +690,8 @@ pub(crate) mod support {
         capabilities.requests_attention = from_the_window_manager(support.managed());
         // The server's saver suspended, and the desktop's session asked.
         capabilities.keeps_screen_on = WindowCapability::Emulated;
-        capabilities.popups = Absent(CapabilityAbsence::NOT_YET_ON_THIS_HOST);
+        // Override-redirect windows, which need no window manager.
+        capabilities.popups = Native;
         // A Render picture made into a cursor.
         capabilities.cursor_image = Availability::Native;
         capabilities.into_capabilities()
@@ -986,7 +987,7 @@ pub(crate) mod support {
                     requests_attention: Native,
                     excludes_from_capture: WindowCapability::NOT_ON_THIS_PLATFORM,
                     keeps_screen_on: WindowCapability::Emulated,
-                    popups: WindowCapability::Absent(CapabilityAbsence::NOT_YET_ON_THIS_HOST),
+                    popups: WindowCapability::Native,
                     reports_presentation: WindowCapability::Absent(
                         CapabilityAbsence::NOT_ON_THIS_DEVICE
                     ),

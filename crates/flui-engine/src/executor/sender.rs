@@ -1,12 +1,12 @@
 //! The owner's side of the executor: it mints slot ids, sends commands and
 //! drains each slot's record (ADR-0305 §3, §4).
 
-use std::{any::Any, cell::RefCell, rc::Rc, sync::Arc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use flui_foundation::{
     SurfaceGeneration,
     geometry::{DeviceRect, DeviceSize},
-    panic::FirstPanic,
+    panic::{CaughtPanic, FirstPanic},
 };
 use web_time::Instant;
 
@@ -447,7 +447,7 @@ impl RasterSender {
     /// and settled as that draw came out, and what panicked is left out of the slot's frames
     /// until something it is recorded from changes (ADR-0540).
     #[must_use]
-    pub fn take_left_out_panic(&self, slot: SlotId) -> Option<Box<dyn Any + Send>> {
+    pub fn take_left_out_panic(&self, slot: SlotId) -> Option<CaughtPanic> {
         self.inbox(slot)?.lock().left_out.take()
     }
 

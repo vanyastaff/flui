@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-11-03)
 - **Date:** 2026-11-03
-- **Revised:** 2026-12-23 (§5: a frame sent is told to its target; §9: a wait for the thread counts from the last thing it got done; §10 and Confirmation: Win32 draws on the raster thread); 2026-12-24 (§2: X11 presents on a connection of its own; §10 and Confirmation: X11 draws on the raster thread too)
+- **Revised:** 2026-12-23 (§5: a frame sent is told to its target; §9: a wait for the thread counts from the last thing it got done; §10 and Confirmation: Win32 draws on the raster thread); 2026-12-24 (§2: X11 presents on a connection of its own; §10 and Confirmation: X11 draws on the raster thread too); 2026-12-28 (§7: a panic outside a command is handed over with where it was raised)
 - **Supersedes:**
   - [ADR-0045](ADR-0045-raster-lane.md) decisions 1 to 7, as the table in More information maps
     each: what stands is restated here as accepted, and the rest is replaced (one value crossing
@@ -512,8 +512,8 @@ executor runs each command under its own catch, in both placements.
   contained and costs the caches above.
 - A panic outside a slot's command (the host's wake, a trim, a destructor) is resumed on the
   owner once the turn is committed, inline. On a raster thread it cannot be resumed on the owner's
-  thread: the thread contains it, keeps serving, discards the payload once its text is read, and
-  hands the text to the owner as `ExecutorFailure::TurnPanicked`, which the owner reports as it
+  thread: the thread contains it, keeps serving, discards the payload once its text and place are read, and
+  hands both to the owner as `ExecutorFailure::TurnPanicked` ([ADR-0537](ADR-0537-a-contained-panic-keeps-where-it-was-raised.md)), which the owner reports as it
   reports a device's failure.
 
 §8. **A lost device is the context's, and the rebuild keeps the surfaces.**
