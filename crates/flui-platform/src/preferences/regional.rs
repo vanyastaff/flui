@@ -158,9 +158,10 @@ impl MeasurementSystem {
 }
 
 /// The digits numbers are written with (the `nu` key), such as `latn` or
-/// `arab`: three to eight ASCII letters or digits, kept in lowercase.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct NumberingSystem(Box<str>);
+/// `arab`: three to eight ASCII letters or digits, kept in lowercase and
+/// inline, so that the formats are `Copy`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NumberingSystem([u8; 8], u8);
 
 impl NumberingSystem {
     /// The numbering system named `value`, in any case.
@@ -172,13 +173,20 @@ impl NumberingSystem {
         if !(3..=8).contains(&value.len()) || !value.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return Err(InvalidRegionalFormat::NumberingSystem);
         }
-        Ok(Self(value.to_ascii_lowercase().into_boxed_str()))
+        let mut bytes = [0; 8];
+        for (slot, byte) in bytes.iter_mut().zip(value.bytes()) {
+            *slot = byte.to_ascii_lowercase();
+        }
+        let len =
+            u8::try_from(value.len()).expect("BUG: a numbering system is at most eight bytes");
+        Ok(Self(bytes, len))
     }
 
     /// The system's value for the `nu` key.
     #[must_use]
     pub fn unicode_value(&self) -> &str {
-        &self.0
+        std::str::from_utf8(&self.0[..usize::from(self.1)])
+            .expect("BUG: a numbering system holds ASCII only")
     }
 }
 
@@ -250,7 +258,7 @@ impl RegionOverride {
 /// What the user set for writing dates, times and numbers, apart from the
 /// language. A field the host did not report is `None`, and a formatter
 /// then uses the locale's own default.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RegionalFormats {
     first_weekday: Option<Weekday>,
@@ -258,6 +266,7 @@ pub struct RegionalFormats {
     measurement: Option<MeasurementSystem>,
     numbering: Option<NumberingSystem>,
     region: Option<RegionOverride>,
+    numeric_region: Option<RegionOverride>,
 }
 
 impl RegionalFormats {
@@ -308,7 +317,7 @@ impl RegionalFormats {
 
     /// Record the digits numbers are written with.
     #[must_use]
-    pub fn with_numbering(mut self, value: NumberingSystem) -> Self {
+    pub const fn with_numbering(mut self, value: NumberingSystem) -> Self {
         self.numbering = Some(value);
         self
     }
@@ -326,6 +335,50 @@ impl RegionalFormats {
         self
     }
 
+    /// The region whose numbers the user reads, where the host sets numbers
+    /// apart from the region override (Linux's `LC_NUMERIC`). No `u` key
+    /// carries it, so [`apply_to`](Self::apply_to) leaves it out;
+    /// [`is_empty`](Self::is_empty), the parts and both recordings carry it.
+    #[must_use]
+    pub const fn numeric_region(&self) -> Option<RegionOverride> {
+        self.numeric_region
+    }
+
+    /// Record the region whose numbers the user reads apart from the
+    /// override.
+    #[must_use]
+    pub const fn with_numeric_region(mut self, value: RegionOverride) -> Self {
+        self.numeric_region = Some(value);
+        self
+    }
+
+    /// The region whose number formats the user reads, in any language
+    /// (ADR-0550 §6): the numeric region where the host reported one, else
+    /// the override, else the region of the first of `preferred`. Only where
+    /// none of these names a region, the region of the first of `preferred`
+    /// that is of `language` ([`Locale::same_language`]) and names one.
+    ///
+    /// A host drops the override where it equals the first preferred
+    /// locale's region, so the second and third steps give that region back
+    /// whatever language a message is in.
+    #[must_use]
+    pub fn number_region(&self, language: &str, preferred: &[Locale]) -> Option<RegionOverride> {
+        let region = |locale: &Locale| {
+            locale
+                .country()
+                .and_then(|code| RegionOverride::try_new(code).ok())
+        };
+        self.numeric_region
+            .or(self.region)
+            .or_else(|| preferred.first().and_then(region))
+            .or_else(|| {
+                preferred
+                    .iter()
+                    .filter(|locale| Locale::same_language(locale.language(), language))
+                    .find_map(region)
+            })
+    }
+
     /// Whether the host reported none of the formats.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
@@ -334,6 +387,7 @@ impl RegionalFormats {
             && self.measurement.is_none()
             && self.numbering.is_none()
             && self.region.is_none()
+            && self.numeric_region.is_none()
     }
 
     /// The formats as `u` extension keywords, by key.
@@ -357,10 +411,11 @@ impl RegionalFormats {
         keywords
     }
 
-    /// `locale` with these formats as `u` extension keywords: the locale to
-    /// give a date, time or number formatter. A key `locale` already carries
-    /// keeps its value, so an app's own keyword wins over the user's
-    /// setting. A locale that cannot carry an extension (a grandfathered or
+    /// `locale` with these formats as `u` extension keywords, every field but
+    /// the numeric region, which no key carries: the locale to give a date or
+    /// time formatter (a number's formatter is built from parts, ADR-0550 §6). A
+    /// key `locale` already carries keeps its value, so an app's own keyword
+    /// wins over the user's setting. A locale that cannot carry an extension (a grandfathered or
     /// private-use tag) is returned as it is.
     #[must_use]
     pub fn apply_to(&self, locale: &Locale) -> Locale {
@@ -376,6 +431,7 @@ impl RegionalFormats {
             measurement,
             numbering,
             region,
+            numeric_region,
         } = self;
         RegionalParts {
             first_weekday,
@@ -383,13 +439,14 @@ impl RegionalFormats {
             measurement,
             numbering,
             region,
+            numeric_region,
         }
     }
 }
 
 /// The fields of a [`RegionalFormats`], public, for the mirrors and for the
 /// same reason as [`PreferenceParts`](crate::PreferenceParts).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RegionalParts {
     /// [`RegionalFormats::first_weekday`].
     pub first_weekday: Option<Weekday>,
@@ -401,6 +458,8 @@ pub struct RegionalParts {
     pub numbering: Option<NumberingSystem>,
     /// [`RegionalFormats::region`].
     pub region: Option<RegionOverride>,
+    /// [`RegionalFormats::numeric_region`].
+    pub numeric_region: Option<RegionOverride>,
 }
 
 impl RegionalParts {
@@ -414,6 +473,7 @@ impl RegionalParts {
             measurement,
             numbering,
             region,
+            numeric_region,
         } = self;
         RegionalFormats {
             first_weekday,
@@ -421,6 +481,7 @@ impl RegionalParts {
             measurement,
             numbering,
             region,
+            numeric_region,
         }
     }
 }

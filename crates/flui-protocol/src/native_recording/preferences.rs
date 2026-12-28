@@ -150,6 +150,13 @@ pub struct Regional {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub region: Option<String>,
+    /// The region whose numbers the user reads, where the host sets numbers apart from the
+    /// region override (Linux's `LC_NUMERIC`), as its region code such as `US`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub numeric_region: Option<String>,
 }
 
 /// The host's system preferences (ADR-0172); an absent field was not observed.

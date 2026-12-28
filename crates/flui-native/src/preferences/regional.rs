@@ -193,6 +193,15 @@ pub(crate) fn from_posix_environment(
     {
         formats = formats.with_measurement(units);
     }
+    // POSIX sets numbers apart from dates (ADR-0550 §6): `LC_NUMERIC`'s
+    // region is reported where it differs from the region the override and
+    // the first preferred language give.
+    if let Some(numeric) = category("LC_NUMERIC")
+        && formats_region != Some(numeric.as_str())
+        && let Ok(region) = RegionOverride::try_new(&numeric)
+    {
+        formats = formats.with_numeric_region(region);
+    }
     formats
 }
 
@@ -405,6 +414,86 @@ mod tests {
         }
     }
 
+    /// The POSIX environments of ADR-0550 §6: `LC_NUMERIC`'s region comes
+    /// back through `number_region` where it differs from `LC_TIME`'s, which
+    /// stays the override.
+    fn the_numeric_region_is_lc_numeric_where_it_differs() {
+        let en_us = Locale::en_us();
+        let code = |region: Option<RegionOverride>| region.map(|region| region.code().to_owned());
+        let preferred = std::slice::from_ref(&en_us);
+
+        let german = posix(&[("LANG", "de_DE.UTF-8")], Some(&Locale::de_de()));
+        assert_eq!(german.numeric_region(), None);
+
+        let iso_dates = posix(
+            &[("LANG", "en_US.UTF-8"), ("LC_TIME", "en_DK.UTF-8")],
+            Some(&en_us),
+        );
+        assert_eq!(code(iso_dates.region()), Some("DK".to_owned()));
+        assert_eq!(code(iso_dates.numeric_region()), Some("US".to_owned()));
+        assert_eq!(
+            code(iso_dates.number_region("en", preferred)),
+            Some("US".to_owned())
+        );
+
+        let german_numbers = posix(
+            &[("LANG", "en_US.UTF-8"), ("LC_NUMERIC", "de_DE.UTF-8")],
+            Some(&en_us),
+        );
+        assert_eq!(code(german_numbers.numeric_region()), Some("DE".to_owned()));
+        assert_eq!(
+            code(german_numbers.number_region("en", preferred)),
+            Some("DE".to_owned())
+        );
+
+        let danish = Locale::try_new("en", Some("DK")).expect("a locale");
+        let all = posix(
+            &[
+                ("LANG", "en_US.UTF-8"),
+                ("LC_NUMERIC", "de_DE.UTF-8"),
+                ("LC_ALL", "en_DK.UTF-8"),
+            ],
+            Some(&danish),
+        );
+        assert_eq!(all.numeric_region(), None);
+        assert_eq!(all.region(), None, "the first preferred locale is en-DK");
+
+        let de = Locale::try_new("de", None::<&str>).expect("a locale");
+        let language_list = posix(&[("LANG", "de_DE.UTF-8")], Some(&de));
+        assert_eq!(code(language_list.region()), Some("DE".to_owned()));
+        assert_eq!(language_list.numeric_region(), None);
+
+        let c_numbers = posix(
+            &[("LANG", "en_US.UTF-8"), ("LC_NUMERIC", "C")],
+            Some(&en_us),
+        );
+        assert_eq!(c_numbers.numeric_region(), None);
+    }
+
+    /// A host drops the formats region where it equals the first preferred
+    /// locale's region; `number_region` gives it back, for the first
+    /// locale's language and for another.
+    fn the_number_region_is_the_hosts_in_every_language() {
+        for formats in ["US", "IN", "DE", "CH", "EG"] {
+            for first in ["en", "en-US", "en-IN", "de", "de-DE", "ar-EG"] {
+                let first: Locale = first.parse().expect("a locale");
+                let preferred = [first.clone(), Locale::en_us()];
+                let reported = region_override(Some(formats), Some(&first));
+                let mut host = RegionalFormats::default();
+                if let Some(region) = reported {
+                    host = host.with_region(region);
+                }
+                for language in [first.language(), "en", "ja"] {
+                    assert_eq!(
+                        host.number_region(language, &preferred)
+                            .map(|region| region.code().to_owned()),
+                        Some(formats.to_owned()),
+                        "formats {formats}, first {first}, language {language}"
+                    );
+                }
+            }
+        }
+    }
     #[test]
     fn regional_reads_contract() {
         crate::table_test::run_table(
@@ -441,6 +530,14 @@ mod tests {
                 (
                     "posix_categories_set_what_the_language_does_not",
                     posix_categories_set_what_the_language_does_not as fn(),
+                ),
+                (
+                    "the_numeric_region_is_lc_numeric_where_it_differs",
+                    the_numeric_region_is_lc_numeric_where_it_differs as fn(),
+                ),
+                (
+                    "the_number_region_is_the_hosts_in_every_language",
+                    the_number_region_is_the_hosts_in_every_language as fn(),
                 ),
             ],
         );
