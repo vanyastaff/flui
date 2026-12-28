@@ -776,7 +776,6 @@ impl DrawBatcher {
         }
 
         if paint.style == PaintStyle::Fill {
-
             // The instanced path has one pipeline, of `SrcOver`. Another mode draws
             // the path of the shape, whose pipeline is the mode's
             // (`PipelineKey::from_paint`).
@@ -1030,17 +1029,12 @@ impl DrawBatcher {
             //   origin. A `use_center == false` arc is a circular SEGMENT (endpoints
             //   joined by a straight chord, NOT through the center): a different
             //   shape the shader does not model.
-            // - Anti-aliased: the shader has no hard edge.
             // - Non-reflected (`det >= 0`) — the angular sector is carved in local
             //   space and mapped by M; the math handles reflection, but the
             //   reflected path is untested, so it is drawn as a path.
             let m = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
             let det = m.x_axis.x * m.y_axis.y - m.x_axis.y * m.y_axis.x;
-            if paint.blend_mode == BlendMode::SrcOver
-                && use_center
-                && paint.anti_alias
-                && det >= 0.0
-            {
+            if paint.blend_mode == BlendMode::SrcOver && use_center && det >= 0.0 {
                 let affine = match crate::record::clip_geometry::ValidatedAffine::try_new(m) {
                     Ok(affine) => affine,
                     Err(error) => {

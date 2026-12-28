@@ -1268,7 +1268,8 @@ What still draws from `lyon`'s triangles, and what the tiles cost:
   pipelines draw at one sample ([ADR-0524](adr/ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md) §2).
   The tiles of the path would give it the coverage of a solid one;
 - in a four-sample pass, a path in a gradient in a mode other than `SrcOver`, a path's shadow, a masked path
-  and an aliased one. `lyon` leaves the engine when these and those of the point above are tiles;
+  and an aliased one, whose edge the four samples soften all the same, as the shader of an instanced sector
+  (`arc_instanced.wgsl`) softens it. `lyon` leaves the engine when these and those of the point above are tiles;
 - a fill or a stroke in a mode outside `PipelineKey::for_tiles`: `Plus`, the modes mixed with a copy of what is
   under them, and on a device with one blend source the `Replacing` and `Masking` modes. The coverage of a tile is
   in its colour, and those modes need it apart;
