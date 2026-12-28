@@ -5599,7 +5599,9 @@ the rule every host that places popups itself shares (`window::popups`).
   `NSApplicationDidResignActiveNotification`; and `NSMenuDidBeginTrackingNotification`, for the menu
   bar and every other menu of AppKit's. A press on the frame of a window is read in the window's
   `sendEvent:`, as no view of the content hears it, and a window that is no longer key says the rest.
-  Each takes the menus of every window away. A menu ends the hold of the pointer (`CursorGrab`) any
+  Each takes the menus of every window away. A menu may show while the application is not active, as a
+  secondary press does not activate it, so one that shows after the user left stays until the next press.
+  A menu ends the hold of the pointer (`CursorGrab`) any
   window of the application has.
 - **A popup's pointer is its window's.** The popup's view hands its events to the content view of its
   window, read from the corner of the page, on a surface named by the `PopupId`; a press held as the
