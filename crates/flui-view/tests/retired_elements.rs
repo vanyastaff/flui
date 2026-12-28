@@ -197,5 +197,5 @@ fn a_detached_root_leaves_no_render_object() {
     assert!(pipeline.with(|owner| owner.root_id().is_some()));
     shown.binding.detach_root_widget();
     assert_eq!(pipeline.with(|owner| owner.render_tree().len()), 0);
-    assert_eq!(pipeline.with(|owner| owner.root_id()), None);
+    assert_eq!(pipeline.with(PipelineOwner::root_id), None);
 }
