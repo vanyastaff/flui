@@ -713,6 +713,8 @@ fn a_plain_fill_of_a_path_made_as_one_shape_is_the_draw_of_its_shape() {
 fn every_paint_of_a_path_made_as_one_shape_is_the_draw_of_its_shape() {
     use flui_painting::paint::{Image, ImageShader, StrokeJoin};
 
+    type Transform = fn(&mut FramePainter);
+
     let image = Shader::Image(ImageShader::from_image(
         Image::from_rgba8(1, 1, vec![255, 0, 0, 255]),
         TileMode::Clamp,
@@ -744,10 +746,7 @@ fn every_paint_of_a_path_made_as_one_shape_is_the_draw_of_its_shape() {
             "a dashed stroke",
             stroke.clone().with_dash(vec![6.0, 4.0], 0.0),
         ),
-        (
-            "a stroke in a gradient",
-            stroke.clone().with_shader(across.clone()),
-        ),
+        ("a stroke in a gradient", stroke.with_shader(across.clone())),
         ("an aliased fill", fill.clone().with_anti_alias(false)),
         (
             "a blend in place",
@@ -761,7 +760,7 @@ fn every_paint_of_a_path_made_as_one_shape_is_the_draw_of_its_shape() {
         ("an image", fill.clone().with_shader(image)),
         ("a blurred mask", fill.clone().with_mask_filter(blur)),
     ];
-    let places: [(&str, fn(&mut FramePainter)); 2] = [
+    let places: [(&str, Transform); 2] = [
         ("off the grid", |painter| {
             painter.translate(Offset::new(0.4, 0.6));
         }),
