@@ -83,8 +83,8 @@ transient at the display rate.
 
 ### Consequences
 
-- Good, because pointer input never hit-tests a tree the screen did not show, and held input
-  replays on the commit of the frame that shows it.
+- Good, because held input replays once the screen shows the tree the first of it was held at, or a
+  later one (ADR-0305 §4).
 - Good, because a window whose surface returns after a long withdrawal shows its tree within one
   second, and its held input replays then, with no unrelated frame needed.
 - Bad, because a surface that never returns, while frames stay enabled, costs one paint per second

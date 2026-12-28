@@ -1218,6 +1218,7 @@ The constitution requires `///` doc comments on every public item and `//!` over
   Linux does not compile), the doctest stays beside a twin that compiles and differs only in the
   refused line, and the step names the file.
 - **Property-based tests** use [`proptest`](https://docs.rs/proptest) for layout algorithms and geometric operations.
+  Each says [where its cases have to get](#where-random-cases-have-to-get).
 - **No mocking frameworks.** Use trait-based test doubles. The headless host is the canonical test surface for platform-dependent code; its type (`HeadlessPlatform`), its window, its doubles (`FakeTextInput`, `FakeAccessibility`) and its `Headless*` controls are named at `flui_native::testing`, which `flui-native`'s `scripted` feature compiles and a crate whose tests drive it turns on in its dev-dependency.
 - **One window double.** A test that needs a window and not a host builds `flui_platform::testing::MockWindow` (the kit does not re-export it): standalone or over a host's window, with builders for what the test sets, recordings for what it reads back, an observer for code it runs at each call, and values it keeps that drop with the window. No test implements `PlatformWindow` itself; a test that needs something the double lacks adds a builder to it.
 
@@ -1497,6 +1498,30 @@ the threads met in an order that fails (`Schedules::only(22)`): no thread can go
   the state in question passes as well. Then run it once with some ten thousand orders.
 
 The raster executor against its owner is explored in `crates/flui-engine/tests/raster_schedules.rs`.
+
+### Where random cases have to get
+
+A property holds of every case that never gets near the state in question, so a test over random or
+explored cases can pass and check nothing. `flui_foundation::testing::goals::Goals` holds the states
+the cases have to come to, and fails the test at its end for each one they missed:
+
+```text
+the cases of the test at crates/flui-view/tests/persist.rs:545:17 passed without what they are for:
+- a document loaded: 0 of 1
+- the codec panicked: 0 of 1
+```
+
+- Give a goal to each outcome the assertions tell apart: each arm of a `match` on a result, each side
+  of an "accepted or refused", each order of two threads the scenario is about.
+- Mark it by what the case shows (a status, a value returned), not by what the generator drew.
+- `proptest!` draws other cases in each run, so a goal met by one case in a hundred fails a run now
+  and then. Ask for `u64::MAX` times once to read the counts, and steer the generator until each goal
+  is met some twenty times in the default run.
+- The `Goals` outlives the cases, so the test is a function of its own with the closure form
+  `proptest!(|(case in cases())| { … })` inside. One order under `Schedules::only` may miss goals the
+  whole sample meets; its own failure is reported first.
+- A missed goal is a generator to steer, or a state that cannot be: then the goal goes, and the
+  assertion that waited for it too.
 
 ### Accessibility
 
