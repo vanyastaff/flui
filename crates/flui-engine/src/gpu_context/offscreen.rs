@@ -14,7 +14,8 @@ use crate::{
         damage::FramePlan,
         outcome::RedrawOwed,
         protocol::{
-            FontSource, FrameMeasure, FrameProtocol, FrameSteps, FrameTarget, RasterCounters,
+            FontSource, FrameMeasure, FrameOutput, FrameProtocol, FrameSteps, FrameTarget,
+            RasterCounters,
         },
     },
     painter::FramePainter,
@@ -175,8 +176,10 @@ impl OffscreenSlot {
             FramePlan::Direct,
             domain,
             FrameTarget {
-                view: &view,
-                texture,
+                output: Some(FrameOutput {
+                    view: &view,
+                    texture,
+                }),
                 size: self.size,
                 format: self.format,
             },
@@ -188,15 +191,16 @@ impl OffscreenSlot {
     }
 }
 
-/// An offscreen slot's side of [`FrameProtocol::run`]: the clear and the
-/// content, drawn straight into the slot's texture.
-struct OffscreenFrame<'a> {
-    painter: &'a mut FramePainter,
-    offscreen: &'a mut crate::blit::SurfaceBlitter,
-    output: crate::surface::color::OutputEncoding,
-    scene: &'a flui_layer::Scene,
+/// The side of [`FrameProtocol::run`] of a slot no window shows, an offscreen one's or a standing
+/// image's ([`StandingSlot`](super::standing::StandingSlot)): the clear and the content, drawn
+/// straight into the image.
+pub(super) struct OffscreenFrame<'a> {
+    pub(super) painter: &'a mut FramePainter,
+    pub(super) offscreen: &'a mut crate::blit::SurfaceBlitter,
+    pub(super) output: crate::surface::color::OutputEncoding,
+    pub(super) scene: &'a flui_layer::Scene,
     /// What the frame clears its target to.
-    clear: ClearColor,
+    pub(super) clear: ClearColor,
 }
 
 impl FrameSteps for OffscreenFrame<'_> {
@@ -216,18 +220,21 @@ impl FrameSteps for OffscreenFrame<'_> {
             reads,
             self.clear,
         )?;
-        // A direct plan redraws the whole target, so it clears it whole. The
-        // texture is checked against the attachment contract first: an
+        // A frame of the whole target clears it whole; the passes of a partial one cleared inside
+        // their own rects. The texture is checked against the attachment contract first: an
         // external one comes from the application.
         self.painter.render_to_texture_with_load(
             texture,
-            wgpu::LoadOp::Clear(self.clear.wgpu()),
+            match partial {
+                None => wgpu::LoadOp::Clear(self.clear.wgpu()),
+                Some(_) => wgpu::LoadOp::Load,
+            },
             encoder,
         )?;
         Ok(recorded)
     }
 
-    /// A direct plan draws into the target itself and never blits.
+    /// The frame is drawn into the image it is shown by.
     fn blit(
         &mut self,
         _retained: &wgpu::Texture,
@@ -236,7 +243,7 @@ impl FrameSteps for OffscreenFrame<'_> {
         _encoder: &mut FrameEncoder,
     ) -> Result<Arc<crate::device::domain::PreparedPermit>> {
         Err(Error::InvalidRenderTarget {
-            reason: "an offscreen frame draws straight into its target",
+            reason: "a frame no window shows is drawn into the image it is shown by",
         })
     }
 
@@ -262,7 +269,7 @@ impl FrameSteps for OffscreenFrame<'_> {
         self.painter.finish_frame();
     }
 
-    /// The painter's ledger. A direct plan keeps no retained image, so
+    /// The painter's ledger. An offscreen slot's direct plan keeps no retained image, so
     /// nothing is charged here: the slot's texture is held by the ledger as
     /// an offscreen target when the draw begins.
     fn ledger(&mut self) -> &mut crate::resources::memory::MemoryLedger {
@@ -278,14 +285,14 @@ impl FrameSteps for OffscreenFrame<'_> {
         overlays: flui_foundation::DebugOverlays,
         recorded_tint_phase: u8,
         damage: crate::blit::overlay::OverlayDamage<'_>,
-        target: FrameTarget<'_>,
+        (output, size): (FrameOutput<'_>, (u32, u32)),
         encoder: &mut FrameEncoder,
     ) -> crate::blit::overlay::OverlayEncoded {
         crate::blit::overlay::encode_frame_overlays(
             (self.painter, self.offscreen, self.output),
             (overlays, recorded_tint_phase),
             damage,
-            (target.view, target.texture.format(), target.size),
+            (output.view, output.texture.format(), size),
             encoder,
         )
     }

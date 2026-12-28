@@ -115,7 +115,7 @@ impl GpuContext {
             .iter()
             .find_map(|(_, record)| match &record.target {
                 ContextSlot::Window(window) => window.surface(),
-                ContextSlot::Offscreen(_) => None,
+                ContextSlot::Offscreen(_) | ContextSlot::Standing(_) => None,
             });
         let adapter = block_on(self.recipe.adapter(&self.instance, compatible))?;
         #[cfg(not(target_arch = "wasm32"))]
@@ -318,6 +318,8 @@ impl GpuContext {
                     entry.last_frame = None;
                     made.map(|_| true)
                 }
+                // Its next frame makes the image.
+                ContextSlot::Standing(_) => Ok(true),
                 ContextSlot::Window(window) => {
                     window.rebuild(&gpu).map(|()| window.surface().is_some())
                 }

@@ -215,6 +215,9 @@ impl GpuContext {
                     crate::gpu_context::slots::ContextSlot::Window(window) => {
                         window.reset_after_late_fault(ledger);
                     }
+                    crate::gpu_context::slots::ContextSlot::Standing(entry) => {
+                        entry.reset_after_late_fault(ledger);
+                    }
                     crate::gpu_context::slots::ContextSlot::Offscreen(entry) => {
                         entry.reset_after_late_fault();
                     }
