@@ -1720,6 +1720,9 @@ fn caught_callback_failures_leave_captures_with_their_owner() {
         (
             "directional entry with nothing focused",
             directional_navigation_enters_a_scope_with_nothing_focused,
+        ),
+        (
+            "scopes with nothing to enter",
             a_scope_with_nothing_to_enter_is_left_for_the_one_around_it,
         ),
         (

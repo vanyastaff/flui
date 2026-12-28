@@ -456,22 +456,37 @@ mod tests {
     use flui_testing::scenario::{TestWindow, Tester};
     use std::cell::Cell;
 
-    type ContextBuild = Rc<dyn Fn(&dyn BuildContext) -> BoxedView>;
+    type SharedState = Rc<CupertinoTabScaffoldState>;
 
-    #[derive(Clone, StatelessView)]
-    struct ContextHost(ContextBuild);
+    /// The scaffold, with its state shared with the test.
+    #[derive(Clone, StatefulView)]
+    struct SharedStateHost {
+        view: CupertinoTabScaffold,
+        state: Rc<RefCell<Option<SharedState>>>,
+    }
 
-    impl StatelessView for ContextHost {
-        fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-            (self.0)(ctx)
+    struct SharedStateHostState(SharedState);
+
+    impl StatefulView for SharedStateHost {
+        type State = SharedStateHostState;
+
+        fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+            let state = Rc::new(self.view.create_state(ctx));
+            *self.state.borrow_mut() = Some(Rc::clone(&state));
+            SharedStateHostState(state)
+        }
+    }
+
+    impl ViewState<SharedStateHost> for SharedStateHostState {
+        fn build(&self, host: &SharedStateHost, ctx: &dyn BuildContext) -> impl IntoView {
+            self.0.build(&host.view, ctx)
         }
     }
 
     #[test]
     fn reentrant_should_build_access_inside_tab_builder_does_not_panic_on_refcell_borrow() {
         let controller = CupertinoTabController::new(0);
-        let state_slot: Rc<RefCell<Option<Rc<CupertinoTabScaffoldState>>>> =
-            Rc::new(RefCell::new(None));
+        let state_slot: Rc<RefCell<Option<SharedState>>> = Rc::new(RefCell::new(None));
         let slot_for_builder = Rc::clone(&state_slot);
         let ran = Rc::new(Cell::new(false));
         let ran_for_builder = Rc::clone(&ran);
@@ -490,24 +505,11 @@ mod tests {
             }
             SizedBox::shrink().into_view().boxed()
         });
-        let build_phase = BuildPhase::new();
-        let state = Rc::new(CupertinoTabScaffoldState {
-            should_build_tab: RefCell::new(Vec::new()),
-            tab_focus: RefCell::new(Vec::new()),
-            shown: SlotsShown::new(ctx),
-            phase_binding: Rc::new(build_phase.clone()),
-            build_phase,
-            bound_controller: view.controller.clone(),
-        });
-        *state_slot.borrow_mut() = Some(Rc::clone(&state));
-
-        let state_for_host = Rc::clone(&state);
-        let t = Tester::mount_in(
-            ContextHost(Rc::new(move |ctx| {
-                state_for_host.build(&view, ctx).into_view().boxed()
-            })),
-            TestWindow::default(),
-        );
+        let host = SharedStateHost {
+            view,
+            state: state_slot,
+        };
+        let t = Tester::mount_in(host, TestWindow::default());
         assert!(
             ran.get(),
             "tab_builder executed without holding should_build_tab borrow"
