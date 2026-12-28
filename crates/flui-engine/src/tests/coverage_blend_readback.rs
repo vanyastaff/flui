@@ -40,11 +40,11 @@
 //! so a fix that is consistently wrong fails rather than agreeing with
 //! itself.
 
-use flui_foundation::geometry::{Offset, RRect, Rect};
+use flui_foundation::geometry::{Offset, Point, RRect, Rect};
 use flui_layer::SceneBuilder;
 use flui_painting::{Canvas, paint::BlendMode, paint::Paint};
 use flui_painting::{
-    paint::{Clip, ClipOp, Shader, TileMode},
+    paint::{Clip, ClipOp, Path, Shader, TileMode},
     styling::{Color, ColorRamp},
 };
 
@@ -862,6 +862,96 @@ fn a_fringe_over_a_translucent_destination_is_mixed_by_its_coverage(
     );
 }
 
+/// A shape drawn from triangles has the same edge under a clip mask, where the mask lets it
+/// whole, as under no clip, and in a gradient as in a colour: the isolation takes the four samples
+/// the shape's own pass takes (ADR-0454 §4).
+///
+/// Red-check: isolate at one sample in `draw_tess_apart` or in `draw_gradients_apart`, and an
+/// edge pixel is whole or none.
+fn an_isolated_edge_is_as_smooth_as_one_in_a_shared_pass(
+    native: &HeadlessRenderer,
+    portable: &HeadlessRenderer,
+) {
+    const SIZE: u32 = 48;
+    // The mask lets everything left of here through, and cuts the shape further right.
+    const INSIDE: usize = 24;
+    let render = |renderer: &HeadlessRenderer, paint: &Paint, is_masked: bool| -> Vec<u8> {
+        let mut canvas = Canvas::new();
+        off_the_grid(&mut canvas);
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, f64::from(SIZE), f64::from(SIZE)),
+            &Paint::fill(Color::rgba(200, 120, 60, 200)).with_anti_alias(false),
+        );
+        if is_masked {
+            // Two rounded clips are past what one slot holds.
+            for (inset, radius) in [(0.0, 4.0), (-0.5, 3.0)] {
+                let cut = Rect::from_xywh(2.0, 2.0, 32.5, 44.0).inflate(inset, inset);
+                canvas.clip_rrect_with(
+                    RRect::from_rect_circular(cut, radius),
+                    ClipOp::Intersect,
+                    Clip::AntiAlias,
+                );
+            }
+        }
+        let mut path = Path::new();
+        path.move_to(Point::new(8.3, 10.2));
+        path.line_to(Point::new(44.0, 14.6));
+        path.line_to(Point::new(44.0, 38.0));
+        path.line_to(Point::new(12.7, 34.4));
+        path.close();
+        canvas.draw_path(&path, paint);
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(canvas.finish());
+        let pixels = renderer
+            .render_scene(&builder.build(), (SIZE, SIZE))
+            .expect("the slope renders");
+        let (rows, _) = pixels.as_chunks::<{ SIZE as usize * 4 }>();
+        rows.iter()
+            .flat_map(|row| row[4 * 4..INSIDE * 4].to_vec())
+            .collect()
+    };
+    // Every stop is the colour, so a gradient draws what the colour draws.
+    let shader = Shader::LinearGradient {
+        from: Offset::ZERO,
+        to: Offset::new(f64::from(SIZE), 0.0),
+        ramp: ColorRamp::from([SOURCE, SOURCE]),
+        tile_mode: TileMode::Clamp,
+    };
+    let mut failures = Vec::new();
+    for mode in [
+        BlendMode::Src,
+        BlendMode::Clear,
+        BlendMode::SrcOut,
+        BlendMode::Plus,
+    ] {
+        for (shape, color) in [
+            ("fill", Paint::fill(SOURCE)),
+            ("stroke", Paint::stroke(SOURCE, 3.0)),
+        ] {
+            // The mark keeps a path on triangles where its mode has tiles.
+            let color = color.with_blend_mode(mode).with_shared_edges(true);
+            let mut gradient = color.clone().with_shader(shader.clone());
+            gradient.color = Color::WHITE;
+            for (device, renderer) in [("two sources", native), ("one source", portable)] {
+                let expected = render(renderer, &color, false);
+                for (ink, paint, is_masked) in [
+                    ("colour", &color, true),
+                    ("gradient", &gradient, false),
+                    ("gradient", &gradient, true),
+                ] {
+                    let furthest = std::iter::zip(&expected, &render(renderer, paint, is_masked))
+                        .map(|(expected, actual)| expected.abs_diff(*actual))
+                        .max();
+                    if furthest > Some(2) {
+                        failures.push((mode, shape, ink, is_masked, device, furthest));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "isolated edges differ: {failures:?}");
+}
+
 /// Coverage-blend contract, read back from the GPU: dst-out independence of the
 /// second blend source, and feathered edges for modes that cannot absorb coverage.
 #[test]
@@ -872,7 +962,11 @@ fn coverage_blend_reads_back_as_specified() {
     let portable = pollster::block_on(native.without_dual_source_blending())
         .expect("adapter must answer with fewer features");
     type CoverageCase = fn(&HeadlessRenderer, &HeadlessRenderer);
-    let cases: [(&str, CoverageCase); 9] = [
+    let cases: [(&str, CoverageCase); 10] = [
+        (
+            "isolated edges of triangles",
+            an_isolated_edge_is_as_smooth_as_one_in_a_shared_pass,
+        ),
         (
             "folded Porter-Duff modes",
             every_mode_drawn_in_place_matches_the_coverage_correct_definition,

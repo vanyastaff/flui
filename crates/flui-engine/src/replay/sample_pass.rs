@@ -124,7 +124,7 @@ impl PartialFourSample {
                 occlusion_query_set: None,
                 multiview_mask: None,
             },
-            self.empty_draw.clone(),
+            Some(self.empty_draw.clone()),
             self.stroke_depth,
         );
         if let Some((seed, _)) = &self.seed {
@@ -660,7 +660,7 @@ fn open_four_sample_pass<'e>(
             occlusion_query_set: None,
             multiview_mask: None,
         },
-        granted.empty_draw,
+        Some(granted.empty_draw),
         granted.stroke_depth,
     );
     if let Some(seed) = granted.seed {

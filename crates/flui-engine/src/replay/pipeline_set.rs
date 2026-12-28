@@ -336,10 +336,11 @@ impl PipelineSet {
         &mut self,
         device: &wgpu::Device,
         geometry: ShapeGeometry,
+        samples: Samples,
         stroke_depth: StrokeDepth,
     ) -> &wgpu::RenderPipeline {
         let gpu = self.source.on_frame(device, &self.demanded);
-        self.shapes[geometry as usize].isolation(gpu, stroke_depth)
+        self.shapes[geometry as usize].isolation(gpu, samples, stroke_depth)
     }
 
     /// The layout of the clip chain an isolated shape reads.
@@ -366,10 +367,11 @@ impl PipelineSet {
         &mut self,
         device: &wgpu::Device,
         kind: GradientKind,
+        samples: Samples,
         stroke_depth: StrokeDepth,
     ) -> &wgpu::RenderPipeline {
         let gpu = self.source.on_frame(device, &self.demanded);
-        self.gradients.isolation(gpu, kind, stroke_depth)
+        self.gradients.isolation(gpu, kind, samples, stroke_depth)
     }
 
     /// The layout of the clip chain an isolated gradient reads.
