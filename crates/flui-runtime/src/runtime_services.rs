@@ -97,7 +97,9 @@ impl<'a> RuntimeHostServices<'a> {
     /// runtime runs none its wake asks for this turn too, and the host answers
     /// it with
     /// [`RuntimeOperation::Background`](crate::owner::RuntimeOperation::Background)
-    /// (ADR-0507). The runtime also asks for it whenever its frames go off or
+    /// (ADR-0507). The runtime also asks for it when a pump leaves values that wait to be
+    /// destroyed ([`OwnerHost::runtimes_to_free`](crate::owner::OwnerHost::runtimes_to_free),
+    /// ADR-0541 §3), and whenever its frames go off or
     /// come back. Without it only the frame `wake` asks for is asked for: a
     /// host whose test pumps the runtime itself.
     #[must_use]
