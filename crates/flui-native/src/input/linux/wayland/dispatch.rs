@@ -790,7 +790,8 @@ impl SeatInput {
             .filter_map(|(seat, code, focus)| {
                 let event =
                     delivering.key_event(seat, code, KeyState::Down(KeyPress::AutoRepeat), time)?;
-                let event = delivering.assembly.of_key((seat, code), event);
+                // A repeat is of the press it repeats, whose serial stays.
+                let event = delivering.assembly.press_of_key((seat, code), 0, event);
                 Some((Target::Surface(focus), PlatformInput::Keyboard(event)))
             })
             .collect()

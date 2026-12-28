@@ -798,7 +798,7 @@ pub struct Heard {
     pub popups: Vec<AskedPopup>,
     /// The roles the client destroyed, in order.
     pub ended: Vec<Ended>,
-    /// The serial of each press of the pointer's button and of a key, in order.
+    /// The serial of each press of the pointer's button, and of a key as it went down and up, in order.
     pub presses: Vec<u32>,
     /// Where each `zwp_text_input_v3.set_cursor_rectangle` put the caret, in order.
     pub carets: Vec<(i32, i32)>,
@@ -1418,9 +1418,7 @@ impl Compositor {
             Step::InputMethodWrites(text) => self.input_method_writes(text),
             Step::Key { code, down } => {
                 let serial = self.next_serial();
-                if down {
-                    self.shared.note(|heard| heard.presses.push(serial));
-                }
+                self.shared.note(|heard| heard.presses.push(serial));
                 let time = self.time();
                 let state = if down {
                     wl_keyboard::KeyState::Pressed

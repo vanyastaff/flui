@@ -14,7 +14,7 @@ use std::num::NonZeroU8;
 
 use flui_foundation::PressId;
 use flui_platform::input::capabilities::PointerKindSet;
-use flui_platform::input::keyboard::{KeyEvent, KeyPress, KeyState, Modifiers};
+use flui_platform::input::keyboard::{KeyEvent, Modifiers};
 use flui_platform::input::pointer::{
     MotionAcceleration, MotionDelta, PointerButton, PointerButtons, PointerEvent, PointerKind,
     ScrollDelta, ScrollInversion, ScrollPhase, ScrollPrecision, ScrollUnit, TouchpadHoldPhase,
@@ -832,27 +832,17 @@ impl SeatAssembly {
             .map_or(Modifiers::NONE, |(_, modifiers)| *modifiers)
     }
 
-    /// `event` of the key `code` of `seat`, with its press: one that begins here is known to the
-    /// compositor by `serial`.
+    /// `event` of the key `code` of `seat`, with its press (`Presses::of_key`), as the compositor
+    /// reports it by `serial`.
     pub fn press_of_key(
         &mut self,
         (seat, code): (SeatKey, u32),
         serial: u32,
         event: KeyEvent,
     ) -> KeyEvent {
-        if event.state == KeyState::Down(KeyPress::First)
-            && let Some(press) = self.contacts.key_pressed()
-        {
-            self.presses
-                .name_key(code, press, NamedPress { seat, serial });
-        }
-        self.of_key((seat, code), event)
-    }
-
-    /// `event` of the key `code` of `seat`, named by the press that holds it.
-    #[must_use]
-    pub fn of_key(&self, (seat, code): (SeatKey, u32), event: KeyEvent) -> KeyEvent {
-        self.presses.of_key(code, |named| named.seat == seat, event)
+        let by = |named: &NamedPress| named.seat == seat;
+        let minted = || self.contacts.key_pressed();
+        (self.presses).of_key(code, event, NamedPress { seat, serial }, by, minted)
     }
 
     /// `time` on the event timeline, as the readings are stamped.

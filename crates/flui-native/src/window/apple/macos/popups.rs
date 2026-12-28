@@ -68,15 +68,10 @@ impl MacOSWindow {
         }
     }
 
-    /// The window closes, and its popups before it.
-    pub(super) fn close_popups(&self, failure: &mut FirstPanic) {
-        popups::take_all(self, failure);
-        drop(self.popups.elsewhere.take());
-    }
-
-    /// The window leaves the screen, and its popups before it.
+    /// The window closes or leaves the screen, and its popups before it.
     pub(super) fn take_popups(&self, failure: &mut FirstPanic) {
         popups::take_all(self, failure);
+        drop(self.popups.elsewhere.take());
     }
 
     /// Keep the popups out of captures as the window is.
@@ -164,7 +159,8 @@ impl PopupHost for MacOSWindow {
     }
 
     fn is_on_screen(&self) -> bool {
-        !self.is_closed() && self.read_flags().is_shown()
+        let flags = self.read_flags();
+        !self.is_closed() && flags.on_screen && !flags.miniaturized
     }
 
     fn is_closed(&self) -> bool {

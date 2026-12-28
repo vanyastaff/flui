@@ -226,7 +226,8 @@ impl KeyEvent {
 
     /// The press this change belongs to, as the host that decoded it minted it: the same id on the
     /// key-down, on its repeats and on the release that ends it. `None` for an event no host decoded
-    /// (a synthesized or replayed one) and on a host that opens nothing by a press.
+    /// (a synthesized or replayed one), for a release the host makes up as the keyboard leaves the
+    /// window, and on a host that opens nothing by a press.
     #[must_use]
     pub const fn press(&self) -> Option<PressId> {
         self.press

@@ -306,7 +306,7 @@ pub(crate) struct OnPopup {
 }
 
 impl FluiPopupView {
-    /// The view of popup `id`, `size` large, drawn at `scale`, whose page is at `page`.
+    /// The view of popup `id` over `frame`, drawn at `scale`, whose page is at `page`.
     pub(crate) fn create(
         window: &Retained<FluiContentView>,
         id: PopupId,
@@ -366,6 +366,8 @@ impl FluiPopupView {
             let height = self.bounds().size.height;
             let page = popup.page.get();
             if is_press(event) && !holds(page, event.locationInWindow(), height) {
+                // It goes at the next turn: the rest of this press is nobody's.
+                popup.gone.set(true);
                 return (popup.pressed_outside)();
             }
             if let Some(window) = popup.window.load() {

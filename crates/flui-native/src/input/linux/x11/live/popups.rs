@@ -7,7 +7,7 @@ use std::rc::Rc;
 use flui_foundation::PressId;
 use flui_foundation::geometry::Bounds;
 use flui_platform::EventTime;
-use flui_platform::input::keyboard::{KeyEvent, KeyPress, KeyState};
+use flui_platform::input::keyboard::KeyEvent;
 use flui_platform::popup::PopupDismissal;
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
@@ -224,24 +224,19 @@ impl State {
         }
     }
 
-    /// `held`, the key of `event`, with its press: one that begins here is known to the server by its
-    /// time.
+    /// `held`, the key of `event`, with its press (`Presses::of_key`), which the server knows by its time.
     pub(super) fn press_of_key(
         &mut self,
         event: &xinput::KeyPressEvent,
         held: KeyEvent,
     ) -> KeyEvent {
-        let master = XiMaster(event.deviceid);
-        if held.state == KeyState::Down(KeyPress::First)
-            && let Some(press) = self.pointers.key_pressed()
-        {
-            let named = ServerPress {
-                time: event.time,
-                master,
-            };
-            self.presses.name_key(event.detail, press, named);
-        }
-        (self.presses).of_key(event.detail, |named| named.master == master, held)
+        let named = ServerPress {
+            time: event.time,
+            master: XiMaster(event.deviceid),
+        };
+        let by = |press: &ServerPress| press.master == named.master;
+        let minted = || self.pointers.key_pressed();
+        (self.presses).of_key(event.detail, held, named, by, minted)
     }
 
     /// The master pointer `gone` is no more: the menu it opened, which nothing could take away now,

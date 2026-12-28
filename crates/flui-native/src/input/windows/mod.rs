@@ -1139,24 +1139,16 @@ impl InputWindow {
         }
     }
 
-    /// `event` of `key`, with the press it is of: one that begins here, or the one that holds it.
+    /// `event` of `key`, with the press it is of (`Presses::of_key`).
     fn press_of_key(
         &self,
         (scan_code, extended): (u16, bool),
         event: flui_platform::input::keyboard::KeyEvent,
     ) -> flui_platform::input::keyboard::KeyEvent {
-        use flui_platform::input::keyboard::{KeyPress, KeyState};
-
         let key = u32::from(scan_code) | u32::from(extended) << 16;
-        let mut presses = self.key_presses.borrow_mut();
-        // `None` while a message is decoded around this one: the key opens nothing by its press.
-        if event.state == KeyState::Down(KeyPress::First)
-            && let Ok(mut registry) = self.registry.try_borrow_mut()
-            && let Some(press) = registry.key_pressed()
-        {
-            presses.name_key(key, press, ());
-        }
-        presses.of_key(key, |()| true, event)
+        // None is minted while a message is decoded around this one.
+        let minted = || self.registry.try_borrow_mut().ok()?.key_pressed();
+        (self.key_presses.borrow_mut()).of_key(key, event, (), |()| true, minted)
     }
 
     /// Record whether the mouse is over the window, raising the hover change

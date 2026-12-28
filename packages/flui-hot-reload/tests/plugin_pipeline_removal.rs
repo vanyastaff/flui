@@ -27,7 +27,7 @@ struct Painter {
 impl Drop for Painter {
     fn drop(&mut self) {
         self.destroyed.set(self.destroyed.get() + 1);
-        assert!(!self.fails, "the painter's destructor fails");
+        assert!(!self.fails, "painter {} fails", self.destroyed.get());
     }
 }
 
@@ -76,21 +76,24 @@ impl ViewState<Toggle> for Shown {
 
 #[test]
 fn a_plugin_frame_destroys_what_it_removes_and_hands_a_failure_over() {
-    for fails in [false, true] {
+    for failing in 0..=2 {
         let destroyed = Rc::new(Cell::new(0));
-        let painter = Painter {
+        let painter = |fails| Painter {
             destroyed: Rc::clone(&destroyed),
             fails,
         };
         let toggle = Toggle {
             shown: Rc::new(RefCell::new(Some(
-                CustomPaint::new().painter(painter).boxed(),
+                CustomPaint::new()
+                    .painter(painter(failing > 0))
+                    .child(CustomPaint::new().painter(painter(failing > 1)))
+                    .boxed(),
             ))),
             handle: Rc::default(),
         };
         let handle = Rc::clone(&toggle.handle);
         let mut pipeline = PluginPipeline::mount(Root(toggle), TextContextHandle::standalone());
-        pipeline.draw_frame(SIZE).expect("the painter is shown");
+        pipeline.draw_frame(SIZE).expect("the painters are shown");
         assert_eq!(destroyed.get(), 0);
 
         let handle = handle.borrow().clone().expect("the toggle is mounted");
@@ -103,13 +106,13 @@ fn a_plugin_frame_destroys_what_it_removes_and_hands_a_failure_over() {
             .expect("a late destructor fails no frame");
         assert_eq!(
             destroyed.get(),
-            1,
-            "destroyed with the frame, fails {fails}"
+            2,
+            "destroyed with the frame, {failing} failing"
         );
 
         let failure = pipeline.take_destructor_panic();
-        let told = failure.map(|panic| panic.payload_text);
-        let expected = fails.then(|| Some("the painter's destructor fails".to_owned()));
+        let told = failure.map(|panic| (panic.payload_text, panic.unreported));
+        let expected = (failing > 0).then(|| (Some("painter 1 fails".to_owned()), failing - 1));
         assert_eq!(told, expected);
         assert_eq!(pipeline.take_destructor_panic(), None, "it is taken once");
     }

@@ -323,8 +323,12 @@ fn a_page_taken_away_leaves_the_context_its_bound_of_texts() {
     assert_eq!(idle(&text), 0, "what waits to be freed holds them");
     let count = |nodes| std::num::NonZeroUsize::new(nodes).expect("not zero");
     let failed = &mut |kind, _| panic!("the destructor of {kind} fails");
-    assert_eq!(pipeline.free_retired(count(removed - 1), failed), 1);
-    assert_eq!(pipeline.free_retired(count(1), failed), 0);
+    assert_eq!(
+        pipeline.free_retired(count(removed - 1), failed),
+        removed - 1
+    );
+    assert_eq!(pipeline.free_retired(count(1), failed), 1);
+    assert_eq!(pipeline.retired_count(), 0);
     left("the freeing of the last of it");
 
     type Failing = fn(&PipelineCell) -> bool;

@@ -1132,7 +1132,8 @@ trait depends on `flui-platform` instead.
   serves every deadline not later than that turn's own time, and an answer not
   later than the last time served is not armed again, so no answer spins a
   loop; work ready now asks for a turn through the signal instead of answering
-  a past instant. Every host asks it after every owner turn: the Win32 loop
+  a past instant, and work to run behind the input answers one instant planned
+  after the last turn (ADR-0541 §3). Every host asks it after every owner turn: the Win32 loop
   and its modal loops and the X11, Wayland and Android loops before each wait;
   AppKit, UIKit and the web after each turn, once the handler bootstrapped and
   where a window's request for a frame brings no turn, through one timer of the main
@@ -4650,7 +4651,7 @@ status icon keeps its state this way, which a closed window's runtime does not.
 - **Popups go topmost first and before the window's role**, each after its renderer let go of the
   surface (`PopupSurfaceChange::Release`). A closed window reports none of it to their owners.
 - **A popup grabs under the press that opened it** (ADR-0536 §8). The seat assembly keeps the serial of
-  the newest 32 presses by their `PressId`, a key's and a pointer's (`input::presses`), past their end; `PopupShow::opened_by` names
+  the newest 32 presses of pointers by their `PressId`, and as many of keys (`input::presses`), past their end; `PopupShow::opened_by` names
   one, and `xdg_popup.grab` is asked before the first commit, as the shell requires. A press the host no
   longer keeps, or none, grabs nothing. One popup of the application grabs at a time
   (`WaylandInput::popup_grabs`): every popup's parent is a window, and a second grab would need the
@@ -5527,7 +5528,7 @@ that the window's press ends cancelled and its next click arrives whole, and
   the visual it was made with, so a popup is dismissed as the manager comes or goes, or as the room it
   has is another at a new scale.
 - **A menu holds the pointer and the keyboard paired with it from the press that opened it.** The input
-  keeps the newest 32 presses by their `PressId`, a key's and a pointer's (`input::presses`), with the server time and the
+  keeps the newest 32 presses of pointers by their `PressId`, and as many of keys (`input::presses`), with the server time and the
   master device of each, and grabs with `owner_events`: a press on the application's windows is
   reported to them, one elsewhere to the popup, which takes it away
   (`PopupDismissal::PressOutside`). A wheel turn outside dismisses nothing. A refused grab dismisses
@@ -5599,7 +5600,8 @@ the rule every host that places popups itself shares (`window::popups`).
   local one, for a press on a window AppKit made in this application, as the title bar of a window in
   full screen; `NSApplicationDidResignActiveNotification`; and `NSMenuDidBeginTrackingNotification`, for
   the menu bar and every other menu of AppKit's. A press on the frame of a window is read in the window's
-  `sendEvent:`, as no view of the content hears it, and a window that is no longer key says the rest.
+  `sendEvent:`, as no view of the content hears it, one that only activates its window as AppKit asks
+  about it (`acceptsFirstMouse:`), and a window that is no longer key says the rest.
   Each takes the menus of every window away. A menu may show while the application is not active, as a
   secondary press does not activate it, so one that shows after the user left stays until the next press.
   A menu ends the hold of the pointer (`CursorGrab`) any window of the application has.

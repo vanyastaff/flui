@@ -557,20 +557,19 @@ pub(crate) fn a_wayland_menu_grabs_with_the_serial_of_its_press() {
     no_errors(&session);
 }
 
-/// A key that opens a menu is a press too: the menu takes the seat with the serial of the key-down,
-/// whether the key opened it as it went down or as it was let go.
+/// A key that opens a menu is a press too: the menu takes the seat with the serial of the key-down
+/// while the key is held, and of its release after, the newest event of the keyboard: Weston takes
+/// that one alone.
 ///
-/// Red-check: name the serial of the release, or give the key no press.
+/// Red-check: keep the serial of the key-down, or give the key no press.
 pub(crate) fn a_wayland_menu_a_key_opened_grabs_with_its_serial() {
     let session = open(Offer::default().seat(5));
     session.compositor.play(Step::KeyboardEnter);
     session
         .compositor
         .play(Step::PointerEnter { x: 5.0, y: 6.0 });
-    session.compositor.play(Step::PointerButton { down: true });
-    session.compositor.play(Step::PointerButton { down: false });
     for down in [true, false] {
-        session.compositor.play(Step::Key { code: KEY_A, down });
+        session.compositor.play(Step::PointerButton { down });
     }
     let of_the_key = |session: &Session| -> Vec<_> {
         (session.handler.calls().into_iter())
@@ -580,15 +579,23 @@ pub(crate) fn a_wayland_menu_a_key_opened_grabs_with_its_serial() {
             })
             .collect()
     };
-    session.turn_until("the key", |session| of_the_key(session).len() == 2);
-    let [Some(down), Some(up)] = of_the_key(&session)[..] else {
-        panic!("a key names its press");
-    };
-    assert_eq!(down, up, "one press, down and up");
-    assert_ne!(presses(&session), [down], "a click is another");
-    show_opened_by(&session, 1, up);
-    let serials = session.compositor.heard().presses;
-    assert_eq!(asked(&session, 0, |_| true).grab, Some(serials[1]));
+    for (number, down) in [(0, true), (1, false)] {
+        let step = number as usize;
+        session.compositor.play(Step::Key { code: KEY_A, down });
+        session.turn_until("the key", |session| of_the_key(session).len() > step);
+        let named = of_the_key(&session);
+        let press = named[0].expect("a key names its press");
+        assert_eq!(named[step], Some(press), "one press, down and up");
+        assert_ne!(presses(&session), [press], "a click is another");
+        let id = u64::from(down) + 1;
+        show_opened_by(&session, id, press);
+        // After the click's.
+        let serial = session.compositor.heard().presses[1 + step];
+        assert_eq!(asked(&session, number, |_| true).grab, Some(serial));
+        let close = PopupCommand::Close(popup(id));
+        apply(&session, WindowCommand::Popup(close));
+        session.heard_until("the end", |heard| heard.ended.len() > step);
+    }
     no_errors(&session);
 }
 

@@ -277,6 +277,7 @@ impl UiRuntime {
             press_commit: Cell::new(None),
             pressed: Cell::new(false),
             frame_failure_detail: Cell::new(FrameFailureDetail::default()),
+            free_budget: Cell::default(),
             session: Cell::new(crate::occluded_frame::Session::default()),
             _owner_affine: PhantomData,
         };

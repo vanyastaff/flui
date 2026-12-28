@@ -5,18 +5,27 @@
 use std::collections::VecDeque;
 
 use flui_foundation::PressId;
-use flui_platform::input::keyboard::KeyEvent;
+use flui_platform::input::keyboard::{KeyEvent, KeyPress, KeyState};
 use flui_platform::{PlatformInput, input::pointer::PointerEvent};
 
-/// The presses kept: those held, and those that ended just now, since a menu opens as a click
-/// ends. A press older than this many opens a popup that grabs nothing.
+/// The presses of pointers kept, and as many of keys: those held, and those that ended just now,
+/// since a menu opens as a click ends. A press older than this many opens a popup that grabs
+/// nothing.
 const KEPT: usize = 32;
+
+/// What the window was told of a key an input method may keep to itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Told {
+    Nothing,
+    Down,
+    All,
+}
 
 #[derive(Debug)]
 struct Kept<N> {
     press: PressId,
     /// The key pressed, by the host's own number of it; `None` for a press of a pointer.
-    key: Option<u32>,
+    key: Option<(u32, Told)>,
     named: N,
 }
 
@@ -34,29 +43,94 @@ impl<N> Default for Presses<N> {
     }
 }
 
+impl<N> Kept<N> {
+    fn is_of(&self, key: u32) -> bool {
+        self.key.is_some_and(|(held, _)| held == key)
+    }
+}
+
 impl<N: Copy> Presses<N> {
-    fn keep(&mut self, kept: Kept<N>) {
-        if self.kept.len() == KEPT {
-            self.kept.pop_front();
+    /// Keep `new`, and no more than [`KEPT`] of its kind: typing forgets no button that is held.
+    fn keep(&mut self, new: Kept<N>) {
+        let of_its_kind = |kept: &Kept<N>| kept.key.is_some() == new.key.is_some();
+        if self.kept.iter().filter(|kept| of_its_kind(kept)).count() == KEPT
+            && let Some(oldest) = self.kept.iter().position(of_its_kind)
+        {
+            self.kept.remove(oldest);
         }
-        self.kept.push_back(kept);
+        self.kept.push_back(new);
     }
 
-    /// The press `press` of `key` is `named` to the window system.
-    pub fn name_key(&mut self, key: u32, press: PressId, named: N) {
-        self.keep(Kept {
-            press,
-            key: Some(key),
-            named,
-        });
+    /// `event` of `key`, which the window system knows as `named`, with the press it is part of: one
+    /// that begins with it is `minted`, a repeat and the release are of the newest press of the key
+    /// `by` that keyboard. From its release on the press is known by that: a compositor may take the
+    /// seat for its newest event alone.
+    pub fn of_key(
+        &mut self,
+        key: u32,
+        event: KeyEvent,
+        named: N,
+        by: impl Fn(&N) -> bool,
+        minted: impl FnOnce() -> Option<PressId>,
+    ) -> KeyEvent {
+        if event.state == KeyState::Down(KeyPress::First) {
+            let Some(press) = minted() else {
+                // What follows is of no press before it either.
+                self.kept
+                    .retain(|kept| !(kept.is_of(key) && by(&kept.named)));
+                return event;
+            };
+            self.keep(Kept {
+                press,
+                key: Some((key, Told::Nothing)),
+                named,
+            });
+            return event.with_press(press);
+        }
+        let mut newest = self.kept.iter_mut().rev();
+        let Some(kept) = newest.find(|kept| kept.is_of(key) && by(&kept.named)) else {
+            return event;
+        };
+        if event.state == KeyState::Up {
+            kept.named = named;
+        }
+        event.with_press(kept.press)
     }
 
-    /// `event` of `key`, as part of its newest press `by` that keyboard.
-    pub fn of_key(&self, key: u32, by: impl Fn(&N) -> bool, event: KeyEvent) -> KeyEvent {
-        let mut newest = self.kept.iter().rev();
-        match newest.find(|kept| kept.key == Some(key) && by(&kept.named)) {
-            Some(kept) => event.with_press(kept.press),
-            None => event,
+    /// The window is told `event`, a key no input method kept.
+    pub fn told(&mut self, event: &KeyEvent) {
+        let mut kept = self.kept.iter_mut();
+        if let Some(Kept {
+            key: Some((_, told)),
+            ..
+        }) = kept.find(|kept| Some(kept.press) == event.press())
+        {
+            *told = if event.state == KeyState::Up {
+                Told::All
+            } else {
+                Told::Down
+            };
+        }
+    }
+
+    /// `event` of `key`, which an input method gives back to the window, with the press it kept until
+    /// now; with none where the input method made the key up.
+    pub fn given_back(&mut self, key: u32, event: KeyEvent) -> KeyEvent {
+        let (from, to) = match event.state {
+            KeyState::Up => (Told::Down, Told::All),
+            KeyState::Down(_) => (Told::Nothing, Told::Down),
+        };
+        let mut newest = self.kept.iter_mut().rev();
+        match newest.find(|kept| kept.is_of(key)) {
+            Some(Kept {
+                press,
+                key: Some((_, told)),
+                ..
+            }) if *told == from => {
+                *told = to;
+                event.with_press(*press)
+            }
+            _ => event,
         }
     }
 
@@ -85,5 +159,77 @@ impl<N: Copy> Presses<N> {
     /// Forget each press that is not `kept`: the device it was made on went.
     pub fn retain(&mut self, mut kept: impl FnMut(&N) -> bool) {
         self.kept.retain(|press| kept(&press.named));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::{IdMint, PressId};
+    use flui_platform::EventTime;
+    use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState};
+
+    use super::{KEPT, Presses};
+
+    const DOWN: KeyState = KeyState::Down(KeyPress::First);
+
+    fn key(state: KeyState) -> KeyEvent {
+        let at = EventTime::from_nanos(0);
+        KeyEvent::new(state, Key::character("a"), Code::KeyA, at)
+    }
+
+    /// `state` of the key 38, known as `named`.
+    fn change(presses: &mut Presses<u32>, mint: &IdMint<PressId>, state: KeyState, named: u32) {
+        let _event = presses.of_key(38, key(state), named, |_| true, || mint.next().ok());
+    }
+
+    /// Red-check: give each key back with the newest press of its code.
+    #[test]
+    fn a_key_an_input_method_makes_up_is_of_no_press() {
+        let (mint, mut presses) = (IdMint::new(), Presses::default());
+        change(&mut presses, &mint, DOWN, 1);
+        let down = presses.given_back(38, key(DOWN)).press();
+        assert!(down.is_some(), "the key it was asked about");
+        change(&mut presses, &mint, KeyState::Up, 2);
+        assert_eq!(presses.given_back(38, key(KeyState::Up)).press(), down);
+        for state in [DOWN, KeyState::Up] {
+            assert_eq!(presses.given_back(38, key(state)).press(), None);
+        }
+
+        let down = presses.of_key(38, key(DOWN), 3, |_| true, || mint.next().ok());
+        presses.told(&down);
+        assert_eq!(
+            presses.given_back(38, key(DOWN)).press(),
+            None,
+            "the window heard it already"
+        );
+    }
+
+    /// Red-check: keep keys and buttons in one count.
+    #[test]
+    fn typing_forgets_no_press_of_a_button() {
+        use flui_foundation::geometry::Point;
+        use flui_platform::PlatformInput;
+        use flui_platform::input::pointer::{
+            PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind, PointerPosition,
+            PointerPress, PointerSample, PointerSource,
+        };
+
+        let (mint, mut presses) = (IdMint::new(), Presses::default());
+        let press: PressId = mint.next().expect("fresh mint");
+        let mouse = PointerSource::new(
+            PointerId::try_from(1_u64).expect("nonzero"),
+            PointerKind::Mouse,
+        );
+        let at = PointerPosition::try_new(Point::new(1.0, 1.0)).expect("finite");
+        let at = PointerSample::new(EventTime::from_nanos(0), at);
+        let (primary, none) = (PointerButton::PRIMARY, PointerButtons::NONE);
+        let button = PointerPress::new(mouse, primary, none, at).with_press(press);
+        let button = PlatformInput::Pointer(PointerEvent::Down(button));
+        presses.name([&button], 7);
+        for named in 0..=u32::try_from(KEPT).expect("small") {
+            change(&mut presses, &mint, DOWN, named);
+        }
+        assert_eq!(presses.named(press), Some(7));
+        assert_eq!(presses.kept.len(), KEPT + 1);
     }
 }

@@ -232,10 +232,10 @@ impl ContentView<'_> {
         &*self.context().text
     }
 
-    /// The user pressed the title bar the application draws, for the window: no part of the
-    /// application hears it.
-    pub(crate) fn pressed_title_bar(&self) {
-        (self.context().pressed_title_bar)();
+    /// The user pressed where no part of the application hears it: a title bar it draws, for the
+    /// window, or a press that only activates the window.
+    pub(crate) fn pressed_outside(&self) {
+        (self.context().pressed_outside)();
     }
 
     /// Move the window for the press `event` starts, as its system title bar
@@ -285,8 +285,8 @@ pub(crate) struct ViewContext {
     delivery: Weak<WindowDelivery>,
     /// Whether the window is seen, by its last snapshot.
     seen: Box<dyn Fn() -> bool>,
-    /// What a press on the title bar the application draws is told to, with the event let go.
-    pressed_title_bar: Box<dyn Fn()>,
+    /// What a press on the window that no part of the application hears is told to.
+    pressed_outside: Box<dyn Fn()>,
     /// The window's frames, which the view's layer tells of, and their wait for it.
     frames: Arc<LayerFrames>,
     room: FrameRoom,
@@ -1077,7 +1077,8 @@ impl PartialEq for KeyDown {
 }
 
 /// Create the content view of a window whose callbacks are `delivery` and
-/// which is on the screen while `seen` says so, telling `pressed_title_bar` of a press there, with
+/// which is on the screen while `seen` says so, telling `pressed_outside` of a press that no part of
+/// the application hears, with
 /// the parts `hooks` make, on the main thread `main` proves: it becomes the
 /// window's content view and first responder, and receives its keyboard,
 /// mouse and scroll events. The caller owns the view; dropping the last
@@ -1086,7 +1087,7 @@ pub(crate) fn create(
     frame: NSRect,
     delivery: Weak<WindowDelivery>,
     seen: impl Fn() -> bool + 'static,
-    pressed_title_bar: impl Fn() + 'static,
+    pressed_outside: impl Fn() + 'static,
     hooks: ViewHooks,
     main: MainThreadMarker,
 ) -> Retained<FluiContentView> {
@@ -1097,7 +1098,7 @@ pub(crate) fn create(
     let context = ViewContext {
         delivery,
         seen: Box::new(seen),
-        pressed_title_bar: Box::new(pressed_title_bar),
+        pressed_outside: Box::new(pressed_outside),
         frames: Arc::new(frames),
         room: FrameRoom::default(),
         low_power: LowPowerMode::of_this_system(),

@@ -199,9 +199,11 @@ hands placement to the system.
    that is not of the first one's popup. A popup shown again after its page had no area names no press,
    since the compositor answered that one. A menu opened by no press (a timer, a screen reader's
    action) does not grab. A tap, a double tap, a long press and a pointer event name their press. A
-   key is a press too: the host names it as it goes down (`KeyEvent::press`), its repeats and its
-   release name the same one, since a menu opens at either end, and the runtime holds it as the press
-   answered while the focus is told of the key. The end of a drag, a tap
+   key is a press too: the host names it as it goes down (`KeyEvent::press`), and its repeats and its
+   release name the same one, since a menu opens at either end; the runtime holds it as the press
+   answered while the focus is told of the key. The window system knows it by the key-down, and by its
+   release from then on, since Weston gives the seat for the newest event of a keyboard alone. A key an
+   input method made up is of no press. The end of a drag, a tap
    of several fingers and a tap a `TapRegion` hears are to be named as well. On Wayland a menu opened while the one before it
    still leaves does not grab; on X11, where a client may take over a grab of its own, the newer menu
    takes it, and the older has it back as that one goes. A menu whose grab the X server refuses is
@@ -336,7 +338,7 @@ hands placement to the system.
   `a_popup_is_drawn_at_the_scale_of_its_window`, `a_press_on_a_popup_outlives_it`,
   `a_popup_that_panics_keeps_the_request_to_close` and `an_old_shell_keeps_popups_in_the_window` over the
   scripted compositor; `the_wayland_popup_conforms` under a headless Weston, sway, mutter and KWin (the
-  nightly Wayland legs); `the_x11_menu_grabs_and_is_dismissed_outside`, `an_x11_menu_a_key_opened_grabs`,
+  nightly Wayland legs); `a_menu_a_key_opened_stays` over Weston; `the_x11_menu_grabs_and_is_dismissed_outside`, `an_x11_menu_a_key_opened_grabs`,
   `an_x11_popup_no_press_opened_grabs_nothing`, `an_x11_popup_stands_by_its_window`,
   `an_x11_menu_refused_its_grab_is_dismissed`, `a_newer_x11_menu_takes_the_grab_over`,
   `an_x11_window_closes_its_popups_before_itself`, `a_press_under_an_x11_menu_ends_where_it_began`,

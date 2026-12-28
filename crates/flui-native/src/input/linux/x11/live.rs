@@ -789,6 +789,7 @@ impl X11Input {
                         .upgrade()
                         .and_then(|state| {
                             let mut state = state.try_borrow_mut().ok()?;
+                            state.presses.told(&held);
                             let core = state.keyboard.as_mut()?;
                             Some(core.keyboard.key_typed(keycode, held_keysym, held.clone()))
                         })
@@ -1225,7 +1226,7 @@ impl KeyTypist for X11Input {
                 time,
             );
             let event = match key.keycode {
-                Some(code) => input.presses.of_key(u32::from(code), |_| true, event),
+                Some(code) => input.presses.given_back(u32::from(code), event),
                 None => event,
             };
             Some((Rc::clone(&target.delivery), event))

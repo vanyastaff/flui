@@ -615,7 +615,7 @@ impl MacOSWindow {
             FluiWindow::alloc(main).set_ivars(ContainedIvars::new(windows_open.clone()));
         // SAFETY: `initWithContentRect:styleMask:backing:defer:` is
         // `NSWindow`'s designated initializer, sent once to the instance
-        // just allocated (the class has no ivars to set); it takes a
+        // just allocated with its ivars set; it takes a
         // rectangle, a style mask, a backing store type and a BOOL by
         // value, on the main thread `main` proves.
         let created: Option<Retained<FluiWindow>> = unsafe {
@@ -1927,7 +1927,7 @@ impl Drop for MacOSWindow {
         if !self.closed.swap(true, Ordering::SeqCst) {
             crate::owner::panic_boundary::contain_owner_callback(|| {
                 let mut failure = flui_foundation::panic::FirstPanic::new();
-                self.close_popups(&mut failure);
+                self.take_popups(&mut failure);
                 failure.resume();
             });
             // A handler method queued ahead of the release may panic: the
