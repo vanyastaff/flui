@@ -34,6 +34,8 @@ use flui_widgets::{
     RouteResult, RouterError, SizedBox, TickerMode,
 };
 
+#[path = "branches/focus.rs"]
+mod focus;
 #[path = "branches/kept.rs"]
 mod kept;
 #[path = "branches/restored.rs"]

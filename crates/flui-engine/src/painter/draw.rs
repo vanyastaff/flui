@@ -10,6 +10,8 @@
 //! coordinates, color channels, and buffer indices. These truncations are
 //! intentional.
 
+use crate::record::batches::{arc_draws, arc_path, stroked_or_blurred_ring};
+
 #[cfg_attr(
     not(feature = "testing"),
     expect(
@@ -218,6 +220,13 @@ impl super::FramePainter {
             paint
         );
 
+        // No instance blurs an arc: its path does, a shader through the blur included.
+        if paint.mask_filter.is_some() && arc_draws(rect, sweep_angle) {
+            let arc = arc_path(rect, start_angle, sweep_angle, use_center);
+            self.draw_path(&arc, paint);
+            return;
+        }
+
         let super::RecordBorrows {
             batcher,
             mut target,
@@ -237,7 +246,8 @@ impl super::FramePainter {
 
     /// Draw a double rounded rectangle (annular ring / bordered shape).
     ///
-    /// Renders `outer` less `inner`. A solid `SrcOver` fill whose inner shape
+    /// Fills `outer` less `inner`, or strokes the contours of both; a stroke and a
+    /// blurred ring are drawn as paths. A solid `SrcOver` fill whose inner shape
     /// is the outer one's concentric band on circular corners is a
     /// `RectInstance`, and such a band the `RectInstance` refuses (fitted
     /// sides of unequal width, or sides too thin to stay apart) tessellates;
@@ -257,6 +267,13 @@ impl super::FramePainter {
             inner,
             paint
         );
+
+        if is_stroke(paint) || paint.mask_filter.is_some() {
+            if let Some(ring) = stroked_or_blurred_ring(&outer, &inner, paint.style) {
+                self.draw_path(&ring, paint);
+            }
+            return;
+        }
 
         let super::RecordBorrows {
             batcher,

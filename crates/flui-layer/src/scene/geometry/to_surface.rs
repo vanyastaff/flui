@@ -42,7 +42,7 @@ impl ToSurface {
     }
 
     /// From the space `links` lead into.
-    pub(super) fn through(links: &Links<'_>) -> Self {
+    pub(crate) fn through(links: &Links<'_>) -> Self {
         links
             .steps()
             .iter()
@@ -107,6 +107,17 @@ impl ToSurface {
     /// distance.
     pub(super) fn pixel(self) -> Option<(f64, f64)> {
         self.matrix()?.pixel_reach()
+    }
+
+    /// How many device pixels a length of the space spans, where the map spans the same in every
+    /// direction and leaves a right angle one, to a difference no pixel shows; `None` elsewhere.
+    pub(crate) fn even_scale(self) -> Option<f64> {
+        let [xx, xy, yx, yy] = self.plane?;
+        let (along_x, along_y) = (xx.hypot(xy), yx.hypot(yy));
+        let widest = along_x.max(along_y);
+        let even = (along_x - along_y).abs() <= LEAN * widest
+            && (xx * yx + xy * yy).abs() <= LEAN * widest * widest;
+        even.then_some(along_x)
     }
 
     /// How many device pixels a pixel that shows what a clip left can stand beside the box of it,
