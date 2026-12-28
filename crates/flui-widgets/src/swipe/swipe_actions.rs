@@ -232,7 +232,7 @@ impl SwipeActions {
             }
             SwipeAlternative::ContextMenu => Host::Area(ContextMenuArea::try_new(
                 first.command.clone(),
-                more.iter().map(|action| action.command.clone()),
+                more.iter().map(|action| action.command.clone().into()),
             )?),
         };
         Ok(Self {
