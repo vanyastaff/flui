@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::num::NonZeroU64;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flui_foundation::geometry::{Point, Rect, Size};
 use flui_foundation::{DragSessionId, IdMint, PopupId, PressId, UiRuntimeId};
@@ -534,7 +534,12 @@ fn an_x11_window_closes_its_popups_before_itself() {
     assert_eq!(size(native).ok(), Some(100));
     drop(Arc::clone(&kept.target));
     drop(kept);
-    assert!(size(native).is_err());
+    // The window's own connection asks for its end, which this one may overtake.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while size(native).is_ok() {
+        assert!(Instant::now() < deadline, "the window outlives its target");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// Under a compositing manager a popup has room for its shadow, which is seen through and takes no
