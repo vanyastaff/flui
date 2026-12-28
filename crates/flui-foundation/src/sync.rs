@@ -14,9 +14,35 @@
 //! contained while the guard was held leaves the value usable by the next
 //! caller (ADR-0408).
 
+pub mod atomic;
+pub mod thread;
+#[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+pub(crate) mod turns;
+#[cfg(not(all(feature = "testing", not(target_arch = "wasm32"))))]
+#[path = "sync/no_turns.rs"]
+mod turns;
+
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::time::{Duration, Instant};
+
+/// Says that what comes next meets another thread through something that is
+/// not of this module: a send on a channel, a read of a `OnceLock`.
+///
+/// It does nothing, except in a run of `testing::schedules`, where another
+/// thread may go on here.
+#[inline]
+pub fn crossing() {
+    turns::step();
+}
+
+/// Says that the thread looks again, in a loop, at what another thread has to
+/// change first; the processor is told so, as by `std::hint::spin_loop`.
+#[inline]
+pub fn spin() {
+    turns::spin();
+    std::hint::spin_loop();
+}
 
 /// A value two threads share, behind a lock that does not poison.
 ///
@@ -43,6 +69,9 @@ impl<T: ?Sized + Send> CrossThreadMutex<T> {
     /// Blocks until the lock is free, then holds it until the guard drops.
     #[inline]
     pub fn lock(&self) -> CrossThreadMutexGuard<'_, T> {
+        if let Some(guard) = turns::take(|| self.0.try_lock()) {
+            return CrossThreadMutexGuard(guard);
+        }
         CrossThreadMutexGuard(self.0.lock())
     }
 
@@ -53,6 +82,7 @@ impl<T: ?Sized + Send> CrossThreadMutex<T> {
     /// is a `RefCell` (ADR-0323 §1).
     #[inline]
     pub fn try_lock(&self) -> Option<CrossThreadMutexGuard<'_, T>> {
+        turns::step();
         self.0.try_lock().map(CrossThreadMutexGuard)
     }
 
@@ -179,6 +209,9 @@ impl<T: ?Sized + Send> CrossThreadReentrantMutex<T> {
     /// once.
     #[inline]
     pub fn lock(&self) -> CrossThreadReentrantMutexGuard<'_, T> {
+        if let Some(guard) = turns::take(|| self.0.try_lock()) {
+            return CrossThreadReentrantMutexGuard(guard);
+        }
         CrossThreadReentrantMutexGuard(self.0.lock())
     }
 }
@@ -258,10 +291,40 @@ impl CrossThreadCondvar {
         Self(parking_lot::Condvar::new())
     }
 
+    /// What an explored run knows the condvar by.
+    #[inline]
+    fn place(&self) -> usize {
+        std::ptr::from_ref(self).addr()
+    }
+
+    /// A wait in an explored run (`testing::schedules`): the notification alone
+    /// ends it, unless its time `is_past` already. Time does not pass there, so
+    /// a wake-up only a timeout made up for shows as a run that cannot go on.
+    fn explored_wait<T: ?Sized>(
+        &self,
+        guard: &mut CrossThreadMutexGuard<'_, T>,
+        is_past: bool,
+    ) -> WaitEnd {
+        // A notification may come between the caller's check and the release.
+        turns::step();
+        if is_past {
+            return WaitEnd::TimedOut;
+        }
+        let lock = parking_lot::MutexGuard::mutex(&guard.0);
+        parking_lot::MutexGuard::unlocked(&mut guard.0, || {
+            turns::wait(self.place(), || !lock.is_locked());
+        });
+        WaitEnd::Woken
+    }
+
     /// Releases `guard`'s lock and blocks until notified, then holds the lock
     /// again. A wake-up can be spurious: the caller checks its condition again.
     #[inline]
     pub fn wait<T: ?Sized>(&self, guard: &mut CrossThreadMutexGuard<'_, T>) {
+        if turns::is_explored() {
+            let _woken = self.explored_wait(guard, false);
+            return;
+        }
         self.0.wait(&mut guard.0);
     }
 
@@ -274,6 +337,9 @@ impl CrossThreadCondvar {
         guard: &mut CrossThreadMutexGuard<'_, T>,
         timeout: Duration,
     ) -> WaitEnd {
+        if turns::is_explored() {
+            return self.explored_wait(guard, timeout.is_zero());
+        }
         WaitEnd::of(self.0.wait_for(&mut guard.0, timeout))
     }
 
@@ -285,6 +351,9 @@ impl CrossThreadCondvar {
         guard: &mut CrossThreadMutexGuard<'_, T>,
         deadline: Instant,
     ) -> WaitEnd {
+        if turns::is_explored() {
+            return self.explored_wait(guard, deadline <= Instant::now());
+        }
         WaitEnd::of(self.0.wait_until(&mut guard.0, deadline))
     }
 
@@ -300,6 +369,14 @@ impl CrossThreadCondvar {
         mut blocked: impl FnMut(&mut T) -> bool,
         deadline: Instant,
     ) -> WaitEnd {
+        if turns::is_explored() {
+            while blocked(&mut guard.0) {
+                if self.wait_until(guard, deadline) == WaitEnd::TimedOut {
+                    return WaitEnd::TimedOut;
+                }
+            }
+            return WaitEnd::Woken;
+        }
         let end = self
             .0
             .wait_while_until(&mut guard.0, &mut blocked, deadline);
@@ -313,7 +390,7 @@ impl CrossThreadCondvar {
     /// Wakes every waiting thread; how many were waiting.
     #[inline]
     pub fn notify_all(&self) -> usize {
-        self.0.notify_all()
+        turns::notify(self.place()).unwrap_or_else(|| self.0.notify_all())
     }
 }
 
