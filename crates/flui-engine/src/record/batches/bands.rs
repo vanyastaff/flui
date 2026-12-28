@@ -77,10 +77,12 @@ pub(super) fn solid_source_over(paint: &Paint) -> bool {
 }
 
 /// Whether `paint` strokes a square corner of a box to a point: a miter join
-/// whose limit admits the miter of a right angle, `√2` half-widths long. A
+/// whose finite limit admits the miter of a right angle, `√2` half-widths long. A
 /// lower limit bevels it, as a bevel join does.
 pub(super) fn miters_square_corners(paint: &Paint) -> bool {
-    paint.stroke_join == StrokeJoin::Miter && paint.stroke_miter_limit >= std::f64::consts::SQRT_2
+    paint.stroke_join == StrokeJoin::Miter
+        && paint.stroke_miter_limit.is_finite()
+        && paint.stroke_miter_limit >= std::f64::consts::SQRT_2
 }
 
 /// The width of a stroke that a distance field may draw: a solid
@@ -113,37 +115,60 @@ pub(super) fn contour_stroke_width(rrect: &RRect, paint: &Paint) -> Option<f64> 
 
 /// The outer box of a stroke of `rrect` whose ink is a concentric band of
 /// the stroke's width: a solid `SrcOver` stroke, not dashed, on circular
-/// corners, so its outer edge is the box moved out by half the width with
-/// each radius `r + w/2`. A square corner stays square where the join miters
-/// it ([`miters_square_corners`]) and takes the radius `w/2` under a round
-/// join. `None` for any other stroke, a bevelled square corner among them.
+/// corners at most half the shorter side long, so its outer edge is the box
+/// moved out by half the width with each radius `r + w/2`. A square corner
+/// stays square where the join miters it ([`miters_square_corners`]) and takes
+/// the radius `w/2` under a round join. `None` for any other stroke, a
+/// bevelled square corner among them.
 pub(super) fn stroke_band_outer(rrect: &RRect, paint: &Paint) -> Option<RRect> {
     let rrect = rrect.normalized();
-    let width = solid_stroke_width(paint)?;
+    let half = solid_stroke_width(paint)? * 0.5;
     if !crate::record::instancing::is_direct_circular_box(rrect.rect, corners(&rrect)) {
         return None;
     }
-    let half = width * 0.5;
-    let round_join = paint.stroke_join == StrokeJoin::Round;
-    if !(round_join || miters_square_corners(paint) || corners(&rrect).into_iter().all(is_rounded))
-    {
-        return None;
+    if paint.stroke_join == StrokeJoin::Round || corners(&rrect).into_iter().all(is_rounded) {
+        Some(rrect.inflate(half))
+    } else {
+        miters_square_corners(paint).then(|| offset_with_square_corners(&rrect, half))
     }
-    let grown = rrect.inflate(half);
-    let outer = |inner: Radius<f64>, grown: Radius<f64>| {
-        if round_join || is_rounded(inner) {
-            grown
+}
+
+/// The two boxes whose difference is the ink of a mitred stroke of `rrect`
+/// with circular corners, one of them longer than half the shorter side (the
+/// top corners of a tall tab), which no band draws
+/// ([`stroke_band_outer`]). `None` for any other stroke.
+pub(super) fn mitred_stroke_ring(rrect: &RRect, paint: &Paint) -> Option<(RRect, RRect)> {
+    let rrect = rrect.normalized();
+    let half = solid_stroke_width(paint)? * 0.5;
+    let circular = corners(&rrect)
+        .into_iter()
+        .all(|radius| radius.x == radius.y || !is_rounded(radius));
+    (circular && miters_square_corners(paint)).then(|| {
+        (
+            offset_with_square_corners(&rrect, half),
+            offset_with_square_corners(&rrect, -half),
+        )
+    })
+}
+
+/// `rrect` with its sides and the arcs of its rounded corners moved out by
+/// `by`, its square corners left square.
+fn offset_with_square_corners(rrect: &RRect, by: f64) -> RRect {
+    let moved = rrect.inflate(by);
+    let corner = |from: Radius<f64>, moved: Radius<f64>| {
+        if is_rounded(from) {
+            moved
         } else {
             Radius::ZERO
         }
     };
-    Some(RRect::from_rect_and_corners(
-        grown.rect,
-        outer(rrect.top_left, grown.top_left),
-        outer(rrect.top_right, grown.top_right),
-        outer(rrect.bottom_right, grown.bottom_right),
-        outer(rrect.bottom_left, grown.bottom_left),
-    ))
+    RRect::from_rect_and_corners(
+        moved.rect,
+        corner(rrect.top_left, moved.top_left),
+        corner(rrect.top_right, moved.top_right),
+        corner(rrect.bottom_right, moved.bottom_right),
+        corner(rrect.bottom_left, moved.bottom_left),
+    )
 }
 
 /// The device scale on each axis of the grid a [`GpuStateStack::fit_ring`]

@@ -446,6 +446,12 @@ impl DrawBatcher {
             {
                 return;
             }
+            if let Some((outer, inner)) = super::bands::mitred_stroke_ring(&rrect, paint) {
+                let placed = state.fit_ring(outer.rect, inner.rect);
+                if Self::try_record_elliptical_ring(target, state, (outer, inner), placed, paint) {
+                    return;
+                }
+            }
             if let Some(width) = super::bands::contour_stroke_width(&rrect, paint)
                 && Self::try_record_elliptical_stroke(target, state, &rrect, width, paint)
             {
