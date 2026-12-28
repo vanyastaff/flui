@@ -438,3 +438,38 @@ fn a_box_and_what_stands_on_it_move_by_whole_rows_together() {
         }
     }
 }
+
+/// The inset shadow of a circle covers the pixels its disc covers: a disc keeps its centre between
+/// pixels, and the shadow is cut by it. The spread closes the hole, so all of the shadow shows.
+///
+/// Red-check: fit the silhouette of a circle as a box's is, and at half a pixel the shadow reaches a
+/// column past the disc.
+#[test]
+fn an_inset_shadow_of_a_circle_stays_in_its_disc() {
+    use flui_painting::{BlurSigma, BoxShadowSide};
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let disc = |canvas: &mut Canvas| {
+        canvas.draw_circle(Point::new(20.0, 20.0), 12.0, &Paint::fill(Color::RED));
+    };
+    let shadow = |canvas: &mut Canvas| {
+        canvas.draw_box_shadow(
+            RRect::from_rect_circular(Rect::from_ltrb(8.0, 8.0, 32.0, 32.0), 12.0),
+            BoxShadowSide::Inset { spread: 20.0 },
+            Offset::new(0.0, 0.0),
+            BlurSigma::ZERO,
+            Color::RED,
+        );
+    };
+    for by in [0.0, 0.25, 0.5, 0.75] {
+        let disc = moved(&renderer, &disc, by);
+        let shadow = moved(&renderer, &shadow, by);
+        let worst = disc.iter().zip(&shadow).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(
+            worst <= Some(24),
+            "{by} down: a channel of the shadow is {worst:?} from the disc's"
+        );
+    }
+}

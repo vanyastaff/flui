@@ -119,6 +119,24 @@ struct ShadowAffineFrame {
     inv_linear: [f32; 4],
 }
 
+/// Whether `shape` is one circle: a square whose corners all reach its centre. The shadow of a
+/// `BoxShape::Circle` is recorded so.
+fn is_circle(shape: &flui_foundation::geometry::RRect) -> bool {
+    let (width, height) = (shape.rect.width(), shape.rect.height());
+    // A border's width taken off a circle leaves the sides and the radii apart in their last bits.
+    let slack = width * 1e-6;
+    let reach = width * 0.5 - slack;
+    (width - height).abs() <= slack
+        && [
+            shape.top_left,
+            shape.top_right,
+            shape.bottom_right,
+            shape.bottom_left,
+        ]
+        .iter()
+        .all(|corner| corner.x >= reach && corner.y >= reach)
+}
+
 // GPU rendering routinely converts between f32/u8/u32 for pixel coordinates,
 // color channels, and buffer indices. These truncations are intentional.
 impl DrawBatcher {
@@ -617,11 +635,16 @@ impl DrawBatcher {
 
         let fitted = match side {
             BoxShadowSide::Outer => Self::fit_shadow_rrect(&silhouette),
-            // Cut where the fill of its box ends (ADR-0425 §4). The canvas records it with the
+            // Cut where the fill of its box ends: on the grid for a box, and between pixels for a
+            // circle, whose fill keeps its centre (ADR-0425 §4). The canvas records it with the
             // corners it has, some of them longer than a side (`BoxShadowSide::Inset`).
-            BoxShadowSide::Inset { .. } => silhouette
-                .is_finite()
-                .then(|| state.fit_rrect_bounds(silhouette)),
+            BoxShadowSide::Inset { .. } => silhouette.is_finite().then(|| {
+                if is_circle(&silhouette) {
+                    silhouette
+                } else {
+                    state.fit_rrect_bounds(silhouette)
+                }
+            }),
         };
         let Some(fitted) = fitted else {
             return;

@@ -79,10 +79,15 @@ pub(super) struct ParagraphRoute {
 
 impl ParagraphRoute {
     /// The routes a paragraph with its top-left at `position` (local
-    /// pixels) can take under `state`'s transform.
+    /// pixels) can take under `state`'s transform. On the device grid either route starts at the row a
+    /// box's edge at the paragraph's top fits to (ADR-0425 §4).
     pub(super) fn of(state: &GpuStateStack, position: Point<f64>) -> Self {
         let m = state.current_transform();
-        let origin = state.apply_transform(position);
+        let mut origin = state.apply_transform(position);
+        let frame = state.ctm().pixel_frame();
+        if let Some(frame) = &frame {
+            origin.y = frame.fit(1, position.y);
+        }
         let field = GlyphRoute::Field {
             linear: [m.x_axis.x, m.x_axis.y, m.y_axis.x, m.y_axis.y],
             origin: [origin.x as f32, origin.y as f32],
@@ -90,7 +95,7 @@ impl ParagraphRoute {
         // A `Direct` grid is at rest up to whole-pixel carriage and maps
         // each axis by a positive scale; a mask is drawn on it only when the
         // two scales agree, since a mask has one raster size.
-        let grid = state.ctm().pixel_frame().and_then(|frame| {
+        let grid = frame.and_then(|frame| {
             let [sx, sy] = frame.scale();
             let uniform = (sx - sy).abs() <= 1e-4 * sx.max(1.0);
             uniform.then(|| {
@@ -98,7 +103,7 @@ impl ParagraphRoute {
                 let [fraction_x, _] = frame.fraction();
                 DeviceGrid {
                     scale: sx as f32,
-                    whole: (whole_x, frame.fit(1, position.y)),
+                    whole: (whole_x, origin.y),
                     offset: (sx * position.x + fraction_x, 0.0),
                 }
             })
@@ -194,6 +199,15 @@ mod tests {
                         (grid.whole.1, grid.offset.1),
                         (fitted.device().top(), 0.0),
                         "ratio {ratio}, origin {origin}, top {top}"
+                    );
+                    let route = ParagraphRoute::of(&state, Point::new(3.0, top));
+                    let super::GlyphRoute::Field { origin: field, .. } = route.for_run(400.0) else {
+                        panic!("a run past the mask sizes takes the field route");
+                    };
+                    assert_eq!(
+                        f64::from(field[1]),
+                        fitted.device().top(),
+                        "a large run at ratio {ratio}, origin {origin}, top {top}"
                     );
                 }
             }

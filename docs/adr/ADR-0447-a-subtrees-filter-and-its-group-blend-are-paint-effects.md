@@ -892,7 +892,7 @@ past what an `f64` holds, the reach is `Unbounded`.
   kernel. Mapped through any affine chain, the grown rect covers the device reach, by §5's
   inequality: a matrix link scales the reach with the rect, so `Link::Matrix` and
   `map_out_spread` need no kernel rule, and a patched ancestor scale republishes nothing below
-  it. The kernel keeps its other members: the pixel of a paragraph and of each moving
+  it. The kernel keeps its other member: the pixel of each moving
   translation (ADR-0425 §3).
 - **A magnifier scales the lengths of the kernels before it in the node's space.** `main` folds
   a kernel and a later magnifier in device pixels (`device_spread`), which holds while a layer's

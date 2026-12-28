@@ -1128,3 +1128,41 @@ impl DrawBatcher {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::geometry::{Offset, Rect};
+
+    use super::{GpuStateStack, fitted_stroke};
+
+    /// Red-check: drop the comparison of the sides, and a stroke drawn at the width of its left
+    /// side ends a pixel away from where the ink's far edge fits to.
+    #[test]
+    fn a_stroke_whose_sides_fit_to_different_widths_is_left_as_recorded() {
+        let state = GpuStateStack::new();
+        let stroke = |right: f64| {
+            fitted_stroke(&state, Rect::from_ltrb(10.0, 10.0, right, 20.0), 1.5)
+                .map(|(centre, width)| (centre.left(), centre.right(), width))
+        };
+        // Ink from 9.25 to 20.75, its inner edges at 10.75 and 19.25.
+        assert_eq!(stroke(20.0), Some((10.0, 20.0, 2.0)));
+        // The far side lies between 19.55 and 21.05, one pixel once fitted.
+        assert_eq!(stroke(20.3), None);
+    }
+
+    /// Red-check: fit the scaled translation in place of the fraction, and the far one differs.
+    #[test]
+    fn a_fitted_stroke_moves_by_whole_pixels_with_its_box() {
+        let stroke = |by: f64| {
+            let mut state = GpuStateStack::new();
+            state.translate(Offset::new(by, by));
+            fitted_stroke(&state, Rect::from_ltrb(10.0, 10.0, 20.0, 20.0), 2.0)
+                .map(|(centre, width)| (centre.left() + by, width))
+        };
+        for by in [0.25, 0.5, 0.75] {
+            let near = stroke(by).expect("sides of one width");
+            assert_eq!(near, ((10.0 + by + 0.5).floor(), 2.0), "{by} across");
+            assert_eq!(stroke(by + 300.0), Some((near.0 + 300.0, 2.0)), "{by} across");
+        }
+    }
+}
