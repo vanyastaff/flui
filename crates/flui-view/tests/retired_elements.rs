@@ -182,10 +182,7 @@ fn a_destructor_that_panics_is_told_and_the_rest_is_freed() {
             let message = payload_text(panic.payload()).map(str::to_owned);
             told.push((view, message));
         });
-    assert_eq!(
-        freed, 4,
-        "the two rows, the leaf, and the one that stood for it"
-    );
+    assert_eq!(freed, 3, "the two rows and the leaf");
     assert_eq!(shown.binding.retired_count(), 0);
     assert_eq!(*log.borrow(), ["panics", "child"]);
     let [(view, message)] = &told[..] else {

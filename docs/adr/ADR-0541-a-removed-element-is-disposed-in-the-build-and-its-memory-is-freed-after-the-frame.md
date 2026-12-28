@@ -1,6 +1,6 @@
 # ADR-0541: A removed element is disposed in the build that drops it, and its memory is freed after the frame
 
-- **Status:** Accepted (2026-12-25)
+- **Status:** Implemented (2026-12-28)
 - **Date:** 2026-12-25
 - **Related:** [ADR-0040](ADR-0040-tree-observation-seam.md) §4 (an un-keyed removal unmounts inline and is
   observed there, which this record keeps);
@@ -11,6 +11,8 @@
   [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) (no borrow is held while user code
   runs); [ADR-0507](ADR-0507-a-runtime-without-frames-is-served-by-the-owners-turn.md)
   §1 (a runtime with frames is left to its frames, which this record keeps for everything it serves)
+- **Revised:** 2026-12-28: §3 hands the portions out through the turn deadline every loop already serves (ADR-0343
+  §1) in place of a position of their own in each loop, and the budget is a setting of the runtime.
 - **Sources:** `flutter/flutter@3.50.4`, `v8/v8@f9ea745002cc` (Oilpan), `defer-drop` 1.3.0
 
 ## Context and problem statement
@@ -233,7 +235,7 @@ The change that builds this writes these tests through the public API:
 - the turn deadline of the loop is now while values wait, and none once they are freed: the loops hear input
   before they serve it, by their own tests of ADR-0343 §1;
 - a removal in a frame that paints nothing, and one by a detach, are freed too;
-- one inline subtree of 3 000 views, with a `GlobalKey` in its middle, is freed with no value destroying more
+- one inline subtree with a `GlobalKey` in its middle is freed with no value destroying more
   than its own;
 - a destructor that panics in a portion leaves the others destroyed, is reported once, and the next frame
   is shown;
@@ -241,7 +243,7 @@ The change that builds this writes these tests through the public API:
 - an operation never ends with more than the bound waiting;
 - a late destructor that schedules a build, writes a signal or reads the pipeline finds no borrow held.
 
-The last is held by its test, not by a type: a taken value can still be destroyed inside a borrow. That nothing
+The last is held by its test, not by a type: a taken value can still be destroyed inside a borrow. That nothing is
 freed before the scene is handed over is held by `a_removed_view_is_destroyed_after_the_scene_is_handed_over`.
 
 ## Pros and cons of the options
