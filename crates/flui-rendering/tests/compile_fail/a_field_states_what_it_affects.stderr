@@ -1,4 +1,4 @@
-error: field `width` does not say what a change of it marks: add `#[affects(..)]` with `none`, `layout`, `paint`, `layer`, `semantics` or `by = path`
+error: field `width` does not say what a change of it marks: add `#[affects(..)]` with `none`, `layout`, `paint`, `layer`, `semantics`, `by = path` or `part`
  --> tests/compile_fail/a_field_states_what_it_affects.rs:8:5
   |
 8 |     width: f64,

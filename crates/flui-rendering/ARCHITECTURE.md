@@ -127,7 +127,8 @@ A field of `Watched` sources holds its subscriptions itself, and `Mounted` ends 
 of the node. The derive writes one line for both ways the field changes: another source, and a change
 the source tells of. An update hands the subscription of a source that stays over to the next
 configuration, so the ones left out end when the caller drops what was replaced, after the borrow of
-the tree. A part of `RenderInteractive` is the exception: it drops what it replaces inside the update.
+the tree. A field that is a configuration itself (`#[affects(part)]`) is updated and listened to through
+the same two methods, for the node of the whole.
 `Watched` has no `PartialEq` on purpose: a field that hides one behind an alias would not be
 listened to, and does not compile instead (`a_watched_source_is_seen_by_the_derive`).
 
