@@ -188,6 +188,8 @@ struct ExecutorSlot {
     /// Whether the slot presents to a window's surface, which only its owner
     /// can replace.
     window: bool,
+    /// The slot whose external textures it draws, where not its own ([`SlotConfig::textures_of`]).
+    textures_of: Option<SlotId>,
     /// The frame the slot draws again at each tick while its tracks move (ADR-0439 §3).
     tracked: Option<tracks::TrackedScene>,
     /// What the window shows of a moving scene; `None` for one at rest or with no track, and
@@ -742,6 +744,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 full_redraw: Some(FullReason::FirstFrame),
                 warned_size: None,
                 window,
+                textures_of: config.textures_of,
                 tracked: None,
                 tracks_seen: None,
                 rest_told: None,

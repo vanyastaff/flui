@@ -170,4 +170,6 @@ mod frame_reads;
 
 #[path = "configured_objects.rs"]
 mod configured_objects;
+#[path = "tracked_values.rs"]
+mod tracked_values;
 mod unpainted_marks;

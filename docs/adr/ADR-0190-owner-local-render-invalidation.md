@@ -19,7 +19,7 @@ a retained repaint boundary showing its previous effect layer.
 
 A sample may require several phases. Calling the frame wake between two marks
 allows a panic to leave paint admitted while semantics is missing.
-The subscription must publish the sample and admit its complete update first.
+The complete update must be admitted before the first wake, and the sample not be lost with it.
 
 ## Decision
 
@@ -60,9 +60,11 @@ External producers retain `RenderInvalidationHandle`, its `Send + Sync` boundary
 and explicit bounded-channel backpressure. Both lanes converge on canonical
 pipeline invalidation; neither mutates an in-flight render walk.
 
-Box and sliver opacity share generation-checked owner-local sampling. A sample
-commits before its wake, and an older reentrant read cannot overwrite a newer
-sample. Animated transforms admit visual and semantics phases together.
+A `Tracked` value (ADR-0521 §6) publishes nothing in its subscription: a tick admits one mark that
+asks for a read, and the drain reads the animation and marks every phase the change needs, so a
+refused or failed wake loses no sample and no older read can follow a newer one. The render objects
+that sample in their listener commit the sample before its wake, and animated transforms admit visual
+and semantics phases together.
 
 ## Attachment lifecycle
 
@@ -103,8 +105,8 @@ The attach seam has one lifecycle, whichever lane delivers a mark.
   nothing else: no scheduler, ticker provider or vsync. The owning view creates the
   `AnimationController`, where every other animated widget reaches its vsync, and passes it to the
   render object's constructor; the render object treats it as a `Listenable`. `flui-rendering`
-  depends on `flui-animation` only in `[dev-dependencies]`
-  (`crates/flui-rendering/Cargo.toml:130`).
+  depends on `flui-animation` for the value a `Tracked` field reads (ADR-0521 §6), and on nothing that
+  drives one.
 - **Owned and external notifiers are one shape.** An owned animation
   (`RenderAnimatedSize`, `crates/flui-objects/src/layout/animated_size.rs:775`) and an external
   notifier (`RenderCustomPaint`, `crates/flui-objects/src/proxy/custom_paint.rs:423`) subscribe in

@@ -216,6 +216,10 @@ pub struct SlotConfig {
     /// Post-composition debug overlays enabled on the slot at attach
     /// (ADR-0459 §4).
     pub debug_overlays: DebugOverlays,
+    /// The slot whose external textures this one draws, `None` for its own: the page of a popup is
+    /// part of its window's scene, whose images are sent to the window's slot (ADR-0536 §5). Detach
+    /// this slot before that one: from then on it has no textures but its own.
+    pub textures_of: Option<SlotId>,
 }
 
 impl SlotConfig {
@@ -231,7 +235,15 @@ impl SlotConfig {
             swap_mode: SwapMode::Paced,
             may_show_material: false,
             debug_overlays: DebugOverlays::NONE,
+            textures_of: None,
         }
+    }
+
+    /// The configuration drawing the external textures of `slot`, a window's, in place of its own.
+    #[must_use]
+    pub const fn textures_of(mut self, slot: SlotId) -> Self {
+        self.textures_of = Some(slot);
+        self
     }
 
     /// The configuration drawing `debug_overlays` after composition.
