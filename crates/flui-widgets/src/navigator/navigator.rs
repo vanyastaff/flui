@@ -1668,7 +1668,7 @@ impl NavigatorHandle {
     /// predicate that queries the handle back needs this. The candidate is
     /// read in one lock acquisition ([`current`](Self::current)), `keep`
     /// evaluates it unlocked, and a genuine pop is a second, independent
-    /// acquisition (`pop`) — never the same critical section.
+    /// acquisition (`pop`), never the same critical section.
     pub fn pop_until(&self, mut keep: impl FnMut(RouteId) -> bool) {
         // Local-history entries on a route consume a pop while keeping the
         // same route as `current()`, so allow bounded same-route progress
