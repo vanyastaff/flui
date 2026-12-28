@@ -106,7 +106,11 @@ impl UiRuntime {
                         let window = super::agent::window_of(presentation.id());
                         into.outside(UnsettledReason::Ticker, Some(window));
                     } else {
-                        self.list_for_next_turn(into, UnsettledReason::Ticker, Some(presentation.id()));
+                        self.list_for_next_turn(
+                            into,
+                            UnsettledReason::Ticker,
+                            Some(presentation.id()),
+                        );
                     }
                 }
                 if presentation.is_shown()

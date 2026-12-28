@@ -13,8 +13,6 @@ description = "Runs a FLUI interface inside an application that has a loop of it
 keywords = ["gui", "ui", "embedding", "game", "flui"]
 categories = ["gui", "game-development"]
 
-# Dev-only files kept out of the published archive:
-exclude = ["/ARCHITECTURE.md"]
 
 [features]
 default = []

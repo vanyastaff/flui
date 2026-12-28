@@ -2123,6 +2123,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "flui-embed"
+version = "0.1.0-dev"
+dependencies = [
+ "flui-embed",
+ "flui-foundation",
+ "flui-interaction",
+ "flui-layer",
+ "flui-painting",
+ "flui-platform",
+ "flui-runtime",
+ "flui-scheduler",
+ "flui-testing",
+ "flui-view",
+ "flui-widgets",
+ "parking_lot",
+ "raw-window-handle",
+ "smallvec",
+ "static_assertions",
+ "thiserror 2.0.21",
+ "trybuild",
+ "web-time",
+]
+
+[[package]]
 name = "flui-engine"
 version = "0.1.0-dev"
 dependencies = [

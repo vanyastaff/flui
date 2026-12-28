@@ -1,0 +1,340 @@
+//! The interface and its turn.
+
+use std::num::NonZeroUsize;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use flui_foundation::geometry::{DevicePixelRatio, DeviceSize, InvalidMetrics, WindowMetrics};
+use flui_foundation::{FrameEpoch, ManualClock, MonotonicClock, PresentationAddress};
+use flui_interaction::gesture::GestureProfiles;
+use flui_layer::ScenePublication;
+use flui_painting::FontCollection;
+use flui_platform::{Cursor, EventTime, FrameRequest, PlatformInput, PlatformWindow};
+use flui_runtime::owner::WindowObservation;
+use flui_runtime::presentation::PresentationWindow;
+use flui_runtime::settledness::Unsettled;
+use flui_runtime::sink::{FrameSettlement, FrameSink, Settled, SubmitVerdict};
+use flui_runtime::ui_runtime::{RuntimeHostServices, TurnDue, UiRuntime, UiRuntimeError};
+use flui_scheduler::ClockSource;
+use flui_view::IntoView;
+use web_time::Instant;
+
+use crate::frame::{FRAMES_ALIVE, FrameLink};
+use crate::wake::LoopWake;
+use crate::window::EmbeddedWindow;
+use crate::{EmbedOptions, EmbeddedFrame, NextTurn, TextInputTarget, Turn};
+
+/// Why an interface was not made.
+#[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
+#[non_exhaustive]
+pub enum EmbedError {
+    /// The size is one no picture has.
+    #[error("the interface has no such size: {0}")]
+    Size(#[from] InvalidMetrics),
+    /// The runtime of the interface was not made.
+    #[error("the interface's runtime was not made: {0}")]
+    Runtime(#[from] UiRuntimeError),
+}
+
+/// Whether the interface used an input.
+///
+/// A key is used by the shortcut or the focused widget that handled it. Of everything else the
+/// interface does not say, and the answer is [`No`](Self::No).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "an input was used or it was not, and the application acts on both"
+)]
+pub enum InputHandled {
+    /// The interface used it, so the application does not.
+    Yes,
+    /// The interface has no use for it that it can name.
+    No,
+}
+
+/// An interface inside an application's own loop. See the [crate's documentation](crate).
+///
+/// It stays on the thread that made it. Its methods take `&mut self`, so a callback of the
+/// interface, which runs inside one of them, has no way back into it.
+pub struct EmbeddedUi {
+    runtime: UiRuntime,
+    window: Rc<EmbeddedWindow>,
+    clock: ManualClock,
+    link: Arc<FrameLink>,
+    wake: Arc<LoopWake>,
+    /// Kept from turn to turn, so an interface at rest asks nothing of the heap.
+    unsettled: Unsettled,
+}
+
+impl std::fmt::Debug for EmbeddedUi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmbeddedUi")
+            .field("metrics", &self.window.metrics())
+            .field("elapsed", &self.clock.elapsed())
+            .finish_non_exhaustive()
+    }
+}
+
+impl EmbeddedUi {
+    /// Makes the interface that shows `root`. It is shown and has the keyboard until the
+    /// application says otherwise, and its first [`turn`](Self::turn) builds it.
+    ///
+    /// # Errors
+    ///
+    /// [`EmbedError::Size`] for a side below one pixel, and [`EmbedError::Runtime`] when the
+    /// runtime could not be made.
+    pub fn try_new(options: EmbedOptions, root: impl IntoView) -> Result<Self, EmbedError> {
+        let EmbedOptions {
+            size,
+            scale,
+            now,
+            wake,
+            fonts,
+            capabilities,
+            platform,
+        } = options;
+        let metrics = WindowMetrics::try_new(size, scale)?;
+        let wake = Arc::new(LoopWake::new(wake));
+        let window = Rc::new(EmbeddedWindow::new(metrics, Arc::clone(&wake)));
+        let clock = ManualClock::starting_at(now);
+        let fonts = fonts.unwrap_or_else(FontCollection::new);
+        let needs_redraw = Arc::new(AtomicBool::new(false));
+        let frame_wake = {
+            let (wake, needs_redraw) = (Arc::clone(&wake), Arc::clone(&needs_redraw));
+            Arc::new(move || {
+                needs_redraw.store(true, Ordering::Relaxed);
+                wake.wake();
+            })
+        };
+        let mut host = RuntimeHostServices::new(
+            frame_wake,
+            needs_redraw,
+            &fonts,
+            ClockSource::Manual(clock.clone()),
+        )
+        .with_owner_turn({
+            let wake = Arc::clone(&wake);
+            Arc::new(move || wake.wake())
+        })
+        // The floor guards a settlement whose wake may be lost. A frame here leaves its verdict
+        // and wakes in its own `Drop`, so the settlement cannot be.
+        .with_floor_owed(|_| false);
+        if let Some(capabilities) = capabilities {
+            host = host.with_capabilities(capabilities);
+        }
+        let runtime = UiRuntime::try_new(
+            PresentationWindow::new(Rc::clone(&window) as Rc<dyn PlatformWindow>, None)
+                .with_gesture_profiles(GestureProfiles::preset(platform))
+                .with_platform(platform),
+            scale.get(),
+            host,
+        )?;
+        runtime
+            .attach_root_widget(&flui_widgets::app_root(root))
+            .expect("BUG: a runtime made here has no root yet");
+        Ok(Self {
+            runtime,
+            window,
+            clock,
+            link: Arc::new(FrameLink::new(Arc::clone(&wake))),
+            wake,
+            unsettled: Unsettled::new(now),
+        })
+    }
+
+    /// Brings the interface to `now`: serves what came due, runs its animations and builds the
+    /// frame it owes, if it owes one.
+    ///
+    /// `now` is the interface's only time. One before the last is taken as the last.
+    ///
+    /// A frame the application drops undrawn is offered again by the next turn, and the drop wakes
+    /// it. An application that drops every frame and turns at once on that wake has a loop without
+    /// a pause: one that has nothing to draw on says so with [`set_visible`](Self::set_visible).
+    ///
+    /// # Panics
+    ///
+    /// With the panic of a callback of the interface that nothing in it contained, once the turn's
+    /// own steps are done. The next turn goes on from there, and the wake asks for it.
+    pub fn turn(&mut self, now: Instant) -> Turn {
+        let turning = self.wake.turning();
+        // `advance` takes the difference: the clock is this interface's alone, so nothing moves it
+        // in between.
+        let ahead = now.saturating_duration_since(self.clock.now());
+        if !ahead.is_zero() {
+            self.clock.advance(ahead);
+        }
+        let address = PresentationAddress {
+            ui_runtime_id: self.runtime.id(),
+            presentation_id: self.runtime.presentation_id(),
+        };
+        // One at a time: a panic out of one leaves the rest for the next turn.
+        while let Some((epoch, verdict)) = self.link.take_ended() {
+            let settled = self
+                .runtime
+                .settle_frame(FrameSettlement::new(address, epoch, verdict));
+            debug_assert_eq!(settled, Settled::Applied, "a frame settles once");
+        }
+        let asked = self.runtime.drain_owner_inbox();
+        let due = match self.runtime.turn_due(&mut self.unsettled) {
+            // A redraw asked for by name, with nothing behind it the list could count.
+            TurnDue::Nothing if asked && self.runtime.runs_frames() => TurnDue::Frame,
+            due => due,
+        };
+        let frame = match due {
+            TurnDue::Frame => self.frame(address),
+            TurnDue::Background => {
+                self.runtime.pump_background();
+                None
+            }
+            TurnDue::Nothing => None,
+        };
+        let _ = self.runtime.turn_due(&mut self.unsettled);
+        let next = match self.unsettled.wake() {
+            Some(at) if at <= self.unsettled.at() => NextTurn::Now,
+            Some(at) => NextTurn::At(at),
+            None => NextTurn::WhenWoken,
+        };
+        turning.finish();
+        Turn { frame, next }
+    }
+
+    /// Runs the runtime's frame, and gives what it published.
+    fn frame(&mut self, address: PresentationAddress) -> Option<EmbeddedFrame> {
+        self.runtime.note_frame_request(
+            address.presentation_id,
+            FrameRequest::new(self.event_time(self.clock.now())),
+        );
+        let mut sink = TurnSink {
+            size: self.window.metrics().physical(),
+            link: &self.link,
+            frame: None,
+        };
+        let _ = self.runtime.pump(&mut self.clock.clone(), &mut sink);
+        sink.frame
+    }
+
+    /// Gives the interface an input: a pointer, a key, text an input method composed.
+    ///
+    /// Positions are in logical pixels from the interface's corner. An event's time is what
+    /// [`event_time`](Self::event_time) makes of the instant it happened, and a long press or a
+    /// double tap is counted from it. The widgets hear it here, and what they change is in the
+    /// next [`turn`](Self::turn), which the application calls without waiting for the time the
+    /// last one named.
+    pub fn input(&mut self, input: PlatformInput) -> InputHandled {
+        let address = self.runtime.presentation_id();
+        if self.runtime.handle_input_addressed(address, input) {
+            InputHandled::Yes
+        } else {
+            InputHandled::No
+        }
+    }
+
+    /// The time of an event that happened at `at`, as [`input`](Self::input) takes it. An instant
+    /// before the one the interface was made at is that one.
+    #[must_use]
+    pub fn event_time(&self, at: Instant) -> EventTime {
+        let since = at.saturating_duration_since(self.clock.epoch());
+        EventTime::from_nanos(u64::try_from(since.as_nanos()).unwrap_or(u64::MAX))
+    }
+
+    /// Lays the interface out for `size` device pixels at `scale`. The next frame has the new size.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidMetrics`] for a side below one pixel, as of a minimised window. Nothing changes.
+    pub fn resize(
+        &mut self,
+        size: DeviceSize,
+        scale: DevicePixelRatio,
+    ) -> Result<(), InvalidMetrics> {
+        let metrics = WindowMetrics::try_new(size, scale)?;
+        if self.window.set_metrics(metrics) {
+            self.observe(WindowObservation::State);
+            self.observe(WindowObservation::Metrics(metrics));
+        }
+        Ok(())
+    }
+
+    /// Says whether the application shows the interface. While it does not, a turn answers no
+    /// frame, animations stand still, and timers and tasks go on; the first turn after it shows
+    /// the interface again answers what changed.
+    ///
+    /// An application with nothing to draw on (a covered window, a loading screen) says `false`
+    /// here. One that drops the frames instead is offered each again.
+    pub fn set_visible(&mut self, visible: bool) {
+        if self.window.set_visible(visible) {
+            self.observe(WindowObservation::State);
+            self.observe(WindowObservation::Visibility(visible));
+        }
+    }
+
+    /// Says whether the interface has the keyboard. One that loses it lets go of the keys it holds
+    /// and ends the gestures under way, and the widget that had the focus has it again after.
+    pub fn set_focused(&mut self, focused: bool) {
+        if self.window.set_focused(focused) {
+            self.observe(WindowObservation::State);
+            self.observe(WindowObservation::Focus(focused));
+        }
+    }
+
+    fn observe(&self, observation: WindowObservation) {
+        let address = PresentationAddress {
+            ui_runtime_id: self.runtime.id(),
+            presentation_id: self.runtime.presentation_id(),
+        };
+        // The painter takes a frame's size from the frame, so there is no surface to resize here.
+        self.runtime
+            .apply_window_observation(address, observation, &|_| {});
+    }
+
+    /// The cursor the interface asks for where the pointer is, as of the last turn or input.
+    #[must_use]
+    pub fn cursor(&self) -> Cursor {
+        self.window.cursor()
+    }
+
+    /// Where the interface takes text, for the application's input method; `None` while no field
+    /// has the focus.
+    #[must_use]
+    pub fn text_input_target(&self) -> Option<TextInputTarget> {
+        self.window.text_input_target()
+    }
+}
+
+impl Drop for EmbeddedUi {
+    fn drop(&mut self) {
+        self.wake.retire();
+    }
+}
+
+/// The sink of one turn: it keeps the scene for whoever draws the frame, and the frame's own end
+/// settles it.
+struct TurnSink<'a> {
+    size: DeviceSize,
+    link: &'a Arc<FrameLink>,
+    frame: Option<EmbeddedFrame>,
+}
+
+impl FrameSink for TurnSink<'_> {
+    fn surface_size(&mut self) -> (u32, u32) {
+        (
+            self.size.width.unsigned_abs(),
+            self.size.height.unsigned_abs(),
+        )
+    }
+
+    fn in_flight_limit(&mut self) -> NonZeroUsize {
+        const { NonZeroUsize::new(FRAMES_ALIVE).expect("an interface may have a frame alive") }
+    }
+
+    fn submit(&mut self, epoch: FrameEpoch, publication: ScenePublication) -> SubmitVerdict {
+        self.frame = Some(EmbeddedFrame::new(
+            publication,
+            epoch,
+            self.size,
+            Arc::clone(self.link),
+        ));
+        SubmitVerdict::Queued
+    }
+}

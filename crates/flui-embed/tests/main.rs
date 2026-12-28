@@ -1,0 +1,1 @@
+//! `flui-embed`'s tests.
