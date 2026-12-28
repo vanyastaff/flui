@@ -1,6 +1,6 @@
 ### Added
 
-- `DrawOp::Border` and `BorderBand` in `flui-painting`: the band of a border whose sides differ in width or colour, drawn by `flui-engine` as one instance in which two colours meet along the line from the corner of the box to the corner inside it (ADR-0559).
+- `DrawOp::Border` and `BorderBand` in `flui-painting`: the band of a border whose sides differ in width or colour, drawn by `flui-engine` as one instance in which two colours meet along the line from the corner of the box to the corner inside it (ADR-0561).
 
 ### Fixed
 
