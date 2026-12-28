@@ -185,7 +185,7 @@ impl ScopeState {
         let mut table: Table = vec![&UNSET; def.messages()].into_boxed_slice();
         let mut fill = |pack: &'static PackTables| {
             for (index, slot) in table.iter_mut().enumerate() {
-                if std::ptr::eq(*slot, &UNSET) && walk::holds(pack, index) {
+                if std::ptr::eq(*slot, std::ptr::from_ref(&UNSET)) && walk::holds(pack, index) {
                     *slot = pack;
                 }
             }
@@ -204,7 +204,7 @@ impl ScopeState {
         });
         let source = def.source();
         for slot in &mut table {
-            if std::ptr::eq(*slot, &UNSET) {
+            if std::ptr::eq(*slot, std::ptr::from_ref(&UNSET)) {
                 *slot = source;
             }
         }

@@ -95,7 +95,7 @@ pub type AppBuilder = Rc<dyn Fn(&dyn BuildContext, Option<BoxedView>) -> BoxedVi
 ///
 /// Composition, outermost first:
 ///
-/// 1. [`Localizations`] — the resolved [`Locale`], the caller's delegates and
+/// 1. [`Localizations`]: the resolved [`Locale`], the caller's delegates and
 ///    message packs, and the [`Directionality`](crate::Directionality) of the
 ///    locale.
 /// 2. [`DefaultTextStyle`] — only when [`text_style`](Self::text_style) is

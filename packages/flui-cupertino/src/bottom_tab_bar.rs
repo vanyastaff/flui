@@ -342,16 +342,6 @@ impl StatelessView for CupertinoTabBar {
                 if let Some(label) = &item.label {
                     column_children.push(Text::new(label.clone()).boxed());
                 }
-                // The item's place among the tabs, its hint, as Flutter 3.50.1
-                // gives it `tabSemanticsLabel`; it takes no room.
-                column_children.push(
-                    Semantics::new()
-                        .hint(
-                            WidgetsMessages::tab_position(index + 1, self.items.len()).resolve(ctx),
-                        )
-                        .child(SizedBox::shrink())
-                        .boxed(),
-                );
 
                 let content = IconTheme::new(
                     IconThemeData::default().color(color).size(self.icon_size),
@@ -381,7 +371,17 @@ impl StatelessView for CupertinoTabBar {
                 // AccessKit's click, which reaches the item's tap.
                 let mut node = InteractiveNode::new(content)
                     .behavior(HitTestBehavior::Opaque)
-                    .semantics(Description::new(SemanticsRole::Tab).selected(is_active));
+                    .semantics(
+                        Description::new(SemanticsRole::Tab)
+                            .selected(is_active)
+                            // Its place among the tabs, as Flutter 3.50.1 hints
+                            // `tabSemanticsLabel`.
+                            .hint(
+                                WidgetsMessages::tab_position(index + 1, self.items.len())
+                                    .resolve(ctx)
+                                    .into_shared(),
+                            ),
+                    );
                 if let Some(on_tap) = self.on_tap.clone() {
                     node = node.tap(ControlTap::new().on_tap(move |ctx| on_tap(ctx, index)));
                 }

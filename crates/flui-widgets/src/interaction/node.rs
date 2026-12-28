@@ -133,6 +133,9 @@ enum NodeForm {
 struct Names {
     identifier: Option<Arc<str>>,
     anchor: Option<SemanticsAnchor>,
+    /// The hint, as [`Semantics::hint`] gives it: a tab's place among the
+    /// tabs (ADR-0550 §8).
+    hint: Option<Rc<str>>,
 }
 
 impl Description {
@@ -210,6 +213,14 @@ impl Description {
         self
     }
 
+    /// Describe the node by `hint`, as [`Semantics::hint`] does: what the
+    /// control is beside its name, such as a tab's place among the tabs.
+    #[must_use]
+    pub fn hint(mut self, hint: impl Into<Rc<str>>) -> Self {
+        self.names_mut().hint = Some(hint.into());
+        self
+    }
+
     fn build(&self) -> Semantics {
         let names = self.names.as_deref();
         let mut semantics = Semantics::new()
@@ -221,6 +232,9 @@ impl Description {
         }
         if let Some(selected) = self.selected {
             semantics = semantics.selected(selected);
+        }
+        if let Some(hint) = names.and_then(|names| names.hint.as_deref()) {
+            semantics = semantics.hint(hint);
         }
         if let Some(anchor) = names.and_then(|names| names.anchor.as_ref()) {
             semantics = semantics.anchor(anchor.clone());

@@ -526,7 +526,7 @@ fn build_destination(
     destination: &NavigationDestination,
     on_destination_selected: Option<&DestinationSelectedCallback>,
     motion: &MotionSpec,
-    position: &str,
+    position: Rc<str>,
 ) -> Expanded {
     let enabled = destination.enabled;
     let states = navigation_destination_states(selected, enabled);
@@ -570,10 +570,7 @@ fn build_destination(
     let label = Padding::only(0.0, NAVIGATION_LABEL_PADDING_TOP, 0.0, 0.0)
         .child(Text::new(destination.label.clone()).style(label_style));
 
-    // The destination's place among the tabs, merged into its node as its
-    // hint, so its name stays its label; it takes no room.
-    let place = Semantics::new().hint(position).child(SizedBox::shrink());
-    let column = Column::new(vec![icon_stack.boxed(), label.boxed(), place.boxed()])
+    let column = Column::new(vec![icon_stack.boxed(), label.boxed()])
         .main_axis_alignment(MainAxisAlignment::Center);
 
     // The tap handler is always a real callback — the real one when
@@ -599,8 +596,13 @@ fn build_destination(
     // `Semantics(selected:, enabled:)` around the destination's `InkWell` are
     // the well's own node here (ADR-0322 §1). Its switch is `enabled`, as the
     // well is interactive exactly when the destination is.
-    let ink_well =
-        ink_well.description(Description::merging(SemanticsRole::Tab).selected(selected));
+    let ink_well = ink_well.description(
+        Description::merging(SemanticsRole::Tab)
+            .selected(selected)
+            // Its place among the tabs as its hint, so its name stays its
+            // label, where Flutter 3.50.1 adds `tabLabel` to the label.
+            .hint(position),
+    );
 
     Expanded::new(ink_well)
 }
@@ -642,7 +644,7 @@ impl StatelessView for NavigationBar {
                     destination,
                     self.on_destination_selected.as_ref(),
                     &self.motion,
-                    &position,
+                    position.into_shared(),
                 )
                 .boxed()
             })

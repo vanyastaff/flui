@@ -14,7 +14,7 @@
   [ADR-0215](ADR-0215-input-recording-and-backend-conformance.md) (recordings mirror every
   preference field), [ADR-0271](ADR-0271-the-host-feed-asks-the-platform-which-faces-fall-back.md)
   (the font fallback follows the first preferred locale)
-- **Revised:** 2026-12-28 — §1's outline gains the numeric region, `number_region` and `Copy`, and the consequence that nothing formats a number names the catalogs that do (ADR-0550); the decisions stand.
+- **Revised:** 2026-12-28 (§1's outline gains the numeric region, `number_region` and `Copy`, and the consequence that nothing formats a number names the catalogs that do (ADR-0550); the decisions stand)
 
 ## Context and problem statement
 
