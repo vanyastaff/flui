@@ -201,20 +201,12 @@ fn a_menu_bar_goes_from_title_to_title_on_one_popup() {
     let bar = MenuBar::new(SizedBox::new(10.0, 10.0))
         .file([command("Export")])
         .edit([command("Copy"), command("Cut"), command("Paste")]);
-    let mut host = open(Directionality::new(TextDirection::Ltr, bar), Some(screen()));
-    let mut press = |keys: &[(Code, NamedKey)]| {
-        for &(code, key) in keys {
-            let event = KeyEventBuilder::new(code).key(Key::Named(key)).build();
-            host.dispatch(PlatformInput::Keyboard(event));
-            settle(&mut host);
-        }
-        shown(&host)
-    };
-    let file = press(&[
-        (Code::F10, NamedKey::F10),
-        (Code::ArrowDown, NamedKey::ArrowDown),
-    ]);
-    let edit = press(&[(Code::ArrowRight, NamedKey::ArrowRight)]);
+    let mut t = open(Directionality::new(TextDirection::Ltr, bar), Some(screen()));
+    t.press_keys(&["F10"]);
+    t.press_keys(&["ArrowDown"]);
+    let file = shown(&mut t);
+    t.press_keys(&["ArrowRight"]);
+    let edit = shown(&mut t);
     assert_eq!(edit.id, file.id);
     assert!(
         rect(&edit).left() > rect(&file).left(),
@@ -224,6 +216,7 @@ fn a_menu_bar_goes_from_title_to_title_on_one_popup() {
         rect(&edit).height() > rect(&file).height(),
         "with its entries"
     );
+    t.finish();
 }
 
 /// The window's page: what it opens and where it says so.
