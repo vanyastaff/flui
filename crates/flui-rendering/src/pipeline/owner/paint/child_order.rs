@@ -116,11 +116,19 @@ impl PaintedChildren {
         (0..counted).chain(self.listed.iter().flatten().map(|child| child.slot))
     }
 
-    /// The order to keep for a parent of `children` children, or `None` when
-    /// it painted each of them first to last at full group opacity.
+    /// The order to keep for a parent of `children` children, each at the last place it was
+    /// painted, the one that lies on top; or `None` when that is each of them first to last at
+    /// full group opacity.
     pub(super) fn into_order(self, children: usize) -> Option<ChildPaintOrder> {
         match self.listed {
-            Some(listed) => Some(listed),
+            Some(mut listed) => {
+                keep_last_paints(&mut listed, children);
+                let plain = listed.len() == children
+                    && (0..)
+                        .zip(&listed)
+                        .all(|(position, child)| child.keeps_plain_order(position));
+                (!plain).then_some(listed)
+            }
             None if self.plain == children => None,
             None => Some(
                 (0..self.plain)
@@ -129,6 +137,23 @@ impl PaintedChildren {
             ),
         }
     }
+}
+
+/// Leaves of each of a parent's `children` children the last entry of `listed` alone, so that
+/// what follows the order visits a child painted twice once.
+fn keep_last_paints(listed: &mut ChildPaintOrder, children: usize) {
+    // First to last with some left out, or last to first: nothing is there twice.
+    if listed.is_sorted_by(|a, b| a.slot < b.slot) || listed.is_sorted_by(|a, b| a.slot > b.slot) {
+        return;
+    }
+    let mut met: SmallVec<[bool; 64]> = smallvec::smallvec![false; children];
+    listed.reverse();
+    // A slot past the children is one no walk finds a child in.
+    listed.retain(|child| {
+        met.get_mut(child.slot)
+            .is_some_and(|met| !std::mem::replace(met, true))
+    });
+    listed.reverse();
 }
 
 #[cfg(test)]
@@ -149,7 +174,6 @@ mod tests {
             (6, (0..7).map(plain).collect::<Vec<_>>(), Some(7)),
             (3, vec![plain(0), plain(2), plain(1)], Some(3)),
             (3, vec![plain(0), faded(1), plain(2)], Some(3)),
-            (3, vec![plain(0), plain(0), plain(1)], Some(3)),
             (2, vec![faded(0), plain(1)], Some(2)),
         ] {
             let mut order = PaintedChildren::default();
@@ -168,6 +192,39 @@ mod tests {
                 order.into_order(children),
                 expected,
                 "{painted:?} of {children}"
+            );
+        }
+    }
+
+    /// A child painted more than once is kept at its last place, with the opacity it had there.
+    #[test]
+    fn a_child_painted_twice_is_kept_at_its_last_place() {
+        let plain = PaintedChild::plain;
+        let faded = |slot| PaintedChild { slot, opacity: 0.5 };
+        for (painted, kept) in [
+            (
+                vec![plain(0), plain(1), plain(0)],
+                Some(vec![plain(1), plain(0)]),
+            ),
+            (
+                vec![plain(0), plain(0), plain(1)],
+                Some(vec![plain(0), plain(1)]),
+            ),
+            (
+                vec![plain(2), plain(1), faded(2), plain(0), plain(1)],
+                Some(vec![faded(2), plain(0), plain(1)]),
+            ),
+            // What is left is each child first to last, which needs no list.
+            (vec![faded(0), plain(0), plain(1), plain(1), plain(2)], None),
+        ] {
+            let mut order = PaintedChildren::default();
+            for &child in &painted {
+                order.push(child);
+            }
+            assert_eq!(
+                order.into_order(3),
+                kept.map(ChildPaintOrder::from_vec),
+                "{painted:?}"
             );
         }
     }

@@ -40,7 +40,7 @@ or a grid. No sliver can state such a transform today:
 | A sliver has no hook for the step from a child to itself: the erased default composes its paint effects and the child's offset, "slivers take the default" | `crates/flui-rendering/src/traits/render_object.rs:562`, `:611-624` |
 | A sliver's hit walk drops the transform its render object hands it | `_local_transform`, `crates/flui-rendering/src/pipeline/owner/hit_test.rs:743` |
 | The step from a child to its parent is composed in three places through `RenderNode::apply_paint_transform`, which sees one node, and in a fourth by hand, for a parent whose content a motion track moves | `storage/node.rs:686`; `pipeline/owner/geometry.rs:143`, `semantics.rs:1832`, `placement.rs:236` and `:231-234` |
-| Paint admits a child painted twice. The input-region and the presented-node walks then visit it twice and report its regions twice | `input_regions.rs:171`, `presented.rs:182`, one step per entry of `last_child_paint_orders` |
+| Paint admits a child painted twice. The input-region walk, the presented-node walk and `painted_before` count it once, at its last paint, since the order kept for them holds a slot once | `keep_last_paints`, `crates/flui-rendering/src/pipeline/owner/paint/child_order.rs` |
 | `SnapPolicy` answers where a release rests and not where a wheel's notch goes; a notch is a distance in pixels, unrelated to an item's extent | `crates/flui-widgets/src/scroll/nested/snap.rs`, `scroll/scrollable.rs:2233` |
 | Home, End, a reveal and the published range read the scroll extents and pixel distances, which on a looping wheel name the ends of a run and not items | `scroll/scrollable.rs:2008-2009`, `:1904-1946`, `:2131-2182` |
 
@@ -193,11 +193,10 @@ impl RenderTree {
 7. **Opacity is not placement.** It moves nothing, and only paint and presented nodes read it, the latter
    from the paint order as today. It stays with what the object shows until `present` (point 9) carries
    both: a part of `SliverParts` gains an opacity, and consecutive parts of one opacity share a group.
-8. **A slot is visited once.** `last_child_paint_orders` may hold a slot more than once. The
-   input-region walk, the presented-node walk and `painted_before` count a slot at its *last* entry,
-   the paint that lies on top, with that entry's opacity. A child without a second paint is
-   unaffected. Nothing in this record paints a child twice; the rule closes the defect for whatever
-   does.
+8. **A slot is visited once.** `last_child_paint_orders` holds a slot once, at its *last* paint, the one
+   that lies on top, with that paint's opacity, so the input-region walk, the presented-node walk and
+   `painted_before` need no rule of their own. A child without a second paint is unaffected. Nothing in
+   this record paints a child twice; the rule serves whatever does.
 9. **It is the record of ADR-0521 §6, begun for slivers.** That record gives a parent a hook `present`,
    which answers "the matrix and the opacity each child is seen through" and is kept for every reader. The
    entry of point 2 is its matrix. Slivers are the last family to move to that form; until then a sliver

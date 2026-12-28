@@ -5,8 +5,11 @@
 //! `pitch` apart.
 
 use flui_layer::{GroupComposite, Layer};
+use flui_objects::RenderInputRegion;
 use flui_painting::paint::BlendMode;
 use flui_rendering::{
+    input_regions::InputRegionKind,
+    layout::Mounted,
     testing::{TreeNode, box_node},
     traits::{PaintEffects, PaintOpacity},
 };
@@ -102,6 +105,43 @@ fn a_child_drawn_in_a_dst_in_scope_is_presented_at_zero() {
         let mut stage = Stage::of(root, strips);
         assert_eq!(opacity(&mut stage), Some(seen), "a node of {group:?}");
     }
+}
+
+/// A child its parent paints twice lies where its last paint put it: it is presented once, at the
+/// opacity it has there, reports its input region once, after the sibling it lies over, and counts as
+/// painted after that sibling.
+///
+/// Fails against walks that take a step for each paint of a child.
+#[test]
+fn a_child_painted_twice_reports_its_regions_once() {
+    let exclusion = InputRegionKind::SystemGestureExclusion;
+    let region = || box_node(Mounted::new(RenderInputRegion::new(exclusion)));
+    let mut strips = Strips::default();
+    let row = drawn(|ctx| {
+        ctx.paint_child(0);
+        ctx.paint_child(1);
+        ctx.with_opacity(PaintOpacity::new(0.5), |ctx| ctx.paint_child(0));
+    })
+    .child(region().child(strips.next()))
+    .child(region().child(strips.next()));
+    let root = box_node(Window::new()).label("window").child(row);
+    let mut stage = Stage::of(root, strips);
+    let _ = stage.tree();
+
+    let [first, second] = stage.strips[..] else {
+        panic!("the stage has two strips");
+    };
+    let presented: Vec<_> = stage
+        .owner
+        .presented_nodes(flui_layer::TrackTime::REST)
+        .iter()
+        .filter(|node| stage.strips.contains(&node.id))
+        .map(|node| (node.id, node.opacity))
+        .collect();
+    assert_eq!(presented, [(second, 1.0), (first, 0.5)]);
+    assert_eq!(stage.owner.input_regions().len(), 2, "one region a child");
+    assert!(stage.owner.painted_before(second, first));
+    assert!(!stage.owner.painted_before(first, second));
 }
 
 /// A first strip in view and `row` far under it.
