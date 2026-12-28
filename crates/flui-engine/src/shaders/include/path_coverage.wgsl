@@ -43,6 +43,9 @@ const PATH_HARD: u32 = 0x80000000u;
 // tiles along a side answer alike.
 const PATH_POINT: f32 = 0.015625;
 
+// Where that box stands from the pixel's centre, in halves of the box: its slope is irrational.
+const PATH_TIE: vec2<f32> = vec2<f32>(2.0, 0.618034);
+
 // Where the corner of a tile a vertex is lies in the tile's reach.
 fn pathCornerInReach(pieces: vec2<u32>) -> vec2<f32> {
     let corner = vec2<f32>(
@@ -106,9 +109,11 @@ fn pathCoverage(in_reach: vec2<f32>, half_box: vec2<f32>, pieces: vec2<u32>) -> 
     // A tile of whole pixels answers for the point of such a pixel itself, which its reach holds.
     let is_hard = (pieces.x & PATH_HARD) != 0u;
     let nearest = clamp(in_reach, vec2<f32>(PATH_REACH), vec2<f32>(PATH_REACH + PATH_TILE));
-    // The pixel's box becomes the unit square. A point's is right of the centre and below it, as a
-    // rasterizer breaks a tie: of two fills that meet through a centre one has the pixel.
-    let corner = select(nearest - half_box, in_reach + half_box, is_hard);
+    // The pixel's box becomes the unit square. A point's is right of the centre and a little below
+    // it, on no line through two centres: of two fills that meet along such a line one has the
+    // pixel, as a rasterizer breaks a tie.
+    let point = in_reach + PATH_TIE * half_box;
+    let corner = select(nearest - half_box, point - half_box, is_hard);
     let scale = 0.5 / half_box;
     let first = pieces.x & PATH_FIRST_BITS;
     var area = f32(i32(pieces.y) >> 16u);
