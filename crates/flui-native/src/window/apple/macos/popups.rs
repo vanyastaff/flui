@@ -34,7 +34,7 @@ use raw_window_handle::{
     HasWindowHandle, RawDisplayHandle, RawWindowHandle, WindowHandle,
 };
 
-use super::{MacOSWindow, MainWeakWindow, primary_screen_height};
+use super::{FluiWindow, MacOSWindow, MainWeakWindow, primary_screen_height};
 use crate::owner::apple::macos::observation::Observation;
 use crate::owner::apple::macos::popup_view::{FluiPopupPanel, FluiPopupView, create_panel};
 use crate::owner::apple::macos::{WindowRegistry, bounds_of, exec_async_on_owner, owner_queue};
@@ -72,6 +72,11 @@ impl MacOSWindow {
     pub(super) fn close_popups(&self, failure: &mut FirstPanic) {
         popups::take_all(self, failure);
         drop(self.popups.elsewhere.take());
+    }
+
+    /// The window leaves the screen, and its popups before it.
+    pub(super) fn take_popups(&self, failure: &mut FirstPanic) {
+        popups::take_all(self, failure);
     }
 
     /// Keep the popups out of captures as the window is.
@@ -207,6 +212,8 @@ impl PopupHost for MacOSWindow {
             (self.ns_window).addChildWindow_ordered(&popup.panel, NSWindowOrderingMode::Above);
         }
         popup.panel.setLevel(NSPopUpMenuWindowLevel);
+        // On a display of another scale AppKit gave the layer that one as the panel was shown.
+        popup.view.keep_scale();
         Some((Rc::new(popup), true))
     }
 
@@ -325,9 +332,10 @@ fn menu_opened() -> &'static NSNotificationName {
 }
 
 /// What tells of a press that no window of the application hears, while it is held: one in another
-/// application, one that opens a menu of AppKit's, and the application left by the keyboard.
+/// application, one on a window that AppKit made in this one, one that opens a menu of AppKit's, and
+/// the application left by the keyboard.
 struct PressesElsewhere {
-    monitor: Option<Retained<AnyObject>>,
+    monitors: [Option<Retained<AnyObject>>; 2],
     _notices: [Observation; 2],
 }
 
@@ -348,22 +356,47 @@ impl PressesElsewhere {
         });
         // Copies of the events that go to other applications; a press of a mouse needs no
         // permission of the user.
-        let handler = RcBlock::new(move |_: NonNull<NSEvent>| {
+        let tell_here = tell.clone();
+        let elsewhere = RcBlock::new(move |_: NonNull<NSEvent>| {
             let after_panic = AfterPanic::Answer(|()| ());
             os_entry("the monitor of presses elsewhere", (), after_panic, &tell);
+        });
+        // A frame AppKit draws in a window of its own, as over a window in full screen, or a dialog.
+        let here = RcBlock::new(move |event: NonNull<NSEvent>| {
+            let after_panic = AfterPanic::Answer(|()| ());
+            os_entry("the monitor of presses here", (), after_panic, || {
+                // SAFETY: AppKit lends the handler a live event for the call.
+                if !is_for_a_window_of_ours(unsafe { event.as_ref() }) {
+                    tell_here();
+                }
+            });
+            event.as_ptr()
         });
         let presses =
             NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown | NSEventMask::OtherMouseDown;
         Self {
-            monitor: NSEvent::addGlobalMonitorForEventsMatchingMask_handler(presses, &handler),
+            monitors: [
+                NSEvent::addGlobalMonitorForEventsMatchingMask_handler(presses, &elsewhere),
+                // SAFETY: the handler answers the event it was lent.
+                unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(presses, &here) },
+            ],
             _notices: notices,
         }
     }
 }
 
+/// Whether `event` goes to a window that hears of its own presses.
+fn is_for_a_window_of_ours(event: &NSEvent) -> bool {
+    let window = MainThreadMarker::new().and_then(|main| event.window(main));
+    window.is_some_and(|window| {
+        window.downcast_ref::<FluiWindow>().is_some()
+            || window.downcast_ref::<FluiPopupPanel>().is_some()
+    })
+}
+
 impl Drop for PressesElsewhere {
     fn drop(&mut self) {
-        if let Some(monitor) = self.monitor.take() {
+        for monitor in self.monitors.iter_mut().filter_map(Option::take) {
             // SAFETY: the token is the monitor AppKit returned.
             unsafe { NSEvent::removeMonitor(&monitor) };
         }

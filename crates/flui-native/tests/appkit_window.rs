@@ -193,6 +193,10 @@ mod cases {
             popups::a_menu_moves_and_hides_with_its_window,
         ),
         (
+            "popups::a_menu_is_moved_and_keeps_the_scale_of_its_window",
+            popups::a_menu_is_moved_and_keeps_the_scale_of_its_window,
+        ),
+        (
             "popups::a_kept_menu_outlives_its_window",
             popups::a_kept_menu_outlives_its_window,
         ),

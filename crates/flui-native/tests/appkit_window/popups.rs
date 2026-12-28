@@ -18,9 +18,10 @@ use flui_testing::window_handler::HandlerCall;
 use objc2::rc::Retained;
 use objc2_app_kit::{
     NSApplicationDidResignActiveNotification, NSEvent, NSEventModifierFlags, NSEventType,
-    NSPopUpMenuWindowLevel, NSView, NSWindow,
+    NSPopUpMenuWindowLevel, NSView, NSWindow, NSWindowDidResignKeyNotification,
 };
 use objc2_foundation::{NSNotificationCenter, NSPoint, NSString};
+use objc2_quartz_core::CALayer;
 use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 
 use super::cases::{AppKitFixture, command, open_with, run_until};
@@ -36,6 +37,9 @@ fn dismissed(id: u64, why: PopupDismissal) -> HandlerCall {
 fn released(id: u64) -> HandlerCall {
     HandlerCall::PopupSurfaceChanged(popup(id), PopupSurfaceChange::Release)
 }
+
+/// Where a page is on the content of its window, past its edge.
+const AT: Point<f64> = Point::new(300.0, 250.0);
 
 /// A window of 400 by 300 on the screen, with room around it.
 struct Shown(AppKitFixture);
@@ -54,14 +58,18 @@ impl Shown {
         Self(fixture)
     }
 
-    /// Show the popup `id`, its page of 180 by 90 at `(300, 250)` of the window's content, and run
-    /// AppKit until it has a surface.
+    /// Show the popup `id`, its page of 180 by 90 at [`AT`], and run AppKit until it has a surface.
     fn show(&self, id: u64) -> PopupSurface {
+        self.show_at(id, AT, Size::new(180.0, 90.0))
+    }
+
+    /// Show the popup `id`, its page of `size` at `at` of the window's content, and run AppKit until
+    /// it has a surface of that size.
+    fn show_at(&self, id: u64, at: Point<f64>, size: Size<f64>) -> PopupSurface {
         self.0.handler.take_calls();
-        let size = WindowExtent::try_new(Size::new(180.0, 90.0)).expect("an extent");
+        let size = WindowExtent::try_new(size).expect("an extent");
         let anchor = Rect::from_ltrb(20.0, 30.0, 120.0, 54.0);
-        let page = PopupPage::new(size, anchor, PopupPlacement::new(PlacementSide::Below))
-            .at(Point::new(300.0, 250.0));
+        let page = PopupPage::new(size, anchor, PopupPlacement::new(PlacementSide::Below)).at(at);
         let show = Box::new(PopupShow::new(popup(id), page));
         command(&self.0, WindowCommand::Popup(PopupCommand::Show(show)));
         assert!(run_until(|| self.surface(id).is_some()), "the menu opens");
@@ -102,8 +110,8 @@ impl Shown {
         heard
     }
 
-    /// Whether the page on `view` is at `(300, 250)` of the content.
-    fn assert_page_in_place(&self, view: &NSView, surface: &PopupSurface) {
+    /// The page on `view` is at `at` of the content.
+    fn assert_page_at(&self, at: Point<f64>, view: &NSView, surface: &PopupSurface) {
         let window = &self.0.ns_window;
         let content = window.contentRectForFrameRect(window.frame());
         let panel = panel_of(view).frame();
@@ -111,7 +119,7 @@ impl Shown {
         let top = (content.origin.y + content.size.height)
             - (panel.origin.y + panel.size.height - surface.corner.y);
         assert!(
-            (left - 300.0).abs() <= 1.0 && (top - 250.0).abs() <= 1.0,
+            (left - at.x).abs() <= 1.0 && (top - at.y).abs() <= 1.0,
             "the page is at ({left}, {top})"
         );
     }
@@ -170,7 +178,7 @@ pub(super) fn a_menu_goes_past_the_edge_in_a_panel_that_is_never_key() {
     let view = view_of(&surface);
     let panel = panel_of(&view);
     assert!(panel.isVisible());
-    shown.assert_page_in_place(&view, &surface);
+    shown.assert_page_at(AT, &view, &surface);
     assert!(surface.corner.x > 0.0, "a popup has room for its shadow");
     let parent = panel.parentWindow().expect("a child of its window");
     assert_eq!(Retained::as_ptr(&parent), Retained::as_ptr(window));
@@ -226,7 +234,9 @@ pub(super) fn a_press_outside_takes_a_menu_away() {
     let window = &shown.0.ns_window;
     // SAFETY: AppKit's immutable notification-name constant.
     let left = unsafe { NSApplicationDidResignActiveNotification };
-    let presses: [Press<'_>; 4] = [
+    // SAFETY: as above.
+    let not_key = unsafe { NSWindowDidResignKeyNotification };
+    let presses: [Press<'_>; 5] = [
         ("on the shadow", &|view| {
             let at = NSPoint::new(1.0, 1.0);
             view.mouseDown(&mouse(NSEventType::LeftMouseDown, &panel_of(view), at));
@@ -241,6 +251,13 @@ pub(super) fn a_press_outside_takes_a_menu_away() {
             post(&NSString::from_str("NSMenuDidBeginTrackingNotification"));
         }),
         ("in another application", &|_| post(left)),
+        ("in another window", &|_| {
+            // SAFETY: a notice AppKit sends about a live window, without user info.
+            unsafe {
+                NSNotificationCenter::defaultCenter()
+                    .postNotificationName_object(not_key, Some(window));
+            }
+        }),
     ];
     for (place, press) in presses {
         let view = view_of(&shown.show(1));
@@ -299,17 +316,47 @@ pub(super) fn a_menu_moves_and_hides_with_its_window() {
     at.y -= 30.0;
     window.setFrameOrigin(at);
     appkit::run_for(std::time::Duration::from_millis(200));
-    shown.assert_page_in_place(&view, &surface);
+    shown.assert_page_at(AT, &view, &surface);
     shown.0.handler.take_calls();
     command(&shown.0, WindowCommand::Hide);
     let gone = [released(1), dismissed(1, PopupDismissal::WindowChanged)];
     assert_eq!(shown.heard(gone.len()), gone);
     assert!(!panel.isVisible());
     command(&shown.0, WindowCommand::Show);
+    // A window back within one turn has none of them left.
+    let _surface = shown.show(3);
+    shown.0.handler.take_calls();
+    command(&shown.0, WindowCommand::Hide);
+    command(&shown.0, WindowCommand::Show);
+    let gone = [released(3), dismissed(3, PopupDismissal::WindowChanged)];
+    assert_eq!(shown.heard(gone.len()), gone);
     let _surface = shown.show(2);
     shown.0.handler.take_calls();
     command(&shown.0, WindowCommand::Close);
     assert_eq!(shown.heard(2), [released(2), HandlerCall::Closed]);
+}
+
+/// A page asked for elsewhere and at another size takes the same panel there, and is shown at the scale
+/// of its window whatever the display under the panel says.
+#[expect(unsafe_code, reason = "the layer behind a view of the harness")]
+pub(super) fn a_menu_is_moved_and_keeps_the_scale_of_its_window() {
+    let shown = Shown::open();
+    let first = shown.show(1);
+    let view = view_of(&first);
+    let to = Point::new(250.0, 200.0);
+    let second = shown.show_at(1, to, Size::new(200.0, 120.0));
+    assert_eq!(view_of(&second), view);
+    shown.assert_page_at(to, &view, &second);
+    let (was, is) = (panel_of(&view).frame().size, view.bounds().size);
+    assert_eq!((was.width, was.height), (is.width, is.height));
+    // SAFETY: `layer` takes no argument and answers the view's backing layer or nil.
+    let layer: Option<Retained<CALayer>> = unsafe { objc2::msg_send![&*view, layer] };
+    let layer = layer.expect("a layer");
+    let scale = layer.contentsScale();
+    assert_eq!(scale, shown.0.ns_window.backingScaleFactor());
+    layer.setContentsScale(scale + 1.0);
+    view.viewDidChangeBackingProperties();
+    assert_eq!(layer.contentsScale(), scale);
 }
 
 /// A renderer that did not let go of the surface keeps the view, off the screen, and the target

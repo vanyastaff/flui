@@ -2505,7 +2505,11 @@ impl MacOSWindow {
                 "a full-screen window leaves full screen before it is hidden".into(),
             ));
         }
+        // Off the screen before the window: one shown again at once finds none of them.
+        let mut failure = flui_foundation::panic::FirstPanic::new();
+        self.take_popups(&mut failure);
         self.ns_window.orderOut(None);
+        failure.resume();
         Ok(())
     }
 

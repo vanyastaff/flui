@@ -101,6 +101,8 @@ pub(crate) struct PopupViewContext {
     page: Cell<Bounds<f64>>,
     /// The popup left the screen: AppKit may still send its view the release of a press.
     gone: Cell<bool>,
+    /// Of its window, which its page is drawn at on every display.
+    scale: DevicePixelRatio,
     /// The user pressed the room around the page.
     pressed_outside: Box<dyn Fn()>,
     /// Told of the drawables of the view's layer, for nobody: a popup's frames are its window's.
@@ -139,6 +141,17 @@ define_class!(
     }
 
     impl FluiPopupView {
+        /// AppKit gives the layer the scale of the display the panel went to.
+        #[unsafe(method(viewDidChangeBackingProperties))]
+        fn view_did_change_backing_properties(&self) {
+            let selector = "a popup's viewDidChangeBackingProperties";
+            os_entry(selector, (), AfterPanic::Answer(|()| ()), || {
+                // SAFETY: `NSView`'s own method, which takes nothing.
+                let () = unsafe { msg_send![super(self), viewDidChangeBackingProperties] };
+                self.keep_scale();
+            });
+        }
+
         #[unsafe(method_id(makeBackingLayer))]
         fn make_backing_layer(&self) -> Retained<CALayer> {
             os_entry("a popup's makeBackingLayer", (), AfterPanic::Abort, || {
@@ -306,6 +319,7 @@ impl FluiPopupView {
             window: Weak::from_retained(window),
             id,
             page: Cell::new(page),
+            scale,
             gone: Cell::new(false),
             pressed_outside: Box::new(pressed_outside),
             frames: Arc::default(),
@@ -318,14 +332,19 @@ impl FluiPopupView {
         view.setLayerContentsRedrawPolicy(NSViewLayerContentsRedrawPolicy::OnSetNeedsDisplay);
         // As a window's own content is laid out (`content_view::create`).
         view.setLayerContentsPlacement(NSViewLayerContentsPlacement::TopLeft);
-        // SAFETY: `layer` takes no argument and answers the view's backing layer or nil.
-        let layer: Option<Retained<AnyObject>> = unsafe { msg_send![&*view, layer] };
-        if let Some(layer) = layer.and_then(|layer| layer.downcast::<FluiMetalLayer>().ok()) {
-            layer.setContentsScale(scale.get());
-        }
+        view.keep_scale();
         // Its panel is never the key window.
         content_view::track_the_mouse(&view, NSTrackingAreaOptions::ActiveAlways);
         view
+    }
+
+    /// Show what is drawn at the scale of the window, whatever display the panel is on.
+    pub(crate) fn keep_scale(&self) {
+        // SAFETY: `layer` takes no argument and answers the view's backing layer or nil.
+        let layer: Option<Retained<AnyObject>> = unsafe { msg_send![self, layer] };
+        if let Some(layer) = layer.and_then(|layer| layer.downcast::<FluiMetalLayer>().ok()) {
+            layer.setContentsScale(self.ivars().scale.get());
+        }
     }
 
     /// The page is at `page` from now on.
