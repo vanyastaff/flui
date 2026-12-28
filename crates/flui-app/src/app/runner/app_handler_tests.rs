@@ -398,6 +398,27 @@ mod handler_containment {
         assert_held();
     }
 
+    fn window_location_requested() {
+        let routed = Routed::open();
+        routed
+            .routes
+            .route_location_requested(|_| panic!("{APPLICATION_PANIC}"));
+        flui_platform::WindowHandler::location_requested(&*routed.routes, "/note/1".to_owned());
+        assert_held();
+    }
+
+    fn window_back_gesture() {
+        let routed = Routed::open();
+        routed
+            .routes
+            .route_back_gesture(|_| panic!("{APPLICATION_PANIC}"));
+        flui_platform::WindowHandler::back_gesture(
+            &*routed.routes,
+            flui_platform::BackGestureEvent::Committed,
+        );
+        assert_held();
+    }
+
     /// An application handler method whose route panics, called the way the
     /// platform calls it.
     fn app_method(set: fn(), call: fn(&dyn AppHandler, &OwnerPlatform)) {
@@ -603,6 +624,20 @@ mod handler_containment {
         jammed_window_method(|handler| handler.back_requested(), assert_routing_held);
     }
 
+    fn routing_window_location_requested() {
+        jammed_window_method(
+            |handler| handler.location_requested("/note/1".to_owned()),
+            assert_routing_held,
+        );
+    }
+
+    fn routing_window_back_gesture() {
+        jammed_window_method(
+            |handler| handler.back_gesture(flui_platform::BackGestureEvent::Cancelled),
+            assert_routing_held,
+        );
+    }
+
     /// A runner handler whose bootstrap keeps the owner it is handed.
     fn runner_handler(
         kept: &Rc<RefCell<Option<OwnerPlatform>>>,
@@ -701,6 +736,11 @@ mod handler_containment {
                 ("WindowHandler::closed", window_closed),
                 ("WindowHandler::surface_changed", window_surface_changed),
                 ("WindowHandler::back_requested", window_back_requested),
+                (
+                    "WindowHandler::location_requested",
+                    window_location_requested,
+                ),
+                ("WindowHandler::back_gesture", window_back_gesture),
                 ("routing: AppHandler::ready", routing_app_ready),
                 (
                     "routing: AppHandler::quit_requested",
@@ -743,6 +783,14 @@ mod handler_containment {
                 (
                     "routing: WindowHandler::back_requested",
                     routing_window_back_requested,
+                ),
+                (
+                    "routing: WindowHandler::location_requested",
+                    routing_window_location_requested,
+                ),
+                (
+                    "routing: WindowHandler::back_gesture",
+                    routing_window_back_gesture,
                 ),
             ],
         );

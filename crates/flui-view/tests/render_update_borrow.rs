@@ -23,7 +23,10 @@ use flui_rendering::storage::RenderNode;
 use flui_rendering::testing::raw_tree::clear_dirty_flags;
 use flui_view::__runtime::{BuildOwner, ElementTree, LifecycleHook};
 use flui_view::element::{SliverTree, SliverTreeConfig, SliverVariedExtentList};
-use flui_view::{BoxedView, ConfiguredView, RenderView, View, ViewExt};
+use flui_view::{
+    BoxedView, ConfiguredView, RenderUpdate, RenderView, RenderViewState, StatefulRenderView, View,
+    ViewExt, impl_stateful_render_view,
+};
 
 /// A single-sliver viewport for testing sliver updates.
 #[derive(Clone)]
@@ -470,27 +473,84 @@ impl View for Labelled {
     }
 }
 
+/// The same box over a [`StatefulRenderView`], whose state lends the update.
+#[derive(Clone)]
+struct StatefulLabelled(Labelled);
+
+struct Labels;
+
+impl StatefulRenderView for StatefulLabelled {
+    type Protocol = BoxProtocol;
+    type RenderObject = Mounted<RenderLabelled>;
+    type State = Labels;
+
+    fn create_state(&self, _ctx: &dyn flui_view::LifecycleContext) -> Labels {
+        Labels
+    }
+
+    fn create_render_object(
+        &self,
+        _state: &Labels,
+        ctx: &flui_view::RenderObjectContext<'_>,
+    ) -> Self::RenderObject {
+        Mounted::new(self.0.configure(ctx, None))
+    }
+}
+
+impl RenderViewState<StatefulLabelled> for Labels {
+    fn update_render_object(
+        &self,
+        view: &StatefulLabelled,
+        ctx: &flui_view::RenderObjectContext<'_>,
+        render_object: &mut Mounted<RenderLabelled>,
+    ) -> RenderUpdateImpact {
+        let mut next = view.0.configure(ctx, Some(render_object.configuration()));
+        render_object.update(&mut next)
+    }
+
+    fn lend_update(
+        &self,
+        view: &StatefulLabelled,
+        apply: &mut dyn FnMut(&mut RenderUpdate<'_, Mounted<RenderLabelled>>),
+    ) {
+        let mut next = None;
+        apply(&mut |ctx, render_object| {
+            let next = next.insert(view.0.configure(ctx, Some(render_object.configuration())));
+            render_object.update(next)
+        });
+    }
+}
+
+impl_stateful_render_view!(StatefulLabelled);
+
 /// The value an update replaced drops with the render object back in the tree, showing the next
 /// configuration, and the change marked. A panic in that `Drop` is recorded, and the element and
 /// its render object stay.
 #[test]
 fn a_replaced_configuration_drops_after_the_update_is_applied() {
-    for panics in [false, true] {
+    for (panics, stateful) in [(false, false), (true, false), (false, true), (true, true)] {
         let pipeline = new_pipeline();
         let mut tree = ElementTree::new();
         let mut build_owner = BuildOwner::new();
         let at = Rc::new(Cell::new(None));
         let seen = Rc::new(RefCell::new(Vec::new()));
-        let labelled = |text, panics| Labelled {
-            text,
-            pipeline: pipeline.clone(),
-            at: Rc::clone(&at),
-            seen: Rc::clone(&seen),
-            panics,
+        let labelled = |text, panics| {
+            let view = Labelled {
+                text,
+                pipeline: pipeline.clone(),
+                at: Rc::clone(&at),
+                seen: Rc::clone(&seen),
+                panics,
+            };
+            if stateful {
+                StatefulLabelled(view).boxed()
+            } else {
+                view.boxed()
+            }
         };
 
         let root = tree.mount_root_with_pipeline_owner(
-            &labelled("first", panics).boxed(),
+            &labelled("first", panics),
             Some(pipeline.clone()),
             &mut build_owner.element_owner_mut(),
         );
@@ -520,7 +580,7 @@ fn a_replaced_configuration_drops_after_the_update_is_applied() {
                 shown: Some("second"),
                 needs_paint: true,
             }],
-            "panics={panics}"
+            "panics={panics}, stateful={stateful}"
         );
         let records = build_owner.take_recovered_panics();
         assert_eq!(records.len(), usize::from(panics));
@@ -530,9 +590,13 @@ fn a_replaced_configuration_drops_after_the_update_is_applied() {
         assert_eq!(
             tree.get(root).and_then(|node| node.element().render_id()),
             Some(render_id),
-            "panics={panics}: the element keeps its render object"
+            "panics={panics}, stateful={stateful}: the element keeps its render object"
         );
-        assert_eq!(build_owner.dirty_count(), 0, "panics={panics}");
+        assert_eq!(
+            build_owner.dirty_count(),
+            0,
+            "panics={panics}, stateful={stateful}"
+        );
         at.set(None);
     }
 }

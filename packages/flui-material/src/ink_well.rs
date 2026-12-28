@@ -1000,6 +1000,7 @@ mod tests {
 
     use flui_objects::RenderInteractive;
     use flui_protocol::geometry::LogicalPoint;
+    use flui_rendering::layout::Mounted;
     use flui_sdk::widgets::{Actions, Focus, SizedBox, Text};
     use flui_testing::scenario::gesture::{Gesture, Pointer};
     use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
@@ -1121,9 +1122,15 @@ mod tests {
             let mut t = mount(well.clone());
             let cursor = t
                 .frame()
-                .read::<RenderInteractive, Option<CursorRequest>>(&find::root(), |object| {
-                    object.mouse().map(|mouse| mouse.cursor().clone())
-                })
+                .read::<Mounted<RenderInteractive>, Option<CursorRequest>>(
+                    &find::root(),
+                    |object| {
+                        object
+                            .configuration()
+                            .mouse()
+                            .map(|mouse| mouse.cursor().clone())
+                    },
+                )
                 .expect("the well's node is one interactive object");
             let expected =
                 handler.then_some(CursorRequest::Show(Cursor::Icon(CursorIcon::Default)));

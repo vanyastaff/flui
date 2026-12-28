@@ -253,6 +253,10 @@ impl DropReceiver for Spot {
 /// Reports the receivers whose x range holds the position, in registration order.
 struct Probe {
     spots: RefCell<Vec<(f64, f64, LocalPayloadTarget)>>,
+    /// The x range past the window that a popup of it shows a page over.
+    popup: Cell<Option<(f64, f64)>>,
+    /// Whether a frame phase holds the tree, so no question about its popups is answered.
+    busy: Cell<bool>,
 }
 
 impl HitTestProbe for Probe {
@@ -270,6 +274,14 @@ impl HitTestProbe for Probe {
             }
         }
         Ok(())
+    }
+
+    fn shows_popup_at(&self, position: Offset<f64>) -> Result<bool, InteractionDispatchError> {
+        if self.busy.get() {
+            return Err(InteractionDispatchError::TreeBusy);
+        }
+        let popup = self.popup.get();
+        Ok(popup.is_some_and(|(low, high)| (low..high).contains(&position.dx)))
     }
 }
 
@@ -337,6 +349,8 @@ impl Fixture {
         ));
         let probe = Rc::new(Probe {
             spots: RefCell::new(Vec::new()),
+            popup: Cell::new(None),
+            busy: Cell::new(false),
         });
         let hit = HitTestHandle::new(dispatch.clone(), probe.clone());
         let handle = owner.handle();
@@ -772,6 +786,58 @@ fn refusals_at_start() {
 }
 
 // --- escalation ------------------------------------------------------------------------------------
+
+/// A drag over a popup of its window past the edge is still in it, where the page holds no receiver
+/// as well: it reaches the page's receivers, and leaves the window beside the popup.
+///
+/// Red-check: have `locate` ask for no popup, and the first move escalates.
+#[test]
+fn a_drag_over_a_popup_past_the_edge_has_not_left_its_window() {
+    in_lane(|f| {
+        let _item = f.spot("item", 160.0, 180.0, Some(COPY));
+        f.probe.popup.set(Some((90.0, 200.0)));
+        let reach = AllowedActions::new(MOVE | COPY, COPY);
+        let items = vec![DragItem::new().with_text("hi")];
+        let session = f.start_with(desktop(), reach, None, items);
+        assert_eq!(moved(&session, 50.0), MoveOutcome::Tracking(None));
+        assert_eq!(moved(&session, 150.0), MoveOutcome::Tracking(None), "a gap");
+        assert_eq!(moved(&session, 170.0), MoveOutcome::Tracking(Some(COPY)));
+        assert_eq!(moved(&session, 250.0), MoveOutcome::Escalating, "beside it");
+    });
+}
+
+/// Past the window's edge a busy tree does not say whether a popup is there: the drag stays in its
+/// window with the targets it had until a move is answered, and a release drops nowhere.
+///
+/// Fails when no answer is taken for no popup, which hands the drag to the OS for good.
+#[test]
+fn a_busy_tree_past_the_edge_hands_nothing_to_the_os() {
+    in_lane(|f| {
+        let _item = f.spot("item", 0.0, 90.0, Some(COPY));
+        let start = || {
+            let items = vec![DragItem::new().with_text("hi")];
+            f.start_with(
+                desktop(),
+                AllowedActions::new(MOVE | COPY, COPY),
+                None,
+                items,
+            )
+        };
+        let session = start();
+        let over_item = MoveOutcome::Tracking(Some(COPY));
+        assert_eq!(moved(&session, 50.0), over_item);
+        f.probe.busy.set(true);
+        assert_eq!(moved(&session, 150.0), over_item, "the targets stay");
+        assert_eq!(
+            session.pointer_released(at(150.0), None).expect("live"),
+            Some(DragOutcome::Cancelled),
+            "the item is not where the pointer is"
+        );
+        f.probe.busy.set(false);
+        let session = start();
+        assert_eq!(moved(&session, 150.0), MoveOutcome::Escalating);
+    });
+}
 
 fn escalates_only_outside_window_with_outside_actions_or_sibling_presentation() {
     struct Case {
@@ -4984,6 +5050,8 @@ fn escape_cancels_pending_escalation_cross_window_hover_and_held_transfer() {
         let sibling_win_id = WindowId::try_from_raw(2).expect("window id");
         let probe_b = Rc::new(Probe {
             spots: RefCell::new(Vec::new()),
+            popup: Cell::new(None),
+            busy: Cell::new(false),
         });
         let hit_b = HitTestHandle::new(f.dispatch.clone(), probe_b.clone());
         f.owner
@@ -5357,6 +5425,8 @@ fn move_escalate_leave_hovered_and_accepting_gone_sync_phase_and_cursor() {
         let sibling_win_id = WindowId::try_from_raw(2).expect("window id");
         let probe_b = Rc::new(Probe {
             spots: RefCell::new(Vec::new()),
+            popup: Cell::new(None),
+            busy: Cell::new(false),
         });
         let hit_b = HitTestHandle::new(f.dispatch.clone(), probe_b.clone());
         f.owner
@@ -5427,6 +5497,8 @@ fn move_escalate_leave_hovered_and_accepting_gone_sync_phase_and_cursor() {
         let sibling_win_id2 = WindowId::try_from_raw(3).expect("window id");
         let probe_c = Rc::new(Probe {
             spots: RefCell::new(Vec::new()),
+            popup: Cell::new(None),
+            busy: Cell::new(false),
         });
         let hit_c = HitTestHandle::new(f.dispatch.clone(), probe_c.clone());
         f.owner
@@ -5786,6 +5858,8 @@ fn multi_window_dropped_offer_exclusion_recheck_and_duplicate_dropped() {
         let win_b = presentation(2);
         let probe_b = Rc::new(Probe {
             spots: RefCell::new(Vec::new()),
+            popup: Cell::new(None),
+            busy: Cell::new(false),
         });
         let hit_b = HitTestHandle::new(f.dispatch.clone(), probe_b.clone());
         f.owner.attach_presentation(

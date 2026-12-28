@@ -16,6 +16,8 @@
 //! whole number of device pixels per texel), which keeps the taps per pixel
 //! bounded; the composite samples the tile bilinearly back to device pixels.
 
+use std::ops::Range;
+
 use bytemuck::{Pod, Zeroable};
 
 use super::{GpuReplay, ReplayContext, composite::GroupCompositeSpec};
@@ -25,13 +27,17 @@ use crate::{
         pipeline_descriptor::{PipelineDescriptor, Stage},
         pipeline_device::PipelineDevice,
         pipeline_table::{GroupLayout, PipelineLayout},
+        shader::Shader,
     },
     error::{Error, Result},
     graph::frame::COVERAGE_FORMAT,
-    record::command_ir::PathShadowOp,
+    record::{
+        command_ir::{PathShadowOp, Silhouette, TilePlacement},
+        path_tiles::{TileVertex, pages::PlacedTiles},
+    },
 };
 
-use crate::record::stage_geometry::BlurPass;
+use crate::record::stage_geometry::{BlurPass, ShadowTile};
 
 /// `MaskUniforms` of `path_shadow.wgsl`.
 #[repr(C)]
@@ -39,6 +45,44 @@ use crate::record::stage_geometry::BlurPass;
 struct MaskUniforms {
     origin: [f32; 2],
     ndc_scale: [f32; 2],
+}
+
+impl MaskUniforms {
+    /// Device pixels in the mask of `tile`.
+    fn new(tile: &ShadowTile) -> Self {
+        let (columns, rows) = tile.extent;
+        let [across, down] = tile.texel;
+        let span = [across * f64::from(columns), down * f64::from(rows)];
+        Self {
+            origin: tile.origin.map(|value| value as f32),
+            ndc_scale: span.map(|value| (2.0 / value) as f32),
+        }
+    }
+}
+
+/// `TileMaskUniforms` of `path_shadow_tiles.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct TileMaskUniforms {
+    linear: [f32; 4],
+    origin: [f32; 2],
+    ndc_scale: [f32; 2],
+}
+
+impl TileMaskUniforms {
+    /// The path placed by `place` on the device, in the texels of `tile`.
+    fn new(place: &TilePlacement, tile: &ShadowTile) -> Self {
+        let [xx, xy, yx, yy] = place.linear;
+        let [across, down] = tile.texel;
+        let origin =
+            [0, 1].map(|axis| ((place.origin[axis] - tile.origin[axis]) / tile.texel[axis]) as f32);
+        let (columns, rows) = tile.extent;
+        Self {
+            linear: [xx / across, xy / down, yx / across, yy / down].map(|part| part as f32),
+            origin,
+            ndc_scale: [2.0 / columns as f32, 2.0 / rows as f32],
+        }
+    }
 }
 
 /// `BlurUniforms` of `path_shadow.wgsl`.
@@ -53,24 +97,33 @@ struct BlurUniforms {
 }
 
 const _: () = assert!(std::mem::size_of::<MaskUniforms>() == 16);
+const _: () = assert!(std::mem::size_of::<TileMaskUniforms>() == 32);
 const _: () = assert!(std::mem::size_of::<BlurUniforms>() == 32);
 
-/// The three pipelines of a path shadow for one tile format.
+/// The four pipelines of a path shadow for one tile format.
 #[derive(Clone)]
 pub(crate) struct PathShadowPipeline {
-    /// The silhouette's triangles into the `R8Unorm` mask.
+    /// The tiles of a silhouette into the `R8Unorm` mask.
+    mask_tiles: wgpu::RenderPipeline,
+    /// The triangles of a silhouette into the `R8Unorm` mask.
     mask: wgpu::RenderPipeline,
     /// One blur pass from coverage into coverage.
     blur_coverage: wgpu::RenderPipeline,
     /// One blur pass from coverage into the premultiplied tile.
     blur_tile: wgpu::RenderPipeline,
+    tile_mask_layout: GroupLayout,
     mask_layout: GroupLayout,
     blur_layout: GroupLayout,
 }
 
 impl PathShadowPipeline {
-    /// Builds the mask and both blur pipelines, the last writing `tile_format`.
-    pub(crate) fn new(gpu: PipelineDevice<'_>, tile_format: wgpu::TextureFormat) -> Self {
+    /// Builds the masks and both blur pipelines, the last writing `tile_format`; `sheet` is the
+    /// layout of the pieces the tiles of a path read.
+    pub(crate) fn new(
+        gpu: PipelineDevice<'_>,
+        tile_format: wgpu::TextureFormat,
+        sheet: &GroupLayout,
+    ) -> Self {
         let uniform = |binding: u32, visibility: wgpu::ShaderStages, size: usize| {
             wgpu::BindGroupLayoutEntry {
                 binding,
@@ -83,6 +136,14 @@ impl PathShadowPipeline {
                 count: None,
             }
         };
+        let tile_mask_layout = gpu.bind_group_layout(
+            "Path Shadow Tile Mask Bind Group Layout",
+            &[uniform(
+                0,
+                wgpu::ShaderStages::VERTEX,
+                std::mem::size_of::<TileMaskUniforms>(),
+            )],
+        );
         let mask_layout = gpu.bind_group_layout(
             "Path Shadow Mask Bind Group Layout",
             &[uniform(
@@ -122,9 +183,17 @@ impl PathShadowPipeline {
             ],
         );
         let shader = gpu.shader("Path Shadow Shader", crate::shaders::PATH_SHADOW);
+        let tile_shader = gpu.shader(
+            "Path Shadow Tiles Shader",
+            crate::shaders::PATH_SHADOW_TILES,
+        );
         let layout_of = |layout: &GroupLayout| {
             gpu.pipeline_layout("Path Shadow Pipeline Layout", &[Some(layout)])
         };
+        let tile_mask_pipeline_layout = gpu.pipeline_layout(
+            "Path Shadow Tile Mask Pipeline Layout",
+            &[Some(&tile_mask_layout), Some(sheet)],
+        );
         let mask_pipeline_layout = layout_of(&mask_layout);
         let blur_pipeline_layout = layout_of(&blur_layout);
         let vertex_buffers = [Some(wgpu::VertexBufferLayout {
@@ -138,6 +207,7 @@ impl PathShadowPipeline {
         })];
         let build = |label: &'static str,
                      layout: &PipelineLayout,
+                     shader: &Shader,
                      vertex: (&'static str, &[Option<wgpu::VertexBufferLayout<'_>>]),
                      fragment: &'static str,
                      format: wgpu::TextureFormat| {
@@ -145,10 +215,10 @@ impl PathShadowPipeline {
                 layout,
                 &PipelineDescriptor {
                     label,
-                    vertex: Stage::new(&shader, vertex.0),
+                    vertex: Stage::new(shader, vertex.0),
                     buffers: vertex.1,
                     fragment: Some((
-                        Stage::new(&shader, fragment),
+                        Stage::new(shader, fragment),
                         &[Some(wgpu::ColorTargetState {
                             format,
                             blend: Some(wgpu::BlendState::REPLACE),
@@ -162,9 +232,18 @@ impl PathShadowPipeline {
             )
         };
         Self {
+            mask_tiles: build(
+                "Path Shadow Tile Mask Pipeline",
+                &tile_mask_pipeline_layout,
+                &tile_shader,
+                ("vs_mask_tiles", &[Some(TileVertex::layout())]),
+                "fs_mask_tiles",
+                COVERAGE_FORMAT,
+            ),
             mask: build(
                 "Path Shadow Mask Pipeline",
                 &mask_pipeline_layout,
+                &shader,
                 ("vs_mask", &vertex_buffers),
                 "fs_mask",
                 COVERAGE_FORMAT,
@@ -172,6 +251,7 @@ impl PathShadowPipeline {
             blur_coverage: build(
                 "Path Shadow Blur Coverage Pipeline",
                 &blur_pipeline_layout,
+                &shader,
                 ("vs_fullscreen", &[]),
                 "fs_blur",
                 COVERAGE_FORMAT,
@@ -179,10 +259,12 @@ impl PathShadowPipeline {
             blur_tile: build(
                 "Path Shadow Blur Tile Pipeline",
                 &blur_pipeline_layout,
+                &shader,
                 ("vs_fullscreen", &[]),
                 "fs_blur",
                 tile_format,
             ),
+            tile_mask_layout,
             mask_layout,
             blur_layout,
         }
@@ -206,6 +288,17 @@ fn shadow_blur_uniforms(pass: BlurPass, style: flui_painting::paint::BlurStyle) 
         blur_style,
         _pad: [0; 3],
     }
+}
+
+/// What the mask pass of a path shadow binds and draws.
+enum MaskDraw<'a> {
+    Tiles(PlacedTiles<'a>, TileMaskUniforms),
+    Triangles {
+        vertices: wgpu::Buffer,
+        indices: wgpu::Buffer,
+        drawn: Range<u32>,
+        uniforms: MaskUniforms,
+    },
 }
 
 impl GpuReplay {
@@ -244,6 +337,7 @@ impl GpuReplay {
         ctx.resources
             .reserve_prepared(crate::device::domain::PreparedCost::objects(5))?;
 
+        let path_cache = ctx.path_cache;
         let ReplayContext {
             device,
             pipelines,
@@ -254,18 +348,37 @@ impl GpuReplay {
         } = &mut *ctx;
         let device = *device;
         let pipeline = pipelines.path_shadow(device).clone();
-        let (vertex_buffer, index_buffer) = {
-            let (vertices, indices) = resources
-                .buffer_pool_mut()
-                .acquire_vertex_and_index_buffers_with_belt(
-                    device,
-                    encoder.untallied(),
-                    "Path Shadow Vertex Buffer",
-                    bytemuck::cast_slice(&op.vertices),
-                    "Path Shadow Index Buffer",
-                    bytemuck::cast_slice(&op.indices),
-                );
-            (vertices.clone(), indices.clone())
+        let mask_draw = match &op.silhouette {
+            Silhouette::Tiles {
+                slot,
+                generation,
+                place,
+            } => {
+                // The path cache keeps what the frame draws, as for the fills drawn from it.
+                let placed = path_cache.and_then(|cache| cache.placed_tiles(*slot, *generation));
+                let Some(tiles) = placed else {
+                    return Ok(());
+                };
+                MaskDraw::Tiles(tiles, TileMaskUniforms::new(place, &tile))
+            }
+            Silhouette::Triangles { vertices, indices } => {
+                let (vertex_buffer, index_buffer) = resources
+                    .buffer_pool_mut()
+                    .acquire_vertex_and_index_buffers_with_belt(
+                        device,
+                        encoder.untallied(),
+                        "Path Shadow Vertex Buffer",
+                        bytemuck::cast_slice(vertices),
+                        "Path Shadow Index Buffer",
+                        bytemuck::cast_slice(indices),
+                    );
+                MaskDraw::Triangles {
+                    vertices: vertex_buffer.clone(),
+                    indices: index_buffer.clone(),
+                    drawn: 0..indices.len() as u32,
+                    uniforms: MaskUniforms::new(&tile),
+                }
+            }
         };
         let frame = replay_resources.frame_graph();
         let uniform_pool = resources.uniform_pool_mut();
@@ -273,27 +386,32 @@ impl GpuReplay {
         let blurred = (frame.target(blurred), "Path Shadow First Blur Pass");
         let shadow = (frame.target(shadow), "Path Shadow Second Blur Pass");
 
-        let index_count = op.indices.len() as u32;
-        let span = [
-            tile.texel[0] * f64::from(columns),
-            tile.texel[1] * f64::from(rows),
-        ];
         for (index, (pass_target, label)) in [&mask, &blurred, &shadow].into_iter().enumerate() {
             let (bind_group, render_pipeline) = if index == 0 {
-                let uniform = uniform_pool.alloc(bytemuck::bytes_of(&MaskUniforms {
-                    origin: tile.origin.map(|value| value as f32),
-                    ndc_scale: span.map(|value| (2.0 / value) as f32),
-                }));
+                let (layout, binding, uniform, render_pipeline) = match &mask_draw {
+                    MaskDraw::Tiles(_, uniforms) => (
+                        &pipeline.tile_mask_layout,
+                        0,
+                        uniform_pool.alloc(bytemuck::bytes_of(uniforms)),
+                        &pipeline.mask_tiles,
+                    ),
+                    MaskDraw::Triangles { uniforms, .. } => (
+                        &pipeline.mask_layout,
+                        2,
+                        uniform_pool.alloc(bytemuck::bytes_of(uniforms)),
+                        &pipeline.mask,
+                    ),
+                };
                 encoder.count_bind_group_creations(1);
                 let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("Path Shadow Mask Bind Group"),
-                    layout: &pipeline.mask_layout,
+                    layout,
                     entries: &[wgpu::BindGroupEntry {
-                        binding: 2,
+                        binding,
                         resource: uniform.as_binding_resource(),
                     }],
                 });
-                (bind_group, &pipeline.mask)
+                (bind_group, render_pipeline)
             } else {
                 let (source, pass, style, render_pipeline) = if index == 1 {
                     (
@@ -347,9 +465,24 @@ impl GpuReplay {
             pass.set_pipeline(render_pipeline);
             pass.set_bind_group(0, &bind_group, &[]);
             if index == 0 {
-                pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-                pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..index_count, 0, 0..1);
+                match &mask_draw {
+                    MaskDraw::Tiles(tiles, _) => {
+                        pass.set_bind_group(1, tiles.sheet, &[]);
+                        pass.set_vertex_buffer(0, tiles.vertices.slice(..));
+                        pass.set_index_buffer(tiles.indices.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(tiles.drawn.clone(), 0, 0..1);
+                    }
+                    MaskDraw::Triangles {
+                        vertices,
+                        indices,
+                        drawn,
+                        ..
+                    } => {
+                        pass.set_vertex_buffer(0, vertices.slice(..));
+                        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(drawn.clone(), 0, 0..1);
+                    }
+                }
             } else {
                 pass.draw(0..3, 0..1);
             }

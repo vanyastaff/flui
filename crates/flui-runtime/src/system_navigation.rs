@@ -1,10 +1,10 @@
-//! Reporting a presentation's system-Back readiness and route location to its
-//! window (ADR-0255, ADR-0330 §5).
+//! Reporting a presentation's system-Back readiness, route location and flat
+//! stack to its window (ADR-0255, ADR-0330 §5, ADR-0546).
 //!
 //! After each frame build and after each navigation edit or system-Back turn,
 //! the presentation inspects its [`UrlOwnerSlot`] and sends a
 //! [`SystemNavigationState`] to [`PlatformWindow::system_navigation`] only when
-//! `handles_back` or `location` changed since the last delivery.
+//! `handles_back`, `location` or `stack` changed since the last delivery.
 
 use std::cell::RefCell;
 
@@ -59,5 +59,138 @@ impl SystemNavigationCoalescer {
     /// state after a detached surface reattaches.
     pub(crate) fn forget_delivery(&self) {
         *self.delivered.borrow_mut() = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use flui_platform::SystemNavigationState;
+    use flui_testing::host::HeadlessWindow;
+    use flui_view::__runtime::{BackParticipant, UrlOwnerSlot};
+    use flui_view::navigation::{NavigationIntent, NavigationRefused, RoutePath, UrlOwner};
+
+    use super::SystemNavigationCoalescer;
+
+    struct ScriptedNavigationOwner {
+        handles_back: Cell<bool>,
+        location: RefCell<Option<RoutePath>>,
+        stack: RefCell<Vec<RoutePath>>,
+    }
+
+    impl ScriptedNavigationOwner {
+        fn new(handles_back: bool, location: Option<&str>, stack: &[&str]) -> Rc<Self> {
+            Rc::new(Self {
+                handles_back: Cell::new(handles_back),
+                location: RefCell::new(location.map(|s| RoutePath::parse(s).expect("valid path"))),
+                stack: RefCell::new(
+                    stack
+                        .iter()
+                        .map(|s| RoutePath::parse(s).expect("valid path"))
+                        .collect(),
+                ),
+            })
+        }
+
+        fn set_stack(&self, stack: &[&str]) {
+            *self.stack.borrow_mut() = stack
+                .iter()
+                .map(|s| RoutePath::parse(s).expect("valid path"))
+                .collect();
+        }
+    }
+
+    impl UrlOwner for ScriptedNavigationOwner {
+        fn navigate(&self, _intent: NavigationIntent) -> Result<(), NavigationRefused> {
+            Ok(())
+        }
+
+        fn location(&self) -> Option<RoutePath> {
+            self.location.borrow().clone()
+        }
+
+        fn stack(&self) -> Vec<RoutePath> {
+            self.stack.borrow().clone()
+        }
+    }
+
+    impl BackParticipant for ScriptedNavigationOwner {
+        fn handles_back(&self) -> bool {
+            self.handles_back.get()
+        }
+
+        fn pop_back(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn sync_delivers_when_only_stack_changes_and_coalesces_identical_triples() {
+        let window = HeadlessWindow::new(400, 400);
+        let slot = UrlOwnerSlot::new();
+        let owner = ScriptedNavigationOwner::new(true, Some("/a"), &["/", "/a"]);
+        let _url_reg = slot.register(&(Rc::clone(&owner) as Rc<dyn UrlOwner>));
+        let _back_reg = slot.register_back_root(Rc::clone(&owner) as Rc<dyn BackParticipant>);
+
+        let coalescer = SystemNavigationCoalescer::default();
+
+        coalescer.sync(&window, &slot);
+        assert_eq!(window.system_navigation_delivery_count(), 1);
+        assert_eq!(
+            window.system_navigation_state(),
+            SystemNavigationState::with_stack(
+                true,
+                Some("/a".to_owned()),
+                vec!["/".to_owned(), "/a".to_owned()],
+            )
+        );
+
+        // Identical `(handles_back, location, stack)` is coalesced.
+        coalescer.sync(&window, &slot);
+        assert_eq!(
+            window.system_navigation_delivery_count(),
+            1,
+            "unchanged triple must not resend"
+        );
+
+        // Mutating only `stack` while `handles_back` (true) and `location` ("/a")
+        // stay constant and without calling `forget_delivery()` must deliver.
+        owner.set_stack(&["/", "/x", "/a"]);
+        coalescer.sync(&window, &slot);
+        assert_eq!(
+            window.system_navigation_delivery_count(),
+            2,
+            "an intermediate stack edit with equal handles_back and location must deliver"
+        );
+        assert_eq!(
+            window.system_navigation_state().stack,
+            vec!["/".to_owned(), "/x".to_owned(), "/a".to_owned()]
+        );
+
+        // Pushing a duplicate top route keeps `handles_back` and `location` equal
+        // while changing `stack`: must deliver again.
+        owner.set_stack(&["/", "/x", "/a", "/a"]);
+        coalescer.sync(&window, &slot);
+        assert_eq!(
+            window.system_navigation_delivery_count(),
+            3,
+            "duplicate top route changing stack length must deliver"
+        );
+        assert_eq!(
+            window.system_navigation_state().stack,
+            vec![
+                "/".to_owned(),
+                "/x".to_owned(),
+                "/a".to_owned(),
+                "/a".to_owned(),
+            ]
+        );
+
+        // `forget_delivery` forces a resend even when the triple is unchanged.
+        coalescer.forget_delivery();
+        coalescer.sync(&window, &slot);
+        assert_eq!(window.system_navigation_delivery_count(), 4);
     }
 }
