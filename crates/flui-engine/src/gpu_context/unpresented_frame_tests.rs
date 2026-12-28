@@ -177,7 +177,7 @@ fn a_frame_drawn_again_without_a_list_configures_its_surface_once() {
     }
     assert_eq!(panics.load(Ordering::Relaxed), 1);
     let told = window.context.take_left_out_panic(window.slot);
-    discard_payload(told.expect("the panic is told of"));
+    drop(told.expect("the panic is told of"));
 }
 
 /// A frame that is drawn again shows that its thread is alive after each draw, whose pipelines are
@@ -206,5 +206,5 @@ fn each_draw_of_a_frame_that_is_drawn_again_is_a_beat() {
     assert!(shows_life(&broken(2)), "a frame drawn again");
     assert_eq!(panics.load(Ordering::Relaxed), 2);
     let told = window.context.take_left_out_panic(window.slot);
-    discard_payload(told.expect("the panic is told of"));
+    drop(told.expect("the panic is told of"));
 }

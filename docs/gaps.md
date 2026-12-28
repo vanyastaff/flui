@@ -1141,9 +1141,9 @@ its anchor: update the links and the `GapId` slug in the same pull request.
   - `flui-scheduler`'s cleanup custody (`RetirePanic`, `with_cleanup_custody`), and `PresentationFrameScope::close` in `flui-runtime`;
   - `flui-platform`'s capability retire (`PendingCompletions::retire`, `RuntimeLocals::retire`), folded by `flui-runtime`'s capability teardown;
   - the app runner's terminal failure slot (`hold_terminal` in `flui-app`);
+  - the app runner's log lines of a panicking window-placement storage and of an application that panics as it retires (`placement.rs`, `placement_recorder.rs` and `runner/restart.rs` in `flui-app`), which tell the text alone;
   - `flui-native`'s call point `Failure` handed on with `into_payload` by the headless, Wayland and iOS owners and the app delivery, and the Windows text services' kept failure (`TextServices::failure`);
-  - a capture that `RecoveryScope::capture_classified` takes as a bare box (`flui-interaction`'s gesture-arena recovery);
-  - `flui-engine`'s left-out panic of a frame drawn without a display list, an effect layer or a tessellation (`LeftOutPanic`, `RasterBackend::take_left_out_panic`), which the raster host reports beside the frame's own failure, a popup's included.
+  - a capture that `RecoveryScope::capture_classified` takes as a bare box (`flui-interaction`'s gesture-arena recovery).
 - The entry closes when each of them holds a `CaughtPanic` (or a `FirstPanic`) from its catch to its report, and `rg 'into_payload\(\)' crates packages --type rust` finds no production site whose payload is resumed or reported afterwards.
 
 ### Whether a public struct of the render crates may gain a field is not decided
@@ -1202,6 +1202,14 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - `wgpu-hal` 31.0.1 learns whether a GPU runs indirect render commands by running one each time a device opens ([gfx-rs/wgpu#11504](https://github.com/gfx-rs/wgpu/issues/11504)). The Simulator's Metal has none and ends the process at the question, so `flui-native` makes its device answer no (`window::apple::ios::simulator_metal::decline_indirect_command_buffers`).
 - On a real device the question costs 110 to 270 ms of the first device's creation by the measurement in [gfx-rs/wgpu#11506](https://github.com/gfx-rs/wgpu/issues/11506); FLUI has not measured its own launch.
 - The entry closes with the wgpu release that leaves the Simulator out of the question: then `simulator_metal` is deleted, and the time to the first frame on a Mac says whether the question still costs one.
+
+### A pass that resolves ends by widening its scissor for OpenGL
+
+> **Environments:** all (needed on Linux, Android and the web where the GPU is reached through OpenGL) · **Who it hurts:** None; the engine carries the state and a scissor call that one backend needs · **Parity:** none (engine internals)
+
+- wgpu 31's OpenGL backend resolves a multisample attachment inside the pass's last scissor, so `CountedPass` (`crates/flui-engine/src/device/encoder.rs`) keeps the attachment's rectangle and whether the last scissor covers less (`resolved`, `narrowed`), and sets the whole rectangle back when such a pass ends.
+- wgpu's trunk no longer clips the resolve ([gfx-rs/wgpu#11205](https://github.com/gfx-rs/wgpu/pull/11205)), in no release yet (2026-12-28).
+- The entry closes with the wgpu release that carries it: then `resolved`, `narrowed` and the scissor in `CountedPass`'s destructor are deleted.
 
 ### Shaders are parsed from WGSL on every launch
 

@@ -1111,8 +1111,6 @@ fn glyphs_left_out_of_a_moving_scene_ask_for_a_frame_once_it_rests() {
 /// nobody is woken.
 #[test]
 fn a_panic_a_tick_was_drawn_without_wakes_the_owner() {
-    use flui_foundation::panic::{discard_payload, payload_text};
-
     let mut rig = rig();
     let _spring = rig.send_spring();
     let woken = rig.wakes.load(Ordering::SeqCst);
@@ -1121,9 +1119,9 @@ fn a_panic_a_tick_was_drawn_without_wakes_the_owner() {
     assert_eq!(rig.executor.step().ticks, 1);
     assert_eq!(rig.wakes.load(Ordering::SeqCst), woken + 1);
     assert!(rig.sender.take_failure(rig.slot).is_none());
-    let payload = rig.sender.take_left_out_panic(rig.slot).expect("the panic");
-    assert_eq!(payload_text(&*payload), Some("a list panicked"));
-    discard_payload(payload);
+    let caught = rig.sender.take_left_out_panic(rig.slot).expect("the panic");
+    assert_eq!(caught.text(), Some("a list panicked"));
+    drop(caught);
 
     rig.clock.advance(INTERVAL);
     assert_eq!(rig.executor.step().ticks, 1);
