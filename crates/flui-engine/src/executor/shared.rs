@@ -651,7 +651,10 @@ mod tests {
     use std::sync::Arc;
 
     use crossbeam_channel::bounded;
-    use flui_foundation::{sync::thread, testing::schedules::Schedules};
+    use flui_foundation::{
+        sync::{crossing, thread},
+        testing::schedules::Schedules,
+    };
 
     use super::{Lifecycle, SharedState};
     use crate::executor::{LIFECYCLE_CAPACITY, RasterSendError, SlotMint};
@@ -671,7 +674,10 @@ mod tests {
             let stops = Arc::clone(&shared);
             let stop = thread::start("stop", move || {
                 stops.shutdown();
-                drain.try_iter().count()
+                let drained = drain.try_iter().count();
+                // The queue is still open here, as it is after an executor's drain.
+                crossing();
+                drained
             })
             .expect("a thread starts");
             let sent = shared.send_lifecycle(Lifecycle::Release { slot });

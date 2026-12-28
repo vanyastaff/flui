@@ -410,9 +410,9 @@ struct Policy {
 enum Kind {
     /// Every thread that can go on is as likely as another.
     Even,
-    /// The thread that ran goes on three times of four, so another gets
-    /// several operations done at once.
-    Sticky,
+    /// The thread that ran goes on, but for one step of `1 << rarity`: each gets
+    /// several operations done at once, a few or a hundred.
+    Sticky { rarity: u32 },
     /// The thread of the highest rank goes on, and now and then the running
     /// one becomes the lowest: few switches, each at an arbitrary place, which
     /// finds what an even choice hits rarely (Burckhardt et al., "A Randomized
@@ -431,14 +431,14 @@ impl Policy {
             random: seed,
             kind: Kind::Even,
         };
-        let rarity = 2 + u32::try_from(policy.next() % 5).unwrap_or(0);
+        let rarity = u32::try_from(policy.next() % 7).unwrap_or(0);
         policy.kind = match seed % 3 {
             0 => Kind::Even,
-            1 => Kind::Sticky,
+            1 => Kind::Sticky { rarity: 1 + rarity },
             _ => Kind::Ranked {
                 ranks: Vec::new(),
                 lowest: 0,
-                rarity,
+                rarity: 4 + rarity,
             },
         };
         policy
@@ -483,8 +483,8 @@ impl Policy {
             return able.iter().copied().max_by_key(|&id| ranks[id]);
         }
         let drawn = self.next();
-        if matches!(self.kind, Kind::Sticky)
-            && !drawn.is_multiple_of(4)
+        if let Kind::Sticky { rarity } = self.kind
+            && !drawn.is_multiple_of(1 << rarity)
             && let Some(running) = running
             && able.contains(&running)
         {

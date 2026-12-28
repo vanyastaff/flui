@@ -686,6 +686,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             };
             settled += close(&inbox, &mut first);
         }
+        crossing();
         drop(queue);
         // A dead executor still takes its slots down here, the one backend
         // call it makes after the call it died during: the surfaces go with

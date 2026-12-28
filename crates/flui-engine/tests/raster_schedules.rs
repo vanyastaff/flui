@@ -216,7 +216,7 @@ fn every_frame_settles_in_order_and_the_last_is_shown() {
             let mut window = owner.open(1);
             for n in 1..=4 {
                 owner.draw(&mut window, n);
-                if n == 3 {
+                if n == 3 && through_the_platform {
                     owner.drain(&mut window);
                 }
             }
