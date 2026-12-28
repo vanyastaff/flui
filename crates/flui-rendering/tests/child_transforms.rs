@@ -1043,30 +1043,35 @@ fn a_block_of_hidden_children_is_not_stepped_over_when_a_transform_brings_one_in
 }
 
 /// A run painted where nothing shows learns the reach of every child, one under a transform
-/// included. Moved to where it shows, with no layout of its own, it does not step over that child
-/// by a reach the transform is not in.
+/// included. Painted again under a clip that shows that child, it does not step over it by a reach
+/// the transform is not in.
 ///
 /// Red-check: let a block learn the reach of a child under a transform.
 #[test]
 fn a_block_learned_where_nothing_shows_holds_no_child_under_a_transform() {
-    // It hides every place of the run and shows where the transform draws.
-    let beside = Rect::from_ltrb(60.0, 0.0, 200.0, 100.0);
-    let outer = |at: f64| placing([Place::At(Offset::new(0.0, at))], true);
-    let mount = |at: f64| {
-        let outer = sliver_node(Placer::new(outer(at)))
-            .label("outer")
-            .child(long_sliver(true, Some(beside)));
-        Rig::mount(viewport(AxisDirection::TopToBottom, outer))
+    let mount = |clip| {
+        Rig::mount(viewport(
+            AxisDirection::TopToBottom,
+            long_sliver(true, clip),
+        ))
     };
-    let expected = drawn_of_long_run(&mount(0.0));
-    assert!(
-        expected.iter().any(|(index, _)| *index == 50),
-        "premise: the transform brings one in"
+    // It hides every place of the run and shows where the transform draws.
+    let beside = Some(Rect::from_ltrb(60.0, 0.0, 200.0, 100.0));
+    // The viewport shows none of it.
+    let outside = Some(Rect::from_ltrb(0.0, 300.0, 200.0, 400.0));
+    let expected = drawn_of_long_run(&mount(beside));
+    assert_eq!(
+        expected,
+        [(50, vec![Rect::from_ltrb(100.0, 0.0, 140.0, 20.0)])],
+        "premise: only the child the transform moves shows"
     );
 
-    let mut rig = mount(150.0);
+    let mut rig = mount(outside);
     assert_eq!(drawn_of_long_run(&rig), [], "premise: nothing shows");
-    rig.place_by("outer", outer(0.0));
+    let sliver = rig.id("placer");
+    edit_render_object::<Placer, _>(&mut rig.owner, sliver, |placer| placer.clip = beside);
+    rig.owner.mark_needs_paint(sliver);
+    rig.frame();
     assert_eq!(drawn_of_long_run(&rig), expected);
 }
 
