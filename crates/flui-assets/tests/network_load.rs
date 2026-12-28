@@ -960,7 +960,9 @@ fn a_refusal_reaches_no_newer_load_of_the_source() {
 fn shutting_down_refuses_a_long_queue_in_turn() {
     const QUEUED: usize = 2_000;
     std::thread::Builder::new()
-        .stack_size(64 * 1024)
+        // The first load decodes on this thread too, for which the PNG decoder takes some 90 KiB;
+        // 2,000 refusals inside one another take more than the rest.
+        .stack_size(256 * 1024)
         .spawn(|| {
             let http = ScriptedHttp::new();
             let busy = QueuedLanes::new();
