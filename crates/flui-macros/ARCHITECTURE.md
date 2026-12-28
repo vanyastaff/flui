@@ -86,15 +86,15 @@ dev-dependency are **Unasserted:** no test pins this.
 
 ### An attribute that would do nothing is a compile error
 
-A derive registers its helper attribute (`view`, `inspect`, `affects`, `route`, `nest`, `query`)
+A derive registers its helper attribute (`view`, `inspect`, `affects`, `route`, `redirect`, `nest`, `query`)
 for the whole item, so rustc accepts it anywhere inside. A derive reads the
 attributes of three places: the type, its variants and their fields. Reading
 its input into a typed description, before it looks up a runtime path, it
 refuses there each attribute it could not act on:
 
 - one in a place that takes none: `#[affects(...)]` off a field, `#[view(...)]` on an enum's variant or field
-  or a union's field, `#[inspect(...)]` on a type or a variant, `#[route]` or `#[nest]` on
-  the type or a field, `#[query]` on the type, a variant or a field of a `#[nest]`
+  or a union's field, `#[inspect(...)]` on a type or a variant, `#[route]`, `#[redirect]` or `#[nest]` on
+  the type or a field, `#[redirect]` on a `#[nest]` variant, `#[query]` on the type, a variant or a field of a `#[nest]`
   variant;
 - one repeated where a single one takes effect: `#[view(inspect)]` twice, `key`
   or `site` twice on a field or on two fields, one `inspect` key twice on a
@@ -285,16 +285,20 @@ borrow is held (`a_replaced_value_is_left_in_the_next_configuration` in `flui-re
 **Oracle:** The shape follows Dioxus 0.7's `#[derive(Routable)]`, with `#[route("…")]` per
 variant and `#[nest("…")]` for a child route type below a prefix.
 
-**Choice:** `#[derive(Routable)]` (ADR-0330 §1, ADR-0443 §1) reads each variant as a `#[route]`
-pattern or a `#[nest]` prefix and checks both while expanding: a leading `/`, no empty segment,
-no `?`, `#` or `%`, no trailing `/` (a prefix may be `/` alone); each `:param` names one field
-and each field one parameter; no two patterns, and no two prefixes, of the same shape; no two
-fields of a variant that read one query key. A `#[nest]` variant holds exactly one `Nested<C>`
-field, the only field type that marks a child, beside a named field per prefix parameter; it
-takes no `#[query]` on any field, the child's included, and no entry after the prefix, `returns`
-among them, and a `Nested<_>` field in a `#[route]` variant is refused. A tuple variant is a
-`#[nest]` variant whose `Nested<C>` field stands alone. A generic enum, a struct and a missing,
-doubled or over-long attribute are errors with the span on the literal or item at fault.
+**Choice:** `#[derive(Routable)]` (ADR-0330 §1, ADR-0443 §1, ADR-0548 §1) reads each variant as a
+`#[route]` pattern (with optional `returns = T`, `root`, and zero or more `#[redirect("...")]`
+aliases) or a `#[nest]` prefix (with optional `branches`) and checks all of them while expanding:
+a leading `/`, no empty segment, no `?`, `#` or `%`, no trailing `/` (a prefix may be `/` alone);
+each `:param` (or a single trailing `:..catchall` bound to `Vec<T>`) names one field and each
+field one parameter; every `#[redirect]` alias binds the exact same path parameter set as its
+`#[route]` and collides with no other `#[route]` or `#[redirect]` shape; no two patterns, and no
+two prefixes, of the same shape; no two fields of a variant that read one query key. A `#[nest]`
+variant holds exactly one `Nested<C>` field, the only field type that marks a child, beside a
+named field per prefix parameter; it takes no `#[query]` on any field, the child's included, and
+no `returns`, `root` or `#[redirect]`, and a `Nested<_>` field in a `#[route]` variant is refused.
+A tuple variant is a `#[nest]` variant whose `Nested<C>` field stands alone. A generic enum, a
+struct and a missing, doubled or over-long attribute are errors with the span on the literal or
+item at fault.
 
 The child field is found by the last segment of its type's spelling, `Nested<…>`: a macro sees
 no types, so an application's own type named `Nested` is read as a child field, and in a
@@ -334,10 +338,12 @@ same way (`routable_ui/fail/one_child_type_spelled_two_ways.rs`); an application
 `impl From<C>` for the route type conflicts with the generated one the same way.
 
 The generated code calls only `flui_widgets::__derive` (`Segments`, `Matcher`, `ParseFailure`,
-`Nest`, `NestSite`, `nested`, `child_path`, `assert_segment`, `assert_query_defaulted`, and the
-`RoutePath`, `RoutePathRef` and `RouteParseError` it names), a `#[doc(hidden)]`
-module with no semver promise, so `RouteParseError` stays `#[non_exhaustive]`; `assert_segment`
-is spanned at each field type, so a missing `FromStr` or `Display` is reported on the field.
+`Nest`, `NestSite`, `Branched`, `nested`, `child_path`, `child_result_type`, `child_is_root`,
+`child_same_page`, `child_back_stack_canonical`, `child_is_catch_all`, `assert_segment`,
+`assert_query_defaulted`, and the `RoutePath`, `RoutePathRef` and `RouteParseError` it names), a
+`#[doc(hidden)]` module with no semver promise, so `RouteParseError` stays `#[non_exhaustive]`;
+`assert_segment` is spanned at each field type, so a missing `FromStr` or `Display` is reported
+on the field.
 
 **Tests:** the parser, ordering and shape rules in `src/derive/routable/pattern.rs`; the
 refusals and the `From` rule in `src/derive/routable.rs`

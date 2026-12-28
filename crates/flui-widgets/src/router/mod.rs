@@ -56,7 +56,7 @@ mod stack_core;
 pub mod __derive;
 
 pub use blocker::{
-    BlockerCause, BlockerContext, BlockerDecision, NavigationBlocker, NavigationBlockerState,
+    BlockedNavigation, BlockerCause, BlockerDecision, NavigationBlocker, NavigationBlockerState,
 };
 pub use branches::{Branches, BranchesState};
 /// `#[derive(Routable)]`: `to_path` and `from_path` from one

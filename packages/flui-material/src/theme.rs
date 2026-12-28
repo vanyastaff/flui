@@ -1,9 +1,10 @@
 //! [`Theme`] — publishes [`ThemeData`] to a subtree via FLUI's
 //! inherited-data mechanism.
 //!
-//! Implements `flui-widgets`' [`InheritedTheme`] trait so a future
-//! capture/re-parent mechanism (see that trait's module docs) can wrap a
-//! `Theme` the same way it wraps any other ambient theme.
+//! Implements `flui-widgets`' [`InheritedTheme`] trait and records itself
+//! through [`InheritedThemeCapture`] so popups opened via
+//! [`PageHandle::push_popup`](flui_sdk::widgets::PageHandle::push_popup)
+//! inherit local `Theme` overrides across overlay boundaries.
 
 use std::rc::Rc;
 
