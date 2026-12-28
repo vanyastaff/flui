@@ -30,7 +30,7 @@ use serde_json::Value;
 
 use flui_foundation::panic::{FirstPanic, catch};
 
-use crate::connection::{Call, Events, Reply, Transport};
+use crate::connection::{Call, EVENT_ROOM, Events, Reply, TRACE_EVENT_ROOM, Transport};
 use crate::error::{Error, Result};
 use crate::interrupt::Interrupt;
 use crate::lane::{Lane, LaneWorker};
@@ -976,8 +976,20 @@ impl Driver {
                  events: record it on a session of its own",
             ));
         }
+        self.connection.keep_events_at_most(TRACE_EVENT_ROOM);
+        self.run_then(
+            |driver| driver.start_trace_of_the_first_window(&options),
+            |driver| {
+                if driver.trace.is_none() {
+                    driver.connection.keep_events_at_most(EVENT_ROOM);
+                }
+            },
+        )
+    }
+
+    fn start_trace_of_the_first_window(&mut self, options: &TraceOptions) -> Result<()> {
         for _ in 1..FIRST_WINDOWS {
-            match self.start_trace_beside_a_window(&options) {
+            match self.start_trace_beside_a_window(options) {
                 // It closed before its recording started: another is the app's first now, or none.
                 Err(Error::Gone {
                     kind: Some(HandleKind::Window),
@@ -986,7 +998,7 @@ impl Driver {
                 started => return started,
             }
         }
-        self.start_trace_beside_a_window(&options)
+        self.start_trace_beside_a_window(options)
     }
 
     fn start_trace_beside_a_window(&mut self, options: &TraceOptions) -> Result<()> {
@@ -1184,6 +1196,7 @@ impl Driver {
             .recording()
             .and_then(|(window, number)| self.stop_recording(window, number));
         self.drain_events(&mut writer);
+        self.connection.keep_events_at_most(EVENT_ROOM);
         let dir = writer.dir().to_owned();
         let summary = writer.finish(stopped, report.verdict())?;
         if summary.dir.is_some() {

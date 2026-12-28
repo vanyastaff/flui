@@ -5,8 +5,12 @@
 //! real keyboard are down, [`holds`] asks the driver alone.
 
 use std::time::Duration;
+#[cfg(any(target_os = "linux", windows))]
+use std::time::Instant;
 
 use flui_driver::protocol::client::Connection as _;
+#[cfg(any(target_os = "linux", windows))]
+use flui_driver::protocol::input::{DeviceClass, InputKind};
 use flui_driver::protocol::locator::TextMatch;
 use flui_driver::protocol::wait::{Condition, Expectation, WaitEnd};
 use flui_driver::{Driver, Error, Locator, Result};
@@ -84,5 +88,40 @@ pub fn value_is(driver: &mut Driver, field: &str, value: &str, why: &str) {
     let written = Expectation::Value(TextMatch::exact(value));
     if let Err(failed) = holds(driver, meets(Locator::identifier(field), written)) {
         panic!("{why}: {failed}");
+    }
+}
+
+/// The presses, lifts and cancels of `device` in the main window's journal, once the last contact has
+/// ended there. A run that was interrupted returns without waiting for the app, which may still have
+/// what the lane sent in the OS's queue; past the session's expectations' limit, what it has by then.
+#[cfg(any(target_os = "linux", windows))]
+pub fn contacts_once_ended(driver: &mut Driver, device: DeviceClass) -> Vec<InputKind> {
+    let until = Instant::now() + driver.expect_limit();
+    loop {
+        let journal = driver
+            .main_window()
+            .expect("a window")
+            .journal()
+            .expect("the journal");
+        let contacts: Vec<InputKind> = journal
+            .entries
+            .iter()
+            .filter(|entry| entry.device == device)
+            .map(|entry| entry.kind)
+            .filter(|kind| {
+                matches!(
+                    kind,
+                    InputKind::PointerDown | InputKind::PointerUp | InputKind::PointerCancel
+                )
+            })
+            .collect();
+        let has_ended = matches!(
+            contacts.last(),
+            Some(InputKind::PointerUp | InputKind::PointerCancel)
+        );
+        if has_ended || Instant::now() >= until {
+            return contacts;
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
