@@ -1,20 +1,20 @@
 //! [`RenderAnimatedBlur`]: blurs its child as strongly as an animation says.
 
-use flui_animation::ProxyAnimation;
-use flui_foundation::Single;
-use flui_foundation::geometry::{Offset, Size};
+use std::rc::Rc;
+
+use flui_animation::Animation;
 use flui_foundation::inspect::{Fields, Inspect, Unit};
-use flui_layer::{BlurTrack, MotionTrack, TrackTime};
+use flui_layer::{BlurTrack, MotionTrack};
 use flui_painting::paint::TileMode;
 use flui_rendering::{
-    RenderUpdateImpact,
-    context::{BoxHitTestContext, BoxLayoutContext},
-    parent_data::BoxParentData,
-    pipeline::LocalRenderInvalidationHandle,
-    traits::{PaintEffects, PaintFilter, RenderBox},
+    layout::{Hooks, Render, RenderConfig, Through, Tracked},
+    traits::{PaintEffects, PaintFilter},
 };
 
-use super::blur_motion::BlurMotion;
+use super::blur_motion::{self, Sigma};
+
+/// How the blur reads past the edges of the child's picture.
+const EDGES: TileMode = TileMode::Decal;
 
 /// A render object that blurs the picture its child paints, the standard deviation of the blur
 /// the value of an animation, in this node's units along both axes.
@@ -22,50 +22,47 @@ use super::blur_motion::BlurMotion;
 /// A new value reaches the frame as a layer update and the child is not painted again, except
 /// where the blur takes another step of its reach
 /// ([`ReachStep`](flui_painting::paint::ReachStep)). The whole motion can be stated at once with
-/// [`set_track`](Self::set_track) (ADR-0439 §2): the raster side then draws it with no frame from
+/// [`with_track`](Self::with_track) (ADR-0439 §2): the raster side then draws it with no frame from
 /// this tree, and the paint of the child holds for the strongest blur of the motion. Once the
-/// raster side reports the track settled the node states the animation's value alone again.
+/// track has settled the node states the animation's value alone again.
 ///
 /// A deviation that is not finite is not taken, and a negative one blurs nothing. Layout and hit
 /// testing are the child's. The blur of a filter that does not move is
 /// [`RenderImageFiltered`](super::RenderImageFiltered)'s.
-#[derive(Debug)]
+#[derive(Debug, RenderConfig)]
 pub struct RenderAnimatedBlur {
-    motion: BlurMotion,
+    #[affects(layer)]
+    sigma: Tracked<f64, BlurTrack>,
 }
 
 impl RenderAnimatedBlur {
     /// Blurs by the value of `sigma`; one that is not finite at the start is zero.
     #[must_use]
-    pub fn new(sigma: ProxyAnimation<f64>) -> Self {
+    pub fn new(sigma: Rc<dyn Animation<f64>>) -> Self {
         Self {
-            motion: BlurMotion::new(sigma, TileMode::Decal),
+            sigma: Sigma::new(sigma),
         }
+    }
+
+    /// The whole motion of the standard deviation, drawn in place of the animation's value until
+    /// it settles: a widget that lowers a run to a track holds its animation at the run's target.
+    #[must_use]
+    pub fn with_track(mut self, track: Option<MotionTrack>) -> Self {
+        self.sigma = self.sigma.with_track(blur_motion::track(track, EDGES));
+        self
     }
 
     /// The standard deviation the animation states, where a drawn track rests.
     #[must_use]
-    pub fn sigma(&self) -> f64 {
-        self.motion.sigma()
-    }
-
-    /// States the whole motion of the standard deviation, or takes it back with `None`
-    /// (ADR-0439 §2). It takes the place of the animation's value until it settles: a widget that
-    /// lowers a run to a track holds its animation at the run's target. The same track stated
-    /// again changes nothing, also after it settled.
-    pub fn set_track(&mut self, track: Option<MotionTrack>) -> RenderUpdateImpact {
-        if self.motion.set_track(track) {
-            RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
-        } else {
-            RenderUpdateImpact::NONE
-        }
+    pub const fn sigma(&self) -> f64 {
+        *self.sigma.value()
     }
 
     /// The track the node's layer carries: `None` without one, and once the raster side drew it
     /// settled.
     #[must_use]
     pub fn drawn_track(&self) -> Option<&BlurTrack> {
-        self.motion.drawn_track()
+        self.sigma.track()
     }
 }
 
@@ -81,48 +78,11 @@ impl Inspect for RenderAnimatedBlur {
     }
 }
 
-impl RenderBox for RenderAnimatedBlur {
-    type Arity = Single;
-    type ParentData = BoxParentData;
+impl Render for RenderAnimatedBlur {
+    type Children = Through;
 
-    const HIT_TEST_STAYS_IN_SIZE: bool = true;
-
-    fn perform_layout(
-        &mut self,
-        ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
-    ) -> flui_rendering::RenderResult<Size> {
-        let constraints = *ctx.constraints();
-        if ctx.child_count() > 0 {
-            ctx.layout_child(0, constraints)
-        } else {
-            Ok(constraints.smallest())
-        }
-    }
-
-    flui_rendering::forward_single_child_box_queries!();
-
-    fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Single, BoxParentData>) -> bool {
-        ctx.is_within_own_size() && ctx.hit_test_child_at_offset(0, Offset::ZERO)
-    }
-
-    fn paint_effects(&self, _size: Size) -> PaintEffects {
-        PaintEffects::NONE.with_filter(PaintFilter::image(self.motion.filter()))
-    }
-
-    fn track_settled(&mut self, at: TrackTime) -> RenderUpdateImpact {
-        if self.motion.settle(at) {
-            RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
-        } else {
-            RenderUpdateImpact::NONE
-        }
-    }
-
-    fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
-        self.motion
-            .attach(&handle, RenderUpdateImpact::COMPOSITED_LAYER_UPDATE);
-    }
-
-    fn detach(&mut self) {
-        self.motion.detach();
-    }
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.effects(|shown| {
+        let filter = blur_motion::filter(&shown.node.sigma, EDGES);
+        PaintEffects::NONE.with_filter(PaintFilter::image(filter))
+    });
 }

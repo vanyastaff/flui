@@ -485,7 +485,7 @@ pub(crate) fn sliver_fade_keeps_geometry_and_retargets_paint_and_semantics() {
     let mut laid = lay_out(view(first.clone()), crate::common::tight(100.0, 100.0));
     laid.enable_semantics();
     laid.tick();
-    let nodes = laid.find_all_by_render_type("RenderSliverAnimatedOpacity");
+    let nodes = laid.find_all_by_render_type("RenderAnimatedOpacity");
     assert_eq!(nodes.len(), 1);
     let fade = nodes[0];
     let alpha = |laid: &crate::common::LaidOut| {
@@ -521,7 +521,7 @@ pub(crate) fn sliver_fade_keeps_geometry_and_retargets_paint_and_semantics() {
     let second_witness = Rc::downgrade(&second);
     laid.pump_widget(view(second.clone()));
     assert_eq!(
-        laid.find_all_by_render_type("RenderSliverAnimatedOpacity"),
+        laid.find_all_by_render_type("RenderAnimatedOpacity"),
         [fade],
         "replacement preserves the render object"
     );

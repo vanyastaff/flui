@@ -1,29 +1,22 @@
 //! An animation-driven fade over a sliver subtree.
 
 use flui_foundation::CreationSite;
-use flui_view::LifecycleContext;
 use std::rc::Rc;
 
-use flui_animation::{Animation, ProxyAnimation};
-use flui_objects::RenderSliverAnimatedOpacity;
+use flui_animation::Animation;
+use flui_objects::RenderAnimatedOpacity;
 use flui_rendering::protocol::SliverProtocol;
-use flui_view::{
-    Child, IntoView, RenderObjectContext, RenderView, ViewState, impl_render_view,
-    prelude::{BuildContext, StatefulView},
-};
-
-use super::proxy_slot::ProxySlot;
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Fades a sliver without rebuilding its child on animation ticks.
 ///
 /// The child remains laid out at zero opacity. Its paint and semantics return
-/// when opacity becomes positive. The caller owns the animation's run; replacing
-/// it retargets a stable proxy observed by the existing render object.
-#[derive(Clone, StatefulView)]
+/// when opacity becomes positive. The caller owns the animation's run; another one is listened to
+/// in its place.
+#[derive(Clone)]
 pub struct SliverFadeTransition {
     opacity: Rc<dyn Animation<f64>>,
     child: Child,
-    #[view(site)]
     site: CreationSite,
 }
 
@@ -53,66 +46,19 @@ impl std::fmt::Debug for SliverFadeTransition {
     }
 }
 
-/// Keeps the render object's proxy stable across animation replacement.
-#[derive(Debug)]
-pub struct SliverFadeTransitionState {
-    opacity: ProxySlot<f64>,
-}
-
-impl StatefulView for SliverFadeTransition {
-    type State = SliverFadeTransitionState;
-
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        SliverFadeTransitionState {
-            opacity: ProxySlot::new(&self.opacity),
-        }
-    }
-}
-
-impl ViewState<SliverFadeTransition> for SliverFadeTransitionState {
-    fn build(&self, view: &SliverFadeTransition, _ctx: &dyn BuildContext) -> impl IntoView {
-        SliverFadeRenderView {
-            opacity: self.opacity.proxy(),
-            child: view.child.clone(),
-        }
-    }
-
-    fn did_update_view(&mut self, _old: &SliverFadeTransition, new: &SliverFadeTransition) {
-        self.opacity.retarget(&new.opacity);
-    }
-}
-
-#[derive(Clone)]
-struct SliverFadeRenderView {
-    opacity: ProxyAnimation<f64>,
-    child: Child,
-}
-
-impl std::fmt::Debug for SliverFadeRenderView {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SliverFadeRenderView")
-            .finish_non_exhaustive()
-    }
-}
-
-impl RenderView for SliverFadeRenderView {
+impl ConfiguredView for SliverFadeTransition {
     type Protocol = SliverProtocol;
-    type RenderObject = RenderSliverAnimatedOpacity;
+    type Render = RenderAnimatedOpacity;
 
-    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        RenderSliverAnimatedOpacity::new(self.opacity.clone(), false)
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
         _ctx: &RenderObjectContext<'_>,
-        _object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        // The state retargets the same proxy; no render subscription migrates.
-        flui_rendering::RenderUpdateImpact::NONE
+        _shown: Option<&RenderAnimatedOpacity>,
+    ) -> RenderAnimatedOpacity {
+        RenderAnimatedOpacity::new(Rc::clone(&self.opacity))
     }
 
     flui_view::single_child_view_children!();
 }
 
-impl_render_view!(SliverFadeRenderView);
+impl_render_view!(SliverFadeTransition, site = site);
