@@ -1175,6 +1175,41 @@ fn an_update_keeps_the_subscription_of_a_source_that_stays() {
     assert_eq!([first.heard(), third.heard()], [(1, 1); 2]);
 }
 
+/// A source that stands alone in its field is listened to, heard and left as one in a list is.
+#[test]
+fn a_source_alone_in_its_field_is_watched() {
+    #[derive(RenderConfig)]
+    struct Alone(#[affects(layout)] Watched<Bell>);
+    impl Inspect for Alone {
+        fn kind(&self) -> &'static str {
+            "Alone"
+        }
+
+        fn inspect(&self, _out: &mut Fields<'_>) {}
+    }
+    impl Render for Alone {
+        type Children = Through;
+    }
+
+    let (first, second) = (Bell::new(), Bell::new());
+    let of = |bell: &Bell| Alone(Watched::new(bell.clone()));
+    let mut run = RenderTester::mount(box_node(Mounted::new(of(&first))).label("node")).run_frame();
+    let node = run.id("node");
+    first.ring();
+    let owner = run.owner_mut();
+    owner.drain_pending_dirty();
+    assert_eq!(owner.queued_for_layout(), [node]);
+
+    let mut update = |bell: &Bell| {
+        owner
+            .update_render_object::<Mounted<Alone>>(node, |shown| shown.update(&mut of(bell)))
+            .expect("the node is mounted")
+    };
+    assert_eq!(update(&first), Impact::NONE);
+    assert_eq!(update(&second), Impact::LAYOUT);
+    assert_eq!([first.heard(), second.heard()], [(1, 1), (1, 0)]);
+}
+
 /// A change a source tells of marks what its field names, with no update.
 #[test]
 fn a_change_of_a_watched_source_marks_what_its_field_affects() {
@@ -1191,13 +1226,17 @@ fn a_change_of_a_watched_source_marks_what_its_field_affects() {
         bell.ring();
         let owner = run.owner_mut();
         owner.drain_pending_dirty();
-        let queued = [owner.queued_for_paint(), owner.queued_for_semantics()];
+        let queued = [
+            owner.queued_for_layout(),
+            owner.queued_for_paint(),
+            owner.queued_for_semantics(),
+        ];
         let marked = queued.map(|queue| !queue.is_empty());
         run.pump();
         marked
     };
-    assert_eq!(marks_of(&mut run, &painted), [true, false]);
-    assert_eq!(marks_of(&mut run, &described), [false, true]);
+    assert_eq!(marks_of(&mut run, &painted), [false, true, false]);
+    assert_eq!(marks_of(&mut run, &described), [false, false, true]);
 
     run.owner_mut()
         .update_render_object::<Mounted<Listening>>(node, |shown| {
@@ -1205,7 +1244,7 @@ fn a_change_of_a_watched_source_marks_what_its_field_affects() {
         });
     assert_eq!(
         marks_of(&mut run, &late),
-        [true, false],
+        [false, true, false],
         "come by an update"
     );
 }

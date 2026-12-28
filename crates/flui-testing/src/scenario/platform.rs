@@ -11,7 +11,10 @@ use std::panic::Location;
 use std::time::Duration;
 
 use flui_animation::MotionOverride;
+use flui_foundation::PopupId;
 use flui_foundation::geometry::DevicePixelRatio;
+use flui_interaction::ids::InputSurface;
+use flui_platform::popup::{PopupArea, PopupEvent, PopupShow};
 use flui_platform::{
     Cursor, DragDropEvent, InsetCurve, KeyboardPlacement, PlatformInput, SoftKeyboard,
     SystemNotice, SystemPreferences, WindowExecutionState, WindowInsets,
@@ -304,6 +307,42 @@ where
     #[track_caller]
     pub fn deliver(&mut self, input: PlatformInput) -> &mut Self {
         self.report("platform.deliver", |host| host.dispatch(input))
+    }
+
+    /// The popups of the window on surfaces of their own, in the order they opened, each as it
+    /// was last asked for. Empty where the window system
+    /// [offers no such surfaces](super::TestWindow::popups).
+    #[track_caller]
+    pub fn popups(&mut self) -> Vec<PopupShow> {
+        self.query("platform.popups", |host| host.window().popups())
+    }
+
+    /// Change the area around the window its popups may go to, as when the window comes to
+    /// another monitor or a dock takes a part of this one. The next frame reads it.
+    #[track_caller]
+    pub fn set_popup_area(&mut self, area: PopupArea) -> &mut Self {
+        self.report("platform.set_popup_area", |host| {
+            host.set_popup_area(host.primary_window(), area);
+        })
+    }
+
+    /// Report what the window system made of `popup`: it gave it a place, or took it off the
+    /// screen. A popup the window does not show has nothing to report.
+    #[track_caller]
+    pub fn report_popup(&mut self, popup: PopupId, event: PopupEvent) -> &mut Self {
+        self.report("platform.report_popup", |host| {
+            host.report_popup(host.primary_window(), popup, event);
+        })
+    }
+
+    /// Hand `popup` one raw `input` event, a pointer's in the coordinates of the popup's own
+    /// surface; otherwise as [`Self::deliver`]. A popup that has not been placed yet, or has
+    /// gone, takes none.
+    #[track_caller]
+    pub fn deliver_to_popup(&mut self, popup: PopupId, input: PlatformInput) -> &mut Self {
+        self.report("platform.deliver_to_popup", |host| {
+            host.dispatch_on(InputSurface::Popup(popup), input);
+        })
     }
 
     /// Set how the window's presentation times its pointer moves.

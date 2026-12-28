@@ -54,8 +54,8 @@ and a chainable `#[must_use]` builder API.
 - **Parent-data widget** — `Flexible`/`Expanded`/`Positioned`: a `ParentDataView`
   that writes layout data (flex factor, edge offsets) onto its child's render
   node, which the parent `RenderFlex`/`RenderStack` reads.
-- **Render-driven transition** — `FadeTransition`: a state-owned persistent
-  `ProxyAnimation` drives `RenderAnimatedOpacity`, so ticks repaint without
+- **Render-driven transition**, such as `FadeTransition`: the render object,
+  `RenderAnimatedOpacity`, listens to the animation itself, so ticks repaint without
   rebuilding the widget subtree.
 
 It is **reactive**: a `setState`/rebuild that changes a widget's configuration
