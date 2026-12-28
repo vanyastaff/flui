@@ -33,6 +33,9 @@
   with the motion track that may draw it alone. All the ticks before a frame cost one read of the
   animation, and a changed value marks what `#[affects(..)]` of the field names. `layout::Sampled` is a
   value that can be read so and `layout::Track` a track; `RenderObject::sample_animations` reads them.
+- **`flui-rendering`**: a field of a configuration can be a configuration itself: `#[affects(part)]`
+  updates it, marks what its own fields say and listens to its sources, and
+  `#[affects(part = semantics)]` holds one in an `Option` and names what its arrival and departure mark.
 - **`flui-foundation`**: `ChangeNotifier::is_same`, whether two notifiers are clones of one.
 - **`flui-objects`**: `ClipShape`, the trait of a shape that `RenderClip` cuts its child to, open to
   an application's own shape.
@@ -98,18 +101,18 @@
 - **`flui-objects`**: `RenderListener` and `RenderMouseRegion` are configurations.
   `RenderListener::new` takes the behaviour, and `with_targets` and `with_claims_presses` set the
   rest; `RenderMouseRegion` is built by `with_target`, `with_cursor`, `with_opaque` and
-  `with_behavior`. `RenderInteractive` takes its parts by `set_pointer` and `set_mouse`, in place of
-  `pointer_mut` and `mouse_mut`.
+  `with_behavior`.
 - **`flui-objects`**: `RenderSubtreeAnchor` is a configuration and serves a sliver tree as well: its
   setter and its `Default` are gone.
 - **`flui-objects`**: `RenderSemanticsAnnotations` is a configuration: `with_custom_actions`,
-  `with_refresh_sources`, `with_scroll_source` and `with_action_route` stand in place of its setters,
-  and `RenderInteractive::set_semantics` takes the next part whole, in place of `semantics_mut`, and
-  answers the impact alone. A new refresh source describes the node again.
-  The getters of its four switches are gone, and so is the `Clone` of `RenderInteractive`.
+  `with_refresh_sources`, `with_scroll_source` and `with_action_route` stand in place of its setters. A
+  new refresh source describes the node again. The getters of its four switches are gone.
 - **`flui-objects`**: `RenderAnimatedOpacity` is a configuration and serves a sliver tree as well,
   where it is inspected under this name. `new` takes the `Rc<dyn Animation<f64>>` itself, and
   `with_always_include_semantics` the switch. An opacity that is not finite leaves the last one.
+- **`flui-objects`**: `RenderAnimatedBlur` and `RenderAnimatedBackdropBlur` are configurations too:
+  `new` takes the `Rc<dyn Animation<f64>>`, and `with_track` and `with_group` stand in
+  place of the setters.
 - **`flui-widgets`**: `FadeTransition` and `SliverFadeTransition` are views of their render object, with
   no state.
 - **`flui-widgets`**: `ClipOval::clipper` takes the `Rect` the ellipse is inscribed in, in place of an

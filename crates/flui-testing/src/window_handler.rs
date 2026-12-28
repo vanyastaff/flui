@@ -231,6 +231,19 @@ impl RecordingWindowHandler {
         self.reactions.borrow_mut().back_requested = Some(Rc::new(move |()| reaction()));
     }
 
+    /// Run `reaction` on each later platform history location request.
+    pub fn react_to_location_request(&self, reaction: impl Fn(String) + 'static) {
+        self.reactions.borrow_mut().location_requested = Some(Rc::new(reaction));
+    }
+
+    /// Run `reaction` on each later predictive-back gesture event.
+    pub fn react_to_back_gesture(
+        &self,
+        reaction: impl Fn(flui_platform::BackGestureEvent) + 'static,
+    ) {
+        self.reactions.borrow_mut().back_gesture = Some(Rc::new(reaction));
+    }
+
     /// Run `reaction` on each later report of a popup.
     pub fn react_to_popup(&self, reaction: impl Fn(PopupId, PopupEvent) + 'static) {
         self.reactions.borrow_mut().popup = Some(Rc::new(move |(id, event)| reaction(id, event)));

@@ -25,6 +25,7 @@ use flui_painting::styling::Color;
 use flui_rendering::{
     RenderUpdateImpact,
     constraints::BoxConstraints,
+    layout::Mounted,
     pipeline::PipelineOwner,
     testing::{SceneHost, box_node, tree},
 };
@@ -79,15 +80,20 @@ impl Surface {
     }
 }
 
+/// What a control with no ring is configured with.
+fn plain() -> RenderInteractive {
+    RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque))
+}
+
 /// A control of one colour filling the surface, its renderer and its scene.
-struct Mounted {
+struct Screen {
     owner: PipelineOwner,
     scene: SceneHost,
     control: RenderId,
     renderer: HeadlessRenderer,
 }
 
-impl Mounted {
+impl Screen {
     /// Mounts a control with no ring over a box of `fill`.
     fn new(fill: Pixel) -> Self {
         // No skip without an adapter: a readback that passes without one proves nothing.
@@ -97,14 +103,12 @@ impl Mounted {
         let side = SIDE as f64;
         let (root, registry) = tree::mount(
             &mut owner,
-            box_node(RenderInteractive::new(RenderListener::new(
-                HitTestBehavior::Opaque,
-            )))
-            .label("control")
-            .child(box_node(RenderColoredBox::new(
-                fill.map(|channel| f32::from(channel) / 255.0),
-                Size::new(side, side),
-            ))),
+            box_node(Mounted::new(plain()))
+                .label("control")
+                .child(box_node(RenderColoredBox::new(
+                    fill.map(|channel| f32::from(channel) / 255.0),
+                    Size::new(side, side),
+                ))),
         );
         owner.set_root_id(Some(root));
         owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(side, side))));
@@ -140,8 +144,8 @@ impl Mounted {
     fn set_ring(&mut self, ring: Option<FocusRingStyle>) {
         let impact = self
             .owner
-            .update_render_object::<RenderInteractive>(self.control, |control| {
-                control.set_focus_ring(ring)
+            .update_render_object::<Mounted<RenderInteractive>>(self.control, |control| {
+                control.update(&mut plain().with_focus_ring(ring))
             });
         assert_eq!(
             impact,
@@ -220,7 +224,7 @@ fn band_pixels(width: f64) -> usize {
 /// the pixels whose colour it changes by the focus contrast cover a 2 px band along the edge; a
 /// blur takes the whole ring off.
 fn the_ring_marks_the_focused_control(case: &Case) {
-    let mut mounted = Mounted::new(case.fill);
+    let mut mounted = Screen::new(case.fill);
     let unfocused = mounted.sample();
     assert_cross(
         &unfocused,

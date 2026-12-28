@@ -331,7 +331,7 @@ where a pass cannot take four samples (ADR-0454 §3) such a fill has an aliased 
 The measurements are of one run on each adapter, of a bench that drew the tiles without the
 engine's clip and blend assemblies; it is not in the repository. The engine's own frames are
 counted by `tests/perf.rs`, and [gaps](../gaps.md#a-path-as-tiles-what-is-left) lists what
-the route does not do yet: the shadow of a path, the modes outside §4, small
+the route does not do yet: the modes outside §4, small
 crowded shapes, one draw for fills of different shapes, the pixel's own box under a turn and a
 lean, the memory of covered cells, and the runs owed on other backends. Option 7 decides whether
-`lyon` goes once shadows are tiles.
+`lyon` leaves the engine.

@@ -8,6 +8,11 @@
   sketched in its "More information";
   [ADR-0262](ADR-0262-persisted-documents-over-a-byte-storage-capability.md) §6's constructor
   `Router::from_stack` only ("Decision" states each clause)
+- **Superseded-by:** [ADR-0548](ADR-0548-routable-supports-redirects-catch-all-roots-in-place-queries-and-navigation-blockers.md)
+  for §2 where local themes on a shell did not reach popups opened from inside its `Outlet`
+  (`CapturedThemes` replays local overrides across the navigator boundary), and §5 where only
+  `Router::guard` refused forward edits and only `PopScope` refused pops (`NavigationBlocker<R>`
+  guards forward edits and pops from any active page)
 - **Related:** [ADR-0330](ADR-0330-navigation-is-a-typed-router-reached-from-the-context.md) (the
   typed Router this extends; the clauses it replaces are named under "Decision"),
   [ADR-0262](ADR-0262-persisted-documents-over-a-byte-storage-capability.md) §6 (the stack an

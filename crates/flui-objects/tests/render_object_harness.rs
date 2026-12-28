@@ -1539,6 +1539,11 @@ fn harness_listener_passes_layout_through_and_attaches_handler() {
     );
 }
 
+/// A control hit all over its box, with its pointer part alone.
+fn interactive() -> RenderInteractive {
+    RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque))
+}
+
 /// One hit entry of a `RenderInteractive` answers both dispatch paths: the
 /// pointer target for contacts and the mouse target for tracking.
 fn harness_interactive_carries_its_pointer_and_mouse_targets_on_one_entry() {
@@ -1564,12 +1569,9 @@ fn harness_interactive_carries_its_pointer_and_mouse_targets_on_one_entry() {
     });
 
     let mouse = RenderMouseRegion::new().with_target(Some(mouse_target));
-    let mut interactive = RenderInteractive::new(
-        RenderListener::new(HitTestBehavior::Opaque)
-            .with_targets(Targets::NONE.with_pointer(Some(pointer_target.clone()))),
-    );
-    interactive.set_mouse(Some(mouse));
-
+    let pointer = RenderListener::new(HitTestBehavior::Opaque)
+        .with_targets(Targets::NONE.with_pointer(Some(pointer_target.clone())));
+    let interactive = Mounted::new(RenderInteractive::new(pointer).with_mouse(Some(mouse)));
     // The child fills a quarter of the box; an opaque control is hit over
     // all of it.
     let run = RenderTester::mount(
@@ -1630,8 +1632,10 @@ fn harness_interactive_behavior_decides_the_hit_outside_its_child() {
             box_node(RenderStack::new())
                 .child(box_node(RenderColoredBox::red(80.0, 80.0)).label("behind"))
                 .child(
-                    box_node(RenderInteractive::new(RenderListener::new(behavior)))
-                        .label("interactive"),
+                    box_node(Mounted::new(RenderInteractive::new(RenderListener::new(
+                        behavior,
+                    ))))
+                    .label("interactive"),
                 ),
         )
         .with_constraints(loose(200.0))
@@ -1657,24 +1661,25 @@ fn harness_interactive_describes_one_semantics_configuration() {
     configuration.set_role(SemanticsRole::Button);
     configuration.set_enabled(Some(true));
 
-    let mut interactive = RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque));
-    let mut named = |container| {
-        interactive.set_semantics(Some(
+    let named = |container| {
+        RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque)).with_semantics(Some(
             RenderSemanticsAnnotations::from_configuration(configuration.clone())
                 .with_container(container),
         ))
     };
-    assert_eq!(named(true), flui_rendering::RenderUpdateImpact::SEMANTICS);
+    let mut control = Mounted::new(interactive());
+    let mut update = |container| control.update(&mut named(container));
+    assert_eq!(update(true), flui_rendering::RenderUpdateImpact::SEMANTICS);
     assert_eq!(
-        named(false),
+        update(false),
         flui_rendering::RenderUpdateImpact::SEMANTICS,
         "the part is configured as the object it is",
     );
-    assert_eq!(named(false), flui_rendering::RenderUpdateImpact::NONE);
-    assert_eq!(named(true), flui_rendering::RenderUpdateImpact::SEMANTICS);
+    assert_eq!(update(false), flui_rendering::RenderUpdateImpact::NONE);
+    assert_eq!(update(true), flui_rendering::RenderUpdateImpact::SEMANTICS);
 
     let run = RenderTester::mount(
-        box_node(interactive)
+        box_node(control)
             .label("interactive")
             .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0)))),
     )
@@ -1697,12 +1702,8 @@ fn harness_interactive_describes_one_semantics_configuration() {
         .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0))))
     };
     let trees = [
-        box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
-            box_node(RenderInteractive::new(RenderListener::new(
-                HitTestBehavior::Opaque,
-            )))
-            .child(labelled_child()),
-        ),
+        box_node(RenderAlign::new(Alignment::TOP_LEFT))
+            .child(box_node(Mounted::new(interactive())).child(labelled_child())),
         box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(labelled_child()),
     ]
     .map(|tree| {
@@ -1724,19 +1725,17 @@ fn harness_interactive_describes_one_semantics_configuration() {
 fn harness_interactive_listens_for_the_part_it_has() {
     let changed = ChangeNotifier::new();
     let mut run = RenderTester::mount(
-        box_node(RenderInteractive::new(RenderListener::new(
-            HitTestBehavior::Opaque,
-        )))
-        .label("interactive")
-        .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0)))),
+        box_node(Mounted::new(interactive()))
+            .label("interactive")
+            .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0)))),
     )
     .with_constraints(loose(200.0))
     .with_semantics_enabled()
     .run_frame();
     let node = run.id("interactive");
     let mut marks_with = |part: Option<RenderSemanticsAnnotations>| {
-        update_render_object::<RenderInteractive>(run.owner_mut(), node, |interactive| {
-            interactive.set_semantics(part)
+        update_render_object::<Mounted<RenderInteractive>>(run.owner_mut(), node, |shown| {
+            shown.update(&mut interactive().with_semantics(part))
         });
         run.pump();
         assert!(!run.owner().has_dirty_nodes(), "at rest");
@@ -1758,8 +1757,7 @@ fn harness_interactive_listens_for_the_part_it_has() {
 /// The ring is the last thing painted, inside the box, and only while shown.
 fn harness_interactive_paints_the_focus_ring_over_its_child() {
     let commands = |ring: Option<FocusRingStyle>| {
-        let mut interactive = RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque));
-        let _ = interactive.set_focus_ring(ring);
+        let interactive = Mounted::new(interactive().with_focus_ring(ring));
         let run = RenderTester::mount(
             box_node(interactive).child(box_node(RenderColoredBox::blue(40.0, 40.0))),
         )
@@ -1775,15 +1773,11 @@ fn harness_interactive_paints_the_focus_ring_over_its_child() {
         "the child paints first, then the inner band and the outer band over its outer part"
     );
 
-    let mut interactive = RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque));
-    assert_eq!(
-        interactive.set_focus_ring(Some(FocusRingStyle::BUILT_IN)),
-        flui_rendering::RenderUpdateImpact::PAINT,
-    );
-    assert_eq!(
-        interactive.set_focus_ring(Some(FocusRingStyle::BUILT_IN)),
-        flui_rendering::RenderUpdateImpact::NONE,
-    );
+    let mut shown = Mounted::new(interactive());
+    let mut ringed =
+        || shown.update(&mut interactive().with_focus_ring(Some(FocusRingStyle::BUILT_IN)));
+    assert_eq!(ringed(), flui_rendering::RenderUpdateImpact::PAINT);
+    assert_eq!(ringed(), flui_rendering::RenderUpdateImpact::NONE);
 }
 
 /// A control that takes presses is cut out of a window's move area while it is shown: not under a
@@ -1803,7 +1797,7 @@ fn harness_interactive_claims_presses_for_the_input_regions() {
                     .child(
                         box_node(Mounted::new(follower))
                             .child(
-                                box_node(RenderInteractive::new(listener))
+                                box_node(Mounted::new(RenderInteractive::new(listener)))
                                     .child(box_node(RenderColoredBox::green(20.0, 20.0))),
                             )
                             .with_stack_parent_data(
@@ -1842,14 +1836,12 @@ fn harness_interactive_preserves_child_baselines() {
                 .with_text_baseline(TextBaseline::Alphabetic),
         )
         .child(
-            box_node(RenderInteractive::new(RenderListener::new(
-                HitTestBehavior::Opaque,
-            )))
-            .label("interactive")
-            .child(box_node(SizedBaselineProbe {
-                box_size: Size::new(100.0, 50.0),
-                alphabetic_offset: Some(40.0),
-            })),
+            box_node(Mounted::new(interactive()))
+                .label("interactive")
+                .child(box_node(SizedBaselineProbe {
+                    box_size: Size::new(100.0, 50.0),
+                    alphabetic_offset: Some(40.0),
+                })),
         )
         .child(
             box_node(SizedBaselineProbe {
@@ -1872,7 +1864,9 @@ fn harness_interactive_preserves_child_baselines() {
 /// `set_anchor` gives it: from its mount on, no longer in an anchor another one
 /// replaced, and in none once it is removed.
 #[track_caller]
-fn publishes_its_identity_while_mounted<T: RenderBox>(
+fn publishes_its_identity_while_mounted<
+    T: flui_rendering::RenderObject<flui_rendering::protocol::BoxProtocol>,
+>(
     mut object: T,
     set_anchor: fn(&mut T, Option<SubtreeAnchor>),
 ) {
@@ -1906,10 +1900,10 @@ fn publishes_its_identity_while_mounted<T: RenderBox>(
 
 /// The control's owner measures it through its anchor.
 fn harness_interactive_publishes_its_identity_into_its_anchor() {
-    publishes_its_identity_while_mounted(
-        RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque)),
-        RenderInteractive::set_anchor,
-    );
+    publishes_its_identity_while_mounted(Mounted::new(interactive()), |shown, anchor| {
+        let impact = shown.update(&mut interactive().with_anchor(anchor));
+        assert_eq!(impact, flui_rendering::RenderUpdateImpact::NONE);
+    });
 }
 
 /// A selection area and a text's links read the glyphs through the paragraph's
@@ -4832,8 +4826,7 @@ fn ticking_controller(ms: u64, value: f64) -> AnimationController {
     controller
 }
 
-/// Wraps `controller` in a [`ProxyAnimation<f64>`] — the composed-animation
-/// shape the animated render objects take. `controller` is an
+/// `controller` behind a [`ProxyAnimation<f64>`], whose parent a test can replace. `controller` is an
 /// `Arc`-backed shared handle, so the caller's own clone keeps driving the
 /// SAME underlying state the proxy wraps (`controller.set_value` after this
 /// call is still observed).
@@ -5095,10 +5088,15 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
         "a refused value keeps the last"
     );
     sigma.set_parent(Rc::new(controller));
-    assert_eq!(
-        RenderAnimatedBlur::new(Rc::new(held(f64::NAN))).sigma(),
-        0.0
-    );
+    let unread = RenderTester::mount(
+        box_node(Mounted::new(RenderAnimatedBlur::new(Rc::new(held(
+            f64::NAN,
+        )))))
+        .child(box_node(RenderColoredBox::red(40.0, 30.0))),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    assert_eq!(filters(&unread, start), [blur(0.0)], "none was usable yet");
     let child = run.id("child");
     assert!(run.hit(39.0, 29.0).contains(&child));
     assert!(!run.hit(41.0, 29.0).contains(&child), "the halo is not hit");

@@ -294,7 +294,7 @@ fn pages(seen: &Rc<Seen>, branch: impl Into<String>) -> BoxedView {
             name,
             seen: Rc::clone(&seen),
         })
-        .on_blocked(move |_| blocked.set(blocked.get() + 1))
+        .on_blocked(move |_, _| blocked.set(blocked.get() + 1))
         .when_fn(move |_| {
             if blocks.get() {
                 BlockerDecision::Block

@@ -201,8 +201,8 @@ pub use view::{
     AnimatedView, BoxedElement, BoxedView, ChildViews, ConfiguredView, ElementBase, ElementDepth,
     ErrorView, ErrorViewBuilder, FieldMask, FieldSet, FrameworkError, InheritedData, InheritedView,
     IntoElement, IntoView, Memo, ParentDataConfig, ParentDataView, ProxyView, RenderObjectContext,
-    RenderObjectContextError, RenderView, RenderViewState, StatefulRenderView, StatefulView,
-    StatelessView, View, ViewExt, ViewState, ViewValue,
+    RenderObjectContextError, RenderUpdate, RenderView, RenderViewState, StatefulRenderView,
+    StatefulView, StatelessView, View, ViewExt, ViewState, ViewValue,
 };
 
 // ============================================================================
