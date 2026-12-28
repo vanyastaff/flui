@@ -428,7 +428,7 @@ fn a_tick_of_corners_draws_what_a_full_frame_does() {
         * Matrix4::rotation_z(0.4)
         * Matrix4::scaling(3.0, 1.0, 1.0);
     // So wide that its corners alone would be a pass each.
-    let wide = Rect::from_xywh(-125.2, -300.3, 250.0, 600.0);
+    let wide = Rect::from_xywh(-100.2, -280.3, 200.0, 560.0);
     for (map, card, (from, to), places) in [
         (Matrix4::IDENTITY, page, (120.0, 8.0), 4),
         (Matrix4::IDENTITY, page, (4.0, 90.0), 4),
