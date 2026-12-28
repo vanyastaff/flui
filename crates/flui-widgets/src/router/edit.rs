@@ -367,10 +367,25 @@ impl<R: Routable> RouterShared<R> {
         if !self.top_returns(&navigator, within, result.as_ref())? {
             return Ok(false);
         }
-        if self.popup_on_top(&navigator) {
-            return Ok(navigator.pop_erased(result.take()));
+        if let Some((holds, _)) = self.top_popup(&navigator) {
+            return Ok(holds.pop_erased(result.take()));
         }
         let target = self.pop_target();
+        match &target {
+            PopTarget::Inner(inner)
+                if inner.current().is_some_and(|id| inner.pops_internally(id)) =>
+            {
+                return Ok(inner.pop_erased(result.take()));
+            }
+            PopTarget::Outer
+                if navigator
+                    .current()
+                    .is_some_and(|id| navigator.pops_internally(id)) =>
+            {
+                return Ok(navigator.pop_erased(result.take()));
+            }
+            _ => {}
+        }
         if matches!(target, PopTarget::Outer) && self.stack.borrow().len() <= 1 {
             return Ok(false);
         }
@@ -529,10 +544,15 @@ impl<R: Routable> RouterShared<R> {
             }));
         }
         self.require_current(within)?;
+        // What the edit names, and what came back in place of its last one the
+        // last time it was looked for.
+        let mut location =
+            RouterRetiredValues(of_one_branch::<R, _>(std::mem::take(&mut target.0)));
+        target.0.clone_from(&location.0);
         if !self.blockers.borrow().is_empty() {
             let (initial_kept, initial_matched, initial_current) = self.kept_by(&target.0, within);
             if initial_matched != target.0.len() || initial_kept != initial_current {
-                let target_top = within.and_then(|_| target.0.last().cloned());
+                let target_top = target.0.last().cloned();
                 self.check_blockers(
                     || {
                         target_top
@@ -547,11 +567,6 @@ impl<R: Routable> RouterShared<R> {
         }
         let guard = self.guard();
         let from = self.top_entry().map(|top| top.route);
-        // What the edit names, and what came back in place of its last one the
-        // last time it was looked for.
-        let mut location =
-            RouterRetiredValues(of_one_branch::<R, _>(std::mem::take(&mut target.0)));
-        target.0.clone_from(&location.0);
         let mut back = RouterRetiredValues(Vec::new());
         let mut looked = 0;
         // The values of `target` from here up are admitted.
@@ -650,11 +665,10 @@ impl<R: Routable> RouterShared<R> {
         let mut in_place: Vec<(EntryKey, Rc<R>)> = Vec::new();
         while kept < next.0.len() && matched < target.0.len() {
             let key = next.0[kept].key;
-            if !next.0[kept].route.__same_page(&target.0[matched]) {
-                break;
-            }
+            let same = next.0[kept].route.__same_page(&target.0[matched]);
             // `__same_page` ran user code (`PartialEq` on path fields): verify
-            // our `next` snapshot still matches `self.stack` key-for-key.
+            // our `next` snapshot still matches `self.stack` key-for-key
+            // whether `__same_page` returned `true` or `false`.
             let unchanged_stack = {
                 let live = self.stack.borrow();
                 live.len() == next.0.len()
@@ -666,6 +680,9 @@ impl<R: Routable> RouterShared<R> {
                 next = self.entries();
                 kept = re_kept.min(next.0.len());
                 matched = re_matched;
+                break;
+            }
+            if !same {
                 break;
             }
             let next_route = Rc::clone(&target.0[matched]);

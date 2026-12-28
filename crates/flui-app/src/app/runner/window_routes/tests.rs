@@ -230,23 +230,62 @@ fn a_failed_frame_is_answered_and_not_terminal() {
 
 /// Each system Back that arrives before its route is kept, every one of them,
 /// and handed over in order when the route is set; one after the route is
-/// heard at once.
+/// heard at once, and re-entrant or panicking calls drain in FIFO order.
 fn every_back_request_reaches_its_route() {
     let routes = WindowRoutes::new();
     routes.back_requested();
     routes.back_requested();
     let backs = Rc::new(Cell::new(0));
     let count = Rc::clone(&backs);
-    routes.route_back_requested(move || count.set(count.get() + 1));
+    let weak = Rc::downgrade(&routes);
+    let reenter_mode = Rc::new(Cell::new(0_u8));
+    let mode = Rc::clone(&reenter_mode);
+    routes.route_back_requested(move || {
+        count.set(count.get() + 1);
+        match mode.get() {
+            1 => {
+                mode.set(0);
+                weak.upgrade().expect("live routes").back_requested();
+                assert_eq!(count.get(), 3, "re-entrant back waits behind running call");
+            }
+            2 => {
+                mode.set(0);
+                weak.upgrade().expect("live routes").back_requested();
+                panic!("back route fails");
+            }
+            _ => {}
+        }
+    });
     assert_eq!(backs.get(), 2, "both early requests were delivered");
+
+    reenter_mode.set(1);
     routes.back_requested();
-    assert_eq!(backs.get(), 3, "a routed request is heard at once");
+    assert_eq!(
+        backs.get(),
+        4,
+        "re-entrant back drains before outer back_requested returns"
+    );
+
+    reenter_mode.set(2);
+    routes.back_requested();
+    let held = super::super::terminal::take_terminal().expect("back route panic is held");
+    assert_eq!(
+        flui_foundation::panic::payload_text(held.as_ref()),
+        Some("back route fails")
+    );
+    routes.back_requested();
+    assert_eq!(
+        backs.get(),
+        7,
+        "back queued before panic drains ahead of post-panic back"
+    );
 }
 
-/// Platform history location requests and predictive-back gestures arriving
-/// before their routes are installed are held in FIFO order, flushed when
-/// `route_location_requested` and `route_back_gesture` are registered, and
-/// queued in order when re-entered or when a route panics.
+/// Platform history location requests, system Back requests, and predictive-back
+/// gestures arriving before their routes are installed share one causal FIFO
+/// queue (so installing `route_back_requested` first does not overtake an
+/// earlier `location_requested`), and re-entrant or panicking calls on both
+/// `route_location_requested` and `route_back_gesture` drain in FIFO order.
 fn every_location_request_and_back_gesture_reaches_its_route() {
     use flui_platform::{BackGestureEdge, BackGestureEvent};
 
@@ -261,13 +300,51 @@ fn every_location_request_and_back_gesture_reaches_its_route() {
         touch_x: 120.0,
         touch_y: 80.0,
     };
+    let cancelled = BackGestureEvent::Cancelled;
     let committed = BackGestureEvent::Committed;
 
+    // 1. Causal FIFO ordering across interleaved pre-installation events when
+    //    `route_back_requested` is installed BEFORE `route_location_requested`
+    //    and `route_back_gesture` (matching `WindowInstall::observe_window`).
+    let causal_routes = WindowRoutes::new();
+    causal_routes.location_requested("/note/1".to_owned());
+    causal_routes.back_requested();
+    causal_routes.back_gesture(started);
+    causal_routes.back_gesture(cancelled);
+    causal_routes.back_requested();
+
+    let causal_trace = Rc::new(RefCell::new(Vec::<String>::new()));
+    let ct1 = Rc::clone(&causal_trace);
+    causal_routes.route_back_requested(move || ct1.borrow_mut().push("back".to_owned()));
+    assert!(
+        causal_trace.borrow().is_empty(),
+        "early back_requested must wait behind earlier location_requested"
+    );
+    let ct2 = Rc::clone(&causal_trace);
+    causal_routes.route_location_requested(move |loc| ct2.borrow_mut().push(format!("loc:{loc}")));
+    assert_eq!(
+        *causal_trace.borrow(),
+        ["loc:/note/1".to_owned(), "back".to_owned()],
+        "first location and following back flush in causal order, stopping at unrouted back_gesture"
+    );
+    let ct3 = Rc::clone(&causal_trace);
+    causal_routes.route_back_gesture(move |ev| ct3.borrow_mut().push(format!("gesture:{ev:?}")));
+    assert_eq!(
+        *causal_trace.borrow(),
+        [
+            "loc:/note/1".to_owned(),
+            "back".to_owned(),
+            format!("gesture:{started:?}"),
+            format!("gesture:{cancelled:?}"),
+            "back".to_owned(),
+        ],
+        "remaining held gestures and trailing back flush in exact causal order"
+    );
+
+    // 2. Re-entrancy and panic recovery on `route_location_requested` and `route_back_gesture`.
     let routes = WindowRoutes::new();
     routes.location_requested("/note/1".to_owned());
     routes.location_requested("/note/2".to_owned());
-    routes.back_gesture(started);
-    routes.back_gesture(progressed);
 
     let heard_locations = Rc::new(RefCell::new(Vec::new()));
     let loc_log = Rc::clone(&heard_locations);
@@ -331,21 +408,67 @@ fn every_location_request_and_back_gesture_reaches_its_route() {
         "queued location request behind a panic drains ahead of later calls"
     );
 
+    routes.back_gesture(started);
+    routes.back_gesture(progressed);
     let heard_gestures = Rc::new(RefCell::new(Vec::new()));
     let gesture_log = Rc::clone(&heard_gestures);
+    let weak_for_gesture = Rc::downgrade(&routes);
+    let gesture_mode = Rc::new(Cell::new(0_u8));
+    let gm = Rc::clone(&gesture_mode);
     routes.route_back_gesture(move |event| {
         gesture_log.borrow_mut().push(event);
+        match gm.get() {
+            1 => {
+                gm.set(0);
+                weak_for_gesture
+                    .upgrade()
+                    .expect("live routes")
+                    .back_gesture(cancelled);
+                assert_eq!(
+                    gesture_log.borrow().len(),
+                    3,
+                    "re-entrant back_gesture waits behind running call"
+                );
+            }
+            2 => {
+                gm.set(0);
+                weak_for_gesture
+                    .upgrade()
+                    .expect("live routes")
+                    .back_gesture(committed);
+                panic!("gesture route fails");
+            }
+            _ => {}
+        }
     });
     assert_eq!(
         *heard_gestures.borrow(),
         [started, progressed],
         "early back-gesture events flush in order when route is set"
     );
-    routes.back_gesture(committed);
+
+    gesture_mode.set(1);
+    routes.back_gesture(started);
     assert_eq!(
         *heard_gestures.borrow(),
-        [started, progressed, committed],
-        "post-install back-gesture event reaches route immediately"
+        [started, progressed, started, cancelled],
+        "re-entrant back_gesture drains before outer back_gesture returns"
+    );
+
+    gesture_mode.set(2);
+    routes.back_gesture(progressed);
+    let held_g = super::super::terminal::take_terminal().expect("gesture route panic is held");
+    assert_eq!(
+        flui_foundation::panic::payload_text(held_g.as_ref()),
+        Some("gesture route fails")
+    );
+    routes.back_gesture(cancelled);
+    assert_eq!(
+        *heard_gestures.borrow(),
+        [
+            started, progressed, started, cancelled, progressed, committed, cancelled,
+        ],
+        "queued back_gesture behind a panic drains ahead of later calls"
     );
 }
 

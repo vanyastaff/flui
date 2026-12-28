@@ -338,10 +338,10 @@ same way (`routable_ui/fail/one_child_type_spelled_two_ways.rs`); an application
 The generated code calls only `flui_widgets::__derive` (`Segments`, `Matcher`, `ParseFailure`,
 `Nest`, `NestSite`, `Branched`, `nested`, `child_path`, `child_result_type`, `child_is_root`,
 `child_same_page`, `child_back_stack_canonical`, `child_is_catch_all`, `assert_segment`,
-`assert_catchall_vec`, `assert_query_defaulted`, and the `RoutePath`, `RoutePathRef` and
-`RouteParseError` it names), a `#[doc(hidden)]`
-module with no semver promise, so `RouteParseError` stays `#[non_exhaustive]`; `assert_segment`
-is spanned at each field type, so a missing `FromStr` or `Display` is reported on the field.
+`assert_query_defaulted`, and the `RoutePath`, `RoutePathRef` and `RouteParseError` it names), a
+`#[doc(hidden)]` module with no semver promise, so `RouteParseError` stays `#[non_exhaustive]`;
+`assert_segment` is spanned at each field type, so a missing `FromStr` or `Display` is reported
+on the field.
 
 **Tests:** the parser, ordering and shape rules in `src/derive/routable/pattern.rs`; the
 refusals and the `From` rule in `src/derive/routable.rs`

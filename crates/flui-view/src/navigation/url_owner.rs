@@ -288,13 +288,6 @@ impl UrlOwnerSlot {
         self.back_root().is_some_and(|(_, root)| root.pop_back())
     }
 
-    /// Forward a live predictive-back gesture update to the presentation's
-    /// Back root (ADR-0547).
-    pub fn predictive_back(&self, event: PredictiveBackEvent) -> bool {
-        self.back_root()
-            .is_some_and(|(_, root)| root.predictive_back(event))
-    }
-
     /// Forward a live predictive-back gesture update only if `id` is still the
     /// active Back root of this presentation. Returns `None` if `id` unmounted
     /// or is not the active Back root.
@@ -422,5 +415,102 @@ impl fmt::Debug for BackRootRegistration {
         f.debug_struct("BackRootRegistration")
             .field("registered", &self.slot.strong_count())
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::{BackParticipant, PredictiveBackEvent, UrlOwnerSlot};
+
+    struct RecordingBackRoot {
+        events: RefCell<Vec<PredictiveBackEvent>>,
+        answer: bool,
+    }
+
+    impl RecordingBackRoot {
+        fn new(answer: bool) -> Rc<Self> {
+            Rc::new(Self {
+                events: RefCell::new(Vec::new()),
+                answer,
+            })
+        }
+    }
+
+    impl BackParticipant for RecordingBackRoot {
+        fn handles_back(&self) -> bool {
+            true
+        }
+
+        fn pop_back(&self) -> bool {
+            true
+        }
+
+        fn predictive_back(&self, event: PredictiveBackEvent) -> bool {
+            self.events.borrow_mut().push(event);
+            self.answer
+        }
+    }
+
+    #[test]
+    fn predictive_back_for_binds_to_registered_id_and_drop_removes_exact_registration() {
+        let slot = UrlOwnerSlot::new();
+        assert_eq!(slot.active_back_root_id(), None);
+
+        let root_a = RecordingBackRoot::new(true);
+        let root_b = RecordingBackRoot::new(true);
+        let reg_a1 = slot.register_back_root(Rc::clone(&root_a) as Rc<dyn BackParticipant>);
+        let id_a1 = slot.active_back_root_id().expect("first root id");
+
+        // Second registration sharing the exact same `Rc` pointer (`root_a`) plus a
+        // third registration (`root_b`).
+        let reg_a2 = slot.register_back_root(Rc::clone(&root_a) as Rc<dyn BackParticipant>);
+        let reg_b = slot.register_back_root(Rc::clone(&root_b) as Rc<dyn BackParticipant>);
+        assert_eq!(
+            slot.active_back_root_id(),
+            Some(id_a1),
+            "oldest registration stays active"
+        );
+        assert_eq!(
+            slot.predictive_back_for(id_a1, PredictiveBackEvent::Started),
+            Some(true)
+        );
+        assert_eq!(
+            root_a.events.borrow().as_slice(),
+            &[PredictiveBackEvent::Started]
+        );
+
+        // Dropping `reg_a2` (same `Rc` pointer, different `id`) must remove ONLY
+        // `reg_a2`, leaving `reg_a1` (`id_a1`) active.
+        drop(reg_a2);
+        assert_eq!(slot.active_back_root_id(), Some(id_a1));
+        assert_eq!(
+            slot.predictive_back_for(id_a1, PredictiveBackEvent::Progressed(0.5)),
+            Some(true)
+        );
+
+        // Dropping `reg_a1` promotes `reg_b` with a distinct `id_b`, so `id_a1`
+        // is rejected with `None` and `root_b` receives zero stale events.
+        drop(reg_a1);
+        let id_b = slot.active_back_root_id().expect("promoted root B id");
+        assert_ne!(id_a1, id_b);
+        assert_eq!(
+            slot.predictive_back_for(id_a1, PredictiveBackEvent::Committed),
+            None
+        );
+        assert!(root_b.events.borrow().is_empty());
+
+        assert_eq!(
+            slot.predictive_back_for(id_b, PredictiveBackEvent::Started),
+            Some(true)
+        );
+        assert_eq!(
+            root_b.events.borrow().as_slice(),
+            &[PredictiveBackEvent::Started]
+        );
+        drop(reg_b);
+        assert_eq!(slot.active_back_root_id(), None);
     }
 }

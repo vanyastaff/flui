@@ -149,9 +149,10 @@ impl BackGestureController {
         // A page a popup covers, on its navigator or on an outer one, does not
         // pop from under it.
         let is_current = super::back_root::is_shown_on_top(&self.navigator, self.route);
-        // A release that may not pop settles the page back where it was,
-        // whatever its speed.
-        let stays = cancelled || !self.navigator.swipe_takes_one_entry(self.route);
+        // A release on a route that no longer stands for a single top entry
+        // (for example, a second page was pushed into its `Outlet` mid-swipe)
+        // settles back to full coverage without popping multiple entries.
+        let stays = cancelled || !self.navigator.stands_for_single_top_entry(self.route);
         let flung = is_current && !stays && velocity.abs() >= MIN_FLING_VELOCITY;
         let animate_forward = if !is_current {
             // A route already navigated away from (but perhaps still in the
@@ -191,14 +192,16 @@ impl BackGestureController {
             };
         } else if is_current
             && (self.navigator.route_vetoes_pop(self.route)
-                || self.navigator.pops_internally(self.route))
+                || self.navigator.pops_internally(self.route)
+                || !self.navigator.swipe_takes_one_entry(self.route))
         {
-            // A `PopScope(can_pop: false)` or `LocalHistoryEntry` handles the
-            // completed swipe: deliver it through `maybe_pop` under containment
+            // A `PopScope(can_pop: false)` or `LocalHistoryEntry` (on
+            // `self.route` or on an inner `Outlet` page of a 1-entry shell)
+            // handles the completed swipe: descend normally under containment
             // so a panicking scope callback still restores the route animation
             // and releases `user_gesture_in_progress`.
             first.contain(|| {
-                let _ = self.navigator.maybe_pop();
+                let _ = super::back_root::descend(&self.navigator, true);
             });
             if self.navigator.route_is_active(self.route) && self.controller.value() < 1.0 {
                 first.contain(|| {

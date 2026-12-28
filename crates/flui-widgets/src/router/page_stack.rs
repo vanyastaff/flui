@@ -136,6 +136,53 @@ impl<R: Routable> RouterShared<R> {
         let bottom = stack.get(*places.start())?;
         Some((bottom.key, Rc::clone(&bottom.route)))
     }
+
+    /// Resolve the actual `(NavigatorHandle, RouteId)` to remove when `route`
+    /// on `navigator` is dismissed: if removing `route`'s entries empties one
+    /// or more enclosing `#[nest]` runs, escalate to the outermost emptied
+    /// run's shell page on its host navigator so no empty shell remains and
+    /// `Outlet`'s `Addressing::is_last_page` does not falsely refuse removal
+    /// when another entry exists outside the run.
+    fn dismiss_target(
+        &self,
+        navigator: &NavigatorHandle,
+        route: RouteId,
+    ) -> Option<(NavigatorHandle, RouteId)> {
+        let places = self.places_of(route)?;
+        let (first, last) = (*places.start(), *places.end());
+        let escalated = {
+            let stack = self.stack.borrow();
+            let entry = stack.get(first)?;
+            let mut found = None;
+            for (idx, &run) in entry.runs.iter().enumerate() {
+                let has_before = first > 0 && stack[first - 1].runs.contains(&run);
+                let has_after = last + 1 < stack.len() && stack[last + 1].runs.contains(&run);
+                if !has_before && !has_after {
+                    let host_level = if idx == 0 {
+                        None
+                    } else {
+                        Some(entry.runs[idx - 1])
+                    };
+                    found = Some((host_level, run));
+                    break;
+                }
+            }
+            found
+        };
+        let Some((host_level, emptied_run)) = escalated else {
+            return Some((navigator.clone(), route));
+        };
+        let host_nav = match host_level {
+            None => self.navigator().ok()?,
+            Some(parent_run) => self.outlet_of(parent_run)?,
+        };
+        let shell_route = self
+            .pages
+            .borrow()
+            .iter()
+            .find_map(|(&id, &shown)| (shown == Shown::Shell(emptied_run)).then_some(id))?;
+        Some((host_nav, shell_route))
+    }
 }
 
 impl<R: Routable> PageStack for RouterShared<R> {
@@ -229,8 +276,11 @@ impl<R: Routable> PageStack for RouterShared<R> {
         if !self.owns(route) {
             return Ok(false);
         }
+        let Some((_, check_route)) = self.dismiss_target(navigator, route) else {
+            return Ok(false);
+        };
         if let Some(asked) = result.as_ref().map(AnyResult::result_type)
-            && let Some(declared) = self.result_type(route)
+            && let Some(declared) = self.result_type(check_route)
         {
             if !self.owns(route) {
                 return Ok(false);
@@ -240,26 +290,34 @@ impl<R: Routable> PageStack for RouterShared<R> {
             }
         }
         let mut first = FirstPanic::new();
-        let blocked = self.blocks_navigator_pop_into(Some(route), &mut first);
+        let blocked = self.blocks_navigator_pop_into(Some(check_route), &mut first);
         if blocked || first.is_held() {
             first.retire(result.take());
             first.resume();
             return Ok(false);
         }
-        if !self.owns(route) {
+        let Some((target_nav, target_route)) = self.dismiss_target(navigator, route) else {
             first.retire(result.take());
             first.resume();
             return Ok(false);
-        }
+        };
         let _suppress = self.suppress_nav_blockers();
         let _told = self.announce_on_exit();
-        let inside = self.pages_inside(route);
-        let removed = navigator.remove_route_erased(route, result.take());
-        if removed {
+        let inside = self.pages_inside(target_route);
+        let removed = first
+            .contain(|| target_nav.remove_route_erased(target_route, result.take()))
+            .unwrap_or_default();
+        if removed || !self.owns(target_route) {
             for (inner, page) in inside {
-                inner.remove_route(page);
+                first.contain(|| {
+                    let _ = inner.remove_route(page);
+                });
+                if self.owns(page) {
+                    first.contain(|| self.forget(page));
+                }
             }
         }
+        first.resume();
         Ok(removed)
     }
 

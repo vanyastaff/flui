@@ -705,6 +705,104 @@ pub(crate) fn finish_recovers_from_mid_gesture_veto_local_history_blocker_and_ca
     assert!(!r_nav.user_gesture_in_progress());
     r_t.finish();
 
+    // 2b. 1-entry `#[nest]` shell whose inner `Outlet` page arms `PopScope(can_pop: false)`
+    //     mid-drag descends into the `Outlet` on swipe commit to fire `on_pop_invoked(Refused)`
+    //     while settling the shell animation back to 1.0.
+    #[derive(Routable, Clone, Debug, PartialEq)]
+    enum SwipeInner {
+        #[route("/")]
+        Index,
+    }
+    #[derive(Routable, Clone, Debug, PartialEq)]
+    enum SwipeOuter {
+        #[route("/")]
+        Home,
+        #[nest("/docs")]
+        Docs(flui_widgets::Nested<SwipeInner>),
+    }
+    let nested_router_handle: Rc<RefCell<Option<RouterHandle<SwipeOuter>>>> = Rc::default();
+    let nrh = Rc::clone(&nested_router_handle);
+    let inner_veto = Rc::new(Cell::new(false));
+    let iv = Rc::clone(&inner_veto);
+    let inner_refused = Rc::new(Cell::new(0_u32));
+    let ir = Rc::clone(&inner_refused);
+    let nested_toggle = Rc::new(flui_foundation::ChangeNotifier::new());
+    let ntog = Rc::clone(&nested_toggle);
+
+    let nested_router = Router::new(SwipeOuter::Home, move |route: &SwipeOuter, ctx| {
+        *nrh.borrow_mut() = Router::<SwipeOuter>::of(ctx).ok();
+        match route {
+            SwipeOuter::Home => ColoredBox::new(Color::BLACK).boxed(),
+            SwipeOuter::Docs(_) => {
+                let iv = Rc::clone(&iv);
+                let ir = Rc::clone(&ir);
+                let ntog = Rc::clone(&ntog);
+                flui_widgets::Outlet::<SwipeInner>::new(move |_: &SwipeInner, _ctx| {
+                    let iv = Rc::clone(&iv);
+                    let ir = Rc::clone(&ir);
+                    flui_widgets::AnimatedBuilder::new(
+                        Rc::clone(&ntog) as Rc<dyn flui_foundation::Listenable>,
+                        move || {
+                            let ir = Rc::clone(&ir);
+                            PopScope::new(ColoredBox::new(Color::WHITE))
+                                .can_pop(!iv.get())
+                                .on_pop_invoked(move |_ctx, pop| {
+                                    if pop.outcome() == PopOutcome::Refused {
+                                        ir.set(ir.get() + 1);
+                                    }
+                                })
+                                .boxed()
+                        },
+                    )
+                    .boxed()
+                })
+                .boxed()
+            }
+        }
+    });
+    let mut nr_t = Tester::mount(
+        PageTransitions::new(nested_router).page(Rc::new(ParallaxPageTransition::new())),
+    );
+    nr_t.wait_settled();
+    let nr = nested_router_handle
+        .borrow()
+        .clone()
+        .expect("nested router");
+    nr.push(SwipeOuter::Docs(flui_widgets::Nested::new(
+        SwipeInner::Index,
+    )))
+    .expect("push docs shell");
+    nr_t.wait_settled();
+
+    let n_finger = HeldPointer::touch();
+    n_finger.press(&mut nr_t, LogicalPoint::new(4.0, 150.0));
+    n_finger.sweep(
+        &mut nr_t,
+        &[
+            LogicalPoint::new(140.0, 150.0),
+            LogicalPoint::new(300.0, 150.0),
+            LogicalPoint::new(560.0, 150.0),
+        ],
+    );
+    inner_veto.set(true);
+    nested_toggle.notify_listeners();
+    nr_t.pump();
+    n_finger.release(&mut nr_t);
+    nr_t.wait_settled();
+    assert_eq!(
+        nr.stack(),
+        vec![
+            SwipeOuter::Home,
+            SwipeOuter::Docs(flui_widgets::Nested::new(SwipeInner::Index)),
+        ]
+    );
+    assert_eq!(
+        inner_refused.get(),
+        1,
+        "edge-swipe commit on a 1-entry shell must descend into Outlet to notify inner PopScope refusal"
+    );
+    nr_t.finish();
+
     // 3. A panic in `PopScope::on_pop_invoked` during edge-swipe release restores the route
     //    animation to 1.0 and never leaks `user_gesture_in_progress`.
     let panic_on_pop = Rc::new(Cell::new(true));

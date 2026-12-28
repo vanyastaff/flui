@@ -274,14 +274,14 @@ pub(crate) fn parse_base_href(href: &str, page_origin: Option<&str>) -> String {
         }
     };
 
-    let mut segments: Vec<&str> = Vec::new();
+    let mut segments: Vec<String> = Vec::new();
     for seg in dir_part.split('/') {
         match seg {
             "" | "." => {}
             ".." => {
                 let _ = segments.pop();
             }
-            other => segments.push(other),
+            other => segments.push(percent_encode_path_segment(other)),
         }
     }
     if segments.is_empty() {
@@ -291,20 +291,147 @@ pub(crate) fn parse_base_href(href: &str, page_origin: Option<&str>) -> String {
     }
 }
 
+/// Percent-encode raw bytes in the WHATWG URL path percent-encode set while
+/// preserving existing valid `%XX` hex triplets so `<base href="/my app/">`,
+/// `<base href="/my%20app/">`, and `<base href="/états/">` match browser
+/// `location.pathname` and `location.href`.
+fn percent_encode_path_segment(segment: &str) -> String {
+    let bytes = segment.as_bytes();
+    let mut out = String::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'%'
+            && i + 2 < bytes.len()
+            && bytes[i + 1].is_ascii_hexdigit()
+            && bytes[i + 2].is_ascii_hexdigit()
+        {
+            out.push('%');
+            out.push(char::from(bytes[i + 1]));
+            out.push(char::from(bytes[i + 2]));
+            i += 3;
+            continue;
+        }
+        if b <= 0x1F
+            || b >= 0x7F
+            || matches!(
+                b,
+                b' ' | b'"' | b'#' | b'<' | b'>' | b'?' | b'^' | b'`' | b'{' | b'}'
+            )
+        {
+            use std::fmt::Write as _;
+            let _ = write!(out, "%{b:02X}");
+        } else {
+            out.push(char::from(b));
+        }
+        i += 1;
+    }
+    out
+}
+
 /// Strip `base_path` from `pathname` only on a segment boundary (`Dioxus#1564`),
-/// so base `"/app"` strips `"/app"` and `"/app/note/1"` but leaves
-/// `"/application"` intact.
+/// matching `%XX` hex digits case-insensitively so base `"/app"` strips
+/// `"/app"` and `"/app/note/1"` (and `"/%c3%a9tats"` strips `"/%C3%A9tats/1"`)
+/// while leaving `"/application"` intact.
 pub(crate) fn strip_base_path<'a>(pathname: &'a str, base_path: &str) -> &'a str {
-    if base_path.is_empty() {
+    if base_path.is_empty() || pathname.len() < base_path.len() {
         return pathname;
     }
-    let Some(rest) = pathname.strip_prefix(base_path) else {
+    if !starts_with_pct_case_insensitive(pathname.as_bytes(), base_path.as_bytes()) {
         return pathname;
-    };
+    }
+    let rest = &pathname[base_path.len()..];
     if rest.is_empty() || rest.starts_with('/') {
         rest
     } else {
         pathname
+    }
+}
+
+fn starts_with_pct_case_insensitive(haystack: &[u8], prefix: &[u8]) -> bool {
+    if haystack.len() < prefix.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < prefix.len() {
+        if prefix[i] == b'%'
+            && haystack[i] == b'%'
+            && i + 2 < prefix.len()
+            && prefix[i + 1].is_ascii_hexdigit()
+            && prefix[i + 2].is_ascii_hexdigit()
+            && haystack[i + 1].is_ascii_hexdigit()
+            && haystack[i + 2].is_ascii_hexdigit()
+        {
+            if !prefix[i + 1].eq_ignore_ascii_case(&haystack[i + 1])
+                || !prefix[i + 2].eq_ignore_ascii_case(&haystack[i + 2])
+            {
+                return false;
+            }
+            i += 3;
+            continue;
+        }
+        if haystack[i] != prefix[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Extract the pre-`#` portion of a bounded `location.href` read (`Ok(href)`
+/// when `<= max_units`, or `Err(prefix)` holding `max_units + 1` units),
+/// returning `Some` whenever `#` appears within `max_units` even if the
+/// `#hash` route itself pushes total `location.href` past `max_units`.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn extract_bounded_href_before_hash(
+    bounded_href: Result<String, String>,
+) -> Option<String> {
+    match bounded_href {
+        Ok(href) => Some(href.split('#').next().unwrap_or(&href).to_owned()),
+        Err(oversized_prefix) => oversized_prefix
+            .find('#')
+            .map(|at| oversized_prefix[..at].to_owned()),
+    }
+}
+
+/// Normalize a bounded cold-start location read under `strategy` so `<base href>`
+/// prefixes or long `#/route` hashes are stripped before downstream
+/// `MAX_OPENED_URL_LEN` checks while genuinely oversized routes still remain
+/// oversized and trigger `TooLong` refusal.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn rewrite_bounded_initial_address(
+    strategy: &WebUrlStrategy,
+    origin: Option<&str>,
+    bounded_hash: Option<Result<String, String>>,
+    bounded_href: Option<Result<String, String>>,
+) -> Option<String> {
+    if matches!(strategy, WebUrlStrategy::Hash)
+        && let Some(origin) = origin
+    {
+        return Some(match bounded_hash {
+            Some(Ok(hash)) => {
+                let route = parse_hash_route(&hash);
+                format!("{origin}{route}")
+            }
+            Some(Err(oversized_hash)) => {
+                let raw = oversized_hash
+                    .strip_prefix('#')
+                    .unwrap_or(oversized_hash.as_str());
+                if raw.starts_with('/') {
+                    match raw.find('#') {
+                        Some(second_hash) => format!("{origin}{}", &raw[..second_hash]),
+                        None => oversized_hash,
+                    }
+                } else {
+                    format!("{origin}/")
+                }
+            }
+            None => format!("{origin}/"),
+        });
+    }
+    match bounded_href? {
+        Ok(href) => Some(strategy.rewrite_initial_href(&href)),
+        Err(oversized_prefix) => Some(oversized_prefix),
     }
 }
 
@@ -402,16 +529,41 @@ mod dom {
         read_bounded_js_string(&val, max_units)?.ok()
     }
 
-    /// Read the cold-start `location.href` within [`MAX_OPENED_URL_LEN`] before
-    /// copying into Wasm memory, rewriting it only when `<base href>` subpath
-    /// stripping or hash routing is active.
+    /// Read the cold-start browser address with bounded DOM copies, stripping
+    /// `<base href>` subpaths or extracting `#/route` hashes before downstream
+    /// `MAX_OPENED_URL_LEN` checks so valid routes under subpaths or hash
+    /// routing are never prematurely truncated.
     pub(crate) fn initial_page_address() -> Option<String> {
         let window = web_sys::window()?;
         let location = js_sys::Reflect::get(&window, &JsValue::from_str("location")).ok()?;
-        let href_val = js_sys::Reflect::get(&location, &JsValue::from_str("href")).ok()?;
-        match read_bounded_js_string(&href_val, MAX_OPENED_URL_LEN)? {
-            Ok(href) => Some(detect_url_strategy().rewrite_initial_href(&href)),
-            Err(oversized_prefix) => Some(oversized_prefix),
+        let strategy = detect_url_strategy();
+        match &strategy {
+            WebUrlStrategy::Hash => {
+                let origin = bounded_page_origin();
+                if origin.is_some() {
+                    let bounded_hash = js_sys::Reflect::get(&location, &JsValue::from_str("hash"))
+                        .ok()
+                        .and_then(|v| read_bounded_js_string(&v, MAX_OPENED_URL_LEN));
+                    super::rewrite_bounded_initial_address(
+                        &strategy,
+                        origin.as_deref(),
+                        bounded_hash,
+                        None,
+                    )
+                } else {
+                    let href_val =
+                        js_sys::Reflect::get(&location, &JsValue::from_str("href")).ok()?;
+                    let bounded_href =
+                        read_bounded_js_string(&href_val, MAX_OPENED_URL_LEN.saturating_mul(2));
+                    super::rewrite_bounded_initial_address(&strategy, None, None, bounded_href)
+                }
+            }
+            WebUrlStrategy::Path { base_path } => {
+                let href_val = js_sys::Reflect::get(&location, &JsValue::from_str("href")).ok()?;
+                let max_units = MAX_OPENED_URL_LEN.saturating_add(base_path.len());
+                let bounded_href = read_bounded_js_string(&href_val, max_units);
+                super::rewrite_bounded_initial_address(&strategy, None, None, bounded_href)
+            }
         }
     }
 }

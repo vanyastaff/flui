@@ -1162,7 +1162,8 @@ impl<R: Routable> RouterShared<R> {
         };
         for (level, &run) in top.runs.iter().enumerate().rev() {
             if let Some(inner) = self.outlet_of(run)
-                && self.shown_on(&inner).len() > 1
+                && (self.shown_on(&inner).len() > 1
+                    || inner.current().is_some_and(|id| inner.pops_internally(id)))
             {
                 return PopTarget::Inner(inner);
             }

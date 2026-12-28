@@ -18,6 +18,7 @@ use flui_view::navigation::{
 };
 use flui_view::prelude::*;
 use flui_view::{BoxedView, BuildContextExt, Signal, WriterSource};
+use smallvec::SmallVec;
 
 use crate::navigator::lifecycle::{RetiredValues, Terminal};
 use crate::navigator::page_stack::{PageStack, PagesOf};
@@ -1457,7 +1458,12 @@ impl<R: Routable> RouterShared<R> {
                 Ok(())
             };
         }
-        let from = first.contain(|| self.top_location()).flatten();
+        let from = first
+            .contain(|| match specific_non_top {
+                Some(target) => self.location_of(target),
+                None => self.top_location(),
+            })
+            .flatten();
         let to = first.contain(to).flatten();
         let blocked_nav = BlockedNavigation::new(from.as_ref(), to.as_ref(), cause);
         let mut blocked_callbacks: Vec<BlockerCallback> = Vec::new();
@@ -1535,6 +1541,20 @@ impl<R: Routable> RouterShared<R> {
         routes.0.last().map(|route| route.to_path())
     }
 
+    /// The path of the topmost stack entry `route` stands for; falls back to
+    /// [`top_location`](Self::top_location) if `route` is no longer mapped.
+    fn location_of(&self, route: RouteId) -> Option<RoutePath> {
+        let route_val = {
+            let shown = *self.pages.borrow().get(&route)?;
+            let stack = self.stack.borrow();
+            let last = stack.iter().rposition(|entry| shown.stands_for(entry))?;
+            Rc::clone(&stack[last].route)
+        };
+        let path = route_val.to_path();
+        drop(RouterRetiredValues(vec![route_val]));
+        Some(path)
+    }
+
     /// Forget what the page `id` showed, if it is one of this router's: its
     /// navigator popped or removed it. A page of an entry forgets that
     /// entry; a shell forgets every entry of its run.
@@ -1543,17 +1563,44 @@ impl<R: Routable> RouterShared<R> {
         let Some(shown) = self.pages.borrow_mut().remove(&id) else {
             return;
         };
-        let retired = {
+        let (retired, reshelled) = {
             let mut stack = self.stack.borrow_mut();
+            let mut reshelled: SmallVec<[Option<RunKey>; 3]> = SmallVec::new();
+            for entry in stack.iter().filter(|e| !shown.stands_for(e)) {
+                let mut level = None;
+                for &run in &entry.runs {
+                    let old_bottom = stack.iter().find(|e| e.runs.contains(&run)).map(|e| e.key);
+                    let new_bottom = stack
+                        .iter()
+                        .filter(|e| !shown.stands_for(e))
+                        .find(|e| e.runs.contains(&run))
+                        .map(|e| e.key);
+                    if old_bottom.is_some()
+                        && old_bottom != new_bottom
+                        && !reshelled.contains(&level)
+                    {
+                        reshelled.push(level);
+                    }
+                    level = Some(run);
+                }
+            }
             let (left, kept): (Vec<RouterEntry<R>>, Vec<RouterEntry<R>>) =
                 std::mem::take(&mut *stack)
                     .into_iter()
                     .partition(|entry| shown.stands_for(entry));
             *stack = kept;
-            RouterRetiredValues(left)
+            (RouterRetiredValues(left), reshelled)
         };
+        let mut first = FirstPanic::new();
+        for level in reshelled {
+            let shows = level.map_or_else(|| self.navigator().ok(), |run| self.outlet_of(run));
+            if let Some(navigator) = shows {
+                first.contain(|| navigator.rebuild_pages());
+            }
+        }
         let runs = self.prune();
         drop((runs, retired));
+        first.resume();
     }
 
     /// The keys (and revisions) of the entries, those of the branches not

@@ -1718,6 +1718,7 @@ pub(crate) fn predictive_back_respects_navigation_blocker_and_mid_gesture_vetoes
             }
         },
     )
+    .transition_duration(Duration::from_millis(350))
     .transitions(move |_ctx, anim, _secondary, child| {
         let mut list = anims_t.borrow_mut();
         if !list.iter().any(|existing| Rc::ptr_eq(existing, anim)) {
@@ -1731,7 +1732,7 @@ pub(crate) fn predictive_back_respects_navigation_blocker_and_mid_gesture_vetoes
     let handle = captured.borrow().clone().expect("router handle");
     handle.push(AppRoute::Note { id: 1 }).expect("push note 1");
     settle(&mut host);
-    let anim1 = anims.borrow().last().cloned().expect("note 1 animation");
+    let mut anim1 = anims.borrow().last().cloned().expect("note 1 animation");
 
     // 1. Active NavigationBlocker before Started refuses scrubbing WITHOUT calling `on_blocked`
     //    on `Started`, keeps animation at 1.0 across `Progressed`, and fires `on_blocked` once on `Committed`.
@@ -1840,6 +1841,29 @@ pub(crate) fn predictive_back_respects_navigation_blocker_and_mid_gesture_vetoes
     toggle.notify_listeners();
     settle(&mut host);
     assert!((anim1.value() - 1.0).abs() < 1e-4);
+
+    // Popping Note(1) afterwards must run its 350ms reverse transition rather than a leaked
+    // 200ms `PopPacing` override from the unwound `pop_paced` call: at 240ms (> 200ms),
+    // `anim1.value()` must still be well above 0.0.
+    assert_eq!(handle.pop(), Ok(true));
+    for _ in 0..15 {
+        let _ = host.pump(Duration::from_millis(16));
+    }
+    assert!(
+        anim1.value() > 0.1,
+        "unwound pop_paced must remove its 200ms PopPacing override so a subsequent pop uses the 350ms route duration, got {}",
+        anim1.value()
+    );
+    settle(&mut host);
+    handle
+        .push(AppRoute::Note { id: 1 })
+        .expect("re-push note 1");
+    settle(&mut host);
+    anim1 = anims
+        .borrow()
+        .last()
+        .cloned()
+        .expect("re-pushed note 1 animation");
 
     // 3. Mid-gesture `PopScope(can_pop: false)` toggle settles back to 1.0 and notifies `Refused`.
     assert!(host.simulate_back_gesture(
@@ -2237,6 +2261,46 @@ pub(crate) fn predictive_back_keeps_user_gesture_until_settle_clears_opaque_at_f
     settle(&mut host);
     assert!(!nav.user_gesture_in_progress());
     assert_eq!(handle.stack(), vec![AppRoute::Home]);
+
+    // Disposing a route while its predictive-back release animation is still settling
+    // (`PredictiveBackSession::Settling`) must release `user_gesture_in_progress` via
+    // `SettleGestureHold`'s `Drop` guard even when `AnimationController` drops its status callbacks.
+    handle
+        .push(AppRoute::Note { id: 1 })
+        .expect("push note 1 for mid-settle replace");
+    settle(&mut host);
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Started {
+            edge: BackGestureEdge::Left,
+            touch_x: 0.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Progressed {
+            edge: BackGestureEdge::Left,
+            progress: 0.5,
+            touch_x: 150.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!(host.simulate_back_gesture(window, BackGestureEvent::Cancelled));
+    assert!(
+        nav.user_gesture_in_progress(),
+        "route enters Settling with user_gesture_in_progress == true"
+    );
+    handle
+        .replace(AppRoute::Note { id: 2 })
+        .expect("replace route while release animation is still settling");
+    settle(&mut host);
+    assert!(
+        !nav.user_gesture_in_progress(),
+        "disposing a settling predictive-back route must balance did_stop_user_gesture"
+    );
+    assert_eq!(handle.pop(), Ok(true));
+    settle(&mut host);
 
     // --- 3: Unmounting `BackRoot` A mid-gesture never pops newly mounted `BackRoot` B ---
     #[derive(Routable, Debug, Clone, PartialEq)]

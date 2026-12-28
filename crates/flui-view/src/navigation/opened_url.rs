@@ -250,9 +250,13 @@ fn parse_authority(authority: &str) -> Result<(Option<String>, Option<u16>), &'s
             return Err("its IP literal is missing a closing `]`");
         };
         let inner = &host_port[1..end];
-        if inner.parse::<std::net::Ipv6Addr>().is_err() && !is_ipv_future(inner) {
+        let normalized_ip = if let Ok(ipv6) = inner.parse::<std::net::Ipv6Addr>() {
+            format!("[{ipv6}]")
+        } else if is_ipv_future(inner) {
+            host_port[..=end].to_ascii_lowercase()
+        } else {
             return Err("its IP literal is invalid");
-        }
+        };
         let after = &host_port[end + 1..];
         let port = if after.is_empty() {
             None
@@ -261,7 +265,7 @@ fn parse_authority(authority: &str) -> Result<(Option<String>, Option<u16>), &'s
         } else {
             return Err("unexpected text after its IP literal");
         };
-        return Ok((Some(host_port[..=end].to_ascii_lowercase()), port));
+        return Ok((Some(normalized_ip), port));
     }
 
     let (raw_host, has_port_delim, port) = match host_port.split_once(':') {
@@ -435,8 +439,18 @@ impl OpenDeclarations {
             return Ok(());
         }
         let declared = |list: &[&str], value: &str| {
-            list.iter()
-                .any(|entry| entry.trim_end_matches('.').eq_ignore_ascii_case(value))
+            list.iter().any(|entry| {
+                let trimmed = entry.trim_end_matches('.');
+                if trimmed.eq_ignore_ascii_case(value) {
+                    return true;
+                }
+                if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+                    && let Ok(ipv6) = inner.parse::<std::net::Ipv6Addr>()
+                {
+                    return format!("[{ipv6}]") == value;
+                }
+                false
+            })
         };
         if matches!(url.scheme(), "http" | "https") {
             return match url.host() {

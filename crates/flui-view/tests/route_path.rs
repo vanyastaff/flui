@@ -153,13 +153,23 @@ fn malformed_authorities_are_refused() {
     let valid = [
         ("https://[2001:db8::1]/note/1", Some("[2001:db8::1]"), None),
         (
-            "https://[2001:db8::1]:8443/note/1",
+            "https://[2001:0DB8:0000:0000:0000:0000:0000:0001]:8443/note/1",
             Some("[2001:db8::1]"),
             Some(8443),
         ),
         (
+            "http://[0:0:0:0:0:0:0:1]:8080/note/1",
+            Some("[::1]"),
+            Some(8080),
+        ),
+        (
             "https://[v1.fe80::a+en1]:443/note/1",
             Some("[v1.fe80::a+en1]"),
+            Some(443),
+        ),
+        (
+            "https://user%40org:p%3Aw@example%2dhost.com.:443/note/1",
+            Some("example%2dhost.com"),
             Some(443),
         ),
         (
@@ -175,4 +185,15 @@ fn malformed_authorities_are_refused() {
         assert_eq!(parsed.host(), expected_host, "{url:?}");
         assert_eq!(parsed.port(), expected_port, "{url:?}");
     }
+
+    // Equivalent IPv6 spellings canonicalize to one host string for RFC 6454
+    // `same_origin` and `OpenDeclarations::admit`.
+    let loopback_short = OpenedUrl::parse("http://[::1]:8080/").expect("short loopback");
+    let loopback_long =
+        OpenedUrl::parse("http://[0:0:0:0:0:0:0:1]:8080/note/1").expect("expanded loopback");
+    assert!(loopback_short.same_origin(&loopback_long));
+    let decl =
+        flui_view::navigation::OpenDeclarations::new().associated_domains(&["[2001:0db8::1]"]);
+    let ipv6_url = OpenedUrl::parse("https://[2001:db8::1]/note/1").expect("ipv6 url");
+    assert_eq!(decl.admit(&ipv6_url, None), Ok(()));
 }

@@ -2106,7 +2106,7 @@ impl NavigatorHandle {
     }
 
     /// Whether a pop of `route` takes an entry of its local history.
-    pub(super) fn pops_internally(&self, route: RouteId) -> bool {
+    pub(crate) fn pops_internally(&self, route: RouteId) -> bool {
         let history = self.shared.history.borrow_mut();
         history.will_handle_pop_internally(route) == Some(true)
     }

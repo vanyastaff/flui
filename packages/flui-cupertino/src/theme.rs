@@ -292,17 +292,13 @@ impl CupertinoTheme {
             data,
             resolutions: RefCell::new(Vec::with_capacity(RESOLUTION_CACHE_CAPACITY)),
         });
-        let site = CreationSite::here();
+        Self::from_source(source, CreationSite::here(), child)
+    }
+
+    fn from_source(source: Rc<ThemeSource>, site: CreationSite, child: impl IntoView) -> Self {
         let captured = flui_sdk::widgets::InheritedThemeCapture::new::<Self, ThemeSource>(
             Rc::clone(&source),
-            move |source, _ctx, child| {
-                Self {
-                    source: Rc::clone(source),
-                    child,
-                    site,
-                }
-                .boxed()
-            },
+            move |source, _ctx, child| Self::from_source(Rc::clone(source), site, child).boxed(),
             child,
         );
         Self {
@@ -383,11 +379,6 @@ impl_inherited_view!(CupertinoTheme, site = site);
 
 impl InheritedTheme for CupertinoTheme {
     fn wrap(&self, _ctx: &dyn BuildContext, child: BoxedView) -> BoxedView {
-        Self {
-            source: Rc::clone(&self.source),
-            child,
-            site: self.site,
-        }
-        .boxed()
+        Self::from_source(Rc::clone(&self.source), self.site, child).boxed()
     }
 }

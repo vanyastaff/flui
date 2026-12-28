@@ -4,12 +4,16 @@
 //! altering `history.scrollRestoration` (ADR-0330 §5, ADR-0546).
 
 use std::cell::RefCell;
+use std::num::NonZeroU64;
 use std::rc::{Rc, Weak};
 
 use flui_platform::{MAX_OPENED_URL_LEN, PlatformSystemNavigation, SystemNavigationState};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 
-use crate::owner::web_url::{bounded_page_origin, detect_url_strategy, read_bounded_js_string};
+use crate::owner::web_url::{
+    bounded_page_origin, detect_url_strategy, extract_bounded_href_before_hash,
+    read_bounded_js_string,
+};
 use crate::owner::window_delivery::WindowDelivery;
 use crate::window::web_history::{
     HistoryCommand, HistoryEntryKind, MultiEntryHistory, PopStateOutcome,
@@ -48,9 +52,14 @@ impl WebSystemNavigation {
     /// Handle a `window` `popstate` event.
     pub(super) fn handle_popstate(&self, event: &web_sys::Event) {
         let kind = entry_kind_of(event);
-        let outcome = self.history.borrow_mut().on_popstate(kind);
+        let (outcome, go_ticket) = {
+            let mut history = self.history.borrow_mut();
+            let outcome = history.on_popstate(kind);
+            let ticket = history.pending_go_ticket();
+            (outcome, ticket)
+        };
         match outcome {
-            PopStateOutcome::Commands(commands) => self.apply_commands(&commands),
+            PopStateOutcome::Commands(commands) => self.apply_commands(&commands, go_ticket),
             PopStateOutcome::RequestBack => {
                 if let Some(delivery) = self.delivery.upgrade() {
                     delivery.dispatch_back_requested();
@@ -64,9 +73,14 @@ impl WebSystemNavigation {
         }
     }
 
-    fn handle_traverse_rejected(&self) {
-        let commands = self.history.borrow_mut().on_traverse_rejected();
-        self.apply_commands(&commands);
+    fn handle_traverse_rejected(&self, ticket: NonZeroU64) {
+        let (commands, go_ticket) = {
+            let mut history = self.history.borrow_mut();
+            let commands = history.on_traverse_rejected(ticket);
+            let next_ticket = history.pending_go_ticket();
+            (commands, next_ticket)
+        };
+        self.apply_commands(&commands, go_ticket);
     }
 
     /// Stop writing browser history on close.
@@ -74,7 +88,7 @@ impl WebSystemNavigation {
         self.history.borrow_mut().retire();
     }
 
-    fn apply_commands(&self, commands: &[HistoryCommand]) {
+    fn apply_commands(&self, commands: &[HistoryCommand], go_ticket: Option<NonZeroU64>) {
         if commands.is_empty() {
             return;
         }
@@ -152,7 +166,7 @@ impl WebSystemNavigation {
                     let _ = history.back();
                 }
                 HistoryCommand::Go(delta) => {
-                    self.traverse_delta(&history, *delta);
+                    self.traverse_delta(&history, *delta, go_ticket);
                 }
             }
         }
@@ -160,7 +174,12 @@ impl WebSystemNavigation {
 
     /// Prefer `window.navigation` (Baseline 2026) for programmatic `go(delta)`
     /// traversal when available, falling back to `window.history.go(delta)`.
-    fn traverse_delta(&self, history: &web_sys::History, delta: i32) {
+    fn traverse_delta(
+        &self,
+        history: &web_sys::History,
+        delta: i32,
+        go_ticket: Option<NonZeroU64>,
+    ) {
         if delta == 0 {
             return;
         }
@@ -201,8 +220,10 @@ impl WebSystemNavigation {
                         {
                             let weak = self.weak_self.clone();
                             observe_promise_rejection(&committed, move || {
-                                if let Some(nav) = weak.upgrade() {
-                                    nav.handle_traverse_rejected();
+                                if let Some(ticket) = go_ticket
+                                    && let Some(nav) = weak.upgrade()
+                                {
+                                    nav.handle_traverse_rejected(ticket);
                                 }
                             });
                         }
@@ -223,12 +244,14 @@ impl WebSystemNavigation {
 
 impl PlatformSystemNavigation for WebSystemNavigation {
     fn set_state(&self, state: &SystemNavigationState) {
-        let commands = self.history.borrow_mut().set_state(
-            state.handles_back,
-            state.location.as_deref(),
-            &state.stack,
-        );
-        self.apply_commands(&commands);
+        let (commands, go_ticket) = {
+            let mut history = self.history.borrow_mut();
+            let commands =
+                history.set_state(state.handles_back, state.location.as_deref(), &state.stack);
+            let ticket = history.pending_go_ticket();
+            (commands, ticket)
+        };
+        self.apply_commands(&commands, go_ticket);
     }
 }
 
@@ -277,8 +300,7 @@ fn bounded_href_before_hash() -> Option<String> {
     let window = web_sys::window()?;
     let location = js_sys::Reflect::get(&window, &JsValue::from_str("location")).ok()?;
     let href_val = js_sys::Reflect::get(&location, &JsValue::from_str("href")).ok()?;
-    let href = read_bounded_js_string(&href_val, MAX_OPENED_URL_LEN)?.ok()?;
-    Some(href.split('#').next().unwrap_or(&href).to_owned())
+    extract_bounded_href_before_hash(read_bounded_js_string(&href_val, MAX_OPENED_URL_LEN)?)
 }
 
 fn entry_kind_of(event: &web_sys::Event) -> HistoryEntryKind {

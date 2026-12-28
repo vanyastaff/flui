@@ -22,11 +22,11 @@ use flui_view::Signal;
 use flui_view::navigation::RoutePath;
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    Action, ActionOutcome, Actions, ActivateIntent, AdaptiveRouterScene, BlockerCause,
-    BlockerDecision, DefaultFocusTraversal, Guard, InheritedTheme, InheritedThemeCapture, LinkMode,
-    ListDetailStrategy, NavigationBlocker, Nested, Offstage, Outlet, PageError, PageHandle,
-    PopupRoute, Restore, RouteLink, RouterError, Scene, SceneStrategy, Shortcuts, SingleActivator,
-    SinglePaneStrategy, Text,
+    Action, ActionOutcome, Actions, ActivateIntent, AdaptiveRouterScene, AnimatedBuilder,
+    BlockerCause, BlockerDecision, DefaultFocusTraversal, Guard, InheritedTheme,
+    InheritedThemeCapture, LinkMode, ListDetailStrategy, NavigationBlocker, Nested, Offstage,
+    Outlet, PageError, PageHandle, PopupRoute, Restore, RouteLink, RouterError, Scene,
+    SceneStrategy, Shortcuts, SingleActivator, SinglePaneStrategy, Text,
 };
 
 const FRAME: Duration = Duration::from_millis(50);
@@ -261,6 +261,127 @@ pub(crate) fn query_only_go_updates_page_in_place_without_remounting() {
         ]
     );
     t.finish();
+
+    // Re-entrant `__same_page` (via custom path-parameter `PartialEq`) and panicking mixed-`go`
+    // `prepare` keep the committed stack atomic without resurrecting removed entries or leaking
+    // half-applied `#[query]` edits.
+    thread_local! {
+        static REENTER_ACTION: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+        static PANIC_ON_EXPLODE_FMT: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[derive(Debug, Clone)]
+    struct HookId(u32);
+
+    impl std::fmt::Display for HookId {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            if self.0 == 999 {
+                PANIC_ON_EXPLODE_FMT.with(|arm| {
+                    assert!(!arm.get(), "simulated prepare panic formatting route path");
+                });
+            }
+            write!(f, "{}", self.0)
+        }
+    }
+
+    impl std::str::FromStr for HookId {
+        type Err = std::num::ParseIntError;
+
+        fn from_str(s: &str) -> Result<Self, Self::Err> {
+            s.parse::<u32>().map(Self)
+        }
+    }
+
+    impl PartialEq for HookId {
+        fn eq(&self, other: &Self) -> bool {
+            let action = REENTER_ACTION.with(|slot| slot.borrow_mut().take());
+            if let Some(run) = action {
+                run();
+            }
+            self.0 == other.0
+        }
+    }
+
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum AtomicRoute {
+        #[route("/")]
+        Home {
+            #[query]
+            q: Option<String>,
+        },
+        #[route("/item")]
+        Mid,
+        #[route("/item/:id")]
+        Item {
+            id: HookId,
+            #[query]
+            q: Option<String>,
+        },
+    }
+
+    let atomic_handle: Rc<RefCell<Option<RouterHandle<AtomicRoute>>>> = Rc::default();
+    let ah = Rc::clone(&atomic_handle);
+    let atomic_router = Router::new(
+        AtomicRoute::Home {
+            q: Some("init".into()),
+        },
+        move |r: &AtomicRoute, ctx| {
+            *ah.borrow_mut() = Router::<AtomicRoute>::of(ctx).ok();
+            Text::new(format!("{r:?}")).boxed()
+        },
+    );
+    let mut at = mount_window(atomic_router, 400, 400);
+    let ar = atomic_handle.borrow().clone().expect("atomic router");
+
+    // 1. Mixed `go` where `Home`'s `#[query]` changes (`Some("init") -> None`) AND `prepare`
+    // panics while formatting `Item { id: HookId(999) }`'s route name: `Home` must remain `Some("init")`!
+    PANIC_ON_EXPLODE_FMT.with(|arm| arm.set(true));
+    let prep_unwind = catch_unwind(AssertUnwindSafe(|| {
+        let _ = ar.go("/item/999");
+    }));
+    PANIC_ON_EXPLODE_FMT.with(|arm| arm.set(false));
+    assert!(prep_unwind.is_err());
+    assert_eq!(
+        ar.stack(),
+        vec![AtomicRoute::Home {
+            q: Some("init".into()),
+        }],
+        "failed page preparation during mixed go must not leak eager in-place query mutations"
+    );
+
+    // 2. Re-entrant `__same_page` returning `false` after mutating the stack (`pop` of `Item(1)`
+    // and `Mid` down to `[Home]`): `go("/item/2?q=two")` must refresh its snapshot instead of
+    // committing stale removed `EntryKey`s.
+    ar.go("/item/1?q=one").expect("seed item 1");
+    at.wait_settled();
+    let ar_reenter = ar.clone();
+    REENTER_ACTION.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move || {
+            let _ = ar_reenter.pop();
+            let _ = ar_reenter.pop();
+        }));
+    });
+    ar.go("/item/2?q=two").expect("go diverging with re-entry");
+    at.wait_settled();
+    assert_eq!(
+        ar.stack(),
+        vec![
+            AtomicRoute::Home { q: None },
+            AtomicRoute::Mid,
+            AtomicRoute::Item {
+                id: HookId(2),
+                q: Some("two".into()),
+            },
+        ]
+    );
+    assert_eq!(ar.pop(), Ok(true));
+    at.wait_settled();
+    assert_eq!(
+        ar.stack(),
+        vec![AtomicRoute::Home { q: None }, AtomicRoute::Mid],
+        "Mid must have a fresh valid page on the navigator rather than a resurrected stale EntryKey"
+    );
+    at.finish();
 }
 
 /// Typed `RouteLink<R>` reports active state, navigates on tap in Push / Go /
@@ -1349,6 +1470,113 @@ pub(crate) fn memoized_adaptive_router_scene_recovers_after_push_and_pop() {
     t.wait_settled();
     t.expect(&find::text("MemoHome"), exists());
     t.finish();
+
+    // Under `HeadlessHost` (where no `AsyncDriver` drains `deliver`, leaving `announcer.told`
+    // permanently at `[Home]`), `[Home] -> push(Article(9)) -> pump -> pop() -> pump` still
+    // updates `RouterHandle::watch` subscribers because `signal_told` tracks signal revisions
+    // independently of async listener delivery.
+    use flui_testing::host::{HeadlessHost, HeadlessWindow};
+    use flui_widgets::__test_access::NavigatorHandle;
+
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum WatchChild {
+        #[route("/")]
+        List,
+        #[route("/detail/:id")]
+        Detail { id: u32 },
+    }
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum WatchShell {
+        #[nest("/s")]
+        Shell(Nested<WatchChild>),
+    }
+
+    #[derive(Clone, StatelessView)]
+    struct ActiveListProbe {
+        log: Rc<RefCell<Vec<bool>>>,
+    }
+
+    impl StatelessView for ActiveListProbe {
+        fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+            let active = RouteLink::<WatchChild>::is_active(ctx, &WatchChild::List);
+            self.log.borrow_mut().push(active);
+            Text::new(if active { "ListActive" } else { "ListInactive" })
+        }
+    }
+
+    let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
+    let headless_handle: Rc<RefCell<Option<RouterHandle<WatchChild>>>> = Rc::default();
+    let hh = Rc::clone(&headless_handle);
+    let nav_slot: Rc<RefCell<Option<NavigatorHandle>>> = Rc::default();
+    let ns = Rc::clone(&nav_slot);
+    let seen_active: Rc<RefCell<Vec<bool>>> = Rc::default();
+    let sa = Rc::clone(&seen_active);
+
+    let headless_app = Router::new(
+        WatchShell::Shell(Nested::new(WatchChild::List)),
+        move |_route: &WatchShell, _ctx| {
+            let hh = Rc::clone(&hh);
+            let ns = Rc::clone(&ns);
+            let sa = Rc::clone(&sa);
+            Column::new((
+                ActiveListProbe { log: sa },
+                Outlet::<WatchChild>::new(move |sub: &WatchChild, ctx| {
+                    *hh.borrow_mut() = Router::<WatchChild>::of(ctx).ok();
+                    *ns.borrow_mut() = NavigatorHandle::maybe_of(ctx);
+                    Text::new(format!("{sub:?}")).boxed()
+                }),
+            ))
+            .boxed()
+        },
+    )
+    .transition_duration(Duration::ZERO);
+
+    host.attach(&headless_app).expect("attach headless");
+    let _ = host.pump(FRAME);
+    let hr = headless_handle.borrow().clone().expect("headless router");
+    assert_eq!(seen_active.borrow().last().copied(), Some(true));
+
+    hr.push(WatchChild::Detail { id: 9 })
+        .expect("push detail 9");
+    let _ = host.pump(FRAME);
+    assert_eq!(seen_active.borrow().last().copied(), Some(false));
+
+    // Pop back to `[List]` while `announcer.told` is still `[List]`: `RouteLink::is_active`
+    // in the visible shell header must still observe the transition back to `true`!
+    assert_eq!(hr.pop(), Ok(true));
+    let _ = host.pump(FRAME);
+    assert_eq!(
+        seen_active.borrow().last().copied(),
+        Some(true),
+        "watch subscribers must update on pop back to initial stack even before async announcer delivery runs"
+    );
+
+    // A post-commit observer panic (`std::thread::panicking() == true` inside `AnnounceOnExit::drop`)
+    // must still update `stack_signal` so subscribers reflect the committed stack!
+    struct PanicOnPushObserver(Rc<Cell<bool>>);
+    impl flui_widgets::__test_access::NavigatorObserver for PanicOnPushObserver {
+        fn did_push(
+            &self,
+            _route: flui_widgets::RouteId,
+            _previous: Option<flui_widgets::RouteId>,
+        ) {
+            assert!(!self.0.get(), "post-commit observer panic");
+        }
+    }
+    let arm_obs_panic = Rc::new(Cell::new(true));
+    let nav = nav_slot.borrow().clone().expect("outlet navigator");
+    nav.add_observer(Rc::new(PanicOnPushObserver(Rc::clone(&arm_obs_panic))));
+    let obs_unwind = catch_unwind(AssertUnwindSafe(|| {
+        let _ = hr.push(WatchChild::Detail { id: 4 });
+    }));
+    arm_obs_panic.set(false);
+    assert!(obs_unwind.is_err());
+    let _ = host.pump(FRAME);
+    assert_eq!(
+        seen_active.borrow().last().copied(),
+        Some(false),
+        "sync_stack_signal must notify watch subscribers even when an observer panics after commit"
+    );
 }
 
 /// `NavigationBlockerState` unregisters cleanly on `Drop` when a sibling panics
@@ -1398,6 +1626,148 @@ pub(crate) fn navigation_blocker_cleans_up_when_mount_or_dependency_drop_panics(
         ur.push(AppRoute::Article { id: 2 }),
         Ok(()),
         "blocker dropped during mount unwind must be unregistered"
+    );
+
+    // Replacing a `PageHandle` whose captured `InheritedThemeCapture` token panics on `Drop`
+    // while simultaneously hiding `NavigationBlocker` under `Offstage(true)` must commit
+    // `hidden = true` BEFORE dropping the replaced `PageHandle`.
+    struct DropPanicPayload {
+        arm: Rc<Cell<bool>>,
+        fired: Rc<Cell<bool>>,
+    }
+    impl PartialEq for DropPanicPayload {
+        fn eq(&self, _other: &Self) -> bool {
+            true
+        }
+    }
+    impl Drop for DropPanicPayload {
+        fn drop(&mut self) {
+            if self.arm.replace(false) {
+                self.fired.set(true);
+                panic!("simulated panic dropping replaced PageHandle theme capture");
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct PoisonTheme {
+        version: u8,
+        child: BoxedView,
+    }
+
+    flui_view::impl_inherited_view!(PoisonTheme);
+
+    impl flui_view::InheritedView for PoisonTheme {
+        type Data = u8;
+
+        fn data(&self) -> &Self::Data {
+            &self.version
+        }
+
+        fn update_should_notify(&self, old: &Self) -> bool {
+            self.version != old.version
+        }
+
+        fn child(&self) -> &BoxedView {
+            &self.child
+        }
+    }
+
+    impl InheritedTheme for PoisonTheme {
+        fn wrap(&self, _ctx: &dyn BuildContext, child: BoxedView) -> BoxedView {
+            Self {
+                version: self.version,
+                child,
+            }
+            .boxed()
+        }
+    }
+
+    let mut dep_host = HeadlessHost::new(HeadlessWindow::new(400, 400));
+    let dep_handle: Rc<RefCell<Option<RouterHandle<AppRoute>>>> = Rc::default();
+    let dh = Rc::clone(&dep_handle);
+    let hide_and_replace = Rc::new(Cell::new(false));
+    let har = Rc::clone(&hide_and_replace);
+    let arm_drop_panic = Rc::new(Cell::new(false));
+    let adp = Rc::clone(&arm_drop_panic);
+    let drop_panic_fired = Rc::new(Cell::new(false));
+    let dpf = Rc::clone(&drop_panic_fired);
+    let rebuild = Rc::new(ChangeNotifier::new());
+    let rb = Rc::clone(&rebuild);
+
+    let dep_router = Router::new(AppRoute::Home, move |route: &AppRoute, ctx| {
+        *dh.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+        match route {
+            AppRoute::Home => {
+                let har = Rc::clone(&har);
+                let adp = Rc::clone(&adp);
+                let dpf = Rc::clone(&dpf);
+                AnimatedBuilder::new(
+                    Rc::clone(&rb) as Rc<dyn flui_foundation::Listenable>,
+                    move || {
+                        let hidden = har.get();
+                        let version = u8::from(hidden);
+                        let payload = Rc::new((
+                            version,
+                            DropPanicPayload {
+                                arm: Rc::clone(&adp),
+                                fired: Rc::clone(&dpf),
+                            },
+                        ));
+                        let inner = PoisonTheme {
+                            version,
+                            child: flui_widgets::Offstage::new()
+                                .offstage(hidden)
+                                .child(
+                                    NavigationBlocker::<AppRoute>::new(Text::new("Guarded"))
+                                        .when(true),
+                                )
+                                .boxed(),
+                        };
+                        InheritedThemeCapture::new::<PoisonTheme, (u8, DropPanicPayload)>(
+                            payload,
+                            |p, _ctx, child| {
+                                PoisonTheme {
+                                    version: p.0,
+                                    child,
+                                }
+                                .boxed()
+                            },
+                            inner,
+                        )
+                        .boxed()
+                    },
+                )
+                .boxed()
+            }
+            _ => Text::new("Other").boxed(),
+        }
+    });
+    dep_host.attach(&dep_router).expect("attach dep router");
+    let _ = dep_host.pump(FRAME);
+    let dr = dep_handle.borrow().clone().expect("dep router");
+    assert_eq!(
+        dr.push(AppRoute::Article { id: 1 }),
+        Err(RouterError::Blocked)
+    );
+
+    // Flip `hide_and_replace = true` and arm `DropPanicPayload`: `PoisonTheme` notifies
+    // `did_change_dependencies` on `NavigationBlocker` while `Offstage(true)` hides it,
+    // and dropping the previous `PageHandle`'s `CapturedThemes` panics!
+    hide_and_replace.set(true);
+    arm_drop_panic.set(true);
+    rebuild.notify_listeners();
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let _ = dep_host.pump(FRAME);
+    }));
+    assert!(
+        drop_panic_fired.get(),
+        "dropping the replaced PageHandle's theme payload must panic inside sync_scope"
+    );
+    assert_eq!(
+        dr.push(AppRoute::Article { id: 1 }),
+        Ok(()),
+        "sync_scope must commit hidden = true before dropping the replaced PageHandle"
     );
 }
 
@@ -1580,4 +1950,346 @@ pub(crate) fn route_link_exposes_focusable_semantics_and_declines_space() {
     assert_eq!(lr.stack(), vec![AppRoute::Home]);
     assert!(!outer_activated.get());
     t.finish();
+}
+
+/// Nested `#[nest]` shell dismissal, `Outlet`-hosted popup & `LocalHistoryEntry`
+/// pops above `NavigationBlocker`, same-location `branches` no-op `go`, and
+/// canonical `BlockedNavigation::to()` on `#[redirect]` aliases.
+pub(crate) fn nested_shell_dismiss_outlet_popups_branch_noop_and_redirect_blockers() {
+    use crate::navigator::local_history::HandleProbe;
+    use flui_widgets::__test_access::{
+        LocalHistoryEntry, LocalHistoryHandle, NavigatorHandle, NavigatorObserver,
+    };
+    use flui_widgets::RouteId;
+
+    type FromToPaths = Rc<RefCell<Vec<(Option<RoutePath>, Option<RoutePath>)>>>;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Picked {
+        Teal,
+    }
+
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum NestChild {
+        #[route("/step/:n")]
+        Step { n: u32 },
+        #[route("/pick", returns = Picked)]
+        Pick,
+    }
+
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum NestOuter {
+        #[route("/")]
+        Home,
+        #[nest("/app")]
+        App(Nested<NestChild>),
+        #[route("/help")]
+        Help,
+        #[route("/logout")]
+        #[redirect("/signout")]
+        Logout,
+    }
+
+    let router_handle: Rc<RefCell<Option<RouterHandle<NestOuter>>>> = Rc::default();
+    let rh = Rc::clone(&router_handle);
+    let shell_page_slot: Rc<RefCell<Option<PageHandle>>> = Rc::default();
+    let sps = Rc::clone(&shell_page_slot);
+    let pick_page_slot: Rc<RefCell<Option<PageHandle>>> = Rc::default();
+    let pps = Rc::clone(&pick_page_slot);
+    let step1_page_slot: Rc<RefCell<Option<PageHandle>>> = Rc::default();
+    let s1ps = Rc::clone(&step1_page_slot);
+    let outlet_nav_slot: Rc<RefCell<Option<NavigatorHandle>>> = Rc::default();
+    let ons = Rc::clone(&outlet_nav_slot);
+    let local_hist_slot: Rc<RefCell<Option<LocalHistoryHandle>>> = Rc::default();
+    let lhs = Rc::clone(&local_hist_slot);
+    let block_pick = Rc::new(Cell::new(false));
+    let bp = Rc::clone(&block_pick);
+    let panic_on_remove = Rc::new(Cell::new(false));
+    let blocked_records: FromToPaths = Rc::default();
+    let br = Rc::clone(&blocked_records);
+    let toggle = Rc::new(ChangeNotifier::new());
+    let tog = Rc::clone(&toggle);
+
+    let router = Router::new(NestOuter::Home, move |route: &NestOuter, ctx| {
+        *rh.borrow_mut() = Router::<NestOuter>::of(ctx).ok();
+        match route {
+            NestOuter::Home => Text::new("Home").boxed(),
+            NestOuter::Help => Text::new("Help").boxed(),
+            NestOuter::Logout => Text::new("Logout").boxed(),
+            NestOuter::App(nested) => {
+                *sps.borrow_mut() = PageHandle::of(ctx);
+                let header = match &**nested {
+                    NestChild::Step { n } => format!("Shell Bottom: {n}"),
+                    NestChild::Pick => "Shell Bottom: pick".to_owned(),
+                };
+                let pps = Rc::clone(&pps);
+                let s1ps = Rc::clone(&s1ps);
+                let ons = Rc::clone(&ons);
+                let lhs = Rc::clone(&lhs);
+                let bp = Rc::clone(&bp);
+                let br = Rc::clone(&br);
+                let tog = Rc::clone(&tog);
+                Column::new((
+                    Text::new(header),
+                    Outlet::<NestChild>::new(move |sub: &NestChild, ctx| {
+                        *ons.borrow_mut() = NavigatorHandle::maybe_of(ctx);
+                        match sub {
+                            NestChild::Step { n } => {
+                                if *n == 1 {
+                                    *s1ps.borrow_mut() = PageHandle::of(ctx);
+                                }
+                                Text::new(format!("Step {n}")).boxed()
+                            }
+                            NestChild::Pick => {
+                                *pps.borrow_mut() = PageHandle::of(ctx);
+                                let bp = Rc::clone(&bp);
+                                let br = Rc::clone(&br);
+                                let lhs = Rc::clone(&lhs);
+                                AnimatedBuilder::new(
+                                    Rc::clone(&tog) as Rc<dyn flui_foundation::Listenable>,
+                                    move || {
+                                        let br = Rc::clone(&br);
+                                        NavigationBlocker::<NestOuter>::new(Column::new((
+                                            Text::new("Pick"),
+                                            HandleProbe {
+                                                sink: Rc::clone(&lhs),
+                                            },
+                                        )))
+                                        .when(bp.get())
+                                        .on_blocked(move |_ctx, b| {
+                                            br.borrow_mut()
+                                                .push((b.from().cloned(), b.to().cloned()));
+                                        })
+                                        .boxed()
+                                    },
+                                )
+                                .boxed()
+                            }
+                        }
+                    }),
+                ))
+                .boxed()
+            }
+        }
+    });
+
+    let mut t = mount_window(router, 400, 400);
+    let r = router_handle.borrow().clone().expect("router handle");
+
+    // 1. 1-entry `Outlet` page pushed via `push_for_result`:
+    //    - canonical `BlockedNavigation::to()` on `router.go("/signout")` (`#[redirect]` -> `"/logout"`);
+    //    - `RouterHandle::pop` dismisses an `Outlet`-hosted `PopupRoute` and a `LocalHistoryEntry`
+    //      before consulting `NavigationBlocker`;
+    //    - covered `dismiss()` consults the inner `Outlet` blocker and reports `blocked.from() == "/app/pick"`
+    //      (not the covering top route `"/help"`);
+    //    - disarming the blocker lets `pick_page.dismiss_with(Picked::Teal)` remove the 1-entry shell
+    //      and resolve `RouteResult<Picked>`.
+    let pick_result = r
+        .push_for_result::<Picked>(NestOuter::App(Nested::new(NestChild::Pick)))
+        .expect("push_for_result pick");
+    t.wait_settled();
+    let pick_page = pick_page_slot.borrow().clone().expect("pick page");
+
+    block_pick.set(true);
+    toggle.notify_listeners();
+    t.wait_settled();
+
+    // Outer `#[redirect("/signout")]` reports canonical `"/logout"` in `BlockedNavigation::to()`.
+    assert_eq!(r.go("/signout"), Err(RouterError::Blocked));
+    assert_eq!(
+        blocked_records.borrow().last().cloned(),
+        Some((
+            Some(RoutePath::parse("/app/pick").unwrap()),
+            Some(RoutePath::parse("/logout").unwrap()),
+        )),
+        "outer go via #[redirect] must pass canonical route.to_path() to BlockedNavigation::to()"
+    );
+    blocked_records.borrow_mut().clear();
+
+    // Open a pageless `PopupRoute` directly on `Outlet`'s inner navigator while `block_pick` is true:
+    // `r.pop()` must dismiss the `Outlet` popup without firing `on_blocked`!
+    let outlet_nav = outlet_nav_slot.borrow().clone().expect("outlet navigator");
+    drop(outlet_nav.push(PopupRoute::<()>::new(|_, _, _| {
+        Text::new("OutletMenu").boxed()
+    })));
+    t.wait_settled();
+    t.expect(&find::text("OutletMenu"), exists());
+    assert_eq!(
+        r.pop(),
+        Ok(true),
+        "RouterHandle::pop must dismiss an Outlet-hosted PopupRoute before checking NavigationBlocker"
+    );
+    t.wait_settled();
+    t.expect(&find::text("OutletMenu"), gone());
+    assert!(blocked_records.borrow().is_empty());
+
+    // Add a `LocalHistoryEntry` inside `Outlet`'s `Pick` page while `block_pick` is true:
+    // `r.pop()` must pop the `LocalHistoryEntry` without firing `on_blocked`!
+    let local_removed = Rc::new(Cell::new(0_u32));
+    let lr_count = Rc::clone(&local_removed);
+    let _local_reg = local_hist_slot
+        .borrow()
+        .clone()
+        .expect("local history handle")
+        .add(LocalHistoryEntry::new().on_remove(move || {
+            lr_count.set(lr_count.get() + 1);
+        }));
+    assert_eq!(
+        r.pop(),
+        Ok(true),
+        "RouterHandle::pop must pop an active LocalHistoryEntry before checking NavigationBlocker"
+    );
+    t.wait_settled();
+    assert_eq!(local_removed.get(), 1);
+    assert!(blocked_records.borrow().is_empty());
+
+    // Cover `App(Pick)` with `Help` (disarming blocker briefly for the push, then re-arming):
+    // dismissing covered `pick_page` must consult `Pick`'s inner blocker with `from == "/app/pick"`.
+    block_pick.set(false);
+    toggle.notify_listeners();
+    t.wait_settled();
+    r.push(NestOuter::Help).expect("push help");
+    t.wait_settled();
+    block_pick.set(true);
+    toggle.notify_listeners();
+    t.wait_settled();
+
+    assert_eq!(pick_page.dismiss(), Ok(false));
+    assert_eq!(
+        blocked_records.borrow().last().cloned(),
+        Some((Some(RoutePath::parse("/app/pick").unwrap()), None)),
+        "covered PageHandle::dismiss must attribute BlockedNavigation::from() to the dismissed route, not top_location()"
+    );
+
+    // Disarm blocker and call `pick_page.dismiss_with(Picked::Teal)` on the 1-entry `Outlet` page:
+    // escalates to the outer shell, removes `App(Pick)`, and delivers `Picked::Teal`!
+    block_pick.set(false);
+    toggle.notify_listeners();
+    t.wait_settled();
+    assert_eq!(
+        pick_page.dismiss_with(Picked::Teal),
+        Ok(true),
+        "dismiss_with on a 1-entry Outlet page above Home must escalate to its enclosing shell"
+    );
+    t.wait_settled();
+    assert_eq!(pick_result.try_take(), Some(Some(Picked::Teal)));
+    assert_eq!(r.stack(), vec![NestOuter::Home, NestOuter::Help]);
+
+    // 2. Multi-entry shell `result_entry_of` + unwinding containment during shell `dismiss_with`,
+    //    plus 3-entry `Outlet` bottom dismissal rebuilding the outer shell header!
+    r.go("/app/step/1").expect("go step 1");
+    r.push(NestOuter::App(Nested::new(NestChild::Step { n: 2 })))
+        .expect("push step 2");
+    r.push(NestOuter::App(Nested::new(NestChild::Step { n: 3 })))
+        .expect("push step 3");
+    t.wait_settled();
+    t.expect(&find::text("Shell Bottom: 1"), exists());
+
+    let step1_page = step1_page_slot.borrow().clone().expect("step 1 page");
+    assert_eq!(step1_page.dismiss(), Ok(true));
+    t.wait_settled();
+    t.expect(
+        &find::text("Shell Bottom: 2"),
+        exists(),
+        // Dismissing the bottom page of a 3-entry Outlet run must rebuild the outer shell page!
+    );
+
+    // Push `Pick` via `push_for_result` as the 3rd entry of the surviving shell, cover with `Help`,
+    // and dismiss the outer shell with `Picked::Teal` while an observer panics on `did_remove`
+    // to pin `result_entry_of` over multi-entry shells and `FirstPanic` inner cleanup!
+    let shell_pick_res = r
+        .push_for_result::<Picked>(NestOuter::App(Nested::new(NestChild::Pick)))
+        .expect("push_for_result pick in multi-entry shell");
+    t.wait_settled();
+    let shell_page = shell_page_slot.borrow().clone().expect("shell page");
+    r.push(NestOuter::Help).expect("cover shell with help");
+    t.wait_settled();
+
+    struct PanicOnRemoveObserver(Rc<Cell<bool>>);
+    impl NavigatorObserver for PanicOnRemoveObserver {
+        fn did_remove(&self, _route: RouteId, _previous: Option<RouteId>) {
+            assert!(
+                !self.0.replace(false),
+                "simulated observer panic on shell remove"
+            );
+        }
+    }
+    let outlet_nav2 = outlet_nav_slot.borrow().clone().expect("outlet nav 2");
+    outlet_nav2.add_observer(Rc::new(PanicOnRemoveObserver(Rc::clone(&panic_on_remove))));
+    panic_on_remove.set(true);
+    let remove_unwind = catch_unwind(AssertUnwindSafe(|| {
+        let _ = shell_page.dismiss_with(Picked::Teal);
+    }));
+    assert!(remove_unwind.is_err());
+    t.wait_settled();
+    assert_eq!(shell_pick_res.try_take(), Some(Some(Picked::Teal)));
+    assert_eq!(r.stack(), vec![NestOuter::Home, NestOuter::Help]);
+    t.finish();
+
+    // 3. `#[nest("/", branches)]` same-location `go("/b")` with an active `NavigationBlocker`
+    //    on branch B is recognized as a no-op after `of_one_branch` normalization.
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum BranchA {
+        #[route("/")]
+        Root,
+    }
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum BranchB {
+        #[route("/")]
+        Root,
+    }
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum BranchInner {
+        #[nest("/")]
+        A(Nested<BranchA>),
+        #[nest("/b")]
+        B(Nested<BranchB>),
+    }
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum BranchedTabs {
+        #[nest("/", branches)]
+        Tabs(Nested<BranchInner>),
+    }
+
+    let tabs_handle: Rc<RefCell<Option<RouterHandle<BranchedTabs>>>> = Rc::default();
+    let th = Rc::clone(&tabs_handle);
+    let branch_blocked = Rc::new(Cell::new(0_u32));
+    let bb = Rc::clone(&branch_blocked);
+    let tabs_router = Router::new(
+        BranchedTabs::Tabs(Nested::new(BranchInner::A(Nested::new(BranchA::Root)))),
+        move |_route: &BranchedTabs, ctx| {
+            *th.borrow_mut() = Router::<BranchedTabs>::of(ctx).ok();
+            let bb = Rc::clone(&bb);
+            Outlet::<BranchInner>::new(move |tab: &BranchInner, _| match tab {
+                BranchInner::A(_) => {
+                    Outlet::<BranchA>::new(|_: &BranchA, _| Text::new("Tab A").boxed()).boxed()
+                }
+                BranchInner::B(_) => {
+                    let bb = Rc::clone(&bb);
+                    Outlet::<BranchB>::new(move |_: &BranchB, _| {
+                        let bb = Rc::clone(&bb);
+                        NavigationBlocker::<BranchedTabs>::new(Text::new("Tab B"))
+                            .when(true)
+                            .on_blocked(move |_ctx, _| {
+                                bb.set(bb.get() + 1);
+                            })
+                            .boxed()
+                    })
+                    .boxed()
+                }
+            })
+            .boxed()
+        },
+    );
+    let mut bt = mount_window(tabs_router, 400, 400);
+    let tr = tabs_handle.borrow().clone().expect("tabs router");
+    tr.go("/b").expect("switch to branch B");
+    bt.wait_settled();
+    assert_eq!(
+        tr.go("/b"),
+        Ok(()),
+        "same-location go(\"/b\") on an active branches tab must be a no-op without triggering NavigationBlocker"
+    );
+    assert_eq!(branch_blocked.get(), 0);
+    bt.finish();
 }

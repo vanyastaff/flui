@@ -1628,6 +1628,7 @@ fn router_and_widgets_app() {
             ("router_nextgen::navigation_blocker_cleans_up_when_mount_or_dependency_drop_panics", crate::router_nextgen::navigation_blocker_cleans_up_when_mount_or_dependency_drop_panics),
             ("router_nextgen::local_shell_theme_reaches_outlet_popups_and_targeted_popup_dismiss", crate::router_nextgen::local_shell_theme_reaches_outlet_popups_and_targeted_popup_dismiss),
             ("router_nextgen::route_link_exposes_focusable_semantics_and_declines_space", crate::router_nextgen::route_link_exposes_focusable_semantics_and_declines_space),
+            ("router_nextgen::nested_shell_dismiss_outlet_popups_branch_noop_and_redirect_blockers", crate::router_nextgen::nested_shell_dismiss_outlet_popups_branch_noop_and_redirect_blockers),
         ],
     );
 }

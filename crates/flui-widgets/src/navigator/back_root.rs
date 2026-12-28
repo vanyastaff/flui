@@ -272,7 +272,7 @@ fn takes(ask: impl FnOnce(&mut PopRequest) -> PopAnswer) -> bool {
 /// The descent from `navigator`: the stacks built in its top page first,
 /// then its own top page. With `act`, the first that can take the Back pops
 /// (or hears its scope refuse); without, it answers whether one could.
-fn descend(navigator: &NavigatorHandle, act: bool) -> bool {
+pub(super) fn descend(navigator: &NavigatorHandle, act: bool) -> bool {
     if !navigator.is_mounted() {
         return false;
     }
@@ -547,9 +547,52 @@ impl BackParticipant for BackRoot {
     }
 }
 
+/// Guard owned by the release animation's status listener so disposing the
+/// route's `AnimationController` before settling still clears `Settling` and
+/// balances `did_start_user_gesture()`.
+struct SettleGestureHold {
+    weak_root: WeakNavigatorHandle,
+    navigator: NavigatorHandle,
+    done: Rc<Cell<bool>>,
+}
+
+impl SettleGestureHold {
+    fn finish(&self) {
+        if self.done.replace(true) {
+            return;
+        }
+        let retired_session = self.weak_root.upgrade().and_then(|r| {
+            let mut slot = r.back().predictive_back.try_borrow_mut().ok()?;
+            match &*slot {
+                PredictiveBackSession::Settling(s) if Rc::ptr_eq(&s.done, &self.done) => {
+                    let next = if s.superseded {
+                        PredictiveBackSession::Superseded
+                    } else {
+                        PredictiveBackSession::Idle
+                    };
+                    Some(std::mem::replace(&mut *slot, next))
+                }
+                _ => None,
+            }
+        });
+        drop(retired_session);
+        if self.navigator.is_mounted() {
+            self.navigator.did_stop_user_gesture();
+        }
+    }
+}
+
+impl Drop for SettleGestureHold {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
 /// Release `did_stop_user_gesture()` immediately if `active.controller` already
-/// settled, or defer it via a status listener until the release animation stops
-/// so curved transitions (`ParallaxPageTransition`) do not snap mid-flight.
+/// settled, or defer it via a status listener (with a `Drop` guard) until the
+/// release animation stops or its controller is disposed so curved transitions
+/// (`ParallaxPageTransition`) do not snap mid-flight and gesture counts never
+/// leak.
 fn release_predictive_back_gesture(
     root: &NavigatorHandle,
     active: ActivePredictiveBack,
@@ -558,30 +601,17 @@ fn release_predictive_back_gesture(
 ) {
     if active.controller.is_animating() && active.navigator.is_mounted() && root.is_mounted() {
         let done = Rc::new(Cell::new(false));
-        let done_cb = Rc::clone(&done);
-        let weak_root = root.downgrade();
-        let nav_cb = active.navigator.clone();
+        let hold = SettleGestureHold {
+            weak_root: root.downgrade(),
+            navigator: active.navigator.clone(),
+            done: Rc::clone(&done),
+        };
         let ctrl_cb = active.controller.clone();
         let sub = active.controller.listen_status(Rc::new(move |_status| {
-            if ctrl_cb.is_animating() || done_cb.replace(true) {
+            if ctrl_cb.is_animating() {
                 return;
             }
-            let retired_session = weak_root.upgrade().and_then(|r| {
-                let mut slot = r.back().predictive_back.borrow_mut();
-                match &*slot {
-                    PredictiveBackSession::Settling(s) if Rc::ptr_eq(&s.done, &done_cb) => {
-                        let next = if s.superseded {
-                            PredictiveBackSession::Superseded
-                        } else {
-                            PredictiveBackSession::Idle
-                        };
-                        Some(std::mem::replace(&mut *slot, next))
-                    }
-                    _ => None,
-                }
-            });
-            drop(retired_session);
-            nav_cb.did_stop_user_gesture();
+            hold.finish();
         }));
         // Re-check in case the controller settled synchronously during registration.
         if !active.controller.is_animating() {
@@ -618,8 +648,9 @@ fn close_settling_predictive_back(
         superseded: _,
         _subscription: subscription,
     } = settling;
+    let was_done = done.replace(true);
     drop(subscription);
-    if !done.replace(true) {
+    if !was_done && navigator.is_mounted() {
         first.contain(|| navigator.did_stop_user_gesture());
     }
 }

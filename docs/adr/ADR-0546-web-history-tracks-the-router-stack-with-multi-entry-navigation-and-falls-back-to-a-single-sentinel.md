@@ -70,7 +70,7 @@ Chosen option: 2, because it delivers real browser Back, Forward, history-list j
 
 ### Confirmation
 
-- Pure-Rust host tests in `crates/flui-native/src/window/web_history.rs`: `multi_entry_push_back_forward_and_veto_rollback`, `multi_entry_dropdown_jump_and_guard_refusal_rollback`, `multi_entry_foreign_session_and_out_of_bounds_reseed_all_slots_with_rotated_session`, `multi_entry_ticketed_self_go_traverse_rejection_and_guard_redirects`, `multi_entry_reconciles_single_to_multi_and_multi_to_single_and_root_sentinel`, `web_url_strategy_base_href_origin_file_segments_and_cold_start_rewrite`, and `single_entry_history_guards_popstate_clears_external_awaiting_and_releases_at_root`.
+- Pure-Rust host tests in `crates/flui-native/src/window/web_history.rs`: `multi_entry_push_back_forward_and_veto_rollback`, `multi_entry_dropdown_jump_and_guard_refusal_rollback`, `multi_entry_foreign_session_and_out_of_bounds_reseed_all_slots_with_rotated_session`, `multi_entry_ticketed_self_go_traverse_rejection_and_guard_redirects`, `multi_entry_reconciles_single_to_multi_and_multi_to_single_and_root_sentinel`, `web_url_strategy_base_href_origin_file_segments_and_cold_start_rewrite`, and `single_entry_history_guards_popstate_and_releases_at_root`.
 - Runtime and widget integration tests in `crates/flui-widgets/tests/url_owner.rs`: `system_location_request_applies_go_notifies_listeners_and_resyncs_on_guard_refusal`.
 - Wasm32 probes in `crates/flui-native/tests/wasm32/page_address.rs` and `crates/flui-native/tests/wasm32/history_back.rs`.
 

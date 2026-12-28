@@ -1,6 +1,6 @@
 # ADR-0330: Navigation is a typed Router, reached from the context, with dialogs as pageless popups
 
-- **Status:** Accepted (2026-11-13)
+- **Status:** Implemented (2026-12-28)
 - **Date:** 2026-11-13
 - **Revised:** 2026-11-16 — the runner row of §5's confirmation that checked the window focused last is named for the rule ADR-0339 §2 put in its place (a URL for the application goes to the main window).
 - **Supersedes:** [ADR-0093](ADR-0093-router-is-the-primary-navigation-api.md) in full (it stated
@@ -488,8 +488,6 @@ ADR-0027 §9's vocabulary closed: no second channel without a producer.
   `ready_takes_what_launched_the_application`.
 - `examples/navigation.rs` (`cargo check --example navigation --features material,images`): a push, a
   page popped with a result, and a dialog.
-
-What of this is not built yet is [Accepted ADR sections not built yet](../gaps.md#accepted-adr-sections-not-built-yet), "ADR-0330".
 
 ## Pros and cons of the options
 

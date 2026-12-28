@@ -137,17 +137,21 @@ struct Held {
     frame: Option<FrameRequest>,
     /// The newest surface change.
     surface: Option<SurfaceChange>,
-    /// System Back requests that arrived before the route was set.
-    backs: usize,
-    /// Platform-shell location requests that arrived before the route was set.
-    locations: VecDeque<String>,
-    /// Predictive-back gesture events that arrived before the route was set.
-    back_gestures: VecDeque<flui_platform::BackGestureEvent>,
+    /// System Back requests, platform-shell location requests, and predictive-back
+    /// gestures held in one causal FIFO queue before their routes are set or
+    /// while a navigation route is running.
+    navigation: VecDeque<HeldNavigation>,
     /// Reports of popups the route was not there for, in order: one the host
     /// makes from inside the route, and none before the route is first set,
     /// since a popup is shown by what the presentation mounts. What bounds them
     /// is how long the route is out: the one call it is running.
     popups: VecDeque<(PopupId, PopupEvent)>,
+}
+
+enum HeldNavigation {
+    Back,
+    Location(String),
+    BackGesture(flui_platform::BackGestureEvent),
 }
 
 /// Input of a window, with the popup of it that reported it or `None` for the window itself: one
@@ -339,62 +343,56 @@ impl WindowRoutes {
     /// was installed are delivered in order.
     pub(crate) fn route_back_requested(&self, mut route: impl FnMut() + 'static) {
         self.back_requested.set(Box::new(move |()| route()));
-        self.deliver_held_backs();
-    }
-
-    fn deliver_held_backs(&self) {
-        while self.back_requested.is_set() {
-            let has_back = {
-                let mut held = self.held.borrow_mut();
-                if held.backs == 0 {
-                    false
-                } else {
-                    held.backs -= 1;
-                    true
-                }
-            };
-            if !has_back {
-                break;
-            }
-            let _ = self.back_requested.call(());
-        }
+        self.deliver_held_navigation();
     }
 
     /// Route platform-shell location traversal requests (browser Forward /
     /// history jumps, ADR-0546); any received before the route was installed
-    /// are delivered in order.
+    /// are delivered in causal FIFO order alongside Back and back-gesture events.
     pub(crate) fn route_location_requested(&self, route: impl FnMut(String) + 'static) {
         self.location_requested.set(Box::new(route));
-        self.deliver_held_locations();
-    }
-
-    fn deliver_held_locations(&self) {
-        while self.location_requested.is_set() {
-            let next = self.held.borrow_mut().locations.pop_front();
-            let Some(loc) = next else {
-                break;
-            };
-            let _ = self.location_requested.call(loc);
-        }
+        self.deliver_held_navigation();
     }
 
     /// Route live predictive-back gesture events (ADR-0547); any received
-    /// before the route was installed are delivered in order.
+    /// before the route was installed are delivered in causal FIFO order
+    /// alongside Back and location requests.
     pub(crate) fn route_back_gesture(
         &self,
         route: impl FnMut(flui_platform::BackGestureEvent) + 'static,
     ) {
         self.back_gesture.set(Box::new(route));
-        self.deliver_held_back_gestures();
+        self.deliver_held_navigation();
     }
 
-    fn deliver_held_back_gestures(&self) {
-        while self.back_gesture.is_set() {
-            let next = self.held.borrow_mut().back_gestures.pop_front();
-            let Some(event) = next else {
-                break;
+    fn deliver_held_navigation(&self) {
+        loop {
+            let next = {
+                let mut held = self.held.borrow_mut();
+                let ready = match held.navigation.front() {
+                    Some(HeldNavigation::Back) => self.back_requested.is_set(),
+                    Some(HeldNavigation::Location(_)) => self.location_requested.is_set(),
+                    Some(HeldNavigation::BackGesture(_)) => self.back_gesture.is_set(),
+                    None => false,
+                };
+                if ready {
+                    held.navigation.pop_front()
+                } else {
+                    None
+                }
             };
-            let _ = self.back_gesture.call(event);
+            match next {
+                Some(HeldNavigation::Back) => {
+                    let _ = self.back_requested.call(());
+                }
+                Some(HeldNavigation::Location(loc)) => {
+                    let _ = self.location_requested.call(loc);
+                }
+                Some(HeldNavigation::BackGesture(event)) => {
+                    let _ = self.back_gesture.call(event);
+                }
+                None => break,
+            }
         }
     }
 
@@ -524,22 +522,31 @@ impl WindowHandler for WindowRoutes {
 
     fn back_requested(&self) {
         contained((), "window back request", || {
-            self.held.borrow_mut().backs += 1;
-            self.deliver_held_backs();
+            self.held
+                .borrow_mut()
+                .navigation
+                .push_back(HeldNavigation::Back);
+            self.deliver_held_navigation();
         });
     }
 
     fn location_requested(&self, location: String) {
         contained((), "window location request", || {
-            self.held.borrow_mut().locations.push_back(location);
-            self.deliver_held_locations();
+            self.held
+                .borrow_mut()
+                .navigation
+                .push_back(HeldNavigation::Location(location));
+            self.deliver_held_navigation();
         });
     }
 
     fn back_gesture(&self, event: flui_platform::BackGestureEvent) {
         contained((), "window back gesture", || {
-            self.held.borrow_mut().back_gestures.push_back(event);
-            self.deliver_held_back_gestures();
+            self.held
+                .borrow_mut()
+                .navigation
+                .push_back(HeldNavigation::BackGesture(event));
+            self.deliver_held_navigation();
         });
     }
 }

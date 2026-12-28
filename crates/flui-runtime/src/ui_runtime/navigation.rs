@@ -355,3 +355,148 @@ impl UiRuntime {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use flui_platform::{BackGestureEdge, BackGestureEvent, WindowExecutionState};
+    use flui_view::__runtime::{BackParticipant, PredictiveBackEvent};
+
+    use super::UiRuntime;
+
+    struct MockBackRoot {
+        accept_start: bool,
+        pop_calls: Cell<u32>,
+        events: RefCell<Vec<PredictiveBackEvent>>,
+    }
+
+    impl MockBackRoot {
+        fn new(accept_start: bool) -> Rc<Self> {
+            Rc::new(Self {
+                accept_start,
+                pop_calls: Cell::new(0),
+                events: RefCell::new(Vec::new()),
+            })
+        }
+    }
+
+    impl BackParticipant for MockBackRoot {
+        fn handles_back(&self) -> bool {
+            true
+        }
+
+        fn pop_back(&self) -> bool {
+            self.pop_calls.set(self.pop_calls.get() + 1);
+            true
+        }
+
+        fn predictive_back(&self, event: PredictiveBackEvent) -> bool {
+            self.events.borrow_mut().push(event);
+            if event == PredictiveBackEvent::Started {
+                self.accept_start
+            } else {
+                true
+            }
+        }
+    }
+
+    #[test]
+    fn handle_back_gesture_binds_to_admitting_back_root_and_cancels_on_window_detach() {
+        let ui_runtime = UiRuntime::for_test();
+        let presentation = ui_runtime.presentation_id();
+        let slot = ui_runtime
+            .presentations
+            .get(presentation)
+            .expect("primary presentation")
+            .url_owner
+            .clone();
+
+        let root_a = MockBackRoot::new(true);
+        let reg_a = slot.register_back_root(root_a.clone() as Rc<dyn BackParticipant>);
+
+        assert!(ui_runtime.handle_back_gesture(
+            presentation,
+            BackGestureEvent::Started {
+                edge: BackGestureEdge::Left,
+                touch_x: 2.0,
+                touch_y: 80.0,
+            },
+        ));
+        // Duplicate Started while active and non-finite progress are rejected at the seam.
+        assert!(!ui_runtime.handle_back_gesture(
+            presentation,
+            BackGestureEvent::Started {
+                edge: BackGestureEdge::Right,
+                touch_x: 398.0,
+                touch_y: 80.0,
+            },
+        ));
+        assert!(!ui_runtime.handle_back_gesture(
+            presentation,
+            BackGestureEvent::Progressed {
+                edge: BackGestureEdge::Left,
+                progress: f32::NAN,
+                touch_x: 40.0,
+                touch_y: 80.0,
+            },
+        ));
+        assert!(ui_runtime.handle_back_gesture(
+            presentation,
+            BackGestureEvent::Progressed {
+                edge: BackGestureEdge::Left,
+                progress: 1.5,
+                touch_x: 120.0,
+                touch_y: 80.0,
+            },
+        ));
+        assert_eq!(
+            *root_a.events.borrow(),
+            vec![
+                PredictiveBackEvent::Started,
+                PredictiveBackEvent::Progressed(1.0),
+            ]
+        );
+
+        // Unmount BackRoot A mid-gesture and register BackRoot B: Committed belongs to A
+        // and must NOT forward to B or fall back to B's `pop_back`.
+        drop(reg_a);
+        let root_b = MockBackRoot::new(true);
+        let _reg_b = slot.register_back_root(root_b.clone() as Rc<dyn BackParticipant>);
+
+        assert!(!ui_runtime.handle_back_gesture(presentation, BackGestureEvent::Committed));
+        assert!(root_b.events.borrow().is_empty());
+        assert_eq!(root_b.pop_calls.get(), 0);
+
+        // Start a fresh gesture on BackRoot B, then detach the window mid-gesture:
+        // the next gesture call cancels B's active predictive back cleanly.
+        assert!(ui_runtime.handle_back_gesture(
+            presentation,
+            BackGestureEvent::Started {
+                edge: BackGestureEdge::Left,
+                touch_x: 4.0,
+                touch_y: 80.0,
+            },
+        ));
+        ui_runtime
+            .presentations
+            .get(presentation)
+            .expect("primary presentation")
+            .window_execution
+            .set(WindowExecutionState::Detached);
+        assert!(!ui_runtime.handle_back_gesture(
+            presentation,
+            BackGestureEvent::Progressed {
+                edge: BackGestureEdge::Left,
+                progress: 0.5,
+                touch_x: 90.0,
+                touch_y: 80.0,
+            },
+        ));
+        assert_eq!(
+            *root_b.events.borrow(),
+            vec![PredictiveBackEvent::Started, PredictiveBackEvent::Cancelled]
+        );
+    }
+}
