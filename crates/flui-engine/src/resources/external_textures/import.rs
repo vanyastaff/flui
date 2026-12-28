@@ -310,14 +310,11 @@ mod dma_buf {
             return Err(SurfaceRefusal::Unsupported);
         };
         // SAFETY: the device has every extension of `DMA_BUF_EXTENSIONS`
-        // enabled, checked by the caller. `fd` is an owned descriptor the producer states is a
-        // DMA-BUF; the driver validates it (`vkGetMemoryFdPropertiesKHR`) and
-        // answers an error for any other file, and the call closes it on every
+        // enabled, checked by the caller. `fd` is a DMA-BUF and the modifier,
+        // stride and offset describe the plane's layout in it, as the caller of
+        // the `unsafe` `DmaBuf::new` vouched; the call closes `fd` on every
         // failure. `hal_descriptor` describes the image created here, one mip
-        // level of one layer, and the modifier, stride and offset are the
-        // producer's statement of the plane's layout: a wrong one reads other
-        // bytes of the same buffer or is refused by the driver, never memory
-        // outside the buffer, whose size the kernel holds.
+        // level of one layer, of the surface's size and format.
         let imported = unsafe {
             hal_device.texture_from_dmabuf_fd(
                 fd,

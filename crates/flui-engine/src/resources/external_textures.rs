@@ -2057,6 +2057,10 @@ mod tests {
     /// one (VA-API, V4L2 or udmabuf), which this host does not have.
     #[cfg(target_os = "linux")]
     #[test]
+    #[expect(
+        unsafe_code,
+        reason = "the test hands the driver a descriptor that is no DMA-BUF on purpose"
+    )]
     fn a_descriptor_that_is_no_dma_buf_is_refused_by_the_device() {
         use flui_layer::{DmaBuf, DmaBufPlane, SurfaceEnd, SurfaceMemory};
         let Some((device, _queue)) = crate::tests::support::try_test_device_and_queue(
@@ -2079,7 +2083,11 @@ mod tests {
                 flui_layer::ExternalSurface::new(
                     (8, 8),
                     format,
-                    SurfaceMemory::DmaBuf(DmaBuf::new(0, planes)),
+                    // SAFETY: none: the null device is no DMA-BUF, so this
+                    // breaks `DmaBuf::new`'s contract on purpose, to check that
+                    // the driver's own check (`vkGetMemoryFdPropertiesKHR`)
+                    // refuses it before anything is read.
+                    SurfaceMemory::DmaBuf(unsafe { DmaBuf::new(0, planes) }),
                 )
                 .ended(move |end| log.lock().push(end)),
             );

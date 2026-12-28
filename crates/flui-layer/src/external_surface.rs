@@ -417,8 +417,27 @@ impl DmaBuf {
     /// The planes of a buffer laid out by the DRM format modifier `modifier`
     /// (`DRM_FORMAT_MOD_LINEAR` is zero), in the order of the surface's
     /// [`SurfaceFormat`].
+    ///
+    /// # Safety
+    ///
+    /// Each plane's `fd` must be a DMA-BUF, and `modifier`, its `offset` and
+    /// its `stride` must describe how the plane lies in that buffer: the
+    /// surface's size and format, laid out from `offset` at `stride` bytes a
+    /// row under `modifier`, must fit in the buffer. The engine hands them to
+    /// the Vulkan driver's DMA-BUF import as they are, whose contract asks for
+    /// exactly this.
+    ///
+    /// Safe code cannot make one:
+    ///
+    /// ```compile_fail,E0133
+    /// let _ = flui_layer::DmaBuf::new(0, Vec::new());
+    /// ```
     #[must_use]
-    pub fn new(modifier: u64, planes: Vec<DmaBufPlane>) -> Self {
+    #[expect(
+        unsafe_code,
+        reason = "the planes reach the Vulkan driver's import unchecked; the caller vouches for them"
+    )]
+    pub unsafe fn new(modifier: u64, planes: Vec<DmaBufPlane>) -> Self {
         Self { modifier, planes }
     }
 
