@@ -12,6 +12,7 @@ mod rich_text;
 mod selection_area;
 mod selection_container;
 mod text;
+mod text_anchor;
 mod toolbar_items;
 mod toolbar_pages;
 
@@ -32,6 +33,7 @@ const PAGES: &[&Page] = &[
     &selection_area::PAGE,
     &selection_container::PAGE,
     &text::PAGE,
+    &text_anchor::PAGE,
     &toolbar_items::PAGE,
     &toolbar_pages::PAGE,
 ];

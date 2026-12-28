@@ -31,8 +31,8 @@ pub struct TextAnchorGeometry {
     /// does.
     pub to_window: Option<Matrix4>,
     /// What the clips above the text leave of the window, in logical pixels: `Rect::ZERO` where
-    /// they leave nothing. A text scrolled out of view keeps its place, and this tells that nothing
-    /// of it shows.
+    /// they leave nothing. A text behind a clip keeps its place, and this tells that nothing of it
+    /// shows.
     pub clip: Rect<f64>,
 }
 
@@ -54,9 +54,10 @@ impl TextAnchorGeometry {
 /// The callback hears a value once the observer is mounted and the place is drawn, and then after
 /// each frame that gave it another: the text was edited, broken into other lines, scrolled or
 /// turned, or a clip above it moved. It hears `None` when the place is no longer drawn: the text
-/// left the tree or the scene, as a row does past the cache of its list, or its lines were cut
-/// before it. A text that is replaced by another with the same anchor in one frame is one report,
-/// with the new place. A frame that leaves the value as it was calls nothing and asks for no frame.
+/// left the tree or the scene, as a row does past the cache of its list and a sliver out of its
+/// viewport, or its lines were cut before it. A text that is replaced by another with the same
+/// anchor in one frame is one report, with the new place. A frame that leaves the value as it was
+/// calls nothing and asks for no frame.
 ///
 /// The callback runs after the frame is painted, with no borrow of the tree held, and may write
 /// signals; what it changes is built in the next frame, one after the frame it read. What has to

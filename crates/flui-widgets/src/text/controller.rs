@@ -509,7 +509,8 @@ impl TextEditingController {
     }
 
     /// The caret with the side of a soft wrap it is painted on.
-    pub(super) fn caret_position(&self) -> TextPosition {
+    #[must_use]
+    pub fn caret_position(&self) -> TextPosition {
         let selection = self.inner.borrow().selection;
         TextPosition::new(selection.caret, selection.affinity)
     }

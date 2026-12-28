@@ -167,8 +167,8 @@ It reads a `LeaderWatch`. The callback runs from the post-frame lane with no bor
 - once after the observer mounts, with the value that stands, though no frame moves it;
 - after each frame that changed the value by more than rounding, the parts included: a range that
   breaks elsewhere inside the same rectangle is a change;
-- with `None` when the range is no longer drawn: the text left the scene, as a row does past its
-  list's cache, or `max_lines` or an ellipsis cut the whole range;
+- with `None` when a place it reported is no longer drawn: the text left the scene, as a row does past
+  its list's cache or a sliver out of its viewport, or `max_lines` or an ellipsis cut the whole range;
 - again after a rebuild that names another anchor, or a change of the claim followed: the observer
   moves its watch in the post-frame lane, once the version that holds the new leader is applied, so a
   text replaced or moved to another parent in one frame is one report and no `None` between.
@@ -177,12 +177,12 @@ It may write signals, and what it changes is built in the next frame. A callback
 the text where it is hears nothing more, and no frame is asked for. One that moves its own text each
 time it hears of a move does not converge, and is reported as any window that never settles; in a
 debug build the report names the line that minted the anchor, which `TextAnchor` keeps there, and not
-the window alone. A mounted text scrolled out of view keeps its geometry, since a paint keeps a
-subtree that holds a leader, and `clip` says that nothing of it shows.
+the window alone. A text behind a clip, as one scrolled out of a `SingleChildScrollView` is, keeps its
+geometry, since a paint keeps a subtree that holds a leader, and `clip` says that nothing of it shows.
 
-A callback that panics is contained as any listener is (ADR-0287): the other observers of the frame
-still hear, the watch already holds the new value, so nothing is told twice, and the first panic is
-resumed once every delivery of the frame has run.
+A callback that panics is contained as that of a `GeometryObserver` is: the frame's post-frame lane
+stops there and resumes the panic, and the reports queued after it run in the next frame, which the
+lane asks for. The observer already holds the new value, so nothing is told twice.
 
 `LeaderGeometry` stays the `Copy` value its readers take. The watch holds the parts beside it, in
 `LeaderWatch::parts()`, and compares both.
@@ -237,7 +237,7 @@ Each row is a test the change that builds the section brings.
 | §4, turned, scaled and clipped texts | rows of `flui-layer`'s `follower_resolution` for each `LeaderPart`, on a leader with parts and on one without, the oracle and the `Hide` test included |
 | §5, delivery | an observer mounted after its text hears once; `None` on a cut range; another anchor; the same rectangle with other fragments; a `Caret` |
 | §5, convergence | a scenario whose callback writes the place to a signal settles; a frame that moves nothing calls nothing; one whose callback moves its own text is reported with the line of its anchor |
-| §5, a callback that panics | with two observers of one anchor and one of another, the others hear in the same frame, the panic leaves the frame once, and the next move is told to all three |
+| §5, a callback that panics | with two observers of one anchor and one of another, the panic leaves the frame once, the others hear in the next frame, and the next move is told to all three |
 | §6, the field's scroll | a scroll inside a field of many lines moves the follower and computes no box |
 | §6, no allocation | `text_measures_its_places_once_per_layout`: a repaint with a range over a thousand lines asks the heap for what one with a caret does |
 | §6, size | the `size_of::<RenderParagraph>()` assertion of `paragraph.rs`, unchanged |

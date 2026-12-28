@@ -14,10 +14,10 @@ use flui_interaction::pointer::{
     MouseRegionTarget, PathClipTarget, PointerTarget, ShaderMaskTarget, TapRegionRegistry,
 };
 use flui_interaction::testing::ScriptedTapRegion;
-use flui_layer::{BackdropGroupKey, LayerLink, LeaderClip};
+use flui_layer::{BackdropGroupKey, LayerLink, LeaderClip, LeaderPart};
 use flui_objects::{
-    ClipSourceToken, DecorationPosition, GatedCustomAction, HitShape, OvalClip, PathClip,
-    RRectClip, RSuperellipseClip, RectClip, RenderAbsorbPointer, RenderAnnotatedRegion,
+    ClipSourceToken, DecorationPosition, GatedCustomAction, HitShape, LinkClaims, OvalClip,
+    PathClip, RRectClip, RSuperellipseClip, RectClip, RenderAbsorbPointer, RenderAnnotatedRegion,
     RenderBackdropFilter, RenderClipOval, RenderClipPath, RenderClipRRect, RenderClipRSuperellipse,
     RenderClipRect, RenderColorFiltered, RenderContentShape, RenderDecoratedBox,
     RenderExcludeSemantics, RenderFollowerLayer, RenderHitSlop, RenderIgnoreBaseline,
@@ -131,6 +131,7 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
     let (first, second) = (LayerLink::new(), LayerLink::new());
     let mint = flui_foundation::IdMint::<flui_foundation::PopupId>::new();
     let popups = [(); 2].map(|()| mint.next().expect("a fresh mint issues"));
+    let names = [LinkClaims::new(), LinkClaims::new()];
     let follower = || RenderFollowerLayer::new(first);
     let (blurred, group) = (
         |sigma| ImageFilter::blur(FilterLength::new(sigma)),
@@ -310,6 +311,24 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
         (
             "RenderFollowerLayer link",
             marks!(RenderFollowerLayer::new, first, second),
+            PAINT,
+        ),
+        (
+            "RenderFollowerLayer claims",
+            marks!(
+                |claims: &LinkClaims| RenderFollowerLayer::of_claims(claims.clone()),
+                &names[0],
+                &names[1]
+            ),
+            PAINT,
+        ),
+        (
+            "RenderFollowerLayer part",
+            marks!(
+                |part| follower().with_leader_part(part),
+                LeaderPart::Whole,
+                LeaderPart::End
+            ),
             PAINT,
         ),
         (
