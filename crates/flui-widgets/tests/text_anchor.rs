@@ -21,10 +21,10 @@ use flui_view::prelude::*;
 use flui_view::{BoxedView, GlobalKey, ViewExt};
 use flui_widgets::{
     Align, AnchoredText, AnimatedBuilder, ColoredBox, CustomScrollView, Directionality,
-    EditableText, FieldLines, LeaderPart, Padding, Positioned, ScrollController, ScrollView,
-    Semantics, SingleChildScrollView, SizedBox, SliverToBoxAdapter, Stack, Text, TextAnchor,
-    TextAnchorGeometry, TextAnchorObserver, TextEditingController, TextFollower, Transform,
-    WidgetsApp,
+    EditableText, FieldLines, LeaderPart, Offstage, Padding, Positioned, RawTextField,
+    ScrollController, ScrollView, Semantics, SingleChildScrollView, SizedBox, SliverToBoxAdapter,
+    Stack, Text, TextAnchor, TextAnchorGeometry, TextAnchorObserver, TextEditingController,
+    TextFollower, Transform, WidgetsApp,
 };
 
 const MARK: Color = Color::rgb(255, 0, 1);
@@ -765,6 +765,7 @@ fn a_panicking_observer_leaves_the_others_reporting() {
         format!("{raised:?}").contains("observer failure"),
         "{raised:?}"
     );
+    assert_eq!(counts(), [2, 1, 1], "the lane stops at the panic");
     panics.set(false);
     t.pump();
     assert_eq!(counts(), [2, 2, 2], "each heard once");
@@ -773,6 +774,109 @@ fn a_panicking_observer_leaves_the_others_reporting() {
     t.pump();
     assert_eq!(counts(), [3, 3, 3], "the next move");
     t.finish_unchecked("a frame of the test raised a panic on purpose");
+}
+
+/// `text` under two observers of `word`: one that panics while `panics` is set, so that the
+/// report of the other is put off to the next frame, and one that records.
+fn beside_a_failing_observer(
+    word: &TextAnchor,
+    panics: &Rc<Cell<bool>>,
+    reports: &Reports,
+    text: BoxedView,
+) -> BoxedView {
+    let panics = Rc::clone(panics);
+    let failing = move |_ctx: &mut EventContext<'_>, _place: Option<TextAnchorGeometry>| {
+        assert!(!panics.get(), "observer failure");
+    };
+    page(vec![
+        TextAnchorObserver::new(word, failing, SizedBox::shrink()).boxed(),
+        TextAnchorObserver::new(word, recording(reports), SizedBox::shrink()).boxed(),
+        text,
+    ])
+}
+
+/// A report that another observer's panic put off runs in a frame that replaces the text: the
+/// observer hears the new place, and not that the old text is gone.
+#[test]
+fn a_report_put_off_into_a_replacement_is_the_new_place_alone() {
+    let word = TextAnchor::new();
+    let (panics, reports) = (Rc::new(Cell::new(false)), Reports::default());
+    let view = |left: f64, replaced: bool| {
+        let text = Text::new(WORDS).anchor(&word, BETA);
+        let text = if replaced {
+            Padding::all(30.0).child(text).boxed()
+        } else {
+            text.boxed()
+        };
+        beside_a_failing_observer(&word, &panics, &reports, at(left, 20.0, text))
+    };
+    let mut t = mount(view(10.0, false));
+    let before = beta(&mut t);
+
+    panics.set(true);
+    let _ = catch(|| show(&mut t, view(20.0, false))).expect_err("the panic leaves the frame");
+    panics.set(false);
+    assert_eq!(reports.borrow().len(), 1, "premise: the report is put off");
+    show(&mut t, view(20.0, true));
+    let after = beta(&mut t);
+    assert_reported(&reports, &[Some(before), Some(after)], "the replacement");
+    t.finish_unchecked("a frame of the test raised a panic on purpose");
+}
+
+/// A text that leaves the scene and comes back to the same place before its reports ran is told
+/// again: whoever took down what stood by it hears that it is there.
+#[test]
+fn a_place_left_and_taken_again_before_its_report_is_told() {
+    let word = TextAnchor::new();
+    let (panics, reports) = (Rc::new(Cell::new(false)), Reports::default());
+    let view = |offstage: bool| {
+        let text = Text::new(WORDS).anchor(&word, BETA);
+        let text = Offstage::new().offstage(offstage).child(text);
+        beside_a_failing_observer(&word, &panics, &reports, at(10.0, 20.0, text))
+    };
+    let mut t = mount(view(false));
+    let place = beta(&mut t);
+
+    panics.set(true);
+    let _ = catch(|| show(&mut t, view(true))).expect_err("the panic leaves the frame");
+    panics.set(false);
+    assert_eq!(reports.borrow().len(), 1, "premise: the report is put off");
+    show(&mut t, view(false));
+    assert_reported(&reports, &[Some(place), Some(place)], "it came back");
+    t.finish_unchecked("a frame of the test raised a panic on purpose");
+}
+
+/// A rebuild that names another anchor is told where that one is, though it marks the same place;
+/// a text replaced by an equal one in its place is no news.
+#[test]
+fn another_anchor_at_the_same_place_is_told() {
+    let anchors = [TextAnchor::new(), TextAnchor::new()];
+    let reports = Reports::default();
+    let view = |observed: usize, wrapped: bool| {
+        let text = Text::new(WORDS)
+            .anchor(&anchors[0], BETA)
+            .anchor(&anchors[1], BETA);
+        let text = if wrapped {
+            Padding::all(0.0).child(text).boxed()
+        } else {
+            text.boxed()
+        };
+        page(vec![
+            TextAnchorObserver::new(&anchors[observed], recording(&reports), SizedBox::shrink())
+                .boxed(),
+            at(10.0, 20.0, text),
+        ])
+    };
+    let mut t = mount(view(0, false));
+    let place = beta(&mut t);
+    show(&mut t, view(0, true));
+    assert_reported(&reports, &[Some(place)], "an equal text");
+    show(&mut t, view(1, true));
+    assert_reported(&reports, &[Some(place), Some(place)], "the other anchor");
+    t.pump();
+    show(&mut t, view(1, true));
+    assert_eq!(reports.borrow().len(), 2, "once");
+    t.finish();
 }
 
 /// A page with the mark of `word` over a focused field, which `anchored` gives its anchor each
@@ -884,5 +988,20 @@ fn a_scroll_inside_a_field_moves_the_follower_of_its_word() {
     controller.set_caret_byte_offset(text.len());
     t.settle();
     assert_eq!(marked(&mut t), None, "above the field's edge");
+    t.finish();
+}
+
+/// An anchor given to a `RawTextField` is in the field it decorates.
+#[test]
+fn a_raw_text_field_anchors_its_text() {
+    let word = TextAnchor::new();
+    let field = RawTextField::new(TextEditingController::with_text(WORDS)).anchor(&word, BETA);
+    let labelled = Semantics::new().label("Field").child(field);
+    let mut t = mount(page(vec![
+        at(10.0, 20.0, SizedBox::width(200.0).child(labelled)),
+        over(mark(&word)),
+    ]));
+    let beta = in_field(&mut t, |field| field.boxes_for_range(6..10)[0].rect);
+    assert_marked(&mut t, beta.bottom_left(), "the word");
     t.finish();
 }

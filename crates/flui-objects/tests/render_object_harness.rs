@@ -268,7 +268,7 @@ use flui_interaction::pointer::{
 };
 use flui_interaction::pointer::{InteractionLane, PathClipTarget};
 use flui_interaction::pointer::{MouseTracker, PointerMotionKind};
-use flui_layer::{LayerLink, LeaderClip};
+use flui_layer::{Layer, LayerLink, LeaderClip};
 use flui_objects::TrackSize;
 use flui_objects::*;
 use flui_painting::{Alignment, BoxFit, BoxShape, ImagePlacement};
@@ -9436,6 +9436,36 @@ fn harness_follower_layer_hit_tests_where_its_offset_content_paints() {
     assert_eq!(run.hit_first(35.0, 5.0), Some(run.id("follower_child")));
     assert_eq!(run.hit_first(15.0, 5.0), None);
 }
+/// A mounted follower of a name takes the link of the newest leader that claims it: a claim that is
+/// made or dropped marks it for paint, with no change of its configuration.
+///
+/// Fails where the claims do not mark the follower, or an older claim does not come back.
+fn harness_follower_layer_follows_the_newest_claim() {
+    let claims = LinkClaims::new();
+    let mut run = RenderTester::mount(box_node(Mounted::new(RenderFollowerLayer::of_claims(
+        claims.clone(),
+    ))))
+    .with_size(Size::new(300.0, 300.0))
+    .run_frame();
+    let mut followed = || {
+        run.pump();
+        let tree = run.layer_tree().expect("the follower is painted");
+        tree.iter().find_map(|(_, node)| match node.layer() {
+            Layer::Follower(follower) => Some(follower.link()),
+            _ => None,
+        })
+    };
+    let vacant = followed();
+    let older = claims.claim();
+    assert_eq!(followed(), Some(older.link()));
+    let newer = claims.claim();
+    assert_eq!(followed(), Some(newer.link()));
+    drop(newer);
+    assert_eq!(followed(), Some(older.link()), "the older stands");
+    drop(older);
+    assert_eq!(followed(), vacant, "nothing claims the name");
+}
+
 /// Under `LeaderClip::Hide` a follower whose leader is scrolled out of the
 /// clip around it takes no hit, and takes hits again once the leader is
 /// back inside; `Escape` keeps it wherever the leader is.
@@ -19045,6 +19075,10 @@ fn family_layer_links() {
             (
                 "follower_layer_hit_tests_under_a_scaled_leader",
                 harness_follower_layer_hit_tests_under_a_scaled_leader,
+            ),
+            (
+                "follower_layer_follows_the_newest_claim",
+                harness_follower_layer_follows_the_newest_claim,
             ),
             (
                 "follower_layer_hides_with_a_clipped_leader",

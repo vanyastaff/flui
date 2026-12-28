@@ -150,7 +150,8 @@ impl UiRuntime {
             Some(retry) => into.deadline(reason, window, retry),
             None => into.next_frame(reason, window),
         }
-        // A ticker asks for its frames itself.
+        // A ticker asks for its frames itself. For another reason the site is what first asked for
+        // a frame since the last one, which may serve more than this reason.
         if reason != UnsettledReason::Ticker
             && let Some(presentation) = presentation
         {

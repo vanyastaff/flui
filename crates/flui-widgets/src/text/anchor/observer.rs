@@ -154,8 +154,13 @@ struct Observation {
     watch: RefCell<Option<(LeaderWatch, Subscription)>>,
     /// Whether [`Self::catch_up`] waits in the post-frame lane.
     queued: Cell<bool>,
-    /// The value last given to the callback, `None` before the first.
-    told: RefCell<Option<TextAnchorGeometry>>,
+    /// The value last given to the callback, `None` before the first, and the absences
+    /// ([`LeaderWatch::absence_epoch`]) of the watch it was read from: a place left and taken again
+    /// before its report ran is told.
+    told: RefCell<(Option<TextAnchorGeometry>, u64)>,
+    /// Whether the view names another anchor than the one `told` is of, whose place is told
+    /// though it is the same.
+    renamed: Cell<bool>,
 }
 
 impl Observation {
@@ -176,7 +181,8 @@ impl Observation {
             anchor: RefCell::new(Self::hold(observation, &view.anchor)),
             watch: RefCell::new(None),
             queued: Cell::new(false),
-            told: RefCell::new(None),
+            told: RefCell::new((None, 0)),
+            renamed: Cell::new(false),
         });
         observation.queue();
         Some(observation)
@@ -208,9 +214,9 @@ impl Observation {
         });
         if let Err(error) = scheduled {
             self.queued.set(false);
-            tracing::warn!(
+            tracing::debug!(
                 ?error,
-                "TextAnchorObserver: the post-frame lane is closed; the place is not reported",
+                "TextAnchorObserver: its window closes; the place is not reported",
             );
         }
     }
@@ -224,27 +230,46 @@ impl Observation {
             let observation = Rc::downgrade(self);
             let listening = watch.listen(Rc::new(move || {
                 if let Some(observation) = observation.upgrade() {
-                    observation.report();
+                    observation.report_followed();
                 }
             }));
+            self.told.borrow_mut().1 = watch.absence_epoch();
             let replaced = self.watch.replace(Some((watch, listening)));
             drop(replaced);
         }
         self.report();
     }
 
-    /// Gives the callback the place in the scene last applied, unless it is the one it was given
-    /// last.
-    fn report(&self) {
-        let mut place = self
-            .watch
-            .borrow()
-            .as_ref()
-            .and_then(|(watch, _)| TextAnchorGeometry::read(watch));
-        if *self.told.borrow() == place {
-            return;
+    /// Reports what the watch heard, unless the anchor follows another leader by now, as after a
+    /// frame that replaced the text while this report was put off: the read queued for that change
+    /// moves the watch and reports.
+    fn report_followed(&self) {
+        let followed = self.anchor.borrow().0.claims.followed();
+        let watched = self.watch.borrow().as_ref().map(|(watch, _)| watch.link());
+        if watched == Some(followed) {
+            self.report();
         }
-        self.told.borrow_mut().clone_from(&place);
+    }
+
+    /// Gives the callback the place in the scene last applied. One equal to the last told is told
+    /// again only if the text left the scene in between, or the view names another anchor since.
+    fn report(&self) {
+        let (mut place, absences) = {
+            let watch = self.watch.borrow();
+            watch.as_ref().map_or((None, 0), |(watch, _)| {
+                (TextAnchorGeometry::read(watch), watch.absence_epoch())
+            })
+        };
+        let renamed = self.renamed.take();
+        {
+            let mut told = self.told.borrow_mut();
+            let anew = place.is_some() && (renamed || told.1 != absences);
+            let same = told.0 == place;
+            *told = (place.clone(), absences);
+            if same && !anew {
+                return;
+            }
+        }
         let site = self.anchor.borrow().0.site;
         commit(&self.on_change, |on_change, outbox| {
             let on_change = Rc::clone(on_change);
@@ -282,6 +307,7 @@ impl ViewState<TextAnchorObserver> for TextAnchorObserverState {
         if renamed {
             let held = Observation::hold(&Rc::downgrade(observation), &new_view.anchor);
             let replaced = observation.anchor.replace(held);
+            observation.renamed.set(true);
             drop(replaced);
             observation.queue();
         }

@@ -1087,7 +1087,9 @@ impl PostFrameHandle {
     /// Runs `callback`, and notes `site` as what asked for this handle's presentation's next
     /// frame where `callback` asked for it and nothing had before: an application that never
     /// settles is then told whose report asks for each frame
-    /// ([`PresentationFrameScope::frame_asked_by`]). A build that keeps no sites notes nothing.
+    /// ([`PresentationFrameScope::frame_asked_by`]). The presentation is the one the callback belongs
+    /// to, also where it writes what another of the scheduler's presentations builds from. A build that
+    /// keeps no sites notes nothing.
     pub fn asking_for<R>(&self, site: CreationSite, callback: impl FnOnce() -> R) -> R {
         if !CreationSite::KEPT {
             return callback();

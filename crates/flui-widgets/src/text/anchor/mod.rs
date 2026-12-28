@@ -27,7 +27,7 @@ use flui_view::StatefulView;
 ///
 /// Where two mounted texts hold one anchor, as the two sides of a cross-fade do, the one it was
 /// given to last is followed, and the other again once that one goes. An anchor in no text has no
-/// place: its followers are hidden and its observers hear `None`.
+/// place: its followers are hidden, and its observers hear `None` where they had heard of one.
 ///
 /// ```rust
 /// use flui_painting::styling::Color;

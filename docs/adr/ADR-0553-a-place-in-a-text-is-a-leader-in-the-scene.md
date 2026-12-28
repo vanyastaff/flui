@@ -169,9 +169,10 @@ It reads a `LeaderWatch`. The callback runs from the post-frame lane with no bor
   breaks elsewhere inside the same rectangle is a change;
 - with `None` when a place it reported is no longer drawn: the text left the scene, as a row does past
   its list's cache or a sliver out of its viewport, or `max_lines` or an ellipsis cut the whole range;
-- again after a rebuild that names another anchor, or a change of the claim followed: the observer
-  moves its watch in the post-frame lane, once the version that holds the new leader is applied, so a
-  text replaced or moved to another parent in one frame is one report and no `None` between.
+- again after a rebuild that names another anchor which has a place, the same place included, or after a
+  change of the claim followed: the observer moves its watch in the post-frame lane, once the version
+  that holds the new leader is applied, so a text replaced or moved to another parent in one frame is
+  one report and no `None` between.
 
 It may write signals, and what it changes is built in the next frame. A callback whose write leaves
 the text where it is hears nothing more, and no frame is asked for. One that moves its own text each
@@ -233,7 +234,7 @@ Each row is a test the change that builds the section brings.
 | §2, clamping, graphemes and ellipses | `paragraph_places_a_range_on_its_graphemes`, `paragraph_publishes_what_its_box_shows_of_a_range` |
 | §2, a field's text | the controller's own caret anchored while an input method composes, and a range in an obscured field, stand where the field draws them |
 | §3, ends and fragments | a wrapped range; an Arabic range with a number; a Latin range with a Hebrew tail; a `Caret` in Arabic text; for each the drawn glyphs against the parts, and a marker at `End` that covers none of them |
-| §4, no build | `Frame::report` of a scroll and of a new alignment: no element above the text's own is built |
+| §4, no build | `Frame::report` of a scroll: no element is built; a new alignment, a scale and a scroll each move the follower in their own frame |
 | §4, turned, scaled and clipped texts | rows of `flui-layer`'s `follower_resolution` for each `LeaderPart`, on a leader with parts and on one without, the oracle and the `Hide` test included |
 | §5, delivery | an observer mounted after its text hears once; `None` on a cut range; another anchor; the same rectangle with other fragments; a `Caret` |
 | §5, convergence | a scenario whose callback writes the place to a signal settles; a frame that moves nothing calls nothing; one whose callback moves its own text is reported with the line of its anchor |

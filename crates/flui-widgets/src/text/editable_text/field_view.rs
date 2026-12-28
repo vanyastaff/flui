@@ -218,7 +218,7 @@ pub(super) fn build_field_view(
     let (text, caret, selection) = if appearance.obscure_text {
         // Caret, both selection ends and the anchored places mapped in the one walk the mask
         // needs anyway, and by the one rule (see `obscure`).
-        let mut offsets = vec![
+        let mut offsets: SmallVec<[usize; 8]> = smallvec::smallvec![
             controller.caret_byte_offset(),
             source_selection.start,
             source_selection.end,
