@@ -58,13 +58,14 @@ impl FramePainter {
     }
 
     /// The device region a layer or an offscreen result composites over:
-    /// `local_bounds` mapped through the current transform, cut by the clip
+    /// `local_bounds`, fitted to the grid as the clip of [`Self::composite_clip`] is
+    /// (ADR-0425 §4), mapped through the current transform, cut by the clip
     /// bounds (the viewport, every ancestor scissor and a partial frame's
     /// damage scissor).
     fn composite_region(&mut self, local_bounds: Option<Rect<f64>>) -> Rect<f64> {
         let clip = self.clip_bounds();
         let ctm = self.state.current_transform_matrix();
-        match local_bounds {
+        match local_bounds.map(|bounds| self.state.fit_rect_bounds(bounds)) {
             Some(bounds) if !is_projective(&ctm) => ctm
                 .transform_rect(&bounds)
                 .intersect(&clip)
@@ -79,7 +80,7 @@ impl FramePainter {
     fn composite_clip(&mut self, local_bounds: Option<Rect<f64>>) -> Option<GroupClip> {
         let mut chain = self.state.clip_chain();
         if let Some(bounds) = local_bounds {
-            let result = ValidatedClip::rect(bounds)
+            let result = ValidatedClip::rect(self.state.fit_rect_bounds(bounds))
                 .map_err(RecordError::Geometry)
                 .and_then(|shape| {
                     ValidatedAffine::try_new(glam::DMat4::from_cols_array(

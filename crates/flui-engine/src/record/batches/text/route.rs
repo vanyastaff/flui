@@ -52,9 +52,14 @@ impl GlyphRoute {
 
 /// The device grid of a frame at rest up to whole-pixel carriage and
 /// uniformly scaled by `scale`, a paragraph's top-left landing on
-/// `whole + offset` device pixels: `whole` the frame's whole pixels,
-/// `offset` the rest frame's fraction plus the scaled position, the same
-/// bits in every frame of a carried translation (ADR-0425 §3).
+/// `whole + offset` device pixels.
+///
+/// Along the lines `whole` holds the frame's whole pixels and `offset` the
+/// rest frame's fraction plus the scaled position, the same bits in every
+/// frame of a carried translation (ADR-0425 §3), which a glyph's quarter-pixel
+/// bin is taken from. Across them the paragraph's top is an edge, fitted to
+/// the boundary a box at the same coordinate starts on (ADR-0425 §4), so
+/// `whole` holds all of it and `offset` nothing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct DeviceGrid {
     pub(super) scale: f32,
@@ -89,11 +94,12 @@ impl ParagraphRoute {
             let [sx, sy] = frame.scale();
             let uniform = (sx - sy).abs() <= 1e-4 * sx.max(1.0);
             uniform.then(|| {
-                let [fraction_x, fraction_y] = frame.fraction();
+                let [whole_x, _] = frame.whole();
+                let [fraction_x, _] = frame.fraction();
                 DeviceGrid {
                     scale: sx as f32,
-                    whole: <(f64, f64)>::from(frame.whole()),
-                    offset: (sx * position.x + fraction_x, sy * position.y + fraction_y),
+                    whole: (whole_x, frame.fit(1, position.y)),
+                    offset: (sx * position.x + fraction_x, 0.0),
                 }
             })
         });
@@ -155,4 +161,42 @@ pub(crate) fn field_quad_bounds(
         pixel_right.saturating_sub(pixel_left),
         pixel_bottom.saturating_sub(pixel_top),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::geometry::{Offset, Point, Rect};
+
+    use super::ParagraphRoute;
+    use crate::record::state_stack::GpuStateStack;
+
+    /// A paragraph starts on the device row a box at its coordinate starts on, at fractional
+    /// origins, one within the reach below a half and one far from the origin among them, so a
+    /// label never leaves the button it is centred in by a pixel.
+    ///
+    /// Red-check: leave the scaled position in `DeviceGrid::offset`, whose floor the glyphs
+    /// take, and the paragraph starts a row above the box from a half up.
+    #[test]
+    fn a_paragraph_top_and_a_rect_edge_share_a_row() {
+        for ratio in [1.0, 1.25, 1.5, 2.0] {
+            for origin in [0.3, 0.5, 0.75, 0.5 - 1.0 / 1024.0, 40_000.25, -7.4] {
+                for top in [0.0, 1.1, 5.2, 7.5] {
+                    let mut state = GpuStateStack::new();
+                    state.scale(ratio as f32, ratio as f32);
+                    state.translate(Offset::new(origin / ratio, origin / ratio));
+                    let grid = ParagraphRoute::of(&state, Point::new(3.0, top))
+                        .device_grid()
+                        .expect("a uniform scale at rest has a grid");
+                    let fitted = state
+                        .fit_edges(Rect::from_xywh(3.0, top, 20.0, 20.0))
+                        .expect("a box wider than a pixel fits");
+                    assert_eq!(
+                        (grid.whole.1, grid.offset.1),
+                        (fitted.device().top(), 0.0),
+                        "ratio {ratio}, origin {origin}, top {top}"
+                    );
+                }
+            }
+        }
+    }
 }

@@ -108,6 +108,54 @@ fn fitted_corners(fitted: &crate::record::state_stack::Fitted) -> [Point<f64>; 4
     ]
 }
 
+/// The rectangles a stroke of `rect` lies between: `rect` moved out and in by half of `width`.
+fn stroke_edges(rect: Rect<f64>, width: f64) -> (Rect<f64>, Rect<f64>) {
+    let half = width * 0.5;
+    let moved = |by: f64| {
+        Rect::from_ltrb(
+            rect.left() - by,
+            rect.top() - by,
+            rect.right() + by,
+            rect.bottom() + by,
+        )
+    };
+    (moved(half), moved(-half))
+}
+
+/// The rectangle and the width a dashed or bevelled stroke of `rect` is drawn with, so that both
+/// edges of its ink lie on the grid (ADR-0425 §4). `None` where the ink is not placed on the grid,
+/// and where the two edges fit to sides of different widths, which one stroke cannot draw: the
+/// stroke then stays between pixels.
+fn fitted_stroke(state: &GpuStateStack, rect: Rect<f64>, width: f64) -> Option<(Rect<f64>, f64)> {
+    if !(width > 0.0 && rect.width() > width && rect.height() > width) {
+        return None;
+    }
+    let (outer, inner) = stroke_edges(rect, width);
+    let (outer, inner) = state.fit_ring(outer, inner).ok()?;
+    let (outer, inner) = (outer.local(), inner.local());
+    let sides = [
+        inner.left() - outer.left(),
+        inner.top() - outer.top(),
+        outer.right() - inner.right(),
+        outer.bottom() - inner.bottom(),
+    ];
+    let [side, ..] = sides;
+    // Mapped back from whole device pixels, equal sides differ in their last bits.
+    let alike = sides
+        .iter()
+        .all(|other| (other - side).abs() <= side * 1e-6);
+    alike.then(|| {
+        let half = side * 0.5;
+        let centre = Rect::from_ltrb(
+            outer.left() + half,
+            outer.top() + half,
+            outer.right() - half,
+            outer.bottom() - half,
+        );
+        (centre, side)
+    })
+}
+
 /// The ink of a stroke of `rect` as two shapes, the ring a fill of their
 /// difference covers: the rectangle moved out and in by half the width, the
 /// outer corners rounded by half the width under a round join (ADR-0425 §4).
@@ -127,21 +175,9 @@ fn rect_stroke_ink(rect: Rect<f64>, paint: &Paint) -> Result<(RRect, RRect), Not
     {
         return Err(NotSnapped::Shape);
     }
-    let half = width * 0.5;
-    let outer_rect = Rect::from_ltrb(
-        rect.left() - half,
-        rect.top() - half,
-        rect.right() + half,
-        rect.bottom() + half,
-    );
-    let inner_rect = Rect::from_ltrb(
-        rect.left() + half,
-        rect.top() + half,
-        rect.right() - half,
-        rect.bottom() - half,
-    );
+    let (outer_rect, inner_rect) = stroke_edges(rect, width);
     let outer = if paint.stroke_join == flui_painting::paint::StrokeJoin::Round {
-        RRect::from_rect_circular(outer_rect, half)
+        RRect::from_rect_circular(outer_rect, width * 0.5)
     } else {
         RRect::from_rect(outer_rect)
     };
@@ -310,8 +346,9 @@ impl DrawBatcher {
         } else {
             // A stroke's ink is a ring: one instance, or its path where both its
             // edges go through the grid (ADR-0425 §4) and its sides are whole
-            // pixels. A dash, a bevel, a stroke wider than its rectangle, and
-            // a ring between pixels are the stroke of the rectangle's path, which
+            // pixels. A dash and a bevel are the stroke of the rectangle whose ink lies on
+            // the grid. A stroke wider than its rectangle and
+            // a ring between pixels are the stroke of the rectangle's own path, which
             // knows how wide it is where that is less than a pixel.
             if let Ok((outer, inner)) = rect_stroke_ink(rect, paint) {
                 let placed = state.fit_ring(outer.rect, inner.rect);
@@ -322,6 +359,15 @@ impl DrawBatcher {
                     self.draw_ring_path(target, state, (outer, inner), placed, paint);
                     return;
                 }
+            }
+            if let Some((centre, width)) = fitted_stroke(state, rect, paint.stroke_width) {
+                let path = flui_painting::paint::Path::rectangle(centre);
+                let paint = Paint {
+                    stroke_width: width,
+                    ..paint.clone()
+                };
+                self.draw_path(target, state, &path, &paint);
+                return;
             }
             let path = flui_painting::paint::Path::rectangle(rect);
             self.draw_path(target, state, &path, paint);

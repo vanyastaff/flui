@@ -617,9 +617,11 @@ impl DrawBatcher {
 
         let fitted = match side {
             BoxShadowSide::Outer => Self::fit_shadow_rrect(&silhouette),
-            // The canvas records it with the corners it has, some of them longer than a side
-            // (`BoxShadowSide::Inset`).
-            BoxShadowSide::Inset { .. } => silhouette.is_finite().then_some(silhouette),
+            // Cut where the fill of its box ends (ADR-0425 §4). The canvas records it with the
+            // corners it has, some of them longer than a side (`BoxShadowSide::Inset`).
+            BoxShadowSide::Inset { .. } => silhouette
+                .is_finite()
+                .then(|| state.fit_rrect_bounds(silhouette)),
         };
         let Some(fitted) = fitted else {
             return;
