@@ -86,6 +86,17 @@ macro_rules! dry_boxes {
     }};
 }
 
+/// How assistive technology reads a paragraph.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// Nothing is published for it: it says nothing and holds nothing that is read by itself.
+    Nothing,
+    /// One label.
+    Label,
+    /// Regions of its own among the nodes of its inline children.
+    Regions,
+}
+
 /// Render object that lays out and paints a styled text span.
 #[derive(Debug)]
 pub struct RenderParagraph {
@@ -417,16 +428,17 @@ impl RenderParagraph {
     /// authored text, cut where a link or an overridden span starts or ends and after an inline
     /// child, so each region holds its own, and around each placeholder, which is a run of its
     /// own. `None` for text that is not selectable,
-    /// not laid out, or whose words are silenced whole: such text publishes nothing, and the
-    /// inline children in it are read all the same. A text of inline children alone has no words
+    /// not laid out, or whose words are silenced whole: such text publishes no run, and the links and
+    /// inline children in it are read all the same. A text of placeholders alone has no words
     /// to silence.
     fn selectable_runs(&self) -> Option<TextContent> {
         self.interaction().selectable.as_ref()?;
         let span = self.painter.text()?;
-        if span.semantics_text_is_empty() && (!self.embeds_children() || self.has_words()) {
+        let is_silenced = span.semantics_text_is_empty() && self.has_words();
+        if is_silenced || self.reading() == Reading::Nothing {
             return None;
         }
-        let mut cuts = if self.reads_by_regions() {
+        let mut cuts = if self.reading() == Reading::Regions {
             self.interaction().runs.region_edges()
         } else {
             Vec::new()
@@ -442,19 +454,34 @@ impl RenderParagraph {
         self.semantics_text_content(&self.plain_text(), &cuts)
     }
 
-    /// Whether the text is read through regions of its own instead of one
-    /// label: when it routes links, when it embeds inline children, which are read among them, or
-    /// when it is selectable and a span's
+    /// How assistive technology reads the text: what the configuration, the regions and the runs
+    /// it publishes each go by.
+    ///
+    /// It is read through regions of its own instead of one label when it routes links, when it
+    /// embeds inline children, which are read among them, or when it is selectable and a span's
     /// accessibility override reads part of it differently from its glyphs
-    /// (ADR-0282, and its amendment for overrides; ADR-0452 §6).
+    /// (ADR-0282, and its amendment for overrides; ADR-0452 §6). A link and a child are read also
+    /// where the text says nothing.
     ///
     /// It reads the spans and not the layout: a text whose one child an ellipsis hides at some
     /// width keeps its regions, and the nodes assistive technology is on.
-    fn reads_by_regions(&self) -> bool {
-        self.routes_links()
-            || self.embeds_children()
-            || (self.interaction().selectable.is_some()
-                && self.interaction().runs.override_count() > 0)
+    fn reading(&self) -> Reading {
+        let is_overridden = || {
+            self.interaction().selectable.is_some() && self.interaction().runs.override_count() > 0
+        };
+        if self.routes_links() || self.embeds_children() {
+            Reading::Regions
+        } else if self
+            .painter
+            .text()
+            .is_none_or(InlineSpan::semantics_text_is_empty)
+        {
+            Reading::Nothing
+        } else if is_overridden() {
+            Reading::Regions
+        } else {
+            Reading::Label
+        }
     }
 
     /// Whether a span of the text leaves its box to a child.
@@ -1312,7 +1339,7 @@ impl RenderBox for RenderParagraph {
     /// each region holds the paragraph's runs in its bytes, and each span
     /// whose accessibility override replaces its text is a region too.
     fn semantics_regions(&self, size: Size) -> SemanticsRegions {
-        if !self.reads_by_regions() || !self.painter.has_layout() {
+        if self.reading() != Reading::Regions || !self.painter.has_layout() {
             return SemanticsRegions::default();
         }
         let run_ranges: Vec<std::ops::Range<usize>> =
@@ -1354,18 +1381,14 @@ impl RenderBox for RenderParagraph {
     /// setter's doc comment), which would otherwise publish an empty,
     /// unlabelled node for every text-less paragraph in the tree.
     fn describe_semantics_configuration(&self, config: &mut SemanticsConfiguration) {
-        let Some(span) = self.painter.text() else {
-            return;
-        };
-        let text = span.to_semantics_text();
-        if text.is_empty() && !self.embeds_children() {
-            return;
-        }
-        if self.reads_by_regions() {
-            config.set_semantics_boundary(true);
-            config.set_explicit_child_nodes(true);
-        } else {
-            config.set_label(text);
+        let reading = self.reading();
+        match (reading, self.painter.text()) {
+            (Reading::Label, Some(span)) => config.set_label(span.to_semantics_text()),
+            (Reading::Regions, _) => {
+                config.set_semantics_boundary(true);
+                config.set_explicit_child_nodes(true);
+            }
+            _ => return,
         }
         // Selectable text is a nested merger with its runs: a node of its own
         // inside any merge, read and selected by character (ADR-0214). Its
@@ -1377,7 +1400,7 @@ impl RenderBox for RenderParagraph {
             config.add_anchor(anchor.clone());
             config.set_semantics_boundary(true);
             if let Some(content) = self.selectable_runs() {
-                if self.reads_by_regions() {
+                if reading == Reading::Regions {
                     // Kept out of an outer merge without merging its link
                     // regions into it (ADR-0282).
                     config.set_merge_boundary(true);
