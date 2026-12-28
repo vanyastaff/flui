@@ -603,5 +603,5 @@ pub(crate) fn leaders_that_differ_in_one_input_are_unequal() {
         assert_ne!(bare, other);
     }
     assert_ne!(ranged, bare);
-    assert_ne!(ranged, bare.clone().with_parts(ending(6.0)));
+    assert_ne!(ranged, bare.with_parts(ending(6.0)));
 }
