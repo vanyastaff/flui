@@ -277,11 +277,10 @@ impl<R: Routable> Router<R> {
         })
     }
 
-    /// Open on the stack `restore` holds, bottom to top, in place of the
-    /// floor's: the one [`RouterHandle::stack`] read when the application last
-    /// ran, so Back leads through the same pages it did then, with the stacks of
-    /// the branches not shown, which [`RouterHandle::parked`] read. An empty one
-    /// changes nothing.
+    /// Open on what `restore` holds, in place of the floor's stack: what
+    /// [`RouterHandle::save`] read when the application last ran, so Back leads
+    /// through the same pages it did then, and the branches not shown come back
+    /// with their stacks. An empty stack changes nothing.
     ///
     /// Every route becomes a page, bottom to top, without a transition; the
     /// top is the location the router opens at.
@@ -731,12 +730,12 @@ impl<R: Routable> RouterState<R> {
             return;
         }
         let mut opened: Vec<OpenedEntry<R>> = Vec::with_capacity(routes.0.len());
-        for OpeningRoute { route, at } in std::mem::take(&mut routes.0) {
+        for OpeningRoute { route, at, starts } in std::mem::take(&mut routes.0) {
             let below = self.shared.top_entry();
             let mut started = StartedRuns::new();
             let runs = self
                 .shared
-                .runs_for(&route, below.as_ref(), &[], &mut started);
+                .runs_for(&route, below.as_ref(), &[], starts, &mut started);
             let entry = RouterEntry {
                 key: self.shared.keys.entry(),
                 route: Rc::new(route),

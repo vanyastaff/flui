@@ -17,18 +17,18 @@ use std::time::Duration;
 use flui_foundation::geometry::{EdgeInsets, Offset, Point};
 use flui_interaction::focus::FocusNode;
 use flui_interaction::pointer::HitTestBehavior;
-use flui_objects::RenderEditable;
+use flui_objects::{MainAxisSize, RenderEditable};
 use flui_painting::Alignment;
 use flui_painting::typography::TextStyle;
 use flui_platform::TargetPlatform;
 use flui_platform::text::store::{EditCommand, PressTarget, SelectionUi, TextStore, TextStoreRead};
 use flui_testing::replay::PointerScript;
-use flui_view::ViewExt;
+use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
     ClipRect, Column, ContactAdmission, DragSlot, EditableText, GestureDetector,
-    LongPressSelection, Offstage, OverflowBox, Padding, Positioned, RawTextField, ScrollController,
-    ScrollView, Scrollbar, SingleChildScrollView, SizedBox, Stack, TextEditingController,
-    WidgetsApp,
+    LongPressSelection, Offstage, OverflowBox, Padding, PlaceholderContent, PlaceholderHandle,
+    Positioned, RawTextField, Row, ScrollController, ScrollView, Scrollbar, SingleChildScrollView,
+    SizedBox, Stack, TextEditingController, WidgetsApp,
 };
 
 use crate::common::harness::{Harness, mount_with_selection_ui_on};
@@ -257,6 +257,47 @@ pub(crate) fn a_control_over_the_field_keeps_its_press() {
     harness.dispatch_pointer_up(150.0, 10.0);
     harness.pump_for(Duration::from_millis(500));
     assert_eq!(taps.get(), 1, "the button took its tap");
+}
+
+/// A chip among the field's words keeps a press its button takes, and leaves the field one on its
+/// label.
+///
+/// Fails with the store answering for the editable alone: UIKit's gesture would begin on the
+/// button.
+pub(crate) fn a_button_of_a_chip_in_the_field_keeps_its_press() {
+    struct Chip;
+    impl PlaceholderContent for Chip {
+        fn build(&self, _placeholder: PlaceholderHandle) -> BoxedView {
+            let button = GestureDetector::new()
+                .behavior(HitTestBehavior::Opaque)
+                .on_tap(|_ctx| {})
+                .child(SizedBox::new(20.0, 10.0));
+            Row::new((SizedBox::new(20.0, 10.0), button))
+                .main_axis_size(MainAxisSize::Min)
+                .boxed()
+        }
+    }
+
+    let controller = TextEditingController::new();
+    controller.insert_placeholder(Chip).expect("an id is left");
+    let node = FocusNode::with_debug_label("field with a chip");
+    let page = SizedBox::new(200.0, 40.0).child(EditableText::new(controller, Rc::clone(&node)));
+    let mut harness =
+        mount_with_selection_ui_on(page.boxed(), TargetPlatform::iOS, SelectionUi::Platform);
+    let _ = node.request_focus();
+    harness.tick();
+    let store = harness
+        .active_text_store()
+        .expect("the focused field's store is served");
+    // On the chip, which stands on the baseline of the first line.
+    let y = 8.0;
+    for (x, target) in [
+        (10.0, PressTarget::Field),
+        (30.0, PressTarget::Other),
+        (100.0, PressTarget::Field),
+    ] {
+        assert_eq!(press_target_at(&store, Point::new(x, y)), target, "at {x}");
+    }
 }
 
 /// A press the field's own ancestors would take keeps it: a scrollbar's thumb

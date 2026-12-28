@@ -759,6 +759,11 @@ impl TextureInstance {
         self
     }
 
+    /// Whether a side of the quad leaves parts of pixels uncovered.
+    pub(crate) const fn has_smooth_sides(&self) -> bool {
+        TexelRead::has_smooth_sides(self.clip_and_read[1])
+    }
+
     pub(crate) fn corners(&self) -> [[f32; 2]; 4] {
         let [ox, oy, xx, xy] = self.origin_and_x;
         let [yx, yy] = self.axis_y;

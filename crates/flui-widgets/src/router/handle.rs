@@ -7,7 +7,7 @@ use flui_foundation::{Listenable, ListenerCallback, ListenerObserver, Subscripti
 use flui_view::navigation::{RouteParseError, RoutePath};
 
 use super::recheck::Recheck;
-use super::restore::ParkedRun;
+use super::restore::Restore;
 use super::routable::Routable;
 use super::stack_core::StackCore;
 use crate::navigator::awaited_result::awaited;
@@ -317,9 +317,8 @@ impl<R: Routable> RouterHandle<R> {
         self.core.current()
     }
 
-    /// The route stack, bottom to top, as every committed edit left it: what
-    /// an application saves to reopen with
-    /// [`Router::restore`](super::Router::restore).
+    /// The route stack, bottom to top, as every committed edit left it. What an
+    /// application saves to reopen with is [`save`](Self::save).
     ///
     /// Popups are not on it: they belong to the page beneath them. The routes
     /// are cloned after the router's stack is released, so a route's `Clone`
@@ -329,19 +328,17 @@ impl<R: Routable> RouterHandle<R> {
         self.core.stack()
     }
 
-    /// The stacks of the branches that a `#[nest("…", branches)]` run of
-    /// [`stack`](Self::stack) does not show, each with those parked inside it:
-    /// what an application saves beside the stack, to reopen with
-    /// [`Restore::park`](super::Restore::park).
+    /// Everything the router opened anew needs to stand as it does now: the
+    /// [`stack`](Self::stack), where in it a run starts that the routes alone do
+    /// not show, and the stacks of the branches that a `#[nest("…", branches)]`
+    /// run of it does not show. [`Router::restore`](super::Router::restore)
+    /// takes it as it is; an application that reopens in another process writes
+    /// the three down in a form of its own ([`Restore`]).
     ///
-    /// A handle of a run answers for the branched runs inside it, by their place
-    /// in its own stack.
-    ///
-    /// Two runs that a page dismissed from between them left side by side reopen
-    /// as one, and what is parked in the upper of them is refused then.
+    /// A handle of a run answers for its own stack and the runs inside it.
     #[must_use]
-    pub fn parked(&self) -> Vec<ParkedRun<R>> {
-        self.core.parked()
+    pub fn save(&self) -> Restore<R> {
+        self.core.save()
     }
 
     /// Subscribe `ctx` to rebuild whenever this router's stack commits a

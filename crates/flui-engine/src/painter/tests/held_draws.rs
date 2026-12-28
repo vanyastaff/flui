@@ -667,6 +667,13 @@ fn a_draw_names_the_one_of_two_shapes_that_cuts_it() {
         (ClipForm::Mask, vec![None, None])
     );
     assert_eq!(form_and_names(&[within]), (ClipForm::Scissor, vec![None]));
+    let below_the_corner = Rect::from_xywh(24.0, 30.0, 10.0, 10.0);
+    let beside_the_corner = Rect::from_xywh(50.0, 4.0, 10.0, 9.0);
+    assert_eq!(
+        form_and_names(&[below_the_corner, beside_the_corner]),
+        (ClipForm::Scissor, vec![None, None]),
+        "no draw meets the corner the box around both does"
+    );
     // Entry 0 is no clip, so one is left where the draws ask for two.
     let held = MAX_SEGMENT_CLIPS - 2;
     assert_eq!(
@@ -676,4 +683,36 @@ fn a_draw_names_the_one_of_two_shapes_that_cuts_it() {
     );
     let (form, names, _) = named_beside(held, &[of_the_inner, within]);
     assert_eq!((form, names), (ClipForm::Slot, vec![Some(24.0), None]));
+}
+
+/// A path holds the slot it is cut by, so it asks a full table for no entry and needs no mask.
+#[test]
+fn a_path_under_two_shapes_takes_no_entry_of_the_table() {
+    let (device, queue) = crate::tests::support::noop_device_and_queue();
+    let mut painter = FramePainter::with_shared_device(device, queue, READBACK_FORMAT, SIZE);
+    painter.begin_frame().expect("a frame begins");
+    for at in 1..MAX_SEGMENT_CLIPS {
+        let other = Rect::from_xywh(200.0 + at as f64, 0.0, 30.0, 30.0);
+        let slot = ClipSlot::rrect(RRect::from_rect(other), &glam::DMat4::IDENTITY, false);
+        let table = &mut painter.current_segment.clip_table;
+        let _ = table.intern(slot.expect("a square has a slot"));
+    }
+    for left in [4.0, 24.0] {
+        let shape = Rect::from_ltrb(left, 4.0, left + 120.0, 116.0);
+        painter.clip_rrect(RRect::from_rect_circular(shape, 12.0), Clip::AntiAlias);
+    }
+    let mut path = Path::new();
+    path.move_to(Point::new(24.0, 4.0));
+    path.line_to(Point::new(50.0, 4.0));
+    path.line_to(Point::new(30.0, 40.0));
+    path.close();
+    painter.draw_path(&path, &Paint::fill(Color::RED));
+    painter.finish_current_segment();
+    painter.segment_pool.join_runs(&mut painter.draw_order);
+    let [DrawItem::Segment(segment)] = &painter.draw_order[..] else {
+        panic!("one segment holds it");
+    };
+    assert_eq!(segment.clip_table.len(), MAX_SEGMENT_CLIPS);
+    let forms = segment.runs.iter().map(|run| run.form).collect::<Vec<_>>();
+    assert_eq!(forms, [ClipForm::Slot]);
 }

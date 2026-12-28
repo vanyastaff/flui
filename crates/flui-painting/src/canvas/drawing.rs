@@ -406,7 +406,8 @@ impl Canvas {
         self.record(DrawOp::Paint { paint });
     }
 
-    /// Draws multiple sprites from a texture atlas.
+    /// Draws multiple sprites from a texture atlas, none with smooth sides: sprites side by side leave
+    /// no seam, and one that is turned has stepped sides.
     ///
     /// `sprites[i]` is drawn under `transforms[i]`. If `colors` is `Some`,
     /// `blend_mode` combines `colors[i]` with the i-th sprite, the sprite as

@@ -105,6 +105,14 @@ impl LongTextPainter {
         Some(rect.translate_offset(Offset::new(0.0, block.top)))
     }
 
+    /// Where the last layout put each measured placeholder of the text, in ordinal order, as
+    /// [`placeholder_rect`](Self::placeholder_rect) answers for one.
+    pub fn placeholder_rects(&self) -> impl Iterator<Item = Option<Rect<f64>>> {
+        PlaceholderOrdinal::in_order()
+            .take(self.placeholders.len())
+            .map(|ordinal| self.placeholder_rect(ordinal))
+    }
+
     // ===== Carets and lines =====
 
     /// The top-left of the caret before the text at `position`, as

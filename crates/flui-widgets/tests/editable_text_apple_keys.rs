@@ -2,8 +2,10 @@
 //! field elsewhere takes them.
 
 use flui_platform::TargetPlatform;
-use flui_view::ViewExt;
-use flui_widgets::{CallbackShortcuts, FieldLines, SingleActivator};
+use flui_view::{BoxedView, ViewExt};
+use flui_widgets::{
+    CallbackShortcuts, FieldLines, PlaceholderContent, PlaceholderHandle, SingleActivator, SizedBox,
+};
 
 use crate::editable_text_lines::Scene;
 
@@ -325,5 +327,41 @@ pub(crate) fn a_read_only_field_takes_no_editing_chord() {
         2,
         "a motion still moves"
     );
+    scene.t.finish();
+}
+
+/// Ctrl+T moves a placeholder past a character with its id, and leaves two placeholders side by
+/// side as they are, the caret between them: they read the same, so a swap would show nothing.
+pub(crate) fn control_t_beside_a_placeholder() {
+    struct Chip;
+    impl PlaceholderContent for Chip {
+        fn build(&self, _placeholder: PlaceholderHandle) -> BoxedView {
+            SizedBox::new(10.0, 10.0).boxed()
+        }
+    }
+
+    let mut scene = Scene::on(TargetPlatform::MacOS, "ab", FieldLines::ONE).focused();
+    scene.controller.set_caret_byte_offset(1);
+    let first = scene.controller.insert_placeholder(Chip).expect("an id");
+    let second = scene.controller.insert_placeholder(Chip).expect("an id");
+    let held = |scene: &Scene| -> Vec<_> {
+        let value = scene.controller.value();
+        let held = value.placeholders().map(|held| (held.id(), held.offset()));
+        held.collect()
+    };
+    let between = 1 + '\u{FFFC}'.len_utf8();
+    let end = between + '\u{FFFC}'.len_utf8();
+    for (caret, then) in [(between, between), (end, end + 1)] {
+        scene.controller.set_caret_byte_offset(caret);
+        scene.t.pump();
+        scene.t.press_keys(&["Control+t"]);
+        assert_eq!(scene.controller.caret_byte_offset(), then, "from {caret}");
+        if caret == between {
+            assert_eq!(held(&scene), [(first, 1), (second, between)]);
+            assert_eq!(scene.changed.get(), 0, "no edit");
+        }
+    }
+    assert_eq!(scene.controller.text(), "a\u{FFFC}b\u{FFFC}");
+    assert_eq!(held(&scene), [(first, 1), (second, between + 1)]);
     scene.t.finish();
 }

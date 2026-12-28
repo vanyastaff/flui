@@ -38,10 +38,10 @@ pub(super) fn run_needs_portable(
 ) -> bool {
     match &run.kind {
         DrawRun::CachedImage(range) => {
-            run.is_cut_smoothly()
-                && segment.cached_images[range.clone()]
-                    .iter()
-                    .any(|draw| needs_portable(device, draw.mode))
+            let is_cut = run.is_cut_smoothly();
+            segment.cached_images[range.clone()].iter().any(|draw| {
+                (is_cut || draw.instance.has_smooth_sides()) && needs_portable(device, draw.mode)
+            })
         }
         DrawRun::Tess(range) => {
             run.is_cut_smoothly()
