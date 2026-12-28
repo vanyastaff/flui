@@ -332,7 +332,7 @@ const PAGE: Point<f64> = Point::new(780.0, 100.0);
 /// The name of the target a drop landed on, and where in it.
 type Landed = (&'static str, Offset<f64>);
 
-/// A window of 800 by 600 with a target at its corner, under the page of a popup that reaches past
+/// A window of 800 by 600 with a target at its corner and one under the page of a popup that reaches past
 /// its edge and holds a draggable and a target of its own.
 struct Board {
     ui_runtime: UiRuntime,
@@ -395,6 +395,7 @@ impl Board {
         let ui_runtime = UiRuntime::for_test();
         let root = Stack::new(vec![
             at(0.0, 0.0, target("the window's target")),
+            at(PAGE.x - 20.0, PAGE.y + 40.0, target("the covered target")),
             at(PAGE.x, PAGE.y, BoxedView::new(page)),
         ]);
         ui_runtime
@@ -441,7 +442,7 @@ impl Board {
 }
 
 /// An OS drag over the page of a popup is reported to the window at a point of its content, past
-/// its edge as well, and finds the target the page shows there; beside the page it finds the
+/// its edge as well, and finds the target the page shows there, none the page covers; beside it, the
 /// window's.
 ///
 /// Red-check: hit-test the window's tree alone in `drag_hit_test`.
@@ -454,6 +455,8 @@ fn an_os_drag_over_a_popup_finds_the_target_on_its_page() {
     };
     let points = [
         Point::new(PAGE.x + 60.0, PAGE.y + 65.0),
+        // An empty part of the page, over a target of the window.
+        Point::new(PAGE.x + 5.0, PAGE.y + 60.0),
         Point::new(5.0, 6.0),
     ];
     for (slot, at) in (0..).zip(points) {

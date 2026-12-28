@@ -12,7 +12,7 @@
 use flui_foundation::geometry::Offset;
 use flui_interaction::pointer::{HitTestProbe, HitTestResult, InteractionDispatchError};
 
-use super::{PipelineCell, WeakPipelineCell};
+use super::{PipelineCell, PipelineOwner, WeakPipelineCell};
 
 /// A [`HitTestProbe`] backed by a live [`PipelineCell`].
 ///
@@ -55,13 +55,12 @@ impl PipelineHitTestProbe {
     }
 }
 
-impl HitTestProbe for PipelineHitTestProbe {
-    fn probe(
+impl PipelineHitTestProbe {
+    /// What `read` says of the committed tree.
+    fn read<R>(
         &self,
-        position: Offset<f64>,
-        kind: flui_interaction::events::PointerKind,
-        result: &mut HitTestResult,
-    ) -> Result<(), InteractionDispatchError> {
+        read: impl FnOnce(&PipelineOwner) -> R,
+    ) -> Result<R, InteractionDispatchError> {
         // Incomplete layout and an active checkout both make geometry unavailable.
         // This call can legitimately land in either state. Reporting the tree busy is the
         // honest answer -- an empty path would read as "the drag is over
@@ -76,9 +75,24 @@ impl HitTestProbe for PipelineHitTestProbe {
             .upgrade()
             .ok_or(InteractionDispatchError::OwnerGone)?;
         pipeline
-            .try_with_layout(|owner| owner.hit_test_with_popups(position, kind, result))
-            .map(|_hit| ())
+            .try_with_layout(read)
             .ok_or(InteractionDispatchError::TreeBusy)
+    }
+}
+
+impl HitTestProbe for PipelineHitTestProbe {
+    fn probe(
+        &self,
+        position: Offset<f64>,
+        kind: flui_interaction::events::PointerKind,
+        result: &mut HitTestResult,
+    ) -> Result<(), InteractionDispatchError> {
+        self.read(|owner| owner.hit_test_with_popups(position, kind, result))
+            .map(|_hit| ())
+    }
+
+    fn shows_popup_at(&self, position: Offset<f64>) -> Result<bool, InteractionDispatchError> {
+        self.read(|owner| owner.shows_popup_at(position))
     }
 }
 

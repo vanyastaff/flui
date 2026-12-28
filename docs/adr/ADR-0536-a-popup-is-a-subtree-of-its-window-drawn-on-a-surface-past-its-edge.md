@@ -175,7 +175,7 @@ hands placement to the system.
    inset off). So the hit test walks from the boundary (`PipelineOwner::hit_test_from`), a point past the
    window's edge is hit, the ancestors do not govern it, and hover, capture and latch are the popup
    surface's own, as §5 keys them. A drag is the window's: its host reports it at a point of the window's content,
-   and the pages over that point are tried before the window (`PipelineOwner::hit_test_with_popups`). The keyboard moving to a
+   and the newest page shown over that point hides what is under it (`PipelineOwner::hit_test_with_popups`). The keyboard moving to a
    grabbing popup on Wayland, or to a grabbed X11 popup, is not the window losing focus: keys go to the
    window's focus tree, where the page's focus is. Semantics: `RenderPopup` is a semantics boundary whose
    nodes no ancestor's bounds cull, in the window's tree, with bounds past the window where the page is;

@@ -918,7 +918,7 @@ impl FieldHandles {
     fn pointer_in_root(&self, pointer: Offset<f64>) -> Option<Offset<f64>> {
         let parts = self.parts.borrow();
         let parts = parts.as_ref()?;
-        surface_point_in_root(parts.pipeline.as_ref()?, parts.inner_anchor.get(), pointer)
+        surface_point_in_root(parts.pipeline.as_ref()?, &parts.inner_anchor, pointer)
     }
 
     /// The word under `global`, or the whole text of an obscured field.

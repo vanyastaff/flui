@@ -1,11 +1,10 @@
 //! The popups whose pages stand in the tree (ADR-0536 §6).
 
 use flui_foundation::geometry::{Matrix4, Offset};
-use flui_foundation::panic::FirstPanic;
 use flui_foundation::{PopupId, RenderId};
 use flui_interaction::pointer::HitTestResult;
 
-use super::{HitQuery, PipelineOwner};
+use super::{HitQuery, PipelineOwner, placement::popup_placement};
 
 /// The page of a popup in a window's render tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,61 +48,65 @@ impl PipelineOwner {
         }
     }
 
-    /// Hit-tests what a point of the window's content shows, `position` in the root's coordinates:
-    /// the pages of the popups over the window, the newest first, and the window's own tree where
-    /// none of them is hit. A drag is told of there (ADR-0536 §6): it is the window's wherever the
-    /// pointer is, past the window's edge too, while a pointer event names a point of one surface
-    /// and takes [`hit_test`](Self::hit_test) or [`hit_test_from`](Self::hit_test_from).
+    /// Where the corner of the surface that shows `node` is in the window: the corner of the popup
+    /// page `node` stands in, or the origin in the window itself.
     ///
-    /// A target of a page keeps the transform from the root's coordinates to its own. Returns
-    /// whether anything was hit.
+    /// A popup's surface is drawn at the window's scale whatever scale its page is laid out under
+    /// (ADR-0536 §5), so a point of the surface is shown at the corner plus that point, while
+    /// [`surface_to_root`](Self::surface_to_root) says where the layout has it. `None` as there.
+    #[must_use]
+    pub fn surface_corner(&self, node: RenderId) -> Option<Offset> {
+        corner_of(&self.surface_to_root(node)?)
+    }
+
+    /// Whether a page of a popup is shown at `position`, a point of the window's content or past
+    /// its edge.
+    #[must_use]
+    pub fn shows_popup_at(&self, position: Offset) -> bool {
+        self.page_at(position).is_some()
+    }
+
+    /// Hit-tests what is shown at `position`, a point of the window's content or past its edge: the
+    /// newest page of a popup there, and the window's own tree where there is none. A page hides
+    /// what is under it, where it holds nothing to hit as well.
+    ///
+    /// A drag is told of so (ADR-0536 §6): it is the window's wherever the pointer is, while a
+    /// pointer event names a point of one surface and takes [`hit_test`](Self::hit_test) or
+    /// [`hit_test_from`](Self::hit_test_from). A target of a page keeps the transform from the
+    /// window to its own coordinates. Returns whether anything was hit.
     ///
     /// # Panics
     ///
-    /// As [`hit_test`](Self::hit_test): the first render-object panic, once `result` holds every
-    /// other hit.
+    /// As [`hit_test`](Self::hit_test).
     pub fn hit_test_with_popups(
         &self,
         position: Offset,
         query: impl Into<HitQuery>,
         result: &mut HitTestResult,
     ) -> bool {
-        let query: HitQuery = query.into();
-        let mut first = FirstPanic::new();
-        let before = result.len();
-        let mut hit = false;
-        for &page in self.popups.iter().rev() {
-            hit = first
-                .contain(|| self.hit_test_page(page, position, query, result))
-                .unwrap_or_else(|| result.len() > before);
-            if hit {
-                break;
-            }
-        }
-        if !hit {
-            hit = first
-                .contain(|| self.hit_test(position, query, result))
-                .unwrap_or_else(|| result.len() > before);
-        }
-        first.resume();
-        hit
+        let Some((page, corner)) = self.page_at(position) else {
+            return self.hit_test(position, query, result);
+        };
+        let on_page = result.with_paint_offset(corner, |result| {
+            self.hit_test_from(page, position - corner, query, result)
+        });
+        on_page.unwrap_or(false)
     }
 
-    /// [`hit_test_from`](Self::hit_test_from) the popup's `page`, at a point of the root's.
-    fn hit_test_page(
-        &self,
-        page: RenderId,
-        position: Offset,
-        query: HitQuery,
-        result: &mut HitTestResult,
-    ) -> bool {
-        let placed = self.root_id.and_then(|root| self.transform_to(page, root));
-        let Some(to_page) = placed.and_then(|to_root| to_root.try_inverse()) else {
-            return false;
-        };
-        let (x, y) = to_page.transform_point(position.dx, position.dy);
-        result.with_inverse_transform(to_page, |result| {
-            self.hit_test_from(page, Offset::new(x, y), query, result)
+    /// The newest popup page shown at `position`, and its corner in the window.
+    fn page_at(&self, position: Offset) -> Option<(RenderId, Offset)> {
+        let root = self.root_id?;
+        self.popups.iter().rev().find_map(|&page| {
+            let node = self.render_tree.get(page)?;
+            // A page not placed yet is laid out and not painted.
+            if node.skip_paint() || !self.shows(page) {
+                return None;
+            }
+            let corner = corner_of(&self.transform_to(page, root)?)?;
+            let size = node.laid_out_size()?;
+            let at = position - corner;
+            let inside = (0.0..size.width).contains(&at.dx) && (0.0..size.height).contains(&at.dy);
+            inside.then_some((page, corner))
         })
     }
 
@@ -114,4 +117,10 @@ impl PipelineOwner {
         }
         self.root_id == Some(top)
     }
+}
+
+/// The corner of a popup's page laid out at `transform`, as [`popup_placement`] keeps it.
+fn corner_of(transform: &Matrix4) -> Option<Offset> {
+    let (x, y) = popup_placement(transform)?.transform_point(0.0, 0.0);
+    Some(Offset::new(x, y))
 }

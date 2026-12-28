@@ -54,7 +54,7 @@ use super::gesture_alternatives::{
 };
 use super::recognizer_attachment::RecognizerAttachment;
 use crate::overlay::{InsertPosition, Overlay, OverlayEntry, OverlayHandle};
-use crate::surface_point::surface_point_in_root;
+use crate::surface_point::surface_point_in_window;
 use crate::{IgnorePointer, Listener, MouseRegion, Positioned, Stack};
 use flui_objects::StackFit;
 use flui_view::handler::{EventCallback, ValueCallback, event_callback, value_callback};
@@ -648,7 +648,7 @@ impl Contact {
             let capabilities = source.capabilities.borrow();
             (capabilities.pipeline.clone(), capabilities.node)
         };
-        let at = surface_point_in_root(&pipeline?, node, at)?;
+        let at = surface_point_in_window(&pipeline?, node?, at)?;
         self.last.set(Some(at));
         Some(at)
     }
@@ -670,8 +670,8 @@ impl MultiDragHandle for Contact {
 
     fn end(&self, details: MultiDragEndDetails) {
         // A session the OS owns ends when the OS says; one already over
-        // (cancelled by Escape) has nothing left to drop. A draggable that left the tree since its
-        // last move drops where that was.
+        // (cancelled by Escape) has nothing left to drop. While nothing says where the surface is,
+        // the contact ends where it last was.
         let at = self.in_window(details.global_position);
         match at.or_else(|| self.last.get()) {
             Some(at) => {

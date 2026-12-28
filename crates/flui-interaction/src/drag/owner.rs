@@ -38,9 +38,7 @@ use super::view::{DragScope, DragView};
 use crate::close::ClosePanic;
 use crate::events::PointerKind;
 use crate::pointer::mouse_tracker::WeakMouseTracker;
-use crate::pointer::{
-    HitTestEntry, HitTestHandle, InteractionDispatchError, LocalPayloadTarget, PointerCapture,
-};
+use crate::pointer::{HitTestEntry, HitTestHandle, LocalPayloadTarget, PointerCapture};
 use flui_platform::CursorIcon;
 
 /// How a drag ended, as its source is told.
@@ -2053,18 +2051,12 @@ fn locate(shared: &Shared, running: &Running, global: Offset<f64>) -> Over {
     if inside {
         return here;
     }
-    // Past the window's edge the source's own tree is hit where a page of its popups is.
+    // A popup of the window is the window's, past its edge too.
     let on_popup = match &here {
         Over::Presentation {
             hit_test: Some(hit_test),
             ..
-        } => match hit_test.hit_test_at(global, running.kind) {
-            Ok(snapshot) => !snapshot.path().is_empty(),
-            // The move is asked again there and keeps its receivers, rather than leave a page
-            // it may be over.
-            Err(InteractionDispatchError::TreeBusy) => true,
-            Err(_) => false,
-        },
+        } => hit_test.shows_popup_at(global).unwrap_or(false),
         _ => false,
     };
     if on_popup {

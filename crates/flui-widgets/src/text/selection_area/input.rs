@@ -338,7 +338,7 @@ impl SelectionModel {
         pointer: Offset<f64>,
     ) -> Option<Hit> {
         let pipeline = self.pipeline.borrow().clone()?;
-        let global = surface_point_in_root(&pipeline, self.anchor.get(), pointer)?;
+        let global = surface_point_in_root(&pipeline, &self.anchor, pointer)?;
         self.position_at(ordered, global)
     }
 
