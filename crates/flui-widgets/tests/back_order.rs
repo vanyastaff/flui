@@ -12,23 +12,17 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
 
-use flui_foundation::geometry::Offset;
-use flui_foundation::{ChangeNotifier, IdMint, Listenable, PressId};
-use flui_interaction::testing::input::KeyEventBuilder;
-use flui_platform::PlatformInput;
-use flui_platform::input::keyboard::{Code, Key, KeyPress, KeyState, NamedKey};
-use flui_testing::host::{HeadlessHost, HeadlessWindow};
-use flui_testing::replay::PointerScript;
+use flui_foundation::{ChangeNotifier, Listenable};
+use flui_protocol::geometry::LogicalPoint;
+use flui_testing::scenario::gesture::tap_at;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 use flui_view::navigation::{NavigationIntent, NavigationOp};
 use flui_widgets::prelude::*;
 use flui_widgets::{
     AnimatedBuilder, Column, Nested, Offstage, Outlet, PageHandle, PopScope, PopupRoute, Restore,
     Row, SizedBox, WidgetsApp,
 };
-
-const FRAME: Duration = Duration::from_millis(50);
 
 #[derive(Routable, Debug, Clone, PartialEq)]
 enum AppRoute {
@@ -162,40 +156,26 @@ fn at(location: &str) -> AppRoute {
     AppRoute::parse(location).expect("a location of the application")
 }
 
-fn settle(host: &mut HeadlessHost) {
-    for _ in 0..10 {
-        let _ = host.pump(FRAME);
-    }
+fn settle(t: &mut Tester) {
+    let _ = t.settle();
 }
 
-fn open(app: &WidgetsApp) -> HeadlessHost {
-    let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
-    host.attach(app).expect("a fresh window");
-    settle(&mut host);
-    host
-}
-
-fn handles_back(host: &HeadlessHost) -> bool {
-    host.window().system_navigation_state().handles_back
+fn open(app: WidgetsApp) -> Tester {
+    let window = TestWindow::new(WindowSpec::new(400, 400));
+    let mut t = Tester::mount_in(app, window);
+    settle(&mut t);
+    t
 }
 
 /// A way for a Back to reach the application.
-type Way = fn(&mut HeadlessHost, PressId);
+type Way = fn(&mut Tester);
 
 const WAYS: [(&str, Way); 3] = [
-    ("the Back key", |host, press| {
-        let key = KeyEventBuilder::new(Code::BrowserBack).key(Key::Named(NamedKey::GoBack));
-        for state in [KeyState::Down(KeyPress::First), KeyState::Up] {
-            let key = key.clone().state(state).build().with_press(press);
-            host.dispatch(PlatformInput::Keyboard(key));
-        }
-    }),
-    ("a system Back", |host, _| {
-        assert!(host.simulate_system_back(host.primary_window()));
-    }),
-    ("a pop intent", |host, _| {
+    ("the Back key", |t| t.press_keys(&["GoBack"])),
+    ("a system Back", |t| assert!(t.platform().system_back())),
+    ("a pop intent", |t| {
         let pop = NavigationIntent::new(NavigationOp::Pop);
-        assert_eq!(host.navigate(host.primary_window(), pop), Ok(()));
+        assert_eq!(t.platform().navigate(pop), Ok(()));
     }),
 ];
 
@@ -294,16 +274,15 @@ const CASES: [Case; 8] = [
 
 #[test]
 fn back_pops_the_innermost_entry_first() {
-    let presses = IdMint::<PressId>::default();
     for case in &CASES {
         for (way, back) in WAYS {
             let seen = Rc::new((case.seen)());
-            let mut host = open(&application(&seen, case.stack));
+            let mut t = open(application(&seen, case.stack));
             (case.then)(&seen);
-            settle(&mut host);
+            settle(&mut t);
             for (index, leaves) in case.leaves.iter().enumerate() {
-                back(&mut host, presses.next().expect("a fresh mint"));
-                settle(&mut host);
+                back(&mut t);
+                settle(&mut t);
                 let name = case.name;
                 assert_eq!(seen.state(), *leaves, "{name}, {way}, Back {}", index + 1);
             }
@@ -316,44 +295,43 @@ fn back_pops_the_innermost_entry_first() {
 #[test]
 fn back_asks_a_local_router_in_the_shells_chrome() {
     let seen = Rc::new(with_steps(1));
-    let mut host = open(&application(&seen, &["/settings", "/settings/more"]));
-    let window = host.primary_window();
+    let mut t = open(application(&seen, &["/settings", "/settings/more"]));
     let step = seen.steps[0].borrow().clone().expect("the chrome's Router");
     // The page it pushes takes the focus.
     step.push(StepRoute::Second).expect("a push");
-    settle(&mut host);
+    settle(&mut t);
     assert_eq!(seen.state(), "/settings /settings/more [3]");
     for leaves in [
         "/settings /settings/more [2]",
         "/settings /settings/more [1]",
         "/settings [1]",
     ] {
-        assert!(handles_back(&host));
-        assert!(host.simulate_system_back(window));
-        settle(&mut host);
+        assert!(t.platform().handles_back());
+        assert!(t.platform().system_back());
+        settle(&mut t);
         assert_eq!(seen.state(), leaves);
     }
-    assert!(!handles_back(&host));
-    assert!(!host.simulate_system_back(window), "nothing is left");
+    assert!(!t.platform().handles_back());
+    assert!(!t.platform().system_back(), "nothing is left");
 
     let seen = Rc::new(with_steps(1));
-    let mut host = open(&application(&seen, &["/settings"]));
-    assert!(handles_back(&host), "the run is on its last page");
-    assert!(host.simulate_system_back(host.primary_window()));
-    settle(&mut host);
+    let mut t = open(application(&seen, &["/settings"]));
+    assert!(t.platform().handles_back(), "the run is on its last page");
+    assert!(t.platform().system_back());
+    settle(&mut t);
     assert_eq!(seen.state(), "/settings [1]");
 
     // The focus goes before the latest activation: a tap in the chrome moves
     // no focus out of the run's page.
     let seen = Rc::new(with_steps(1));
-    let mut host = open(&application(&seen, &["/settings"]));
+    let mut t = open(application(&seen, &["/settings"]));
     let router = seen.router.borrow().clone().expect("the router");
     router.push(at("/settings/more")).expect("a push");
-    settle(&mut host);
-    host.run_script(&PointerScript::tap(Offset::new(50.0, 200.0)));
-    settle(&mut host);
-    assert!(host.simulate_system_back(host.primary_window()));
-    settle(&mut host);
+    settle(&mut t);
+    t.perform(&tap_at(LogicalPoint::new(50.0, 200.0)));
+    settle(&mut t);
+    assert!(t.platform().system_back());
+    settle(&mut t);
     assert_eq!(seen.state(), "/settings [2]");
 }
 
@@ -361,16 +339,15 @@ fn back_asks_a_local_router_in_the_shells_chrome() {
 #[test]
 fn handles_back_while_a_sibling_local_router_can_pop() {
     let seen = Rc::new(with_steps(2));
-    let mut host = open(&application(&seen, &["/flow"]));
-    let window = host.primary_window();
-    assert!(host.simulate_system_back(window));
-    settle(&mut host);
+    let mut t = open(application(&seen, &["/flow"]));
+    assert!(t.platform().system_back());
+    settle(&mut t);
     assert_eq!(seen.state(), "/flow [2, 1]");
-    assert!(handles_back(&host));
-    assert!(host.simulate_system_back(window));
-    settle(&mut host);
+    assert!(t.platform().handles_back());
+    assert!(t.platform().system_back());
+    settle(&mut t);
     assert_eq!(seen.state(), "/flow [1, 1]");
-    assert!(!handles_back(&host));
+    assert!(!t.platform().handles_back());
 }
 
 /// Its child, under a global key.
@@ -418,24 +395,23 @@ fn a_router_moved_out_of_a_page_takes_no_back_until_it_returns() {
         let home = SizedBox::new(200.0, 200.0).child(child.expect("the home page"));
         Column::new(vec![home.boxed(), place(true)]).boxed()
     });
-    let mut host = open(&app);
-    let window = host.primary_window();
-    assert!(handles_back(&host));
+    let mut t = open(app);
+    assert!(t.platform().handles_back());
     let router = captured.borrow().clone().expect("the Router");
 
     outside.set(true);
     toggle.notify_listeners();
-    settle(&mut host);
-    assert!(!handles_back(&host));
-    assert!(!host.simulate_system_back(window));
+    settle(&mut t);
+    assert!(!t.platform().handles_back());
+    assert!(!t.platform().system_back());
     assert_eq!(depth(&captured), 2, "it moved with its pages");
 
     outside.set(false);
     toggle.notify_listeners();
-    settle(&mut host);
-    assert!(handles_back(&host));
-    assert!(host.simulate_system_back(window));
-    settle(&mut host);
+    settle(&mut t);
+    assert!(t.platform().handles_back());
+    assert!(t.platform().system_back());
+    settle(&mut t);
     // The Router mounted first, not one built anew in its place.
     assert_eq!(router.stack().len(), 1);
 }
