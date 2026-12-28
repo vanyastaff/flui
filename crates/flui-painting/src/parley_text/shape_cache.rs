@@ -640,6 +640,7 @@ impl SpecHashes {
     fn of(spec: &ParagraphSpec<'_>) -> Self {
         let mut hasher = rustc_hash::FxHasher::default();
         hasher.write_usize(spec.spans.len());
+        hasher.write_usize(spec.inline_boxes.len());
         for placed in spec.inline_boxes {
             hasher.write_usize(placed.offset);
         }
