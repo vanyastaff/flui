@@ -78,7 +78,7 @@ left to a record of its own: "Scope" below gives the reason and what this record
 | Back order | one Back takes one thing, the innermost first (a popup, else an entry), and nothing where a scope refuses, in every row: two levels, a branch, a popup open, a vetoing scope on the shell, a local Router in the top page, a local Router in the shell's chrome, two sibling local Routers with no focus, a hidden one; the Back key, a system Back and a `NavigationOp::Pop` give the same row | `back_pops_the_innermost_entry_first` (a table, `crates/flui-widgets/tests/back_order.rs`) |
 | Back and the back button agree | on every page of a run, `PageHandle::can_pop` is `true` exactly when a Back would pop an entry, and the page's `pop` pops the entry a Back pops | `the_runs_bottom_page_can_pop_when_back_would_pop_the_shell` |
 | A nested handle edits its run | `push`, `replace` and `pop` on a `RouterHandle<C>` move entries of its own run only; while another entry is above the run or the run is parked, 0 entries move and the edit answers `RouterError::NotCurrent` | `a_nested_handle_edits_its_own_run`, `a_nested_handle_under_another_entry_is_not_current`, `a_parked_runs_handle_is_not_current` |
-| Browser Back on the web | a browser Back reaches the same descent as the Back key: the innermost entry of a run first, a local Router's page before its page | `web_browser_back_pops_the_innermost_entry_of_a_run`, `web_browser_back_pops_a_local_routers_page_first` (`crates/flui-native/tests/wasm32/history_back.rs`) |
+| Browser Back on the web | a browser Back reaches the same descent as the Back key: the innermost entry of a run first, a local Router's page before its page | `the_browser_s_back_is_asked_of_the_window_that_handles_it` (`crates/flui-native/tests/web_browser/page.rs`), `multi_entry_push_back_forward_and_veto_rollback` (`crates/flui-native/src/window/web_history.rs`); what the descent pops, `back_pops_the_innermost_entry_first` |
 | Parked runs | a branched run, active or parked, keeps at most one parked run per other branch (`N − 1` for a child type of `N` branches) and none once its shell leaves; a parked branch keeps the runs parked inside it and brings them back with it; a restore holds the same bound at every level and refuses, with a typed error and before any page is built, a parked run that names no branched run, the active branch, a branch already parked, mixed variants or no entry, whether the restored stack or another parked run holds it | `a_prefix_that_navigates_leaves_each_branch_once`, `parked_runs_leave_with_their_shell`, `a_parked_branch_keeps_the_runs_parked_inside_it`, `a_restored_parked_run_is_refused_by_kind` (a table of the five refusals, at the top level and inside a parked run) |
 | Typed results | a value of the wrong type is refused before any edit: 0 pages pushed or popped; a scope that panics during a refusal loses neither the value nor the panic; a `maybe_pop_with` re-entered from its own refusal answers `Busy` with its value, and one whose scope pops the page answers `PoppedByScope` with the value undelivered | `push_for_result_of_another_type_is_refused_before_the_push`, `pop_with_a_value_of_another_type_keeps_the_page`, `a_panicking_scope_in_a_refused_maybe_pop_with_hands_back_the_value_and_the_panic`, `maybe_pop_with_from_its_own_refusal_is_busy`, `a_scope_that_pops_during_a_refusal_answers_popped_by_scope` |
 | The API an application writes | a nested level is one `#[nest]` attribute, one `Nested<C>` field and one `Outlet::new(pages)`, which takes no route value: its child type is its page function's parameter; no string location outside the attributes, no navigator key; an `Outlet` mounted under a run of another child type is reported | trybuild `routable_ui/fail/outlet_of_a_type_that_is_not_routable.rs`; `an_outlet_of_another_child_type_shows_nothing` (`crates/flui-widgets/tests/outlet.rs`); `examples/navigation.rs` |
@@ -454,12 +454,13 @@ impl<C: Routable> Outlet<C> {
   keeps one implementer per presentation, the Back root. There is one form, so no `docs/gaps.md`
   entry is left for the old one.
 - **A browser Back is a Back.** The browser holds one entry per page of a Router (ADR-0546). A Back
+- **A browser Back is a Back.** The browser holds one entry per page of a Router (ADR-0546). A Back
   over one entry is a system Back: the descent pops (or a scope refuses), and a refusal puts the
-  browser's position back. A window without a Router keeps the sentinel (ADR-0255 decision 19). A
-  browser Back over a page therefore pops a local Router's page and a run's innermost entry as the Back
-  key does, and every scope consulted hears `Refused` once on a veto, on every host. A jump of several
-  entries is a `go`. At the stack's first entry there is none to go back over ([gaps](../gaps.md#system-back-has-not-run-on-a-device-or-in-a-browser)).
-- **What a pop consults.** A pop consults the `PopScope`s of every page that would leave (the inner
+  browser's position back. A window without a Router keeps the sentinel (ADR-0255 decision 19), and
+  so does a Router's one entry while something on it takes Back: a dialog, a `PopScope`, a local
+  Router (ADR-0546 §2). A browser Back over a page therefore pops a local Router's page and a run's
+  innermost entry as the Back key does, and every scope consulted hears `Refused` once on a veto, on
+  every host. A jump of several entries is a `go`.
   page and, at the run's last entry, the shell); one veto refuses it, and every scope consulted
   hears `Refused`. An `Outlet`'s navigator is never a Back root: it registers with the shell's page.
 
@@ -955,11 +956,13 @@ pub enum PopOutcome { Popped, Refused }
   `selecting_a_tab_activates_its_local_router`,
   `a_home_app_takes_back_through_its_root_navigator`,
   `a_home_navigator_moved_by_the_app_builder_stays_the_back_root`,
-  `a_second_back_root_waits_until_the_first_leaves` (`crates/flui-widgets/tests/back_root.rs`); in
-  `crates/flui-native/tests/wasm32/history_back.rs`, on Node and in the `web_browser` lane:
-  `web_browser_back_pops_the_innermost_entry_of_a_run`,
-  `web_browser_back_pops_a_local_routers_page_first`,
-  `web_a_vetoed_browser_back_lets_each_scope_hear_refused_once`. The deletion of
+  `a_second_back_root_waits_until_the_first_leaves` (`crates/flui-widgets/tests/back_root.rs`).
+  That a browser Back is asked of the window, and that a refusal moves the browser forward again, is held in `flui-native`, which
+  reaches no widget: `the_browser_s_back_is_asked_of_the_window_that_handles_it` in Chrome,
+  `multi_entry_push_back_forward_and_veto_rollback` and
+  `multi_entry_reconciles_single_to_multi_and_multi_to_single_and_root_sentinel` on every host. A
+  Router in a live browser is owed
+  ([gaps](../gaps.md#system-back-has-not-run-on-a-device-or-in-a-browser)). The deletion of
   `register_back` is held by the compiler.
 - §4, `crates/flui-widgets/tests/branches.rs`:
   `a_branch_switch_parks_the_leaving_run_and_restores_it`,
