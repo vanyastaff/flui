@@ -13,10 +13,11 @@ use std::rc::Rc;
 
 use flui_testing::scenario::matcher::{exists, gone};
 use flui_testing::scenario::{Tester, find};
+use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    BlockerCause, BlockerDecision, Guard, NavigationBlocker, PageHandle, PopOutcome, PopScope,
-    PopupRoute, Recheck, Restore, RouterError,
+    BlockerCause, BlockerDecision, Guard, NavigationBlocker, Nested, Outlet, PageHandle,
+    PopOutcome, PopScope, PopupRoute, Recheck, Restore, RouterError,
 };
 
 #[derive(Routable, Debug, Clone, PartialEq)]
@@ -36,7 +37,7 @@ type Edit = fn(&RouterHandle<AppRoute>, &PageHandle);
 #[derive(Default)]
 struct Page {
     router: RefCell<Option<RouterHandle<AppRoute>>>,
-    page: RefCell<Option<PageHandle>>,
+    handle: RefCell<Option<PageHandle>>,
     refuses: Cell<Refuses>,
     asked: RefCell<Vec<&'static str>>,
 }
@@ -61,7 +62,7 @@ fn edited(refuses: Refuses, edit: Edit) -> (bool, Vec<&'static str>) {
                 return SizedBox::shrink().boxed();
             }
             *shown.router.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
-            *shown.page.borrow_mut() = PageHandle::of(ctx);
+            *shown.handle.borrow_mut() = PageHandle::of(ctx);
             let (scope, blocker) = (Rc::clone(&shown), Rc::clone(&shown));
             let content =
                 NavigationBlocker::<AppRoute>::new(SizedBox::shrink()).when_fn(move |_| {
@@ -87,7 +88,7 @@ fn edited(refuses: Refuses, edit: Edit) -> (bool, Vec<&'static str>) {
     .guard(move |_| {
         guarded.asked.borrow_mut().push("guard");
         // It admits what the Router opens with.
-        if guarded.page.borrow().is_some() && guarded.refuses.get().guard {
+        if guarded.handle.borrow().is_some() && guarded.refuses.get().guard {
             Guard::Refuse
         } else {
             Guard::Allow
@@ -96,7 +97,7 @@ fn edited(refuses: Refuses, edit: Edit) -> (bool, Vec<&'static str>) {
     let mut t = Tester::mount(router);
     t.settle();
     page.asked.take();
-    let (router, own) = (page.router.take(), page.page.borrow().clone());
+    let (router, own) = (page.router.take(), page.handle.borrow().clone());
     let (router, own) = (router.expect("the page"), own.expect("the page"));
     edit(&router, &own);
     t.settle();
@@ -209,7 +210,7 @@ fn unsaved(guard: impl Fn() -> bool + 'static) -> (Tester, Rc<Page>) {
                 return Text::new("Home").boxed();
             }
             *shown.router.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
-            *shown.page.borrow_mut() = PageHandle::of(ctx);
+            *shown.handle.borrow_mut() = PageHandle::of(ctx);
             let asked = Rc::clone(&shown);
             NavigationBlocker::<AppRoute>::new(Text::new("Draft"))
                 .when_fn(move |_| {
@@ -238,7 +239,7 @@ fn unsaved(guard: impl Fn() -> bool + 'static) -> (Tester, Rc<Page>) {
 fn a_blocker_holds_an_edit_made_under_an_open_dialog() {
     let (mut t, page) = unsaved(|| true);
     let router = page.router.take().expect("the page read its router");
-    let own = page.page.take().expect("the page has a handle");
+    let own = page.handle.take().expect("the page has a handle");
     let dialog = PopupRoute::<()>::new(|_, _, _| Text::new("Dialog").boxed());
     let _closed = own.push_popup(dialog).expect("the page is mounted");
     t.settle();
@@ -270,5 +271,79 @@ fn a_recheck_takes_a_page_its_blocker_would_hold() {
     assert_eq!(router.stack(), [AppRoute::Home]);
     assert!(page.asked.borrow().is_empty());
     t.expect(&find::text("Draft"), gone());
+    t.finish();
+}
+
+/// A form in a dialog leaves with it when an edit takes the page below off, so
+/// its blocker is asked, under a second dialog too.
+#[test]
+fn a_blocker_in_a_dialog_holds_it_under_another() {
+    let page = Rc::new(Page::default());
+    let shown = Rc::clone(&page);
+    let router = Router::new(
+        AppRoute::Home,
+        move |_: &AppRoute, ctx: &dyn BuildContext| {
+            *shown.router.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+            *shown.handle.borrow_mut() = PageHandle::of(ctx);
+            Text::new("Page").boxed()
+        },
+    );
+    let mut t = Tester::mount(router);
+    t.settle();
+    let router = page.router.take().expect("the page read its router");
+    let own = page.handle.take().expect("the page has a handle");
+    let form = PopupRoute::<()>::new(|_, _, _| {
+        let form = NavigationBlocker::<AppRoute>::new(Text::new("Form"));
+        form.when(true).boxed()
+    });
+    let _form = own.push_popup(form).expect("the page is mounted");
+    t.settle();
+    let picker = PopupRoute::<()>::new(|_, _, _| Text::new("Picker").boxed());
+    let _picker = own.push_popup(picker).expect("the page is mounted");
+    t.settle();
+
+    assert_eq!(router.replace(AppRoute::Sent), Err(RouterError::Blocked));
+    assert_eq!(router.stack(), [AppRoute::Home]);
+    t.expect(&find::text("Picker"), exists());
+    t.finish();
+}
+
+/// A pop is for the menu open over a page, wherever the menu's navigator is,
+/// and its blocker holds the page alone.
+#[test]
+fn a_pop_closes_a_menu_over_a_page_its_blocker_holds() {
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum ShellRoute {
+        #[nest("/")]
+        Pages(Nested<AppRoute>),
+    }
+    type Held = (RouterHandle<ShellRoute>, NavigatorHandle);
+    let held: Rc<RefCell<Option<Held>>> = Rc::default();
+    let sink = Rc::clone(&held);
+    let bottom = ShellRoute::Pages(Nested::new(AppRoute::Home));
+    let router = Router::new(bottom, move |_: &ShellRoute, ctx: &dyn BuildContext| {
+        let router = Router::<ShellRoute>::of(ctx).expect("a page of the router");
+        let sink = Rc::clone(&sink);
+        Outlet::new(move |_: &AppRoute, ctx: &dyn BuildContext| {
+            let inner = NavigatorHandle::maybe_of(ctx).expect("the outlet's");
+            *sink.borrow_mut() = Some((router.clone(), inner));
+            let page = NavigationBlocker::<ShellRoute>::new(Text::new("Page"));
+            page.when(true).boxed()
+        })
+        .boxed()
+    });
+    let mut t = Tester::mount(router);
+    t.settle();
+    let (router, inner) = held.take().expect("the page was built");
+    let draft = ShellRoute::Pages(Nested::new(AppRoute::Draft));
+    assert_eq!(router.push(draft), Err(RouterError::Blocked));
+    drop(inner.push(PopupRoute::<()>::new(|_, _, _| Text::new("Menu").boxed())));
+    t.settle();
+    t.expect(&find::text("Menu"), exists());
+
+    assert_eq!(router.pop(), Ok(true));
+    t.settle();
+    t.expect(&find::text("Menu"), gone());
+    t.expect(&find::text("Page"), exists());
     t.finish();
 }

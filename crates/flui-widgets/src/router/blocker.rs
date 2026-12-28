@@ -109,7 +109,8 @@ pub(super) struct RegisteredBlocker {
     pub(super) id: BlockerId,
     pub(super) predicate: Rc<RefCell<BlockerPredicate>>,
     pub(super) on_blocked: Rc<RefCell<Option<BlockerCallback>>>,
-    /// Enclosing page, if any: covered pages (a popup covers none) are skipped.
+    /// Enclosing page or popup, if any: one another page covers is skipped, and one
+    /// under a popup is not.
     pub(super) page: Rc<RefCell<Option<PageHandle>>>,
     /// Whether this blocker sits inside a [`HiddenScope`] (e.g. a parked branch).
     pub(super) hidden: Rc<Cell<bool>>,

@@ -1360,7 +1360,7 @@ impl<R: Routable> RouterShared<R> {
             let active = !hidden
                 && page
                     .as_ref()
-                    .is_none_or(|page| page.is_current() || page.is_current_under_popups());
+                    .is_none_or(PageHandle::is_current_under_popups);
             drop(page);
             if active {
                 snapshot.push((pred, on_blocked));
