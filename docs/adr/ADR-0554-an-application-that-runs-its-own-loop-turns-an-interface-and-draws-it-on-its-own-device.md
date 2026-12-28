@@ -148,10 +148,10 @@ a given start (`starting_at`), since today it starts at the instant it is made.
 - A `now` before the last one is taken as the last one. The clock never runs back and never panics
   for it.
 - Input carries an `EventTime`, the offset from the first `now`; `ui.event_time(instant)` makes one.
-  An event is delivered when it is handed over, since the application asks at once whether a key was used,
-  and a gesture's deadline is counted from the event's own time. An application that collects its input
-  between two turns has a long press at its time all the same.
-- Time stands still between turns.
+  An event is delivered when it is handed over, since the application asks at once whether a key was used.
+  One later than the last turn brings the clock to its own time first, so an application that collects
+  its input between two turns has a long press at its time all the same.
+- Between turns the clock moves only with the events.
 
 ### 4. A frame is a value that settles itself
 

@@ -12,6 +12,7 @@ fn an_interface_at_rest_draws_nothing() {
     let mut app = Application::new(Panel::default());
     app.settle();
     let _ = app.turn_after(FRAME);
+    app.take_wakes();
     let (asked, ()) = HeapCounts::during(|| {
         for _ in 0..1000 {
             let turn = app.turn_after(FRAME);
@@ -20,5 +21,5 @@ fn an_interface_at_rest_draws_nothing() {
         }
     });
     assert_eq!(asked, HeapCounts::default());
-    assert_eq!(app.take_wakes(), 1, "of the first frame alone");
+    assert_eq!(app.take_wakes(), 0, "nobody asks for a turn");
 }

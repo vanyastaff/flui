@@ -96,8 +96,7 @@ fn an_animation_stands_still_while_the_applications_time_does() {
     let panel = Panel::default();
     let mut app = Application::new(panel.clone());
     app.settle();
-    panel.toggle();
-    app.turn().frame.into_iter().for_each(draw);
+    app.begin_widening(&panel);
     let half_way = app.turn_after(WIDENS / 2).frame.expect("half way");
     let half_way = commands(&testing::draw(half_way).scene);
     for back in [Duration::ZERO, FRAME, WIDENS] {
@@ -115,17 +114,16 @@ fn a_long_press_comes_due_while_two_frames_are_held() {
     let panel = Panel::default();
     let mut app = Application::new(panel.clone());
     app.settle();
-    panel.toggle();
-    let _begins = app.turn().frame;
+    app.pointer(true);
+    let NextTurn::At(due) = app.turn().next else {
+        panic!("the press is waited for with a time");
+    };
+    app.begin_widening(&panel);
     let mut held = Vec::new();
     for _ in 0..4 {
         held.extend(app.turn_after(FRAME).frame);
     }
     assert_eq!(held.len(), 2);
-    app.pointer(true);
-    let NextTurn::At(due) = app.turn().next else {
-        panic!("the press is waited for with a time");
-    };
     assert!(due > app.now, "in the future");
     app.now = due;
     assert_eq!(panel.long_presses.get(), 0);
@@ -173,4 +171,24 @@ fn a_press_between_turns_is_counted_from_when_it_happened() {
     let down = pointer(true, app.ui.event_time(pressed));
     let _ = app.ui.input(down);
     assert_eq!(app.turn_after(FRAME).next, NextTurn::At(pressed + timeout));
+}
+
+/// A loop that always has a frame on its render thread answers a press as soon as a frame that
+/// came before it is drawn.
+#[test]
+fn a_press_is_heard_while_a_frame_is_always_alive() {
+    let panel = Panel::default();
+    let mut app = Application::new(panel.clone());
+    app.settle();
+    app.begin_widening(&panel);
+    let mut held = app.turn_after(FRAME).frame.expect("the panel widens");
+    app.tap();
+    app.tap();
+    let mut turns = 0;
+    while panel.double_taps.get() == 0 {
+        let next = app.turn_after(FRAME).frame.expect("the panel widens");
+        draw(std::mem::replace(&mut held, next));
+        turns += 1;
+        assert!(turns < 4, "the press waits for no later frame");
+    }
 }

@@ -9,11 +9,11 @@ use std::time::Duration;
 use flui_embed::{EmbedOptions, EmbeddedFrame, EmbeddedUi, Turn, testing};
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Size};
 use flui_interaction::events::{PointerEvent, PointerKind, make_down_event, make_up_event};
+use flui_painting::styling::Color;
 use flui_platform::{EventTime, PlatformInput, TargetPlatform};
 use flui_view::prelude::*;
 use flui_view::{LifecycleContext, RebuildHandle, RebuildReason};
-use flui_widgets::painting::Color;
-use flui_widgets::{AnimatedContainer, GestureDetector, SizedBox, Stack};
+use flui_widgets::{AnimatedContainer, GestureDetector, MotionBuilder as _, SizedBox, Stack};
 use web_time::Instant;
 
 /// How long the panel takes to its new width.
@@ -55,19 +55,19 @@ impl ViewState<Panel> for PanelState {
     fn build(&self, view: &Panel, _: &dyn BuildContext) -> impl IntoView {
         let (tapped, pressed) = (view.clone(), Rc::clone(&view.long_presses));
         let width = if view.wide.get() { 300.0 } else { 100.0 };
-        Stack::new((GestureDetector::new(
-            AnimatedContainer::new()
-                .duration(WIDENS)
-                .width(width)
-                .height(100.0)
-                .color(Color::RED)
-                .child(SizedBox::shrink()),
-        )
-        .on_double_tap(move |_| {
-            tapped.double_taps.set(tapped.double_taps.get() + 1);
-            tapped.toggle();
-        })
-        .on_long_press(move |_| pressed.set(pressed.get() + 1)),))
+        let panel = AnimatedContainer::new()
+            .duration(WIDENS)
+            .width(width)
+            .height(100.0)
+            .color(Color::RED)
+            .child(SizedBox::shrink());
+        Stack::new((GestureDetector::new()
+            .child(panel)
+            .on_double_tap(move |_| {
+                tapped.double_taps.set(tapped.double_taps.get() + 1);
+                tapped.toggle();
+            })
+            .on_long_press(move |_| pressed.set(pressed.get() + 1)),))
     }
 }
 
@@ -121,6 +121,15 @@ impl Application {
             }
         }
         panic!("the interface did not come to rest in ten turns");
+    }
+
+    /// Lets the panel go to its other width: it is rebuilt, and the next frame of the animation is
+    /// its first that shows a new one.
+    pub(crate) fn begin_widening(&mut self, panel: &Panel) {
+        panel.toggle();
+        for time in [Duration::ZERO, FRAME] {
+            self.turn_after(time).frame.into_iter().for_each(draw);
+        }
     }
 
     /// The wakes since this was asked last.

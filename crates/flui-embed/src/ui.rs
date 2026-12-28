@@ -4,6 +4,7 @@ use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use flui_foundation::geometry::{DevicePixelRatio, DeviceSize, InvalidMetrics, WindowMetrics};
 use flui_foundation::{FrameEpoch, ManualClock, MonotonicClock, PresentationAddress};
@@ -12,6 +13,7 @@ use flui_layer::ScenePublication;
 use flui_painting::FontCollection;
 use flui_platform::{Cursor, EventTime, FrameRequest, PlatformInput, PlatformWindow};
 use flui_runtime::owner::WindowObservation;
+use flui_runtime::platform_input_time;
 use flui_runtime::presentation::PresentationWindow;
 use flui_runtime::settledness::Unsettled;
 use flui_runtime::sink::{FrameSettlement, FrameSink, Settled, SubmitVerdict};
@@ -158,12 +160,7 @@ impl EmbeddedUi {
     /// own steps are done. The next turn goes on from there, and the wake asks for it.
     pub fn turn(&mut self, now: Instant) -> Turn {
         let turning = self.wake.turning();
-        // `advance` takes the difference: the clock is this interface's alone, so nothing moves it
-        // in between.
-        let ahead = now.saturating_duration_since(self.clock.now());
-        if !ahead.is_zero() {
-            self.clock.advance(ahead);
-        }
+        self.catch_up(now);
         let address = PresentationAddress {
             ui_runtime_id: self.runtime.id(),
             presentation_id: self.runtime.presentation_id(),
@@ -217,16 +214,40 @@ impl EmbeddedUi {
     /// Gives the interface an input: a pointer, a key, text an input method composed.
     ///
     /// Positions are in logical pixels from the interface's corner. An event's time is what
-    /// [`event_time`](Self::event_time) makes of the instant it happened, and a long press or a
-    /// double tap is counted from it. The widgets hear it here, and what they change is in the
+    /// [`event_time`](Self::event_time) makes of the instant it happened. An event later than the
+    /// last turn brings the interface's time to its own, so a long press or a double tap is
+    /// counted from when it happened. The widgets hear it here, and what they change is in the
     /// next [`turn`](Self::turn), which the application calls without waiting for the time the
     /// last one named.
     pub fn input(&mut self, input: PlatformInput) -> InputHandled {
+        let happened = platform_input_time(&input).and_then(|time| {
+            let since = Duration::from_nanos(time.as_nanos());
+            self.clock.epoch().checked_add(since)
+        });
+        if let Some(happened) = happened {
+            self.catch_up(happened);
+        }
         let address = self.runtime.presentation_id();
-        if self.runtime.handle_input_addressed(address, input) {
+        let handled = self
+            .runtime
+            .enter(|runtime| runtime.handle_input_addressed(address, input));
+        // The dispatch is over: a drag that asked for a session of the OS hears here that this
+        // interface has none (ADR-0211 §7).
+        self.runtime.enter_pending_os_drags();
+        if handled {
             InputHandled::Yes
         } else {
             InputHandled::No
+        }
+    }
+
+    /// Brings the clock to `at`; one behind it moves nothing.
+    fn catch_up(&self, at: Instant) {
+        // `advance` takes the difference: the clock is this interface's alone, so nothing moves it
+        // in between.
+        let ahead = at.saturating_duration_since(self.clock.now());
+        if !ahead.is_zero() {
+            self.clock.advance(ahead);
         }
     }
 

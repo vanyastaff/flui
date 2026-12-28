@@ -44,12 +44,15 @@ fn a_third_frame_waits_for_one_of_two_to_end() {
     let panel = Panel::default();
     let mut app = Application::new(panel.clone());
     app.settle();
-    panel.toggle();
-    let _begins = app.turn();
+    app.begin_widening(&panel);
     let first = app.turn_after(FRAME).frame.expect("the panel widens");
     let turn = app.turn_after(FRAME);
     let _second = turn.frame.expect("a second may be alive");
-    assert_eq!(turn.next, NextTurn::WhenWoken, "a loop does not spin on them");
+    assert_eq!(
+        turn.next,
+        NextTurn::WhenWoken,
+        "a loop does not spin on them"
+    );
     let turn = app.turn_after(FRAME);
     assert!(turn.frame.is_none(), "two are alive");
     assert_eq!(turn.next, NextTurn::WhenWoken);
@@ -119,7 +122,10 @@ fn a_turn_wakes_nobody_and_a_change_between_turns_does() {
     frame.into_iter().for_each(draw);
     app.settle();
     panel.toggle();
-    assert!(app.take_wakes() > 0, "a loop that sleeps hears of the change");
+    assert!(
+        app.take_wakes() > 0,
+        "a loop that sleeps hears of the change"
+    );
     for _ in 0..3 {
         app.turn_after(Duration::from_millis(5))
             .frame
