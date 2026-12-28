@@ -6,21 +6,22 @@ use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
-use flui_foundation::{LayerId, RenderId, SurfaceGeneration};
+use flui_foundation::{LayerId, RenderId, SurfaceGeneration, TextDirection};
 use flui_layer::Effect;
 use flui_layer::{
     BackdropFilterLayer, BackdropGroupKey, BoundaryContent, Chunk, ClipRectLayer, Closures,
     ColorFilterLayer, ContentToken, ContentVersion, DamageMode, DamageRect, DamageRegion, Entry,
     FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerDiffer, LayerLink, LayerNode,
-    LeaderClip, LeaderLayer, OffsetLayer, OpacityLayer, PictureLayer, Placement, Region,
-    SceneNodeId, SceneOp, SceneOwner, SceneVersion, ShaderMaskLayer, StampedNode, StampedTree,
-    SurfaceKey, TransformLayer, close_over, resolve_follower_transform,
+    LeaderClip, LeaderLayer, LeaderPart, LeaderParts, OffsetLayer, OpacityLayer, PictureLayer,
+    Placement, Region, SceneNodeId, SceneOp, SceneOwner, SceneVersion, ShaderMaskLayer,
+    StampedNode, StampedTree, SurfaceKey, TransformLayer, close_over, resolve_follower_transform,
 };
 use flui_painting::paint::{
     BlendMode, BlurStyle, Clip, ColorFilter, ColorMatrix, FilterLength, ImageFilter, ImageSampling,
     ImageTransform, MaskFilter, TileMode,
 };
 use flui_painting::styling::Color;
+use flui_painting::typography::TextBox;
 use flui_painting::{Canvas, paint::Paint};
 
 use crate::scene_cull::{address, subtree_meets};
@@ -3422,4 +3423,60 @@ pub(crate) fn warm_layer_differ_over_200_boundaries_allocates_zero_heap() {
         counts.allocations, 0,
         "warm LayerDiffer::diff over 200 boundaries must allocate 0 heap blocks, got {counts:?}"
     );
+}
+
+/// A range that ends elsewhere inside the same rectangle moves the follower
+/// at its end, and both places are damaged; the same parts published again in
+/// another `Arc` damage nothing.
+pub(crate) fn a_range_that_ends_elsewhere_damages_the_follower_at_its_end() {
+    let link = LayerLink::new();
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let (leader, follower) = (writer.mint_node(), writer.mint_node());
+    let ending = |x: f64| {
+        let at = |x| TextBox::new(Rect::from_xywh(x, 0.0, 0.0, 10.0), TextDirection::Ltr);
+        let mut content = BoundaryContent::builder();
+        content.push_effect(
+            Effect::from(
+                LeaderLayer::new(link, Size::new(200.0, 10.0)).with_parts(Arc::new(
+                    LeaderParts::new(at(0.0), at(x), Box::new([at(0.0), at(x)])),
+                )),
+            ),
+            RenderId::new(1),
+            0,
+        );
+        content.finish()
+    };
+    writer.push(publish(leader, ending(50.0)));
+    let version = writer.next_content_version().expect("a version");
+    let mut following = BoundaryContent::builder();
+    following.push_effect(
+        Effect::from(FollowerLayer::new(link).with_leader_part(LeaderPart::End)),
+        RenderId::new(2),
+        0,
+    );
+    following.chunk(chunk(2, version, Rect::from_xywh(0.0, 0.0, 20.0, 20.0)));
+    writer.push(publish(follower, following.finish()));
+    let mut top = BoundaryContent::builder();
+    top.slot(leader);
+    top.slot(follower);
+    writer.push(publish(root, top.finish()));
+    owner.apply(SURFACE).expect("a follower at the range's end");
+
+    let mut writer = owner.writer();
+    writer.push(publish(leader, ending(50.0)));
+    owner.apply(SURFACE).expect("the same range");
+    assert_eq!(owner.patch_damage(), DamageRegion::Unchanged);
+
+    let mut writer = owner.writer();
+    writer.push(publish(leader, ending(120.0)));
+    owner.apply(SURFACE).expect("the range ends elsewhere");
+    let damage = rects(owner.patch_damage());
+    for place in [
+        covering(50.0, 0.0, 70.0, 20.0),
+        covering(120.0, 0.0, 140.0, 20.0),
+    ] {
+        assert!(covered(&damage, place), "{place:?} in {damage:?}");
+    }
 }

@@ -108,8 +108,8 @@ pub use layer::{
     AnnotatedRegionLayer, AnnotationValue, BackdropFilterLayer, BackdropGroupKey, ClipPathLayer,
     ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, Effect, EffectReach,
     FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerClip, LayerFilter, LeaderClip,
-    LeaderLayer, MeshSurfaceLayer, Motion, OffsetLayer, OpacityLayer, PictureLayer, PopupLayer,
-    RoundedShape, SemanticLabel, ShaderMaskLayer, TransformLayer,
+    LeaderLayer, LeaderPart, LeaderParts, MeshSurfaceLayer, Motion, OffsetLayer, OpacityLayer,
+    PictureLayer, PopupLayer, RoundedShape, SemanticLabel, ShaderMaskLayer, TransformLayer,
 };
 pub use link::LayerLink;
 #[cfg(feature = "testing")]
