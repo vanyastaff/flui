@@ -13,7 +13,9 @@ use flui_painting::styling::Color;
 use flui_platform::{EventTime, PlatformInput, TargetPlatform};
 use flui_view::prelude::*;
 use flui_view::{LifecycleContext, RebuildHandle, RebuildReason};
-use flui_widgets::{AnimatedContainer, GestureDetector, MotionBuilder as _, SizedBox, Stack};
+use flui_widgets::{
+    AnimatedContainer, GestureDetector, Listener, MotionBuilder as _, SizedBox, Stack,
+};
 use web_time::Instant;
 
 /// How long the panel takes to its new width.
@@ -28,6 +30,7 @@ pub(crate) struct Panel {
     pub(crate) wide: Rc<Cell<bool>>,
     pub(crate) double_taps: Rc<Cell<u32>>,
     pub(crate) long_presses: Rc<Cell<u32>>,
+    pub(crate) presses: Rc<Cell<u32>>,
     rebuild: Rc<RefCell<Option<RebuildHandle>>>,
 }
 
@@ -54,13 +57,18 @@ impl StatefulView for Panel {
 impl ViewState<Panel> for PanelState {
     fn build(&self, view: &Panel, _: &dyn BuildContext) -> impl IntoView {
         let (tapped, pressed) = (view.clone(), Rc::clone(&view.long_presses));
+        let presses = Rc::clone(&view.presses);
         let width = if view.wide.get() { 300.0 } else { 100.0 };
-        let panel = AnimatedContainer::new()
-            .duration(WIDENS)
-            .width(width)
-            .height(100.0)
-            .color(Color::RED)
-            .child(SizedBox::shrink());
+        let panel = Listener::new()
+            .on_pointer_down(move |_, _| presses.set(presses.get() + 1))
+            .child(
+                AnimatedContainer::new()
+                    .duration(WIDENS)
+                    .width(width)
+                    .height(100.0)
+                    .color(Color::RED)
+                    .child(SizedBox::shrink()),
+            );
         Stack::new((GestureDetector::new()
             .child(panel)
             .on_double_tap(move |_| {

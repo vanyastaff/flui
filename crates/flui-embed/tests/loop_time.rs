@@ -183,12 +183,14 @@ fn a_press_is_heard_while_a_frame_is_always_alive() {
     app.begin_widening(&panel);
     let mut held = app.turn_after(FRAME).frame.expect("the panel widens");
     app.tap();
-    app.tap();
-    let mut turns = 0;
-    while panel.double_taps.get() == 0 {
+    assert_eq!(
+        panel.presses.get(),
+        0,
+        "the picture it was aimed at is not drawn"
+    );
+    for presses in [0, 1] {
         let next = app.turn_after(FRAME).frame.expect("the panel widens");
+        assert_eq!(panel.presses.get(), presses);
         draw(std::mem::replace(&mut held, next));
-        turns += 1;
-        assert!(turns < 4, "the press waits for no later frame");
     }
 }
