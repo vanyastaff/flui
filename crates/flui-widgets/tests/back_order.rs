@@ -286,6 +286,7 @@ fn back_pops_the_innermost_entry_first() {
                 let name = case.name;
                 assert_eq!(seen.state(), *leaves, "{name}, {way}, Back {}", index + 1);
             }
+            t.finish();
         }
     }
 }
@@ -313,6 +314,7 @@ fn back_asks_a_local_router_in_the_shells_chrome() {
     }
     assert!(!t.platform().handles_back());
     assert!(!t.platform().system_back(), "nothing is left");
+    t.finish();
 
     let seen = Rc::new(with_steps(1));
     let mut t = open(application(&seen, &["/settings"]));
@@ -320,6 +322,7 @@ fn back_asks_a_local_router_in_the_shells_chrome() {
     assert!(t.platform().system_back());
     settle(&mut t);
     assert_eq!(seen.state(), "/settings [1]");
+    t.finish();
 
     // The focus goes before the latest activation: a tap in the chrome moves
     // no focus out of the run's page.
@@ -333,6 +336,7 @@ fn back_asks_a_local_router_in_the_shells_chrome() {
     assert!(t.platform().system_back());
     settle(&mut t);
     assert_eq!(seen.state(), "/settings [2]");
+    t.finish();
 }
 
 /// The Router activated last has nothing to pop, and the one beside it has.
@@ -348,6 +352,7 @@ fn handles_back_while_a_sibling_local_router_can_pop() {
     settle(&mut t);
     assert_eq!(seen.state(), "/flow [1, 1]");
     assert!(!t.platform().handles_back());
+    t.finish();
 }
 
 /// Its child, under a global key.
@@ -414,4 +419,5 @@ fn a_router_moved_out_of_a_page_takes_no_back_until_it_returns() {
     settle(&mut t);
     // The Router mounted first, not one built anew in its place.
     assert_eq!(router.stack().len(), 1);
+    t.finish();
 }
