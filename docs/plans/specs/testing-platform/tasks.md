@@ -31,7 +31,7 @@
 | TP14 | `flui-widgets`: фокус, семантика, изображения | не начата | `focus.rs`, `semantics.rs`, `image*.rs`, `keyboard_focus/` на `lay_out` |
 | TP15 | Цель `perf` в `flui-widgets` на `measure` | не начата | `crates/flui-widgets/tests/perf.rs` держит `const FRAME`, цель не зовёт `Tester::measure` |
 | TP16 | Доступность и движение, удаление `A11yQuery` | не начата | `A11yQuery` в `crates/flui-testing/src/a11y.rs` и `tests/a11y_query.rs` |
-| TP17 | `HeadlessHost`, `AppRun` и остальные пользователи | частично | `AppRun` в `crates/flui-app/src/testing/app_run.rs`, его сценарии `crates/flui-app/tests/app_run.rs`, доступ `flui::testing::app`; нет: `HeadlessHost` в `crates/flui-system/tests`, `flui-sdk/tests/surface`, `flui-devtools/tests`, половины хоста в `Unsettled` раннера |
+| TP17 | `HeadlessHost`, `AppRun` и остальные пользователи | частично | `AppRun` в `crates/flui-app/src/testing/app_run.rs`, его сценарии `crates/flui-app/tests/app_run.rs`, доступ `flui::testing::app`; каталоги и `flui-sdk` на `Tester`, кроме названных в записи ADR-0400 в `docs/gaps.md`; нет: `HeadlessHost` в `crates/flui-system/tests` и `crates/flui-runtime/tests`, половины хоста в `Unsettled` раннера |
 | TP18 | Драйвер и CLI: `Device`, удаление `Window`, `Element` | частично | клиент агента в `flui-cli` удалён, команды зовут `flui_driver::Driver` (`rg agent::client crates/flui-cli` пуст); `Tester::attach` над `Driver` и список на все цели: `crates/flui-driver/tests/device.rs` (`every_scenario_runs_over_the_drivers_connection`), `x11_desktop.rs` (`one_list_of_scenarios_runs_in_the_window_and_through_the_x_server`); тест из записанной сессии пишется сценарием `Tester` (`trace_generated`, `trace_generated_mounted`); `expect` и `expect_soft` удалены, общие сценарии драйвера (`tests/scenarios.rs`) идут через `Tester::attach_any`; нет: в `crates/flui-driver/src` остались `window.rs`, `compose.rs`, типа `Device` нет |
 | TP19 | Двойники по швам | не начата | `ScriptedSink`, `HeadlessSink` и двойники окна на месте |
 | TP20 | Золотые снимки | частично | `crates/flui-painting/src/pixels/{golden,run}.rs`, шов `flui_layer::testing::Rasterize`, `Settled::golden` и `Settled::screenshot`, цели `golden` `flui-engine` и фасада (`tests/golden.rs`) с шагом CI; нет: цель `golden` `flui-material`, `flui test --goldens`, перенос `.snap` `flui-objects`, опыты E5 и E10 |
@@ -129,7 +129,6 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
   - `material_app::two_presentations_resolve_different_themes_simultaneously` и
     `material_app::contrast_selects_authored_themes_in_a_retained_app` (у окна тестера нет
     яркости платформы и смены размера);
-  - `scaffold::floating_action_button_floats_above_the_keyboard` (нет вставки клавиатуры);
   - `snack_bar::a_shown_snack_bar_is_announced_as_a_polite_status` (у `Node` нет live);
   - `gesture_alternatives::the_end_tabs_have_no_step_beyond_them` и
     `gesture_alternatives::replacing_the_controller_moves_the_pager_and_bar_to_the_new_one`

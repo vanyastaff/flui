@@ -213,8 +213,8 @@ impl GpuContext {
         // The ledger counted the old device's objects; the windows forget
         // their charges with it. The application's budget stays.
         self.kept_memory = None;
-        for (slot, record) in self.slots.iter_mut() {
-            record.leave_device(slot);
+        for (_, record) in self.slots.iter_mut() {
+            record.leave_device();
         }
         self.programs = self.programs.on_a_new_device();
         self.can_mipmap_wide = crate::resources::mipmap::can_mipmap_wide_images(&adapter);

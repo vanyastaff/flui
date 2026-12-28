@@ -18,7 +18,9 @@ mod gesture_alternatives;
 mod gesture_detector;
 pub(crate) mod hidden_scope;
 mod hit_slop;
+mod key_label;
 mod listener;
+mod menu_entry;
 mod metadata;
 mod mouse_region;
 #[doc(hidden)]
@@ -69,9 +71,12 @@ pub use gesture_detector::{
 };
 pub use hit_slop::{ContentShape, HitSlop};
 pub use listener::Listener;
+pub use menu_entry::MenuEntry;
+pub(crate) use menu_entry::menu_items;
 pub use metadata::Metadata;
 pub use mouse_region::MouseRegion;
 pub use offstage::Offstage;
+pub(crate) use operation::Asker;
 pub use pan_claim_region::PanClaimRegion;
 pub use press::{BoundPress, Press};
 pub use raw_button::RawButton;
