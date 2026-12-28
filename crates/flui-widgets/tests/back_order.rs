@@ -95,9 +95,12 @@ impl Seen {
     fn steps(&self) -> Vec<BoxedView> {
         self.steps
             .iter()
-            .map(|captured| match self.hidden {
-                true => Offstage::new().child(steps(captured)).boxed(),
-                false => steps(captured),
+            .map(|captured| {
+                if self.hidden {
+                    Offstage::new().child(steps(captured)).boxed()
+                } else {
+                    steps(captured)
+                }
             })
             .collect()
     }
@@ -289,7 +292,7 @@ const CASES: [Case; 8] = [
 
 #[test]
 fn back_pops_the_innermost_entry_first() {
-    let mut presses = IdMint::<PressId>::default();
+    let presses = IdMint::<PressId>::default();
     for case in &CASES {
         for (way, back) in WAYS {
             let seen = Rc::new((case.seen)());
