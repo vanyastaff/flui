@@ -448,49 +448,21 @@ impl super::FramePainter {
         ) {
             return;
         }
-        // A `Material` fills its surface with the path of its shape, and a
-        // screen holds dozens of them: as a path each fill is tiles of its
-        // contour with a draw of its own, as its shape it is an analytic instance in
-        // the single-sample pass of its neighbours. A clip to the path reads
-        // the same shape, so the two end at one edge. `Path` leaves a rounded
-        // shape this route draws unbuilt (`ShapeHint::may_defer`): a stroke
-        // or another paint of it reads its curves, which each recorded clone
-        // then builds for itself. A fill that says it shares its edges is not
-        // this route's: an analytic instance covers a pixel of a shared edge
-        // as tiles do (ADR-0512 §5).
-        if paint.style == flui_painting::paint::PaintStyle::Fill
-            && paint.blend_mode == flui_painting::paint::BlendMode::SrcOver
-            && paint.anti_alias
-            && !paint.shares_edges
-        {
+        // A `Material` fills its surface with the path of its shape and strokes its border along
+        // it, and a screen holds dozens of them: as a path each is tiles of its contour with a
+        // draw of its own, as its shape it is an analytic instance in the single-sample pass of
+        // its neighbours. A clip to the path reads the same shape, so the fill, the stroke and
+        // the clip end at one edge. `Path` leaves a rounded shape this route draws unbuilt
+        // (`ShapeHint::may_defer`). A paint that says it shares its edges is not this route's: an
+        // analytic instance covers a pixel of a shared edge as tiles do (ADR-0512 §5).
+        if !paint.shares_edges {
             use crate::record::path_shape::PathShape;
-            let gradient_or_solid_shader = paint.shader.as_ref().is_some_and(|shader| {
-                matches!(
-                    shader,
-                    flui_painting::paint::Shader::LinearGradient { .. }
-                        | flui_painting::paint::Shader::RadialGradient { .. }
-                        | flui_painting::paint::Shader::SweepGradient { .. }
-                        | flui_painting::paint::Shader::Solid { .. }
-                )
-            });
-            if !paint.has_shader() {
-                match PathShape::of(path) {
-                    Some(PathShape::Rect(rect)) => return self.draw_rect(rect, paint),
-                    Some(PathShape::RRect(rrect)) => return self.draw_rrect(rrect, paint),
-                    Some(PathShape::RSuperellipse(rse)) => {
-                        return self.draw_rsuperellipse(rse, paint);
-                    }
-                    Some(PathShape::Oval(bounds)) => return self.draw_oval(bounds, paint),
-                    None => {}
-                }
-            } else if gradient_or_solid_shader && paint.mask_filter.is_none() {
-                match PathShape::of(path) {
-                    Some(PathShape::Rect(rect)) if rect.width() > 0.0 && rect.height() > 0.0 => {
-                        return self.draw_rect(rect, paint);
-                    }
-                    Some(PathShape::RRect(rrect)) => return self.draw_rrect(rrect, paint),
-                    _ => {}
-                }
+            match PathShape::of(path) {
+                Some(PathShape::Rect(rect)) => return self.draw_rect(rect, paint),
+                Some(PathShape::RRect(rrect)) => return self.draw_rrect(rrect, paint),
+                Some(PathShape::RSuperellipse(rse)) => return self.draw_rsuperellipse(rse, paint),
+                Some(PathShape::Oval(bounds)) => return self.draw_oval(bounds, paint),
+                None => {}
             }
         }
         let super::RecordBorrows {
