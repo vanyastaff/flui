@@ -44,6 +44,7 @@ mod display;
 mod kept_line;
 mod label;
 mod line_boxes;
+mod line_ink;
 mod shown;
 mod text_box;
 mod widths;
@@ -52,8 +53,9 @@ pub(super) use display::InkBox;
 pub(super) use kept_line::KeptLine;
 pub(super) use label::Label;
 use line_boxes::LineBoxes;
+pub(crate) use line_ink::LineBand;
 pub(super) use shown::Shows;
-use shown::{Piece, standing};
+use shown::{Piece, ShownLine, standing};
 use widths::Counted;
 pub(crate) use widths::Moved;
 
@@ -621,7 +623,7 @@ impl ParagraphLayout {
     ) -> Vec<DecoratedStretch<V>> {
         let ends = SpanEnds::of(&self.shaping.spans);
         let mut out: Vec<DecoratedStretch<V>> = Vec::new();
-        for line in self.shown_lines() {
+        for (index, line) in self.shown_lines().enumerate() {
             let baseline = f64::from(line.baseline);
             let trailing = self.trailing_whitespace_start(line.line.text_range());
             let mut open: Option<(DecoratedStretch<V>, f32)> = None;
@@ -666,6 +668,7 @@ impl ParagraphLayout {
                             DecoratedStretch {
                                 left: f64::from(left),
                                 right: f64::from(right),
+                                line: index,
                                 baseline,
                                 metrics: DecorationMetrics::of(&face, size),
                                 value,
@@ -812,6 +815,8 @@ impl ClusterSite {
 pub(crate) struct DecoratedStretch<V> {
     pub(crate) left: f64,
     pub(crate) right: f64,
+    /// Which of the kept lines it is on.
+    pub(crate) line: usize,
     /// The line's baseline.
     pub(crate) baseline: f64,
     pub(crate) metrics: DecorationMetrics,

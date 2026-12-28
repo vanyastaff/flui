@@ -2,7 +2,8 @@
 
 - **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-24
-- **Revised:** 2026-12-24: the pipelines of the tiles are placed in the warm-up's lists (ADR-0513 §4); the
+- **Revised:** 2026-12-28: §4 names the paints under which a path made as one shape is that shape;
+  2026-12-24: the pipelines of the tiles are placed in the warm-up's lists (ADR-0513 §4); the
   pages of §3 are shelves the meshes of ADR-0466 use too, and a long buffer is a page of its own.
 - **Supersedes:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
   §4 only, and only for the fills §4 below draws as tiles: that such a fill is tessellated and
@@ -149,9 +150,9 @@ again each frame.
 not set `Paint::shares_edges`, and blends in a mode `PipelineKey::for_tiles` has a key for. The
 coverage of a tile is in its colour, so those are the modes in which a pixel the fill does not cover
 keeps what it held (`CoverageClass::Absorbing`), and on a device with two blend sources each mode of
-ADR-0527 §1 but `Plus`. A `SrcOver` fill of a path made as a rectangle,
-an oval or a rounded shape is that shape's own instance before it is a path
-(`FramePainter::draw_path`).
+ADR-0527 §1 but `Plus`. A path made as a rectangle, an oval or a rounded shape is drawn as that shape
+under every paint but a smooth fill that sets `Paint::shares_edges`, and never comes to the tiles as a
+path (`FramePainter::draw_path`).
 
 The tiles refuse:
 

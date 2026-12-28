@@ -8,9 +8,11 @@
   [ADR-0309](ADR-0309-every-text-paint-attribute-crosses-the-display-list.md) Consequences
   "decorations stay out of the vocabulary" only (a style accepts a decoration and paints it)
 - **Superseded-by:** [ADR-0503](ADR-0503-a-text-that-does-not-fit-hides-a-range-of-its-line-and-an-ellipsis-stands-in-its-place.md)
-  for §3's clause on the decoration of an ellipsis; and
+  for §3's clause on the decoration of an ellipsis;
   [ADR-0509](ADR-0509-a-text-is-filled-with-a-colour-or-a-gradient-and-the-glyph-pipeline-draws-both.md)
-  for the clause of §1 and §3 that a decoration without a colour takes the colour of the glyphs: it takes their fill
+  for the clause of §1 and §3 that a decoration without a colour takes the colour of the glyphs: it takes their fill;
+  and [ADR-0552](ADR-0552-an-underline-leaves-the-glyphs-that-cross-it-free.md) for §1's fields of `TextDecoration`
+  (it gains `skip_ink`) and §4's length of an underline and an overline, which leave the glyphs that cross them free
 - **Related:** [ADR-0065](ADR-0065-painting-owns-shaping-text-crosses-the-display-list-shaped.md)
   (painted as measured), [ADR-0066](ADR-0066-display-list-command-representation.md) (the closed
   `DrawOp` vocabulary, which gains nothing), [ADR-0149](ADR-0149-interpolation-contracts.md)
@@ -124,8 +126,6 @@ deleted.
   font over a wide line cannot record an unbounded path.
 - Bad, because a decorated paragraph walks its kept clusters on each paint; a paragraph without a
   decoration does not.
-- Bad, because decorations are drawn over the glyphs' ink: an underline does not skip descenders
-  (CSS `text-decoration-skip-ink`), which needs glyph outlines in the painter.
 - Neutral, because the `TextDecoration` bit set and its `combine`/`has_*` methods go; the value is
   new and had no consumer.
 
@@ -197,4 +197,4 @@ deleted.
   [harfbuzz/harfbuzz@00492ec7df
   src/hb-ot-metrics.cc:334-347](https://github.com/harfbuzz/harfbuzz/blob/00492ec7df0038f41f78d43d477c183e4e4c506e/src/hb-ot-metrics.cc#L334-L347).
 
-Revisit §2's fallback when Parley scales its substituted metrics, and §4 when skip-ink is wanted.
+Revisit §2's fallback when Parley scales its substituted metrics.

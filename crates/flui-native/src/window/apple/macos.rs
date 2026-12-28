@@ -29,6 +29,7 @@ pub(crate) mod backdrop;
 pub(crate) mod cursor;
 pub(crate) mod delegate;
 pub(crate) mod ext;
+mod popups;
 mod redraw;
 mod screen;
 
@@ -53,7 +54,7 @@ use std::sync::{
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, msg_send};
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSColor, NSEvent, NSScreen, NSUserInterfaceLayoutDirection,
     NSView, NSWindow, NSWindowButton, NSWindowCollectionBehavior, NSWindowOrderingMode,
@@ -100,6 +101,8 @@ use crate::owner::apple::macos::content_view::{self, ViewHooks};
 use crate::owner::apple::macos::{ContentViewRef, HostDisplays, WeakWakePump, WindowRegistry};
 use crate::owner::apple::pump_delivery::FollowedDelivery;
 use crate::owner::apple::timed_frame::TimedFrame;
+use crate::owner::panic_boundary::{AfterPanic, ContainedIvars, os_entry};
+use crate::owner::window_roster::WindowRoster;
 
 use crate::{
     owner::OpenWindowError,
@@ -222,6 +225,8 @@ pub struct MacOSWindow {
     /// The published window state (ADR-0237). Seeded from the creation
     /// options; the first read replaces it with what AppKit reports.
     snapshot: Arc<WindowStateCell>,
+
+    popups: popups::Popups,
 
     /// The read the window owes when the snapshot's wait for a mode change
     /// ends (`read_when_the_mode_wait_ends`).
@@ -605,10 +610,12 @@ impl MacOSWindow {
         }
 
         // Create NSWindow
-        let allocated = FluiWindow::alloc(main).set_ivars(());
+        let windows_open = Rc::downgrade(&registry);
+        let allocated =
+            FluiWindow::alloc(main).set_ivars(ContainedIvars::new(windows_open.clone()));
         // SAFETY: `initWithContentRect:styleMask:backing:defer:` is
         // `NSWindow`'s designated initializer, sent once to the instance
-        // just allocated (the class has no ivars to set); it takes a
+        // just allocated with its ivars set; it takes a
         // rectangle, a style mask, a backing store type and a BOOL by
         // value, on the main thread `main` proves.
         let created: Option<Retained<FluiWindow>> = unsafe {
@@ -739,8 +746,14 @@ impl MacOSWindow {
             let snapshot = Arc::clone(&snapshot);
             move || snapshot.presents_frames()
         };
-        let content_view =
-            content_view::create(frame, Rc::downgrade(&delivery), seen, view_hooks, main);
+        let content_view = content_view::create(
+            frame,
+            Rc::downgrade(&delivery),
+            seen,
+            move || tell_pressed_outside(&windows_open),
+            view_hooks,
+            main,
+        );
 
         // What the features beside the window make their part of it from.
         let closed = Arc::new(AtomicBool::new(false));
@@ -802,6 +815,7 @@ impl MacOSWindow {
             timed_frame: RefCell::new(TimedFrame::default()),
             displays: OnceCell::new(),
             snapshot,
+            popups: popups::Popups::default(),
             wait_end_read: Cell::new(WaitEndRead::default()),
         });
 
@@ -1224,16 +1238,18 @@ impl host::Window<MacOSLoop> for MacOSWindow {
 }
 
 objc2::define_class!(
-    // SAFETY: `NSWindow` may be subclassed; the class adds no ivars, and
-    // `MainThreadOnly` is `NSWindow`'s own thread kind.
+    // SAFETY: `NSWindow` may be subclassed; the ivars are Rust values the class drops in its
+    // `dealloc` (`ContainedIvars`), and `MainThreadOnly` is `NSWindow`'s own thread kind.
     #[unsafe(super(objc2_app_kit::NSWindow, objc2_app_kit::NSResponder, objc2_foundation::NSObject))]
     #[thread_kind = objc2::MainThreadOnly]
     #[name = "FLUIWindow"]
+    #[ivars = ContainedIvars<std::rc::Weak<WindowRoster<dyn HostWindow>>>]
     /// The class every window is an instance of: `NSWindow`, except that it
     /// can take keyboard focus without a title bar. A plain borderless
     /// `NSWindow` answers `canBecomeKeyWindow` with `NO`, which would leave a
     /// window that is opened undecorated, or made undecorated later, deaf to
-    /// the keyboard.
+    /// the keyboard. It also hears of the presses on its frame, which the system answers: they take
+    /// the menus away, those of every window it holds the roster of.
     struct FluiWindow;
 
     impl FluiWindow {
@@ -1247,8 +1263,40 @@ objc2::define_class!(
         fn can_become_main_window(&self) -> bool {
             true
         }
+
+        #[unsafe(method(sendEvent:))]
+        fn send_event(&self, event: &NSEvent) {
+            os_entry("sendEvent:", (), AfterPanic::Answer(|()| ()), || {
+                if content_view::is_press(event) && self.is_on_the_frame(event) {
+                    tell_pressed_outside(self.ivars());
+                }
+                // SAFETY: `NSWindow`'s own method, with the event it was sent.
+                let () = unsafe { msg_send![super(self), sendEvent: event] };
+            });
+        }
     }
 );
+
+impl FluiWindow {
+    /// Whether the press `event` is on what AppKit draws around or over the content: the title bar,
+    /// the traffic lights, an edge.
+    fn is_on_the_frame(&self, event: &NSEvent) -> bool {
+        let Some(content) = self.contentView() else {
+            return true;
+        };
+        // SAFETY: a plain query of the live view.
+        let around = unsafe { content.superview() };
+        let hit = around.and_then(|around| around.hitTest(event.locationInWindow()));
+        hit.is_none_or(|hit| !hit.isDescendantOf(&content))
+    }
+}
+
+/// The user pressed outside the menus of every window of `windows`.
+fn tell_pressed_outside(windows: &std::rc::Weak<WindowRoster<dyn HostWindow>>) {
+    if let Some(windows) = windows.upgrade() {
+        popups::pressed_outside_popups(&windows);
+    }
+}
 
 /// Make the title bar of `ns_window` transparent with its title hidden, for a
 /// title bar of the application's drawn under it, or the system's again.
@@ -1420,13 +1468,7 @@ impl PlatformWindow for MacOSWindow {
             WindowCommand::SetFrame(frame) => self.reframe(|| self.set_frame(frame))?,
             WindowCommand::SetMode(mode) => self.change_mode(mode)?,
             WindowCommand::Show => self.show_window()?,
-            // A hidden window holds no pointer, and owes no attention.
-            WindowCommand::Hide => {
-                self.hide()?;
-                attention::put_away(&self.attention, self.main, self.id);
-                self.dock.ask(self.main, None);
-                self.let_pointer_go();
-            }
+            WindowCommand::Hide => return self.hide(),
             WindowCommand::Activate => self.activate_window(),
             // AppKit tears the window down through `windowWillClose:`.
             WindowCommand::Close => {
@@ -1469,6 +1511,11 @@ impl PlatformWindow for MacOSWindow {
             }
             WindowCommand::ExcludeFromCapture(excluded) => {
                 self.exclude_from_capture(excluded);
+                return Ok(());
+            }
+            // Neither is a popup, which the runtime hears of apart.
+            WindowCommand::Popup(command) => {
+                self.ask_popup(command);
                 return Ok(());
             }
             WindowCommand::KeepScreenOn(on) => {
@@ -1610,6 +1657,7 @@ impl MacOSWindow {
         } else {
             NSWindowSharingType::ReadOnly
         });
+        self.exclude_popups_from_capture();
     }
 
     /// Bring the window to the front with the keyboard: an application not in
@@ -1877,6 +1925,11 @@ impl Drop for MacOSWindow {
         // (`handle_close`) let go of its handler there, whatever step of it
         // panicked.
         if !self.closed.swap(true, Ordering::SeqCst) {
+            crate::owner::panic_boundary::contain_owner_callback(|| {
+                let mut failure = flui_foundation::panic::FirstPanic::new();
+                self.take_popups(&mut failure);
+                failure.resume();
+            });
             // A handler method queued ahead of the release may panic: the
             // drop still finishes.
             crate::owner::panic_boundary::contain_owner_callback(|| self.clear_then_keep_if_kept());
@@ -1960,6 +2013,7 @@ impl MacOSWindow {
         let _followed = ModeWaitFollowed(self);
         self.snapshot
             .publish_report(&self.delivery, || self.sample_state());
+        self.popups_follow();
     }
 
     /// Read the window again for its state publisher, announcing nothing.
@@ -2056,6 +2110,7 @@ impl MacOSWindow {
             let capabilities =
                 capabilities_of(flags, heading, appkit_window_capabilities(self.facts));
             let insets = self.insets_of_content(content);
+            let popup_area = self.popup_area();
             Sample::read(geometry, |state| {
                 let state = state
                     .with_mode(mode)
@@ -2070,7 +2125,8 @@ impl MacOSWindow {
                         Size::new(min.width, min.height),
                         Size::new(max.width, max.height),
                     ))
-                    .with_display(display);
+                    .with_display(display)
+                    .with_popup_area(popup_area);
                 ReportedFacts {
                     metrics: flui_foundation::geometry::WindowMetrics::from_logical(
                         Size::new(content.size.width, content.size.height),
@@ -2436,14 +2492,23 @@ impl MacOSWindow {
     }
 
     /// Order the window out. A full-screen window is refused: ordering it out
-    /// leaves its empty Space behind.
+    /// leaves its empty Space behind. A hidden window has no popups, holds no pointer and owes no
+    /// attention.
     fn hide(&self) -> Result<(), ApplyError> {
         if self.read_flags().fullscreen {
             return Err(ApplyError::failed(
                 "a full-screen window leaves full screen before it is hidden".into(),
             ));
         }
+        // Off the screen before the window: one shown again at once finds none of them.
+        let mut failure = flui_foundation::panic::FirstPanic::new();
+        self.take_popups(&mut failure);
         self.ns_window.orderOut(None);
+        attention::put_away(&self.attention, self.main, self.id);
+        self.dock.ask(self.main, None);
+        self.let_pointer_go();
+        failure.contain(|| self.publish_state());
+        failure.resume();
         Ok(())
     }
 

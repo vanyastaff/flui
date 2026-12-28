@@ -15,6 +15,8 @@
 //! - `rasterizer` - [`FontRasterizer`], unified `skrifa` scaler for outlines,
 //!   `COLRv0`/`COLRv1` paint graphs, `SVG ` glyphs, embedded bitmap strikes,
 //!   and `MSDF` fields.
+//! - `outline_span` - `OutlineSpans`: how wide a glyph is inside a band, for the
+//!   lines of a decoration that leave its tail free (ADR-0552).
 //! - `svg` - the bounded subset interpreter that reads an `SVG ` glyph into
 //!   the colour-glyph canvas (ADR-0476).
 //!
@@ -25,6 +27,7 @@ mod color_glyph;
 mod colr;
 mod key;
 mod msdf;
+mod outline_span;
 mod rasterizer;
 mod registry;
 mod svg;
@@ -32,6 +35,7 @@ mod svg;
 pub use crate::error::RegisterFaceError;
 pub use color_glyph::ColorImage;
 pub use key::{FaceKey, GlyphKey, SubpixelBin, Synthesis, VariationId};
+pub(crate) use outline_span::OutlineSpans;
 pub use rasterizer::FontRasterizer;
 pub use registry::{FontBytes, FontRegistry, RunKey};
 

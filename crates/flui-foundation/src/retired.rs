@@ -95,7 +95,8 @@ impl<T> Retired<T> {
     /// assert_eq!(retired.take_newest(), Some("parent"));
     /// ```
     pub fn end_pass(&mut self, late: RetiredMark) {
-        let group = self.values.len().saturating_sub(late.0);
+        // A mark of an earlier pass counts all of this one.
+        let group = self.values.len().saturating_sub(late.0.max(self.pass));
         self.values[self.pass..].rotate_right(group);
         self.pass = self.values.len();
     }

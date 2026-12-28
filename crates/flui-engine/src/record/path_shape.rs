@@ -8,7 +8,7 @@ use flui_painting::paint::Path;
 /// has for that shape.
 ///
 /// A path that holds one rectangle, oval, rounded rectangle or rounded
-/// superellipse is that shape wherever a frame reads it. A plain fill of it
+/// superellipse is that shape wherever a frame reads it. A draw of it
 /// is the shape's own draw wherever the shape has one
 /// (`FramePainter::draw_path`): an analytic instance in the single-sample
 /// pass of its neighbours, where the path route draws tiles of the contour
@@ -16,7 +16,7 @@ use flui_painting::paint::Path;
 /// (`FramePainter::clip_path_operation`): a slot of its draws, where a
 /// contour is a mask of its own (`replay::clip_mask`).
 ///
-/// Both routes read the shape here, so the fill and the clip of one path end
+/// Both routes read the shape here, so the fill, the stroke and the clip of one path end
 /// at one edge: on the device grid for a rectangle and for a rounded shape
 /// the direct fill draws, where the path stands for an oval
 /// (ADR-0425 §4). A `Material` fills and clips by one path, its shape's.

@@ -436,25 +436,37 @@ impl PipelineCell {
         failure.resume();
     }
 
+    /// How many render objects left the tree and wait for [`free_retired`](Self::free_retired).
+    #[must_use]
+    pub fn retired_count(&self) -> usize {
+        self.0.retired.borrow().len()
+    }
+
     /// Frees up to `count` of the render objects that left the tree, the one that left last
-    /// first, and answers how many still wait. The call that frees the last of them also has the
+    /// first, and answers how many that was. The call that frees the last of them also has the
     /// text context let go of the texts they held.
     ///
     /// Each is destroyed on its own with neither this owner nor its queue borrowed, since it may
     /// hold values of the application whose destructors come back here. A destructor that panics
     /// keeps no other from running: `on_panic` is given the
     /// [`kind`](flui_foundation::inspect::Inspect::kind) of the render object and the panic.
+    ///
+    /// Frees nothing while the owner is borrowed further up the stack.
     pub fn free_retired(
         &self,
         count: NonZeroUsize,
         on_panic: &mut dyn FnMut(&'static str, CaughtPanic),
     ) -> usize {
-        let mut freed = false;
+        let mut freed = 0;
         for _ in 0..count.get() {
+            // The object may come back to the owner, which a borrow further up would refuse.
+            if self.0.owner.try_borrow_mut().is_err() {
+                break;
+            }
             let Some(node) = self.0.retired.borrow_mut().take_newest() else {
                 break;
             };
-            freed = true;
+            freed += 1;
             // `Inspect::kind` is the application's too, and only names the object here.
             let kind = catch(|| node.kind()).unwrap_or("render object");
             let mut failure = FirstPanic::new();
@@ -463,11 +475,11 @@ impl PipelineCell {
                 on_panic(kind, panic);
             }
         }
-        let waiting = self.0.retired.borrow().len();
-        if freed && waiting == 0 {
+
+        if freed > 0 && self.retired_count() == 0 {
             self.try_with(PipelineOwner::trim_text);
         }
-        waiting
+        freed
     }
 
     /// Runs `f`, during which every
