@@ -398,3 +398,20 @@ pub(crate) fn a_controller_refuses_a_change_during_a_build() {
     assert_eq!(scene.notified.get(), 0);
     scene.t.finish();
 }
+
+/// A linked text that holds a box of a stated size alone says nothing and is a text of the area all
+/// the same, as one that holds a widget is.
+#[test]
+fn a_link_with_no_words_is_a_text_of_the_area() {
+    use flui_painting::typography::{PlaceholderAlignment, PlaceholderSpan, TextSpan};
+
+    let icon = PlaceholderSpan::fixed(20.0, 10.0, PlaceholderAlignment::Baseline);
+    let link = TextSpan::with_children(vec![icon]).with_link("app://ada");
+    let mut scene = Scene::new();
+    let linked = Text::rich(link).on_link(|_, _| {});
+    scene.replace(Column::new((Text::new(FIRST), linked)).boxed());
+    assert_eq!(scene.controller.texts().len(), 2);
+    scene
+        .t
+        .finish_unchecked("the link has no name, which is the case under test");
+}

@@ -22,12 +22,12 @@ use crate::semantics_assembly::SemanticsLeaf;
 /// A host of children 20 by 20 in a row, with a region of its own before and after all of them and
 /// `among` between them: the slot each is read before, and its label.
 #[derive(Debug, Default)]
-struct Host {
-    among: Vec<(usize, &'static str)>,
+pub(crate) struct Host {
+    pub(crate) among: Vec<(usize, &'static str)>,
     /// The slot of a child it presents to no walk.
-    unvisited: Option<usize>,
-    excludes_subtree: bool,
-    paint_panics: Rc<Cell<bool>>,
+    pub(crate) unvisited: Option<usize>,
+    pub(crate) excludes_subtree: bool,
+    pub(crate) paint_panics: Rc<Cell<bool>>,
 }
 
 /// A region labelled `label`, keyed by it.
@@ -102,8 +102,8 @@ impl RenderBox for Host {
 }
 
 /// `host` over three children labelled `c0`, `c1` and `c2`.
-fn mount(host: Host) -> FrameRun {
-    let child = |label| box_node(SemanticsLeaf::new(20.0).with_label(label));
+pub(crate) fn mount(host: Host) -> FrameRun {
+    let child = |label| box_node(SemanticsLeaf::new(20.0).with_label(label)).label(label);
     RenderTester::mount(
         box_node(host)
             .label("host")
@@ -118,7 +118,7 @@ fn mount(host: Host) -> FrameRun {
 }
 
 /// The labels under the root of `run`'s semantics, in the order they are read.
-fn read(run: &FrameRun) -> Vec<String> {
+pub(crate) fn read(run: &FrameRun) -> Vec<String> {
     let owner = run.owner().semantics_owner().expect("semantics enabled");
     let root = owner.root().expect("the host forms the root");
     owner

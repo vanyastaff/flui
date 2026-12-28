@@ -16,14 +16,14 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_foundation::geometry::{EdgeInsets, Offset, Point, Rect};
-use flui_foundation::{Subscription, TextDirection};
-use flui_interaction::focus::FocusNode;
+use flui_foundation::{Subscription, TextDirection, ValueKey};
+use flui_interaction::focus::{FocusNode, KeyEventResult};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::{CrossAxisAlignment, MainAxisSize, SubtreeAnchor};
 use flui_painting::AlignmentDirectional;
 use flui_painting::styling::{BorderRadius, BoxDecoration, Color};
 use flui_painting::typography::TextStyle;
-use flui_platform::input::keyboard::NamedKey;
+use flui_platform::input::keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey};
 use flui_platform::input::pointer::PointerKind;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::pipeline::PipelineCell;
@@ -33,14 +33,15 @@ use flui_view::{BoxedView, RebuildHandle, RebuildReason};
 use crate::interaction::{
     Action, ActionOutcome, Actions, ActivateIntent, ActivationPressIntent, Asker,
     ButtonActivateIntent, Focus, FocusRing, GestureDetector, Intent, MenuItem, MenuPresenter,
-    MenuRequest, MouseRegion, Shortcuts, SingleActivator,
+    MenuRequest, MouseRegion, Shortcuts, SingleActivator, begins_with,
 };
 use crate::localization::{BoxedWidgetsLocalizations, Directionality};
+use crate::navigator::anchored_page::AnchorRect;
 use crate::navigator::modal_route::BarrierName;
-use crate::navigator::{NavigatorHandle, PopupRoute, RouteId};
+use crate::navigator::{NavigatorHandle, PageHandle, PopupRoute, RouteId};
 use crate::surface_point::surface_point_in_root;
 use crate::{
-    Align, ColoredBox, Column, ConstrainedBox, DecoratedBox, ExcludeSemantics, Expanded,
+    Align, Center, ColoredBox, Column, ConstrainedBox, DecoratedBox, ExcludeSemantics, Expanded,
     IntrinsicWidth, NoFit, Padding, PlacementAlignment, PlacementSide, PopupOrigin, PopupPlacement,
     Row, SelectionMenu, SelectionPopup, Semantics, Text, ToolbarItems, ToolbarPlacementWatch,
 };
@@ -153,42 +154,71 @@ impl Presenter {
             return;
         };
         self.session.close_current();
-        let anchor = self.anchor_in_overlay(&navigator, request.position());
-        let anchor = self.offset_anchor(anchor);
+        let anchor = AnchorRect::new(self.anchor_rect(&navigator, request.position()));
+        let _ = self.show(&navigator, anchor, |close| {
+            let style = self.style.clone();
+            MenuPanel::new(request.items(), self.direction, style, close).boxed()
+        });
+    }
+
+    /// Push the route of a menu that hangs from `anchor`, whose page `page`
+    /// makes, given what closes it. Whether the menu is open.
+    pub(crate) fn show(
+        &self,
+        navigator: &NavigatorHandle,
+        anchor: AnchorRect,
+        page: impl FnOnce(CloseMenu) -> BoxedView,
+    ) -> bool {
         let menu = Rc::new(OpenMenu {
             navigator: navigator.clone(),
             route: Cell::new(None),
         });
-        let panel = MenuPanel {
-            items: request.items().iter().map(ShownItem::of).collect(),
-            direction: self.direction,
-            style: self
-                .style
-                .clone()
-                .unwrap_or_else(|| Rc::new(MenuStyle::new())),
+        let close = Rc::new({
+            let (session, menu) = (Rc::clone(&self.session), Rc::clone(&menu));
+            move || session.close(&menu)
+        });
+        let page = MenuPage {
             session: Rc::clone(&self.session),
             menu: Rc::clone(&menu),
+            page: page(close),
         };
         // Flutter 3.50.1's `showMenu` names its barrier
         // `MaterialLocalizations.menuDismissLabel`. The route reads the string
         // where it builds the barrier, so a menu that is never opened reads no
         // localizations.
-        let route =
-            PopupRoute::<()>::new(move |_ctx, _animation, _secondary| panel.clone().boxed())
-                .anchored(anchor, menu_placement(), self.direction)
-                .barrier_dismissible(true)
-                .barrier_name(BarrierName::DismissMenu)
-                .transition_duration(Duration::ZERO)
-                .reverse_transition_duration(Duration::ZERO)
-                .named(self.name);
-        // The session takes the menu once its route is pushed: a push that
-        // panics or is refused leaves no open menu behind, and a close that
-        // runs during the push finds none to close.
-        if let Some(route) = navigator.push_identified(route) {
-            menu.route.set(Some(route));
-            let outgoing = self.session.replace(Some(menu));
-            drop(outgoing);
+        let route = PopupRoute::<()>::new(move |_ctx, _animation, _secondary| page.clone().boxed())
+            .hung_from(anchor, menu_placement(), self.direction)
+            .barrier_dismissible(true)
+            .barrier_name(BarrierName::DismissMenu)
+            .transition_duration(Duration::ZERO)
+            .reverse_transition_duration(Duration::ZERO)
+            .named(self.name);
+        // The session has the menu before the push, which moves the focus:
+        // where a listener of the application panics then, the route is on the
+        // screen, and its page names it to the session as it mounts.
+        let outgoing = self.session.replace(Some(Rc::clone(&menu)));
+        drop(outgoing);
+        let Some(route) = navigator.push_identified(route) else {
+            self.session.closed(&menu);
+            return false;
+        };
+        menu.route.set(Some(route));
+        if !self.session.is_current(&menu) {
+            // A listener closed it during the push.
+            let _ = navigator.remove_route(route);
+            return false;
         }
+        true
+    }
+
+    /// The rectangle a menu opened at `pointer`, or else at the area, hangs
+    /// from, in the overlay's space.
+    pub(crate) fn anchor_rect(
+        &self,
+        navigator: &NavigatorHandle,
+        pointer: Option<Offset<f64>>,
+    ) -> Rect {
+        self.offset_anchor(self.anchor_in_overlay(navigator, pointer))
     }
 
     /// The anchor the menu hangs from, `offset` applied: moved by `dx`
@@ -446,7 +476,7 @@ impl MenuStyle {
 }
 
 /// `insets` with each side that is not finite and positive made zero.
-fn room(insets: EdgeInsets) -> EdgeInsets {
+pub(crate) fn room(insets: EdgeInsets) -> EdgeInsets {
     insets.map(|side| {
         if side.is_finite() && *side > 0.0 {
             *side
@@ -457,7 +487,8 @@ fn room(insets: EdgeInsets) -> EdgeInsets {
 }
 
 /// An item of an open menu, with whether its command can run. That is asked
-/// as the menu opens, before the menu takes the focus: a text field asked
+/// as the menu opens, before the menu takes the focus, or by a menu bar
+/// before the bar took it: a text field asked
 /// while the focus is in the menu answers for a field without it, and the
 /// focus is back in the field before the command is performed. After that the
 /// action is asked when it says that it changed, and when its item is chosen
@@ -491,13 +522,17 @@ impl ShownItem {
                 }
             }))));
         }
-        shown.ask();
+        shown.ask_by(MenuItem::opens_enabled);
         shown
     }
 
     /// Ask the action, and build the row again if it answers otherwise.
     fn ask(&self) {
-        let Some(enabled) = self.asker.ask(|| self.item.is_enabled()) else {
+        self.ask_by(MenuItem::is_enabled);
+    }
+
+    fn ask_by(&self, question: fn(&MenuItem) -> bool) {
+        let Some(enabled) = self.asker.ask(|| question(&self.item)) else {
             return;
         };
         if self.enabled.replace(enabled) != enabled
@@ -533,21 +568,95 @@ impl fmt::Debug for ShownItem {
     }
 }
 
-/// The menu's page: the panel of items, which its route places.
+/// Closes the menu a page belongs to.
+pub(crate) type CloseMenu = Rc<dyn Fn()>;
+
+/// A menu's page, which its route places: it tells the session that the menu
+/// is gone, however its route left.
 #[derive(Clone, StatefulView)]
-struct MenuPanel {
-    items: Rc<[Rc<ShownItem>]>,
-    /// The area's reading direction, which the overlay need not share.
-    direction: TextDirection,
-    style: Rc<MenuStyle>,
+struct MenuPage {
+    session: Rc<MenuSession>,
+    menu: Rc<OpenMenu>,
+    page: BoxedView,
+}
+
+struct MenuPageState {
     session: Rc<MenuSession>,
     menu: Rc<OpenMenu>,
 }
 
-struct MenuPanelState {
+impl StatefulView for MenuPage {
+    type State = MenuPageState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        if self.menu.route.get().is_none() {
+            let page = PageHandle::get_of(ctx);
+            self.menu.route.set(page.map(|page| page.route()));
+        }
+        MenuPageState {
+            session: Rc::clone(&self.session),
+            menu: Rc::clone(&self.menu),
+        }
+    }
+}
+
+impl ViewState<MenuPage> for MenuPageState {
+    fn dispose(&mut self) {
+        self.session.closed(&self.menu);
+    }
+
+    fn build(&self, view: &MenuPage, _ctx: &dyn BuildContext) -> impl IntoView {
+        view.page.clone()
+    }
+}
+
+/// The panel of a menu's items.
+#[derive(Clone, StatefulView)]
+pub(crate) struct MenuPanel {
+    #[view(key)]
+    key: ValueKey<usize>,
+    items: Rc<[Rc<ShownItem>]>,
+    /// The area's reading direction, which the overlay need not share.
+    direction: TextDirection,
+    style: Rc<MenuStyle>,
+    close: CloseMenu,
+    /// Whether the first item takes the focus as the panel is built.
+    enters: bool,
+}
+
+impl MenuPanel {
+    /// The panel of `items`, asked now whether they can run.
+    pub(crate) fn new(
+        items: &[MenuItem],
+        direction: TextDirection,
+        style: Option<Rc<MenuStyle>>,
+        close: CloseMenu,
+    ) -> Self {
+        Self {
+            key: ValueKey::new(0),
+            items: items.iter().map(ShownItem::of).collect(),
+            direction,
+            style: style.unwrap_or_else(|| Rc::new(MenuStyle::new())),
+            close,
+            enters: false,
+        }
+    }
+
+    /// The panel as the `nth` a page shows, one after the other.
+    pub(crate) fn nth(mut self, nth: usize) -> Self {
+        self.key = ValueKey::new(nth);
+        self
+    }
+
+    /// The panel with the focus on its first item, for a menu a key opened.
+    pub(crate) fn entered(mut self, enters: bool) -> Self {
+        self.enters = enters;
+        self
+    }
+}
+
+pub(crate) struct MenuPanelState {
     nodes: Rc<[Rc<FocusNode>]>,
-    session: Rc<MenuSession>,
-    menu: Rc<OpenMenu>,
 }
 
 impl StatefulView for MenuPanel {
@@ -560,18 +669,11 @@ impl StatefulView for MenuPanel {
                 .iter()
                 .map(|_| FocusNode::with_debug_label("menu item"))
                 .collect(),
-            session: Rc::clone(&self.session),
-            menu: Rc::clone(&self.menu),
         }
     }
 }
 
 impl ViewState<MenuPanel> for MenuPanelState {
-    /// The page goes when its route does, however it was closed.
-    fn dispose(&mut self) {
-        self.session.closed(&self.menu);
-    }
-
     fn build(&self, view: &MenuPanel, ctx: &dyn BuildContext) -> impl IntoView {
         let min_target =
             GestureArenaScope::settings_or_default_of(ctx).min_target_for(PointerKind::Touch);
@@ -582,17 +684,13 @@ impl ViewState<MenuPanel> for MenuPanelState {
             .iter()
             .map(|item| {
                 Choose(Rc::new({
-                    let (item, session, menu) = (
-                        Rc::clone(item),
-                        Rc::clone(&view.session),
-                        Rc::clone(&view.menu),
-                    );
+                    let (item, close) = (Rc::clone(item), Rc::clone(&view.close));
                     // The menu closes before the command runs, so a command
                     // that fails leaves no menu open behind it. A command
                     // that cannot run now leaves the menu as it is.
                     move |ctx: &mut EventContext<'_>| {
                         if item.can_run() {
-                            session.close(&menu);
+                            close();
                             let _ = item.perform(ctx);
                         }
                     }
@@ -604,7 +702,8 @@ impl ViewState<MenuPanel> for MenuPanelState {
             .iter()
             .zip(self.nodes.iter())
             .zip(choices.iter())
-            .flat_map(|((item, node), choose)| {
+            .enumerate()
+            .flat_map(|(place, ((item, node), choose))| {
                 let line = item.starts_group().then(|| separator(view.style.separator));
                 let row = MenuRow {
                     key: item.key().map(|key| key.label(platform).into()),
@@ -615,6 +714,7 @@ impl ViewState<MenuPanel> for MenuPanelState {
                     min_target,
                     style: Rc::clone(&view.style),
                     choose: choose.clone(),
+                    enters: view.enters && place == 0,
                 };
                 line.into_iter().chain([row.boxed()])
             })
@@ -656,10 +756,39 @@ impl ViewState<MenuPanel> for MenuPanelState {
                 keys = keys.shortcut(key.clone(), ChooseNth(index));
             }
         }
+        // A letter goes to the next item that begins with it.
+        let (items, nodes) = (Rc::clone(&view.items), Rc::clone(&self.nodes));
+        let keys = Focus::new(keys)
+            .can_request_focus(false)
+            .debug_label("menu letters")
+            .on_key_event(move |_ctx, event| {
+                let Some(typed) = typed(event) else {
+                    return KeyEventResult::Ignored;
+                };
+                let focused = nodes.iter().position(|node| node.has_focus());
+                let labels = items.iter().map(|item| item.label());
+                let Some(next) = begins_with(labels, focused, typed) else {
+                    return KeyEventResult::Ignored;
+                };
+                let _ = nodes[next].request_focus();
+                KeyEventResult::Handled
+            });
         Semantics::new()
             .container(true)
             .role(SemanticsRole::Menu)
             .child(Directionality::new(view.direction, keys))
+    }
+}
+
+/// The character `event` types with no modifier that makes a chord of it.
+fn typed(event: &KeyEvent) -> Option<&str> {
+    let chord = [Modifiers::CONTROL, Modifiers::ALT, Modifiers::META];
+    let is_chord = chord.iter().any(|&key| event.modifiers.contains(key));
+    match &event.key {
+        Key::Character(typed) if matches!(event.state, KeyState::Down(_)) && !is_chord => {
+            Some(typed.as_str())
+        }
+        _ => None,
     }
 }
 
@@ -710,6 +839,8 @@ struct MenuRow {
     min_target: f64,
     style: Rc<MenuStyle>,
     choose: Choose,
+    /// Whether the row takes the focus as it is built.
+    enters: bool,
 }
 
 struct MenuRowState {
@@ -747,7 +878,7 @@ impl MenuRow {
                 .then(|| words("\u{2713}", TextDirection::Ltr, text.label).boxed());
             let room = ConstrainedBox::new(BoxConstraints::tight_for(Some(MARK_WIDTH), None));
             parts.push(match mark {
-                Some(mark) => room.child(mark).boxed(),
+                Some(mark) => room.child(Center::new().child(mark)).boxed(),
                 None => room.boxed(),
             });
         }
@@ -790,6 +921,7 @@ impl ViewState<MenuRow> for MenuRowState {
         let focus = Actions::new(
             Focus::new(FocusRing::new(content))
                 .focus_node(Rc::clone(&view.node))
+                .autofocus(view.enters)
                 .debug_label("menu item"),
         )
         .action::<ActivateIntent>(view.choose.clone())

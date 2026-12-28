@@ -370,7 +370,7 @@ pub enum RasterSendError { Full(RasterCommand), StaleSlot(RasterCommand), Gone(R
 
 ```rust
 // flui-runtime
-pub enum SubmitVerdict { Presented, NoPresent, NotShown, Retry, SurfaceStale, DeviceLost, Failed, Refused, Queued, QueuedReplacing(FrameEpoch) }
+pub enum SubmitVerdict { Presented, NoPresent, NotShown, Retry, SurfaceStale, DeviceLost, Failed, Refused, Skipped, Queued, QueuedReplacing(FrameEpoch) }
 pub struct FrameSettlement { pub address: PresentationAddress, pub epoch: FrameEpoch, pub verdict: SubmitVerdict }
 pub enum Settled { Applied, Stale }
 pub trait FrameSink { fn submit(&mut self, epoch: FrameEpoch, publication: ScenePublication) -> SubmitVerdict; }
@@ -402,7 +402,9 @@ impl UiRuntime { pub fn settle_frame(&mut self, settlement: FrameSettlement) -> 
   generational id.
 - Every pending frame settles on every exit: `NotShown` while the slot has no surface or is
   hidden (§5), `DeviceLost` while the device is lost (§8), `Retry` after a contained panic (§7),
-  `Failed` for each frame still pending when the executor stops or dies (§9). A detached slot's
+  `Failed` for each frame still pending when the executor stops or dies (§9). `Skipped` comes from a
+  host that drops a frame undrawn by its own choice, never from the executor: it takes its own
+  record alone and counts toward no backoff. A detached slot's
   pending records leave with its presentation.
 
 §5. **Pacing, restated per slot.** ADR-0045 decision 3 and the rule of decision 5 stand, per slot:

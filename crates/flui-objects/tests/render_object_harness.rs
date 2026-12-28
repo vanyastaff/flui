@@ -20667,6 +20667,7 @@ fn family_inline_children() {
 ("paragraph_reads_the_widget_of_a_link_whose_words_are_cut", inline_children::harness_paragraph_reads_the_widget_of_a_link_whose_words_are_cut),
 ("paragraph_reads_its_children_by_the_box_that_clips_them", inline_children::harness_paragraph_reads_its_children_by_the_box_that_clips_them),
 ("paragraph_reads_the_children_of_a_silenced_text", inline_children::harness_paragraph_reads_the_children_of_a_silenced_text),
+("paragraph_reads_a_routed_link_that_says_nothing", inline_children::harness_paragraph_reads_a_routed_link_that_says_nothing),
         ],
     );
 }

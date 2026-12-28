@@ -161,6 +161,10 @@ Every region of a paragraph is in that list, with children or without, so the fi
 gains moves no node before it to another identity. The highlight of a selection is painted once more
 over a selected child, which would cover the one behind the glyphs.
 
+One answer (`RenderParagraph::reading`) says whether the paragraph is read as nothing, as a label or by
+regions, and its configuration, its regions and its runs go by it. One that routes a link is read by
+regions also where it says nothing (`harness_paragraph_reads_a_routed_link_that_says_nothing`).
+
 A selectable paragraph whose words every span silences publishes no runs, and its children are read
 (`harness_paragraph_reads_the_children_of_a_silenced_text`). The box clips the children where it
 clips the text, so `set_overflow` asks for semantics again when there are any
