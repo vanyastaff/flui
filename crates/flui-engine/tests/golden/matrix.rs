@@ -529,11 +529,11 @@ fn matrix_shadow() {
         &[
             (
                 "of a rounded rectangle",
-                Box::new(|canvas| canvas.draw_shadow(&caster, shade, 4.0)),
+                Box::new(|canvas| canvas.draw_shadow(&caster, shade, 2.0)),
             ),
             (
                 "of a contour",
-                Box::new(|canvas| canvas.draw_shadow(&contour, shade, 4.0)),
+                Box::new(|canvas| canvas.draw_shadow(&contour, shade, 2.0)),
             ),
             ("outside its box", Box::new(cast(BoxShadowSide::Outer))),
             (
