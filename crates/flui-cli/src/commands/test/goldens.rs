@@ -114,7 +114,7 @@ impl Goldens {
         if !told.unverified.is_empty() {
             let _ = ui::info(
                 "  This machine has not the adapter that `goldens.toml` beside a picture names. \
-                 To take the pictures on this machine's, delete that file and run \
+                 To take the pictures on this machine instead, delete that file and run \
                  `flui test --bless`",
             );
         }
