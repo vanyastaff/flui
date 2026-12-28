@@ -307,3 +307,195 @@ fn a_backdrop_starts_where_a_fitted_fill_ends() {
         &[RED, RED, RED, RED, RED, GREEN, GREEN, GREEN, GREEN, BLACK],
     );
 }
+
+/// The device picture of `draw` moved down by `by` pixels, over black.
+fn moved(renderer: &HeadlessRenderer, draw: &dyn Fn(&mut Canvas), by: f64) -> Vec<u8> {
+    const LARGE: (u32, u32) = (40, 40);
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, f64::from(LARGE.0), f64::from(LARGE.1)),
+        &Paint::fill(Color::BLACK),
+    );
+    canvas.translate(0.0, by);
+    draw(&mut canvas);
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    renderer
+        .render_scene(&builder.build(), LARGE)
+        .expect("the scene renders")
+}
+
+/// A white box moved down by a fraction of a pixel with what stands on it: a label, an inset
+/// shadow with a blur and one without, a dashed and a bevelled frame, a layer cut to its bounds.
+/// All of it lands on the rows
+/// the box lands on, so the picture is the one at the whole pixel the box's edges fit to.
+///
+/// Red-check: of the engine's text route, leave the scaled position in `DeviceGrid::offset`, and
+/// from a half up the label stays a row above its place; hand `draw_box_shadow` the silhouette as
+/// recorded, and the shadow leaves a row of the box in part; drop `fitted_stroke`, and a frame's
+/// sides are drawn between rows; clip a layer to its bounds as recorded, and at a half it keeps the
+/// row whose centre lies on their edge.
+#[test]
+fn a_box_and_what_stands_on_it_move_by_whole_rows_together() {
+    use flui_painting::paint::StrokeJoin;
+    use flui_painting::typography::{TextSpan, TextStyle};
+    use flui_painting::{BlurSigma, BoxShadowSide, FontCollection, TextContext, TextPainter};
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    const BOX: Rect<f64> = Rect::from_ltrb(4.0, 4.0, 34.0, 32.0);
+    let label = |canvas: &mut Canvas| {
+        let style = TextStyle::new()
+            .with_font_size(16.0)
+            .with_color(Color::BLACK);
+        let mut label = TextPainter::new()
+            .with_text(TextSpan::styled("Eg", style))
+            .with_text_direction(flui_foundation::TextDirection::Ltr);
+        label
+            .layout(
+                &mut TextContext::new(&FontCollection::new()),
+                0.0,
+                f64::INFINITY,
+            )
+            .expect("the label lays out");
+        label.paint(canvas, Offset::new(7.0, 9.0));
+    };
+    let inset = |canvas: &mut Canvas, sigma: BlurSigma| {
+        canvas.draw_box_shadow(
+            RRect::from_rect_circular(BOX, 6.0),
+            BoxShadowSide::inset(2.0),
+            Offset::new(1.0, 2.0),
+            sigma,
+            Color::RED,
+        );
+    };
+    let frame = |canvas: &mut Canvas, paint: Paint| {
+        canvas.draw_rect(Rect::from_ltrb(8.0, 8.0, 30.0, 28.0), &paint);
+    };
+    let blur = BlurSigma::try_new(2.0).expect("a finite sigma");
+    let cases: [(&str, Draw); 6] = [
+        (
+            "bounded layer",
+            Box::new(|c| {
+                c.save_layer(
+                    Some(Rect::from_ltrb(8.0, 8.0, 30.0, 28.0)),
+                    &Paint::fill(Color::rgba(0, 0, 0, 128)),
+                );
+                c.draw_rect(
+                    Rect::from_ltrb(0.0, 0.0, 40.0, 40.0),
+                    &Paint::fill(Color::RED),
+                );
+                c.restore();
+            }),
+        ),
+        ("label", Box::new(label)),
+        ("inset shadow", Box::new(move |c| inset(c, blur))),
+        (
+            "sharp inset shadow",
+            Box::new(move |c| inset(c, BlurSigma::ZERO)),
+        ),
+        (
+            "dashed frame",
+            Box::new(move |c| {
+                frame(
+                    c,
+                    Paint::stroke(Color::RED, 2.0).with_dash(vec![5.0, 3.0], 0.0),
+                );
+            }),
+        ),
+        (
+            "bevelled frame",
+            Box::new(move |c| {
+                frame(
+                    c,
+                    Paint::stroke(Color::RED, 2.0).with_stroke_join(StrokeJoin::Bevel),
+                );
+            }),
+        ),
+    ];
+    for (case, on_it) in &cases {
+        let draw = |canvas: &mut Canvas| {
+            canvas.draw_rrect(
+                RRect::from_rect_circular(BOX, 6.0),
+                &Paint::fill(Color::WHITE),
+            );
+            on_it(canvas);
+        };
+        let whole = [0.0, 1.0].map(|by| moved(&renderer, &draw, by));
+        assert_ne!(whole[0], whole[1], "{case}, precondition: a row down shows");
+        for (by, rows) in [(0.25, 0), (0.49, 0), (0.5, 1), (0.6, 1), (0.75, 1)] {
+            let picture = moved(&renderer, &draw, by);
+            let off = picture.iter().zip(&whole[rows]);
+            let worst = off.map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(
+                worst <= Some(1),
+                "{case}, {by} down: a channel is {worst:?} from the picture {rows} down"
+            );
+        }
+    }
+}
+
+/// The inset shadow of a circle ends where its fill does: a disc of one colour keeps its centre
+/// between pixels, with a border of uneven widths too, and a gradient's bounds are fitted. All of
+/// it is red and the spread closes the hole, so the shadow shows only where it leaves the circle.
+/// Coverage laid over the same coverage adds a quarter at most.
+///
+/// Red-check: record every silhouette with `EdgePlacement::DeviceGrid`, and the shadow leaves the
+/// disc of one colour; with `AsRecorded`, and it leaves the gradient.
+#[test]
+fn an_inset_shadow_of_a_circle_ends_where_its_fill_does() {
+    use flui_foundation::geometry::DevicePixelRatio;
+    use flui_painting::styling::{
+        Border, BorderSide, BorderStyle, BoxDecoration, BoxShadow, DecorationPaintOptions,
+        Gradient, LinearGradient,
+    };
+    use flui_painting::{Alignment, BoxShape};
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let red = Gradient::from(LinearGradient::new(
+        Alignment::TOP_LEFT,
+        Alignment::BOTTOM_RIGHT,
+        [(0.0, Color::RED), (1.0, Color::RED)],
+    ));
+    let foot = Border {
+        bottom: Some(BorderSide::new(Color::RED, 4.0, BorderStyle::Solid)),
+        top: None,
+        right: None,
+        left: None,
+    };
+    let cases = [
+        ("one colour", BoxDecoration::with_color(Color::RED)),
+        ("a gradient", BoxDecoration::with_gradient(red)),
+        (
+            "a border at the foot",
+            BoxDecoration::with_color(Color::RED).set_border(Some(foot)),
+        ),
+    ];
+    let shadow = BoxShadow::inner(Color::RED, Offset::new(0.0, 0.0), 0.0, 20.0);
+    for (case, circle) in cases {
+        let circle = circle.set_shape(BoxShape::Circle);
+        let shaded = circle.clone().set_box_shadow(Some(vec![shadow]));
+        let paint = |decoration: &BoxDecoration, by: f64| {
+            let draw = |canvas: &mut Canvas| {
+                decoration.paint(
+                    canvas,
+                    Rect::from_ltrb(8.0, 8.0, 32.0, 32.0),
+                    DevicePixelRatio::ONE,
+                    DecorationPaintOptions::default(),
+                );
+            };
+            moved(&renderer, &draw, by)
+        };
+        for by in [0.0, 0.25, 0.5, 0.75] {
+            let (plain, shaded) = (paint(&circle, by), paint(&shaded, by));
+            let worst = plain.iter().zip(&shaded).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(
+                worst <= Some(70),
+                "{case}, {by} down: the shadow adds {worst:?} to a channel"
+            );
+        }
+    }
+}

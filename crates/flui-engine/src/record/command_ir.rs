@@ -31,6 +31,7 @@ mod clip_slots;
 mod filter;
 mod shader_fills;
 pub(crate) mod shared_scissors;
+mod silhouette;
 
 pub(crate) use filter::{
     BlurTerminal, ChainStep, FilterFrame, FilterOp, GammaDirection, ImageFilterPass,
@@ -42,6 +43,7 @@ pub(crate) use shader_fills::{
     FillPass, MeshGradient, PlacedPath, ShaderFill, ShaderFillGeometry, ShaderFillPaint,
     TexturedMeshVertex,
 };
+pub(crate) use silhouette::{Silhouette, TilePlacement};
 
 /// The stages an op was lowered to, in the frame graph that lowered it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1641,11 +1643,9 @@ pub(crate) struct AdvancedShapeOp {
 /// are made at replay (`GpuReplay::render_path_shadow`).
 #[derive(Clone)]
 pub(crate) struct PathShadowOp {
-    /// The silhouette's triangles, in device pixels of the root attachment.
-    pub(crate) vertices: crate::record::budget::BudgetVec<Vertex>,
-    /// 0-based triangle indices into `vertices`.
-    pub(crate) indices: crate::record::budget::BudgetVec<u32>,
-    /// The axis-aligned bounds of `vertices`.
+    /// The shape the mask is cut from.
+    pub(crate) silhouette: Silhouette,
+    /// The box around the silhouette, in device pixels of the root attachment.
     pub(crate) device_bounds: Rect<f64>,
     /// The Gaussian on the device, its deviations finite and positive.
     pub(crate) blur: flui_painting::paint::DeviceKernel,

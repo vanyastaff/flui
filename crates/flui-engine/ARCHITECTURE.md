@@ -325,7 +325,7 @@ What a rectangle is for decides how it becomes whole pixels:
 
 | Purpose | Rule | Gives |
 |---|---|---|
-| A content edge: a fill, an image, a tile, a slice, a clip | `fit_edges`: the nearest boundary, ties toward +∞ | `Fitted`, which only the fits construct and the carriers that draw on the grid take |
+| A content edge: a fill, an image, a tile, a slice, a clip, a saved layer's bounds, the box of an inset shadow, the top of a paragraph | `fit_edges`: the nearest boundary, ties toward +∞ (`PixelFrame::fit` for a paragraph, which has one such edge) | `Fitted`, which only the fits construct and the carriers that draw on the grid take |
 | A ring, a stroke of a box | `fit_ring`: both edges, at least one pixel a side | `Fitted` |
 | An axis-parallel hairline | `fit_hairline`: the row or column that holds its centre line | `Fitted` |
 | Bounds of a read, a copy or an offscreen | `fit_cover`: floor and ceiling | a box that loses no partly covered pixel |
@@ -380,8 +380,8 @@ box they fill is fitted.
 | The solid and gradient fills of a frame whose tiles would cost more than a four-sample pass | triangles, cached on the GPU ([ADR-0466], [ADR-0515]) |
 | An aliased paint, a blend tiles have no key for | triangles in a four-sample pass, bounded to its edges where that is cheaper ([ADR-0454], [ADR-0481], [ADR-0482]) |
 | A path in an image or a program that no tiles draw | triangles at one sample ([ADR-0524]) |
-| An image or a video | a quad on whole pixels, or one that covers its own sides where it lies between them ([ADR-0559]); the sprites of an atlas keep whole pixels |
-| A drop shadow | an analytic instance, or the silhouette blurred by the graph ([ADR-0428]) |
+| An image or a video | a quad on whole pixels, or one that covers its own sides where it lies between them ([ADR-0559]); the sprites of an atlas keep hard sides |
+| A drop shadow | an analytic instance, or a mask of the path's tiles blurred by the graph ([ADR-0428]) |
 
 `PathShape::of` (`record/path_shape.rs`) answers the shape a path was made as, and the fill, the stroke and the clip
 of a path read it, so they end at one edge. A path's tiles and triangles are cut once for its commands, fill

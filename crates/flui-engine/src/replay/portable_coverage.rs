@@ -197,6 +197,10 @@ impl<'t> PreparedCoverage<'t> {
     pub(crate) fn source_view(&self) -> &wgpu::TextureView {
         &self.source
     }
+    /// The format of the colour of the draw.
+    pub(crate) const fn format(&self) -> wgpu::TextureFormat {
+        self.format
+    }
     pub(crate) fn coverage_view(&self) -> &wgpu::TextureView {
         &self.coverage
     }

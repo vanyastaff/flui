@@ -40,7 +40,7 @@ pub use lines::{FieldLines, LineMove, LineStep};
 
 use flui_foundation::Leaf;
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
+use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_painting::paint::Clip;
 use flui_painting::{
@@ -53,7 +53,6 @@ use flui_painting::{
 };
 
 use flui_foundation::panic::FirstPanic;
-use flui_layer::LayerLink;
 use flui_rendering::{
     RenderResult,
     constraints::BoxConstraints,
@@ -63,13 +62,15 @@ use flui_rendering::{
     },
     parent_data::BoxParentData,
     pipeline::LocalRenderInvalidationHandle,
-    traits::{PaintTransform, RenderBox, TextBaseline},
+    traits::{RenderBox, TextBaseline},
     view::ScrollPosition,
 };
 use flui_semantics::SemanticsConfiguration;
 
 use field_text::FieldText;
 use lines::LinesViewport;
+
+use super::leaders::{LaidOutText, TextLeader, TextLeaders};
 
 const DEFAULT_CARET_WIDTH: f64 = 1.0;
 const DEFAULT_CARET_HEIGHT: f64 = 18.0;
@@ -123,11 +124,8 @@ pub struct RenderEditable {
     /// Fill for the selection highlight. Fully transparent by default so a
     /// caller that sets a selection without choosing a colour paints nothing.
     selection_color: Color,
-    /// The link the selection's start, or the caret while the selection is
-    /// collapsed, is published under for a handle that follows it.
-    start_handle: Option<LayerLink>,
-    /// The link the selection's end is published under.
-    end_handle: Option<LayerLink>,
+    /// The places in the text it publishes: a selection's ends for their handles among them.
+    leaders: TextLeaders,
 }
 
 impl RenderEditable {
@@ -156,8 +154,7 @@ impl RenderEditable {
             composing_range: None,
             selection: None,
             selection_color: Color::TRANSPARENT,
-            start_handle: None,
-            end_handle: None,
+            leaders: TextLeaders::NONE,
         }
     }
 
@@ -399,51 +396,17 @@ impl RenderEditable {
         }
     }
 
-    /// Publishes where the selection's ends sit, for handles that follow
-    /// them, as [`RenderParagraph::set_selection_handles`](crate::RenderParagraph::set_selection_handles)
-    /// does: a zero-width leader as tall as the caret at the selection's
-    /// start under `start` and at its end under `end`. While the selection
-    /// is collapsed the caret is published under `start` and nothing under
-    /// `end`. The leaders are painted inside the field's clip, so an end
-    /// scrolled out of the field is clipped out with its glyphs. `None`
-    /// publishes nothing for that end.
-    pub fn set_selection_handles(
-        &mut self,
-        start: Option<LayerLink>,
-        end: Option<LayerLink>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        if self.start_handle == start && self.end_handle == end {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.start_handle = start;
-        self.end_handle = end;
-        flui_rendering::RenderUpdateImpact::PAINT
-    }
-
-    /// Pushes a leader at each published end: the selection's two ends, or
-    /// the caret alone under the start link while the selection is
-    /// collapsed.
-    fn paint_handle_leaders(&self, ctx: &mut PaintContext<'_, Leaf>) {
-        let ends = match self.selection.as_ref() {
-            Some(range) if !range.is_empty() => [
-                (self.start_handle, TextPosition::downstream(range.start)),
-                (self.end_handle, TextPosition::upstream(range.end)),
-            ],
-            _ => [
-                (self.start_handle, self.caret_position()),
-                (None, TextPosition::downstream(0)),
-            ],
-        };
-        for (link, position) in ends {
-            let (Some(link), Some(caret)) = (link, self.caret_rect_at(position)) else {
-                continue;
-            };
-            ctx.with_transform(
-                PaintTransform::at_rest(Matrix4::translation(caret.left(), caret.top(), 0.0)),
-                |ctx| {
-                    ctx.with_leader(link, Size::new(0.0, caret.height()), |_| {});
-                },
-            );
+    /// Publishes `leaders`, places in the text that a selection handle, a marker or an observer
+    /// follows, in place of the ones it published. Each has a link of its own.
+    ///
+    /// Their offsets count in [`plain_text`](Self::plain_text), the mask of an obscured field. A
+    /// caret is as tall as the field's own. The leaders are painted inside the field's clip, so one
+    /// scrolled out of the field is clipped out with its glyphs.
+    pub fn set_leaders(&mut self, leaders: &[TextLeader]) -> flui_rendering::RenderUpdateImpact {
+        if self.leaders.set(leaders) {
+            flui_rendering::RenderUpdateImpact::PAINT
+        } else {
+            flui_rendering::RenderUpdateImpact::NONE
         }
     }
 
@@ -921,6 +884,43 @@ impl RenderEditable {
     }
 }
 
+impl LaidOutText for &RenderEditable {
+    fn text(&self) -> &str {
+        self.plain_text()
+    }
+
+    fn direction(&self) -> TextDirection {
+        self.text.text_direction()
+    }
+
+    fn caret(&self, position: TextPosition) -> Rect {
+        let (caret, line_height) = self.caret_in_text(self.clamped(position));
+        Rect::from_ltwh(
+            caret.dx,
+            caret.dy,
+            0.0,
+            self.caret_height.unwrap_or(line_height),
+        )
+    }
+
+    fn boxes(&self, range: Range<usize>) -> Vec<TextBox> {
+        self.text.boxes_for_selection(range)
+    }
+
+    fn laid_end(&self) -> usize {
+        self.plain_text().len()
+    }
+
+    fn hidden(&self) -> impl Iterator<Item = Range<usize>> {
+        std::iter::empty()
+    }
+
+    /// The scroll decides what the field shows, and its clip cuts it.
+    fn shown(&self) -> Option<Rect> {
+        None
+    }
+}
+
 impl Inspect for RenderEditable {
     fn kind(&self) -> &'static str {
         "RenderEditable"
@@ -956,8 +956,7 @@ impl Inspect for RenderEditable {
             &self.selection.as_ref().map(|range| range.end),
         );
         out.field("selection_color", &self.selection_color);
-        out.field("start_handle", &self.start_handle);
-        out.field("end_handle", &self.end_handle);
+        out.field("leaders", &self.leaders);
     }
 }
 
@@ -994,6 +993,7 @@ impl RenderBox for RenderEditable {
             reveal = self.reveals_caret && (many.reveal || many.showed(&caret_line(self)));
         }
         self.text.layout(&mut measurement, min_width, max_width)?;
+        self.leaders.laid_out();
         let size = self.size_for_text(&constraints, self.text.size(), line_height);
         (self.caret_offset, self.caret_line_height) = self.caret_in_text(self.caret_position());
         if self.many.is_some() {
@@ -1146,7 +1146,8 @@ impl RenderBox for RenderEditable {
         let bounds = Rect::from_origin_size(Point::ZERO, ctx.size());
         ctx.with_clip_rect(bounds, Clip::HardEdge, |ctx| {
             self.paint_visible_content(ctx);
-            self.paint_handle_leaders(ctx);
+            self.leaders
+                .paint(ctx, Offset::ZERO - self.scroll(), || self);
         });
     }
 }

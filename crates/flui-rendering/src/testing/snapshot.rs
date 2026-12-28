@@ -495,7 +495,7 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
                 "DrawBoxShadow side={} rrect={} offset=({},{}) sigma={} color={}",
                 match side {
                     BoxShadowSide::Outer => "outer".to_owned(),
-                    BoxShadowSide::Inset { spread } => format!("inset spread={}", f(*spread)),
+                    BoxShadowSide::Inset { spread, .. } => format!("inset spread={}", f(*spread)),
                 },
                 fmt_rrect(cmd.payload(*silhouette)),
                 f(offset.dx),

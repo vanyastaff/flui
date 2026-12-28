@@ -14,6 +14,8 @@
 - **Revised:** 2026-12-24: §1 no longer names a shader fill among the composites with a pass of their own (ADR-0524).
 - **Revised:** 2026-12-26: §3's attachment cache serves the 3D scenes and early-Z as well, an entry has a sample count, and a pass
   takes the attachments it needs together ([ADR-0542](ADR-0542-a-3d-scenes-passes-are-planned-from-what-it-holds-and-what-one-pass-alone-touches-has-no-memory.md) §2).
+- **Revised:** 2026-12-28: §4's portable isolation draws a shape with edges at four samples, where it drew every
+  shape at one: the same edge was smooth without a clip mask and hard under one.
 - **Superseded-by:**
   - [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
     for §3's byte bound of the attachment cache and its refusal by that bound only: the ledger's
@@ -205,7 +207,8 @@ The families split into two closed sets:
 - Built at both counts: the pipelines a segment's runs bind, one per `DrawRun` kind (`Rect`,
   `EllipticalRect`, `Arc`, `Shadow`, the three gradients and their meshes, `Tess`,
   `ResidentMesh`, `CachedImage`, `ExternalImage`, `Glyph`, `GradientGlyph`) under the modes each kind is
-  drawn in directly.
+  drawn in directly, and the isolations of a path and of a gradient, whose shape has an edge or has none
+  (§4).
 - Built at `Four` only, the seeding draw and the empty draw of §3. At `One` only, every other family: the early-Z
   families (early-Z admits no four-sample pass, §3), the composites a pass of their own draws
   (the advanced-blend composite, the portable isolation's composite, the backdrop composite, the
@@ -226,7 +229,7 @@ above at a second count and no other variant.
 A content target is an attachment that drawn content lands in: the frame's root (the candidate
 of a retained plan, the surface texture of a direct one), an `OpacityLayer` or `SaveLayer`
 offscreen, a `Filter`'s content offscreen, an `AdvancedShape` foreground, the pair of the portable
-isolation (§4, drawn at `One`), a damage rect of a partial frame (§3) and the live 2D surface of a
+isolation (§4), a damage rect of a partial frame (§3) and the live 2D surface of a
 3D scene. It is a single-sample image, its texture when it has one (a target given as a view only
 has none), and an attachment origin. Readers (a backdrop copy, an advanced blend, the portable isolation, a
 filter, the presentation blit) read that image. A multisample attachment exists only inside a
@@ -392,12 +395,17 @@ ADR-0103), whose clip coverage is per pixel, decided by `run_needs_portable`; th
 no route decision. Where the clip's coverage folds into alpha, the path draws in its target's
 pass. Where it cannot (`Plus`, and the `Replacing` and `Masking` modes on a device without
 `DUAL_SOURCE_BLENDING`), the portable isolation draws the path's geometry into its premultiplied
-and coverage pair in a pass of its own at `One` (`isolation_pass` in
-`replay/flush/coverage.rs`), and its composite writes the target at `One`. The isolation's
-pipelines write two targets and are built at `One` only (§1), so the path's edge there is the
-one-sample edge and the clip's edge keeps the mask's coverage. A four-sample isolation would add
-a second multisample attachment per isolated run and a second count of those pipelines for the
-three modes a device without dual-source blending routes there.
+and coverage pair in a pass of its own (`isolation_pass` in `replay/flush/coverage.rs`), and its
+composite writes the target at `One`. A shape whose edges lie between pixels is isolated at `Four`:
+the pass draws on two transient attachments of the crop's size, colour and coverage, and resolves
+each into its half of the pair, so the shape's edge has the levels it has in its target's pass and
+the clip's edge keeps the mask's coverage. The three attachments, the stroke's depth
+([ADR-0481](ADR-0481-a-stroke-whose-blend-is-not-idempotent-tests-and-writes-a-monotonic-per-draw-depth-step-in-its-pass.md) §3)
+among them, are admitted together. Where the format or the ledger's hard limit refuses them the
+isolation draws at `One` and `GpuWork::sample_downgrades` counts it. What its target's pass gives no
+four samples for its own sake is isolated at `One`: two triangles cut to pixels
+(`TessEdges::OnPixels`), a box in a gradient, whose shader covers its edge, an image (§6) and a fill
+by a shader (ADR-0524).
 
 A path in one of the 15 advanced modes is an `AdvancedShapeOp` whose foreground is a content
 target: its foreground pass draws at `Four` by §3, then the backdrop copy and composite every
@@ -484,8 +492,8 @@ hard ones, those of an atlas sprite and of a paint without anti-aliasing, take t
   average there.
 - Bad, because a path in a mode other than `SrcOver` ends its segment (§4), so a path drawn after
   it opens a seeded pass and pays that copy and draw.
-- Bad, because a path the portable isolation draws (`Plus`, and the `Replacing` and `Masking`
-  modes without dual-source blending, under an antialiased clip) keeps a one-sample edge.
+- Bad, because an isolated shape with edges takes a second four-sample attachment, one byte a sample,
+  and each isolation pipeline of a mesh is built at a second count.
 - Bad, because a segment that gains a path takes the ordered route instead of early-Z, so its
   opaque rectangles lose Hi-Z rejection; the perf scenario counts its draws.
 - Bad, because the warm-up builds the segment families at two counts, and a window's first frame
@@ -565,6 +573,11 @@ hard ones, those of an atlas sprite and of a paint without anti-aliasing, take t
   `Color::blend` interpolated by the oracle's coverage, within the same tolerance. The `Plus` rows
   use a source and backdrop whose red channels sum above 1, in the target's pass and through the
   isolation, so clamping before and after coverage give different pixels.
+- `an_isolated_edge_is_as_smooth_as_one_in_a_shared_pass` in
+  `crates/flui-engine/src/tests/coverage_blend_readback.rs`: a fill and a stroke in a colour and in a
+  gradient, under `Src`, `Clear`, `SrcOut` and `Plus`, with and without a clip mask, on a device with
+  dual-source blending and on one without, are within 2/255 of the same shape in its target's pass;
+  `an_isolated_stroke_the_ledger_refuses_four_samples_draws_at_one` holds the downgrade.
 - `paths_that_say_they_share_an_edge_leave_no_seam`: two paths drawn in one pass, in `SrcOver` and
   in `Src` with dual-source, whose paints set `Paint::shares_edges` (ADR-0512 §5) and which share
   a fractional edge, read back the fill colour along it.

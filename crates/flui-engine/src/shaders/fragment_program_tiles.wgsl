@@ -20,7 +20,9 @@ struct VertexOutput {
 fn vs_tiles(@location(0) position: vec2<f32>, @location(4) pieces: vec2<u32>) -> VertexOutput {
     let placed = flui_host.corner_radii;
     let local_pos = position * placed.x + placed.yz;
-    var out = buildHostVertexOutput(local_pos, local_pos / flui_host.bounds.zw);
+    // As the box does: no path is without an area, but a side may underflow.
+    let size = max(flui_host.bounds.zw, vec2<f32>(1e-6));
+    var out = buildHostVertexOutput(local_pos, local_pos / size);
     out.in_reach = pathCornerInReach(pieces);
     out.half_box = pathHalfBox(flui_host.transform * placed.x);
     out.pieces = pieces;
