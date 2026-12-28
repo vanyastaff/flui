@@ -56,7 +56,7 @@ impl EditableTextState {
         let resolve = {
             let controller = Rc::clone(&controller);
             move |pointer: Offset<f64>| -> Option<TextPosition> {
-                let global = surface_point_in_root(owner.as_ref()?, &anchor, pointer)?;
+                let global = surface_point_in_root(owner.as_ref()?, anchor.get(), pointer)?;
                 // Owned, not borrowed across the call: `source_text` must be
                 // the CONTROLLER's source string, not `RenderEditable::
                 // plain_text()` (masked on an obscured field) — see
@@ -366,7 +366,8 @@ impl EditableTextState {
                 let Some(owner) = owner.as_ref() else {
                     return;
                 };
-                let Some(pressed) = surface_point_in_root(owner, &anchor, details.global_position)
+                let Some(pressed) =
+                    surface_point_in_root(owner, anchor.get(), details.global_position)
                 else {
                     return;
                 };

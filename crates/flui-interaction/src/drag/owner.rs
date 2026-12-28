@@ -38,7 +38,9 @@ use super::view::{DragScope, DragView};
 use crate::close::ClosePanic;
 use crate::events::PointerKind;
 use crate::pointer::mouse_tracker::WeakMouseTracker;
-use crate::pointer::{HitTestEntry, HitTestHandle, LocalPayloadTarget, PointerCapture};
+use crate::pointer::{
+    HitTestEntry, HitTestHandle, InteractionDispatchError, LocalPayloadTarget, PointerCapture,
+};
 use flui_platform::CursorIcon;
 
 /// How a drag ended, as its source is told.
@@ -2049,6 +2051,23 @@ fn locate(shared: &Shared, running: &Running, global: Offset<f64>) -> Over {
     let inside =
         global.dx >= 0.0 && global.dy >= 0.0 && global.dx <= size.width && global.dy <= size.height;
     if inside {
+        return here;
+    }
+    // Past the window's edge the source's own tree is hit where a page of its popups is.
+    let on_popup = match &here {
+        Over::Presentation {
+            hit_test: Some(hit_test),
+            ..
+        } => match hit_test.hit_test_at(global, running.kind) {
+            Ok(snapshot) => !snapshot.path().is_empty(),
+            // The move is asked again there and keeps its receivers, rather than leave a page
+            // it may be over.
+            Err(InteractionDispatchError::TreeBusy) => true,
+            Err(_) => false,
+        },
+        _ => false,
+    };
+    if on_popup {
         return here;
     }
     // A reorder never leaves its window, and so never looks for another.

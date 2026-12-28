@@ -1,9 +1,11 @@
 //! The popups whose pages stand in the tree (ADR-0536 §6).
 
-use flui_foundation::geometry::Matrix4;
+use flui_foundation::geometry::{Matrix4, Offset};
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::{PopupId, RenderId};
+use flui_interaction::pointer::HitTestResult;
 
-use super::PipelineOwner;
+use super::{HitQuery, PipelineOwner};
 
 /// The page of a popup in a window's render tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +47,64 @@ impl PipelineOwner {
                 None => return (self.root_id == Some(at)).then_some(Matrix4::IDENTITY),
             }
         }
+    }
+
+    /// Hit-tests what a point of the window's content shows, `position` in the root's coordinates:
+    /// the pages of the popups over the window, the newest first, and the window's own tree where
+    /// none of them is hit. A drag is told of there (ADR-0536 §6): it is the window's wherever the
+    /// pointer is, past the window's edge too, while a pointer event names a point of one surface
+    /// and takes [`hit_test`](Self::hit_test) or [`hit_test_from`](Self::hit_test_from).
+    ///
+    /// A target of a page keeps the transform from the root's coordinates to its own. Returns
+    /// whether anything was hit.
+    ///
+    /// # Panics
+    ///
+    /// As [`hit_test`](Self::hit_test): the first render-object panic, once `result` holds every
+    /// other hit.
+    pub fn hit_test_with_popups(
+        &self,
+        position: Offset,
+        query: impl Into<HitQuery>,
+        result: &mut HitTestResult,
+    ) -> bool {
+        let query: HitQuery = query.into();
+        let mut first = FirstPanic::new();
+        let before = result.len();
+        let mut hit = false;
+        for &page in self.popups.iter().rev() {
+            hit = first
+                .contain(|| self.hit_test_page(page, position, query, result))
+                .unwrap_or_else(|| result.len() > before);
+            if hit {
+                break;
+            }
+        }
+        if !hit {
+            hit = first
+                .contain(|| self.hit_test(position, query, result))
+                .unwrap_or_else(|| result.len() > before);
+        }
+        first.resume();
+        hit
+    }
+
+    /// [`hit_test_from`](Self::hit_test_from) the popup's `page`, at a point of the root's.
+    fn hit_test_page(
+        &self,
+        page: RenderId,
+        position: Offset,
+        query: HitQuery,
+        result: &mut HitTestResult,
+    ) -> bool {
+        let placed = self.root_id.and_then(|root| self.transform_to(page, root));
+        let Some(to_page) = placed.and_then(|to_root| to_root.try_inverse()) else {
+            return false;
+        };
+        let (x, y) = to_page.transform_point(position.dx, position.dy);
+        result.with_inverse_transform(to_page, |result| {
+            self.hit_test_from(page, Offset::new(x, y), query, result)
+        })
     }
 
     fn is_under_the_root(&self, node: RenderId) -> bool {

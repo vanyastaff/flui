@@ -1,7 +1,7 @@
 //! A pointer's position in the coordinates the widgets measure in.
 
+use flui_foundation::RenderId;
 use flui_foundation::geometry::Offset;
-use flui_objects::SubtreeAnchor;
 use flui_rendering::pipeline::PipelineCell;
 
 /// `at`, where a pointer is on the surface that shows `shown`, in the render root's coordinates:
@@ -10,10 +10,10 @@ use flui_rendering::pipeline::PipelineCell;
 /// a frame phase holds the pipeline.
 pub(crate) fn surface_point_in_root(
     owner: &PipelineCell,
-    shown: &SubtreeAnchor,
+    shown: Option<RenderId>,
     at: Offset<f64>,
 ) -> Option<Offset<f64>> {
-    let node = shown.get()?;
+    let node = shown?;
     let to_root = owner
         .try_with_layout(|owner| owner.surface_to_root(node))
         .flatten()?;

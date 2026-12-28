@@ -6,7 +6,8 @@ use std::rc::Rc;
 use flui_foundation::generation::Generation;
 use flui_foundation::geometry::{Offset, Point};
 use flui_foundation::{DataTransferId, IdMint, PopupId, TextDirection};
-use flui_interaction::events::{PointerKind, make_down_event};
+use flui_interaction::drag::{DragItem, DragOutcome};
+use flui_interaction::events::{PointerKind, make_down_event, make_move_event, make_up_event};
 use flui_interaction::ids::InputSurface;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_platform::transfer::data::{
@@ -20,7 +21,8 @@ use flui_rendering::layout::{Hooks, Render, RenderConfig, Through};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::{BoxedView, Child, ConfiguredView, RenderObjectContext};
 use flui_widgets::{
-    CommandAppearance, Directionality, DropCommands, DropTarget, Listener, SizedBox, Stack, Text,
+    CommandAppearance, Directionality, DragCommands, Draggable, DropCommands, DropTarget, Listener,
+    Positioned, SizedBox, Stack, Text,
 };
 
 use super::*;
@@ -320,4 +322,182 @@ fn a_drag_reported_on_a_popup_is_refused() {
     };
     assert!(!report(popup, dropped));
     assert_eq!(*source.0.borrow(), [DropConclusion::Failed]);
+}
+
+/// What stands above the box a [`Board`] target builds, in the target.
+const ABOVE: f64 = 2.0;
+/// Where the page of [`Board`] stands: across the window's right edge.
+const PAGE: Point<f64> = Point::new(780.0, 100.0);
+
+/// A window of 800 by 600 with a target at its corner, under the page of a popup that reaches past
+/// its edge and holds a draggable and a target of its own.
+struct Board {
+    ui_runtime: UiRuntime,
+    popup: InputSurface,
+    /// The target of each drop and where it landed in it.
+    drops: Rc<RefCell<Vec<(&'static str, Offset<f64>)>>>,
+    /// How each drag that began on the page ended.
+    ended: Rc<RefCell<Vec<DragOutcome>>>,
+}
+
+impl Board {
+    fn mount() -> Self {
+        let id = IdMint::<PopupId>::new().next().expect("an id");
+        let drops = Rc::<RefCell<Vec<(&'static str, Offset<f64>)>>>::default();
+        let ended = Rc::<RefCell<Vec<DragOutcome>>>::default();
+        let at = |left, top, child: BoxedView| {
+            Positioned::new(child)
+                .left(left)
+                .top(top)
+                .into_view()
+                .boxed()
+        };
+        let target = |name: &'static str| {
+            let drops = Rc::clone(&drops);
+            DropTarget::try_new(
+                DropCommands::new(CommandAppearance::new(
+                    format!("Paste into {name}"),
+                    Text::new("v"),
+                )),
+                |_| Some(TransferActions::COPY),
+                |_| SizedBox::new(40.0, 40.0).into_view().boxed(),
+            )
+            .expect("a labelled command")
+            .target(name)
+            .on_drop(move |_, _, at, _| drops.borrow_mut().push((name, at.local)))
+            .into_view()
+            .boxed()
+        };
+        let told = Rc::clone(&ended);
+        let card = Draggable::try_new(
+            DragCommands::new(CommandAppearance::new("Cut", Text::new("x"))),
+            || vec![DragItem::new().with_text("card")],
+            Listener::new()
+                .behavior(HitTestBehavior::Opaque)
+                .child(SizedBox::new(40.0, 40.0)),
+        )
+        .expect("a labelled command")
+        .on_drag_end(move |_, outcome| told.borrow_mut().push(outcome))
+        .into_view()
+        .boxed();
+        let content = Stack::new(vec![
+            at(0.0, 0.0, card),
+            at(50.0, 50.0, target("the page's target")),
+        ]);
+        let page = Page {
+            popup: id,
+            trip: Trip::default(),
+            child: Child::some(SizedBox::new(100.0, 100.0).child(content).into_view()),
+        };
+        let ui_runtime = UiRuntime::for_test();
+        let root = Stack::new(vec![
+            at(0.0, 0.0, target("the window's target")),
+            at(PAGE.x, PAGE.y, BoxedView::new(page)),
+        ]);
+        ui_runtime
+            .attach_root_widget(&Directionality::new(TextDirection::Ltr, root))
+            .expect("root attaches");
+        ui_runtime.synchronize_window_snapshot(
+            ui_runtime.presentation_id(),
+            flui_platform::WindowExecutionState::Running,
+            true,
+            true,
+        );
+        let mut sink = ScriptedSink::always_presents();
+        ui_runtime.enter(|runtime| runtime.render_frame(&mut sink));
+        Self {
+            ui_runtime,
+            popup: InputSurface::Popup(id),
+            drops,
+            ended,
+        }
+    }
+
+    fn report(&self, surface: InputSurface, input: PlatformInput) {
+        self.ui_runtime.enter(|runtime| {
+            runtime.handle_input_on(runtime.presentation_id(), surface, input);
+        });
+        let mut sink = ScriptedSink::always_presents();
+        self.ui_runtime
+            .enter(|runtime| runtime.render_frame(&mut sink));
+    }
+
+    /// The card pressed on the page and let go at `to`, both points of the popup's surface.
+    fn drag_the_card(&self, to: Offset<f64>) {
+        let mouse = PointerKind::Mouse;
+        let moved = |at| make_move_event(at, mouse).expect("finite");
+        for event in [
+            make_down_event(Offset::new(10.0, 10.0), mouse).expect("finite"),
+            moved(Offset::new(30.0, 30.0)),
+            moved(to),
+            make_up_event(to, mouse).expect("finite"),
+        ] {
+            self.report(self.popup, PlatformInput::Pointer(event));
+        }
+    }
+}
+
+/// An OS drag over the page of a popup is reported to the window at a point of its content, past
+/// its edge as well, and finds the target the page shows there; beside the page it finds the
+/// window's.
+///
+/// Red-check: hit-test the window's tree alone in `drag_hit_test`.
+#[test]
+fn an_os_drag_over_a_popup_finds_the_target_on_its_page() {
+    let board = Board::mount();
+    let text = RepresentationDescriptor {
+        format: TransferFormat::Text,
+        declared_len: None,
+    };
+    let points = [
+        Point::new(PAGE.x + 60.0, PAGE.y + 65.0),
+        Point::new(5.0, 6.0),
+    ];
+    for (slot, at) in (0..).zip(points) {
+        let id = DataTransferId::new_gen(slot, Generation::FIRST);
+        let entered = DragDropEvent::Entered {
+            offer: DataTransferOffer::new(id, Arc::from(vec![text.clone()])),
+            allowed: TransferActions::COPY,
+            position: Some(at),
+        };
+        let dropped = DragDropEvent::Dropped {
+            id,
+            action: TransferActions::COPY,
+            position: Some(at),
+        };
+        for event in [entered, dropped] {
+            board.report(InputSurface::Window, PlatformInput::DragDrop(event));
+        }
+    }
+    assert_eq!(
+        *board.drops.borrow(),
+        [
+            ("the page's target", Offset::new(10.0, 15.0 - ABOVE)),
+            ("the window's target", Offset::new(5.0, 6.0 - ABOVE)),
+        ]
+    );
+}
+
+/// A drag begun on the page of a popup, whose contact is reported in the popup's own coordinates,
+/// drops on what the pointer is over: a target of the page past the window's edge, and one of the
+/// window.
+///
+/// Red-check: hand the session the contact's point as it was reported, and the first drop finds no
+/// target; have `locate` ask no hit test past the edge, and it is over nothing.
+#[test]
+fn a_drag_begun_on_a_popup_drops_where_the_pointer_is() {
+    let board = Board::mount();
+    board.drag_the_card(Offset::new(60.0, 65.0));
+    board.drag_the_card(Offset::new(5.0 - PAGE.x, 6.0 - PAGE.y));
+    assert_eq!(
+        *board.drops.borrow(),
+        [
+            ("the page's target", Offset::new(10.0, 15.0 - ABOVE)),
+            ("the window's target", Offset::new(5.0, 6.0 - ABOVE)),
+        ]
+    );
+    let dropped = DragOutcome::Dropped {
+        action: TransferActions::COPY,
+    };
+    assert_eq!(*board.ended.borrow(), [dropped, dropped]);
 }

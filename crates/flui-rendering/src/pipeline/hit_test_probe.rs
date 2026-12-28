@@ -76,7 +76,7 @@ impl HitTestProbe for PipelineHitTestProbe {
             .upgrade()
             .ok_or(InteractionDispatchError::OwnerGone)?;
         pipeline
-            .try_with_layout(|owner| owner.hit_test(position, kind, result))
+            .try_with_layout(|owner| owner.hit_test_with_popups(position, kind, result))
             .map(|_hit| ())
             .ok_or(InteractionDispatchError::TreeBusy)
     }

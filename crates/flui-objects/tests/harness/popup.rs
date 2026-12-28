@@ -414,3 +414,41 @@ fn a_popup_that_is_not_shown_is_laid_out_alone() {
         .find_by_accessibility_id(run.id("page").into());
     assert_eq!(page, None);
 }
+
+/// What a point of the window's content shows is the page over it, past the window's edge too, and
+/// the window's own content beside the page; the target keeps the way from the window to itself.
+///
+/// Red-check: walk the window's tree alone, or walk a page at the window's point.
+#[test]
+fn a_point_of_the_window_meets_the_page_over_it() {
+    let mut run = run();
+    let hit = |run: &FrameRun, x, y| {
+        let mut result = HitTestResult::new();
+        let at = Offset::new(x, y);
+        let any = run
+            .owner()
+            .hit_test_with_popups(at, PointerKind::Mouse, &mut result);
+        assert_eq!(any, !result.is_empty());
+        let first = result.path().first()?;
+        let to_target = first.transform.expect("an entry has its transform");
+        Some((first.target, to_target.transform_point(x, y)))
+    };
+    let (ink, content) = (run.id("ink"), run.id("content"));
+    // The page is shown at half its size from its corner.
+    let page = |x, y| (PAGE.left() + x / 2.0, PAGE.top() + y / 2.0);
+    let (x, y) = page(110.0, 20.0);
+    assert!(x > WINDOW.width, "past the edge");
+    assert_eq!(hit(&run, x, y), Some((ink, (110.0, 20.0))));
+    let (x, y) = page(10.0, 20.0);
+    assert_eq!(hit(&run, x, y), Some((ink, (10.0, 20.0))));
+    assert_eq!(hit(&run, 10.0, 20.0), Some((content, (10.0, 20.0))));
+    assert_eq!(hit(&run, 299.0, 299.0), None);
+
+    let root = run.owner().root_id().expect("the window has a root");
+    run.owner_mut().set_render_children(root, &[]);
+    assert_ne!(
+        hit(&run, x, y).map(|hit| hit.0),
+        Some(ink),
+        "out of the tree"
+    );
+}

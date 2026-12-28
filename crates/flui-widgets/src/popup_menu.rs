@@ -222,7 +222,7 @@ impl Presenter {
         let owner = self.owner.as_ref();
         let in_root = match pointer {
             Some(at) => owner
-                .and_then(|owner| surface_point_in_root(owner, &self.anchor, at))
+                .and_then(|owner| surface_point_in_root(owner, self.anchor.get(), at))
                 .or(Some(at))
                 .map(|at| Rect::from_ltwh(at.dx, at.dy, 0.0, 0.0)),
             None => owner.and_then(|owner| {
