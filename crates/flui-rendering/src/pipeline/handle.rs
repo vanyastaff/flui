@@ -202,7 +202,7 @@ impl DirtySender {
 /// for one specific render node and wake the platform. The owner replays each
 /// accepted request through the corresponding canonical dirty-mark path.
 ///
-/// Both the [`RenderId`] generation and private attachment epoch must match at
+/// The [`RenderId`]'s seal and count and the private attachment epoch must match at
 /// drain time. Removal, detach, or same-id detach/reattach therefore makes an
 /// old handle inert; it can never invalidate an unrelated reused slot or a new
 /// attachment interval.

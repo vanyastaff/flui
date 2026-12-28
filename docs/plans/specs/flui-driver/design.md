@@ -356,7 +356,7 @@ The hit-test is the caller's: `actionability_point` says where the pointer lands
 code runs under a semantics borrow. The node reached is found from the first render object of the
 path that shows one: a region it authored that the point reaches (a paragraph's link, on its glyph
 boxes alone when it wraps, nowhere for a run with no glyphs), else its own node, whose id is the
-render object's id, so there is no
+render object's name (its `SlotName`, ADR-0548 §4), so there is no
 separate index to keep in step; a region node names the render object that authored it.
 A render object with no node of its own and no region at the point passes the pointer up the
 path. The agent polls `stable` across two frames, passing the
@@ -1079,7 +1079,7 @@ fixture, with an identifier on every interactive widget.
 
 - The app owns identity. `ElementId`, `InspectId` and capture ids are minted by the app and
   generation-checked. The client and the MCP adapter hold strings and never mint. The semantic
-  `ElementId` is the published node's generational `RenderId` (`flui-semantics/src/agent.rs:476`),
+  `ElementId` is the published node's `SlotName`, its render object's slot and count (ADR-0548 §4),
   so a recycled slot is a new identity. Generation exhaustion follows the owning arena, and a test
   pins that the agent refuses a handle it cannot tell apart, never re-binds it (F6). The same
   applies to the element and layer ids that `InspectId` wraps.

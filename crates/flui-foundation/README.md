@@ -64,15 +64,18 @@ let layer_id = LayerId::zip(slab_index + 1);  // slot 2 → ID 3
 assert_eq!(layer_id.unzip() - 1, slab_index); // ID 3 → slot 2
 let first_view = ViewId::zip(1);              // slot 0 → ID 1
 
-// Generational keys (`ElementId`, and `GenId<T>` aliases `RenderId`,
-// `UiRuntimeId`, `DataTransferId`) pack a 32-bit slab index and a 31-bit `Generation` (the top bit is reserved)
+// Generational keys (`ElementId`, and `GenId<T>` aliases `UiRuntimeId`,
+// `DataTransferId`) pack a 32-bit slab index and a 31-bit `Generation` (the top bit is reserved)
 // into a `NonZeroU64`. They do NOT implement `Identifier` (no bare
 // `.get()` that would strip the generation); use `.index()` / `.generation()`.
 let element_id = ElementId::new(1);           // 1-based ctor → index 0, generation 1
 assert_eq!(element_id.index(), 0);
-let second = flui_foundation::generation::Generation::FIRST.next().expect("a second generation");
-let render_id = RenderId::new_gen(5, second);
-assert_eq!((render_id.index(), render_id.generation().as_u32()), (5, 2));
+// A `RenderId` is sealed (ADR-0548): its arena's seal, a `Count` and a 26-bit slot. Only its
+// owner mints one; a test builds a fixture, whose seal 0 names no node of any owner, and the
+// world outside the owner sees its `SlotName`.
+let second = flui_foundation::generation::Count::FIRST.next().expect("a second count");
+let render_id = RenderId::fixture(5, second);
+assert_eq!((render_id.index(), render_id.name().count()), (5, second));
 
 // All IDs keep their niche: Option<Id> is the same size as Id.
 assert_eq!(std::mem::size_of::<Option<ElementId>>(), std::mem::size_of::<ElementId>());
@@ -96,7 +99,8 @@ any_tree_id(render_id);
 |------|-------|
 | **Plain `Id<T>`**, slab slot + 1 | `ViewId`, `LayerId`, `SemanticsId` |
 | **Minted**, opaque `NonZeroU64` (no slot, no numeric constructor) | `ListenerId`, `FrameCallbackId`, `InputSequenceId` |
-| **Generational** (slab index + generation) | `ElementId`, `RenderId`, `UiRuntimeId`, `DataTransferId`, `PresentationId` |
+| **Generational** (slab index + generation) | `ElementId`, `UiRuntimeId`, `DataTransferId`, `PresentationId` |
+| **Sealed generational** (seal + count + slab index, ADR-0548) | `RenderId` |
 | **Composite** | `PresentationAddress` (a `UiRuntimeId` plus a `PresentationId`) |
 
 ### Keys for Widget Identity
@@ -225,10 +229,11 @@ let index = id.unzip() - 1;                // ID → slab index
 let node = slab.get(index);
 ```
 
-The generational keys (`ElementId`, `RenderId`, `UiRuntimeId`, …) do **not**
+The generational keys (`ElementId`, `UiRuntimeId`, …) do **not**
 follow this 1-based `zip`/`unzip` convention. Mint one with
 `new_gen(slab_index, generation)` and read the slab slot with `.index()`; the
-generation guards against stale ids addressing a reused slot.
+generation guards against stale ids addressing a reused slot. A `RenderId` has no `new_gen`: its
+owner's `SealedGenSlots` mints it, and a test builds `RenderId::fixture(slot, count)`.
 
 ## Architecture
 

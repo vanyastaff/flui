@@ -113,6 +113,8 @@ mod regions_among_children;
 mod render_viewport;
 #[path = "resized_scroll_position.rs"]
 mod resized_scroll_position;
+#[path = "sealed_ids.rs"]
+mod sealed_ids;
 #[path = "seam_records.rs"]
 mod seam_records;
 #[path = "semantics_assembly.rs"]

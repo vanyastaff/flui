@@ -10,7 +10,7 @@ The FLUI workspace contains 25 crates under `crates/`, the official packages und
 
 > **Reach.** The rule covers what each crate's resolved graph contains, not just its direct edges ([ADR-0081](adr/ADR-0081-workspace-tiers-and-reach-facts.md) §2): in every root build (the facade under each supported feature combination and each feature alone, every crate at its defaults and with all features), no crate reaches a package its tier forbids in the root `[workspace.metadata.flui.reach]`, or that its own `reach-forbid` adds. A crate that must reach one lists `reach-exceptions = [{ to = "<package>", exit = "ADR-NNNN", reason = "…" }]` (`grant` in place of `exit` for a standing permission): the entry excuses the paths that run through that crate.
 
-> **No process-global state.** A crate keeps no `static` or `thread_local!` outside `#[cfg(test)]`, except immutable data, private `fetch_add`-only 64-bit ID counters, and state of a class [ADR-0097](adr/ADR-0097-no-process-global-state-gate.md) grants (a trampoline, a counter, immutable data, state the process has once, a diagnostic). A `static` an ADR is to remove is debt, listed in [`gaps.md`](gaps.md) with that ADR.
+> **No process-global state.** A crate keeps no `static` or `thread_local!` outside `#[cfg(test)]`, except immutable data, private `fetch_add`-only 64-bit ID counters, and state of a class [ADR-0097](adr/ADR-0097-no-process-global-state-gate.md) grants (a trampoline, a counter, immutable data, state the process has once, a diagnostic, the seal table of a sealed id domain per [ADR-0548](adr/ADR-0548-a-render-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md) §3). A `static` an ADR is to remove is debt, listed in [`gaps.md`](gaps.md) with that ADR.
 
 ## Tiers
 

@@ -1363,7 +1363,7 @@ pub(crate) enum Untranslatable {
 ///   matches against `accessibility_id()`. Publishing a tree keyed on anything
 ///   else means every action an assistive technology sends fails to resolve.
 ///
-/// The stable identity follows the generational [`RenderId`](flui_foundation::RenderId)
+/// The stable identity follows the name ([`RenderId::name`](flui_foundation::RenderId::name))
 /// of the boundary's render object, so configuration changes and sibling
 /// reordering preserve it while slot reuse mints a fresh one.
 ///
@@ -2104,7 +2104,7 @@ mod tests {
     }
 
     /// **The identity contract.** AccessKit ids must be the stable
-    /// `AccessibilityNodeId` (a packed generational `RenderId`), never the
+    /// `AccessibilityNodeId` (the packed `SlotName` of a render object), never the
     /// arena position. The arena positions here are 1 and 2; the render
     /// identities are deliberately unrelated numbers, so a translation that
     /// leaked `SemanticsId` would produce visibly different ids.

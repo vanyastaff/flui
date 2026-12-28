@@ -337,8 +337,8 @@ pub struct PipelineOwner {
     ///
     /// Entries are replaced on repaint, dropped when their node is retired,
     /// and evicted when their node leaves the tree. A stale entry cannot be
-    /// served to a different node: `RenderId` is generational, so a recycled
-    /// slab slot carries a new generation and misses the map.
+    /// served to a different node: `RenderId` is sealed and counted, so a recycled
+    /// slab slot carries a new count and misses the map.
     boundary_records: FxHashMap<RenderId, paint::BoundaryRecord>,
 
     /// The boundaries whose records hold followers, placed for hit-testing

@@ -602,10 +602,10 @@ pub(super) fn issued_of(state: &PresentationState) -> Rc<RefCell<IssuedHandles>>
 /// slots the presentation has used rather than by how many elements came and
 /// went.
 ///
-/// An element handle is the generational accessibility id of its render
-/// object: the render slot in the low 32 bits, the slot's generation in the
-/// high 32 (`RenderId::new_gen`), and a removed element's slot is reused only
-/// under a higher generation. So the record keeps, per slot, the runs of
+/// An element handle is the accessibility id of its render object, its name
+/// (ADR-0548 §4): the render slot in the low 32 bits, the slot's count in the
+/// high 32 (`SlotName::as_u64`), and a removed element's slot is reused only
+/// under a higher count. So the record keeps, per slot, the runs of
 /// consecutive generations reads reported, as inclusive ranges: a handle in
 /// one was issued (the element it names is gone if the tree no longer shows
 /// it), and one outside every run, or at a slot no read reported, was not.

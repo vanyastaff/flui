@@ -55,6 +55,10 @@ struct Fixture {
     pipeline: PipelineCell,
 }
 
+/// Inputs a batch keeps alive at once: each holds a render owner, and a process holds at most
+/// 4 095 (ADR-0548 §3), where `BatchSize::SmallInput` keeps a tenth of a round.
+const OWNER_BATCH: u64 = 1024;
+
 fn constraints() -> BoxConstraints {
     BoxConstraints::tight_for(Some(100.0), Some(100.0))
 }
@@ -150,7 +154,7 @@ fn bench_scoped_build_drain(c: &mut Criterion) {
         b.iter_batched(
             || no_scope_fixture(256),
             |mut fixture| fixture.owner.build_scope(&mut fixture.tree),
-            BatchSize::SmallInput,
+            BatchSize::NumIterations(OWNER_BATCH),
         );
     });
 
@@ -166,7 +170,7 @@ fn bench_scoped_build_drain(c: &mut Criterion) {
                             .owner
                             .service_layout_builders(&mut fixture.tree, &fixture.pipeline)
                     },
-                    BatchSize::SmallInput,
+                    BatchSize::NumIterations(OWNER_BATCH),
                 );
             },
         );
@@ -180,7 +184,7 @@ fn bench_scoped_build_drain(c: &mut Criterion) {
                     .owner
                     .service_layout_builders(&mut fixture.tree, &fixture.pipeline)
             },
-            BatchSize::SmallInput,
+            BatchSize::NumIterations(OWNER_BATCH),
         );
     });
     group.finish();

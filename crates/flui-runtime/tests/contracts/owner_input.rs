@@ -628,7 +628,9 @@ fn a_runtime_starts_in_its_window_lifecycle() {
     let mut runtime = runtime;
     let hidden: Rc<dyn flui_platform::PlatformWindow> =
         Rc::new(flui_platform::testing::MockWindow::new().visible(false));
-    let hidden = runtime.assemble_presentation(hidden);
+    let hidden = runtime
+        .assemble_presentation(hidden)
+        .expect("the presentation is assembled");
     let hidden = runtime.install_presentation(hidden);
     runtime.synchronize_window_snapshot(hidden, WindowExecutionState::Running, false, false);
     assert_eq!(*observed.borrow(), [Inactive, Resumed]);
@@ -636,7 +638,9 @@ fn a_runtime_starts_in_its_window_lifecycle() {
     assert_eq!(*observed.borrow(), [Inactive, Resumed, Inactive, Hidden]);
     let focused: Rc<dyn flui_platform::PlatformWindow> =
         Rc::new(flui_platform::testing::MockWindow::new().focused(true));
-    let focused = runtime.assemble_presentation(focused);
+    let focused = runtime
+        .assemble_presentation(focused)
+        .expect("the presentation is assembled");
     let focused = runtime.install_presentation(focused);
     runtime.synchronize_window_snapshot(focused, WindowExecutionState::Running, true, true);
     assert_eq!(
@@ -976,7 +980,8 @@ fn a_view_hit_test_reports_a_busy_tree_and_contains_a_render_object_panic() {
 
     let binding = flui_runtime::renderer_binding::RenderingBinding::new(
         flui_rendering::TextContextHandle::standalone(),
-    );
+    )
+    .expect("a seal is free");
     let pipeline = binding.root_pipeline_owner();
     let healthy = pipeline.with_mut(|owner| {
         let root = owner.set_root_render_object(Box::new(flui_objects::RenderStack::new())

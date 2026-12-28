@@ -61,22 +61,35 @@ No id-based registration or withdrawal is a `Listenable` method
 `NotificationCallback` over by value),
 reached through concrete types, not through the trait.
 
-## Slot generations (ADR-0313, ADR-0320)
+## Slot generations and sealed counts (ADR-0313, ADR-0320, ADR-0548)
 
-A packed generational key (`ElementId`, `RenderId`, `UiRuntimeId`) names one
-slot with a `generation::Generation`: 1-based, checked, never wrapped, at most
-`Generation::LAST` (`0x7FFF_FFFF`), minted by the slot arena's
-`generation::GenSlots` ledger. The packed key's top bit,
-`generation::DOMAIN_BIT`, is reserved for a domain tag: a key's constructor
-takes a `Generation`, so no key carries it, and a raw generation enters only
-through `Generation::try_from`, which answers `ReservedGenerationBit` for it.
-Every raw decoder (`from_u64`, `ElementId`'s `Deserialize`) refuses the bit.
-A release preflights
-its step with `GenSlots::peek` before user code runs and commits it with
-`GenSlots::commit` after; a caught panic between the two steps nothing. A
-slot whose generation space is exhausted closes at its release and never
-mints again; the signal graph re-lists nothing there, the render slab retires
-the slot, and the element tree refuses the removal with the occupant kept.
+A generational domain's marker names the form of its key (`GenDomain::Key`), and there are two.
+A plain key (`ElementId`, `UiRuntimeId`, `PresentationId`, the engine's, the scene's and the
+synthetic semantics slots) names one slot with a `generation::Generation`: 1-based, checked,
+never wrapped, at most `Generation::LAST` (`0x7FFF_FFFF`), minted by the slot arena's
+`generation::GenSlots` ledger. A sealed key (`RenderId`) is a 12-bit `ArenaSeal`, a 25-bit
+`Count` and a 26-bit slot: its arena keeps a `generation::SealedGenSlots`, which leases its seal
+from the domain's `SealPool`, mints a fresh slot one above the floor its seal returned with last,
+and resolves an id with one compare of the stored count against the id's word with the seal
+XORed away, so an id of another arena of the process names no slot of this one. A sealed key
+gives no integer that holds its seal; outside its owner it is named by its `SlotName` (slot and
+count), which the owner resolves back.
+
+The packed key's top bit, `generation::DOMAIN_BIT`, is reserved for a domain tag: no key of
+either form carries it, a raw generation enters only through `Generation::try_from`, which
+answers `ReservedGenerationBit` for it, and every raw decoder (`from_u64`, `SlotName::from_u64`,
+`ElementId`'s `Deserialize`) refuses the bit. Both ledgers share one per-slot counter: a release
+preflights its step with `peek` before user code runs and commits it with `commit` after; a
+caught panic between the two steps nothing. A sealed step is a `SealedRelease` of its own,
+neither `Copy` nor `Clone`, whose commit checks the seal and the count in every build. A slot
+whose generation or count space is exhausted closes at its release and never mints again; the
+signal graph re-lists nothing there, the render slab retires the slot, and the element tree
+refuses the removal with the occupant kept.
+
+The seal table of the render id domain, `RENDER_SEALS`, is permanent process state that
+ADR-0097 §2 lists: 4 095 seals, a floor and a leased bit each. A seal returned at or above
+`SPENT_FLOOR` is never leased again, so every lease gives each of its slots at least 4 194 304
+ids, and a table whose every seal is spent refuses every later arena.
 
 ## The frame arena (`arena`)
 

@@ -340,8 +340,11 @@ fn late_font_diagnostic_case(change_on_report: bool) {
             built_samples: Rc::clone(&primary_builds),
         })
         .expect("primary late font root");
-    let sibling_id = runtime
-        .install_presentation(runtime.assemble_presentation(crate::owner_publication::window()));
+    let sibling_id = runtime.install_presentation(
+        runtime
+            .assemble_presentation(crate::owner_publication::window())
+            .expect("the presentation is assembled"),
+    );
     let sibling_mounted = Rc::new(RefCell::new(None));
     let sibling_builds = Rc::new(RefCell::new(Vec::new()));
     let size = Arc::new(AtomicU64::new(20.0_f64.to_bits()));
@@ -570,8 +573,11 @@ fn background_deadline_case(unknown: bool) {
             built_samples: Rc::clone(&primary_builds),
         })
         .expect("primary background root");
-    let sibling_id = runtime
-        .install_presentation(runtime.assemble_presentation(crate::owner_publication::window()));
+    let sibling_id = runtime.install_presentation(
+        runtime
+            .assemble_presentation(crate::owner_publication::window())
+            .expect("the presentation is assembled"),
+    );
     let sibling_mounted = Rc::new(RefCell::new(None));
     let sibling_builds = Rc::new(RefCell::new(Vec::new()));
     runtime
@@ -746,7 +752,9 @@ fn delivery_case(delivery: Delivery) {
         });
     runtime.attach_root_widget(&root).expect("primary root");
     let _ = runtime.pump(&mut clock, &mut Sink);
-    let sibling = runtime.assemble_presentation(crate::owner_publication::window());
+    let sibling = runtime
+        .assemble_presentation(crate::owner_publication::window())
+        .expect("the presentation is assembled");
     let sibling_id = runtime.install_presentation(sibling);
     let sibling_mounted = Rc::new(RefCell::new(None));
     let sibling_builds = Rc::new(RefCell::new(Vec::new()));
@@ -1074,7 +1082,9 @@ fn source_failure_case(failure: SourceFailure) {
         })
         .expect("primary root");
     let _ = runtime.pump(&mut clock, &mut Sink);
-    let sibling = runtime.assemble_presentation(crate::owner_publication::window());
+    let sibling = runtime
+        .assemble_presentation(crate::owner_publication::window())
+        .expect("the presentation is assembled");
     let sibling_id = runtime.install_presentation(sibling);
     let sibling_mounted = Rc::new(RefCell::new(None));
     let sibling_builds = Rc::new(RefCell::new(Vec::new()));

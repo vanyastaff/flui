@@ -26,6 +26,10 @@ use flui_rendering::constraints::BoxConstraints;
 // Flat: 1 RenderFlex root + N leaves
 // ============================================================================
 
+/// Inputs a batch keeps alive at once: each holds a render owner, and a process holds at most
+/// 4 095 (ADR-0548 §3), where `BatchSize::SmallInput` keeps a tenth of a round.
+const OWNER_BATCH: u64 = 1024;
+
 fn bench_flat_run_layout(c: &mut Criterion) {
     let mut group = c.benchmark_group("layout/flat");
     for &n in &[10_usize, 100, 1_000] {
@@ -40,7 +44,7 @@ fn bench_flat_run_layout(c: &mut Criterion) {
                     // Prevent the optimizer from discarding the owner.
                     black_box(owner)
                 },
-                criterion::BatchSize::SmallInput,
+                criterion::BatchSize::NumIterations(OWNER_BATCH),
             );
         });
     }
@@ -64,7 +68,7 @@ fn bench_deep_run_layout(c: &mut Criterion) {
                         .expect("run_layout must succeed on a valid deep chain");
                     black_box(owner)
                 },
-                criterion::BatchSize::SmallInput,
+                criterion::BatchSize::NumIterations(OWNER_BATCH),
             );
         });
     }
@@ -88,7 +92,7 @@ fn bench_wide_run_layout(c: &mut Criterion) {
                         .expect("run_layout must succeed on a valid wide tree");
                     black_box(owner)
                 },
-                criterion::BatchSize::SmallInput,
+                criterion::BatchSize::NumIterations(OWNER_BATCH),
             );
         });
     }
@@ -116,7 +120,7 @@ fn bench_layout_dirty_root(c: &mut Criterion) {
                         .expect("layout_dirty_root must succeed on a freshly built valid tree");
                     black_box(size)
                 },
-                criterion::BatchSize::SmallInput,
+                criterion::BatchSize::NumIterations(OWNER_BATCH),
             );
         });
     }

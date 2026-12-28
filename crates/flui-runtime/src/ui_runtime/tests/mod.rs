@@ -586,6 +586,7 @@ fn frame_failure_containment_matrix() {
 // (ADR-0416 §3): built at construction, dropped with the ui_runtime, none per
 // presentation.
 // ========================================================================
+mod render_owners;
 mod text_context;
 
 // ========================================================================

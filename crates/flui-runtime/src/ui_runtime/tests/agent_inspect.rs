@@ -115,6 +115,43 @@ fn each_tree_answers_with_its_own_handles() {
     }
 }
 
+/// A render link holds the render object's name (ADR-0548 §4): the owner resolves the link it
+/// printed back to its own node, and the node the read starts at is the one the link names.
+#[test]
+fn a_rooted_render_inspection_finds_the_node_its_link_names() {
+    let (ui_runtime, window) = shown();
+    let pipeline = ui_runtime.pipeline_for_test();
+    let (root, child) = pipeline.with(|owner| {
+        let root = owner.root_id().expect("the counter has a root");
+        let child = *owner
+            .render_tree()
+            .children(root)
+            .first()
+            .expect("the root has a child");
+        (root, child)
+    });
+    assert!(
+        child.seal().is_some(),
+        "a node of an owner carries its seal"
+    );
+    let mut params = InspectParams::new(window_id(&ui_runtime));
+    let link = Link::Render(child.name()).to_string();
+    assert_eq!(
+        link,
+        format!("r{}", child.index()),
+        "a first count prints no suffix"
+    );
+    params.root = Some(link.parse().expect("a render object's handle"));
+    let sub = inspect(&ui_runtime, &window, InspectTarget::Render, params).expect("a subtree");
+    let first = sub.nodes.first().expect("the read starts at its root");
+    assert_eq!(
+        first.node().id.as_str(),
+        link,
+        "the read starts at the node the link names"
+    );
+    assert_ne!(child, root);
+}
+
 #[test]
 fn a_subtree_is_read_by_its_handle() {
     let (ui_runtime, window) = shown();

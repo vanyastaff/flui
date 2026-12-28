@@ -104,6 +104,27 @@ impl Fixture {
         self
     }
 
+    /// As [`Self::add`], owned by `render`, an id its owner minted.
+    pub fn add_render(
+        &mut self,
+        parent: Option<u32>,
+        index: u32,
+        render: RenderId,
+        (left, top, width, height): (f64, f64, f64, f64),
+        configure: impl FnOnce(&mut SemanticsConfiguration),
+    ) -> &mut Self {
+        let mut node = SemanticsNode::new().with_source_render_id(render);
+        node.set_rect(Rect::from_ltwh(left, top, width, height));
+        configure(node.config_mut());
+        let id = self.owner.insert(node);
+        match parent {
+            Some(parent) => self.owner.add_child(self.id_of(parent), id),
+            None => self.owner.set_root(Some(id)),
+        }
+        self.ids.push((index, id));
+        self
+    }
+
     /// A region under node `parent`, authored by the render object of fixture
     /// index `host` (which need not have a node), laid out at `rect` as
     /// `(left, top, width, height)`. Returns its wire handle.

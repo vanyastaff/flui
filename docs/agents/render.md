@@ -38,3 +38,7 @@ that needs a decision no accepted ADR makes does not land ahead of that ADR.
   `new` or `with_extents` and the `with_*` builders; a field assigned afterwards leaves the derived
   ones stale.
 - **One `wgpu::Instance`** creates both the adapter and its surface.
+- **Owner state that keeps an id from an argument is a `Held`** (ADR-0548 §2), which only
+  `RenderTree::held` makes, and the method that takes the id gets its row in
+  `a_render_id_of_another_owner_resolves_nowhere`; a question put to kept state resolves the id it
+  is asked with first.

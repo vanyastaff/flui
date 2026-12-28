@@ -4380,7 +4380,8 @@ fn every_windows_acts_are_attempted_and_wake_the_owner() {
     let (mut rig, _cell) = holder();
     let second = rig.runtime.install_presentation(
         rig.runtime
-            .assemble_presentation(crate::owner_publication::window()),
+            .assemble_presentation(crate::owner_publication::window())
+            .expect("the presentation is assembled"),
     );
     rig.runtime
         .attach_root_widget_to(second, &RawButton::new(Text::new("Gated")))

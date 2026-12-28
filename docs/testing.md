@@ -871,6 +871,12 @@ was a decision now made, such as one design against another, leaves the tree wit
 and its numbers stay in the pull request that made it, unless an accepted ADR keeps it to see that
 the decision still holds (`signals_rebuilds`, `virtualizer`).
 
+A bench whose input holds a render owner names a batch below 4 095 inputs
+(`BatchSize::NumIterations` or `BatchSize::PerIteration`): a process holds at most 4 095 render
+owners at once (ADR-0548 §3), and `BatchSize::SmallInput` keeps a tenth of a round alive, 6 554
+inputs for a fast bench. No CI job runs a bench; `PipelineOwner::new` panics at its first run with
+the bound and the batch sizes that respect it.
+
 Results are written under `target/criterion/` as HTML reports.
 
 `cargo bench -p flui-widgets --bench signals_rebuilds -- --noplot`

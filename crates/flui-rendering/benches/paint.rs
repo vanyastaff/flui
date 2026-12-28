@@ -40,6 +40,10 @@ use flui_rendering::testing::{SceneHost, update_render_object};
 // run_paint — flat tree, N nodes
 // ============================================================================
 
+/// Inputs a batch keeps alive at once: each holds a render owner, and a process holds at most
+/// 4 095 (ADR-0548 §3), where `BatchSize::SmallInput` keeps a tenth of a round.
+const OWNER_BATCH: u64 = 1024;
+
 fn bench_flat_run_paint(c: &mut Criterion) {
     let mut group = c.benchmark_group("paint/paint_flat");
     for &n in &[10_usize, 100, 1_000] {
@@ -53,7 +57,7 @@ fn bench_flat_run_paint(c: &mut Criterion) {
                     painted.expect("run_paint must succeed on a laid-out flat tree");
                     black_box((owner, scene))
                 },
-                criterion::BatchSize::SmallInput,
+                criterion::BatchSize::NumIterations(OWNER_BATCH),
             );
         });
     }
@@ -77,7 +81,7 @@ fn bench_deep_run_paint(c: &mut Criterion) {
                     painted.expect("run_paint must succeed on a laid-out deep chain");
                     black_box((owner, scene))
                 },
-                criterion::BatchSize::SmallInput,
+                criterion::BatchSize::NumIterations(OWNER_BATCH),
             );
         });
     }
@@ -123,7 +127,7 @@ fn bench_single_dirty_boundary(c: &mut Criterion) {
                     painted.expect("run_paint must succeed with one dirty boundary");
                     black_box((owner, scene))
                 },
-                criterion::BatchSize::SmallInput,
+                criterion::BatchSize::NumIterations(OWNER_BATCH),
             );
         });
     }
@@ -154,7 +158,7 @@ fn bench_nested_caret(c: &mut Criterion) {
                     painted.expect("run_paint must succeed with one dirty nested boundary");
                     black_box((owner, scene))
                 },
-                criterion::BatchSize::SmallInput,
+                criterion::BatchSize::NumIterations(OWNER_BATCH),
             );
         });
     }
@@ -187,7 +191,7 @@ fn bench_eight_dirty_boundaries(c: &mut Criterion) {
                     painted.expect("run_paint must succeed with eight dirty boundaries");
                     black_box((owner, scene))
                 },
-                criterion::BatchSize::SmallInput,
+                criterion::BatchSize::NumIterations(OWNER_BATCH),
             );
         });
     }
@@ -244,7 +248,7 @@ fn bench_effect_change(
                             painted.expect("run_paint must succeed after the effect change");
                             black_box((owner, scene))
                         },
-                        criterion::BatchSize::SmallInput,
+                        criterion::BatchSize::NumIterations(OWNER_BATCH),
                     );
                 },
             );
@@ -268,7 +272,7 @@ fn bench_effect_change(
                             painted.expect("run_paint must succeed after the effect change");
                             black_box((owner, scene))
                         },
-                        criterion::BatchSize::SmallInput,
+                        criterion::BatchSize::NumIterations(OWNER_BATCH),
                     );
                 },
             );
@@ -495,7 +499,7 @@ fn bench_effect_change_in_lane(
                             });
                             black_box((owner, scene))
                         },
-                        criterion::BatchSize::SmallInput,
+                        criterion::BatchSize::NumIterations(OWNER_BATCH),
                     );
                     assert!(
                         clip_calls.load(Ordering::Relaxed) > 0,
@@ -533,7 +537,7 @@ fn bench_effect_change_in_lane(
                             });
                             black_box((owner, scene))
                         },
-                        criterion::BatchSize::SmallInput,
+                        criterion::BatchSize::NumIterations(OWNER_BATCH),
                     );
                     assert!(
                         clip_calls.load(Ordering::Relaxed) > 0,

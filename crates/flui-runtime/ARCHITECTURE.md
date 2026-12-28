@@ -1152,9 +1152,9 @@ effect happened: a `GestureDetector` runs a semantics tap synchronously inside t
 callback has run when the reply arrives, and what it changed reads in the tree committed by the
 next frame. No lock guards per-node state: the owner reads its own tree on its
 own thread, and the agent's side holds only its channel ends and the record of handles its reads
-reported, which tells `gone` from `unknown_handle`. The record keeps the newest generation
+reported, which tells `gone` from `unknown_handle`. The record keeps the newest count
 reported per render slot, so it is bounded by the slots the presentation has used, not by how
-many elements came and went. Element handles are render identities, scoped to the one
+many elements came and went. Element handles are render objects' names (`SlotName`, ADR-0548 §4), scoped to the one
 presentation; a server that spans windows keeps its own table over them (ADR-0095 §3).
 
 **Leases.** A lease is one client's standing in one window (`agent_lease.rs`, ADR-0421 §1, §2),
