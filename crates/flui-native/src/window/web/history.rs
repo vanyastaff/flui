@@ -135,8 +135,7 @@ fn entry_kind_of(event: &web_sys::Event) -> HistoryEntryKind {
                 .ok()
                 .and_then(|v| v.as_f64())
                 .filter(|v| v.is_finite() && *v >= 0.0 && v.fract() == 0.0)
-                .map(|v| v as u64)
-                .unwrap_or(0);
+                .map_or(0, |v| v as u64);
             let index = js_sys::Reflect::get(&state, &JsValue::from_str(INDEX_KEY))
                 .ok()
                 .and_then(|v| v.as_f64())
@@ -278,13 +277,12 @@ fn traverse_delta(history: &web_sys::History, delta: i32) {
                     // Attach no-op rejection handlers to `committed` and `finished`
                     // promises so an aborted traversal never fires `unhandledrejection`.
                     NOOP_REJECTION.with(|noop| {
-                        let cb = noop.as_ref().unchecked_ref::<js_sys::Function>();
                         for field in ["committed", "finished"] {
                             if let Ok(promise_val) =
                                 js_sys::Reflect::get(&result, &JsValue::from_str(field))
                                 && let Ok(promise) = promise_val.dyn_into::<js_sys::Promise>()
                             {
-                                let _ = promise.catch(cb);
+                                let _ = promise.catch(noop);
                             }
                         }
                     });
