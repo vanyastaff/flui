@@ -38,7 +38,7 @@ What the code offers: `RenderPhysicalModel`'s colour, shadow colour and elevatio
 paint-only and normalise the elevation (`crates/flui-objects/src/proxy/physical_model.rs`);
 `TextPainter::paint` reads the root style's fill at paint and hands it to
 `Canvas::draw_paragraph` (`crates/flui-painting/src/text_painter/paint.rs`), though the shaped
-runs store span fills relative to that root (`parley_text/shape.rs`); a render object subscribes
+runs store span fills relative to that root (`parley_text/shape/shaper.rs`); a render object subscribes
 a `Listenable` to its invalidation handle through `RenderSubscription`
 (`crates/flui-objects/src/subscription.rs`); `flui_foundation::ValueListenable<T>` and
 `ValueNotifier<T>` exist.

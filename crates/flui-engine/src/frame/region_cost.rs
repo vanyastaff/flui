@@ -187,10 +187,10 @@ mod tests {
             content: Arc::new(content.finish()),
         });
         owner
-            .apply(SurfaceKey {
-                size: (side, side),
-                generation: flui_foundation::SurfaceGeneration::ZERO,
-            })
+            .apply(SurfaceKey::new(
+                (side, side),
+                flui_foundation::SurfaceGeneration::ZERO,
+            ))
             .expect("the scene applies");
         owner.current().clone()
     }

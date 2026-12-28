@@ -1233,10 +1233,7 @@ fn a_window_clears_its_frames_to_the_background_its_surface_can_show() {
             .writer()
             .set_background(SceneBackground::for_window(OpaqueColor::BLACK, true));
         owner
-            .apply(SurfaceKey {
-                size: (32, 16),
-                generation: SurfaceGeneration::ZERO,
-            })
+            .apply(SurfaceKey::new((32, 16), SurfaceGeneration::ZERO))
             .expect("a background is a patch");
         Scene::from_version(owner.current().clone())
     };

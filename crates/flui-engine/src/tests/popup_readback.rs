@@ -97,10 +97,10 @@ impl Window {
             content: Arc::new(content.finish()),
         });
         self.owner
-            .apply(SurfaceKey {
-                size: (SIDE, SIDE),
-                generation: flui_foundation::SurfaceGeneration::ZERO,
-            })
+            .apply(SurfaceKey::new(
+                (SIDE, SIDE),
+                flui_foundation::SurfaceGeneration::ZERO,
+            ))
             .expect("the scene applies");
         (self.owner.current().clone(), self.owner.patch_damage())
     }

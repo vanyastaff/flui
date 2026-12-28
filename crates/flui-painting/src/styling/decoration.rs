@@ -17,6 +17,7 @@ use flui_foundation::geometry::traits::{CoordinateSpace, NumericUnit};
 /// repeat, and opacity settings.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct DecorationImage {
     /// The image to paint.
     #[cfg_attr(feature = "serde", serde(skip))]

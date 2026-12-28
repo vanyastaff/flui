@@ -148,11 +148,7 @@ impl<'v> Geometry<'v> {
             follower_up.pop();
         }
         if self.clip_hides && follower.leader_clip() == LeaderClip::Hide {
-            self.admit_anchor(
-                &leader_up,
-                follower.leader_anchor().along_size(leader.size()),
-                chains,
-            )?;
+            self.admit_anchor(&leader_up, follower.anchor_point(leader), chains)?;
         }
         let mut leader_links = Links::new();
         self.up_links(&leader_up, &mut leader_links, chains);
@@ -160,7 +156,7 @@ impl<'v> Geometry<'v> {
         self.up_links(&follower_up, &mut follower_links, chains);
         let leader_ctm = product(&leader_links)?;
         let follower_ctm = product(&follower_links)?;
-        let linked = follower.linked_offset(leader.size());
+        let linked = follower.linked_offset(leader);
         let transform = invert(&follower_ctm).ok_or(Unresolved::Hidden)?
             * leader_ctm
             * Matrix4::translation(linked.dx, linked.dy, 0.0);

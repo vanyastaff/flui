@@ -61,13 +61,12 @@ fn field_point(t: &mut Tester, dx: f64, dy: f64) -> LogicalPoint {
 pub(crate) mod native_actions {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
-    use std::time::Duration;
 
     use flui_interaction::focus::FocusNode;
     use flui_rendering::pipeline::PipelineCell;
     use flui_testing::a11y::Role;
     use flui_testing::a11y::{A11yTree, Action, ActionData, ActionRequest, NodeId, TreeId};
-    use flui_testing::host::{HeadlessHost, HeadlessWindow};
+    use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
     use flui_view::prelude::*;
     use flui_widgets::{EditableText, SizedBox, TextEditingController};
 
@@ -112,7 +111,7 @@ pub(crate) mod native_actions {
     }
 
     struct Fixture {
-        ui_runtime: HeadlessHost,
+        t: Tester,
         probe: SignalProbe,
         controller: Rc<RefCell<TextEditingController>>,
         node: Rc<RefCell<Rc<FocusNode>>>,
@@ -151,6 +150,7 @@ pub(crate) mod native_actions {
                 let child = if visible.get() {
                     let changes = Rc::clone(&changes);
                     EditableText::new(document.borrow().clone(), Rc::clone(&focus.borrow()))
+                        .semantic_label("Field")
                         .enabled(active.get())
                         .obscure_text(obscure)
                         .on_changed(move |ctx, text| {
@@ -166,12 +166,9 @@ pub(crate) mod native_actions {
                     child,
                 }
             });
-            let mut ui_runtime = HeadlessHost::new(HeadlessWindow::new(400, 100).with_text_input());
-            ui_runtime.attach(&probe.view()).expect("fresh ui_runtime");
-            ui_runtime.enable_semantics();
-            let _ = ui_runtime.pump(Duration::ZERO);
+            let t = Tester::mount_in(probe.view(), TestWindow::new(WindowSpec::new(400, 100)));
             Self {
-                ui_runtime,
+                t,
                 probe,
                 controller,
                 node,
@@ -184,7 +181,7 @@ pub(crate) mod native_actions {
         }
 
         fn pump(&mut self) {
-            let _ = self.ui_runtime.pump(Duration::ZERO);
+            self.t.pump();
         }
 
         fn rebuild(&mut self) {
@@ -217,10 +214,9 @@ pub(crate) mod native_actions {
                 .id()
         }
 
-        fn request(&self, action: Action, id: NodeId, data: Option<ActionData>) {
-            self.ui_runtime
-                .accessibility_action_listener()
-                .expect("platform listener")(ActionRequest {
+        fn request(&mut self, action: Action, id: NodeId, data: Option<ActionData>) {
+            let listener = self.t.platform().accessibility_listener();
+            listener(ActionRequest {
                 action,
                 target_tree: TreeId::ROOT,
                 target_node: id,
@@ -262,22 +258,16 @@ pub(crate) mod native_actions {
             fixture.node.borrow().has_visible_focus(),
             "focus assistive technology moved is shown, as on any control"
         );
-        assert_eq!(
-            fixture
-                .ui_runtime
-                .window()
-                .ime_allowed_calls()
-                .and_then(|calls| calls.last().copied()),
-            Some(true)
-        );
+        assert!(fixture.t.platform().takes_text());
         assert_eq!(
             fixture.tree().focus().map(|node| node.id()),
             Some(fixture.id())
         );
         // A real IME commit reaches the session attached by semantic focus.
         fixture
-            .ui_runtime
-            .dispatch(flui_platform::PlatformInput::Ime(
+            .t
+            .platform()
+            .deliver(flui_platform::PlatformInput::Ime(
                 flui_platform::ImeEvent::Commit("😀".into()),
             ));
         assert_eq!(fixture.controller.borrow().text(), "unfocused😀");
@@ -303,6 +293,7 @@ pub(crate) mod native_actions {
             3,
             "unchanged value reports no edit"
         );
+        fixture.t.finish();
     }
 
     pub(crate) fn native_actions_follow_the_replacement_controller_and_focus_node() {
@@ -347,6 +338,7 @@ pub(crate) mod native_actions {
         assert_eq!(fixture.probe.value(), before);
         fixture.set_text("healthy");
         assert_eq!(replacement.text(), "healthy");
+        fixture.t.finish();
     }
 
     pub(crate) fn disabled_unmounted_and_closed_fields_refuse_native_actions() {
@@ -438,11 +430,8 @@ pub(crate) mod native_actions {
         );
         fixture.set_text("remounted");
         assert_eq!(controller.text(), "remounted");
-        let listener = fixture
-            .ui_runtime
-            .accessibility_action_listener()
-            .expect("platform listener");
-        drop(fixture);
+        let listener = fixture.t.platform().accessibility_listener();
+        fixture.t.finish();
         listener(ActionRequest {
             action: Action::SetValue,
             target_tree: TreeId::ROOT,
@@ -592,6 +581,8 @@ pub(crate) mod native_actions {
         let mut independent = Fixture::new();
         independent.set_text("independent");
         assert_eq!(independent.controller.borrow().text(), "independent");
+        independent.t.finish();
+        fixture.t.finish();
     }
 
     pub(crate) fn re_adoption_during_a_deferred_grant_refuses_the_resumed_semantic_edit() {
@@ -836,6 +827,7 @@ pub(crate) mod native_actions {
             "the é, in bytes"
         );
         assert_eq!(fixture.changed.borrow().len(), 1, "a selection is no edit");
+        fixture.t.finish();
     }
 
     /// NVDA takes the caret in one call and moves the range it got in the next. An edit published
@@ -879,6 +871,7 @@ pub(crate) mod native_actions {
                 "the caret moved from where it was held"
             );
         }
+        fixture.t.finish();
     }
 
     /// A cluster longer than a run's character may hold and a line longer
@@ -924,6 +917,7 @@ pub(crate) mod native_actions {
             2..3,
             "the x, in source bytes"
         );
+        fixture.t.finish();
     }
 }
 
@@ -2320,6 +2314,45 @@ pub(crate) mod text_store {
         assert_eq!(controller.text(), "abとう");
     }
 
+    /// Application code that runs inside a call of the platform ends the composition, which the host puts off until
+    /// that call returns, and closes the window there: the word is written, and the application hears of it.
+    pub(crate) fn a_word_put_off_as_the_window_closes_is_heard() {
+        use flui_platform::text::store::{Composition, utf16::Utf16Range};
+        type Open = (Harness, Rc<FocusNode>);
+
+        let controller = TextEditingController::with_text("ab");
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let window: Rc<RefCell<Option<Open>>> = Rc::default();
+        let (log, closing) = (Rc::clone(&heard), Rc::clone(&window));
+        let (harness, focus_node) = focused_with(&controller, move |text| {
+            log.borrow_mut().push(text.to_owned());
+            let taken = closing.borrow_mut().take();
+            if let Some((harness, focus_node)) = taken {
+                focus_node.unfocus();
+                drop(harness);
+            }
+        });
+        harness.put_completions_off();
+        let field = store(&harness);
+        *window.borrow_mut() = Some((harness, focus_node));
+        edit(&field, |session| {
+            session.insert_at_selection("c").expect("in range");
+            session.insert_at_selection("とう").expect("in range");
+            session
+                .set_composition(Some(Composition {
+                    range: Utf16Range::try_new(at(3), at(5)).expect("ordered"),
+                    hides_caret: false,
+                }))
+                .expect("in range");
+        });
+        assert!(
+            window.borrow().is_none(),
+            "the window closed inside the call"
+        );
+        assert!(!controller.is_composing(), "the composition ended");
+        assert_eq!(*heard.borrow(), ["abc", "abcとう"]);
+    }
+
     /// A field unmounted while an input method composes in it (a route
     /// changed by the program) keeps the preedit it shows as committed text,
     /// without `on_changed`; a conversion the input method queued in the
@@ -3597,12 +3630,10 @@ pub(crate) fn a_push_platform_is_told_the_focused_fields_status() {
 /// Enter`).
 pub(crate) fn enter_moves_the_focus_as_the_fields_enter_key_says() {
     use std::cell::RefCell;
-    use std::time::Duration;
 
     use flui_platform::PlatformInput;
     use flui_platform::input::keyboard::NamedKey;
     use flui_platform::text::store::{EnterAction, TextInputOptions};
-    use flui_testing::host::{HeadlessHost, HeadlessWindow};
     use flui_view::ViewExt;
     use flui_widgets::{Column, SizedBox};
 
@@ -3617,14 +3648,14 @@ pub(crate) fn enter_moves_the_focus_as_the_fields_enter_key_says() {
         RecordAndFocus(usize),
     }
 
-    let enter = |host: &mut HeadlessHost, press: KeyPress| {
-        host.dispatch(PlatformInput::Keyboard(KeyEvent::new(
+    let enter = |t: &mut Tester, press: KeyPress| {
+        t.platform().deliver(PlatformInput::Keyboard(KeyEvent::new(
             KeyState::Down(press),
             Key::Named(NamedKey::Enter),
             Code::Enter,
             EventTime::from_nanos(1),
         )));
-        let _ = host.pump(Duration::ZERO);
+        t.pump();
     };
     let (next, previous, done) = (EnterAction::Next, EnterAction::Previous, EnterAction::Done);
     // (case, each field's Enter label, what submit does, the presses, the
@@ -3687,6 +3718,7 @@ pub(crate) fn enter_moves_the_focus_as_the_fields_enter_key_says() {
                 TextEditingController::with_text(text),
                 Rc::clone(&nodes[index]),
             )
+            .semantic_label("Field")
             .text_input(TextInputOptions::TEXT.enter_action(actions[index]));
             let submitted = Rc::clone(&submitted);
             match submit {
@@ -3707,13 +3739,11 @@ pub(crate) fn enter_moves_the_focus_as_the_fields_enter_key_says() {
             SizedBox::new(60.0, 30.0).child(editable).boxed()
         };
         let form = Column::new(vec![field(0, "one"), field(1, "two"), field(2, "three")]);
-        let mut host = HeadlessHost::new(HeadlessWindow::new(400, 200));
-        host.attach(&form).expect("fresh host");
-        let _ = host.pump(Duration::ZERO);
+        let mut t = Tester::mount_in(form, TestWindow::new(WindowSpec::new(400, 200)));
         let _ = nodes[0].request_focus();
-        let _ = host.pump(Duration::ZERO);
+        t.pump();
         for (index, (&press, &focused)) in presses.iter().zip(focus_after).enumerate() {
-            enter(&mut host, press);
+            enter(&mut t, press);
             assert!(
                 nodes[focused].has_primary_focus(),
                 "{case}: after press {index} the focus is on field {focused}"
@@ -3724,6 +3754,7 @@ pub(crate) fn enter_moves_the_focus_as_the_fields_enter_key_says() {
             submitted_texts,
             "{case}: each press submitted the field it was on"
         );
+        t.finish();
     }
 }
 

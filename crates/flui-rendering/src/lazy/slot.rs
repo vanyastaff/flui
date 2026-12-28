@@ -92,9 +92,18 @@ impl LazyParentData for SliverMultiBoxAdaptorParentData {
 
 /// Parent data of a cell of a two-axis viewport.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CellParentData {
     /// Where the cell sits in the table.
     pub cell: CellIndex,
+}
+
+impl CellParentData {
+    /// The data of the child at `cell`.
+    #[must_use]
+    pub const fn new(cell: CellIndex) -> Self {
+        Self { cell }
+    }
 }
 
 /// The first cell, which a layout context installs before a host stamps the position.

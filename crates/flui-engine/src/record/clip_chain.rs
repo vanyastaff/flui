@@ -224,6 +224,16 @@ impl ClipLinkPool {
     }
 }
 
+/// How a link is kept beside the ones above it.
+#[derive(Debug)]
+pub(crate) struct ClipLinks<'p> {
+    /// Where its allocation comes from.
+    pub(crate) pool: &'p mut ClipLinkPool,
+    /// Whether one that repeats the last is a link of its own
+    /// ([`GpuStateStack::hold_clip_links`](crate::record::state_stack::GpuStateStack::hold_clip_links)).
+    pub(crate) hold_repeats: bool,
+}
+
 impl PartialEq for ClipChain {
     fn eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
@@ -430,9 +440,9 @@ impl ClipChain {
         op: ClipOp,
         hard: bool,
         budget: &mut RecordingBudget,
-        pool: &mut ClipLinkPool,
+        links: ClipLinks<'_>,
     ) -> Result<Self, RecordError> {
-        self.append_inner(shape, affine, op, hard, budget, Some(pool))
+        self.append_inner(shape, affine, op, hard, budget, Some(links))
     }
 
     fn append_inner(
@@ -442,7 +452,7 @@ impl ClipChain {
         op: ClipOp,
         hard: bool,
         budget: &mut RecordingBudget,
-        pool: Option<&mut ClipLinkPool>,
+        links: Option<ClipLinks<'_>>,
     ) -> Result<Self, RecordError> {
         if let Some(error) = budget.error() {
             return Err(error);
@@ -455,10 +465,8 @@ impl ClipChain {
             || matches!(shape, ValidatedClip::Rect(rect) if held_pixels(rect, affine, hard).is_some());
         // Membership in a shape twice is membership in it once, so a clip repeated
         // over itself is the chain it repeats, slot included.
-        if self
-            .0
-            .as_ref()
-            .is_some_and(|last| last.is_repeated_by(&shape, affine, op, hard))
+        if links.as_ref().is_none_or(|links| !links.hold_repeats)
+            && (self.0.as_ref()).is_some_and(|last| last.is_repeated_by(&shape, affine, op, hard))
         {
             return Ok(self.clone());
         }
@@ -494,7 +502,7 @@ impl ClipChain {
                 .error()
                 .expect("BUG: failed clip admission records its error"));
         }
-        let arc = if let Some(pool) = pool {
+        let arc = if let Some(ClipLinks { pool, .. }) = links {
             let arc = if let Some(mut recycled) = pool.free_links.pop() {
                 let link = Arc::get_mut(&mut recycled)
                     .expect("BUG: free_links only stores single-owner Arc<ClipLink>");

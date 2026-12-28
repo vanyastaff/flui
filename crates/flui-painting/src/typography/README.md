@@ -15,7 +15,7 @@ font faces in [`fonts`](../fonts.rs).
 | `text_alignment` | `TextAlign`, `TextAlignVertical`, `TextAffinity` |
 | `text_baseline` | `TextBaseline` |
 | `text_decoration` | `TextDecoration`, `TextDecorationLines`, `TextDecorationStyle`, `TextDecorationSkipInk`, `DecorationThickness`, `TextOverflow`, `TextWidthBasis`, `TextHeightBehavior`, `TextLeadingDistribution` |
-| `text_metrics` | `TextPosition`, `TextRange`, `TextBox`, `GlyphMetrics`, `LineMetrics` |
+| `text_metrics` | `TextPosition`, `TextRange`, `TextBox`, `LineMetrics` |
 
 The files are private: every item has the one path `flui_painting::typography::<Item>`. Text
 direction is `flui_foundation::TextDirection`.

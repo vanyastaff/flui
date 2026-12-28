@@ -6,19 +6,19 @@ use flui_platform::{
         Code, ImeComposition, Key, KeyEvent, KeyPress, KeyState, Modifiers, NamedKey,
     },
 };
-use flui_testing::host::{HeadlessHost, HeadlessWindow};
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 use flui_view::prelude::*;
 use flui_widgets::{
     Actions, CallbackAction, CallbackShortcuts, Focus, Intent, Shortcuts, SingleActivator,
 };
 use flui_widgets::{EditableText, SizedBox, TextEditingController};
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{cell::Cell, rc::Rc};
 
 struct Command;
 impl Intent for Command {}
 
 struct Fixture {
-    host: HeadlessHost,
+    t: Tester,
     controller: TextEditingController,
     commands: Rc<Cell<usize>>,
 }
@@ -33,9 +33,9 @@ impl Fixture {
         let node = FocusNode::with_debug_label("modifier consumer");
         let commands = Rc::new(Cell::new(0));
         let observed = Rc::clone(&commands);
-        let mut host = HeadlessHost::new(HeadlessWindow::new(400, 100));
         let child = if text_field {
             EditableText::new(controller.clone(), Rc::clone(&node))
+                .semantic_label("Field")
                 .into_view()
                 .boxed()
         } else {
@@ -44,31 +44,32 @@ impl Fixture {
                 .into_view()
                 .boxed()
         };
-        if callback {
+        let window = TestWindow::new(WindowSpec::new(400, 100));
+        let mut t = if callback {
             let view = CallbackShortcuts::new(child).binding(activator, move |_| {
                 observed.set(observed.get() + 1);
             });
-            host.attach(&view).expect("fresh host");
+            Tester::mount_in(view, window)
         } else {
             let view = Shortcuts::new(Actions::new(child).action(CallbackAction::new(
                 move |_, _: &Command| observed.set(observed.get() + 1),
             )))
             .shortcut(activator, Command);
-            host.attach(&view).expect("fresh host");
-        }
-        let _ = host.pump(Duration::ZERO);
+            Tester::mount_in(view, window)
+        };
+        t.pump();
         let _ = node.request_focus();
-        let _ = host.pump(Duration::ZERO);
+        t.pump();
         assert!(node.has_primary_focus(), "actual mounted primary focus");
         Self {
-            host,
+            t,
             controller,
             commands,
         }
     }
 
-    fn dispatch(&self, text: &str, modifiers: Modifiers, state: KeyState) {
-        self.host.dispatch(PlatformInput::Keyboard(
+    fn dispatch(&mut self, text: &str, modifiers: Modifiers, state: KeyState) {
+        self.t.platform().deliver(PlatformInput::Keyboard(
             KeyEvent::new(
                 state,
                 Key::character(text),
@@ -94,14 +95,14 @@ pub(crate) fn explicit_altgraph_character_reaches_text_instead_of_a_command() {
             Modifiers::ALT_GRAPH | Modifiers::CONTROL | Modifiers::ALT,
         ),
     ] {
-        let fixture = Fixture::new(true, SingleActivator::character("@").control());
+        let mut fixture = Fixture::new(true, SingleActivator::character("@").control());
         fixture.dispatch("@", modifiers, KeyState::Down(KeyPress::First));
         let actual = (fixture.controller.text(), fixture.commands.get());
         eprintln!("{name}: text={:?}, commands={}", actual.0, actual.1);
         if actual != ("@".into(), 0) {
             failures.push((name, actual));
         }
-        let field = Fixture::new(true, SingleActivator::character("@").control());
+        let mut field = Fixture::new(true, SingleActivator::character("@").control());
         field.controller.insert_str("seed");
         field.dispatch("a", modifiers, KeyState::Down(KeyPress::First));
         let after_a = field.controller.text();
@@ -114,6 +115,8 @@ pub(crate) fn explicit_altgraph_character_reaches_text_instead_of_a_command() {
         if after_a != "seeda" || selected || after_z != "seedaz" {
             default_failures.push((name, after_a, selected, after_z));
         }
+        fixture.t.finish();
+        field.t.finish();
     }
     assert!(
         failures.is_empty() && default_failures.is_empty(),
@@ -140,13 +143,14 @@ pub(crate) fn altgraph_preserves_glyph_shortcuts_without_claiming_ctrl_alt_comma
             Modifiers::ALT_GRAPH | Modifiers::CONTROL | Modifiers::ALT,
         ),
     ] {
-        let fixture = Fixture::new(false, activator);
+        let mut fixture = Fixture::new(false, activator);
         fixture.dispatch("@", modifiers, KeyState::Down(KeyPress::First));
         eprintln!("{name}: commands={}", fixture.commands.get());
         let expected = usize::from(name == "bare character");
         if fixture.commands.get() != expected {
             failures.push((name, fixture.commands.get()));
         }
+        fixture.t.finish();
     }
     assert!(
         failures.is_empty(),
@@ -156,7 +160,7 @@ pub(crate) fn altgraph_preserves_glyph_shortcuts_without_claiming_ctrl_alt_comma
 
 pub(crate) fn ctrl_alt_fallback_depends_on_whether_a_text_field_is_focused() {
     for field in [false, true] {
-        let fixture = Fixture::new(field, SingleActivator::character("s").control().alt());
+        let mut fixture = Fixture::new(field, SingleActivator::character("s").control().alt());
         fixture.dispatch(
             "s",
             Modifiers::CONTROL | Modifiers::ALT,
@@ -169,6 +173,7 @@ pub(crate) fn ctrl_alt_fallback_depends_on_whether_a_text_field_is_focused() {
             fixture.controller.text(),
             fixture.commands.get()
         );
+        fixture.t.finish();
     }
 }
 
@@ -183,7 +188,7 @@ pub(crate) fn locks_release_repeat_and_next_operation_preserve_existing_behavior
         Modifiers::FN | Modifiers::SYMBOL,
         Modifiers::CAPS_LOCK | Modifiers::NUM_LOCK | Modifiers::SCROLL_LOCK,
     ] {
-        let fixture = Fixture::new(
+        let mut fixture = Fixture::new(
             true,
             SingleActivator::character("s")
                 .control()
@@ -238,6 +243,7 @@ pub(crate) fn locks_release_repeat_and_next_operation_preserve_existing_behavior
             2,
             "next healthy command still arrives"
         );
+        fixture.t.finish();
     }
 }
 
@@ -295,8 +301,8 @@ pub(crate) fn lock_states_do_not_disable_slider_navigation() {
 pub(crate) fn a_composing_key_does_not_fire_shortcuts() {
     let mut failures = Vec::new();
     for field in [false, true] {
-        let fixture = Fixture::new(field, SingleActivator::character("s").control());
-        fixture.host.dispatch(PlatformInput::Keyboard(
+        let mut fixture = Fixture::new(field, SingleActivator::character("s").control());
+        fixture.t.platform().deliver(PlatformInput::Keyboard(
             KeyEvent::new(
                 KeyState::Down(KeyPress::First),
                 Key::character("s"),
@@ -320,6 +326,7 @@ pub(crate) fn a_composing_key_does_not_fire_shortcuts() {
             before + 1,
             "next noncomposing command arrives"
         );
+        fixture.t.finish();
     }
     let mut field_failures = Vec::new();
     for key in [
@@ -331,13 +338,13 @@ pub(crate) fn a_composing_key_does_not_fire_shortcuts() {
         let submitted = Rc::new(Cell::new(0));
         let observed = Rc::clone(&submitted);
         let view = EditableText::new(controller.clone(), Rc::clone(&node))
+            .semantic_label("Field")
             .on_submitted(move |_, _| observed.set(observed.get() + 1));
-        let mut host = HeadlessHost::new(HeadlessWindow::new(400, 100));
-        host.attach(&view).expect("fresh host");
-        let _ = host.pump(Duration::ZERO);
+        let mut t = Tester::mount_in(view, TestWindow::new(WindowSpec::new(400, 100)));
+        t.pump();
         let _ = node.request_focus();
         assert!(node.has_primary_focus());
-        host.dispatch(PlatformInput::Keyboard(
+        t.platform().deliver(PlatformInput::Keyboard(
             KeyEvent::new(
                 KeyState::Down(KeyPress::First),
                 key.clone(),
@@ -355,7 +362,7 @@ pub(crate) fn a_composing_key_does_not_fire_shortcuts() {
             field_failures.push((key, actual));
         }
         let before = controller.text();
-        host.dispatch(PlatformInput::Keyboard(KeyEvent::new(
+        t.platform().deliver(PlatformInput::Keyboard(KeyEvent::new(
             KeyState::Down(KeyPress::First),
             Key::character("z"),
             Code::KeyZ,
@@ -366,6 +373,7 @@ pub(crate) fn a_composing_key_does_not_fire_shortcuts() {
             format!("{before}z"),
             "next noncomposing input arrives"
         );
+        t.finish();
     }
     assert!(
         failures.is_empty() && field_failures.is_empty(),
@@ -434,7 +442,7 @@ pub(crate) fn both_shortcut_boundaries_preserve_meta_shift_and_full_glyphs() {
                 "",
             ),
         ] {
-            let fixture = Fixture::with_boundary(field, activator, callback);
+            let mut fixture = Fixture::with_boundary(field, activator, callback);
             fixture.dispatch("का", modifiers, KeyState::Down(KeyPress::First));
             assert_eq!(
                 fixture.commands.get(),
@@ -446,8 +454,9 @@ pub(crate) fn both_shortcut_boundaries_preserve_meta_shift_and_full_glyphs() {
                 text,
                 "{name}, callback={callback}"
             );
+            fixture.t.finish();
         }
-        let fixture =
+        let mut fixture =
             Fixture::with_boundary(false, SingleActivator::character("s").control(), callback);
         let composing = KeyEvent::new(
             KeyState::Down(KeyPress::First),
@@ -457,7 +466,10 @@ pub(crate) fn both_shortcut_boundaries_preserve_meta_shift_and_full_glyphs() {
         )
         .with_modifiers(Modifiers::CONTROL | Modifiers::CAPS_LOCK)
         .with_composition(ImeComposition::Active);
-        fixture.host.dispatch(PlatformInput::Keyboard(composing));
+        fixture
+            .t
+            .platform()
+            .deliver(PlatformInput::Keyboard(composing));
         assert_eq!(
             fixture.commands.get(),
             0,
@@ -473,7 +485,8 @@ pub(crate) fn both_shortcut_boundaries_preserve_meta_shift_and_full_glyphs() {
             1,
             "next command, callback={callback}"
         );
-        let fixture = Fixture::with_boundary(
+        fixture.t.finish();
+        let mut fixture = Fixture::with_boundary(
             false,
             SingleActivator::character("का").allow_repeats(false),
             callback,
@@ -492,6 +505,7 @@ pub(crate) fn both_shortcut_boundaries_preserve_meta_shift_and_full_glyphs() {
             2,
             "next first Down, callback={callback}"
         );
+        fixture.t.finish();
     }
 }
 
@@ -534,10 +548,10 @@ pub(crate) fn altgraph_word_aliases_preserve_character_movement() {
             "one tw",
         ),
     ] {
-        let fixture = Fixture::new(true, SingleActivator::character("s").control());
+        let mut fixture = Fixture::new(true, SingleActivator::character("s").control());
         fixture.controller.insert_str("one two");
         fixture.controller.set_caret_byte_offset(6);
-        fixture.host.dispatch(PlatformInput::Keyboard(
+        fixture.t.platform().deliver(PlatformInput::Keyboard(
             KeyEvent::new(
                 KeyState::Down(KeyPress::First),
                 Key::Named(key),
@@ -556,6 +570,7 @@ pub(crate) fn altgraph_word_aliases_preserve_character_movement() {
             selection,
             "{key:?} with {modifiers:?}"
         );
+        fixture.t.finish();
     }
 }
 
@@ -578,6 +593,7 @@ pub(crate) fn source_composition_preserves_editing_and_submit() {
         let observed = Rc::clone(&submitted);
         let harness = mount(
             EditableText::new(controller.clone(), Rc::clone(&node))
+                .semantic_label("Field")
                 .on_submitted(move |_, _| observed.set(observed.get() + 1)),
         );
         let _ = node.request_focus();
@@ -841,10 +857,10 @@ pub(crate) fn extra_command_modifiers_are_ignored_on_text_editing_keys() {
             Modifiers::CONTROL | Modifiers::ALT | Modifiers::SHIFT,
         ),
     ] {
-        let fixture = Fixture::new(true, SingleActivator::character("s").control());
+        let mut fixture = Fixture::new(true, SingleActivator::character("s").control());
         fixture.controller.insert_str("one two");
         fixture.controller.set_caret_byte_offset(4);
-        fixture.host.dispatch(PlatformInput::Keyboard(
+        fixture.t.platform().deliver(PlatformInput::Keyboard(
             KeyEvent::new(
                 KeyState::Down(KeyPress::First),
                 Key::Named(key),
@@ -863,5 +879,6 @@ pub(crate) fn extra_command_modifiers_are_ignored_on_text_editing_keys() {
             4..4,
             "{key:?} {modifiers:?}"
         );
+        fixture.t.finish();
     }
 }

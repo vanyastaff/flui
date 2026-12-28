@@ -40,6 +40,9 @@ flui-objects = { workspace = true }
 flui-protocol = { workspace = true }
 # A controller stays on its thread (`assert_not_impl_any!`).
 static_assertions = { workspace = true }
+# `Mounted`, the node of a configuration, which a test names to read one; the SDK does not
+# re-export it.
+flui-rendering = { workspace = true }
 # The background a published scene version clears to (`SceneBackground`), which
 # the SDK does not re-export.
 flui-layer = { workspace = true }

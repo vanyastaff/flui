@@ -451,7 +451,7 @@ fn a_leaned_fill_is_tiles_up_to_thirty_degrees() {
 
 /// In a pass at four samples a tile draws the pixels its sides split for
 /// the samples it covers, and the tile without the pixel's centre gives them
-/// the box of its own nearest point (`path_tiles.wgsl`). A pixel a pixel or
+/// the box of its own nearest point (`include/path_coverage.wgsl`). A pixel a pixel or
 /// more inside the fill is whole there, where a box that ran past the reach
 /// would lose the part of it no piece is listed for. A pixel beside the
 /// contour is within a fifth of its share: that tile has at most half the

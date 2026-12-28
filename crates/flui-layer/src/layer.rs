@@ -47,7 +47,7 @@ use flui_foundation::geometry::{Offset, Point, Rect};
 use flui_painting::paint::Clip;
 pub use follower::{FollowerLayer, LeaderClip};
 pub use image_filter::ImageFilterLayer;
-pub use leader::LeaderLayer;
+pub use leader::{LeaderLayer, LeaderPart, LeaderParts};
 pub use mesh_surface::MeshSurfaceLayer;
 pub use offset::OffsetLayer;
 pub use opacity::{GroupComposite, OpacityLayer};
@@ -56,7 +56,7 @@ pub use popup::PopupLayer;
 pub use shader_mask::ShaderMaskLayer;
 pub use transform::{Motion, TransformLayer};
 
-use crate::track::{BlurTrack, CornerTrack, MotionTrack, TrackTime, TransformTrack};
+use crate::track::{BlurTrack, ClipTrack, MotionTrack, TrackTime, TransformTrack};
 
 /// One compositor primitive.
 ///
@@ -170,8 +170,8 @@ impl Layer {
             Layer::Opacity(layer) => layer.track().map(MotionTrack::settles_at),
             Layer::ImageFilter(layer) => layer.track().map(BlurTrack::settles_at),
             Layer::BackdropFilter(layer) => layer.track().map(BlurTrack::settles_at),
-            Layer::ClipRRect(layer) => layer.track().map(CornerTrack::settles_at),
-            Layer::ClipSuperellipse(layer) => layer.track().map(CornerTrack::settles_at),
+            Layer::ClipRRect(layer) => layer.track().map(ClipTrack::settles_at),
+            Layer::ClipSuperellipse(layer) => layer.track().map(ClipTrack::settles_at),
             Layer::Picture(_)
             | Layer::Offset(_)
             | Layer::ClipRect(_)

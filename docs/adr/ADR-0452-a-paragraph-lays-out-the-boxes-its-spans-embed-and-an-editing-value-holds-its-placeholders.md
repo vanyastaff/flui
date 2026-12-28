@@ -405,7 +405,7 @@ layout, also one that has nothing to lay out: the byte offset of the character, 
 and alignment, and its ordinal if it is measured. `ParagraphSpec` gains the list:
 
 ```rust
-// crates/flui-painting/src/parley_text/shape.rs
+// crates/flui-painting/src/parley_text/shape/spec.rs
 pub struct ParagraphSpec<'a> {
     /// The boxes the text holds, in text order.
     pub inline_boxes: &'a [InlineBoxSpec],

@@ -1326,9 +1326,9 @@ pub(crate) struct KeptTextures {
     /// device, cleared on device rebuild so each refusal logs once per texture
     /// and device instead of spamming every frame.
     refused_logged: FxHashSet<(TextureId, SurfaceRefusal)>,
-    /// Owed bounds for unregistered textures carried across a fresh registry
-    /// or device rebuild until `registry` is allocated (ADR-0463 §3).
-    pending_owed: SlotOwedBounds,
+    /// What each slot that draws these textures is owed for those not registered yet, carried
+    /// across a fresh registry or device rebuild until `registry` is allocated (ADR-0463 §3).
+    pending_owed: FxHashMap<Option<SlotId>, SlotOwedBounds>,
     /// How a surface's memory becomes textures of the device.
     importer: import::SurfaceImporter,
     /// Number of refusal warnings emitted, for tests pinning once-per-device
@@ -1347,7 +1347,7 @@ impl Default for KeptTextures {
             drawn: FxHashMap::default(),
             waiting: FxHashMap::default(),
             refused_logged: FxHashSet::default(),
-            pending_owed: SlotOwedBounds::default(),
+            pending_owed: FxHashMap::default(),
             importer: import::import_surface,
             #[cfg(test)]
             refusal_warnings_logged: 0,
@@ -1474,7 +1474,7 @@ impl KeptTextures {
         if let Some(registry) = self.registry.as_mut() {
             registry.restore_slot_owed(Some(slot), owed);
         } else {
-            self.pending_owed.merge(owed);
+            self.pending_owed.entry(Some(slot)).or_default().merge(owed);
         }
     }
 
@@ -1496,7 +1496,7 @@ impl KeptTextures {
     /// limit, a surface it cannot import) leaves its texture's previous
     /// image, reported as a warning, and a refused surface ends with its
     /// refusal.
-    pub(crate) fn prepare(&mut self, domain: &Arc<DeviceDomain>, slot: Option<SlotId>) -> bool {
+    pub(crate) fn prepare(&mut self, domain: &Arc<DeviceDomain>) -> bool {
         let fresh = !self.is_on(domain);
         if !fresh && self.waiting.is_empty() {
             return false;
@@ -1545,8 +1545,8 @@ impl KeptTextures {
         let registry = registry
             .as_mut()
             .expect("BUG: the registry is on this device, made above if it was not");
-        if !pending_owed.is_empty() {
-            registry.restore_slot_owed(slot, std::mem::take(pending_owed));
+        for (slot, owed) in pending_owed.drain() {
+            registry.restore_slot_owed(slot, owed);
         }
         #[cfg(test)]
         {
@@ -1615,11 +1615,21 @@ impl KeptTextures {
 
     /// Let go of the allocations, kept on a device being replaced; the
     /// images and any pending owed bounds stay for the next device.
-    pub(crate) fn leave_device(&mut self, slot: Option<SlotId>) {
+    pub(crate) fn leave_device(&mut self) {
         if let Some(mut registry) = self.registry.take() {
-            self.pending_owed.merge(registry.take_slot_owed(slot));
+            for (slot, owed) in registry.owed_bounds.drain() {
+                self.pending_owed.entry(slot).or_default().merge(owed);
+            }
         }
         self.refused_logged.clear();
+    }
+
+    /// Forget what `slot`, which drew these textures and is detached, is owed.
+    pub(crate) fn forget_slot(&mut self, slot: SlotId) {
+        self.pending_owed.remove(&Some(slot));
+        if let Some(registry) = self.registry.as_mut() {
+            registry.remove_slot(slot);
+        }
     }
 
     /// How many textures have an image waiting for the device.
@@ -1738,14 +1748,14 @@ mod tests {
             )])
         };
         kept.apply(&domain, updates(2)).expect("the frame fits");
-        assert!(kept.prepare(&domain, None), "the waiting image is uploaded");
+        assert!(kept.prepare(&domain), "the waiting image is uploaded");
         kept.registry
             .as_mut()
             .expect("prepared on the device")
             .generation = u64::MAX;
 
         kept.apply(&domain, updates(4)).expect("the frame fits");
-        assert!(kept.prepare(&domain, None));
+        assert!(kept.prepare(&domain));
         assert_eq!(
             kept.pending_count(),
             0,
@@ -1868,7 +1878,7 @@ mod tests {
                 "frame {frame}: a waiting surface owes no upload"
             );
             assert!(
-                !kept.prepare(&domain, None),
+                !kept.prepare(&domain),
                 "frame {frame}: the import wrote nothing to the queue"
             );
             assert_eq!(kept.pending_count(), 0);
@@ -1894,7 +1904,7 @@ mod tests {
         )
         .expect("the frame fits");
         assert!(kept.has_pending_writes(&domain));
-        assert!(kept.prepare(&domain, None), "a CPU frame is an upload");
+        assert!(kept.prepare(&domain), "a CPU frame is an upload");
         assert_eq!(ends.lock().len(), 3, "the image replaced the last surface");
     }
 
@@ -1922,7 +1932,7 @@ mod tests {
         retire.retired.push(id);
         kept.apply(&domain, retire).expect("a retirement applies");
         assert_eq!(*ends.lock(), [flui_layer::SurfaceEnd::Unused; 2]);
-        assert!(!kept.prepare(&domain, None), "nothing is left to place");
+        assert!(!kept.prepare(&domain), "nothing is left to place");
     }
 
     /// A device that replaces the slot's device imports the surface each
@@ -1949,16 +1959,13 @@ mod tests {
         let ends = Ends::default();
         kept.apply(&first, surface_update(id, surface(4, &ends)))
             .expect("the surface fits");
-        assert!(!kept.prepare(&first, None));
+        assert!(!kept.prepare(&first));
 
         assert!(
             !kept.has_pending_writes(&second),
             "a surface is owed no upload on a new device"
         );
-        assert!(
-            !kept.prepare(&second, None),
-            "the second import wrote nothing"
-        );
+        assert!(!kept.prepare(&second), "the second import wrote nothing");
         let on_second = kept
             .registry
             .as_ref()
@@ -1970,7 +1977,7 @@ mod tests {
         // Back on the first device, which now has the platform's import: no
         // backend imports memory that is not there.
         kept.importer = import::import_surface;
-        assert!(!kept.prepare(&first, None));
+        assert!(!kept.prepare(&first));
         assert!(
             kept.registry
                 .as_ref()
@@ -2009,15 +2016,12 @@ mod tests {
             flui_layer::TextureUpdates::from_frames(vec![(id, image)]),
         )
         .expect("the frame fits");
-        assert!(kept.prepare(&domain, None));
+        assert!(kept.prepare(&domain));
 
         let ends = Ends::default();
         kept.apply(&domain, surface_update(id, surface(4, &ends)))
             .expect("the surface's size fits");
-        assert!(
-            !kept.prepare(&domain, None),
-            "a refused import writes nothing"
-        );
+        assert!(!kept.prepare(&domain), "a refused import writes nothing");
         assert_eq!(
             *ends.lock(),
             [flui_layer::SurfaceEnd::Refused(SurfaceRefusal::Unsupported)]
@@ -2249,10 +2253,7 @@ mod tests {
             let buf = frame % 4;
             kept.apply(&domain, surface_update(id, keyed_surface(buf, 1, &ends)))
                 .expect("surface fits");
-            assert!(
-                !kept.prepare(&domain, None),
-                "import writes nothing to the queue"
-            );
+            assert!(!kept.prepare(&domain), "import writes nothing to the queue");
         }
         let registry = kept.registry.as_ref().expect("prepared");
         assert_eq!(registry.cache_misses, 4, "each pool buffer imported once");
@@ -2272,7 +2273,7 @@ mod tests {
         // Bumping generation forces a fresh import for buffer 0.
         kept.apply(&domain, surface_update(id, keyed_surface(0, 2, &ends)))
             .expect("surface fits");
-        assert!(!kept.prepare(&domain, None));
+        assert!(!kept.prepare(&domain));
         assert_eq!(kept.registry.as_ref().expect("prepared").cache_misses, 5);
 
         // MemoryHolder aging evicts entries unused past MAX_IMPORT_CACHE_AGE.
@@ -2298,7 +2299,7 @@ mod tests {
         for buf in 0..(MAX_CACHED_IMPORTS as u64 + 8) {
             kept.apply(&domain, surface_update(id, keyed_surface(buf, 1, &ends)))
                 .expect("surface fits");
-            assert!(!kept.prepare(&domain, None));
+            assert!(!kept.prepare(&domain));
         }
         assert!(
             kept.registry.as_ref().expect("prepared").import_cache.len() <= MAX_CACHED_IMPORTS,
@@ -2335,7 +2336,7 @@ mod tests {
         for _ in 0..5 {
             kept.apply(&first, surface_update(id, surface(4, &ends)))
                 .expect("size fits");
-            assert!(!kept.prepare(&first, None));
+            assert!(!kept.prepare(&first));
         }
         assert_eq!(
             kept.refusal_warnings_logged, 1,
@@ -2349,14 +2350,14 @@ mod tests {
         // Moving to a replacement device resets the per-device refusal set.
         kept.apply(&second, surface_update(id, surface(4, &ends)))
             .expect("size fits");
-        assert!(!kept.prepare(&second, None));
+        assert!(!kept.prepare(&second));
         assert_eq!(
             kept.refusal_warnings_logged, 2,
             "a replacement device logs the refusal once again"
         );
         kept.apply(&second, surface_update(id, surface(4, &ends)))
             .expect("size fits");
-        assert!(!kept.prepare(&second, None));
+        assert!(!kept.prepare(&second));
         assert_eq!(
             kept.refusal_warnings_logged, 2,
             "a second refusal on the replacement device does not re-warn"
@@ -2398,13 +2399,13 @@ mod tests {
         for buf in 0..4_u64 {
             kept.apply(&domain, surface_update(id, make(buf)))
                 .expect("4K fits");
-            assert!(!kept.prepare(&domain, None));
+            assert!(!kept.prepare(&domain));
         }
         let start = web_time::Instant::now();
         for frame in 0..60_u64 {
             kept.apply(&domain, surface_update(id, make(frame % 4)))
                 .expect("4K fits");
-            assert!(!kept.prepare(&domain, None));
+            assert!(!kept.prepare(&domain));
         }
         let elapsed = start.elapsed();
         let registry = kept.registry.as_ref().expect("prepared");
@@ -2446,7 +2447,7 @@ mod tests {
         // MAX_IMPORT_CACHE_AGE draws: frame 1's import must not age out.
         kept.apply(&domain, surface_update(id, keyed(1)))
             .expect("surface fits");
-        assert!(!kept.prepare(&domain, None));
+        assert!(!kept.prepare(&domain));
         let draw_late = DrawTick::from_count(MAX_IMPORT_CACHE_AGE + 500);
         {
             let registry = kept.registry.as_mut().expect("prepared");
@@ -2469,7 +2470,7 @@ mod tests {
         // must not be evicted in-frame during draw N+1's memory pass.
         kept.apply(&domain, surface_update(id, keyed(1)))
             .expect("surface fits");
-        assert!(!kept.prepare(&domain, None));
+        assert!(!kept.prepare(&domain));
         let draw_next = draw_late.next();
         {
             let registry = kept.registry.as_mut().expect("prepared");
@@ -2569,7 +2570,7 @@ mod tests {
         )
         .expect("texture update accepted");
 
-        assert!(kept.prepare(&domain, Some(slot)), "waiting image uploaded");
+        assert!(kept.prepare(&domain), "waiting image uploaded");
         let drained = kept.drain_owed_damage(slot);
         assert_eq!(drained, vec![expected]);
         assert!(

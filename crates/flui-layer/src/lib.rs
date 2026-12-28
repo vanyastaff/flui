@@ -58,6 +58,8 @@
 //! assert_eq!(root.content().entries().len(), 2);
 //! ```
 
+// A struct with only public fields is open, or says why it is closed (ADR-0556).
+#![warn(clippy::exhaustive_structs)]
 #![cfg_attr(
     test,
     allow(
@@ -108,8 +110,8 @@ pub use layer::{
     AnnotatedRegionLayer, AnnotationValue, BackdropFilterLayer, BackdropGroupKey, ClipPathLayer,
     ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, Effect, EffectReach,
     FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerClip, LayerFilter, LeaderClip,
-    LeaderLayer, MeshSurfaceLayer, Motion, OffsetLayer, OpacityLayer, PictureLayer, PopupLayer,
-    RoundedShape, SemanticLabel, ShaderMaskLayer, TransformLayer,
+    LeaderLayer, LeaderPart, LeaderParts, MeshSurfaceLayer, Motion, OffsetLayer, OpacityLayer,
+    PictureLayer, PopupLayer, RoundedShape, SemanticLabel, ShaderMaskLayer, TransformLayer,
 };
 pub use link::LayerLink;
 #[cfg(feature = "testing")]
@@ -126,8 +128,9 @@ pub use texture_registry::{
     TextureIdsExhaustedError, TextureRegistration, TextureRegistry, TextureUpdates,
 };
 pub use track::{
-    BlurTrack, CornerTrack, CubicBezier, CubicBezierTrack, MotionTrack, Spring, SpringTrack,
-    TrackCadence, TrackError, TrackSample, TrackSettled, TrackTicks, TrackTime, TransformTrack,
+    BlurTrack, ClipMotion, ClipTrack, CubicBezier, CubicBezierTrack, MotionTrack, Spring,
+    SpringTrack, TrackCadence, TrackError, TrackSample, TrackSettled, TrackTicks, TrackTime,
+    TransformTrack, inset_shape,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use tree::{

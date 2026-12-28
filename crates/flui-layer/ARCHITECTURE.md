@@ -42,15 +42,15 @@ is the contract with `flui-engine`, whose wgpu backend matches every variant. A 
 that match and lands its GPU lowering in the same change. There is no third-party `impl Layer`
 extension point, and plugin authors cannot define layer types — the accepted trade-off.
 
-Hot-path payloads (`Picture` at 8 B, `Offset` at 16 B, `ClipRect` at 40 B, `Leader` at 40 B,
-`Opacity` at 40 B with its optional track behind `Arc`, `ColorFilter` at 8 B and `ImageFilter` at
-24 B with a filter shared from whoever states it, and `Transform` at 64 B storing 2D affine
-matrices inline in `[f64; 6]` and general 3D matrices behind `Arc<Matrix4>`) sit inline, so a
-sealed picture run, a boundary offset, a rectangle clip, an opacity or a filter update or a 2D
-transform tick allocates nothing; the eight larger clip, mask, backdrop, follower, annotation and
-surface payloads sit behind `Arc` so `Layer` and `Effect` fit in one 64 B cache line on 64-bit
-targets and clone without heap allocation. Pinned by compile-time assertions and
-`layer::tests::layer_fits_in_one_cache_line_without_allocating_for_2d_transforms`.
+Hot-path payloads (`Picture` at 8 B, `Offset` at 16 B, `ClipRect` at 40 B, `Leader` at 48 B with
+the parts of a text range behind `Arc`, `Opacity` at 40 B with its optional track behind `Arc`,
+`ColorFilter` at 8 B and `ImageFilter` at 24 B with a filter shared from whoever states it, and
+`Transform` at 64 B storing 2D affine matrices inline in `[f64; 6]` and general 3D matrices behind
+`Arc<Matrix4>`) sit inline, so a sealed picture run, a boundary offset, a rectangle clip, an
+opacity or a filter update or a 2D transform tick allocates nothing; the eight larger clip, mask,
+backdrop, follower, annotation and surface payloads sit behind `Arc` so `Layer` and `Effect` fit
+in one 64 B cache line on 64-bit targets and clone without heap allocation. Pinned by compile-time
+assertions and `layer::tests::layer_fits_in_one_cache_line_without_allocating_for_2d_transforms`.
 
 ### 2. Append-only `LayerTree` with a leader index, not a mutable tree plus a side registry
 
@@ -104,9 +104,14 @@ resolve to `None`, so no consumer sees a degenerate transform. An affine chain i
 so the result keeps the exact affine shape the GPU painter admits
 (`a_scaled_follower_parent_keeps_the_affine_shape`).
 
+A leader over a range of text holds the range's `LeaderParts`, and a follower aligns within the whole
+leader or at one end of the range (`LeaderPart`), where its anchors and offset are mirrored in
+right-to-left text ([ADR-0553](../../docs/adr/ADR-0553-a-place-in-a-text-is-a-leader-in-the-scene.md) §3).
+
 Tests: `tests/follower.rs`, run as `follower_resolution` in `tests/main.rs`
 (`a_scaled_leader_scales_the_follower`, `a_leader_inside_another_follower_resolves_through_it`,
 `hide_follows_the_anchor_through_the_leader_clip`,
+`a_follower_stands_past_the_end_of_its_leaders_range`,
 `a_singular_transform_on_a_chain_resolves_to_nothing`,
 `followers_nested_past_the_limit_resolve_to_nothing`, …).
 
@@ -388,8 +393,8 @@ leaders under what it changed and no other, and over random patches no leader mo
 
 `src/track.rs` holds an animation as a function of time: `MotionTrack` (`SpringTrack`,
 `CubicBezierTrack`), `TransformTrack` and the clock they are read on, `TrackTime`, nanoseconds
-from `MonotonicClock::epoch()` as an input event's time is. A track is `Copy`, holds no clock and
-no interior state, and `evaluate` is a closed form that allocates nothing. Its settle time is
+from `MonotonicClock::epoch()` as an input event's time is. A track holds no clock and no interior
+state, a `MotionTrack` is `Copy`, those of a blur and of a clip share what they hold, and `evaluate` is a closed form that allocates nothing. Its settle time is
 computed when it is built and stored: from `settles_at` on, `evaluate` answers the target with
 zero velocity exactly, so every reader agrees on when a track rests without a message.
 `TrackTime::REST` is the end of the timeline, where every track is at its target.
@@ -402,10 +407,10 @@ tracked transform is its matrix at a reference place and a `Sweep` over its whol
 of a translation, the stretch of a scale, the disc of a turn: `src/damage/sweep.rs`), so a bound, a cull or a patch's damage under it holds at every
 tick. An `ImageFilterLayer` or a `BackdropFilterLayer` made of a `BlurTrack` carries it: `filter()` is the strongest blur of the
 motion for the same reason, a blur's reach growing with its deviation, and `filter_at(at)` the one drawn.
-A `ClipRRectLayer` or a `ClipSuperellipseLayer` is made of a shape or of a `CornerTrack` (`LayerClip`), whose box bounds it at
-every time, so a tick damages the four corners that hold the wider radius and not what the clip holds, but where
-the renderer may cut the whole edge otherwise at one of the two radii: under two device pixels, or under an uneven map
-(`corners_damage_their_boxes_alone`).
+A `ClipRRectLayer` or a `ClipSuperellipseLayer` is made of a shape or of a `ClipTrack` (`LayerClip`), bounded by the least inset of
+each side over the motion. A tick damages strips along the sides that moved and the boxes of the other corners that did
+(`track::difference`), not what the clip holds, but where the renderer may cut the whole edge otherwise at one of the two times: a
+round corner under two device pixels, radii that fill a side or reach past each other, or an uneven map (`sides_damage_strips_along_their_way`, `corners_damage_their_boxes_alone`).
 `Geometry::at` answers for one time, and `SceneVersion::track_damage` is the difference of two
 ([ADR-0530](../../docs/adr/ADR-0530-a-tick-redraws-where-its-tracks-stood-and-where-they-stand.md), `tests/track_damage.rs`).
 `SceneVersion::tracks_settle_at` is the latest settle time of the version's tracks, kept by the

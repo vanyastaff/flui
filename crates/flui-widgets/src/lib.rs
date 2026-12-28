@@ -216,7 +216,7 @@ pub use interaction::{
     FocusScopeState, FocusState, FocusTraversalGroup, FocusTraversalGroupState,
     GestureAlternatives, GestureAlternativesError, GestureAlternativesState, GestureCommand,
     GestureDetector, GestureDetectorState, GestureRecognizerFactory, HitSlop, Intent, Listener,
-    MenuCause, MenuItem, MenuPresenter, MenuRequest, MenuSpec, Metadata, MouseRegion,
+    MenuCause, MenuEntry, MenuItem, MenuPresenter, MenuRequest, MenuSpec, Metadata, MouseRegion,
     NextFocusAction, NextFocusIntent, Offstage, PanClaimRegion, PasteTextIntent, Press,
     PreviousFocusAction, PreviousFocusIntent, RawButton, RawGestureDetector,
     RawGestureDetectorState, RecognizerContext, SelectAllTextIntent, ShortcutCallback, Shortcuts,
@@ -284,8 +284,9 @@ pub use reorderable::{
 pub use router::{
     AdaptiveRouterScene, BlockerCause, BlockerContext, BlockerDecision, Branches, BranchesState,
     Guard, LinkMode, ListDetailStrategy, Navigation, NavigationBlocker, NavigationBlockerState,
-    NavigationCause, Nested, Outlet, OutletState, Recheck, Restore, Routable, RouteLink, Router,
-    RouterError, RouterHandle, RouterState, Scene, SceneStrategy, SinglePaneStrategy,
+    NavigationCause, Nested, Outlet, OutletState, ParkedRun, ParkedRunError, Recheck, Restore,
+    Routable, RouteLink, Router, RouterError, RouterHandle, RouterState, Scene, SceneStrategy,
+    SinglePaneStrategy,
 };
 // What `#[derive(Routable)]` expands to calls of, and the types the hidden
 // `Routable` methods name: no semver guarantee.
@@ -372,10 +373,10 @@ pub use text::{
 };
 pub use transitions::{
     AlignTransition, AlignTransitionState, AnimatedBuilder, AnimatedBuilderState,
-    DecoratedBoxTransition, DecoratedBoxTransitionState, FadeTransition, FadeTransitionState,
-    PositionedTransition, PositionedTransitionState, RotationTransition, RotationTransitionState,
-    ScaleTransition, ScaleTransitionState, SizeTransition, SizeTransitionState, SlideTransition,
-    SlideTransitionState, SliverFadeTransition, SliverFadeTransitionState,
+    DecoratedBoxTransition, DecoratedBoxTransitionState, FadeTransition, PositionedTransition,
+    PositionedTransitionState, RotationTransition, RotationTransitionState, ScaleTransition,
+    ScaleTransitionState, SizeTransition, SizeTransitionState, SlideTransition,
+    SlideTransitionState, SliverFadeTransition,
 };
 pub use value_listenable_builder::{ValueListenableBuilder, ValueListenableBuilderState};
 // The interactive-state vocabulary a widget's visual properties can vary

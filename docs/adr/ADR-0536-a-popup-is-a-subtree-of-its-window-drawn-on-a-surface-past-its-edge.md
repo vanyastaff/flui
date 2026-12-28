@@ -322,16 +322,18 @@ hands placement to the system.
   `a_press_on_a_popup_chooses_the_item_under_it`,
   `a_menu_is_drawn_on_the_surface_of_its_popup`, `a_page_is_drawn_for_its_own_changes_and_for_its_surface`,
   `a_page_that_was_not_shown_is_drawn_again_at_its_deadline`,
-  `a_page_is_drawn_again_on_a_new_device`, `a_popup_follows_its_window`,
+  `a_page_is_drawn_again_on_a_new_device`, `a_new_image_on_a_page_draws_it_again`,
+  `a_page_that_panicked_is_drawn_with_its_next_image`, `a_popup_follows_its_window`,
   `a_released_surface_is_let_go_of_before_the_windows` and `a_release_waits_for_the_raster_thread`.
 - `flui-testing`: `a_released_popup_surface_takes_no_input`, `a_press_on_a_popup_replays_to_its_page`,
   `a_press_elsewhere_survives_a_popup_that_fails_to_hear`.
 - `flui-layer`: `a_version_finds_the_page_of_a_popup`, `damage_under_a_popup_counts_toward_its_surface`,
   `a_popup_shown_by_another_node_has_another_page`, `a_page_follows_what_moves_it_from_the_window`,
   `a_popup_on_the_page_of_another_is_no_part_of_it`, `a_follower_on_a_page_is_found_past_one_that_arrives`,
-  `a_page_changes_as_a_recording_leaves_its_effect`.
+  `a_page_changes_as_a_recording_leaves_its_effect`, `a_texture_draws_the_page_it_is_on`.
 - `flui-engine`: `a_popup_layer_is_left_out_of_the_window`, `the_surface_of_a_popup_shows_its_page_alone`,
-  `a_popup_boundary_paints_at_the_origin`, `damage_under_a_popup_counts_toward_its_surface`.
+  `a_popup_boundary_paints_at_the_origin`, `damage_under_a_popup_counts_toward_its_surface`,
+  `a_slot_draws_the_textures_of_another`.
 - `flui-native`: `a_popup_reports_its_input_while_it_is_shown`,
   `a_popup_has_a_surface_for_as_long_as_it_is_shown`, `a_wayland_menu_grabs_with_the_serial_of_its_press`, `a_wayland_menu_a_key_opened_grabs_with_its_serial`, `popup_done_reaches_the_route`,
   `the_keys_of_a_menu_that_grabs_are_its_windows`, `one_menu_of_the_application_grabs`, `an_input_method_writes_on_a_popup`,

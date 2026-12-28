@@ -9,6 +9,10 @@ use std::num::NonZeroU32;
 /// `blob_id` must name the same bytes for as long as a registry holds the
 /// face.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a font collection is addressed by its data and an index in it"
+)]
 pub struct FaceKey {
     /// The blob's id.
     pub blob_id: u64,
@@ -131,6 +135,7 @@ impl SubpixelBin {
 
 /// Synthetic styling applied at raster time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct Synthesis {
     /// The weight synthetic bold adds to the face's own, in OpenType weight
     /// units (`usWeightClass`); `0` draws the outline as the face has it.
@@ -145,6 +150,15 @@ pub struct Synthesis {
 }
 
 impl Synthesis {
+    /// Bold by `embolden_weight` and oblique by `skew_degrees`, as the fields say them.
+    #[must_use]
+    pub const fn new(embolden_weight: u16, skew_degrees: i8) -> Self {
+        Self {
+            embolden_weight,
+            skew_degrees,
+        }
+    }
+
     /// The steepest skew a rasterizer draws. Near 90° the shear's tangent
     /// grows without bound, and so would the bitmap; cosmic-text's fake
     /// italic is 14°.

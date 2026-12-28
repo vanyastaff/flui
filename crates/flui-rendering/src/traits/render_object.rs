@@ -62,6 +62,7 @@ use flui_semantics::SemanticsConfiguration;
 /// sibling traversal behind it. `HitTestBehavior::Translucent` relies on that
 /// split: it contributes an entry but can still let lower siblings be tested.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct HitTestOutcome {
     /// Whether the pipeline should append this render object to the global
     /// hit-test path.
@@ -112,6 +113,20 @@ impl HitTestOutcome {
             pointer_target: None,
             cursor: None,
         }
+    }
+
+    /// This outcome with `target` as the pointer target of the hit.
+    #[must_use]
+    pub fn with_pointer_target(mut self, target: PointerTarget) -> Self {
+        self.pointer_target = Some(target);
+        self
+    }
+
+    /// This outcome with `cursor` as the cursor the hit asks for.
+    #[must_use]
+    pub fn with_cursor(mut self, cursor: CursorRequest) -> Self {
+        self.cursor = Some(cursor);
+        self
     }
 }
 
@@ -891,6 +906,21 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// those. Default: nothing to drop, [`RenderUpdateImpact::NONE`](crate::RenderUpdateImpact::NONE).
     fn track_settled(&mut self, at: flui_layer::TrackTime) -> crate::RenderUpdateImpact {
         let _ = at;
+        crate::RenderUpdateImpact::NONE
+    }
+
+    /// Reads the animations this node listens to again, after one of them asked for it since the
+    /// last read, and answers the marks a changed value takes. Called by the drain that serves the
+    /// marks, so an animation that ticks more than once before a frame is read once. A read that
+    /// panics is held in `failure`, and the marks of the others are answered still.
+    ///
+    /// Default: nothing to read. A [`Mounted`](crate::layout::Mounted) reads the
+    /// [`Tracked`](crate::layout::Tracked) fields of its configuration.
+    fn sample_animations(
+        &mut self,
+        failure: &mut flui_foundation::panic::FirstPanic,
+    ) -> crate::RenderUpdateImpact {
+        let _ = failure;
         crate::RenderUpdateImpact::NONE
     }
 

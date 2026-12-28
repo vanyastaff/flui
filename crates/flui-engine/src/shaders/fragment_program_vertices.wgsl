@@ -41,3 +41,8 @@ fn withVertexColor(in: VertexOutput, color: vec4<f32>) -> vec4<f32> {
     }
     return vec4<f32>(mixed.rgb / mixed.a, mixed.a);
 }
+
+// Triangles are their own coverage.
+fn shapeCoverage(in: VertexOutput, centered: vec2<f32>, derivatives: ScreenDerivatives) -> f32 {
+    return 1.0;
+}
