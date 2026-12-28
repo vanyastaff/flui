@@ -449,8 +449,9 @@ impl UiRuntime {
             SubmitVerdict::Presented | SubmitVerdict::NoPresent
         );
         // The owed frame of a covered window that its surface did not take ends the owing; a
-        // frame drawn while the window was seen and settled after the covering does not.
-        if drawn_unseen && !shown_on_screen {
+        // frame drawn while the window was seen and settled after the covering does not, and
+        // neither does one its host skipped, which no surface refused.
+        if drawn_unseen && !shown_on_screen && render_verdict != SubmitVerdict::Skipped {
             producer.refuse_occluded_frame();
         }
         // A window that lost what it showed is repaired once a frame submitted since is shown;
@@ -476,7 +477,13 @@ impl UiRuntime {
             let is_counted = matches!(render_verdict, SubmitVerdict::Presented);
             let shown =
                 shown_on_screen.then(|| producer.last_frame_number() + u64::from(is_counted));
-            held.absorb(agent.settle_layer_reads(producer, layer_reads, shown));
+            if render_verdict == SubmitVerdict::Skipped && !shows_current_tree {
+                // The frame that shows the current tree was submitted without these reads: they
+                // wait for a scene this asks for. The mark's visual update is not ours.
+                held.contain(|| agent.restore_layer_reads(producer, layer_reads));
+            } else {
+                held.absorb(agent.settle_layer_reads(producer, layer_reads, shown));
+            }
         }
         let mut tail = VerdictTail::new(FirstPanic::new());
         // The first panic of the work that follows the submit is kept beside a layer read's
@@ -689,26 +696,19 @@ impl UiRuntime {
                 }
                 // The host dropped the frame undrawn by its own choice (ADR-0554 §4). It commits
                 // nothing, as a withheld frame, and the version it held is owed again at once:
-                // nothing failed, so no streak counts it and no backoff paces it. A pending frame
-                // painted from the same tree or a later one covers this one's damage and decides
-                // by its own settlement. An older tree's frame with none pending behind it owes
-                // nothing: the newer frame's verdict already said what the current tree is owed.
+                // nothing failed, so no streak counts it and no backoff paces it. An older tree's
+                // frame owes no version: a pending frame of the current tree, or the retry the
+                // newer frame's verdict armed, shows that tree. With neither, as after a segment
+                // that failed and left nothing dirty, the current tree is painted again.
                 SubmitVerdict::Skipped => {
                     producer.record_frame_dropped(&settled);
-                    let covered = producer
-                        .pending_frames
-                        .borrow()
-                        .iter()
-                        .any(|pending| pending.epoch > epoch);
-                    if shows_current_tree && !covered {
+                    if shows_current_tree {
                         tail.retry_needed = true;
                         tail.retry_draw = RetryDraw::Republish(shown);
+                    } else if !producer.has_frame_work() && producer.failure_retry_at().is_none() {
+                        Self::owe_current_tree(producer, false, &mut tail);
                     }
-                    tracing::trace!(
-                        frame = frame_number,
-                        covered,
-                        "Frame dropped undrawn by its host"
-                    );
+                    tracing::trace!(frame = frame_number, "Frame dropped undrawn by its host");
                 }
                 SubmitVerdict::Retry | SubmitVerdict::SurfaceStale => {
                     producer.record_frame_dropped(&settled);

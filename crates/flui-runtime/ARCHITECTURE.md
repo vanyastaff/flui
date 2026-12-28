@@ -951,8 +951,8 @@ records still queued before a settled one fold into it (the raster side settles 
 in order, except that a render still running when its executor dies settles after the inbox frame
 the death settles `Failed`); their layer reads wait for a later scene. A frame its host dropped
 undrawn (`Skipped`) leaves alone: one queued before it may still be drawn, so its record stays. The
-version it held is offered again at once, with no streak and no backoff, unless a frame queued after
-it is still pending and covers it. A settlement no record
+version it held is offered again at once, with no streak and no backoff; one painted from an older
+tree owes nothing while a pending frame or an armed retry shows the current one. A settlement no record
 matches is `Settled::Stale` (ADR-0305 §4). The frame's
 telemetry is recorded against the `FrameTelemetryCut` taken at submit: its own frame id and only
 the inputs stamped before it; a frame that fails inline meanwhile takes only the inputs stamped

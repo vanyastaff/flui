@@ -1789,7 +1789,7 @@ fn the_newer_of_two_skipped_leaves_the_older_its_answer() {
 /// The older of two queued frames, dropped while the newer still waits, asks for nothing: the
 /// newer frame shows everything it held.
 ///
-/// Fails when a skip owes a version that a pending frame covers.
+/// Fails when an older tree's skip repaints while a pending frame shows the current one.
 #[test]
 fn an_older_skipped_frame_leaves_its_debt_to_the_newer_one() {
     let mut ui_runtime = mount_box();
@@ -1804,4 +1804,20 @@ fn an_older_skipped_frame_leaves_its_debt_to_the_newer_one() {
     assert_eq!(settle(&mut ui_runtime, second), Settled::Applied);
     assert_eq!(primary_state(&ui_runtime), FrameCommitState::Committed);
     assert!(!ui_runtime.needs_redraw());
+}
+
+/// A skipped frame of an older tree with nothing on its way to show the current one asks for a
+/// repaint: a segment that failed after it advanced the tree and left nothing dirty.
+///
+/// Fails when the skip takes the newer revision for one a frame already answered for.
+#[test]
+fn a_skipped_frame_with_none_behind_it_paints_the_current_tree() {
+    let mut ui_runtime = mount_box();
+    let epoch = queue_one(&ui_runtime, SubmitVerdict::Queued);
+    ui_runtime.presentations.primary().advance_tree_revision();
+
+    assert_eq!(skip(&mut ui_runtime, epoch), Settled::Applied);
+    assert!(ui_runtime.needs_redraw());
+    assert!(ui_runtime.render_frame(&mut ScriptedSink::always_presents()));
+    assert_eq!(primary_state(&ui_runtime), FrameCommitState::Committed);
 }

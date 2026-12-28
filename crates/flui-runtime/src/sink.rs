@@ -36,6 +36,7 @@ use flui_layer::{ScenePublication, TrackTime};
 ///         SubmitVerdict::DeviceLost => true,
 ///         SubmitVerdict::Failed => true,
 ///         SubmitVerdict::Refused => false,
+///         SubmitVerdict::Skipped => false,
 ///         SubmitVerdict::Queued => false,
 ///         SubmitVerdict::QueuedReplacing(_) => false,
 ///     }
