@@ -110,6 +110,7 @@ impl WindowContext {
             return;
         }
         let mut failure = FirstPanic::new();
+        self.close_popups(hwnd, &mut failure);
         // The cursor clip is the desktop's: it must not outlive the window,
         // whether the window is destroyed now or hidden past a wedged raster
         // thread; nor does a retired window stay kept above or below.

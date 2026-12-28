@@ -34,10 +34,11 @@ use windows::Win32::{
 };
 
 use super::super::history::History;
-use super::{MOUSE_CONTACT, MessageClock, SURFACE, message_modifiers};
+use super::{MOUSE_CONTACT, MessageClock, Origin, message_modifiers};
 use crate::input::assembly::{
     Assembled, ContactRegistry, DecodeError, MoveBatch, NativeCancel, NativeContact, NativeDevice,
-    NativeReading, NativeTime, PenAngles, QpcTicks, RawSensors, ReadingAction, ReadingTime, framed,
+    NativeReading, NativeSurface, NativeTime, PenAngles, QpcTicks, RawSensors, ReadingAction,
+    ReadingTime, framed,
 };
 
 /// The contact a `WM_POINTER` id reads as, `mouse` when it is the mouse's.
@@ -57,13 +58,14 @@ pub(in crate::input::windows) struct PointerReads {
     packets: Packets,
     batch: MoveBatch,
     /// The system id of the frame last read whole.
-    delivered_frame: Option<u32>,
+    delivered_frame: Option<(NativeSurface, u32)>,
 }
 
 /// The window a pointer message is for, as its packets are read against it.
 #[derive(Clone, Copy)]
 pub(in crate::input::windows) struct PointerWindow<'a> {
     pub(in crate::input::windows) hwnd: HWND,
+    pub(in crate::input::windows) origin: Origin,
     pub(in crate::input::windows) scale: DevicePixelRatio,
     pub(in crate::input::windows) clock: &'a MessageClock,
     pub(in crate::input::windows) registry: &'a RefCell<ContactRegistry>,
@@ -95,11 +97,11 @@ impl PointerReads {
         let known = unsafe { GetPointerInfo(raw, &raw mut info) }.is_ok();
         let framed = matches!(message, WM_POINTERDOWN | WM_POINTERUP | WM_POINTERUPDATE);
         if known && framed && !mouse {
-            if self.delivered_frame == Some(info.frameId) {
+            if self.delivered_frame == Some((window.origin.surface, info.frameId)) {
                 return Assembled::new();
             }
             if self.packets.read_frame(raw, &info) {
-                self.delivered_frame = Some(info.frameId);
+                self.delivered_frame = Some((window.origin.surface, info.frameId));
                 return self.frame_input(window);
             }
         }
@@ -162,7 +164,11 @@ impl PointerWindow<'_> {
             GetTickCount64()
         };
         Some(Moment {
-            client_offset,
+            surface: self.origin.surface,
+            client_offset: POINT {
+                x: client_offset.x.saturating_sub(self.origin.corner.x),
+                y: client_offset.y.saturating_sub(self.origin.corner.y),
+            },
             scale: self.scale,
             now_ms,
             modifiers: message_modifiers(),
@@ -174,7 +180,7 @@ impl PointerWindow<'_> {
         let time = EventTime::from_nanos(self.clock.message_time());
         self.registry
             .borrow_mut()
-            .cancel_contact(SURFACE, contact, time, reason)
+            .cancel_contact(self.origin.surface, contact, time, reason)
             .into_iter()
             .collect::<Assembled>()
     }
@@ -183,7 +189,8 @@ impl PointerWindow<'_> {
 /// What the packets of one message are read against.
 #[derive(Clone, Copy)]
 pub(super) struct Moment {
-    /// Moves raw screen pixels into the client area.
+    pub(super) surface: NativeSurface,
+    /// Moves raw screen pixels into the content of the surface.
     pub(super) client_offset: POINT,
     pub(super) scale: DevicePixelRatio,
     /// The uptime a packet's tick is placed against.
@@ -598,7 +605,7 @@ pub(super) fn pointer_reading(
         action,
         time,
     )
-    .on(SURFACE)
+    .on(moment.surface)
     .at_device(
         screen.0 + f64::from(moment.client_offset.x),
         screen.1 + f64::from(moment.client_offset.y),
