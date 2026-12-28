@@ -203,8 +203,9 @@ hands placement to the system.
    release name the same one, since a menu opens at either end; the runtime holds it as the press
    answered while the focus is told of the key. The window system knows it by the key-down, and by its
    release from then on, since Weston gives the seat for the newest event of a keyboard alone. A key an
-   input method made up is of no press. The end of a drag, a tap
-   of several fingers and a tap a `TapRegion` hears are to be named as well. On Wayland a menu opened while the one before it
+   input method made up is of no press; one it kept whole and makes up later, with no button pressed
+   between, is taken for the key it kept. The end of a drag, a tap of several fingers and a tap a
+   `TapRegion` hears are to be named as well. On Wayland a menu opened while the one before it
    still leaves does not grab; on X11, where a client may take over a grab of its own, the newer menu
    takes it, and the older has it back as that one goes. A menu whose grab the X server refuses is
    dismissed (item 9), since nothing would tell it

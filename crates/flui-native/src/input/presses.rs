@@ -14,6 +14,10 @@ use flui_platform::{PlatformInput, input::pointer::PointerEvent};
 const KEPT: usize = 32;
 
 /// What the window was told of a key an input method may keep to itself.
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "an input method answers for its keys on X11")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Told {
     Nothing,
@@ -98,6 +102,10 @@ impl<N: Copy> Presses<N> {
     }
 
     /// The window is told `event`, a key no input method kept.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(dead_code, reason = "an input method answers for its keys on X11")
+    )]
     pub fn told(&mut self, event: &KeyEvent) {
         let mut kept = self.kept.iter_mut();
         if let Some(Kept {
@@ -114,14 +122,21 @@ impl<N: Copy> Presses<N> {
     }
 
     /// `event` of `key`, which an input method gives back to the window, with the press it kept until
-    /// now; with none where the input method made the key up.
+    /// now; with none where the input method made the key up. A key-down of a press that a button
+    /// followed is taken for one made up: the X server refuses a grab older than the button's.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(dead_code, reason = "an input method answers for its keys on X11")
+    )]
     pub fn given_back(&mut self, key: u32, event: KeyEvent) -> KeyEvent {
-        let (from, to) = match event.state {
-            KeyState::Up => (Told::Down, Told::All),
-            KeyState::Down(_) => (Told::Nothing, Told::Down),
+        let down = event.state != KeyState::Up;
+        let (from, to) = if down {
+            (Told::Nothing, Told::Down)
+        } else {
+            (Told::Down, Told::All)
         };
         let mut newest = self.kept.iter_mut().rev();
-        match newest.find(|kept| kept.is_of(key)) {
+        match newest.find(|kept| kept.is_of(key) || (down && kept.key.is_none())) {
             Some(Kept {
                 press,
                 key: Some((_, told)),
@@ -164,9 +179,14 @@ impl<N: Copy> Presses<N> {
 
 #[cfg(test)]
 mod tests {
+    use flui_foundation::geometry::Point;
     use flui_foundation::{IdMint, PressId};
-    use flui_platform::EventTime;
     use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState};
+    use flui_platform::input::pointer::{
+        PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind, PointerPosition,
+        PointerPress, PointerSample, PointerSource,
+    };
+    use flui_platform::{EventTime, PlatformInput};
 
     use super::{KEPT, Presses};
 
@@ -204,18 +224,7 @@ mod tests {
         );
     }
 
-    /// Red-check: keep keys and buttons in one count.
-    #[test]
-    fn typing_forgets_no_press_of_a_button() {
-        use flui_foundation::geometry::Point;
-        use flui_platform::PlatformInput;
-        use flui_platform::input::pointer::{
-            PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind, PointerPosition,
-            PointerPress, PointerSample, PointerSource,
-        };
-
-        let (mint, mut presses) = (IdMint::new(), Presses::default());
-        let press: PressId = mint.next().expect("fresh mint");
+    fn button(press: PressId) -> PlatformInput {
         let mouse = PointerSource::new(
             PointerId::try_from(1_u64).expect("nonzero"),
             PointerKind::Mouse,
@@ -224,8 +233,26 @@ mod tests {
         let at = PointerSample::new(EventTime::from_nanos(0), at);
         let (primary, none) = (PointerButton::PRIMARY, PointerButtons::NONE);
         let button = PointerPress::new(mouse, primary, none, at).with_press(press);
-        let button = PlatformInput::Pointer(PointerEvent::Down(button));
-        presses.name([&button], 7);
+        PlatformInput::Pointer(PointerEvent::Down(button))
+    }
+
+    /// An input method that kept both ends of a key makes one up after a click. Red-check: look past
+    /// the button in `given_back`.
+    #[test]
+    fn a_key_made_up_after_a_click_is_of_no_press() {
+        let (mint, mut presses) = (IdMint::new(), Presses::default());
+        change(&mut presses, &mint, DOWN, 1);
+        change(&mut presses, &mint, KeyState::Up, 2);
+        presses.name([&button(mint.next().expect("fresh mint"))], 3);
+        assert_eq!(presses.given_back(38, key(DOWN)).press(), None);
+    }
+
+    /// Red-check: keep keys and buttons in one count.
+    #[test]
+    fn typing_forgets_no_press_of_a_button() {
+        let (mint, mut presses) = (IdMint::new(), Presses::default());
+        let press: PressId = mint.next().expect("fresh mint");
+        presses.name([&button(press)], 7);
         for named in 0..=u32::try_from(KEPT).expect("small") {
             change(&mut presses, &mint, DOWN, named);
         }
