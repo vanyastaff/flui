@@ -31,6 +31,7 @@ pub use text_preparation::{TextSizingSettlement, TextSizingWork};
 mod presentation_factory;
 pub use presentation_factory::PresentationFactory;
 mod presentation_lifecycle;
+pub use freeing::{FreeBudget, Freed};
 use presentation_lifecycle::HostLifecycle;
 pub use presentation_lifecycle::SettledCloses;
 
@@ -411,6 +412,8 @@ pub struct UiRuntime {
     /// Set once by the runner from `AppConfig`; a shared-UI runtime secondary
     /// presentation inherits this existing UI runtime policy.
     frame_failure_detail: Cell<FrameFailureDetail>,
+    /// How much of what left the trees each operation destroys.
+    free_budget: Cell<freeing::FreeBudget>,
     /// Whether the user's session is locked and whether the machine sleeps, as
     /// the host's notices last said, apart: a covered window owes its surface
     /// no frame while either holds (ADR-0357).

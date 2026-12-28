@@ -13,7 +13,9 @@ use flui_platform::popup::{
     PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration, PopupPage,
     PopupPlacement, PopupShow, PopupSurface, PopupSurfaceChange,
 };
-use flui_platform::{PlatformInput, WindowCommand, WindowExtent, WindowOptions, WindowPosition};
+use flui_platform::{
+    PlatformInput, WindowCommand, WindowExtent, WindowMode, WindowOptions, WindowPosition,
+};
 use flui_testing::window_handler::HandlerCall;
 use objc2::rc::Retained;
 use objc2_app_kit::{
@@ -242,7 +244,7 @@ pub(super) fn a_press_outside_takes_a_menu_away() {
     let left = unsafe { NSApplicationDidResignActiveNotification };
     // SAFETY: as above.
     let not_key = unsafe { NSWindowDidResignKeyNotification };
-    let presses: [Press<'_>; 5] = [
+    let presses: [Press<'_>; 6] = [
         ("on the shadow", &|view| {
             let at = NSPoint::new(1.0, 1.0);
             view.mouseDown(&mouse(NSEventType::LeftMouseDown, &panel_of(view), at));
@@ -257,6 +259,13 @@ pub(super) fn a_press_outside_takes_a_menu_away() {
             post(&NSString::from_str("NSMenuDidBeginTrackingNotification"));
         }),
         ("in another application", &|_| post(left)),
+        // AppKit asks about a press into a window that is not key, and keeps it to itself.
+        ("that only activates the window", &|_| {
+            let content = window.contentView().expect("a content view");
+            let at = NSPoint::new(20.0, 20.0);
+            let press = mouse(NSEventType::LeftMouseDown, window, at);
+            assert!(!content.acceptsFirstMouse(Some(&press)));
+        }),
         ("in another window", &|_| {
             // SAFETY: a notice AppKit sends about a live window, without user info.
             unsafe {
@@ -329,6 +338,21 @@ pub(super) fn a_menu_moves_and_hides_with_its_window() {
     assert_eq!(shown.heard(gone.len()), gone);
     assert!(!panel.isVisible());
     command(&shown.0, WindowCommand::Show);
+    // A window in the Dock has no menu, whichever notice of it comes first.
+    let _surface = shown.show(4);
+    shown.0.handler.take_calls();
+    command(&shown.0, WindowCommand::SetMode(WindowMode::Minimized));
+    let heard = shown.heard(2);
+    assert!(
+        matches!(
+            &heard[..],
+            [gone, HandlerCall::Popup(id, PopupEvent::Dismissed(_))]
+                if *gone == released(4) && *id == popup(4)
+        ),
+        "{heard:?}"
+    );
+    command(&shown.0, WindowCommand::SetMode(WindowMode::Normal));
+    assert!(run_until(|| window.isVisible() && !window.isMiniaturized()));
     // A window back within one turn has none of them left.
     let _surface = shown.show(3);
     shown.0.handler.take_calls();

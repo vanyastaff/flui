@@ -487,6 +487,8 @@ impl HeadlessHost {
         ui_runtime.widgets().set_windows(windows.windows());
         let failures = Rc::new(RefCell::new(Vec::new()));
         ui_runtime.set_frame_failure_detail(FrameFailureDetail::Verbatim);
+        // No turn comes between two pumps, and a test sees no value waiting (ADR-0541 §3).
+        ui_runtime.set_free_budget(flui_runtime::ui_runtime::FreeBudget::EVERYTHING);
         let recorded = Rc::clone(&failures);
         let mounts = windows.mount_watch();
         let paint_panics = KeptPaintPanics::default();

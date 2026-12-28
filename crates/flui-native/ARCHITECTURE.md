@@ -1132,7 +1132,8 @@ trait depends on `flui-platform` instead.
   serves every deadline not later than that turn's own time, and an answer not
   later than the last time served is not armed again, so no answer spins a
   loop; work ready now asks for a turn through the signal instead of answering
-  a past instant. Every host asks it after every owner turn: the Win32 loop
+  a past instant, and work to run behind the input answers one instant planned
+  after the last turn (ADR-0541 §3). Every host asks it after every owner turn: the Win32 loop
   and its modal loops and the X11, Wayland and Android loops before each wait;
   AppKit, UIKit and the web after each turn, once the handler bootstrapped and
   where a window's request for a frame brings no turn, through one timer of the main
@@ -5599,7 +5600,8 @@ the rule every host that places popups itself shares (`window::popups`).
   local one, for a press on a window AppKit made in this application, as the title bar of a window in
   full screen; `NSApplicationDidResignActiveNotification`; and `NSMenuDidBeginTrackingNotification`, for
   the menu bar and every other menu of AppKit's. A press on the frame of a window is read in the window's
-  `sendEvent:`, as no view of the content hears it, and a window that is no longer key says the rest.
+  `sendEvent:`, as no view of the content hears it, one that only activates its window as AppKit asks
+  about it (`acceptsFirstMouse:`), and a window that is no longer key says the rest.
   Each takes the menus of every window away. A menu may show while the application is not active, as a
   secondary press does not activate it, so one that shows after the user left stays until the next press.
   A menu ends the hold of the pointer (`CursorGrab`) any window of the application has.

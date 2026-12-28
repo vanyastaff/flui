@@ -91,11 +91,11 @@ impl ViewInput for ViewInputs {
         match self.title_bar_press(view, event) {
             Press::App => {}
             Press::Drag => {
-                view.pressed_title_bar();
+                view.pressed_outside();
                 return view.drag_window(event);
             }
             Press::DoubleClick => {
-                view.pressed_title_bar();
+                view.pressed_outside();
                 let (action, minimize) = ContentView::title_bar_double_click_setting();
                 match title_bar::double_click(action.as_deref(), minimize) {
                     DoubleClick::Zoom => view.zoom_window(),
@@ -161,7 +161,12 @@ impl ViewInput for ViewInputs {
         {
             self.first_click.issue(stamp);
         }
-        answer.delivers()
+        let delivered = answer.delivers();
+        if !delivered {
+            // AppKit keeps the press to itself, and no barrier hears it.
+            view.pressed_outside();
+        }
+        delivered
     }
 
     fn press_entry(&self, view: &ContentView<'_>, entry: EditEntry) {
