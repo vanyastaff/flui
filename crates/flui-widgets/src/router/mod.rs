@@ -69,7 +69,7 @@ pub use link::{LinkMode, RouteLink};
 pub use nested::Nested;
 pub use outlet::{Outlet, OutletState};
 pub use recheck::Recheck;
-pub use restore::{ParkedRun, ParkedRunError, Restore};
+pub use restore::{ParkedRun, ParkedRunError, Restore, RunStart, RunStartError};
 pub use routable::Routable;
 pub use router::{Router, RouterState};
 pub use scene::{

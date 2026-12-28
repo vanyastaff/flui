@@ -13,7 +13,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use super::level::{NestedValue, RouteValue};
-use super::restore::ParkedRun;
+use super::opening::OpeningRoute;
+use super::restore::{ParkedRun, RunStart, RunStarts, SavedLevel};
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterRetiredValues, RouterShared};
 use super::run::{EntryKey, RunKey, RunPath, Shown};
@@ -90,8 +91,34 @@ fn parts_at(value: &dyn NestedValue, other: &dyn NestedValue) -> Option<usize> {
 /// run, hides by being of another branch: a location's back stack holds the
 /// page at `/`, say, which may be a branch of its own.
 pub(super) fn of_one_branch<R: Routable, T: Borrow<R>>(stack: Vec<T>) -> Vec<T> {
+    let stack = RetiredValues(stack);
+    let hidden = hidden_in::<R, T>(&stack.0, &|_| None);
+    without(stack, hidden)
+}
+
+/// [`of_one_branch`] for what a Router opens with, where an entry may start a
+/// run of its own. The first entry left above a start that goes takes it over.
+pub(super) fn opening_of_one_branch<R: Routable>(
+    stack: Vec<OpeningRoute<R>>,
+) -> Vec<OpeningRoute<R>> {
     let mut stack = RetiredValues(stack);
-    let hidden = hidden_in::<R, T>(&stack.0);
+    let hidden = hidden_in::<R, _>(&stack.0, &|place| stack.0[place].starts);
+    let mut over = None;
+    for (opening, hidden) in stack.0.iter_mut().zip(&hidden) {
+        let starts = outermost(over, opening.starts);
+        over = starts.filter(|_| *hidden);
+        opening.starts = starts;
+    }
+    without(stack, hidden)
+}
+
+/// The smaller of two depths a run starts at.
+fn outermost(one: Option<usize>, other: Option<usize>) -> Option<usize> {
+    one.into_iter().chain(other).min()
+}
+
+/// `stack` without the entries `hidden` marks; it is empty when there are none.
+fn without<T>(mut stack: RetiredValues<T>, hidden: Vec<bool>) -> Vec<T> {
     if !hidden.contains(&true) {
         return std::mem::take(&mut stack.0);
     }
@@ -106,8 +133,12 @@ pub(super) fn of_one_branch<R: Routable, T: Borrow<R>>(stack: Vec<T>) -> Vec<T> 
 }
 
 /// Which entries of `stack` [`of_one_branch`] takes out. Empty when no entry is
-/// of a branched variant.
-fn hidden_in<R: Routable, T: Borrow<R>>(stack: &[T]) -> Vec<bool> {
+/// of a branched variant. `starts` answers the depth at which the entry at a
+/// place starts a run of its own.
+fn hidden_in<R: Routable, T: Borrow<R>>(
+    stack: &[T],
+    starts: &dyn Fn(usize) -> Option<usize>,
+) -> Vec<bool> {
     if !stack
         .iter()
         .any(|route| is_branched(Borrow::<R>::borrow(route)))
@@ -116,11 +147,17 @@ fn hidden_in<R: Routable, T: Borrow<R>>(stack: &[T]) -> Vec<bool> {
     }
     let mut hidden = vec![false; stack.len()];
     let mut above: Option<&R> = None;
-    for (route, hidden) in stack.iter().zip(&mut hidden).rev() {
+    // The depth from which `above` is in runs of its own.
+    let mut apart: Option<usize> = None;
+    for (place, route) in stack.iter().enumerate().rev() {
         let route: &R = route.borrow();
-        *hidden = above.is_some_and(|above| parts_at(route, above).is_some());
-        if !*hidden {
+        let parts = above.and_then(|above| parts_at(route, above));
+        hidden[place] = parts.is_some_and(|level| apart.is_none_or(|apart| level + 1 < apart));
+        if hidden[place] {
+            apart = outermost(apart, starts(place));
+        } else {
             above = Some(route);
+            apart = starts(place);
         }
     }
     hidden
@@ -488,97 +525,145 @@ pub(super) fn in_one_run<R: Routable>(route: &R, other: &R, depth: usize) -> boo
 }
 
 /// Where in `routes`, bottom to top, the run of a branched variant at `depth`
-/// is whose bottom entry is the one `at`, as a Router that opens on them
-/// places it: without the entries [`of_one_branch`] takes out, which the
-/// answer may span. `None` when none starts there.
+/// is whose bottom entry is the one `at`, as a Router that opens on them, with
+/// `starts` among them, places it: without the entries [`of_one_branch`] takes
+/// out, which the answer may span. `None` when none starts there.
 pub(super) fn branched_run<R: Routable>(
     routes: &[R],
+    starts: &RunStarts,
     at: usize,
     depth: usize,
 ) -> Option<Range<usize>> {
     let bottom = routes.get(at)?;
     branch_of(bottom, depth.checked_sub(1)?)?;
-    let hidden = hidden_in::<R, R>(routes);
+    let hidden = hidden_in::<R, R>(routes, &|place| starts.at(place));
+    if hidden[at] {
+        return None;
+    }
     let shown = |places: Range<usize>| places.filter(|place| !hidden[*place]);
-    let in_run = |place: &usize| in_one_run(&routes[*place], bottom, depth);
-    let starts = !hidden[at] && !shown(0..at).next_back().is_some_and(|below| in_run(&below));
-    starts.then(|| {
-        let above = shown(at + 1..routes.len()).take_while(in_run);
-        at..above.last().unwrap_or(at) + 1
-    })
+    // Whether the entry at `place` is in one run with the shown one `below` it.
+    let continues = |below: usize, place: usize| {
+        let apart = (below + 1..=place).filter_map(|place| starts.at(place));
+        !apart.min().is_some_and(|apart| apart <= depth)
+            && in_one_run(&routes[place], &routes[below], depth)
+    };
+    if shown(0..at)
+        .next_back()
+        .is_some_and(|below| continues(below, at))
+    {
+        return None;
+    }
+    let mut last = at;
+    for place in shown(at + 1..routes.len()) {
+        if !continues(last, place) {
+            break;
+        }
+        last = place;
+    }
+    Some(at..last + 1)
 }
 
-/// A parked branch as a handle at any level reads it: see
-/// [`ParkedRun`].
-pub(super) struct ParkedRoutes {
-    pub(super) at: usize,
-    pub(super) depth: usize,
-    pub(super) routes: RetiredValues<RouteValue>,
-    pub(super) inside: Vec<Self>,
+/// The routes of a level, bottom to top, with what is parked in their runs, as
+/// a handle of any level reads it: see [`Restore`](super::Restore). Read whole before user code
+/// runs, so the parts are of one moment.
+pub(super) struct LevelRoutes {
+    routes: RetiredValues<RouteValue>,
+    /// Where an entry is in another run than the entry below it, at the
+    /// outermost depth both are in one.
+    changes: Vec<RunStart>,
+    parked: Vec<ParkedRoutes>,
 }
 
-impl ParkedRoutes {
-    /// What of `parked` is parked in the runs of `parent` below its first
+/// What is parked in one branched run of a level: see [`ParkedRun`].
+struct ParkedRoutes {
+    at: usize,
+    depth: usize,
+    holds: LevelRoutes,
+}
+
+impl LevelRoutes {
+    /// A level that holds nothing.
+    pub(super) const fn empty() -> Self {
+        Self {
+            routes: RetiredValues(Vec::new()),
+            changes: Vec::new(),
+            parked: Vec::new(),
+        }
+    }
+
+    /// `entries`, with what of `parked` is parked in their runs below the first
     /// `above`, each with what is parked inside it. Runs no user code.
-    fn inside<R: Routable>(
-        parked: &[Parked<R>],
-        parent: &[RouterEntry<R>],
-        above: usize,
-    ) -> Vec<Self> {
+    fn of<R: Routable>(parked: &[Parked<R>], entries: &[RouterEntry<R>], above: usize) -> Self {
         let place = |run: &Parked<R>| {
             let in_run =
                 |entry: &RouterEntry<R>| entry.runs.iter().position(|held| *held == run.branched);
-            let places = parent.iter().map(in_run).enumerate();
+            let places = entries.iter().map(in_run).enumerate();
             let (at, level) = { places }.find_map(|(at, level)| Some((at, level?)))?;
             let depth = level + 1;
-            (depth > above).then(|| Self {
+            (depth > above).then(|| ParkedRoutes {
                 at,
                 depth,
-                routes: RetiredValues(
-                    run.entries
-                        .iter()
-                        .map(|entry| Rc::clone(&entry.route) as RouteValue)
-                        .collect(),
-                ),
-                inside: Self::inside(parked, &run.entries, depth),
+                holds: Self::of(parked, &run.entries, depth),
             })
         };
-        parked.iter().filter_map(place).collect()
+        let change = |(below, pair): (usize, &[RouterEntry<R>])| {
+            let mut held = pair[0].runs.iter().zip(&pair[1].runs);
+            let level = held.position(|(below, run)| below != run)?;
+            Some(RunStart::new(below + 1, level + 1))
+        };
+        let route = |entry: &RouterEntry<R>| Rc::clone(&entry.route) as RouteValue;
+        Self {
+            routes: RetiredValues(entries.iter().map(route).collect()),
+            changes: entries.windows(2).enumerate().filter_map(change).collect(),
+            parked: parked.iter().filter_map(place).collect(),
+        }
     }
 
-    /// `runs` as a level `above` levels down the Router's type, whose value in a
-    /// route `value` copies, names them.
+    /// This as a level `above` levels down the Router's type, whose value in a
+    /// route `value` copies, names it: its routes, the starts among them that
+    /// the routes alone do not show, and what is parked in it.
     pub(super) fn read<C: Routable>(
-        runs: Vec<Self>,
+        self,
         above: usize,
         value: &dyn Fn(&RouteValue) -> C,
-    ) -> Vec<ParkedRun<C>> {
-        let read = |run: Self| {
-            let mut entries = RetiredValues(Vec::with_capacity(run.routes.0.len()));
-            for route in &run.routes.0 {
-                entries.0.push(value(route));
+    ) -> SavedLevel<C> {
+        let mut routes = RetiredValues(Vec::with_capacity(self.routes.0.len()));
+        for route in &self.routes.0 {
+            routes.0.push(value(route));
+        }
+        let mut starts = Vec::new();
+        for RunStart { at, depth } in self.changes {
+            let depth = depth - above;
+            // Of another variant or prefix, it starts a run in any case.
+            if in_one_run(&routes.0[at], &routes.0[at - 1], depth) {
+                starts.push(RunStart::new(at, depth));
             }
-            ParkedRun::new(run.at, run.depth - above, std::mem::take(&mut entries.0))
-                .holding(Self::read(run.inside, above, value))
+        }
+        let read = |run: ParkedRoutes| {
+            ParkedRun::saved(run.at, run.depth - above, run.holds.read(above, value))
         };
-        runs.into_iter().map(read).collect()
+        SavedLevel {
+            parked: RetiredValues(self.parked.into_iter().map(read).collect()),
+            routes,
+            starts: RunStarts::in_order(starts),
+        }
     }
 }
 
 impl<R: Routable> RouterShared<R> {
-    /// What is parked in the runs of the stack, or in those inside `run`, whose
-    /// depth is the second answer: 0 for the stack.
-    pub(super) fn parked_routes(&self, run: Option<RunKey>) -> (Vec<ParkedRoutes>, usize) {
-        let parent = match run {
+    /// The stack, or the entries of `run`, with what is parked in the runs
+    /// inside, and the depth of `run`: 0 for the stack.
+    pub(super) fn level_routes(&self, run: Option<RunKey>) -> (LevelRoutes, usize) {
+        let entries = match run {
             Some(run) => RouterRetiredValues(self.entries_in(run)),
             None => self.entries(),
         };
         let above = run.and_then(|run| {
-            let runs = &parent.0.first()?.runs;
+            let runs = &entries.0.first()?.runs;
             Some(runs.iter().position(|held| *held == run)? + 1)
         });
         let above = above.unwrap_or(0);
-        let parked = ParkedRoutes::inside(&self.parked.borrow(), &parent.0, above);
-        (parked, above)
+        let level = LevelRoutes::of(&self.parked.borrow(), &entries.0, above);
+        (level, above)
     }
 }

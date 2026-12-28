@@ -14,10 +14,10 @@ use super::blocker::{BlockerCallback, BlockerId, BlockerPredicate};
 use super::guard::NavigationCause;
 use super::handle::RouterError;
 use super::level::{LevelHost, RouteValue, RunRouter};
-use super::parked::ParkedRoutes;
+use super::parked::LevelRoutes;
 use super::placement::OWN_TYPE;
 use super::recheck::Recheck;
-use super::restore::ParkedRun;
+use super::restore::Restore;
 use super::routable::Routable;
 use super::router::{RouterRetiredValues, RouterShared, clone_routes, paths};
 use super::run::NestLevel;
@@ -38,8 +38,8 @@ pub(super) trait StackCore<R: Routable> {
     /// The routes, bottom to top.
     fn stack(&self) -> Vec<R>;
 
-    /// The stacks of the branches the runs of this one do not show.
-    fn parked(&self) -> Vec<ParkedRun<R>>;
+    /// The routes, with the stacks of the branches their runs do not show.
+    fn save(&self) -> Restore<R>;
 
     /// The top route; `None` for a stack that holds none.
     fn current(&self) -> Option<R>;
@@ -115,13 +115,13 @@ impl<R: Routable> StackCore<R> for RouterShared<R> {
         clone_routes(self.routes().0.iter().map(|route| &**route))
     }
 
-    fn parked(&self) -> Vec<ParkedRun<R>> {
-        let (parked, above) = self.parked_routes(None);
+    fn save(&self) -> Restore<R> {
+        let (level, above) = self.level_routes(None);
         let route = |route: &RouteValue| {
             let route = route.downcast_ref::<R>();
             route.expect(OWN_TYPE).clone()
         };
-        ParkedRoutes::read(parked, above, &route)
+        Restore::saved(level.read(above, &route))
     }
 
     fn current(&self) -> Option<R> {
@@ -261,12 +261,13 @@ impl<P: Nest<M>, M: 'static> StackCore<P::Child> for NestLevel<P, M> {
         clone_routes(self.routes().0.iter().map(|route| self.child(route)))
     }
 
-    fn parked(&self) -> Vec<ParkedRun<P::Child>> {
-        let Some(router) = self.host.router().upgrade() else {
-            return Vec::new();
-        };
-        let (parked, above) = router.parked_in(self.run);
-        ParkedRoutes::read(parked, above, &|route| self.child(route).clone())
+    fn save(&self) -> Restore<P::Child> {
+        let router = self.host.router().upgrade();
+        let (level, above) = router.map_or_else(
+            || (LevelRoutes::empty(), 0),
+            |router| router.level_in(self.run),
+        );
+        Restore::saved(level.read(above, &|route| self.child(route).clone()))
     }
 
     fn current(&self) -> Option<P::Child> {

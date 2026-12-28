@@ -6,27 +6,46 @@ use super::*;
 
 /// A parked run of `locations`, in the branched run of depth `depth` that starts
 /// at the parent's entry `place`.
-fn parked(place: usize, depth: usize, locations: &[&str]) -> ParkedRun<AppRoute> {
+pub(super) fn parked(place: usize, depth: usize, locations: &[&str]) -> ParkedRun<AppRoute> {
     ParkedRun::new(place, depth, locations.iter().map(|it| at(it)).collect())
 }
 
-fn stack(locations: &[&str]) -> Restore<AppRoute> {
+pub(super) fn stack(locations: &[&str]) -> Restore<AppRoute> {
     Restore::new(locations.iter().map(|it| at(it)).collect())
 }
 
+/// `run` built from what an application reads of it.
+fn rewritten_run(run: &ParkedRun<AppRoute>) -> ParkedRun<AppRoute> {
+    let mut written = ParkedRun::new(run.at(), run.depth(), run.entries().to_vec());
+    for start in run.run_starts() {
+        written.start_run(*start).expect("what a Router reads fits");
+    }
+    for inside in run.parked() {
+        let fits = written.park(rewritten_run(inside));
+        fits.expect("what a Router reads fits");
+    }
+    written
+}
+
 impl App {
-    /// What an application saves of the Router, put together again.
-    fn saved(&self) -> Restore<AppRoute> {
-        let router = self.router();
-        let mut saved = Restore::new(router.stack());
-        for run in router.parked() {
-            saved.park(run).expect("what a Router reads fits");
+    /// What an application saves of the Router, put together again from its
+    /// parts.
+    pub(super) fn saved(&self) -> Restore<AppRoute> {
+        let saved = self.router().save();
+        let mut written = Restore::new(saved.stack().to_vec());
+        for start in saved.run_starts() {
+            written.start_run(*start).expect("what a Router reads fits");
         }
-        saved
+        for run in saved.parked() {
+            let fits = written.park(rewritten_run(run));
+            fits.expect("what a Router reads fits");
+        }
+        assert_eq!(format!("{written:?}"), format!("{saved:?}"));
+        written
     }
 
-    /// The stack and what is parked in it, printed.
-    fn state(&self) -> String {
+    /// The stack, the run starts and what is parked in it, printed.
+    pub(super) fn state(&self) -> String {
         format!("{:?}", self.saved())
     }
 }
@@ -39,7 +58,8 @@ fn parked_runs_restore() {
         app.push("/item/1");
         app.push("/search");
         app.push("/search/item/2");
-        let runs = app.router().parked();
+        let saved = app.router().save();
+        let runs = saved.parked();
         assert_eq!(runs.len(), 1);
         assert_eq!((runs[0].at(), runs[0].depth()), (1, 1));
         assert_eq!(runs[0].entries(), [at("/"), at("/item/1")]);
@@ -67,17 +87,19 @@ fn parked_runs_inside_a_parked_run_restore() {
     app.push("/shop/sale/item/2");
     let tabs = app.seen.tabs.borrow().clone().expect("the tabs' handle");
     // The branched run inside, by its place in the handle's own stack.
-    let inside = tabs.parked();
+    let saved = tabs.save();
+    let inside = saved.parked();
     assert_eq!((inside[0].at(), inside[0].depth()), (0, 1));
     assert_eq!(inside[0].entries().len(), 2);
 
     app.push("/search");
     assert_eq!(
-        tabs.parked().len(),
+        tabs.save().parked().len(),
         0,
         "the tabs' own branches are above it"
     );
-    let runs = app.router().parked();
+    let saved = app.router().save();
+    let runs = saved.parked();
     assert_eq!((runs.len(), runs[0].depth()), (1, 1));
     let inside = &runs[0].parked()[0];
     assert_eq!((inside.at(), inside.depth()), (0, 2));
@@ -183,7 +205,7 @@ fn a_restored_parked_run_is_guarded_as_it_comes_back() {
     let refused = app.router().push(at("/"));
     assert!(matches!(refused, Err(RouterError::Refused { .. })));
     assert_eq!(app.router().recheck(), Ok(Recheck::Cut));
-    assert_eq!(app.router().parked()[0].entries(), [at("/")]);
+    assert_eq!(app.router().save().parked()[0].entries(), [at("/")]);
     app.push("/");
     assert_eq!(app.stack(), ["/"]);
 }
@@ -217,7 +239,7 @@ fn a_restored_parked_run_leaves_with_its_branched_run() {
         host.attach(&router).expect("a fresh window");
         let _ = host.pump(FRAME);
         let router = read.take().expect("a page was built");
-        router.parked().len()
+        router.save().parked().len()
     };
     assert_eq!(open("/search/item/2"), 1);
     assert_eq!(open("/search"), 0);
@@ -255,7 +277,8 @@ fn a_restored_parked_run_is_cut_before_a_page_of_it_is_built() {
 
             let case = format!("{refused}, kept: {keeps}, redirected: {redirects}");
             assert_eq!(app.stack(), ["/search"], "{case}");
-            let runs = app.router().parked();
+            let saved = app.router().save();
+            let runs = saved.parked();
             let paths = |run: &ParkedRun<AppRoute>| -> Vec<String> {
                 let entries = run.entries().iter();
                 entries.map(|it| it.to_path().to_string()).collect()
@@ -296,7 +319,7 @@ fn a_parked_run_fits_the_runs_the_router_opens_on() {
     restore.park(parked(0, 2, sale)).expect("the one shop");
     let app = App::restoring(restore);
     assert_eq!(app.stack(), ["/shop", "/shop/item/1"]);
-    assert_eq!(app.router().parked().len(), 1);
+    assert_eq!(app.router().save().parked().len(), 1);
     let _fits = app.saved();
 
     let mut restore = stack(&["/shop", "/shop/sale", "/search", "/shop/item/1"]);
@@ -336,7 +359,10 @@ fn a_restored_parked_run_opens_one_branch_of_each_run_inside_it() {
     let shop = parked(0, 1, &["/shop", "/shop/sale"]);
     restore.park(shop).expect("it fits");
     let app = App::restoring(restore);
-    assert_eq!(app.router().parked()[0].entries(), [at("/shop/sale")]);
+    assert_eq!(
+        app.router().save().parked()[0].entries(),
+        [at("/shop/sale")]
+    );
 }
 
 /// The guard may leave out the bottom entry a parked run is attached by.
@@ -348,7 +374,8 @@ fn a_restored_parked_run_stays_with_what_is_left_of_its_branched_run() {
     seen.refuses.borrow_mut().push("/");
     let app = App::opening(restore, seen);
     assert_eq!(app.stack(), ["/item/1"]);
-    let runs = app.router().parked();
+    let saved = app.router().save();
+    let runs = saved.parked();
     assert_eq!((runs.len(), runs[0].at()), (1, 0));
     assert_eq!(runs[0].entries(), [at("/search")]);
 }
@@ -360,7 +387,8 @@ fn a_handle_of_a_parked_run_reads_what_is_parked_in_it() {
     app.push("/library/sale");
     let library = app.seen.library.borrow().clone().expect("the handle");
     let read = |library: &RouterHandle<LibraryRoute>| {
-        let runs = library.parked();
+        let saved = library.save();
+        let runs = saved.parked();
         assert_eq!(runs.len(), 1);
         (runs[0].at(), runs[0].depth(), runs[0].entries().to_vec())
     };
