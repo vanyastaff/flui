@@ -784,6 +784,9 @@ pub struct PresentationState {
     tree_revision: Cell<TreeRevision>,
     /// Latest tree revision acknowledged by a successful submit verdict.
     presented_revision: Cell<TreeRevision>,
+    /// The tree whose commit the held input waits for: the newest there was when the first of it
+    /// was held. `None` while nothing is held.
+    input_waits_for: Cell<Option<TreeRevision>>,
     /// Consecutive dropped-frame count for this presentation — the
     /// `consecutive_failures` field of every
     /// [`FrameFailureReport`](super::frame_failure::FrameFailureReport)
