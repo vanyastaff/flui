@@ -433,6 +433,8 @@ impl MacOSWindow {
     /// Handle focus lost event
     fn handle_focus_lost(&self) {
         self.text_key_window_changed();
+        // The user went to another window, or another application.
+        super::popups::pressed_outside_popups(&self.registry);
         // A grab ends with the focus, before the snapshot says so.
         self.let_pointer_go();
         self.publish_state();
@@ -504,6 +506,7 @@ impl MacOSWindow {
         // A closed window holds no pointer: the mouse is attached again
         // before anyone hears of the close.
         failure.contain(|| self.let_pointer_go());
+        self.take_popups(&mut failure);
 
         // The loop holds the window strongly: until the window leaves, its
         // NSWindow and its bridge outlive the application's last handle. It

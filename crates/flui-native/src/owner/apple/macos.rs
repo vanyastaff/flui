@@ -25,6 +25,7 @@ mod loop_control;
 mod menu_bar;
 pub(crate) mod observation;
 mod owner_lane;
+pub(crate) mod popup_view;
 mod wake_pump;
 
 pub(crate) use loop_control::LoopControl;

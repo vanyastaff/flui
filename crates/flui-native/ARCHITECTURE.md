@@ -5580,6 +5580,41 @@ that places popups itself shares (`window::popups`).
   window is then hidden and given no owner, so that it outlives its window, and stays until the
   process ends.
 
+### A popup of an AppKit window is a panel that never becomes key
+
+`window::apple::macos::popups` holds what ADR-0536 §3, §5, §6 and §9 ask of this host, and
+`owner::apple::macos::popup_view` its panel and its view. When a popup is made, moved and destroyed is
+the rule every host that places popups itself shares (`window::popups`).
+
+- **A command changes only what the window is to show** and asks for a turn of the main queue, on
+  which the popups are brought up to date, between two methods of the handler
+  (`WindowDelivery::between_methods`).
+- **The desktop is in points here, and a place asked for is in device pixels of its window.**
+  `window::apple::geometry::popup` holds the pure conversion: a popup is drawn at the scale of its window on
+  every display, so its view gives the layer that scale back when AppKit sets the display's.
+- **The keyboard stays with the window.** The panel is non-activating and is never key or main, a
+  child of its window at `NSPopUpMenuWindowLevel`. A child follows its parent's moves until the route
+  hears of them and goes.
+- **There is no grab, so monitors and notices stand for one** (`PressesElsewhere`), held only while a
+  window has a popup on the screen: a global monitor of mouse presses, which other applications get; a
+  local one, for a press on a window AppKit made in this application, as the title bar of a window in
+  full screen; `NSApplicationDidResignActiveNotification`; and `NSMenuDidBeginTrackingNotification`, for
+  the menu bar and every other menu of AppKit's. A press on the frame of a window is read in the window's
+  `sendEvent:`, as no view of the content hears it, one that only activates its window as AppKit asks
+  about it (`acceptsFirstMouse:`), and a window that is no longer key says the rest.
+  Each takes the menus of every window away. A menu may show while the application is not active, as a
+  secondary press does not activate it, so one that shows after the user left stays until the next press.
+  A menu ends the hold of the pointer (`CursorGrab`) any window of the application has.
+- **A popup's pointer is its window's.** The popup's view hands its events to the content view of its
+  window, read from the corner of the page, on a surface named by the `PopupId`; a press held as the
+  popup goes is cancelled there.
+- **The room for a shadow takes the press on it**, as one outside, and what is under it does not hear
+  that press: AppKit has no region of a window that presses fall through while the page takes them.
+- **A screen reader finds the page in the window's tree:** the popup's view answers
+  `accessibilityHitTest:` from its window's content view.
+- **The panel goes with no method of the handler running**, and a renderer that did not let go keeps
+  its view (`keep_past_close`), for it may still present to the view's layer.
+
 ### A Wayland window draws its own frame on subsurfaces, not through the engine
 
 Where the compositor draws no frame (Weston, GNOME) or leaves it to the
