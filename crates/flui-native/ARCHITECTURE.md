@@ -5589,16 +5589,16 @@ the rule every host that places popups itself shares (`window::popups`).
   which the popups are brought up to date, between two methods of the handler
   (`WindowDelivery::between_methods`).
 - **The desktop is in points here, and a place asked for is in device pixels of its window.**
-  `window::apple::geometry::popup` holds the pure conversion: a popup keeps the scale of its window on
-  every display.
+  `window::apple::geometry::popup` holds the pure conversion: a popup is drawn at the scale of its window on
+  every display, so its view gives the layer that scale back when AppKit sets the display's.
 - **The keyboard stays with the window.** The panel is non-activating and is never key or main, a
   child of its window at `NSPopUpMenuWindowLevel`. A child follows its parent's moves until the route
   hears of them and goes.
-- **There is no grab, so three things stand for one** (`PressesElsewhere`), held only while a window
-  has a popup on the screen: a global monitor of mouse presses, which other applications get;
-  `NSApplicationDidResignActiveNotification`; and `NSMenuDidBeginTrackingNotification`, for the menu
-  bar and every other menu of AppKit's. A press on the frame of a window is read in the window's
-  `sendEvent:`, as no view of the content hears it, and a window that is no longer key says the rest.
+- **There is no grab, so monitors and notices stand for one** (`PressesElsewhere`), held only while a
+  window has a popup on the screen: a global monitor of mouse presses, which other applications get; a
+  local one, for a press on a window AppKit made in this application, as the title bar of a window in
+  full screen; `NSApplicationDidResignActiveNotification`; and `NSMenuDidBeginTrackingNotification`, for
+  the menu bar and every other menu of AppKit's. A press on the frame of a window is read in the window's
   Each takes the menus of every window away. A menu may show while the application is not active, as a
   secondary press does not activate it, so one that shows after the user left stays until the next press.
   A menu ends the hold of the pointer (`CursorGrab`) any
