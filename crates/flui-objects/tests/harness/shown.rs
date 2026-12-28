@@ -29,7 +29,8 @@
 //! it. Its shared row is driven by a [`FirstThatFitsKeeper`] over three such
 //! children, `target` in the one it shows.
 //!
-//! `RenderParagraph` keeps the shown answer of a text that places the children its spans embed.
+//! `RenderParagraph` and `RenderEditable` keep the shown answer of a text that places the children
+//! it embeds.
 //! Its shared row is driven by a [`ParagraphKeeper`] whose first child is `target`.
 //!
 //! `RenderSingleChildViewport` is an overflow box with no clip to set and a semantics clip of its
@@ -52,18 +53,20 @@ use flui_objects::{
     AnimatedSizeState, CarouselConfig, CarouselGeometry, CarouselItemFrames, CarouselLayout,
     HeaderFrameRecord, HeaderPrototypes, RenderAlign, RenderAnimatedInset, RenderAnimatedSize,
     RenderClipRect, RenderColoredBox, RenderConstrainedBox, RenderConstraintsTransformBox,
-    RenderFirstThatFits, RenderFittedBox, RenderGrid, RenderIgnorePointer, RenderIndexedStack,
-    RenderInputRegion, RenderParagraph, RenderPinnedHeaderSliver, RenderSemanticsAnnotations,
-    RenderSingleChildViewport, RenderSizedBox, RenderSliverCarousel, RenderSliverClip,
-    RenderSliverClipRRect, RenderSliverFixedExtentList, RenderSliverGrid, RenderSliverList,
-    RenderSliverResizingHeader, RenderSliverToBoxAdapter, RenderSliverVariedExtentList,
-    RenderStack, RenderToolbarItems, RenderToolbarPages, RenderTreeSliver, RenderViewport,
-    RenderWrap, SizeMotion, SizeMotionHandle, ToolbarItemsSplit, ToolbarPagesReport, TrackSize,
-    TreeIndentation,
+    RenderEditable, RenderFirstThatFits, RenderFittedBox, RenderGrid, RenderIgnorePointer,
+    RenderIndexedStack, RenderInputRegion, RenderParagraph, RenderPinnedHeaderSliver,
+    RenderSemanticsAnnotations, RenderSingleChildViewport, RenderSizedBox, RenderSliverCarousel,
+    RenderSliverClip, RenderSliverClipRRect, RenderSliverFixedExtentList, RenderSliverGrid,
+    RenderSliverList, RenderSliverResizingHeader, RenderSliverToBoxAdapter,
+    RenderSliverVariedExtentList, RenderStack, RenderToolbarItems, RenderToolbarPages,
+    RenderTreeSliver, RenderViewport, RenderWrap, SizeMotion, SizeMotionHandle, ToolbarItemsSplit,
+    ToolbarPagesReport, TrackSize, TreeIndentation,
 };
 use flui_painting::paint::Clip;
 use flui_painting::styling::{BorderRadius, BorderRadiusExt, Color};
-use flui_painting::typography::{PlaceholderAlignment, PlaceholderSpan, TextOverflow, TextSpan};
+use flui_painting::typography::{
+    PlaceholderAlignment, PlaceholderSpan, TextOverflow, TextSpan, TextStyle,
+};
 use flui_painting::{Alignment, BoxFit};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints, SliverConstraints};
 use flui_rendering::context::BoxLayoutContext;
@@ -565,6 +568,11 @@ trait Keeper: Copy {
     /// row's `shows` must paint and report for `target`, which lies at
     /// `target`.
     fn shown_clip(self, run: &FrameRun, target: Rect) -> Option<Rect>;
+    /// The clip the keeper paints and reports after [`empty`](Self::empty): none, but for one
+    /// that clips something of its own too.
+    fn empty_clip(self) -> Option<Rect> {
+        None
+    }
     /// Takes the keeper's early exit from a mounted `shows`.
     fn empty(self, run: &mut FrameRun);
 }
@@ -677,12 +685,13 @@ fn hits_and_publishes_a_child_only_where_it_paints<T: 'static>(
         run.pump();
         assert_eq!(
             keeper.reported_clip(&run),
-            None,
-            "{name} {host:?}: the early exit reports no clip"
+            keeper.empty_clip(),
+            "{name} {host:?}: the early exit reports no other clip"
         );
-        assert!(
-            !records_a_clip(&run),
-            "{name} {host:?}: the early exit pushes no clip"
+        assert_eq!(
+            records_a_clip(&run),
+            keeper.empty_clip().is_some(),
+            "{name} {host:?}: the early exit pushes no other clip"
         );
         for point in samples_around(target) {
             assert!(
@@ -901,6 +910,86 @@ pub(super) fn harness_paragraph_hits_and_publishes_a_child_only_where_it_paints(
     hits_and_publishes_a_child_only_where_it_paints::<RenderParagraph>(
         ParagraphKeeper,
         paragraph_over_children,
+    );
+}
+
+// ============================================================================
+// The field with inline children
+// ============================================================================
+
+/// `RenderEditable` as the shared row drives it: [`ParagraphKeeper`]'s children in a field, which
+/// clips its text with them or without. Its early exit is a line break before both children, past
+/// which a field of one line shows nothing.
+#[derive(Clone, Copy)]
+struct FieldKeeper;
+
+/// A text of two placeholders after `words`, with where they stand.
+fn field_text(words: &str) -> (String, [usize; 2]) {
+    let mark = PlaceholderSpan::TEXT;
+    let text = format!("{words}{mark}{mark}");
+    (text, [words.len(), words.len() + mark.len()])
+}
+
+fn field_over_children() -> TreeNode {
+    let (text, placeholders) = field_text("");
+    let field = RenderEditable::new(text, TextStyle::default(), TextDirection::Ltr)
+        .with_placeholders(&placeholders);
+    let of = |width, height| leaf_of(Rect::from_ltrb(0.0, 0.0, width, height));
+    box_node(RenderConstrainedBox::new(BoxConstraints::tight(
+        PARAGRAPH.size(),
+    )))
+    .child(
+        box_node(field)
+            .label("box")
+            .child(seen_child("target", of(40.0, 40.0)))
+            .child(seen_child("beside", of(20.0, 10.0))),
+    )
+}
+
+impl Keeper for FieldKeeper {
+    fn name(self) -> &'static str {
+        "field"
+    }
+
+    fn label(self) -> &'static str {
+        "box"
+    }
+
+    fn mount(self, host: Host, subject: TreeNode) -> FrameRun {
+        mount(host, subject)
+    }
+
+    fn reported_clip(self, run: &FrameRun) -> Option<Rect> {
+        let id = run.id("box");
+        run.owner()
+            .render_object::<RenderEditable>(id)
+            .expect("the keeper is a field")
+            .describe_approximate_paint_clip(0, run.box_geometry(id))
+    }
+
+    fn shown_clip(self, _run: &FrameRun, _target: Rect) -> Option<Rect> {
+        Some(PARAGRAPH)
+    }
+
+    fn empty_clip(self) -> Option<Rect> {
+        Some(PARAGRAPH)
+    }
+
+    fn empty(self, run: &mut FrameRun) {
+        let id = run.id("box");
+        let (text, placeholders) = field_text("\n");
+        flui_rendering::testing::update_render_object::<RenderEditable>(
+            run.owner_mut(),
+            id,
+            |field| field.set_text(&text, &placeholders, &TextStyle::default()),
+        );
+    }
+}
+
+pub(super) fn harness_editable_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderEditable>(
+        FieldKeeper,
+        field_over_children,
     );
 }
 

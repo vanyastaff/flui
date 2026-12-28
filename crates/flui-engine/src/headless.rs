@@ -28,6 +28,12 @@ use crate::{
 /// straight to a PNG without a channel swizzle.
 const CAPTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
+/// What a renderer asks its device for, of what the adapter offers.
+const WANTED_FEATURES: wgpu::Features = wgpu::Features::DUAL_SOURCE_BLENDING
+    .union(wgpu::Features::TEXTURE_COMPRESSION_BC)
+    .union(wgpu::Features::TEXTURE_COMPRESSION_ETC2)
+    .union(wgpu::Features::TEXTURE_COMPRESSION_ASTC);
+
 /// A windowless renderer that turns a [`LayerTree`] into raw RGBA8 pixels.
 ///
 /// Construct once (device creation is the expensive step), then call
@@ -91,15 +97,23 @@ impl HeadlessRenderer {
     /// # Errors
     /// Returns [`Error`] when no GPU adapter or device is available.
     pub async fn try_new() -> Result<Self> {
-        Ok(Self::over(
-            GpuContext::offscreen(
-                wgpu::Features::DUAL_SOURCE_BLENDING
-                    | wgpu::Features::TEXTURE_COMPRESSION_BC
-                    | wgpu::Features::TEXTURE_COMPRESSION_ETC2
-                    | wgpu::Features::TEXTURE_COMPRESSION_ASTC,
-            )
-            .await?,
-        ))
+        Ok(Self::over(GpuContext::offscreen(WANTED_FEATURES).await?))
+    }
+
+    /// [`Self::try_new`] on the adapter that draws in software (Mesa's lavapipe, Direct3D's
+    /// WARP), also where the machine has a graphics card: a golden's frames are the same on
+    /// every machine with that version of it (ADR-0400 §6).
+    ///
+    /// # Errors
+    /// Returns [`Error`] when the machine has no such adapter, as macOS has none, or it gives
+    /// no device.
+    #[cfg(feature = "testing")]
+    pub async fn try_new_in_software() -> Result<Self> {
+        let recipe = crate::device::recipe::DeviceRecipe::Offscreen {
+            wanted_features: WANTED_FEATURES,
+            in_software: true,
+        };
+        Ok(Self::over(GpuContext::windowless(recipe).await?))
     }
 
     fn over(mut context: GpuContext) -> Self {

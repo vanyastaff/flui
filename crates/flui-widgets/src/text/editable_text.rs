@@ -43,8 +43,10 @@ use crate::interaction::actions::{
     CopySelectionTextIntent, DismissIntent, EnclosingActions, FocusRecord, PasteTextIntent,
     SelectAllTextIntent, ShowContextMenuIntent, TextHistoryIntent, erased_action, layered_chain,
 };
+use crate::scroll::ScrollReveal;
 use crate::support::command_modifiers;
 use crate::text::controller::TextEditingController;
+use crate::text::placeholder_press::PlaceholderPress;
 use crate::text::primary_selection::PrimarySelectionOwner;
 use crate::text::selection_style::SelectionStyle;
 use crate::text::text_store::EditableTextStore;
@@ -101,8 +103,14 @@ struct SelectionDrag {
 /// What a contact in the field does as it moves.
 #[derive(Clone, Copy, PartialEq)]
 enum ContactMotion {
-    /// Extends the selection from where the press placed the caret.
-    Selects { source_anchor: usize },
+    /// Extends the selection from where the press placed the caret. A press at
+    /// `held_at` that a widget of a placeholder takes selects nothing while it
+    /// can still be that widget's tap: `None` for any other, and once it moved
+    /// out of a tap's reach.
+    Selects {
+        source_anchor: usize,
+        held_at: Option<Offset<f64>>,
+    },
     /// Scrolls a field of many lines. It places the caret when it lifts within
     /// a tap's reach of `tap`, where it went down: `None` once it left that
     /// reach, and for a contact that caught the field still scrolling.
@@ -652,6 +660,9 @@ impl EditableText {
     /// composition is left out, and a session that only composes or
     /// cancels a composition does not call it. For an input-method edit it
     /// runs after the method's lock is released, so it may edit the field.
+    ///
+    /// It also runs where the text is the same and a placeholder of it is another, as after an
+    /// undo of one put in another's place: read [`TextEditingController::value`] for those.
     #[must_use]
     #[track_caller]
     pub fn on_changed<F, R>(mut self, callback: F) -> Self
@@ -858,9 +869,12 @@ pub struct EditableTextState {
     /// the accessibility edits and the text store's status, and kept current
     /// by `did_update_view`.
     lines: Rc<Cell<FieldLines>>,
-    /// Where a field of many lines is scrolled to. One for as long as the
+    /// Where the field's text is scrolled to. One for as long as the
     /// field is mounted, so a rebuild keeps the place.
     scroll: ScrollController,
+    /// Brings a chip that takes the shown focus into the field's view, and hands what the field
+    /// shows of it to the scroll view around the field.
+    chip_reveal: Rc<ScrollReveal>,
     /// Whether the focused field brings its caret into view: not while a
     /// contact in the field gave it the focus, until the caret moves, so a
     /// press does not scroll the text from under the finger.
@@ -926,6 +940,7 @@ impl StatefulView for EditableText {
         focus_node.set_can_request_focus(self.enabled);
         EditableTextState {
             focus_node: Rc::clone(&focus_node),
+            chip_reveal: Rc::new(ScrollReveal::new(Rc::clone(&focus_node))),
             observed_focus_node: Rc::new(RefCell::new(focus_node)),
             accepts_semantics_actions: Rc::new(Cell::new(self.enabled)),
             focus_manager: ctx.focus_manager(),
@@ -1110,6 +1125,15 @@ impl EditableTextState {
             primary: Rc::clone(&self.primary),
             edits: self.edit_observer(),
             commit: self.composition_commit(),
+        }
+    }
+
+    /// Asks the widgets at this field's placeholders whether they take a press.
+    fn placeholder_press(&self) -> PlaceholderPress {
+        PlaceholderPress {
+            pipeline: self.pipeline_owner.clone(),
+            inner_anchor: self.inner_anchor.clone(),
+            probe: Rc::clone(&self.press_probe),
         }
     }
 

@@ -60,8 +60,8 @@ enum Compare {
     /// nearest point, at most 0.4 of a pixel away, and it has at most half
     /// the samples (`include/path_coverage.wgsl`).
     Tiles,
-    /// The interior only: an image quad's edge takes the sample mask's
-    /// coverage in a four-sample pass.
+    /// The interior only, of a glyph: its outermost pixels may differ where the pass has four
+    /// samples.
     Interior,
 }
 
@@ -158,12 +158,12 @@ fn draw_kind(painter: &mut FramePainter, kind: &DrawRun) -> (&'static str, Compa
                 .flat_map(|i| [(i * 16) as u8, 96, 255 - (i as u8), 255])
                 .collect::<Vec<u8>>();
             painter.draw_image(&Image::from_rgba8(16, 16, texels), area, BlendMode::SrcOver);
-            ("cached_image", Compare::Interior)
+            ("cached_image", Compare::Whole)
         }
         DrawRun::ExternalImage(_) => {
             register_external(painter);
             painter.draw_texture(EXTERNAL, area, None, FilterQuality::None, 1.0);
-            ("external_image", Compare::Interior)
+            ("external_image", Compare::Whole)
         }
         // Its pass has one sample, so a path beside it takes another.
         DrawRun::ShaderFill(_) => {

@@ -1,4 +1,4 @@
-// Cropped replay keeps image alpha separate from clip coverage.
+// Cropped replay keeps image alpha apart from the coverage of its sides and its clip.
 struct ImageIsolationMapping {
     origin: vec2<f32>,
     extent: vec2<f32>,
@@ -22,7 +22,7 @@ struct ImageIsolationOutput {
 fn fs_main(in: VertexOutput) -> ImageIsolationOutput {
     var output: ImageIsolationOutput;
     output.source = sampledImage(in);
-    output.coverage = clipAlphaFromTable(in.position.xy + image_isolation.origin, in.world_pos, in.clip_id, in.clip_place);
+    output.coverage = imageCoverage(in, in.position.xy + image_isolation.origin);
     output.source *= output.coverage;
     return output;
 }

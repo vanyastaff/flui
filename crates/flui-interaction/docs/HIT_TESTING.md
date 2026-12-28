@@ -170,9 +170,8 @@ child was moved into the child's own frame.**
 - Sliver→sliver, ordinary path: the position is converted from the parent's
   main-axis coordinates into the child's via
   `sliver_hit_position_minus_paint_offset`, so it pushes.
-- Sliver→sliver, override path: an override caller (the sole supplier today
-  is `RenderSliverOffstage::hit_test`, a transparent passthrough) already
-  hands back a sliver-local position and never repositions its child, so
+- Sliver→sliver, override path: a sliver that names the position itself, by
+  `HitTestContext::hit_test_child`, hands back a sliver-local one for a child it never repositioned, so
   nothing is pushed — asserted by a `debug_assert!` on the child's committed
   offset being `Offset::ZERO`, so a future supplier with a nonzero offset
   fails loudly instead of silently delivering a wrong position.

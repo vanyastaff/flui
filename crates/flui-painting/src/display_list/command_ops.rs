@@ -263,6 +263,7 @@ impl DrawOp {
             | Self::BoxShadow { .. }
             | Self::Arc { .. }
             | Self::DRRect { .. }
+            | Self::Border { .. }
             | Self::Points { .. }
             | Self::Vertices { .. }
             | Self::Color { .. }
@@ -303,6 +304,7 @@ impl DrawOp {
             | Self::BoxShadow { .. }
             | Self::Arc { .. }
             | Self::DRRect { .. }
+            | Self::Border { .. }
             | Self::Points { .. }
             | Self::Vertices { .. }
             | Self::Color { .. }
@@ -406,6 +408,7 @@ impl DrawOp {
                 )),
                 paint,
             ),
+            DrawOp::Border { band } => bounded(resolve(payloads, *band).outer.bounding_rect()),
             DrawOp::Circle {
                 center,
                 radius,
@@ -572,6 +575,7 @@ impl DrawOp {
                 let outset = paint.effective_stroke_width() * 0.5;
                 Some(ring_outline(resolve(payloads, *rrects), paint).expand(outset))
             }
+            DrawOp::Border { band } => Some(resolve(payloads, *band).outer.bounding_rect()),
             DrawOp::Circle {
                 center,
                 radius,

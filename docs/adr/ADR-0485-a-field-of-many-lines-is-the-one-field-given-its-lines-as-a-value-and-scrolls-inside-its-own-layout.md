@@ -68,14 +68,16 @@ EditableText::new(controller, focus).lines(FieldLines::many(3..=8))
 
 ### §2. The field scrolls inside its own layout
 
-`RenderEditable` reads a `ScrollPosition` and corrects it in `perform_layout`, by the least that
-shows the caret's line, in the pass that placed the caret. It does so when the caret or the text
-changed, and when a relayout would push a caret out of view that was in it; a caret the user
-scrolled away from stays away. A field that does not take input corrects nothing.
+`RenderEditable` reads a `ScrollPosition`, sideways in a field of one line and down the lines in one
+of many, and corrects it in `perform_layout`, by the least that shows the caret, in the pass that
+placed the caret. It does so when the caret or the text changed, and when a relayout would push a
+caret out of view that was in it; a caret the user or a focused chip (ADR-0452 §11) scrolled away
+from stays away. While a field does not take input, one of many lines corrects nothing, and one of a
+single line shows a caret or a text that changed and corrects nothing at a relayout.
 
-The widget puts a `Scrollable` around the field for the finger, the trackpad and the wheel. That
-scrollable is part of the control: it takes no focus and publishes no scroll node of its own. At its
-end the field leaves the wheel to the scrollable around it.
+The widget puts a `Scrollable` around a field of many lines for the finger, the trackpad and the
+wheel. That scrollable is part of the control: it takes no focus and publishes no scroll node of its
+own. At its end the field leaves the wheel to the scrollable around it.
 
 Focus that comes from the keyboard or from the program shows the caret. Focus from a press in the
 field moves no text: the finger is on a line, and that line stays under it.
@@ -149,8 +151,8 @@ stays on the line it was pressed in.
 ### 1. A value on the one field
 
 - Good, because a range of lines is what a designer states ("three lines, eight at most").
-- Bad, because the field's render object has two scroll models, sideways for one line and a
-  `ScrollPosition` for many.
+- Bad, because the field's render object scrolls along two axes, sideways for one line and down the
+  lines for many, though by one `ScrollPosition`.
 
 ### 2. A second widget
 

@@ -144,8 +144,12 @@ mod editable_text_lines;
 )]
 #[path = "editable_text_platform_selection.rs"]
 mod editable_text_platform_selection;
+#[path = "editing_value.rs"]
+mod editing_value;
 #[path = "equal_views.rs"]
 mod equal_views;
+#[path = "field_chips.rs"]
+mod field_chips;
 #[path = "filtered.rs"]
 mod filtered;
 #[path = "first_click.rs"]
