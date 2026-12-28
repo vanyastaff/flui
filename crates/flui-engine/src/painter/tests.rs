@@ -50,6 +50,7 @@ mod textured_vertices;
 mod thin_early_z;
 mod vertex_alpha;
 mod vertex_shaders;
+mod whole_paint;
 
 static SHARED_TEST_DEVICE: std::sync::OnceLock<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> =
     std::sync::OnceLock::new();
