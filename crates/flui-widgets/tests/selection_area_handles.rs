@@ -22,9 +22,9 @@
 //!   `an_end_inside_a_new_cluster_sits_where_the_highlight_ends`,
 //!   `a_long_press_extends_by_words_as_the_touch_moves`: a release carries no position
 //!   of its own, so a move before it is an event the harness's release does not send)
-//!   and the second also reads the layers' own transforms (`Frame::layers` names the
-//!   kinds only), the third the paragraph's inspected `start_handle` and `end_handle`
-//!   fields;
+//!   and the second also reads where the leaders stand (`Frame::layers` names the
+//!   kinds only), the third the paragraph's inspected `leaders`
+//!   field;
 //! - `shown_handles_follow_a_relayout_without_a_build` reads whether the scheduler has
 //!   a frame requested after a steady layout, which `Settled` does not read.
 
@@ -1268,12 +1268,11 @@ impl HarnessScene {
 }
 
 /// Whether `paragraph` reports a link for both selection handles, read from its typed
-/// `start_handle` / `end_handle` fields.
+/// `leaders` field.
 fn publishes_both_handles(laid: &LaidOut, paragraph: flui_foundation::RenderId) -> bool {
     let node = laid.render_node(paragraph);
-    ["start_handle", "end_handle"].into_iter().all(|name| {
-        node.field(name)
-            .is_some_and(|field| field.value != flui_foundation::inspect::OwnedValue::None)
+    node.field("leaders").is_some_and(|field| {
+        matches!(&field.value, flui_foundation::inspect::OwnedValue::Seq(links) if links.len() == 2)
     })
 }
 
@@ -1451,12 +1450,17 @@ pub(crate) fn an_end_inside_a_new_cluster_sits_where_the_highlight_ends() {
     scene.laid.pump_widget(WidgetsApp::new(area(NEW, &heard)));
     scene.settle();
     let (floor, cluster) = (width_of("a"), width_of("ae\u{301}"));
-    let leaders: Vec<f64> = scene
-        .laid
-        .transform_layer_matrices()
+    let tree = scene.laid.layer_tree().expect("the texts are painted");
+    let leaders: Vec<f64> = tree
         .iter()
-        .map(|matrix| matrix.m[12])
+        .filter_map(|(_, node)| match node.layer() {
+            flui_layer::Layer::Leader(leader) => Some(leader.offset().dx),
+            _ => None,
+        })
         .collect();
+    // The selection starts the line, so its first leader stands where the text does.
+    let text = leaders.iter().copied().fold(f64::INFINITY, f64::min);
+    let leaders: Vec<f64> = leaders.iter().map(|x| x - text).collect();
     assert!(
         leaders.iter().any(|x| (x - floor).abs() < 0.5)
             && !leaders

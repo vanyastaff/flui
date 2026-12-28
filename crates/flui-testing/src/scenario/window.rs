@@ -2,6 +2,7 @@
 //! [`Tester`](super::Tester) mounts its view in.
 
 use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets};
+use flui_platform::popup::PopupArea;
 use flui_platform::{InvalidInsets, SoftKeyboard, TargetPlatform, WindowInsets};
 use flui_protocol::geometry::LogicalInsets;
 use flui_protocol::session::Placement;
@@ -219,6 +220,8 @@ pub struct TestWindow {
     pub(crate) declarations: OpenDeclarations,
     /// The URL the platform launched it with ([`TestWindow::launched_with`]).
     pub(crate) launch_url: Option<String>,
+    /// Where the window's popups go ([`TestWindow::popups`]).
+    popups: Option<PopupArea>,
 }
 
 impl std::fmt::Debug for TestWindow {
@@ -234,6 +237,7 @@ impl std::fmt::Debug for TestWindow {
             .field("close_request_handler", &self.close_request_handler)
             .field("declarations", &self.declarations)
             .field("launch_url", &self.launch_url)
+            .field("popups", &self.popups)
             .finish()
     }
 }
@@ -263,6 +267,7 @@ impl TestWindow {
             close_request_handler: None,
             declarations: OpenDeclarations::new(),
             launch_url: None,
+            popups: None,
         }
     }
 
@@ -283,6 +288,9 @@ impl TestWindow {
         }
         if let Some(handler) = self.close_request_handler.clone() {
             headless = headless.with_close_request_handler(handler);
+        }
+        if let Some(area) = self.popups.clone() {
+            headless = headless.with_popups(area);
         }
         headless
     }
@@ -319,6 +327,16 @@ impl TestWindow {
     #[must_use]
     pub fn launched_with(mut self, url: impl Into<String>) -> Self {
         self.launch_url = Some(url.into());
+        self
+    }
+
+    /// Open the window where the window system shows popups on surfaces of their own, within
+    /// `area` around it: a menu near the edge opens past it (ADR-0536).
+    /// [`TestPlatform::popups`](super::TestPlatform::popups) is what it shows. Without this a
+    /// popup stays inside its window.
+    #[must_use]
+    pub fn popups(mut self, area: PopupArea) -> Self {
+        self.popups = Some(area);
         self
     }
 

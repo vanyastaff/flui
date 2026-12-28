@@ -1597,7 +1597,8 @@ that window's events only; one naming another window, or `app.reloaded`, is `inv
 is one with no filter. A lease holds 16 subscriptions and a window 64 (`TooManySubscriptions`,
 `busy`, retry `soon`). Only events after the registration are delivered, never a replay.
 `input.entry_added` comes from the input journal (above), and `window.announcement_added` from the
-announcement journal, after the frame that sent the message. A filter for `window.opened`, which
+announcement journal, after the frame that sent the message; `window.dialog_opened` and
+`window.dialog_closed` from the open question, after the turn that changed it. A filter for `window.opened`, which
 nothing emits, is `not_supported`, and for an event sent unasked `invalid_argument`; a wait whose condition
 names either is refused the same. Pinned by `src/ui_runtime/tests/agent_events.rs` and `a_subscription_is_one_hold_of_one_lease` (`src/ui_runtime/tests/lease_table.rs`). `app.reloaded` is no
 window's: a conversation subscribes to it on a cursor of its own, which holds nothing in a window,
@@ -1738,6 +1739,18 @@ loop; the conversation over it is `agent::Service`'s (ADR-0288), which `flui-app
 (ADR-0239) drives over its endpoint. Pinned by
 `an_agent_for_a_closed_presentation_answers_gone`, `dev_agent_host_contains_its_hook` and
 `flui-app`'s `the_driver_agent_contains_every_failure`.
+
+### A window under a dialog is asked, not pressed
+
+**Rule.** The question a window asks a person (`flui_platform::capability::questions`) is owned by the
+capability that shows the dialog; the agent side reads it there through `UiRuntime::asks` and keeps no copy.
+`AgentDialogs` installs itself as the slot's `Client` when the first agent window is vended, and answers "does the
+client take this window's questions" from the lease table (`DriverHolds::dialogs`), so there is no second flag.
+While one is open, a row that changes the application is refused in the dispatch by its
+`Serve::UNDER_A_DIALOG`, and the acts held for a target or a turn are ended at the next boundary. A lease's end
+clears the hold and has the question shown by the system in the same owner turn, unless a reply sent before
+it has not had its turn (ADR-0558 §1). Pinned by
+`flui-system/tests/dialogs_driven.rs` and `tests/contracts/agent_row_holds.rs` (ADR-0558).
 
 ### The development agent host lives in the runtime
 

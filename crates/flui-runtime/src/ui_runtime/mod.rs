@@ -110,6 +110,7 @@ const MAX_NOT_SHOWN_RETRIES: u32 = 128;
 
 mod agent;
 mod agent_audit;
+mod agent_dialog;
 mod agent_environment;
 mod agent_events;
 mod agent_gesture;
@@ -325,6 +326,9 @@ pub struct UiRuntime {
     /// The development agent's owner side, once [`Self::dev_agent_window`] vended a window here:
     /// until then nothing of the agent's exists to serve (ADR-0402).
     agent_side: Cell<Option<&'static dyn agent_side::AgentSide>>,
+    /// The agent's side of the questions windows ask a person (ADR-0558), once
+    /// [`Self::dev_agent_window`] vended a window here.
+    agent_dialogs: std::cell::OnceCell<std::rc::Rc<agent_dialog::AgentDialogs>>,
     /// Whether the host answers settledness after each of its turns
     /// ([`RuntimeHostServices::composes_host_half`]); fixed at construction, so no order of
     /// events answers a settled wait from the runtime's half on a host that composes one.

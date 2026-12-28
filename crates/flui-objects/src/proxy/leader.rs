@@ -3,7 +3,7 @@
 //! can position themselves relative to.
 
 use flui_foundation::inspect::{Fields, Inspect};
-use flui_layer::LayerLink;
+use flui_layer::{LayerLink, LeaderLayer};
 use flui_rendering::context::PaintContext;
 use flui_rendering::layout::{Hooks, Render, RenderConfig, Through};
 
@@ -44,8 +44,7 @@ impl Render for RenderLeaderLayer {
 
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.paint(|shown, ctx| {
         ctx.with_leader(
-            shown.node.link,
-            shown.size,
+            LeaderLayer::new(shown.node.link, shown.size),
             PaintContext::paint_children_in_order,
         );
     });

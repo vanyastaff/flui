@@ -16,11 +16,16 @@
 //!
 //! [`TextMatch`]: flui_protocol::locator::TextMatch
 
+use flui_protocol::dialog::DialogAnswer;
 use flui_protocol::input::gestures::chord_keys;
 use flui_protocol::input_recording::REDACTED;
-use serde_json::{Map, Value};
+use flui_protocol::method::{self, Method as _};
+use serde::Deserialize as _;
+use serde_json::{Map, Value, json};
 
-use super::handles::{Place, WireSchema, WireString};
+use crate::error::Error;
+
+use super::handles::{Place, WireSchema, WireString, kind_of};
 
 /// The fields whose strings a trace redacts: the names, values, descriptions and titles the app
 /// shows, the text typed into it (a key's character, an input method's commit, as ADR-0215 §5
@@ -30,8 +35,10 @@ use super::handles::{Place, WireSchema, WireString};
 /// a reload report names, the element path a log entry names (it holds the keys the author
 /// gave, which can quote the app's data), what an audit found and why it could not judge (they quote
 /// the text on screen), and the lines a process wrote to its standard error,
-/// which can quote anything the app held.
+/// which can quote anything the app held, and what a dialog says and is answered with: its labels, its
+/// folder, the names and paths of files.
 pub const TEXT_FIELDS: &[&str] = &[
+    "accept_label",
     "body",
     "candidates",
     "character",
@@ -40,15 +47,19 @@ pub const TEXT_FIELDS: &[&str] = &[
     "covered_by",
     "description",
     "detail",
+    "directory",
     "file",
+    "file_names",
     "item",
     "label",
     "message",
     "name",
     "outline",
     "path",
+    "paths",
     "reason",
     "stderr",
+    "suggested_name",
     "text",
     "title",
     "token",
@@ -157,6 +168,68 @@ pub(crate) fn params(schema: &WireSchema, method: &str, value: &mut Value) {
     }
     let walk = Walk { selectors: true };
     walk.over(value, place.as_ref(), Field::Plain);
+}
+
+/// Put the length and the SHA-256 of each file `params` of a call to `method` hold in the place of its
+/// bytes, whether or not the trace keeps text: a file someone gave an application is theirs, and a
+/// trace is read by others (ADR-0558 §4). The answer is written in the protocol's own form. What does
+/// not read as one may hold a file anywhere, and none of it is kept.
+pub(crate) fn leave_out_files(method: &str, params: &mut Value) {
+    if method != method::DialogAnswer::NAME {
+        return;
+    }
+    let Some(fields) = params.as_object_mut() else {
+        *params = mark();
+        return;
+    };
+    for (name, value) in fields {
+        let is_handle = || value.as_str().is_some_and(|text| kind_of(text).is_some());
+        match name.as_str() {
+            "window" | "dialog" if is_handle() => {}
+            "answer" => *value = without_files(value),
+            _ => *value = mark(),
+        }
+    }
+}
+
+/// `answer` with the digest of each file in the place of its bytes.
+fn without_files(answer: &Value) -> Value {
+    let read = DialogAnswer::deserialize(answer).and_then(|read| {
+        let written = serde_json::to_value(&read)?;
+        Ok((read, written))
+    });
+    let Ok((read, mut written)) = read else {
+        return mark();
+    };
+    let (given, at) = match &read {
+        DialogAnswer::Files(files) => (files, "/files"),
+        DialogAnswer::Folder(folder) => (&folder.files, "/folder/files"),
+        _ => return written,
+    };
+    let places = written.pointer_mut(at).and_then(Value::as_array_mut);
+    for (place, file) in places.into_iter().flatten().zip(given) {
+        place["contents"] = json!({
+            "bytes": file.contents.len(),
+            "sha256": super::writer::sha256_hex(file.contents.as_slice()),
+        });
+    }
+    written
+}
+
+/// Whether `error`, answered to a call to `method`, may quote a file the call held: an application says
+/// what it could not read of an answer in the answer's own words.
+pub(crate) fn may_quote_a_file(method: &str, error: &Error) -> bool {
+    method == method::DialogAnswer::NAME && matches!(error, Error::InvalidArgument { .. })
+}
+
+/// Whether [`leave_out_files`] took a file from `params`, which nothing can send again.
+pub(crate) fn lacks_a_file(method: &str, params: &Value) -> bool {
+    let files = |at: &str| params.pointer(at).and_then(Value::as_array);
+    method == method::DialogAnswer::NAME
+        && (holds_redaction(params)
+            || (files("/answer/files").into_iter())
+                .chain(files("/answer/folder/files"))
+                .any(|files| !files.is_empty()))
 }
 
 /// Whether `value` holds the redaction mark anywhere: text a trace replaced.

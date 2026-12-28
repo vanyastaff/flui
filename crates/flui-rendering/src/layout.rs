@@ -45,6 +45,8 @@ mod watched;
 
 pub use anchor::SubtreeAnchor;
 pub use children::{Children, Through};
+#[doc(hidden)]
+pub use config::OptionalPart;
 pub use config::RenderConfig;
 pub use hit::{Hit, Targets};
 pub use hooks::{Boundary, Hooks, Line, Shown};

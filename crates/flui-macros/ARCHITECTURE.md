@@ -267,7 +267,9 @@ in `flui-foundation`.
 
 `#[derive(RenderConfig)]` (ADR-0521 §6) refuses a field without `#[affects(..)]`: a setter that
 forgets its mark shows as a stale frame, and an attribute left out shows at the build. It is the one
-way the trait is implemented, so the fields and their marks stand in one place.
+way the trait is implemented, so the fields and their marks stand in one place. A field that is a
+configuration itself is a `part`, which goes on to its own `update`; one in an `Option` is refused until
+it says what its arrival and departure mark (`a_part_that_may_be_absent_says_what_its_presence_marks`).
 
 It also refuses a field whose type names a cell, a lock or an atomic, since a write through one
 changes the configuration with nothing marked. The check reads the type as written, inside a generic

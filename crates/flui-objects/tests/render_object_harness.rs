@@ -236,6 +236,8 @@ mod sliver_testing;
 mod sticky_rows;
 #[path = "harness/tap_region.rs"]
 mod tap_region;
+#[path = "harness/text_leaders.rs"]
+mod text_leaders;
 #[path = "harness/toolbar_pages.rs"]
 mod toolbar_pages;
 #[path = "harness/transform_motion.rs"]
@@ -1537,6 +1539,11 @@ fn harness_listener_passes_layout_through_and_attaches_handler() {
     );
 }
 
+/// A control hit all over its box, with its pointer part alone.
+fn interactive() -> RenderInteractive {
+    RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque))
+}
+
 /// One hit entry of a `RenderInteractive` answers both dispatch paths: the
 /// pointer target for contacts and the mouse target for tracking.
 fn harness_interactive_carries_its_pointer_and_mouse_targets_on_one_entry() {
@@ -1562,12 +1569,9 @@ fn harness_interactive_carries_its_pointer_and_mouse_targets_on_one_entry() {
     });
 
     let mouse = RenderMouseRegion::new().with_target(Some(mouse_target));
-    let mut interactive = RenderInteractive::new(
-        RenderListener::new(HitTestBehavior::Opaque)
-            .with_targets(Targets::NONE.with_pointer(Some(pointer_target.clone()))),
-    );
-    interactive.set_mouse(Some(mouse));
-
+    let pointer = RenderListener::new(HitTestBehavior::Opaque)
+        .with_targets(Targets::NONE.with_pointer(Some(pointer_target.clone())));
+    let interactive = Mounted::new(RenderInteractive::new(pointer).with_mouse(Some(mouse)));
     // The child fills a quarter of the box; an opaque control is hit over
     // all of it.
     let run = RenderTester::mount(
@@ -1628,8 +1632,10 @@ fn harness_interactive_behavior_decides_the_hit_outside_its_child() {
             box_node(RenderStack::new())
                 .child(box_node(RenderColoredBox::red(80.0, 80.0)).label("behind"))
                 .child(
-                    box_node(RenderInteractive::new(RenderListener::new(behavior)))
-                        .label("interactive"),
+                    box_node(Mounted::new(RenderInteractive::new(RenderListener::new(
+                        behavior,
+                    ))))
+                    .label("interactive"),
                 ),
         )
         .with_constraints(loose(200.0))
@@ -1655,24 +1661,25 @@ fn harness_interactive_describes_one_semantics_configuration() {
     configuration.set_role(SemanticsRole::Button);
     configuration.set_enabled(Some(true));
 
-    let mut interactive = RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque));
-    let mut named = |container| {
-        interactive.set_semantics(Some(
+    let named = |container| {
+        RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque)).with_semantics(Some(
             RenderSemanticsAnnotations::from_configuration(configuration.clone())
                 .with_container(container),
         ))
     };
-    assert_eq!(named(true), flui_rendering::RenderUpdateImpact::SEMANTICS);
+    let mut control = Mounted::new(interactive());
+    let mut update = |container| control.update(&mut named(container));
+    assert_eq!(update(true), flui_rendering::RenderUpdateImpact::SEMANTICS);
     assert_eq!(
-        named(false),
+        update(false),
         flui_rendering::RenderUpdateImpact::SEMANTICS,
         "the part is configured as the object it is",
     );
-    assert_eq!(named(false), flui_rendering::RenderUpdateImpact::NONE);
-    assert_eq!(named(true), flui_rendering::RenderUpdateImpact::SEMANTICS);
+    assert_eq!(update(false), flui_rendering::RenderUpdateImpact::NONE);
+    assert_eq!(update(true), flui_rendering::RenderUpdateImpact::SEMANTICS);
 
     let run = RenderTester::mount(
-        box_node(interactive)
+        box_node(control)
             .label("interactive")
             .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0)))),
     )
@@ -1695,12 +1702,8 @@ fn harness_interactive_describes_one_semantics_configuration() {
         .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0))))
     };
     let trees = [
-        box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
-            box_node(RenderInteractive::new(RenderListener::new(
-                HitTestBehavior::Opaque,
-            )))
-            .child(labelled_child()),
-        ),
+        box_node(RenderAlign::new(Alignment::TOP_LEFT))
+            .child(box_node(Mounted::new(interactive())).child(labelled_child())),
         box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(labelled_child()),
     ]
     .map(|tree| {
@@ -1722,19 +1725,17 @@ fn harness_interactive_describes_one_semantics_configuration() {
 fn harness_interactive_listens_for_the_part_it_has() {
     let changed = ChangeNotifier::new();
     let mut run = RenderTester::mount(
-        box_node(RenderInteractive::new(RenderListener::new(
-            HitTestBehavior::Opaque,
-        )))
-        .label("interactive")
-        .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0)))),
+        box_node(Mounted::new(interactive()))
+            .label("interactive")
+            .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0)))),
     )
     .with_constraints(loose(200.0))
     .with_semantics_enabled()
     .run_frame();
     let node = run.id("interactive");
     let mut marks_with = |part: Option<RenderSemanticsAnnotations>| {
-        update_render_object::<RenderInteractive>(run.owner_mut(), node, |interactive| {
-            interactive.set_semantics(part)
+        update_render_object::<Mounted<RenderInteractive>>(run.owner_mut(), node, |shown| {
+            shown.update(&mut interactive().with_semantics(part))
         });
         run.pump();
         assert!(!run.owner().has_dirty_nodes(), "at rest");
@@ -1756,8 +1757,7 @@ fn harness_interactive_listens_for_the_part_it_has() {
 /// The ring is the last thing painted, inside the box, and only while shown.
 fn harness_interactive_paints_the_focus_ring_over_its_child() {
     let commands = |ring: Option<FocusRingStyle>| {
-        let mut interactive = RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque));
-        let _ = interactive.set_focus_ring(ring);
+        let interactive = Mounted::new(interactive().with_focus_ring(ring));
         let run = RenderTester::mount(
             box_node(interactive).child(box_node(RenderColoredBox::blue(40.0, 40.0))),
         )
@@ -1773,15 +1773,11 @@ fn harness_interactive_paints_the_focus_ring_over_its_child() {
         "the child paints first, then the inner band and the outer band over its outer part"
     );
 
-    let mut interactive = RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque));
-    assert_eq!(
-        interactive.set_focus_ring(Some(FocusRingStyle::BUILT_IN)),
-        flui_rendering::RenderUpdateImpact::PAINT,
-    );
-    assert_eq!(
-        interactive.set_focus_ring(Some(FocusRingStyle::BUILT_IN)),
-        flui_rendering::RenderUpdateImpact::NONE,
-    );
+    let mut shown = Mounted::new(interactive());
+    let mut ringed =
+        || shown.update(&mut interactive().with_focus_ring(Some(FocusRingStyle::BUILT_IN)));
+    assert_eq!(ringed(), flui_rendering::RenderUpdateImpact::PAINT);
+    assert_eq!(ringed(), flui_rendering::RenderUpdateImpact::NONE);
 }
 
 /// A control that takes presses is cut out of a window's move area while it is shown: not under a
@@ -1801,7 +1797,7 @@ fn harness_interactive_claims_presses_for_the_input_regions() {
                     .child(
                         box_node(Mounted::new(follower))
                             .child(
-                                box_node(RenderInteractive::new(listener))
+                                box_node(Mounted::new(RenderInteractive::new(listener)))
                                     .child(box_node(RenderColoredBox::green(20.0, 20.0))),
                             )
                             .with_stack_parent_data(
@@ -1840,14 +1836,12 @@ fn harness_interactive_preserves_child_baselines() {
                 .with_text_baseline(TextBaseline::Alphabetic),
         )
         .child(
-            box_node(RenderInteractive::new(RenderListener::new(
-                HitTestBehavior::Opaque,
-            )))
-            .label("interactive")
-            .child(box_node(SizedBaselineProbe {
-                box_size: Size::new(100.0, 50.0),
-                alphabetic_offset: Some(40.0),
-            })),
+            box_node(Mounted::new(interactive()))
+                .label("interactive")
+                .child(box_node(SizedBaselineProbe {
+                    box_size: Size::new(100.0, 50.0),
+                    alphabetic_offset: Some(40.0),
+                })),
         )
         .child(
             box_node(SizedBaselineProbe {
@@ -1870,7 +1864,9 @@ fn harness_interactive_preserves_child_baselines() {
 /// `set_anchor` gives it: from its mount on, no longer in an anchor another one
 /// replaced, and in none once it is removed.
 #[track_caller]
-fn publishes_its_identity_while_mounted<T: RenderBox>(
+fn publishes_its_identity_while_mounted<
+    T: flui_rendering::RenderObject<flui_rendering::protocol::BoxProtocol>,
+>(
     mut object: T,
     set_anchor: fn(&mut T, Option<SubtreeAnchor>),
 ) {
@@ -1904,10 +1900,10 @@ fn publishes_its_identity_while_mounted<T: RenderBox>(
 
 /// The control's owner measures it through its anchor.
 fn harness_interactive_publishes_its_identity_into_its_anchor() {
-    publishes_its_identity_while_mounted(
-        RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque)),
-        RenderInteractive::set_anchor,
-    );
+    publishes_its_identity_while_mounted(Mounted::new(interactive()), |shown, anchor| {
+        let impact = shown.update(&mut interactive().with_anchor(anchor));
+        assert_eq!(impact, flui_rendering::RenderUpdateImpact::NONE);
+    });
 }
 
 /// A selection area and a text's links read the glyphs through the paragraph's
@@ -3081,37 +3077,6 @@ fn harness_editable_paints_the_selection_behind_the_glyphs() {
         "the highlight must precede the glyphs it sits behind, got \
          highlight at {highlight} and glyphs at {glyphs}; commands: {commands:#?}"
     );
-}
-
-/// A field publishes the caret under the start link while its selection is
-/// collapsed, and both ends of a selection under their links, as a
-/// paragraph does; without links it pushes no leader.
-///
-/// Red-check: publish both ends whatever the selection (the collapsed
-/// field pushes two leaders).
-fn harness_editable_publishes_its_selection_ends_for_handles() {
-    let leaders = |selection: Option<std::ops::Range<usize>>, links: bool| {
-        let (start, end) = if links {
-            (Some(LayerLink::new()), Some(LayerLink::new()))
-        } else {
-            (None, None)
-        };
-        let mut editable = RenderEditable::new("edit me", TextStyle::default(), TextDirection::Ltr)
-            .with_caret_byte_offset(4)
-            .with_selection(selection);
-        let _ = editable.set_selection_handles(start, end);
-        let run = RenderTester::mount(box_node(editable))
-            .with_constraints(loose(160.0))
-            .run_frame();
-        run.structure()
-            .iter()
-            .filter(|layer| **layer == "Leader")
-            .count()
-    };
-    assert_eq!(leaders(None, true), 1, "the caret alone");
-    assert_eq!(leaders(Some(4..4), true), 1, "a collapsed selection");
-    assert_eq!(leaders(Some(0..4), true), 2, "both ends of a selection");
-    assert_eq!(leaders(Some(0..4), false), 0, "no links, no leaders");
 }
 
 // ------------------------------------------------------------------------
@@ -4352,8 +4317,12 @@ fn harness_container_childless_fills_bounded_and_collapses_unbounded() {
 
 /// A container whose decoration has a border, with a padding of 2, over a 20 by 10 child.
 fn bordered_container() -> TreeNode {
-    let border =
-        flui_painting::styling::Border::all(BorderSide::new(Color::BLUE, 1.0, BorderStyle::Solid));
+    container_with_side(BorderSide::new(Color::BLUE, 1.0, BorderStyle::Solid))
+}
+
+/// The same container with `side` on each of its sides.
+fn container_with_side(side: BorderSide) -> TreeNode {
+    let border = flui_painting::styling::Border::all(side);
     box_node(
         RenderContainer::new()
             .with_decoration(BoxDecoration::new().set_border(Some(border)))
@@ -4421,6 +4390,15 @@ fn harness_container_insets_its_child_by_its_resolved_border() {
             (width - (child_width + 2.0 * inset)).abs() < 1e-9,
             "ratio {ratio}: the intrinsic width {width} over a child of {child_width}"
         );
+    }
+
+    // Of a border centred on the edge the half inside insets the child, of one around none.
+    for (align, inset) in [(0.5, 4.0), (1.0, 2.0)] {
+        let side = BorderSide::new(Color::BLUE, 4.0, BorderStyle::Solid).with_stroke_align(align);
+        let run = RenderTester::mount(container_with_side(side))
+            .with_constraints(loose(200.0))
+            .run_frame();
+        assert_eq!(run.offset(run.id("child")), Offset::new(inset, inset));
     }
 }
 
@@ -4848,8 +4826,7 @@ fn ticking_controller(ms: u64, value: f64) -> AnimationController {
     controller
 }
 
-/// Wraps `controller` in a [`ProxyAnimation<f64>`] — the composed-animation
-/// shape the animated render objects take. `controller` is an
+/// `controller` behind a [`ProxyAnimation<f64>`], whose parent a test can replace. `controller` is an
 /// `Arc`-backed shared handle, so the caller's own clone keeps driving the
 /// SAME underlying state the proxy wraps (`controller.set_value` after this
 /// call is still observed).
@@ -5111,10 +5088,15 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
         "a refused value keeps the last"
     );
     sigma.set_parent(Rc::new(controller));
-    assert_eq!(
-        RenderAnimatedBlur::new(Rc::new(held(f64::NAN))).sigma(),
-        0.0
-    );
+    let unread = RenderTester::mount(
+        box_node(Mounted::new(RenderAnimatedBlur::new(Rc::new(held(
+            f64::NAN,
+        )))))
+        .child(box_node(RenderColoredBox::red(40.0, 30.0))),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    assert_eq!(filters(&unread, start), [blur(0.0)], "none was usable yet");
     let child = run.id("child");
     assert!(run.hit(39.0, 29.0).contains(&child));
     assert!(!run.hit(41.0, 29.0).contains(&child), "the halo is not hit");
@@ -16780,6 +16762,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     sliver_testing,
     sticky_rows,
     tap_region,
+    text_leaders,
     toolbar_pages,
     transform_motion,
     tree_sliver,
@@ -18807,10 +18790,6 @@ fn family_text_and_image() {
                 harness_editable_direction_relays_out_and_describes_again,
             ),
             (
-                "editable_publishes_its_selection_ends_for_handles",
-                harness_editable_publishes_its_selection_ends_for_handles,
-            ),
-            (
                 "editable_composing_underline_is_the_span_underline_of_its_bytes",
                 harness_editable_composing_underline_is_the_span_underline_of_its_bytes,
             ),
@@ -20700,6 +20679,47 @@ fn family_paragraph_overflow() {
 }
 
 #[test]
+fn family_text_leaders() {
+    run_family(
+        "text_leaders",
+        &[
+            (
+                "paragraph_publishes_a_range_with_its_parts",
+                text_leaders::harness_paragraph_publishes_a_range_with_its_parts,
+            ),
+            (
+                "paragraph_ends_a_range_by_the_direction_of_its_runs",
+                text_leaders::harness_paragraph_ends_a_range_by_the_direction_of_its_runs,
+            ),
+            (
+                "paragraph_places_a_range_on_its_graphemes",
+                text_leaders::harness_paragraph_places_a_range_on_its_graphemes,
+            ),
+            (
+                "paragraph_publishes_what_its_box_shows_of_a_range",
+                text_leaders::harness_paragraph_publishes_what_its_box_shows_of_a_range,
+            ),
+            (
+                "paragraph_places_a_range_whatever_stands_beside_it",
+                text_leaders::harness_paragraph_places_a_range_whatever_stands_beside_it,
+            ),
+            (
+                "paragraph_keeps_the_parts_a_layout_leaves_equal",
+                text_leaders::harness_paragraph_keeps_the_parts_a_layout_leaves_equal,
+            ),
+            (
+                "editable_moves_its_places_with_its_scroll",
+                text_leaders::harness_editable_moves_its_places_with_its_scroll,
+            ),
+            (
+                "text_measures_its_places_once_per_layout",
+                text_leaders::harness_text_measures_its_places_once_per_layout,
+            ),
+        ],
+    );
+}
+
+#[test]
 fn family_wrap_overflow() {
     run_family(
         "wrap_overflow",
@@ -21506,7 +21526,19 @@ fn render_paragraph_selection_and_handles_repaint_without_plain_text_allocations
     let mut paragraph =
         RenderParagraph::new(TextSpan::new(text), TextDirection::Ltr).with_wrap(false);
     let _ = paragraph.set_selection_color(Color::BLUE);
-    let _ = paragraph.set_selection_handles(Some(LayerLink::new()), Some(LayerLink::new()));
+    let links = [LayerLink::new(), LayerLink::new()];
+    let select = |p: &mut RenderParagraph, range: Option<std::ops::Range<usize>>| {
+        let leaders = range.clone().map(|range| {
+            use flui_painting::typography::TextPosition;
+            let ends = [
+                TextPosition::downstream(range.start),
+                TextPosition::upstream(range.end),
+            ];
+            let caret = |end: usize| TextLeader::new(links[end], AnchoredText::Caret(ends[end]));
+            [caret(0), caret(1)]
+        });
+        p.set_leaders(leaders.as_ref().map_or(&[], |both| both.as_slice())) | p.set_selection(range)
+    };
     let mut run = RenderTester::mount(box_node(paragraph).label("para"))
         .with_constraints(BoxConstraints::new(0.0, 200_000.0, 0.0, 200.0))
         .run_frame();
@@ -21516,27 +21548,27 @@ fn render_paragraph_selection_and_handles_repaint_without_plain_text_allocations
         flui_rendering::testing::update_render_object::<RenderParagraph>(
             run.owner_mut(),
             para,
-            |p| p.set_selection(range),
+            |p| select(p, range),
         );
         run.pump();
     }
 
     let before_plain = HeapCounts::now();
     flui_rendering::testing::update_render_object::<RenderParagraph>(run.owner_mut(), para, |p| {
-        let _ = p.set_selection(None);
+        let _ = select(p, None);
         flui_rendering::RenderUpdateImpact::PAINT
     });
     run.pump();
     let without_selection = HeapCounts::now().since(before_plain);
 
     flui_rendering::testing::update_render_object::<RenderParagraph>(run.owner_mut(), para, |p| {
-        p.set_selection(Some(1..6))
+        select(p, Some(1..6))
     });
     run.pump();
 
     let before_selected = HeapCounts::now();
     flui_rendering::testing::update_render_object::<RenderParagraph>(run.owner_mut(), para, |p| {
-        p.set_selection(Some(2..7))
+        select(p, Some(2..7))
     });
     run.pump();
     let with_selection = HeapCounts::now().since(before_selected);
@@ -21564,7 +21596,7 @@ fn a_paragraph_without_links_or_a_selection_keeps_nothing_for_them() {
             | paragraph.set_selectable(None)
             | paragraph.set_selection(None)
             | paragraph.set_selection_color(paragraph.selection_color())
-            | paragraph.set_selection_handles(None, None)
+            | paragraph.set_leaders(&[])
     });
     assert_eq!(heap.allocations, 0);
     assert_eq!(impact, flui_rendering::RenderUpdateImpact::NONE);
