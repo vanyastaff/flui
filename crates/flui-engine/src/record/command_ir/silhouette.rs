@@ -10,14 +10,15 @@ use crate::{
 /// What a [`PathShadowOp`](super::PathShadowOp) rasterises into its mask.
 #[derive(Clone)]
 pub(crate) enum Silhouette {
-    /// The tiles the path cache keeps: a texel at the edge holds the share of it the path covers.
+    /// The tiles the path cache keeps: a texel at the edge holds the share of it the path covers,
+    /// or all or nothing for a paint without anti-aliasing.
     Tiles {
         slot: EntryId,
         generation: Generation,
         place: TilePlacement,
     },
-    /// Triangles in device pixels of the root attachment, for a path the tiles refuse or a paint
-    /// without anti-aliasing: a texel holds all or nothing.
+    /// Triangles in device pixels of the root attachment, for a path the tiles refuse: a texel
+    /// holds all or nothing.
     Triangles {
         vertices: BudgetVec<Vertex>,
         /// 0-based triangle indices into `vertices`.

@@ -375,10 +375,10 @@ box they fill is fitted.
 |---|---|
 | A rectangle, circle, oval, rounded rectangle or superellipse, and the path made as one | an analytic instance: one draw at one sample ([ADR-0427]) |
 | A ring or a solid stroke whose corners are analytic | an instance that measures both edges |
-| Any other fill of a path, whatever shades it | tiles of its contour, covered by area at one sample ([ADR-0512], [ADR-0555]) |
+| Any other fill of a path, whatever shades it | tiles of its contour, covered by area at one sample, or by whole pixels where the paint asks for no anti-aliasing ([ADR-0512], [ADR-0555]) |
 | Any other stroke | the tiles of its outline ([ADR-0520]) |
 | The solid and gradient fills of a frame whose tiles would cost more than a four-sample pass | triangles, cached on the GPU ([ADR-0466], [ADR-0515]) |
-| An aliased paint, a blend tiles have no key for | triangles in a four-sample pass, bounded to its edges where that is cheaper ([ADR-0454], [ADR-0481], [ADR-0482]) |
+| A blend tiles have no key for | triangles in a four-sample pass, bounded to its edges where that is cheaper ([ADR-0454], [ADR-0481], [ADR-0482]) |
 | A path in an image or a program that no tiles draw | triangles at one sample ([ADR-0524]) |
 | A drop shadow | an analytic instance, or a mask of the path's tiles blurred by the graph ([ADR-0428]) |
 

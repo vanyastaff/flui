@@ -235,7 +235,7 @@ impl DrawBatcher {
     /// Casts the silhouette of `path`, a fill or a stroke drawn with `paint`, blurred as `style`:
     /// seals the current segment and pushes a [`DrawItem::PathShadow`]. The silhouette is the
     /// tiles of the path, or its triangles, on the frame's budget and in the pool's recycled
-    /// buffers, where the tiles refuse it or `paint` asks for no anti-aliasing.
+    /// buffers, where the tiles refuse it.
     fn cast_silhouette(
         &mut self,
         target: &mut RecordTarget<'_>,
@@ -244,11 +244,7 @@ impl DrawBatcher {
         paint: &Paint,
         style: PathShadowStyle,
     ) {
-        let tiled = if paint.anti_alias {
-            self.tiled_silhouette(state, path, paint, style.blur)
-        } else {
-            None
-        };
+        let tiled = self.tiled_silhouette(state, path, paint, style.blur);
         let (silhouette, device_bounds) = if let Some(tiled) = tiled {
             target.seal();
             tiled
@@ -1005,11 +1001,11 @@ impl DrawBatcher {
     /// # Branch ordering (must be preserved for byte-identical output)
     ///
     /// 1. Prime the tessellator flatten-tolerance from the current CTM scale.
-    /// 2. An anti-aliased path in a colour or a gradient, in a mode [`PipelineKey::for_tiles`] has a
-    ///    key for, whose paint does not share its edges, is an instance of
+    /// 2. A path in a colour or a gradient, in a mode [`PipelineKey::for_tiles`] has a
+    ///    key for, whose paint does not share smooth edges, is an instance of
     ///    its tiles (`draw_as_tiles`, ADR-0512, ADR-0520). What the tiles
     ///    refuse goes on.
-    /// 3. An anti-aliased path in an image or a program, whose paint does not share its edges, is
+    /// 3. A path in an image or a program, whose paint does not share smooth edges, is
     ///    a fill over its tiles in every mode (`shade_tiles`, ADR-0555). What the tiles refuse
     ///    goes on.
     /// 4. **Cache hit**: reconstruct `Vertex`s from UNTRANSFORMED cached
