@@ -582,9 +582,7 @@ fn a_content_a_lock_was_last_to_hold_goes_when_the_lock_is_released() {
         let chip = Chip::dropping(0, move || {
             let store = asked.borrow().clone().expect("the field is mounted");
             answer.set(Some(store.read_now(|_| ()).is_ok()));
-            if !std::thread::panicking() {
-                panic!("the content's drop failed");
-            }
+            assert!(std::thread::panicking(), "the content's drop failed");
         });
         controller.insert_placeholder(chip).expect("an id is left");
         let mut field = Field::of(controller.clone());
