@@ -243,7 +243,7 @@ that sampled it ([ADR-0444]).
 
 **Pipelines.** Every pipeline is created by `PipelineDevice` and found in the device's table. The warm-up
 builds what a slot's frames can ask for on threads of its own, or in budgeted calls where there are none
-([ADR-0456], [ADR-0513]). What an earlier run built is kept as the driver's cache on Vulkan and as shader
+([ADR-0456], [ADR-0513]); on an adapter that is the processor, only what a first frame draws with. What an earlier run built is kept as the driver's cache on Vulkan and as shader
 bytecode on Direct3D 12 ([ADR-0519]); a payload is read only under the adapter's key and its digest. Saves
 go through the host's `Storage`, and none waits on disk on the frame path. A pipeline the device refused is not
 kept.

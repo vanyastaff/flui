@@ -7,6 +7,7 @@ use std::rc::Rc;
 use flui_foundation::PressId;
 use flui_foundation::geometry::Bounds;
 use flui_platform::EventTime;
+use flui_platform::input::keyboard::KeyEvent;
 use flui_platform::popup::PopupDismissal;
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
@@ -35,6 +36,7 @@ pub(super) struct HeardPopup {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ServerPress {
     time: xproto::Timestamp,
+    /// The master pointer, or the master keyboard of a key.
     master: XiMaster,
 }
 
@@ -222,6 +224,21 @@ impl State {
         }
     }
 
+    /// `held`, the key of `event`, with its press (`Presses::of_key`), which the server knows by its time.
+    pub(super) fn press_of_key(
+        &mut self,
+        event: &xinput::KeyPressEvent,
+        held: KeyEvent,
+    ) -> KeyEvent {
+        let named = ServerPress {
+            time: event.time,
+            master: XiMaster(event.deviceid),
+        };
+        let by = |press: &ServerPress| press.master == named.master;
+        let minted = || self.pointers.key_pressed();
+        (self.presses).of_key(event.detail, held, named, by, minted)
+    }
+
     /// The master pointer `gone` is no more: the menu it opened, which nothing could take away now,
     /// goes, and no press of it is named again.
     pub(super) fn master_removed(&mut self, gone: xinput::DeviceId) {
@@ -279,14 +296,18 @@ impl X11Input {
         xid: xproto::Window,
         press: ServerPress,
     ) -> Result<(), PopupGrabRefused> {
-        let pointer = press.master.0;
-        let paired = self.connection.xcb().xinput_xi_query_device(pointer).ok();
-        let paired = (paired.and_then(|cookie| cookie.reply().ok())).and_then(|reply| {
-            (reply.infos.into_iter()).find(|info| {
-                info.deviceid == pointer && info.type_ == xinput::DeviceType::MASTER_POINTER
-            })
-        });
-        let keyboard = paired.map(|info| info.attachment).ok_or(PopupGrabRefused)?;
+        // A key is of a keyboard, whose pair is the pointer.
+        let paired = (self.connection.xcb())
+            .xinput_xi_query_device(press.master.0)
+            .ok();
+        let paired = (paired.and_then(|cookie| cookie.reply().ok()))
+            .and_then(|reply| reply.infos.into_iter().next())
+            .ok_or(PopupGrabRefused)?;
+        let (pointer, keyboard) = match paired.type_ {
+            xinput::DeviceType::MASTER_POINTER => (paired.deviceid, paired.attachment),
+            xinput::DeviceType::MASTER_KEYBOARD => (paired.attachment, paired.deviceid),
+            _ => return Err(PopupGrabRefused),
+        };
         let grab = PopupGrab {
             xid,
             pointer,
