@@ -976,7 +976,8 @@ pub(crate) struct RemovedNode {
 }
 
 impl RemovedNode {
-    /// What the render object calls itself; nothing when it was checked out as its node left.
+    /// What the render object calls itself; "render object" when it was checked out as its node
+    /// left.
     pub(crate) fn kind(&self) -> &'static str {
         match &self.object {
             Some(CheckedOutObject::Box(object)) => object.kind(),

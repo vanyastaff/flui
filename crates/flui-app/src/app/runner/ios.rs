@@ -158,6 +158,7 @@ fn drive_owner() {
         }
     });
     first.contain(super::owner_dispatch::serve_unseen_runtimes);
+    first.contain(super::owner_dispatch::serve_freeing);
     first.resume();
 }
 

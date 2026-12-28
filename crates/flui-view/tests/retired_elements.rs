@@ -131,9 +131,13 @@ impl Shown {
 
     /// Frees one element, none of which panics, and answers how many still wait.
     fn free_one(&self) -> usize {
-        self.binding.free_retired(NonZeroUsize::MIN, &mut |_, _| {
+        let freed = self.binding.free_retired(NonZeroUsize::MIN, &mut |_, _| {
             unreachable!("no destructor panics")
-        })
+        });
+        assert_eq!(freed, 1);
+        self.binding
+            .retired_count()
+            .expect("the tree is not borrowed")
     }
 }
 
@@ -174,13 +178,14 @@ fn a_destructor_that_panics_is_told_and_the_rest_is_freed() {
     shown.show(Leaf.boxed());
 
     let mut told = Vec::new();
-    let waiting = shown
+    let freed = shown
         .binding
         .free_retired(NonZeroUsize::MAX, &mut |view, panic| {
             let message = payload_text(panic.payload()).map(str::to_owned);
             told.push((view, message));
         });
-    assert_eq!(waiting, 0);
+    assert_eq!(freed, 3, "the two rows and the leaf");
+    assert_eq!(shown.binding.retired_count(), Some(0));
     assert_eq!(*log.borrow(), ["panics", "child"]);
     let [(view, message)] = &told[..] else {
         panic!("one panic is told: {told:?}");
