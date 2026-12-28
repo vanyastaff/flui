@@ -534,9 +534,9 @@ impl GpuContext {
     }
 
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn transient_scratch_bytes(&mut self) -> Option<(usize, usize)> {
+    pub(crate) fn transient_scratch_bytes(&self) -> Option<(usize, usize)> {
         self.painter
-            .as_deref_mut()
+            .as_deref()
             .map(FramePainter::transient_scratch_bytes)
     }
 

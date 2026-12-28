@@ -367,8 +367,9 @@ impl<R: Routable> RouterShared<R> {
         if !self.top_returns(&navigator, within, result.as_ref())? {
             return Ok(false);
         }
-        if self.popup_on_top(&navigator) {
-            return Ok(navigator.pop_erased(result.take()));
+        // A popup is nothing a blocker holds: it is taken off before one is asked.
+        if let Some((holds, _)) = self.top_popup(&navigator) {
+            return Ok(holds.pop_erased(result.take()));
         }
         let target = self.pop_target();
         if matches!(target, PopTarget::Outer) && self.stack.borrow().len() <= 1 {

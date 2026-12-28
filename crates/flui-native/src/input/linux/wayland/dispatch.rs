@@ -973,8 +973,7 @@ impl Delivering {
                 };
                 // The keyboard reads every key, so a key pressed outside a
                 // window is not left held in it.
-                let event = (self.key_event(seat, code, state, stamp))
-                    .map(|event| self.assembly.press_of_key((seat, code), serial, event));
+                let event = self.key_event(seat, code, state, stamp);
                 let focus = if !pressed {
                     self.keyboards.release(seat, code)
                 } else if event.is_some() {
@@ -986,13 +985,11 @@ impl Delivering {
                     // A press the keyboard refused does not repeat either.
                     None
                 };
-                let Some(focus) = focus else {
+                let (Some(focus), Some(event)) = (focus, event) else {
                     return Vec::new();
                 };
-                event
-                    .map(|event| (Target::Surface(focus), PlatformInput::Keyboard(event)))
-                    .into_iter()
-                    .collect()
+                let event = self.assembly.press_of_key((seat, code), serial, event);
+                vec![(Target::Surface(focus), PlatformInput::Keyboard(event))]
             }
             Wire::Modifiers {
                 seat,
@@ -1944,6 +1941,52 @@ mod tests {
         );
         assert_eq!(delivering.keyboards.focused(seat), None);
         assert!(delivering.keymap(seat).is_none(), "the seat is forgotten");
+    }
+
+    /// A key that goes down while no window has the focus is of no press: what the window that then
+    /// takes the focus hears of it names none, and its next press names one of its own.
+    ///
+    /// Red-check: name the press ahead of the focus in `Wire::Key`, and the release names it.
+    #[test]
+    fn a_key_pressed_with_no_focus_names_no_press() {
+        if xkbcommon_dl::xkbcommon_option().is_none() {
+            eprintln!("skipped: libxkbcommon is not installed");
+            return;
+        }
+        let (fd, size) = shared(format!("{TWO_LAYOUTS}\n\0").as_bytes(), "unfocused-keymap");
+        let mut delivering = Delivering::new(NativeClock::epoch_only());
+        let (seat, window) = (SeatKey(1), NativeSurface(7));
+        let _ = delivering.keyboard_wire(Wire::Keymap {
+            seat,
+            fd,
+            size,
+            version: 9,
+        });
+        let key = |delivering: &mut Delivering, serial, pressed| {
+            let wire = Wire::Key {
+                seat,
+                serial,
+                time: arrival(None),
+                code: 2,
+                pressed,
+            };
+            let heard = delivering.keyboard_wire(wire).into_iter();
+            heard
+                .filter_map(|(_, input)| match input {
+                    PlatformInput::Keyboard(event) => Some(event.press().is_some()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(key(&mut delivering, 1, true).is_empty(), "nobody hears it");
+        let _ = delivering.keyboard_wire(Wire::KeyFocus {
+            seat,
+            focus: Some(window),
+        });
+        let released = key(&mut delivering, 2, false);
+        assert!(!released.contains(&true), "{released:?}");
+        assert_eq!(key(&mut delivering, 3, true), [true]);
+        assert_eq!(key(&mut delivering, 4, false), [true]);
     }
 
     /// The keymap names its keyboard's version: a key held on a keyboard too

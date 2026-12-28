@@ -873,6 +873,7 @@ impl X11Input {
             let Some(target) = state.windows.get(&window) else {
                 return Vec::new();
             };
+            state.presses.keyboard_left(|_| true);
             let delivery = Rc::clone(&target.delivery);
             let mut inputs = state.pointers.cancel_surface(
                 surface_of(target.window),

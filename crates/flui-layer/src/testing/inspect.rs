@@ -7,7 +7,7 @@
 //! (pre-order, siblings in paint order, explicit stack), so a deep chain
 //! costs no Rust stack.
 
-use flui_foundation::geometry::{Matrix4, RRect, Rect};
+use flui_foundation::geometry::{Matrix4, RRect, RSuperellipse, Rect};
 use flui_foundation::inspect::Inspect;
 use flui_painting::paint::{ImageFilter, Path};
 
@@ -138,7 +138,27 @@ pub fn clip_rects(tree: &LayerTree) -> Vec<Rect> {
 #[must_use]
 pub fn clip_rrects(tree: &LayerTree) -> Vec<RRect> {
     collect(tree, |layer| match layer {
-        Layer::ClipRRect(clip) => Some(*clip.clip_rrect()),
+        Layer::ClipRRect(clip) => Some(clip.clip_rrect()),
+        _ => None,
+    })
+}
+
+/// Every `ClipRRect` layer's rounded rectangle as the raster side draws it at `at`, in pre-order
+/// (ADR-0439 §2). [`TrackTime::REST`] reads every track at rest.
+#[must_use]
+pub fn clip_rrects_at(tree: &LayerTree, at: TrackTime) -> Vec<RRect> {
+    collect(tree, |layer| match layer {
+        Layer::ClipRRect(clip) => Some(clip.clip_rrect_at(at)),
+        _ => None,
+    })
+}
+
+/// Every `ClipSuperellipse` layer's shape as the raster side draws it at `at`, in pre-order
+/// (ADR-0439 §2). [`TrackTime::REST`] reads every track at rest.
+#[must_use]
+pub fn clip_superellipses_at(tree: &LayerTree, at: TrackTime) -> Vec<RSuperellipse> {
+    collect(tree, |layer| match layer {
+        Layer::ClipSuperellipse(clip) => Some(clip.clip_superellipse_at(at)),
         _ => None,
     })
 }
