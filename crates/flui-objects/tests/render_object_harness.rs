@@ -15927,6 +15927,100 @@ fn harness_viewport_subscribes_while_it_is_bound() {
     }
 }
 
+/// A viewport lays out at a whole device pixel of its offset, so that content moves by whole
+/// device pixels at every ratio while the offset keeps its exact position. The end of the
+/// content is the one exception, where the last row meets the viewport's end: content that
+/// grew there is on the grid in the same layout (ADR-0425 §6).
+fn harness_viewport_lays_out_at_a_whole_device_pixel_of_its_offset() {
+    use flui_rendering::view::OffsetWriteCause;
+
+    const VIEW: f64 = 300.0;
+    const CONTENT: f64 = 2_000.3;
+    let (axis, cross) = (AxisDirection::TopToBottom, AxisDirection::LeftToRight);
+    for kind in ViewportKind::ALL {
+        for ratio in [1.0, 1.25, 1.5, 2.625] {
+            let (position, writer) = ScrollPosition::with_writer(0.0);
+            let content = box_node(RenderSizedBox::fixed(100.0, CONTENT)).label("content");
+            let sliver = |content| {
+                sliver_node(RenderSliverToBoxAdapter::new())
+                    .label("sliver")
+                    .child(content)
+            };
+            let offset = position.clone();
+            let tree = match kind {
+                ViewportKind::Filling => box_node(RenderViewport::with_offset(axis, cross, offset))
+                    .child(sliver(content)),
+                ViewportKind::ShrinkWrapping => box_node(
+                    RenderShrinkWrappingViewport::with_offset(axis, cross, offset),
+                )
+                .child(sliver(content)),
+                ViewportKind::SingleChild => {
+                    box_node(RenderSingleChildViewport::with_offset(axis, offset)).child(content)
+                }
+            };
+            let mut run = RenderTester::mount(tree)
+                .with_size(Size::new(100.0, VIEW))
+                .run_frame();
+            run.owner_mut()
+                .set_device_pixel_ratio(device_pixel_ratio(ratio));
+            let scrolled = |run: &FrameRun| {
+                let sliver = match kind {
+                    ViewportKind::SingleChild => 0.0,
+                    _ => run.offset(run.id("sliver")).dy,
+                };
+                -(sliver + run.offset(run.id("content")).dy)
+            };
+            let on_the_grid = |scrolled: f64| {
+                let device = scrolled * ratio;
+                (device - device.round()).abs() < 1e-6
+            };
+
+            for step in 0..16 {
+                let pixels = 100.0 + f64::from(step) * 7.37;
+                writer.set_pixels(pixels, OffsetWriteCause::Ballistic);
+                run.pump();
+                let at = scrolled(&run);
+                assert!(
+                    on_the_grid(at) && ((at - pixels) * ratio).abs() <= 0.5 + 1e-6,
+                    "{kind:?}, ratio {ratio}: {pixels} is laid out at {at}"
+                );
+                assert_eq!(
+                    position.pixels(),
+                    pixels,
+                    "{kind:?}, ratio {ratio}: the position stays exact"
+                );
+            }
+
+            let end = CONTENT - VIEW;
+            writer.set_pixels(end, OffsetWriteCause::Ballistic);
+            run.pump();
+            assert!(
+                (scrolled(&run) - end).abs() < 1e-9,
+                "{kind:?}, ratio {ratio}: the last row meets the end, at {} of {end}",
+                scrolled(&run)
+            );
+            writer.set_pixels(end + 0.1, OffsetWriteCause::Ballistic);
+            run.pump();
+            assert!(
+                scrolled(&run) >= end - 1e-9,
+                "{kind:?}, ratio {ratio}: past the end is not laid out before it, at {}",
+                scrolled(&run)
+            );
+            writer.set_pixels(end, OffsetWriteCause::Ballistic);
+            let content = run.id("content");
+            run.update::<RenderSizedBox>(content, |content| {
+                let _ = content.set_size(Some(100.0), Some(CONTENT + 90.0));
+            });
+            run.pump();
+            assert!(
+                on_the_grid(scrolled(&run)),
+                "{kind:?}, ratio {ratio}: over content that grew, at {}",
+                scrolled(&run)
+            );
+        }
+    }
+}
+
 /// What the offset's own code raises while a viewport subscribes, unsubscribes or lets the offset
 /// go reaches the caller, and leaves neither a layout lost nor a callback that wakes the viewport.
 fn harness_viewport_reports_what_its_offset_raises() {
@@ -21101,6 +21195,10 @@ fn family_viewport() {
             (
                 "viewport_owner_release_cancels_offset_callbacks",
                 harness_viewport_owner_release_cancels_offset_callbacks,
+            ),
+            (
+                "viewport_lays_out_at_a_whole_device_pixel_of_its_offset",
+                harness_viewport_lays_out_at_a_whole_device_pixel_of_its_offset,
             ),
             (
                 "viewport_subscribes_while_it_is_bound",

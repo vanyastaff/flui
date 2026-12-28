@@ -2038,7 +2038,8 @@ cached from a read cannot outlive its invalidation; the record forgets removed n
 outnumber the live tree. A node that stops reading is laid out once more than it needs at the
 next change. A context the walk did not build answers `DevicePixelRatio::ONE`. The sliver
 layout context answers it by the same record (`ErasedSliverLayoutContext::device_pixel_ratio`,
-ADR-0544 §1.11, `a_sliver_that_read_the_ratio_is_laid_out_again_when_it_changes`).
+ADR-0544 §1.11, `a_sliver_that_read_the_ratio_is_laid_out_again_when_it_changes`). A viewport, which lays
+out at a whole device pixel of its offset (ADR-0425 §6), is a box and reads its own context.
 
 **Why.** A width a render object resolves in layout (a border folded into an inset) and the band
 its paint draws have to be one number, and layout had no way to read the ratio. Recording reads

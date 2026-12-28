@@ -13,7 +13,7 @@ use flui_platform::input::keyboard::NamedKey;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::locator::{Locator, StateFilter};
 use flui_protocol::wire::{ActionName, Role};
-use flui_testing::scenario::gesture::tap_at;
+use flui_testing::scenario::gesture::{Gesture, Keys, tap_at};
 use flui_testing::scenario::{Find, HeldPointer, TestWindow, Tester, WindowSpec, find};
 use flui_testing::widgets::SharedSignal;
 use flui_view::BoxedView;
@@ -739,4 +739,99 @@ fn a_panic_as_a_menu_opens_leaves_a_menu_that_closes() {
     assert_eq!(live.entries(), [""; 0]);
     live.t
         .finish_unchecked("the application's own panic is in the log");
+}
+
+/// A held key performs what its first press did, or nothing: not a later
+/// command that asked for the same key.
+#[test]
+fn a_held_key_is_not_a_later_commands() {
+    let log: Log = Rc::default();
+    let save = SingleActivator::character("s").control();
+    let write = |word: &'static str| {
+        let log = Rc::clone(&log);
+        move || log.borrow_mut().push(word)
+    };
+    let bar = MenuBar::new(Text::new("Page"))
+        .file([GestureCommand::new("Save", Save)
+            .key(save.clone().allow_repeats(false))
+            .into()])
+        .menu(
+            "Tools",
+            [GestureCommand::new("Undo", Undo).key(save).into()],
+        );
+    let (saved, undone) = (write("saved"), write("undone"));
+    let app = Actions::new(bar)
+        .action(CallbackAction::new(move |_ctx, _: &Save| saved()))
+        .action(CallbackAction::new(move |_ctx, _: &Undo| undone()));
+    let mut live = live(
+        WidgetsApp::new(app),
+        Rc::clone(&log),
+        SharedSignal::new(true),
+    );
+    let held = Gesture::new()
+        .keys(
+            Keys::new()
+                .down("Control")
+                .down("s")
+                .down("s")
+                .up("s")
+                .up("Control"),
+        )
+        .build();
+    live.t.perform(&held);
+    live.settle();
+    assert_eq!(live.log(), ["saved"]);
+    live.t.finish();
+}
+
+/// A key performs the entry that shows it, also where a key of its own or a
+/// refused one of an earlier entry covers it.
+#[test]
+fn a_key_is_kept_from_a_later_entry_only_by_one_that_is_bound() {
+    let log: Log = Rc::default();
+    let save = SingleActivator::character("s").control();
+    let either = || SingleActivator::character_ignoring_shift("s").control();
+    let write = |word: &'static str| {
+        let log = Rc::clone(&log);
+        move || log.borrow_mut().push(word)
+    };
+    let (saved, undone, quit) = (write("saved"), write("undone"), write("quit"));
+    let both = GestureCommand::new("Save", Save)
+        .key(save.clone())
+        .key(either());
+    let refused = GestureCommand::new("Undo", Undo).key(either());
+    let shifted = GestureCommand::new("Quit now", Quit).key(save.clone().shift());
+    for (entries, heard) in [
+        (vec![both.into()], "saved"),
+        (
+            vec![
+                GestureCommand::new("Save", Save).key(save).into(),
+                refused.into(),
+                shifted.into(),
+            ],
+            "quit",
+        ),
+    ] {
+        let app = Actions::new(MenuBar::new(Text::new("Page")).file(entries))
+            .action(CallbackAction::new({
+                let saved = saved.clone();
+                move |_ctx, _: &Save| saved()
+            }))
+            .action(CallbackAction::new({
+                let undone = undone.clone();
+                move |_ctx, _: &Undo| undone()
+            }))
+            .action(CallbackAction::new({
+                let quit = quit.clone();
+                move |_ctx, _: &Quit| quit()
+            }));
+        let mut live = live(
+            WidgetsApp::new(app),
+            Rc::clone(&log),
+            SharedSignal::new(true),
+        );
+        live.press(&["Control+Shift+s"]);
+        assert_eq!(live.log(), [heard]);
+        live.t.finish();
+    }
 }

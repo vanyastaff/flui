@@ -73,7 +73,7 @@ pub use gesture_detector::{
 pub use hit_slop::{ContentShape, HitSlop};
 pub use listener::Listener;
 pub use menu_entry::MenuEntry;
-pub(crate) use menu_entry::{UnboundKeys, begins_with, menu_items};
+pub(crate) use menu_entry::{LineShows, Menu, MenuLine, UnboundKeys, begins_with, menu_items};
 pub use metadata::Metadata;
 pub use mouse_region::MouseRegion;
 pub use offstage::Offstage;
