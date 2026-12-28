@@ -49,6 +49,7 @@ use super::companion::{CompanionGap, CompanionLink, LinkedCompanions};
 use super::focus::Focus;
 use super::focus_ring::FocusRing;
 use super::listener::Listener;
+use super::menu_entry::{MenuEntry, menu_items};
 use super::operation::{Availability, Operation};
 use super::raw_button::RawButton;
 use super::raw_gesture_detector::{
@@ -90,6 +91,7 @@ pub struct GestureCommand {
     label: Rc<str>,
     operation: Operation,
     keys: Vec<CommandKey>,
+    mark: Option<bool>,
 }
 
 /// One key of a [`GestureCommand`], before the platform resolves it.
@@ -126,7 +128,16 @@ impl GestureCommand {
             operation: Operation::new(Some(Rc::clone(&label)), intent),
             label,
             keys: Vec::new(),
+            mark: None,
         }
+    }
+
+    /// Show the command in a menu as a choice that is on or off, such as
+    /// "Word wrap". The mark is as new as the build that gave it.
+    #[must_use]
+    pub const fn checked(mut self, on: bool) -> Self {
+        self.mark = Some(on);
+        self
     }
 
     /// Also perform the command on `activator` while focus is in the row.
@@ -201,6 +212,11 @@ impl GestureCommand {
         intent.is::<I>()
     }
 
+    /// The intent, for a key to perform.
+    pub(crate) fn shared_intent(&self) -> Rc<dyn Intent> {
+        Rc::clone(self.operation.intent())
+    }
+
     /// Whether `other` is shown as this command and performs an intent of
     /// the same type.
     pub(crate) fn same_command(&self, other: &Self) -> bool {
@@ -230,7 +246,7 @@ impl GestureCommand {
 
     /// Report this command's keys reserved on `platform`, except those
     /// `already` reported.
-    fn warn_reserved_keys(&self, platform: TargetPlatform, already: &[SingleActivator]) {
+    pub(crate) fn warn_reserved_keys(&self, platform: TargetPlatform, already: &[SingleActivator]) {
         for activator in self.resolved_keys(platform) {
             if already.contains(&activator) {
                 continue;
@@ -254,6 +270,7 @@ impl fmt::Debug for GestureCommand {
             .field("label", &self.label)
             .field("operation", &self.operation)
             .field("keys", &self.keys)
+            .field("mark", &self.mark)
             .finish()
     }
 }
@@ -430,7 +447,7 @@ impl fmt::Debug for MenuPresenter {
 /// leaves the menu open.
 #[derive(Clone)]
 pub struct MenuSpec {
-    items: Vec<GestureCommand>,
+    entries: Vec<MenuEntry>,
     presenter: MenuPresenter,
     dismiss: Option<MenuDismiss>,
 }
@@ -453,16 +470,16 @@ impl MenuSpec {
     /// A menu whose first item is `first`, shown by `presenter`.
     pub(crate) fn presented(first: GestureCommand, presenter: MenuPresenter) -> Self {
         Self {
-            items: vec![first],
+            entries: vec![first.into()],
             presenter,
             dismiss: None,
         }
     }
 
-    /// Another item.
+    /// Another entry: a command, or a [`MenuEntry::separator`].
     #[must_use]
-    pub fn item(mut self, command: GestureCommand) -> Self {
-        self.items.push(command);
+    pub fn item(mut self, entry: impl Into<MenuEntry>) -> Self {
+        self.entries.push(entry.into());
         self
     }
 
@@ -481,14 +498,7 @@ impl MenuSpec {
 impl fmt::Debug for MenuSpec {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MenuSpec")
-            .field(
-                "items",
-                &self
-                    .items
-                    .iter()
-                    .map(GestureCommand::label)
-                    .collect::<Vec<_>>(),
-            )
+            .field("entries", &self.entries)
             .finish_non_exhaustive()
     }
 }
@@ -757,6 +767,9 @@ impl fmt::Debug for MenuRequest {
 pub struct MenuItem {
     command: GestureCommand,
     chain: Option<ActionChain>,
+    starts_group: bool,
+    /// The keys that perform the command where the menu belongs.
+    keys: Rc<[SingleActivator]>,
     /// Runs once the item was chosen, whatever its command did.
     chosen: Option<Rc<dyn Fn()>>,
 }
@@ -768,8 +781,55 @@ impl MenuItem {
         Self {
             command,
             chain,
+            starts_group: false,
+            keys: Rc::from([]),
             chosen: None,
         }
+    }
+
+    /// The item of a command that its widget has bound to `keys`.
+    pub(super) fn bound_to(mut self, keys: Rc<[SingleActivator]>) -> Self {
+        self.keys = keys;
+        self
+    }
+
+    /// The keys that perform the command where the menu belongs.
+    pub(crate) fn keys(&self) -> &[SingleActivator] {
+        &self.keys
+    }
+
+    /// The intent, for a key to perform.
+    pub(crate) fn shared_intent(&self) -> Rc<dyn Intent> {
+        self.command.shared_intent()
+    }
+
+    /// The item, first of a group of them where `starts` says so.
+    pub(super) fn group_start(mut self, starts: bool) -> Self {
+        self.starts_group = starts;
+        self
+    }
+
+    /// Whether a [`MenuEntry::separator`] stands before the item. Never for
+    /// the first item of a menu.
+    #[must_use]
+    pub const fn starts_group(&self) -> bool {
+        self.starts_group
+    }
+
+    /// Whether the command is a choice that is on or off, and which
+    /// ([`GestureCommand::checked`]).
+    #[must_use]
+    pub const fn mark(&self) -> Option<bool> {
+        self.command.mark
+    }
+
+    /// The key that performs the command where the menu belongs, for the menu
+    /// to show ([`SingleActivator::label`]). None where the command has no
+    /// key, or the widget that offers it binds none: a menu names no key that
+    /// does nothing.
+    #[must_use]
+    pub fn key(&self) -> Option<&SingleActivator> {
+        self.keys.first()
     }
 
     /// Whether choosing the item would perform its command now: unless the
@@ -997,13 +1057,21 @@ impl GestureAlternatives {
 
     /// Every command, the gesture's first.
     pub fn commands(&self) -> impl Iterator<Item = &GestureCommand> + '_ {
-        let (controls, items): (&[(GestureCommand, BoxedView)], &[GestureCommand]) =
-            match &self.alternative {
-                Alternative::VisibleControl(spec) => (&spec.controls, &[]),
-                Alternative::ContextMenu(menu) => (&[], &menu.items),
-                Alternative::Companion(spec) => (&[], &spec.commands),
-            };
-        controls.iter().map(|(command, _)| command).chain(items)
+        type Parts<'a> = (
+            &'a [(GestureCommand, BoxedView)],
+            &'a [MenuEntry],
+            &'a [GestureCommand],
+        );
+        let (controls, entries, companions): Parts<'_> = match &self.alternative {
+            Alternative::VisibleControl(spec) => (&spec.controls, &[], &[]),
+            Alternative::ContextMenu(menu) => (&[], &menu.entries, &[]),
+            Alternative::Companion(spec) => (&[], &[], &spec.commands),
+        };
+        controls
+            .iter()
+            .map(|(command, _)| command)
+            .chain(entries.iter().filter_map(MenuEntry::command))
+            .chain(companions)
     }
 
     /// The single-pointer alternative.
@@ -1345,7 +1413,7 @@ impl GestureAlternatives {
         let mut shortcuts_bindings = Vec::new();
         for command in self.commands() {
             for activator in command.keys(platform) {
-                shortcuts_bindings.push((activator, Rc::clone(command.operation.intent())));
+                shortcuts_bindings.push((activator, command.shared_intent()));
             }
             if let Some(changes) = command.offer_changes_in(chain.as_ref()) {
                 semantics = semantics.refresh_on(changes);
@@ -1429,11 +1497,7 @@ impl GestureAlternatives {
                 (content, None)
             }
             Alternative::ContextMenu(menu) => {
-                let items: Rc<[MenuItem]> = menu
-                    .items
-                    .iter()
-                    .map(|command| MenuItem::new(command.clone(), chain.clone()))
-                    .collect();
+                let items = menu_items(&menu.entries, chain.as_ref(), platform);
                 let presenter = menu.presenter.clone();
                 let opener: MenuOpener = Rc::new(move |ctx, cause, position| {
                     presenter.present(

@@ -88,16 +88,15 @@ impl<N: Copy> Presses<N> {
     ) -> KeyEvent {
         let of_it = |kept: &Kept<N>| kept.is_of(key) && by(&kept.named);
         if event.state == KeyState::Down(KeyPress::First) {
-            let Some(press) = minted() else {
-                // What follows is of no press before it either.
-                self.kept.retain(|kept| !of_it(kept));
-                return event;
-            };
+            // What follows is of no press before it, whether or not this one has a name.
             for kept in self.kept.iter_mut().filter(|kept| of_it(kept)) {
                 if let Some(held) = &mut kept.key {
                     held.ended = true;
                 }
             }
+            let Some(press) = minted() else {
+                return event;
+            };
             self.keep(Kept {
                 press,
                 key: Some(PressedKey {

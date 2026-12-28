@@ -454,6 +454,7 @@ impl GpuContext {
         let SlotRecord {
             mut target,
             textures,
+            textures_of,
             timestamps,
             unread_counters,
             scene_images,
@@ -464,6 +465,12 @@ impl GpuContext {
             formats: _,
         } = record;
         scope_answers.close();
+        if let Some(kept) = textures_of
+            .and_then(|owner| self.slots.get_mut(owner))
+            .and_then(|record| record.textures.as_mut())
+        {
+            kept.forget_slot(slot);
+        }
         // The scene images retire through the ledger, the painter's or the one
         // a torn painter left, after the submissions that may read them.
         match self.painter.as_mut() {
@@ -933,7 +940,7 @@ pub(super) fn offscreen_texture(
 impl RasterBackend for GpuContext {
     fn attach(&mut self, slot: SlotId, target: SlotTarget, config: SlotConfig) -> Result<()> {
         match target {
-            SlotTarget::Window(surface) => self.attach_window(slot, surface, config),
+            SlotTarget::Window(surface) => self.attach_window(slot, surface, config)?,
             SlotTarget::Offscreen { size, format } => {
                 self.attach_offscreen(slot, device_extent(size)?, format)?;
                 if let Some(record) = self.slots.get_mut(slot) {
@@ -946,9 +953,12 @@ impl RasterBackend for GpuContext {
                     self.warm_slot(slot);
                 }
                 self.refresh_slot_memory();
-                Ok(())
             }
         }
+        if let Some(record) = self.slots.get_mut(slot) {
+            record.textures_of = config.textures_of;
+        }
+        Ok(())
     }
 
     fn resize(&mut self, slot: SlotId, size: DeviceSize) -> Result<()> {
