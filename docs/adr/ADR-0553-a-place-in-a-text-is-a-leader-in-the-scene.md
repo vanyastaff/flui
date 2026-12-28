@@ -177,6 +177,10 @@ debug build the report names the line that minted the anchor, which `TextAnchor`
 the window alone. A mounted text scrolled out of view keeps its geometry, since a paint keeps a
 subtree that holds a leader, and `clip` says that nothing of it shows.
 
+A callback that panics is contained as any listener is (ADR-0287): the other observers of the frame
+still hear, the watch already holds the new value, so nothing is told twice, and the first panic is
+resumed once every delivery of the frame has run.
+
 `LeaderGeometry` stays the `Copy` value its readers take. The watch holds the parts beside it, in
 `LeaderWatch::parts()`, and compares both.
 
@@ -229,6 +233,7 @@ Each row is a test the change that builds the section brings.
 | §4, turned, scaled and clipped texts | rows of `flui-layer`'s `follower_resolution` for each `LeaderPart`, on a leader with parts and on one without, the oracle and the `Hide` test included |
 | §5, delivery | an observer mounted after its text hears once; `None` on a cut range; another anchor; the same rectangle with other fragments; a `Caret` |
 | §5, convergence | a scenario whose callback writes the place to a signal settles; a frame that moves nothing calls nothing; one whose callback moves its own text is reported with the line of its anchor |
+| §5, a callback that panics | with two observers of one anchor and one of another, the others hear in the same frame, the panic leaves the frame once, and the next move is told to all three |
 | §6, the field's scroll | a scroll inside a field of many lines moves the follower and computes no box |
 | §6, no allocation | a row of the warm-frame allocation tests: a colour change over an anchored range |
 | §6, size | the `size_of::<RenderParagraph>()` assertion of `paragraph.rs`, unchanged |
