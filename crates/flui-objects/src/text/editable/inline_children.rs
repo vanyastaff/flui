@@ -31,7 +31,7 @@ impl RenderEditable {
     }
 
     /// The baseline each inline child is asked for: a chip stands on that of the words beside it.
-    pub(super) fn child_baselines(&self) -> impl Iterator<Item = Option<TextBaseline>> + use<> {
+    pub(super) fn child_baselines() -> impl Iterator<Item = Option<TextBaseline>> + use<> {
         std::iter::repeat(Some(TextBaseline::Alphabetic))
     }
 

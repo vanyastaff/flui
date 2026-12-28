@@ -858,8 +858,8 @@ impl RenderEditable {
     fn scroll_to_caret(&mut self, size: Size, reveal: bool) -> RenderResult<()> {
         let text = self.text.size();
         if let Some(many) = &mut self.many {
-            let shown =
-                reveal.then(|| self.caret_offset.dy..self.caret_offset.dy + self.caret_line_height);
+            let shown = reveal
+                .then_some(self.caret_offset.dy..self.caret_offset.dy + self.caret_line_height);
             return many.commit(size.height, text.height, shown);
         }
         let caret = self.caret_offset.dx;
@@ -943,7 +943,7 @@ impl RenderEditable {
         width: f64,
         ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> RenderResult<f64> {
-        let boxes = dry_boxes!(ctx, self.child_constraints(width), self.child_baselines())?;
+        let boxes = dry_boxes!(ctx, self.child_constraints(width), Self::child_baselines())?;
         let mut text = ctx.text()?;
         let mut measurement = text.measurement();
         let line = self.dry_line_height(&mut measurement)?;
@@ -1039,7 +1039,7 @@ impl RenderBox for RenderEditable {
         self.inline_parts.begin();
         let constraints = *ctx.constraints();
         let of_child = self.child_constraints(constraints.max_width);
-        let boxes = lay_out_children(ctx, of_child, self.child_baselines())?;
+        let boxes = lay_out_children(ctx, of_child, Self::child_baselines())?;
         let (min_width, max_width) = self.text_width_constraints(&constraints);
         let mut reveal = false;
         let mut line_height = 0.0;
@@ -1096,7 +1096,7 @@ impl RenderBox for RenderEditable {
         let boxes = dry_boxes!(
             ctx,
             self.child_constraints(constraints.max_width),
-            self.child_baselines()
+            Self::child_baselines()
         )?;
         let mut text = ctx.text()?;
         let mut measurement = text.measurement();
@@ -1121,7 +1121,7 @@ impl RenderBox for RenderEditable {
         let boxes = dry_boxes!(
             ctx,
             self.child_constraints(constraints.max_width),
-            self.child_baselines()
+            Self::child_baselines()
         )?;
         let mut text = ctx.text()?;
         Ok(self.text.dry_baseline(

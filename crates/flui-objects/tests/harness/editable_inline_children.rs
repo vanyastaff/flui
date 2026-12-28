@@ -325,7 +325,7 @@ fn in_view(run: &FrameRun, label: &str) -> [bool; 3] {
     let seen = chip.intersect(&field).filter(|seen| !seen.is_empty());
     let painted = run.draw_list().rects_of(Color::RED);
     assert!(
-        seen.is_none() || painted.iter().any(|&rect| rect == chip),
+        seen.is_none() || painted.contains(&chip),
         "{label} is painted where it stands, {chip:?}: {painted:?}"
     );
     let owner = run.owner().semantics_owner().expect("semantics is on");
