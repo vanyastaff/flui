@@ -973,8 +973,7 @@ impl Delivering {
                 };
                 // The keyboard reads every key, so a key pressed outside a
                 // window is not left held in it.
-                let event = (self.key_event(seat, code, state, stamp))
-                    .map(|event| self.assembly.press_of_key((seat, code), serial, event));
+                let event = self.key_event(seat, code, state, stamp);
                 let focus = if !pressed {
                     self.keyboards.release(seat, code)
                 } else if event.is_some() {
@@ -986,13 +985,11 @@ impl Delivering {
                     // A press the keyboard refused does not repeat either.
                     None
                 };
-                let Some(focus) = focus else {
+                let (Some(focus), Some(event)) = (focus, event) else {
                     return Vec::new();
                 };
-                event
-                    .map(|event| (Target::Surface(focus), PlatformInput::Keyboard(event)))
-                    .into_iter()
-                    .collect()
+                let event = self.assembly.press_of_key((seat, code), serial, event);
+                vec![(Target::Surface(focus), PlatformInput::Keyboard(event))]
             }
             Wire::Modifiers {
                 seat,
