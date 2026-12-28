@@ -1174,7 +1174,8 @@ impl UiRuntime {
                 | SubmitVerdict::SurfaceStale
                 | SubmitVerdict::DeviceLost
                 | SubmitVerdict::Failed
-                | SubmitVerdict::Refused => None,
+                | SubmitVerdict::Refused
+                | SubmitVerdict::Skipped => None,
             };
             if let Some(replaces) = queued {
                 // The sink took the frame and settles it later, by its stamp: the record waits

@@ -919,6 +919,7 @@ pub(super) fn harness_paragraph_reads_the_children_of_a_silenced_text() {
     for (name, parts, is_published) in rows {
         let mut text = paragraph(parts);
         let _ = text.set_selectable(Some(flui_semantics::SemanticsAnchor::new()));
+        assert_eq!(text.is_document_text(), is_published, "{name}");
         let run = shown(text, vec![Chip::new(20.0, 10.0)], 1000.0);
         assert!(read(&run).iter().any(|label| label == "c0"), "{name}");
         assert!(
@@ -934,4 +935,64 @@ pub(super) fn harness_paragraph_reads_the_children_of_a_silenced_text() {
             .sum();
         assert_eq!(published > 0, is_published, "{name}");
     }
+}
+
+/// A routed link that says nothing is a link all the same, and the paragraph that publishes it is a
+/// text with parts read by themselves, as one with words or a child is: also around a box of a
+/// stated size, and where its words are silenced. Without a route there is nothing to read.
+pub(super) fn harness_paragraph_reads_a_routed_link_that_says_nothing() {
+    let lane = InteractionLane::try_new().expect("interaction lane");
+    let link = |span: TextSpan| paragraph(vec![span.with_link("app://ada").into()]);
+    let fixed = || -> InlineSpan {
+        PlaceholderSpan::fixed(20.0, 10.0, PlaceholderAlignment::Baseline).into()
+    };
+    /// Its name, what the link holds, and whether its characters are a text to select.
+    type Case = (&'static str, TextSpan, bool);
+    let cases: [Case; 3] = [
+        ("a child", TextSpan::with_children(vec![widget()]), true),
+        (
+            "a box of a stated size",
+            TextSpan::with_children(vec![fixed()]),
+            true,
+        ),
+        (
+            "silenced words",
+            TextSpan::new("logo").with_semantics_label(""),
+            false,
+        ),
+    ];
+    for (name, span, is_a_text) in cases {
+        for selectable in [None, Some(flui_semantics::SemanticsAnchor::new())] {
+            let mut text = link(span.clone()).with_link_routes(routes(&lane, [7]));
+            let _ = text.set_selectable(selectable.clone());
+            assert_eq!(text.is_document_text(), is_a_text, "{name}");
+            let chips = (0..usize::from(name == "a child")).map(|_| Chip::new(20.0, 10.0));
+            let run = shown(text, chips.collect(), 1000.0);
+            let owner = run.owner().semantics_owner().expect("semantics is on");
+            let root = owner.root().and_then(|root| owner.get(root));
+            let root = root.expect("the paragraph forms a node");
+            let own = root.config();
+            let case = format!("{name}, selectable: {}", selectable.is_some());
+            assert!(own.explicit_child_nodes(), "{case}");
+            assert!(own.is_semantics_boundary(), "{case}");
+            assert_eq!(own.text_direction(), Some(TextDirection::Ltr), "{case}");
+            assert_eq!(own.anchors(), selectable.as_slice(), "{case}");
+            let is_published = selectable.is_some() && is_a_text;
+            assert_eq!(own.is_merge_boundary(), is_published, "{case}");
+            assert_eq!(own.text_content().is_some(), is_published, "{case}");
+            let links = root.children().iter().filter_map(|&child| owner.get(child));
+            let links = links.filter(|node| node.config().role() == SemanticsRole::Link);
+            assert_eq!(links.count(), 1, "{case}: the link is a node below it");
+        }
+    }
+
+    let unrouted = link(TextSpan::with_children(vec![fixed()]));
+    assert!(!unrouted.is_document_text());
+    let run = shown(unrouted, Vec::new(), 1000.0);
+    let owner = run.owner().semantics_owner().expect("semantics is on");
+    let root = owner.root().and_then(|root| owner.get(root));
+    let is_silent = |config: &SemanticsConfiguration| {
+        !config.explicit_child_nodes() && config.text_direction().is_none()
+    };
+    assert!(root.is_none_or(|root| is_silent(root.config()) && root.children().is_empty()));
 }

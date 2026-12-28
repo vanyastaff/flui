@@ -7,7 +7,10 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use flui_driver::explore::{Exploration, Explore, Mix, Violation};
-use flui_driver::protocol::act::{ActOutcome, Effect, EffectKind};
+use flui_driver::protocol::act::{ActOutcome, ActionabilityCheck, Effect, EffectKind};
+use flui_driver::protocol::dialog::{
+    Answerer, DialogId, DialogReading, OpenDialog, OpenQuestion, Question,
+};
 use flui_driver::protocol::error::{ErrorCode, ErrorObject, HandleKind};
 use flui_driver::protocol::locator::{DerivedLocator, Locator};
 use flui_driver::protocol::log::{LogEntry, LogEntryKind, LogJournal};
@@ -38,6 +41,8 @@ struct App {
     pressed: u32,
     /// Whether the press of a button that was not there made it ready to fail.
     is_ready: bool,
+    /// Whether its window has a dialog open.
+    asks: bool,
     /// Whether the window on top closes by the time it is waited for.
     closes: bool,
     /// How many more reads of a tree are answered before the app gives out, and how it does.
@@ -161,6 +166,14 @@ impl App {
                     json!({ "end": "satisfied", "frames": 1, "observation": { "revision": 0, "matched": [], "count": 0 } }),
                 )
             }
+            _ if method == method::WindowDialog::NAME => {
+                self.window(named)?;
+                let open = self.asks.then(|| {
+                    let dialog = "d1".parse::<DialogId>().expect("a dialog's name");
+                    OpenDialog::new(dialog, Question::Open(OpenQuestion::new(1, 1)))
+                });
+                Reply::Result(to(&DialogReading::new(Answerer::System, open)))
+            }
             _ if method == method::WindowLog::NAME => {
                 let (id, _) = self.window(named)?;
                 let since = params.get("since").and_then(Value::as_u64).unwrap_or(0);
@@ -225,7 +238,11 @@ fn explore(buttons: &'static [&'static str], press: Press) -> Exploration {
 }
 
 /// The app of [`explore`] started, and the driver that talks to it. It stays until that is gone.
-fn start(buttons: &[&'static str], press: Press) -> flui_driver::Result<(ScriptedAgent, Driver)> {
+fn start(
+    buttons: &[&'static str],
+    asks: bool,
+    press: Press,
+) -> flui_driver::Result<(ScriptedAgent, Driver)> {
     let mut app = App {
         windows: vec![(1, buttons.to_vec())],
         logs: BTreeMap::new(),
@@ -234,6 +251,7 @@ fn start(buttons: &[&'static str], press: Press) -> flui_driver::Result<(Scripte
         busy: 0,
         pressed: 0,
         is_ready: false,
+        asks,
         closes: false,
         gives_out: None,
         press,
@@ -243,6 +261,7 @@ fn start(buttons: &[&'static str], press: Press) -> flui_driver::Result<(Scripte
             method::WindowList::NAME,
             method::WindowSnapshot::NAME,
             method::WaitSettled::NAME,
+            method::WindowDialog::NAME,
             method::WindowLog::NAME,
             method::SessionHolds::NAME,
             method::ElementLocator::NAME,
@@ -264,6 +283,16 @@ fn explore_and(
     press: Press,
     holds: impl Fn(&mut Window<'_>) -> Result<(), String>,
 ) -> Exploration {
+    explore_app(buttons, false, press, holds)
+}
+
+/// As [`explore_and`], of an app that has a dialog open from the start if it `asks`.
+fn explore_app(
+    buttons: &'static [&'static str],
+    asks: bool,
+    press: Press,
+    holds: impl Fn(&mut Window<'_>) -> Result<(), String>,
+) -> Exploration {
     let mix = Mix {
         tap: 1,
         double_tap: 0,
@@ -276,7 +305,7 @@ fn explore_and(
     };
     let agents = RefCell::new(Vec::new());
     let explored = Explore::new(|| {
-        let (agent, driver) = start(buttons, press)?;
+        let (agent, driver) = start(buttons, asks, press)?;
         agents.borrow_mut().push(agent);
         Ok(driver)
     })
@@ -405,6 +434,69 @@ fn an_app_that_is_busy_is_waited_for() {
     let explored = explore(&["slow", "quick"], slow);
     explored.assert_clean();
     assert_eq!((explored.steps, explored.launches), (40, 1), "{explored}");
+}
+
+/// A button refused because a dialog opened over the window since it was read is out of nobody's reach:
+/// the steps end there, and the app is started again for others.
+#[test]
+fn a_dialog_over_the_window_ends_the_steps() {
+    let opens: Press = |app, name| {
+        if app.is_ready {
+            let under = "the window has a dialog open";
+            let refused = ErrorObject::not_actionable(under, ActionabilityCheck::Unblocked, None);
+            return Some(Reply::Error(refused));
+        }
+        app.is_ready = name == "Open";
+        None
+    };
+    let explored = explore(&["Open", "quick"], opens);
+    explored.assert_clean();
+    assert!(explored.launches > 1, "{explored}");
+}
+
+/// The button that opens a dialog is the one that leaves the app: it is not pressed there again, and
+/// the others are, none of them under the dialog.
+#[test]
+fn a_dialog_is_charged_to_the_step_that_opened_it() {
+    let opens: Press = |app, name| {
+        if app.asks {
+            app.failed(1);
+        }
+        app.asks = name == "Open";
+        None
+    };
+    let explored = explore(&["Open", "quick", "other"], opens);
+    explored.assert_clean();
+    assert_eq!(explored.launches, 2, "{explored}");
+}
+
+/// What a step broke is told though it opened a dialog too.
+#[test]
+fn a_step_that_opens_a_dialog_is_judged_as_any_other() {
+    let opens: Press = |app, name| {
+        app.asks = name == "Open";
+        app.twice = app.asks;
+        None
+    };
+    let explored = explore(&["quick", "Open"], opens);
+    let (violation, steps) = only(&explored);
+    assert!(
+        matches!(violation, Violation::BrokenTree { .. }),
+        "{violation:?}"
+    );
+    assert_eq!(steps, ["tap element #Open"]);
+}
+
+/// An app that asks something as it opens is there all the same: each run of it ends at its first step.
+#[test]
+fn an_app_that_opens_with_a_dialog_is_explored_no_further() {
+    let under: Press = |_, _| {
+        let open = "the window has a dialog open";
+        let refused = ErrorObject::not_actionable(open, ActionabilityCheck::Unblocked, None);
+        Some(Reply::Error(refused))
+    };
+    let explored = explore_app(&["one", "two"], true, under, |_| Ok(()));
+    explored.assert_clean();
 }
 
 /// An app that ends or hangs while the test's own condition is asked is told as that: the condition was
@@ -552,7 +644,7 @@ fn a_window_that_closes_as_it_settles_leaves_the_one_below() {
         }
         None
     };
-    let (_agent, mut driver) = start(&["open"], press).expect("the app is there");
+    let (_agent, mut driver) = start(&["open"], false, press).expect("the app is there");
     let within = Duration::from_millis(20);
     let tap = |driver: &mut Driver, name: &str| {
         let button = flui_driver::Locator::identifier(name);

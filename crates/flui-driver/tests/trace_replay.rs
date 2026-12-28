@@ -1028,3 +1028,45 @@ fn a_replay_leaves_out_how_many_trees_were_published() {
     let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
     assert!(report.matched(), "{report:?}");
 }
+
+/// A trace keeps no file a dialog was given, so the step that gave one is not sent, though the trace
+/// keeps text: what stands in the place of the bytes is no file.
+#[test]
+fn a_replay_gives_no_file_the_trace_does_not_hold() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "file");
+    let options = TraceOptions::new(&dir).keep_text(true);
+    let trace = record(&mut stepper(1), &dir, options, |driver| {
+        let window = driver.main_window()?.id();
+        let file = json!({ "name": "a.txt", "contents": "aGVsbG8=" });
+        let answer = json!({ "window": window, "dialog": "d1", "answer": { "files": [file] } });
+        let answered = driver.call_value("dialog.answer", answer);
+        assert!(answered.is_err(), "no dialog is open");
+        Ok(())
+    });
+    let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
+    let refused = report.refused.as_ref();
+    let refused = refused.unwrap_or_else(|| panic!("the answer is refused: {report:?}"));
+    assert_eq!(refused.method, "dialog.answer");
+    assert!(refused.reason.contains("digest"), "{refused:?}");
+}
+
+/// A path the trace names was chosen on the machine it was recorded on: a replay does not send it.
+#[test]
+fn a_replay_names_no_path_of_another_machine() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "path");
+    let options = TraceOptions::new(&dir).keep_text(true);
+    let trace = record(&mut stepper(1), &dir, options, |driver| {
+        let window = driver.main_window()?.id();
+        let answer = json!({ "window": window, "dialog": "d1", "paths": ["/home/me/a.txt"] });
+        let answered = driver.call_value("dialog.answer_path", answer);
+        assert!(answered.is_err(), "no dialog is open");
+        Ok(())
+    });
+    let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
+    let refused = report.refused.as_ref();
+    let refused = refused.unwrap_or_else(|| panic!("the path is refused: {report:?}"));
+    assert_eq!(refused.method, "dialog.answer_path");
+    assert!(refused.reason.contains("machine"), "{refused:?}");
+}

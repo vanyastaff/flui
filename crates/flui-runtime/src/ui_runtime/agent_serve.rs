@@ -158,6 +158,12 @@ pub(super) trait Serve: WindowMethod {
     /// Whether this build's windows answer it. A method in `not_answered!` does not.
     const ANSWERS: bool = true;
 
+    /// Whether the window answers it while a dialog of the window is open (ADR-0558 §3): one that
+    /// changes the application does not, as the system keeps a person from the window, but for one that sets or lets
+    /// go of a hold.
+    const UNDER_A_DIALOG: bool = !<Self as Method>::EFFECT.changes_app()
+        || matches!(<Self as Method>::LEAVES, method::Leaves::Touches(_));
+
     /// Records the element handles an answer reports.
     fn record(_output: &Self::Output, _issued: &mut IssuedHandles) {}
 

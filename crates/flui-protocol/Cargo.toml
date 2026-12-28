@@ -17,7 +17,7 @@ default = []
 # Serialize the wire vocabulary (`Role`, `ActionName`, `Checked`) and schema
 # (`Node`, `Tree`, `ActionRequest`, `ErrorCode`, ...) in the spelling ADR-0080
 # fixed.
-serde = ["dep:serde"]
+serde = ["dep:serde", "dep:base64"]
 # JSON schemas for the wire vocabulary and schema. Implies `serde`, because
 # schemars reads serde's `rename_all` to name the variants.
 schemars = ["dep:schemars", "serde"]

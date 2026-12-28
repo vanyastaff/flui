@@ -562,11 +562,19 @@ impl UiRuntime {
         for presentation in self.presentations.iter() {
             begin_close(presentation, &mut failure);
         }
+        self.tell_closed_dialogs(&mut failure);
         self.reconcile_lifecycle_after_failure(
             Vec::new(),
             failure,
             SiblingFailures::start(&self.lifecycle_passes, None),
         );
+    }
+
+    /// The dialog of a window that closes ended with it: an agent hears that before its lease ends.
+    fn tell_closed_dialogs(&self, failure: &mut FirstPanic) {
+        if let Some(agent) = self.agent_side.get() {
+            failure.contain(|| agent.dialogs_changed(self));
+        }
     }
 
     /// Begin closing presentation `id` alone: it is told it is detached and
@@ -579,6 +587,7 @@ impl UiRuntime {
     ) {
         if let Some(presentation) = self.presentations.get(id) {
             begin_close(presentation, &mut failure);
+            self.tell_closed_dialogs(&mut failure);
             self.reconcile_lifecycle_after_failure(
                 Vec::new(),
                 failure,
