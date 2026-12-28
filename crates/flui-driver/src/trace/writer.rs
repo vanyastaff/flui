@@ -391,6 +391,7 @@ impl TraceWriter {
         if !self.keeps_text {
             redact::params(self.schema, method, &mut params);
         }
+        redact::leave_out_files(method, &mut params);
         let locators = locators
             .into_iter()
             .filter_map(|(place, derived)| {
@@ -456,7 +457,8 @@ impl TraceWriter {
                     // No step of this trace: see `Trace::steps`.
                     self.commands -= 1;
                 }
-                (None, Some(TraceError::of(error, self.keeps_text())))
+                let keeps = self.keeps_text() && !redact::may_quote_a_file(method, error);
+                (None, Some(TraceError::of(error, keeps)))
             }
         };
         let row = Row::Result(ResultRow {
@@ -824,7 +826,7 @@ fn refused(path: &Path, error: io::Error) -> Error {
 }
 
 /// The SHA-256 of `bytes`, in lowercase hex.
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .fold(String::with_capacity(64), |mut hex, byte| {

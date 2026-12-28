@@ -1244,6 +1244,50 @@ fn a_cut_line_is_as_tall_as_the_span_a_box_stands_alone_in() {
     }
 }
 
+/// How far a span reaches is read from its font and not from a box in it: a box an ellipsis hides
+/// leaves the line as tall as the box it shows of the same span makes it, and that box where it
+/// stands. A box 100 000 px tall does so however it is aligned. One that hangs from the top of its
+/// text does at any height; one aligned otherwise puts the baseline Parley sets the line on as far
+/// down as it is tall, where `f32` is no finer than 1/16 px at a million.
+#[test]
+fn a_hidden_box_leaves_the_reach_of_its_span_to_its_font() {
+    let measure = |alignment, hidden: f64| {
+        let large = TextStyle::new().with_font_size(40.0);
+        let boxes = TextSpan::with_children(vec![
+            InlineSpan::from(PlaceholderSpan::measured(alignment)),
+            InlineSpan::from(measured()),
+        ])
+        .with_style(large);
+        let mut cut = painter(styled("a ", 12.0).with_child(boxes))
+            .with_max_lines(Some(1))
+            .with_overflow(TextOverflow::StartEllipsis);
+        let sizes = [sized(100.0, hidden), sized(6.0, 6.0)];
+        lay_out(&mut cut, &mut context(), 80.0, &sizes).expect("lays out");
+        let &[None, Some(shown)] = cut.placeholder_rects() else {
+            panic!("premise: the first box is hidden");
+        };
+        [cut.height(), baseline(&cut), shown.top(), shown.bottom()]
+    };
+    let any_height = &[1e5, 1e6, 1e7, 1e8][..];
+    for (alignment, heights) in [
+        (PlaceholderAlignment::Top, any_height),
+        (PlaceholderAlignment::Baseline, &[1e5]),
+        (PlaceholderAlignment::AboveBaseline, &[1e5]),
+        (PlaceholderAlignment::BelowBaseline, &[1e5]),
+        (PlaceholderAlignment::Middle, &[1e5]),
+        (PlaceholderAlignment::Bottom, &[1e5]),
+    ] {
+        let low = measure(alignment, 6.0);
+        for &tall in heights {
+            let cut = measure(alignment, tall);
+            assert!(
+                cut.iter().zip(low).all(|(&cut, low)| near(cut, low)),
+                "{alignment:?}, {tall} tall: {cut:?} and {low:?}"
+            );
+        }
+    }
+}
+
 /// A box is a span of the text that has no glyph to fill: the spans behind it keep their own
 /// fills, and a gradient behind it is laid over its own text.
 #[test]

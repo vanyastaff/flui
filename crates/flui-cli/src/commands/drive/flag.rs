@@ -22,6 +22,8 @@ use flui_driver::rows::schema::{Alternative, Property, Shape};
 enum Notation {
     /// The flag alone: `true` where it is written.
     Switch,
+    /// `true` or `false`, of a choice, where the flag alone would not say which.
+    Bool,
     /// The flag alone, standing for this value.
     Constant(Value),
     /// One of these words.
@@ -35,6 +37,8 @@ enum Notation {
     ElementId,
     /// An entry of the application's trail.
     TrailEntry,
+    /// A dialog of a window.
+    Dialog,
     /// A node of an inspected tree.
     InspectNode,
     Locator,
@@ -42,6 +46,8 @@ enum Notation {
     TextMatch,
     Point,
     Rect,
+    /// A file of the machine this runs on, given by its path.
+    File,
     /// The value of this one property of an object.
     Keyed(String, Box<Notation>),
     Json,
@@ -56,11 +62,14 @@ impl Notation {
             "ElementRef" => Self::Element,
             "TrailEntryId" => Self::TrailEntry,
             "InspectHandle" => Self::InspectNode,
+            "DialogId" => Self::Dialog,
             "Locator" => Self::Locator,
             "Target" => Self::Target,
             "TextMatch" => Self::TextMatch,
             "LogicalPoint" => Self::Point,
             "LogicalRect" => Self::Rect,
+            "FileGiven" => Self::File,
+            "SaveAs" => Self::Keyed("name".to_owned(), Box::new(Self::Text)),
             _ => return None,
         })
     }
@@ -100,6 +109,7 @@ impl Notation {
         match self {
             Self::Switch | Self::Constant(_) => "",
             Self::Words(_) => "WORD",
+            Self::Bool => "true|false",
             Self::Integer => "N",
             Self::Number => "NUMBER",
             Self::Text | Self::TextMatch => "TEXT",
@@ -107,10 +117,12 @@ impl Notation {
             Self::Element | Self::ElementId => "ELEMENT",
             Self::TrailEntry => "ENTRY",
             Self::InspectNode => "NODE",
+            Self::Dialog => "DIALOG",
             Self::Locator => "LOCATOR",
             Self::Target => "TARGET",
             Self::Point => "X,Y",
             Self::Rect => "X,Y,WIDTH,HEIGHT",
+            Self::File => "FILE",
             Self::Keyed(_, inner) => inner.placeholder(),
             Self::Json => "JSON",
         }
@@ -127,12 +139,22 @@ impl Notation {
             Self::Switch | Self::Constant(_) => clap::value_parser!(bool),
             Self::Words(words) => words_parser(words, Value::String),
             Self::Keyed(key, inner) => {
-                let Self::Words(words) = &**inner else {
-                    unreachable!("BUG: a keyed notation is made of words");
-                };
                 let key = key.clone();
-                words_parser(words, move |word| json!({ key.as_str(): word }))
+                match &**inner {
+                    Self::Words(words) => {
+                        words_parser(words, move |word| json!({ key.as_str(): word }))
+                    }
+                    Self::Text => ValueParser::new(move |text: &str| {
+                        Ok::<_, String>(json!({ key.as_str(): text }))
+                    }),
+                    _ => unreachable!("BUG: a keyed notation is made of words or a text"),
+                }
             }
+            Self::Bool => ValueParser::new(|text: &str| {
+                text.parse::<bool>()
+                    .map(Value::from)
+                    .map_err(|error| error.to_string())
+            }),
             Self::Integer => ValueParser::new(|text: &str| {
                 text.parse::<u64>()
                     .map(Value::from)
@@ -151,11 +173,13 @@ impl Notation {
             Self::ElementId => ValueParser::new(notation::element_id),
             Self::TrailEntry => ValueParser::new(notation::trail_entry),
             Self::InspectNode => ValueParser::new(notation::inspect_node),
+            Self::Dialog => ValueParser::new(notation::dialog),
             Self::Locator => ValueParser::new(notation::locator),
             Self::Target => ValueParser::new(notation::target),
             Self::TextMatch => ValueParser::new(notation::text_match),
             Self::Point => ValueParser::new(notation::point),
             Self::Rect => ValueParser::new(notation::rect),
+            Self::File => ValueParser::new(notation::file),
             Self::Json => ValueParser::new(notation::json_text),
         }
     }
@@ -509,15 +533,22 @@ impl Flags {
         }
         let whole = property.name.replace('_', "-");
         for alternative in shape.alternatives() {
+            let mut many = false;
             let (name, value, help) = match alternative {
                 Alternative::Word(word, help) => {
                     (word, Notation::Constant(Value::from(word)), help)
                 }
                 Alternative::Member(member) => {
-                    let value = Notation::of(&member.shape);
-                    if matches!(value, Notation::Json | Notation::Switch) {
-                        continue;
-                    }
+                    // A list of files is a flag repeated; any other list is JSON.
+                    let file = (member.shape.item().map(|item| Notation::of(&item)))
+                        .filter(|item| matches!(item, Notation::File));
+                    many = file.is_some();
+                    let value = file.unwrap_or_else(|| Notation::of(&member.shape));
+                    let value = match value {
+                        Notation::Json => continue,
+                        Notation::Switch => Notation::Bool,
+                        value => value,
+                    };
                     (member.name, value, member.help())
                 }
             };
@@ -529,6 +560,7 @@ impl Flags {
                 name: name.replace('_', "-"),
                 path,
                 help,
+                many,
                 choice: Some(whole.clone()),
                 ..flag(value)
             });

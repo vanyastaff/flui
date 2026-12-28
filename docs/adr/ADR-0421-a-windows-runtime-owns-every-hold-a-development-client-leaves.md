@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-08)
 - **Date:** 2026-12-08
+- **Revised:** 2026-12-28 (§1, §3, §9: the hold `dialog` and the authority `files` of [ADR-0558](ADR-0558-a-windows-dialog-is-a-question-its-development-client-may-answer-in-the-systems-place.md))
 - **Revised:** 2026-12-23 (§4, input paths: a key a screen reader sends on is the lane's; §4, withdrawal: a client that went, and a driver whose own budget ended, withdraw too, and what a session, a command and a run do with a `cancel` is stated; §5, §7, §8 and the rows on a run: the runs of an app are no longer counted, ADR-0502; §7, the end: a call a leaving client waits for is withdrawn, so its trace is whole, and a client that does not read holds up neither; §7, the adapter: a server that keeps traces has one connection, with a trace of each; §7, a drive session: `session.close` ends it, its file names no epoch, and it takes no recording or subscription; §8, the connection's sink: it takes an event, one it loses is counted with the events dropped, and a line that cannot be read ends its conversation), 2026-12-24 (§5: `ErrorObject` is one pointer wide itself, so nothing returns it in a `Box`; §7, the adapter: a wait goes over a connection of its own and holds up no call after it; §10: a client that asks is told that a call goes on, and why no call is answered with a task), 2026-12-25 (§3: one trait whose handler is handed `Held` of its row's kind, and what of a handler the compiler does not hold; §8, a filter: a wait is refused as a subscription is, and `window.announcement_added` is emitted)
 - **Supersedes:** the sections §12 names, each for the clause it quotes there:
   [ADR-0095](ADR-0095-agent-protocol-schema-crate.md) §3's sentence on an action that times out;
@@ -204,6 +205,8 @@ vocabulary! {
         Subscription => "subscription",
         /// What the development tools draw over the window: the build status.
         Overlay => "overlay",
+        /// Who answers the window's dialogs (ADR-0558).
+        Dialog => "dialog",
     }
 }
 ```
@@ -492,6 +495,8 @@ vocabulary! {
         Launch => "launch",
         /// Dialing an endpoint the caller names.
         Attach => "attach",
+        /// Giving the application a path of its machine (ADR-0558).
+        Files => "files",
     }
 }
 
@@ -529,6 +534,8 @@ in parentheses.
 | the gestures that play input: `element.tap`, `double_tap`, `long_press`, `drag_to`, `fling`, `swipe`, `pinch`, `press_keys`, `type_text`, `scroll_until_visible` | plays `input` | `Passes`: a gesture that stops part of the way lets go at once of what it pressed, and what the lease held before it stays held (`ui_runtime/agent_input.rs:28`) |
 | `clock.set` (`motion.set`) | touches `clock` | `Sets` with a rate, the presentation's own rate setting none; `Passes` with a step or neither |
 | `overlay.show_build_status` (`build.report`) | touches `overlay` | `Sets`: a report writes the window's one status for the caller, `succeeded` writing none, so a repeat leaves the same |
+| `dialog.set_answerer` | touches `dialog` | `Sets`: who answers is one value of the lease |
+| `dialog.answer_path` | nothing, needs `files` | the answer ends the dialog |
 | `perf.start`, `recording.start` (`record.start`), `events.subscribe` | makes `span`, `recording`, `subscription` | `Makes` |
 | `perf.stop`, `recording.stop` (`record.stop`), `events.unsubscribe` | touches the same | `Releases` |
 | every other row | nothing | `Passes` |
@@ -942,7 +949,7 @@ pub struct Grant {
     pub tiers: Vec<Tier>,            // --caps; `core` is always in
     pub only: Vec<String>,           // --tools
     pub except: Vec<String>,         // --exclude-tools
-    pub authorities: Vec<Authority>, // --allow os,launch,attach
+    pub authorities: Vec<Authority>, // --allow os,launch,attach,files
     pub keep_text: bool,             // --keep-text, of a recording a model asks for (§8)
     pub read_only: bool,             // --read-only: no driver connection
     pub idle_timeout: Option<Duration>, // --idle-timeout, 5 minutes; `never` is None

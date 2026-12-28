@@ -78,5 +78,6 @@ mod replay_determinism;
 mod scroll_contact;
 mod surface_withdrawal;
 mod tap_regions;
+mod text_input_haptics_invariants;
 mod touchpad_swipes;
 mod written_text;

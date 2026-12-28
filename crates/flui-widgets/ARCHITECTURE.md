@@ -2149,8 +2149,10 @@ it, a text inside a widget of another text among them (ADR-0452 §6). All else i
 and from the render tree, by one module for each question:
 
 - **What is shown, and where** (`text/selection_area/shown.rs`). The area's content shows a text
-  where no render object between the two leaves its subtree out of semantics and each shows the
-  child the text is in (`PipelineOwner::presents_to_semantics`), so a widget that an ellipsis hides
+  where no render object above it, up to that content and with it, leaves its subtree out of
+  semantics or has a paint that panicked, and each shows the
+  child the text is in (`PipelineOwner::presents_to_semantics`), and a text whose words are silenced
+  is not shown (`RenderParagraph::is_document_text`), so a widget that an ellipsis hides
   takes its texts with it under a `RichText` as under a `Text`, with semantics on or off. While
   semantics is on the last publication answers, whose walk asks each render object the same and
   leaves out more: what the last layout did not place, what a clip leaves nothing of and what a
@@ -2158,7 +2160,9 @@ and from the render tree, by one module for each question:
 - **The order** (`order.rs`). The texts of the area's own stand in reading order, and each nested one
   after its host at the byte of its placeholder. A nested text that is not shown keeps its place, so
   an end of the selection in it is a place of its host, and is in no copy, under no pointer and
-  stepped into by no key. A text of the area's own that is not shown has no place, and while it holds
+  stepped into by no key: the texts in its own widgets stand, for the keys and the copy, in the
+  placeholder of the nearest text around it that is shown. A text of the area's own that is not shown
+  has no place, and while it holds
   an end each text keeps the part it has.
 - **The covered part of a text** (`covered_part.rs`), which its paragraph highlights. The entry of a
   text keeps what bounds the part, not bytes alone: the text's own edge, the byte an end stands at,
