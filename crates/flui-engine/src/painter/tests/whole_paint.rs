@@ -4,7 +4,9 @@
 use super::*;
 use flui_foundation::geometry::{Offset, Point, RRect};
 use flui_painting::{
-    paint::{BlurStyle, MaskFilter, Paint, Path, PathCommand, PathFillType, Shader, TileMode},
+    paint::{
+        BlurStyle, MaskFilter, Paint, Path, PathCommand, PathFillType, PathOp, Shader, TileMode,
+    },
     styling::Color,
 };
 
@@ -24,6 +26,11 @@ fn outer() -> RRect {
 
 fn inner() -> RRect {
     RRect::from_rect_circular(Rect::from_ltrb(34.0, 32.0, 60.0, 62.0), 5.0)
+}
+
+/// A hole that stands past the box on its right.
+fn crossing() -> RRect {
+    RRect::from_rect_circular(Rect::from_ltrb(50.0, 32.0, 88.0, 62.0), 5.0)
 }
 
 /// The contours of `first`, then those of `second`.
@@ -68,7 +75,8 @@ fn ramp() -> Shader {
 ///
 /// Red-check: drop the mask filter's branch from `FramePainter::draw_arc` and the arcs draw
 /// sharp; drop the whole branch from `FramePainter::draw_drrect` and the ring draws its fill under
-/// every paint; hand `PaintStyle::Fill` to `stroked_or_blurred_ring` there and its strokes fail.
+/// every paint; hand `PaintStyle::Fill` to `stroked_or_blurred_ring` there and the ring whose boxes
+/// cross strokes the outline of what is left of it.
 #[test]
 fn an_arc_and_a_ring_draw_by_their_paint_as_their_paths_do() {
     let (device, queue) = test_device_and_queue();
@@ -80,7 +88,7 @@ fn an_arc_and_a_ring_draw_by_their_paint_as_their_paths_do() {
     let contours = both(&Path::from_rrect(outer()), &Path::from_rrect(inner()));
     let mut ring = contours.clone();
     ring.set_fill_type(PathFillType::EvenOdd);
-    let shapes: [(&str, Draw, Path, Path); 3] = [
+    let shapes: [(&str, Draw, Path, Path); 4] = [
         (
             "sector",
             Box::new(|painter, paint| painter.draw_arc(BOX, START, SWEEP, true, paint)),
@@ -98,6 +106,14 @@ fn an_arc_and_a_ring_draw_by_their_paint_as_their_paths_do() {
             Box::new(|painter, paint| painter.draw_drrect(outer(), inner(), paint)),
             ring,
             contours,
+        ),
+        (
+            "ring of two boxes that cross",
+            Box::new(|painter, paint| painter.draw_drrect(outer(), crossing(), paint)),
+            Path::from_rrect(outer())
+                .op(&Path::from_rrect(crossing()), PathOp::Difference)
+                .expect("a ring"),
+            both(&Path::from_rrect(outer()), &Path::from_rrect(crossing())),
         ),
     ];
     let fill = || Paint::fill(Color::RED);
@@ -180,7 +196,9 @@ fn a_disc_without_anti_aliasing_has_a_hard_edge() {
                 draw(painter, &paint);
             });
             let count = |range: std::ops::RangeInclusive<u8>| {
-                rgba.chunks_exact(4)
+                rgba.as_chunks::<4>()
+                    .0
+                    .iter()
                     .filter(|pixel| range.contains(&pixel[0]))
                     .count()
             };
