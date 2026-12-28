@@ -50,12 +50,12 @@ fn holds_centre(star: &[(f64, f64)], even_odd: bool, x: u32, y: u32) -> Option<b
 
 /// A star without anti-aliasing, in a colour and in a gradient, under both fill rules, has the
 /// pixels whose centres it holds, whole, and asks for no four-sample pass. The same pixels are its
-/// in a pass at four samples, and in a frame that draws its smooth neighbour, recorded into the
-/// run beside it, from triangles.
+/// in a pass at four samples, and in a frame that draws its smooth neighbour, recorded right after
+/// it, from triangles.
 ///
 /// Red-check: leave `TileVertex::pieces` without `HARD`, and the first frame has soft edges; have
 /// `clamp` answer for the point in `pathCoverage`, and the frame at four samples does; let
-/// `record_measured_run` join the two runs of tiles, and the last frame does.
+/// `record_measured_run` join the two runs of tiles, and the neighbour gets no four-sample pass.
 #[test]
 fn a_path_without_anti_aliasing_is_whole_pixels_whatever_its_frame_draws() {
     let Some(mut bench) = Bench::new("hard tiles") else {
@@ -104,10 +104,10 @@ fn a_path_without_anti_aliasing_is_whole_pixels_whatever_its_frame_draws() {
                     cost: crate::replay::edge_rects::RectCost::SHARED_MEMORY,
                 };
                 let (work, pixels) = bench.frame(|painter| {
+                    turned(painter, &star, &paint);
                     if let Some(beside) = &beside {
                         turned(painter, &neighbour, beside);
                     }
-                    turned(painter, &star, &paint);
                 });
                 assert_eq!(work.multisample_passes, passes, "{what}: {work:?}");
                 let mut near_a_centre = 0;
