@@ -1790,15 +1790,9 @@ impl SemanticSetMapping {
         if self.set_size.is_none() {
             return SliverSlot::unindexed(logical);
         }
-        let base = match &self.index_of {
-            Some(map) => match map(logical) {
-                Some(semantic) => SliverSlot {
-                    logical,
-                    semantic: Some(semantic),
-                },
-                None => SliverSlot::unindexed(logical),
-            },
-            None => SliverSlot::identity(logical),
+        let position = match &self.index_of {
+            Some(map) => map(logical),
+            None => Some(logical),
         };
         // Checked, and unknown on overflow: an offset that pushes a position
         // past `usize::MAX` has no honest answer, and a clamp announces a
@@ -1806,10 +1800,8 @@ impl SemanticSetMapping {
         // overflowing child collapses onto the same position, so a reader
         // hears several rows claim one, and that position can exceed the
         // set's declared size.
-        SliverSlot {
-            semantic: base.semantic.and_then(|s| s.checked_add(self.offset)),
-            ..base
-        }
+        SliverSlot::unindexed(logical)
+            .with_semantic(position.and_then(|position| position.checked_add(self.offset)))
     }
 }
 

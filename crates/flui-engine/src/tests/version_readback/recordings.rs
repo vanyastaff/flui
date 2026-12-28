@@ -1631,10 +1631,7 @@ fn a_chunk_moved_by_whole_pixels_hits_the_recording_cache() {
         target,
     } in rows
     {
-        let surface = SurfaceKey {
-            size: target,
-            generation: flui_foundation::SurfaceGeneration::ZERO,
-        };
+        let surface = SurfaceKey::new(target, flui_foundation::SurfaceGeneration::ZERO);
         let place = |writer: &mut SceneWriter<'_>, node, (x, y): Move| {
             writer.push(SceneOp::Place {
                 node,

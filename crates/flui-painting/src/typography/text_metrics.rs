@@ -11,6 +11,10 @@ use flui_foundation::geometry::Rect;
 /// handling positions at line breaks and bidirectional text.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a place in a text is an offset and the side of it"
+)]
 pub struct TextPosition {
     /// Character offset.
     pub offset: usize,
@@ -70,6 +74,7 @@ impl Default for TextPosition {
 /// (selection, IME composition, parent data) and nothing owns it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[expect(clippy::exhaustive_structs, reason = "a range has a start and an end")]
 pub struct TextRange {
     /// Start offset (inclusive).
     pub start: usize,
@@ -198,6 +203,7 @@ impl Default for TextRange {
 /// for handling bidirectional text layout.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct TextBox {
     /// Bounding rectangle.
     pub rect: Rect<f64>,
@@ -264,85 +270,13 @@ impl TextBox {
     }
 }
 
-/// Information about a single glyph.
-///
-/// Contains rendering information for a single glyph including its ID,
-/// Unicode code point, bounding box, and advance width.
-#[derive(Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct GlyphMetrics {
-    /// Glyph ID in the font.
-    pub glyph_id: u32,
-    /// Unicode code point.
-    pub code_point: char,
-    /// Bounding rectangle.
-    pub bounds: Rect<f64>,
-    /// Advance width.
-    pub advance: f64,
-}
-
-impl GlyphMetrics {
-    /// Creates new glyph info.
-    #[must_use]
-    #[inline]
-    pub fn new(glyph_id: u32, code_point: char, bounds: Rect<f64>, advance: f64) -> Self {
-        Self {
-            glyph_id,
-            code_point,
-            bounds,
-            advance,
-        }
-    }
-
-    /// Returns the glyph ID.
-    #[must_use]
-    #[inline]
-    pub const fn glyph_id(&self) -> u32 {
-        self.glyph_id
-    }
-
-    /// Returns the Unicode code point.
-    #[must_use]
-    #[inline]
-    pub const fn code_point(&self) -> char {
-        self.code_point
-    }
-
-    /// Returns the glyph bounds.
-    #[must_use]
-    #[inline]
-    pub const fn bounds(&self) -> &Rect<f64> {
-        &self.bounds
-    }
-
-    /// Returns the advance width.
-    #[must_use]
-    #[inline]
-    pub const fn advance(&self) -> f64 {
-        self.advance
-    }
-
-    /// Returns the glyph width.
-    #[must_use]
-    #[inline]
-    pub fn width(&self) -> f64 {
-        self.bounds.width()
-    }
-
-    /// Returns the glyph height.
-    #[must_use]
-    #[inline]
-    pub fn height(&self) -> f64 {
-        self.bounds.height()
-    }
-}
-
 /// Metrics for a single line of text.
 ///
 /// Contains comprehensive layout information for a text line including
 /// dimensions, baseline, and text range information.
 #[derive(Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct LineMetrics {
     /// Whether this line ends with an explicit line break (a newline, CR LF,
     /// …) or at the end of the paragraph.

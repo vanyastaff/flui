@@ -19,6 +19,10 @@ use super::removed_nodes::RemovedNodes;
 /// first and then goes on with the panic of the callback.
 #[derive(Debug)]
 #[must_use = "`wake` may hold a panic of the host, and the id is the only way back to the node"]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a caller has to deal with every field: a wake it left out would be lost"
+)]
 pub struct InsertedRenderObject {
     /// The id of its node.
     pub id: RenderId,

@@ -207,12 +207,9 @@ fn bench_query_window(c: &mut Criterion) {
         let naive = NaiveExtents::new(n);
         // Centre the viewport in the content (all SIZES have total >> VIEWPORT).
         let offset = (naive.total() - VIEWPORT) / 2.0;
-        let window = ScrollWindow {
-            offset,
-            main_extent: VIEWPORT,
-            cache_before: CACHE_SIDE,
-            cache_after: CACHE_SIDE,
-        };
+        let window = ScrollWindow::new(offset, VIEWPORT)
+            .with_cache_before(CACHE_SIDE)
+            .with_cache_after(CACHE_SIDE);
 
         group.bench_with_input(BenchmarkId::new("tree_shared_descent", n), &n, |b, _| {
             b.iter(|| {
@@ -483,12 +480,9 @@ fn bench_lazy_sliver_query_band(c: &mut Criterion) {
     // result: nearly flat across N (log factor ~10/13/17 for 1k/10k/100k).
     for &n in SIZES {
         let v = build_virtualizer(n);
-        let window = ScrollWindow {
-            offset: 0.0,
-            main_extent: BENCH_VIEWPORT,
-            cache_before: 50.0,
-            cache_after: 100.0,
-        };
+        let window = ScrollWindow::new(0.0, BENCH_VIEWPORT)
+            .with_cache_before(50.0)
+            .with_cache_after(100.0);
         group.bench_with_input(BenchmarkId::new("tree_log_n", n), &n, |b, _| {
             b.iter(|| {
                 let r = v.query(black_box(&window));

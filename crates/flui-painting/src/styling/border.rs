@@ -53,6 +53,7 @@ impl BorderStyle {
 /// ```
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct BorderSide<T: CoordinateSpace = f64> {
     /// The color of this side of the border.
     pub color: Color,

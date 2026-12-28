@@ -126,6 +126,10 @@ pub trait SingleChildLayoutDelegate: Any + Debug {
 
 /// A layout delegate that centers the child.
 #[derive(Debug, Clone, Copy, Default)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a strategy with nothing to choose"
+)]
 pub struct CenterLayoutDelegate;
 
 impl SingleChildLayoutDelegate for CenterLayoutDelegate {
@@ -151,6 +155,7 @@ impl SingleChildLayoutDelegate for CenterLayoutDelegate {
 
 /// A layout delegate that maintains a specific aspect ratio.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct AspectRatioDelegate {
     /// The desired aspect ratio (width / height).
     pub aspect_ratio: f64,
