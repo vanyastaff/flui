@@ -849,6 +849,18 @@ pub(crate) fn straight_srgb(
         .in_alpha(flui_painting::styling::GradientAlpha::Straight)
 }
 
+/// A triangle around every frame a test draws: a clip by it cuts nothing and leaves whatever is cut
+/// beside it to a coverage mask, since a path has no slot.
+pub(crate) fn path_around() -> flui_painting::paint::Path {
+    let corner = flui_foundation::geometry::Point::new;
+    let mut path = flui_painting::paint::Path::new();
+    path.move_to(corner(-900.0, -900.0));
+    path.line_to(corner(3000.0, -900.0));
+    path.line_to(corner(-900.0, 3000.0));
+    path.close();
+    path
+}
+
 #[cfg(test)]
 mod adapter_gate_tests {
     use super::resolve_unavailable_gpu;
