@@ -252,6 +252,9 @@ pub enum PublicationError {
     /// This host has shut down and cannot publish more membership.
     #[error("the owner host is closed")]
     Closed,
+    /// The render id domain's table leased the presentation's owner no seal (ADR-0548 §3).
+    #[error("the presentation's render owner was refused: {0}")]
+    RenderOwners(flui_foundation::generation::SealRefused),
 }
 
 /// Refusal preserves the complete unpublished proposal for its caller.
@@ -329,7 +332,8 @@ impl OwnerHost {
     ///
     /// # Errors
     /// Returns the window when the authorizer is absent, the registry is busy,
-    /// or the runtime's scheduler has already retired.
+    /// the runtime's scheduler has already retired, or its render owner leased no seal
+    /// ([`PublicationError::RenderOwners`]).
     pub fn prepare_presentation(
         &self,
         authorizer: PresentationAddress,
@@ -349,9 +353,14 @@ impl OwnerHost {
             Ok(factory) => factory,
             Err(error) => return Err(RefusedWindow { error, window }),
         };
-        let presentation = factory.assemble(window).map_err(|window| RefusedWindow {
-            error: PublicationError::UnknownRuntime,
-            window,
+        let presentation = factory.assemble(window).map_err(|refused| RefusedWindow {
+            error: match refused.reason {
+                crate::ui_runtime::AssemblyRefusal::RenderOwners(refusal) => {
+                    PublicationError::RenderOwners(refusal)
+                }
+                _ => PublicationError::UnknownRuntime,
+            },
+            window: refused.window,
         })?;
         let address = PresentationAddress {
             ui_runtime_id: authorizer.ui_runtime_id,

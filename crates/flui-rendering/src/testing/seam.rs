@@ -107,7 +107,7 @@ pub fn paint(owner: &PipelineOwner) -> String {
         .iter()
         .flat_map(SnapshotNode::iter)
         .filter_map(|node| match node.id.link() {
-            Link::Render(id) => Some((id, node.kind)),
+            Link::Render(name) => owner.render_id_named(name).map(|id| (id, node.kind)),
             _ => None,
         })
         .collect::<Vec<(RenderId, &'static str)>>();

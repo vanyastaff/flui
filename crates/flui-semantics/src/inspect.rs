@@ -17,12 +17,12 @@
 
 use std::num::{NonZeroU32, NonZeroUsize};
 
-use flui_foundation::SemanticsId;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Axis;
 use flui_foundation::inspect::{
     Fields, Inspect, InspectId, InspectTree, Link, Links, NodeView, ToValue, Value,
 };
+use flui_foundation::{RenderId, SemanticsId};
 
 use crate::properties::HeadingLevel;
 use crate::states::{AutoComplete, Current, HasPopup, Invalid, Toggled};
@@ -185,7 +185,7 @@ impl InspectTree for SemanticsTree {
             // `facts` says where it lies in the window.
             rect: None,
             links: Links {
-                render: node.source_render_id(),
+                render: node.source_render_id().map(RenderId::name),
                 semantics: Some(id),
                 ..Links::default()
             },

@@ -173,7 +173,7 @@ impl PipelineOwner {
                         tree: render_tree,
                         last,
                     },
-                    self.root_id,
+                    self.root_id.map(crate::storage::Held::id),
                     &mut regions,
                     &mut memberships,
                 );
@@ -234,7 +234,7 @@ impl PipelineOwner {
                 if assembly.passed_over && self.semantics_regions.checks_full_walk() {
                     check_callbacks = Some(check_against_a_full_walk(
                         render_tree,
-                        self.root_id,
+                        self.root_id.map(crate::storage::Held::id),
                         owner,
                         &mut self.semantics_regions,
                         &self.paint_poison,

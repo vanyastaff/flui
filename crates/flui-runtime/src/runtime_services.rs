@@ -41,6 +41,7 @@ pub struct RuntimeHostServices<'a> {
     pub(crate) floor_owed: Option<Rc<dyn Fn(PresentationAddress) -> bool>>,
     pub(crate) window_snapshot: Option<crate::snapshot::WindowSnapshotHandler>,
     pub(crate) track_ticks: Option<TrackTicksSource>,
+    pub(crate) render_owners: crate::render_owners::RenderOwners,
 }
 
 impl fmt::Debug for RuntimeHostServices<'_> {
@@ -89,7 +90,20 @@ impl<'a> RuntimeHostServices<'a> {
             floor_owed: None,
             window_snapshot: None,
             track_ticks: None,
+            render_owners: crate::render_owners::RenderOwners::default(),
         }
+    }
+
+    /// The services of a lib test whose render owners lease from `seals`, a table of its own
+    /// (ADR-0548 §3).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_render_seals(
+        mut self,
+        seals: &'static flui_foundation::generation::SealPool<flui_foundation::markers::Render>,
+    ) -> Self {
+        self.render_owners = crate::render_owners::RenderOwners::on(seals);
+        self
     }
 
     /// How any thread asks the host for a turn of the owner that carries no
@@ -271,6 +285,8 @@ pub(crate) struct RuntimeServices {
     pub(crate) window_snapshot: Option<crate::snapshot::WindowSnapshotHandler>,
     /// The ticks of a window's motion tracks ([`RuntimeHostServices::with_track_ticks`]).
     pub(crate) track_ticks: Option<TrackTicksSource>,
+    /// Where the runtime's render owners lease (ADR-0548 §3).
+    pub(crate) render_owners: crate::render_owners::RenderOwners,
 }
 
 /// The count [`RuntimeHostServices::with_track_ticks`] installs.
@@ -301,6 +317,7 @@ impl RuntimeServices {
             floor_owed,
             window_snapshot,
             track_ticks,
+            render_owners,
         } = host;
         // Frame times come from `clock`, so the scheduler measures frames on it.
         let scheduler = flui_scheduler::SchedulerBuilder::new()
@@ -329,6 +346,7 @@ impl RuntimeServices {
             floor_owed,
             window_snapshot,
             track_ticks,
+            render_owners,
         }
     }
 }

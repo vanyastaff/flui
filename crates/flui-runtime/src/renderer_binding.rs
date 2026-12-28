@@ -17,6 +17,7 @@
 //! `RenderingBinding` directly only when working with the rendering
 //! layer without widgets.
 
+use flui_foundation::generation::SealRefused;
 use flui_foundation::panic::catch;
 use std::cell::Cell;
 
@@ -149,8 +150,13 @@ impl std::fmt::Debug for RenderingBinding {
 impl RenderingBinding {
     /// Creates a rendering binding with its own [`PipelineOwner`], measuring
     /// text through `text`.
-    pub fn new(text: TextContextHandle) -> Self {
-        Self::new_with_pipeline(PipelineCell::new(PipelineOwner::new(text)))
+    ///
+    /// # Errors
+    ///
+    /// [`SealRefused`] when the render id domain's table leases the owner no seal
+    /// (ADR-0548 §3).
+    pub fn new(text: TextContextHandle) -> Result<Self, SealRefused> {
+        PipelineOwner::try_new(text).map(|owner| Self::new_with_pipeline(PipelineCell::new(owner)))
     }
 
     /// Creates a rendering binding over `pipeline_owner`, the same

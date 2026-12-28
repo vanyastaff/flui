@@ -14,7 +14,7 @@
 //! A hit path is the render objects under the point, most specific first. The
 //! node that receives the pointer is found from the first of them that shows
 //! one: a region it authored that the point reaches (a link of a paragraph),
-//! else its own node, which is addressed by the render object's id, so no
+//! else its own node, which is addressed by the render object's name, so no
 //! index from render object to node can go stale. A region is reached where
 //! its hit rects lie (the glyph boxes of a link that wraps, one per line, and
 //! none for a run with no glyphs), or anywhere in its bounds when it has no
@@ -349,7 +349,7 @@ fn reached_node<'s>(
                     reached.then_some(node)
                 })
         });
-        region.or_else(|| shown(NodeId(render.as_u64())))
+        region.or_else(|| shown(NodeId(crate::AccessibilityNodeId::from(*render).as_u64())))
     })
 }
 

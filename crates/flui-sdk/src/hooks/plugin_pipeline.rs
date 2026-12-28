@@ -21,6 +21,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use flui_foundation::TreeError;
+use flui_foundation::generation::SealRefused;
 use flui_foundation::geometry::Size;
 use flui_foundation::panic::{CaughtPanic, FirstPanic, PanicLocation};
 use flui_layer::{BoundaryContent, SceneOp, SceneOwner, SurfaceKey};
@@ -117,7 +118,12 @@ pub struct PluginPipeline {
 impl PluginPipeline {
     /// Mounts `root` on a binding of its own, measuring text through `text`.
     /// Each frame's size comes from [`draw_frame`](Self::draw_frame).
-    pub fn mount<V>(root: V, text: TextContextHandle) -> Self
+    ///
+    /// # Errors
+    ///
+    /// [`SealRefused`] when the render id domain's table of the plugin image leases its owner
+    /// no seal (ADR-0548 §3); nothing is mounted then.
+    pub fn mount<V>(root: V, text: TextContextHandle) -> Result<Self, SealRefused>
     where
         V: View + StatelessView + Clone + 'static,
     {
@@ -128,12 +134,12 @@ impl PluginPipeline {
         root: &V,
         text: TextContextHandle,
         mount_boundary: impl FnOnce(&WidgetsBinding),
-    ) -> Self
+    ) -> Result<Self, SealRefused>
     where
         V: View + StatelessView + Clone + 'static,
     {
+        let pipeline_owner = PipelineCell::new(PipelineOwner::try_new(text)?);
         let widgets = WidgetsBinding::new();
-        let pipeline_owner = PipelineCell::new(PipelineOwner::new(text));
         widgets.set_pipeline_owner(pipeline_owner.clone());
 
         widgets.with_global_key_registry(|| {
@@ -146,13 +152,13 @@ impl PluginPipeline {
             mount_boundary(&widgets);
         });
 
-        Self {
+        Ok(Self {
             widgets,
             pipeline_owner,
             destructor_panic: None,
             #[cfg(test)]
             frame_boundary_probe: None,
-        }
+        })
     }
 
     /// Builds, lays out and paints a frame at `size` and returns its scene.
@@ -358,7 +364,8 @@ mod tests {
                     KeyLookup::Mounted(_)
                 ));
             },
-        );
+        )
+        .expect("a test mounts one plugin pipeline");
         assert!(
             mount_observed.get(),
             "the mount path keeps the plugin registry active after attach releases its lock"
@@ -408,7 +415,8 @@ mod tests {
         let root = KeyedRoot {
             key: GlobalKey::<()>::new(),
         };
-        let mut pipeline = PluginPipeline::mount(root, TextContextHandle::standalone());
+        let mut pipeline = PluginPipeline::mount(root, TextContextHandle::standalone())
+            .expect("a test mounts one plugin pipeline");
         let _built = pipeline.draw_frame(Size::new(100.0, 100.0));
         let link = LayerLink::new();
         pipeline.pipeline_owner.with_mut(|owner| {
@@ -459,7 +467,8 @@ mod tests {
         let root = KeyedRoot {
             key: GlobalKey::<()>::new(),
         };
-        let mut pipeline = PluginPipeline::mount(root, TextContextHandle::standalone());
+        let mut pipeline = PluginPipeline::mount(root, TextContextHandle::standalone())
+            .expect("a test mounts one plugin pipeline");
         let held: Rc<dyn SingleChildLayoutDelegate> = Rc::new(Held);
         let node = RenderCustomSingleChildLayoutBox::new(Rc::clone(&held));
         let cell = pipeline.pipeline_owner.clone();
@@ -506,7 +515,8 @@ mod tests {
                 key: GlobalKey::<()>::new(),
             },
             TextContextHandle::standalone(),
-        );
+        )
+        .expect("a test mounts one plugin pipeline");
         let refused = [
             Size::new(f64::NAN, 100.0),
             Size::new(100.0, f64::INFINITY),

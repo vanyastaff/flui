@@ -230,7 +230,7 @@ impl PipelineOwner {
         render_object: Box<dyn crate::traits::RenderObject<BoxProtocol>>,
     ) -> RenderId {
         let id = self.insert(render_object);
-        self.replace_root_id(Some(id));
+        self.replace_root_id(self.render_tree.held(id));
         id
     }
 

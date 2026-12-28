@@ -37,7 +37,7 @@ impl PipelineOwner {
     /// ([`PipelineOwner::semantics_enabled`]); marking is a no-op when
     /// semantics are off.
     pub fn reassemble(&mut self) {
-        let Some(root_id) = self.root_id else {
+        let Some(root_id) = self.root_id() else {
             return;
         };
 

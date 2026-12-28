@@ -146,6 +146,8 @@ impl From<PublicationError> for DispatchError {
             PublicationError::UnknownPresentation => Self::UnknownPresentation,
             PublicationError::Busy => Self::Busy,
             PublicationError::ForeignOwner => Self::OwnerGone,
+            // Only the preparation of a presentation leases a seal, and no dispatch prepares one.
+            PublicationError::RenderOwners(_) => Self::UnknownRuntime,
         }
     }
 }

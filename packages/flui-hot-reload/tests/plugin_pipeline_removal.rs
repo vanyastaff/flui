@@ -92,7 +92,8 @@ fn a_plugin_frame_destroys_what_it_removes_and_hands_a_failure_over() {
             handle: Rc::default(),
         };
         let handle = Rc::clone(&toggle.handle);
-        let mut pipeline = PluginPipeline::mount(Root(toggle), TextContextHandle::standalone());
+        let mut pipeline = PluginPipeline::mount(Root(toggle), TextContextHandle::standalone())
+            .expect("a test mounts one plugin pipeline");
         pipeline.draw_frame(SIZE).expect("the painters are shown");
         assert_eq!(destroyed.get(), 0);
 

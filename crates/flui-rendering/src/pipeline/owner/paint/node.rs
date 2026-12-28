@@ -324,7 +324,7 @@ impl PipelineOwner {
                     drop(panic);
                     tracing::debug!(
                         render_object = kind,
-                        id = node_id.as_u64(),
+                        id = %node_id,
                         "a render object panicked on what it read of a measure; it is painted"
                     );
                 }

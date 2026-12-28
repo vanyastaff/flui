@@ -3,8 +3,13 @@
 //! This module provides efficient storage and tree operations for render
 //! objects.
 
-use super::node_slab::{NodeSlab, TreeLease};
-use flui_foundation::{RenderId, SlotSet};
+use super::node_slab::{Ledger, NodeSlab, TreeLease};
+#[cfg(any(test, feature = "testing"))]
+use flui_foundation::generation::SealPool;
+use flui_foundation::generation::{SealRefused, SlotName};
+#[cfg(any(test, feature = "testing"))]
+use flui_foundation::markers;
+use flui_foundation::{RenderId, SlotKey, SlotSet};
 
 use super::node::{RemovedNode, RenderNode};
 #[cfg(any(test, feature = "testing"))]
@@ -78,31 +83,106 @@ pub struct ChildrenUpdate {
     pub donors: Vec<RenderId>,
 }
 
-impl Default for RenderTree {
-    fn default() -> Self {
-        Self::new()
+/// An id its tree resolved when it was taken: what the owner keeps of an argument past the call
+/// (the root slot, the open removal batch's parent, the open teardown's members), so none of them
+/// keeps an id of another owner or of a removed node (ADR-0548 §2). It says the id resolved when it
+/// was taken, not that it still does: a question put to kept state resolves first, then asks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Held(RenderId);
+
+impl Held {
+    /// The id the tree resolved.
+    pub(crate) fn id(self) -> RenderId {
+        self.0
+    }
+}
+
+impl SlotKey for Held {
+    #[inline]
+    fn slot(self) -> usize {
+        self.0.slot()
+    }
+}
+
+/// The constructors of a test or a bench, which panic where [`RenderTree::try_new`] refuses.
+#[cfg(any(test, feature = "testing"))]
+impl RenderTree {
+    /// An empty tree.
+    ///
+    /// # Panics
+    ///
+    /// When the render id domain's table has no seal: see
+    /// [`PipelineOwner::new`](crate::pipeline::PipelineOwner::new).
+    #[must_use]
+    #[track_caller]
+    pub fn new() -> Self {
+        Self::try_new().unwrap_or_else(|refusal| crate::pipeline::owner_bound_refused(refusal))
+    }
+
+    /// An empty tree with room for `capacity` nodes.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::new`].
+    #[must_use]
+    #[track_caller]
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self::try_with_capacity(capacity)
+            .unwrap_or_else(|refusal| crate::pipeline::owner_bound_refused(refusal))
     }
 }
 
 impl RenderTree {
-    /// Creates a new empty RenderTree.
-    #[must_use]
-    pub fn new() -> Self {
+    /// An empty tree on a seal of the render id domain's table, so its ids resolve in no other
+    /// tree of the process (ADR-0548 §3).
+    ///
+    /// # Errors
+    ///
+    /// [`SealRefused`] when the table has no seal to lease: 4 095 trees live, or every seal
+    /// is spent.
+    pub fn try_new() -> Result<Self, SealRefused> {
+        Self::try_with_capacity(0)
+    }
+
+    /// [`Self::try_new`] with room for `capacity` nodes.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_new`].
+    pub fn try_with_capacity(capacity: usize) -> Result<Self, SealRefused> {
+        Ledger::lease().map(|ledger| Self::on_ledger(capacity, ledger))
+    }
+
+    /// An empty tree whose slab keeps `ledger`.
+    fn on_ledger(capacity: usize, ledger: Ledger) -> Self {
         Self {
-            nodes: NodeSlab::new(),
+            nodes: NodeSlab::with_capacity(capacity, ledger),
             input_region_sources: SlotSet::new(),
             revision: 0,
         }
     }
 
-    /// Creates a RenderTree with pre-allocated capacity.
+    /// An empty tree on a seal of `seals`, a test's own table.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn try_new_in(
+        seals: &'static SealPool<markers::Render>,
+    ) -> Result<Self, SealRefused> {
+        seals
+            .lease()
+            .map(|lease| Self::on_ledger(0, Ledger::on(lease)))
+    }
+
+    /// `id` as an id this tree holds now, or `None` for an id of another owner, of a removed
+    /// node or of no node: the one way to a [`Held`].
     #[must_use]
-    pub fn with_capacity(capacity: usize) -> Self {
-        Self {
-            nodes: NodeSlab::with_capacity(capacity),
-            input_region_sources: SlotSet::new(),
-            revision: 0,
-        }
+    pub(crate) fn held(&self, id: RenderId) -> Option<Held> {
+        self.contains(id).then_some(Held(id))
+    }
+
+    /// The id `name` names in this tree: its slot holds a node at that count (ADR-0548 §4).
+    #[must_use]
+    pub(crate) fn named(&self, name: SlotName) -> Option<RenderId> {
+        self.nodes.named(name)
     }
 
     /// A count that names this state of the tree: it grows each time the tree is

@@ -28,6 +28,7 @@ pub struct PresentationFactory {
     clock: ClockSource,
     text: flui_rendering::TextContextHandle,
     drag: flui_interaction::drag::DragHandle,
+    render_owners: crate::render_owners::RenderOwners,
 }
 
 impl std::fmt::Debug for PresentationFactory {
@@ -57,6 +58,7 @@ impl UiRuntime {
             clock: self.clock.clone(),
             text: self.text.clone(),
             drag: self.drag.handle(),
+            render_owners: self.render_owners,
         }
     }
 }
@@ -76,14 +78,23 @@ impl PresentationFactory {
     /// Assembly may call platform code; callers must release host registry borrows.
     ///
     /// # Errors
-    /// Returns the untouched window when the scheduler has already been retired.
+    ///
+    /// [`RefusedAssembly`] with the untouched window and the reason: the scheduler has already
+    /// been retired ([`AssemblyRefusal::RuntimeRetired`]), or the render id domain's table leased
+    /// the presentation's owner no seal ([`AssemblyRefusal::RenderOwners`], ADR-0548 §3).
     /// Successful assembly still requires host authorization before publication.
     pub fn assemble(
         &self,
         window: PresentationWindow,
-    ) -> Result<PresentationState, PresentationWindow> {
+    ) -> Result<PresentationState, RefusedAssembly> {
+        let refused = |window, reason| RefusedAssembly { window, reason };
         let Some(scheduler) = self.scheduler.upgrade() else {
-            return Err(window);
+            return Err(refused(window, AssemblyRefusal::RuntimeRetired));
+        };
+        // The owner leases its seal before the presentation's identity is minted.
+        let pipeline_owner = match self.render_owners.build(self.text.clone()) {
+            Ok(owner) => owner,
+            Err(refusal) => return Err(refused(window, AssemblyRefusal::RenderOwners(refusal))),
         };
         let (_, presentation_id) = crate::runtime_services::next_identity();
         // A window that has reported no drawable area yet starts at
@@ -94,11 +105,12 @@ impl PresentationFactory {
             flui_foundation::geometry::WindowMetrics::scale,
         );
         let Ok(completion_scope) = self.completion_factory.create() else {
-            return Err(window);
+            return Err(refused(window, AssemblyRefusal::RuntimeRetired));
         };
         let command_sender = self.command_sender_for(presentation_id);
         Ok(PresentationState::new(
             presentation_id,
+            pipeline_owner,
             Some(device_pixel_ratio),
             window,
             RuntimeCapabilities {
@@ -115,9 +127,29 @@ impl PresentationFactory {
                 locals: self.locals.clone(),
                 close: self.close.clone(),
                 clock: &self.clock,
-                text: self.text.clone(),
                 drag: self.drag.clone(),
             },
         ))
     }
+}
+
+/// Why [`PresentationFactory::assemble`] built no presentation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum AssemblyRefusal {
+    /// The runtime's scheduler has been retired.
+    #[error("the UI runtime has retired")]
+    RuntimeRetired,
+    /// The render id domain's table leased the presentation's owner no seal (ADR-0548 §3).
+    #[error("the presentation's render owner was refused: {0}")]
+    RenderOwners(flui_foundation::generation::SealRefused),
+}
+
+/// A refused assembly: the window, untouched, and why.
+#[derive(Debug)]
+pub struct RefusedAssembly {
+    /// The window, which no presentation holds.
+    pub window: PresentationWindow,
+    /// Why no presentation was built.
+    pub reason: AssemblyRefusal,
 }

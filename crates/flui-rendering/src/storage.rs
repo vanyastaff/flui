@@ -75,4 +75,4 @@ pub(crate) use state::{BoxLayoutRecord, LayoutRecord, SliverLayoutRecord};
 pub(crate) use node_slab::{EnterRefusal, EnteredNode, TreeLease};
 pub use state::{BoxRenderState, SliverRenderState};
 pub use tree::{ChildrenUpdate, RenderTree};
-pub(crate) use tree::{ParentEdge, SubtreeBuffers};
+pub(crate) use tree::{Held, ParentEdge, SubtreeBuffers};

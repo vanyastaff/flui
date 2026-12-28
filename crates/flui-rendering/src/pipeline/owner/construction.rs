@@ -3,6 +3,10 @@
 use flui_layer::SceneWriter;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use flui_foundation::generation::SealRefused;
+#[cfg(any(test, feature = "testing"))]
+use flui_foundation::{SealedDomain, generation::SealPool, markers};
+
 use crate::storage::RenderTree;
 
 use crate::pipeline::{
@@ -14,7 +18,8 @@ use super::{DEFAULT_DIRTY_CHANNEL_CAPACITY, PipelineOwner};
 impl PipelineOwner {
     /// Creates a new pipeline owner with the
     /// default dirty-channel capacity (`DEFAULT_DIRTY_CHANNEL_CAPACITY`,
-    /// 256), measuring text through `text`.
+    /// 256), measuring text through `text`, on a seal of the render id
+    /// domain's table: an id it mints resolves in no other owner (ADR-0548).
     ///
     /// `text` is lent to every measurement this pipeline makes: layout,
     /// intrinsics, dry layout and dry baselines (ADR-0416 §3). A
@@ -25,17 +30,86 @@ impl PipelineOwner {
     /// (`tests/compile_fail/context_free_pipeline.rs`), and no `Default` picks one
     /// (`default_pipeline.rs`): `tests/compile_fail.rs` pins both diagnostics beside a
     /// passing context-backed pipeline caller.
-    #[must_use]
-    pub fn new(text: TextContextHandle) -> Self {
-        Self::new_with_capacity(DEFAULT_DIRTY_CHANNEL_CAPACITY, text)
+    ///
+    /// # Errors
+    ///
+    /// [`SealRefused`] when the table has no seal to lease: 4 095 owners
+    /// live, or every seal is spent. Nothing is built then.
+    pub fn try_new(text: TextContextHandle) -> Result<Self, SealRefused> {
+        Self::try_new_with_capacity(DEFAULT_DIRTY_CHANNEL_CAPACITY, text)
     }
 
     /// Creates a new pipeline owner with a custom
     /// dirty-channel capacity, measuring text through `text` (see
-    /// [`Self::new`]). Use this when the default 256 doesn't match the
+    /// [`Self::try_new`]). Use this when the default 256 doesn't match the
     /// producer profile.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_new`].
+    pub fn try_new_with_capacity(
+        dirty_channel_capacity: usize,
+        text: TextContextHandle,
+    ) -> Result<Self, SealRefused> {
+        RenderTree::try_new().map(|tree| Self::on_tree(dirty_channel_capacity, text, tree))
+    }
+
+    /// An owner whose tree leases from `seals`, a test's own table.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_new`], for `seals`.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn try_new_in(
+        text: TextContextHandle,
+        seals: &'static SealPool<markers::Render>,
+    ) -> Result<Self, SealRefused> {
+        RenderTree::try_new_in(seals)
+            .map(|tree| Self::on_tree(DEFAULT_DIRTY_CHANNEL_CAPACITY, text, tree))
+    }
+
+    /// [`Self::try_new`] for a test or a bench, where a panic is the report.
+    ///
+    /// # Panics
+    ///
+    /// When the render id domain's table has no seal: more than 4 095 owners
+    /// live at once, usually a batch of bench inputs that each hold one.
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
+    #[track_caller]
+    pub fn new(text: TextContextHandle) -> Self {
+        Self::new_in(text, <markers::Render as SealedDomain>::seals())
+    }
+
+    /// [`Self::try_new_with_capacity`] for a test or a bench.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::new`].
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    #[track_caller]
     pub fn new_with_capacity(dirty_channel_capacity: usize, text: TextContextHandle) -> Self {
+        RenderTree::try_new()
+            .map(|tree| Self::on_tree(dirty_channel_capacity, text, tree))
+            .unwrap_or_else(|refusal| crate::pipeline::owner_bound_refused(refusal))
+    }
+
+    /// [`Self::try_new_in`] for a test, panicking with the message [`Self::new`] gives.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::new`], for `seals`.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    #[track_caller]
+    pub fn new_in(text: TextContextHandle, seals: &'static SealPool<markers::Render>) -> Self {
+        Self::try_new_in(text, seals)
+            .unwrap_or_else(|refusal| crate::pipeline::owner_bound_refused(refusal))
+    }
+
+    /// An owner over `tree`, which leased its seal before anything else was built.
+    fn on_tree(dirty_channel_capacity: usize, text: TextContextHandle, tree: RenderTree) -> Self {
         let notifier = SharedNotifier::default();
         let (dirty_sender, dirty_rx) =
             DirtySender::new_pair(dirty_channel_capacity, notifier.clone());
@@ -51,7 +125,7 @@ impl PipelineOwner {
             text_sizing: flui_painting::TextSizing::default(),
             text: crate::pipeline::text_context::PipelineText::new(text),
             relocation_owner_seal: std::rc::Rc::new(super::relocation::RelocationOwnerSeal),
-            render_tree: RenderTree::new(),
+            render_tree: tree,
             transform_paths: super::buffer_pool::BufferPool::default(),
             child_edit_marks: super::tree_edit::ChildEditMarks::default(),
             root_id: None,

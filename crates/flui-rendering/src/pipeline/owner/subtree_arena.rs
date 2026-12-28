@@ -916,7 +916,7 @@ impl ChildOutcomes<'_, '_> {
                     .note_layout_failure(self.parent, child, &err, attempt);
                 self.descendant_failed.set(true);
                 tracing::error!(
-                    parent = self.parent.as_u64(),
+                    parent = %self.parent,
                     child_id = ?child,
                     ?err,
                     "{report}",
@@ -1138,14 +1138,14 @@ fn layout_subtree_borrowed_impl(
         // a pacing defect elsewhere entirely — ADR-0353.)
         match classify_cache_miss(has_cached_constraints, constraints_match) {
             CacheMiss::FirstLayout => {
-                tracing::trace!(node_id = id.as_u64(), "first layout: no cached constraints");
+                tracing::trace!(node_id = %id, "first layout: no cached constraints");
             }
             CacheMiss::ConstraintsChanged => {
-                tracing::trace!(node_id = id.as_u64(), "relayout: constraints changed");
+                tracing::trace!(node_id = %id, "relayout: constraints changed");
             }
             CacheMiss::GeometryClearedUnderMatchingConstraints => {
                 tracing::warn!(
-                    node_id = id.as_u64(),
+                    node_id = %id,
                     "layout short-circuit: clean node, matching constraints, but geometry was \
                      cleared without clearing them; proceeding with layout (invariant violation)"
                 );
@@ -1377,7 +1377,7 @@ fn layout_subtree_borrowed_impl(
         if descendant_error_flag.get() {
             entry.state().mark_layout_unsettled();
             tracing::debug!(
-                parent = id.as_u64(),
+                parent = %id,
                 "layout_dirty_root: a descendant errored during this walk; \
                  keeping parent NEEDS_LAYOUT set for next-frame retry"
             );
@@ -1776,7 +1776,7 @@ fn layout_sliver_subtree_borrowed_impl(
         if descendant_error_flag.get() {
             entry.state().mark_layout_unsettled();
             tracing::debug!(
-                parent = id.as_u64(),
+                parent = %id,
                 "layout_dirty_root: a sliver descendant errored during this walk; \
                  keeping parent NEEDS_LAYOUT set for next-frame retry"
             );

@@ -44,6 +44,7 @@
     reason = "the module of the tester ADR-0400 replaces with `scenario::Tester`"
 )]
 
+use flui_foundation::generation::SlotName;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -674,15 +675,14 @@ impl Tester {
         // The subtree a read found when a frame ran during it: an animation
         // submits a scene on every frame without changing which render
         // objects the element has, so two reads that agree stand.
-        let mut changed: Option<rustc_hash::FxHashSet<flui_foundation::RenderId>> = None;
+        let mut changed: Option<rustc_hash::FxHashSet<SlotName>> = None;
         for _ in 0..VISIBLE_READS {
             self.run_due_now();
             let submits = self.host.sink().submits();
             let found = self.resolve(locator)?;
-            // A render-formed node's id is its render object's packed id;
-            // an authored region's carries a domain bit no render id has.
-            let Some(render) = flui_foundation::RenderId::from_u64(found.element.element.as_u64())
-            else {
+            // A render-formed node's id is its render object's packed name;
+            // an authored region's carries a domain bit no name has.
+            let Some(render) = SlotName::from_u64(found.element.element.as_u64()) else {
                 return Err(TestError::NoRenderObject {
                     element: line_of(&found.node),
                 });
@@ -707,7 +707,7 @@ impl Tester {
             let commands = self.host.sink().version().and_then(|version| {
                 let frame = version.node(version.root())?.content().slots().next()?;
                 Some(crate::frame::scene_commands(version, frame, |painter| {
-                    painters.contains(&painter)
+                    painters.contains(&painter.name())
                 }))
             });
             return Ok(commands.unwrap_or_default());
@@ -727,9 +727,9 @@ impl Tester {
     /// first inspection did not list is the root of the next.
     fn render_subtree(
         &mut self,
-        render: flui_foundation::RenderId,
+        render: SlotName,
         element: &Node,
-    ) -> Result<rustc_hash::FxHashSet<flui_foundation::RenderId>, TestError> {
+    ) -> Result<rustc_hash::FxHashSet<SlotName>, TestError> {
         let mut painters = rustc_hash::FxHashSet::default();
         let mut roots = vec![render];
         while let Some(root) = roots.pop() {
@@ -768,7 +768,7 @@ impl Tester {
     /// The nodes one `inspect.render_tree` reads from `root`, itself first, `max_depth` levels deep.
     fn inspect_render_from(
         &mut self,
-        root: flui_foundation::RenderId,
+        root: SlotName,
         max_depth: Option<u32>,
     ) -> Result<Preorder<InspectNode>, TestError> {
         let mut params = InspectParams::new(self.window.id());
@@ -1833,10 +1833,10 @@ fn names_from_contents(role: Role) -> bool {
     )
 }
 
-/// The render object an `inspect.render_tree` node names.
-fn render_of(node: &InspectNode) -> flui_foundation::RenderId {
+/// The name of the render object an `inspect.render_tree` node names (ADR-0548 §4).
+fn render_of(node: &InspectNode) -> SlotName {
     match node.id.as_str().parse::<flui_foundation::inspect::Link>() {
-        Ok(flui_foundation::inspect::Link::Render(id)) => id,
+        Ok(flui_foundation::inspect::Link::Render(name)) => name,
         _ => panic!(
             "BUG: inspect.render_tree names its nodes by render handle, not `{}`",
             node.id

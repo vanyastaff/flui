@@ -429,7 +429,7 @@ impl PipelineOwner {
 
     /// Whether no root render object in the tree is left to paint from.
     pub(super) fn is_rootless(&self) -> bool {
-        self.root_id
+        self.root_id()
             .is_none_or(|root| self.render_tree.get(root).is_none())
     }
 

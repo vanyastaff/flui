@@ -17,6 +17,7 @@ use crate::{
 
 use super::eviction::{evict_members, evict_records};
 use super::{PipelineOwner, removed_nodes::RemovedNodes};
+use crate::storage::Held;
 
 /// The nodes a removal keeps room for between removals: the rows a scroll
 /// takes away, not a page of thousands, which leaves once.
@@ -221,7 +222,8 @@ impl PipelineOwner {
         );
         let taken_before = removed.count();
         let former_parent = self.render_tree.parent(id);
-        let batched = former_parent.is_some() && former_parent == self.removal_batch.parent;
+        let batched =
+            former_parent.is_some() && former_parent == self.removal_batch.parent.map(Held::id);
         let edge = if batched {
             ParentEdge::Compact
         } else {
@@ -266,9 +268,14 @@ impl PipelineOwner {
     /// matching [`end_removal_batch`](Self::end_removal_batch),
     /// [`remove_render_object`](Self::remove_render_object) of a child of
     /// `parent` leaves `parent`'s list to the batch's end. Returns whether it
-    /// opened one: a batch already open for another parent stays the open one,
-    /// and this scope's removals write their lists at once.
+    /// opened one: a parent the tree does not hold opens none, and a batch already open for
+    /// another parent stays the open one;
+    /// either way this scope's removals write their lists at once.
     pub(crate) fn begin_removal_batch(&mut self, parent: RenderId) -> bool {
+        // A parent the tree does not hold (another owner's, a removed node's) opens no batch.
+        let Some(parent) = self.render_tree.held(parent) else {
+            return false;
+        };
         match self.removal_batch.parent {
             None => {
                 self.removal_batch.parent = Some(parent);
@@ -296,7 +303,7 @@ impl PipelineOwner {
         let batch = std::mem::take(&mut self.removal_batch);
         // A parent removed later in the batch went with its list.
         if batch.stale
-            && let Some(parent_id) = batch.parent
+            && let Some(parent_id) = batch.parent.map(Held::id)
             && self.render_tree.contains(parent_id)
         {
             self.render_tree.drop_removed_children(parent_id);
@@ -368,7 +375,7 @@ impl PipelineOwner {
         self.subtree_buffers = self
             .render_tree
             .take_subtree(subtree, edge, &mut removed.nodes);
-        if self.root_id == Some(id) {
+        if self.root_id() == Some(id) {
             self.replace_root_id(None);
         }
         former_parent
@@ -531,7 +538,7 @@ pub(super) struct RemovalBatch {
     /// removal under any other parent (a row's own child, removed as its
     /// element unmounts before the row) writes that list at once, so nothing
     /// grows per removed row.
-    parent: Option<RenderId>,
+    parent: Option<Held>,
     /// Scopes open for `parent`; the batch ends when the last one closes.
     depth: u32,
     /// Whether `parent`'s list names a child removed in the batch.

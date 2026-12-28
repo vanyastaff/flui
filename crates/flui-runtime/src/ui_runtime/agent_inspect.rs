@@ -25,7 +25,7 @@ use flui_protocol::{
     inspect::InspectUnit, inspect::InspectValue, inspect::NonFinite, tree::PreorderWriter,
 };
 
-use flui_foundation::RenderId;
+use flui_foundation::generation::SlotName;
 use flui_layer::TrackTime;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_view::__runtime::LeaseId;
@@ -105,8 +105,8 @@ pub(super) fn inspect(
     Ok(reading)
 }
 
-/// Where the window shows each render object its last frame drew.
-type Places = FxHashMap<RenderId, InspectShown>;
+/// Where the window shows each render object its last frame drew, by the name its links carry.
+type Places = FxHashMap<SlotName, InspectShown>;
 
 /// The places in the window `pipeline` draws, its motion tracks at `at`. None while its layout is withdrawn, since a frame
 /// that stopped part-way leaves places no window showed, and none when a paint hook of a render
@@ -134,7 +134,7 @@ fn places_of(pipeline: &PipelineOwner, at: TrackTime) -> Places {
             let mut shown = InspectShown::new(rect_to_wire(node.rect), order);
             shown.visible = node.visible.map(rect_to_wire);
             shown.opacity = node.opacity;
-            (node.id, shown)
+            (node.id.name(), shown)
         })
         .collect::<Places>()
 }
@@ -530,7 +530,7 @@ fn node_to_wire(node: &SnapshotNode, places: &Places) -> InspectNode {
         .collect::<Vec<_>>();
     wire.rect = node.rect.map(rect_to_wire);
     wire.shown = match own {
-        Link::Render(id) => places.get(&id).copied(),
+        Link::Render(name) => places.get(&name).copied(),
         _ => None,
     };
     wire.links = node

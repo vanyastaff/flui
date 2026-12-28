@@ -5,7 +5,8 @@
 //! object's layout computed beyond the geometry (`inspect_layout`, once a layout committed one),
 //! and the semantics node it contributes, followed by its configuration: the render object's own
 //! properties, then what the view that configures it set in its parent data. A node is named by its
-//! generational [`RenderId`] (`r12`, `r12.2` after the slot is reused), so an id from before a
+//! [`SlotName`](flui_foundation::generation::SlotName), its slot and count (`r12`, `r12.2` after the
+//! slot is reused), which the tree resolves to its own id, so a name from before a
 //! removal answers [`SnapshotError::Gone`](flui_foundation::inspect::SnapshotError::Gone)
 //! rather than another node.
 //!
@@ -108,10 +109,14 @@ impl PipelineOwner {
     }
 }
 
-fn render_id(id: InspectId) -> Option<RenderId> {
-    match id.link() {
-        Link::Render(id) => Some(id),
-        _ => None,
+impl RenderInspect<'_> {
+    /// The node a render link names in this tree: the link holds the name, which the tree
+    /// resolves to its own id while the slot holds that count (ADR-0548 §4).
+    fn render_id(&self, id: InspectId) -> Option<RenderId> {
+        match id.link() {
+            Link::Render(name) => self.tree.named(name),
+            _ => None,
+        }
     }
 }
 
@@ -123,7 +128,7 @@ impl InspectTree for RenderInspect<'_> {
     }
 
     fn node(&self, id: InspectId) -> Option<NodeView<'_, RenderNode>> {
-        let id = render_id(id)?;
+        let id = self.render_id(id)?;
         let node = self.tree.get(id)?;
         let rect = node.as_box().and_then(|entry| {
             let size = entry.state().geometry()?;
@@ -139,7 +144,7 @@ impl InspectTree for RenderInspect<'_> {
             object: node,
             rect,
             links: Links {
-                render: Some(id),
+                render: Some(id.name()),
                 semantics: self.semantics.get(&id).copied(),
                 ..Links::default()
             },
@@ -147,7 +152,7 @@ impl InspectTree for RenderInspect<'_> {
     }
 
     fn children(&self, id: InspectId) -> impl Iterator<Item = InspectId> + '_ {
-        render_id(id)
+        self.render_id(id)
             .and_then(|id| self.tree.get(id))
             .map_or_default(RenderNode::children)
             .iter()
@@ -155,7 +160,7 @@ impl InspectTree for RenderInspect<'_> {
     }
 
     fn facts(&self, id: InspectId, out: &mut Fields<'_>) {
-        let Some(node) = render_id(id).and_then(|id| self.tree.get(id)) else {
+        let Some(node) = self.render_id(id).and_then(|id| self.tree.get(id)) else {
             return;
         };
         out.field("protocol", node.protocol_name()).default("Box");

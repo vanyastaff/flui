@@ -5,8 +5,8 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
-use flui_foundation::SlotSet;
 use flui_foundation::geometry::Rect;
+use flui_foundation::{RenderId, SlotSet};
 use smallvec::SmallVec;
 
 use super::bounds::BoundsRefit;
@@ -609,16 +609,22 @@ fn pair_followers(
     pairs[start..].sort_unstable_by_key(|(entry, _)| *entry);
 }
 
-/// An entry's pairing key: its kind, then its owner or node, then its ordinal.
-type PairingKey = (u8, u64, u32);
+/// An entry's pairing key: its kind, then its owner or node, then its ordinal. An owner is the
+/// render id itself, whose whole word orders and compares it (ADR-0548 §1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum PairingKey {
+    Chunk(RenderId, u32),
+    Effect(RenderId, u32),
+    Slot(u64),
+}
 
 /// The key a `Publish` pairs an entry by: a chunk and an effect by owner and
 /// ordinal, a slot by its node.
 fn pairing_key(entry: &Entry) -> PairingKey {
     match entry {
-        Entry::Chunk { chunk, .. } => (0, chunk.owner().as_u64(), chunk.ordinal()),
-        Entry::Effect { owner, ordinal, .. } => (1, owner.as_u64(), *ordinal),
-        Entry::Slot { node, .. } => (2, node.key().table_key(), 0),
+        Entry::Chunk { chunk, .. } => PairingKey::Chunk(chunk.owner(), chunk.ordinal()),
+        Entry::Effect { owner, ordinal, .. } => PairingKey::Effect(*owner, *ordinal),
+        Entry::Slot { node, .. } => PairingKey::Slot(node.key().table_key()),
     }
 }
 
