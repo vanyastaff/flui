@@ -58,8 +58,8 @@ impl TableBorder {
         if border.horizontal_inside.style.is_solid() {
             let width = resolve_stroke_width(border.horizontal_inside.width, ratio);
             let paint = Paint::stroke(border.horizontal_inside.color, width.get());
-            let left = rect.min.x + outer.left.logical();
-            let right = rect.max.x - outer.right.logical();
+            let left = rect.min.x + outer.left.inside();
+            let right = rect.max.x - outer.right.inside();
             // The sides of a table narrower than both of them leave the line no room.
             for &y in rows.iter().filter(|_| left < right) {
                 canvas.draw_line(

@@ -4352,8 +4352,12 @@ fn harness_container_childless_fills_bounded_and_collapses_unbounded() {
 
 /// A container whose decoration has a border, with a padding of 2, over a 20 by 10 child.
 fn bordered_container() -> TreeNode {
-    let border =
-        flui_painting::styling::Border::all(BorderSide::new(Color::BLUE, 1.0, BorderStyle::Solid));
+    container_with_side(BorderSide::new(Color::BLUE, 1.0, BorderStyle::Solid))
+}
+
+/// The same container with `side` on each of its sides.
+fn container_with_side(side: BorderSide) -> TreeNode {
+    let border = flui_painting::styling::Border::all(side);
     box_node(
         RenderContainer::new()
             .with_decoration(BoxDecoration::new().set_border(Some(border)))
@@ -4421,6 +4425,15 @@ fn harness_container_insets_its_child_by_its_resolved_border() {
             (width - (child_width + 2.0 * inset)).abs() < 1e-9,
             "ratio {ratio}: the intrinsic width {width} over a child of {child_width}"
         );
+    }
+
+    // Of a border centred on the edge the half inside insets the child, of one around none.
+    for (align, inset) in [(0.5, 4.0), (1.0, 2.0)] {
+        let side = BorderSide::new(Color::BLUE, 4.0, BorderStyle::Solid).with_stroke_align(align);
+        let run = RenderTester::mount(container_with_side(side))
+            .with_constraints(loose(200.0))
+            .run_frame();
+        assert_eq!(run.offset(run.id("child")), Offset::new(inset, inset));
     }
 }
 

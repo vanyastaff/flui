@@ -621,8 +621,10 @@ from the width:
 
 - **In painting.** `flui-painting` resolves a border's widths before it paints, each from the
   one expression `ratio × width`, and places the inner edge at the outer edge moved by the
-  resolved width, for a ring and for the four rectangles of a border with unequal sides
-  (`box_decoration_paint.rs:757-795`) alike. A whole number of device pixels moves a fit by
+  resolved width. The part of a side that `BorderSide::stroke_align` puts outside the box is a whole
+  number of device pixels too, so the band stays on the grid the box's own edge is fitted to. This
+  holds for a ring and for the four rectangles of a border with unequal sides
+  (`paint_border`, `box_decoration_paint.rs`) alike. A whole number of device pixels moves a fit by
   itself, so under the ratio layer the engine's two fitted edges are that many pixels apart on
   every side:
 
