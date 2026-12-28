@@ -11,8 +11,8 @@
 //! The box is a viewport over the text. A field of one line lays the text out
 //! on one unbounded line and scrolls it sideways; a field of many lines
 //! ([`FieldLines`], ADR-0485) wraps it at the box's width and scrolls it
-//! vertically through a [`ScrollPosition`], which a scrollable above it can
-//! move. Either way layout scrolls by the least that shows a caret that moved,
+//! down. Either scrolls through a [`ScrollPosition`], which a scrollable or the
+//! field's own widget can move too; layout scrolls by the least that shows a caret that moved,
 //! and every query answers in the box's own coordinates, less the scroll.
 //!
 //! A child stands at each placeholder of the text (ADR-0452 §5): laid out with the lines, scrolled
@@ -39,6 +39,7 @@ mod field_text;
 mod inline_children;
 mod lines;
 mod runs;
+mod text_scroll;
 
 pub use lines::{FieldLines, LineMove, LineStep};
 
@@ -75,7 +76,8 @@ use flui_semantics::SemanticsConfiguration;
 use crate::shown::InlineParts;
 use crate::text::inline_children::{boxes_of_widths, dry_boxes, lay_out_children};
 use field_text::FieldText;
-use lines::LinesViewport;
+use lines::ManyLines;
+use text_scroll::TextScroll;
 
 const DEFAULT_CARET_WIDTH: f64 = 1.0;
 const DEFAULT_CARET_HEIGHT: f64 = 18.0;
@@ -102,12 +104,11 @@ pub struct RenderEditable {
     caret_offset: Offset,
     /// The height of the line the caret was laid out on.
     caret_line_height: f64,
-    /// How far a field of one line has scrolled its text sideways. Layout
-    /// scrolls by the least that shows the caret.
-    scroll_x: f64,
-    /// A field of many lines: how many it shows and its vertical scroll.
-    many: Option<Box<LinesViewport>>,
-    /// Marks this object for paint when a scrollable moves its text, while it
+    /// How far the text is scrolled on the one axis the field scrolls.
+    text_scroll: TextScroll,
+    /// How many lines a field of many shows.
+    many: Option<Box<ManyLines>>,
+    /// Marks this object for paint when whoever holds the scroll moves its text, while it
     /// is attached.
     handle: Option<LocalRenderInvalidationHandle>,
     /// Whether a field of many lines scrolls to a caret that moved.
@@ -158,7 +159,7 @@ impl RenderEditable {
             caret_affinity: TextAffinity::Downstream,
             caret_offset: Offset::ZERO,
             caret_line_height: 0.0,
-            scroll_x: 0.0,
+            text_scroll: TextScroll::new(),
             many: None,
             handle: None,
             reveals_caret: false,
@@ -503,11 +504,11 @@ impl RenderEditable {
 
     /// Shows `lines` of the text.
     ///
-    /// A field of many lines scrolls vertically through `position`, which it
-    /// shares with whoever else moves it, such as a scrollable around the
-    /// field; without one it keeps the position it has, and at first one
-    /// nothing but its own layout moves. A field of one line scrolls sideways
-    /// and has no use for `position`.
+    /// The text scrolls through `position`, sideways in a field of one line and
+    /// down in a field of many, and shares it with whoever else moves it, such
+    /// as a scrollable around the field. Without one the field keeps the
+    /// position it has, and takes one nothing but its own layout moves where it
+    /// turns from one axis to the other.
     pub fn set_lines(
         &mut self,
         lines: FieldLines,
@@ -515,26 +516,23 @@ impl RenderEditable {
     ) -> flui_rendering::RenderUpdateImpact {
         use flui_rendering::RenderUpdateImpact;
 
-        if lines.is_one() {
-            if self.many.take().is_none() {
-                return RenderUpdateImpact::NONE;
+        let turns = lines.is_one() == self.many.is_some();
+        let position = position.or_else(|| turns.then(ScrollPosition::default));
+        let mut impact = position.map_or(RenderUpdateImpact::NONE, |position| {
+            self.text_scroll
+                .set_position(position, self.handle.as_ref())
+        });
+        if turns {
+            if impact == RenderUpdateImpact::NONE {
+                // The position it had, whose offset is one along the other axis.
+                self.text_scroll.start_over();
             }
-            self.text.set_many(false);
-            return RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS;
-        }
-        let Some(many) = &mut self.many else {
-            self.text.set_many(true);
-            let position = position.unwrap_or_default();
-            let mut many = Box::new(LinesViewport::new(lines, position, &self.text));
-            let mut failure = FirstPanic::new();
-            many.listen(self.handle.as_ref(), &mut failure);
-            self.many = Some(many);
-            failure.resume();
-            return RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS;
-        };
-        let mut impact = many.set_lines(lines);
-        if let Some(position) = position {
-            impact |= many.set_position(position, self.handle.as_ref());
+            self.many = (!lines.is_one()).then(|| Box::new(ManyLines::new(lines, &self.text)));
+            self.text.set_many(self.many.is_some());
+            self.mark_caret_moved();
+            impact |= RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS;
+        } else if let Some(many) = &mut self.many {
+            impact |= many.set_lines(lines);
         }
         impact
     }
@@ -549,26 +547,27 @@ impl RenderEditable {
 
     /// Whether a field of many lines scrolls to its caret when the caret or
     /// the text changes: a field that takes input does, and one that only
-    /// shows its text stays where it is. Turning it on shows the caret.
+    /// shows its text stays where it is.
     ///
-    /// A field of one line always shows its caret.
+    /// A field of one line always scrolls to a caret or a text that changed.
+    /// Turning this on shows the caret in either.
     pub fn set_reveals_caret(&mut self, reveals: bool) -> flui_rendering::RenderUpdateImpact {
         if self.reveals_caret == reveals {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
         self.reveals_caret = reveals;
-        if !reveals || self.many.is_none() {
+        let line_shows_it =
+            self.text_scroll.caret_moved || self.text_scroll.showed(&self.caret_extent());
+        if !reveals || self.many.is_none() && line_shows_it {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
         self.mark_caret_moved();
         flui_rendering::RenderUpdateImpact::LAYOUT
     }
 
-    /// Has the next layout of a field of many lines show the caret.
+    /// Has the next layout show the caret.
     fn mark_caret_moved(&mut self) {
-        if let Some(many) = &mut self.many {
-            many.reveal = true;
-        }
+        self.text_scroll.caret_moved = true;
     }
 
     /// Updates caret visibility.
@@ -847,31 +846,35 @@ impl RenderEditable {
     /// How far the text is scrolled out of the box, on the one axis the field
     /// scrolls.
     fn scroll(&self) -> Offset {
-        match &self.many {
-            Some(many) => Offset::new(0.0, many.pixels()),
-            None => Offset::new(self.scroll_x, 0.0),
+        let pixels = self.text_scroll.pixels();
+        if self.many.is_some() {
+            Offset::new(0.0, pixels)
+        } else {
+            Offset::new(pixels, 0.0)
         }
     }
 
+    /// What the caret takes of the laid-out text on the axis the field scrolls.
+    fn caret_extent(&self) -> Range<f64> {
+        let (start, length) = if self.many.is_some() {
+            (self.caret_offset.dy, self.caret_line_height)
+        } else {
+            (self.caret_offset.dx, self.caret_width)
+        };
+        start..start + length
+    }
+
     /// Settles how far the text just laid out is scrolled in a field of `size`: by the least
-    /// that shows the caret, which a field of many lines does only where it `reveal`s it.
+    /// that shows the caret where the field `reveal`s it.
     fn scroll_to_caret(&mut self, size: Size, reveal: bool) -> RenderResult<()> {
-        let text = self.text.size();
-        if let Some(many) = &mut self.many {
-            let shown = reveal
-                .then_some(self.caret_offset.dy..self.caret_offset.dy + self.caret_line_height);
-            return many.commit(size.height, text.height, shown);
-        }
-        let caret = self.caret_offset.dx;
-        let content_width = text.width.max(caret + self.caret_width);
-        let max_scroll = (content_width - size.width).max(0.0);
-        self.scroll_x = self.scroll_x.clamp(0.0, max_scroll);
-        if caret < self.scroll_x {
-            self.scroll_x = caret.max(0.0);
-        } else if caret + self.caret_width > self.scroll_x + size.width {
-            self.scroll_x = (caret + self.caret_width - size.width).max(0.0);
-        }
-        Ok(())
+        let (text, caret) = (self.text.size(), self.caret_extent());
+        let (extent, content) = if self.many.is_some() {
+            (size.height, text.height)
+        } else {
+            (size.width, text.width.max(caret.end))
+        };
+        self.text_scroll
+            .commit(extent, content, reveal.then_some(caret))
     }
 
     /// Where the caret at `position` stands in the laid-out text, before
@@ -923,7 +926,7 @@ impl RenderEditable {
         measurement: &mut TextMeasurement<'_>,
     ) -> Result<f64, TextMeasurementError> {
         match &self.many {
-            Some(_) => LinesViewport::dry_line_height(&self.text, measurement),
+            Some(_) => ManyLines::dry_line_height(&self.text, measurement),
             None => Ok(0.0),
         }
     }
@@ -1028,10 +1031,10 @@ impl RenderBox for RenderEditable {
     const HIT_TEST_STAYS_IN_SIZE: bool = true;
 
     /// Scrolls the text the way its field does: by the least that shows the
-    /// caret. A field of one line always does; a field of many lines does
-    /// when the caret or the text changed and when a layout that changed
+    /// caret, when the caret or the text changed and when a layout that changed
     /// neither would push a caret in view out of it, so a caret someone
-    /// scrolled away from stays away.
+    /// scrolled away from stays away. A field of many lines does so while it
+    /// takes input ([`Self::set_reveals_caret`]).
     fn perform_layout(
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
@@ -1041,16 +1044,13 @@ impl RenderBox for RenderEditable {
         let of_child = self.child_constraints(constraints.max_width);
         let boxes = lay_out_children(ctx, of_child, Self::child_baselines())?;
         let (min_width, max_width) = self.text_width_constraints(&constraints);
-        let mut reveal = false;
+        let reveal = (self.many.is_none() || self.reveals_caret)
+            && (self.text_scroll.caret_moved || self.text_scroll.showed(&self.caret_extent()));
         let mut line_height = 0.0;
         let mut text = ctx.text()?;
         let mut measurement = text.measurement();
         if let Some(many) = &mut self.many {
             line_height = many.line_height(&self.text, &mut measurement)?;
-        }
-        if let Some(many) = &self.many {
-            let caret = self.caret_offset.dy..self.caret_offset.dy + self.caret_line_height;
-            reveal = self.reveals_caret && (many.reveal || many.showed(&caret));
         }
         self.text
             .layout(&mut measurement.placeholders(&boxes), min_width, max_width)?;
@@ -1063,17 +1063,15 @@ impl RenderBox for RenderEditable {
     }
 
     fn inspect_layout(&self, out: &mut Fields<'_>) {
-        if let Some(many) = &self.many {
-            out.field("scroll_offset", &many.pixels())
+        if self.many.is_some() {
+            out.field("scroll_offset", &self.text_scroll.pixels())
                 .unit(Unit::LogicalPx);
         }
     }
 
     fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
         let mut failure = FirstPanic::new();
-        if let Some(many) = &mut self.many {
-            many.listen(Some(&handle), &mut failure);
-        }
+        self.text_scroll.listen(Some(&handle), &mut failure);
         self.handle = Some(handle);
         failure.resume();
     }
@@ -1081,9 +1079,7 @@ impl RenderBox for RenderEditable {
     fn detach(&mut self) {
         self.handle = None;
         let mut failure = FirstPanic::new();
-        if let Some(many) = &mut self.many {
-            many.close(&mut failure);
-        }
+        self.text_scroll.close(&mut failure);
         failure.resume();
     }
 

@@ -20388,6 +20388,10 @@ fn family_editable_inline_children() {
                 editable_inline_children::harness_editable_moves_and_clips_an_inline_child_with_its_scroll,
             ),
             (
+                "editable_of_one_line_scrolls_through_a_position_it_shares",
+                editable_inline_children::harness_editable_of_one_line_scrolls_through_a_position_it_shares,
+            ),
+            (
                 "editable_places_an_inline_child_in_a_field_of_many_lines",
                 editable_inline_children::harness_editable_places_an_inline_child_in_a_field_of_many_lines,
             ),

@@ -35,11 +35,12 @@ use super::records_a_clip;
 /// The labels of the children a row mounts, in slot order.
 pub(super) const CHILDREN: [&str; 3] = ["c0", "c1", "c2"];
 
-/// What a layout asked of a [`Chip`].
+/// What a frame asked of a [`Chip`].
 #[derive(Debug, Default)]
 pub(super) struct Asked {
     pub(super) layouts: Cell<usize>,
     pub(super) baselines: Cell<usize>,
+    pub(super) paints: Cell<usize>,
     /// The constraints of the last layout.
     pub(super) under: Cell<Option<BoxConstraints>>,
 }
@@ -152,6 +153,7 @@ impl RenderBox for Chip {
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Leaf>) {
+        self.asked.paints.set(self.asked.paints.get() + 1);
         let own = Rect::from_origin_size(Point::ZERO, ctx.size());
         ctx.canvas().draw_rect(own, &Paint::fill(self.color));
     }

@@ -8,7 +8,7 @@
 use std::ops::Range;
 
 use flui_foundation::Variable;
-use flui_foundation::geometry::Offset;
+use flui_foundation::geometry::{Offset, Point, Rect};
 use flui_painting::paint::Paint;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::{BoxHitTestContext, BoxLayoutContext, PaintContext};
@@ -18,6 +18,11 @@ use smallvec::SmallVec;
 
 use super::RenderEditable;
 use crate::text::inline_children;
+
+/// The offset of a box's corner.
+fn origin(place: Rect) -> Offset {
+    Offset::new(place.left(), place.top())
+}
 
 impl RenderEditable {
     /// What an inline child is measured under in a field that may be `max_width` wide: no wider
@@ -47,8 +52,8 @@ impl RenderEditable {
         }
     }
 
-    /// The slot of each inline child the field shows, with its place in the field, in text order.
-    fn shown_places(&self) -> impl DoubleEndedIterator<Item = (usize, Offset)> {
+    /// The slot of each inline child the field shows, with its box in the field, in text order.
+    fn shown_places(&self) -> impl DoubleEndedIterator<Item = (usize, Rect)> {
         let scroll = self.scroll();
         self.text
             .placeholder_rects()
@@ -57,7 +62,7 @@ impl RenderEditable {
             .filter(|&(slot, _)| self.inline_parts.shows(slot))
             .filter_map(move |(slot, rect)| {
                 let rect = rect?;
-                Some((slot, Offset::new(rect.left(), rect.top()) - scroll))
+                Some((slot, rect.translate_offset(-scroll)))
             })
     }
 
@@ -71,7 +76,7 @@ impl RenderEditable {
             && self
                 .shown_places()
                 .rev()
-                .any(|(slot, place)| ctx.hit_test_child_at_offset(slot, place))
+                .any(|(slot, place)| ctx.hit_test_child_at_offset(slot, origin(place)))
     }
 
     /// The bytes of the character of each inline child that is shown, in text order.
@@ -86,14 +91,18 @@ impl RenderEditable {
         inline_children::between_children(range, self.shown_children())
     }
 
-    /// Paints the shown inline children in the order of the text, then the highlight over each
-    /// that is selected: behind it, a child that paints a background would hide it.
+    /// Paints the inline children of which the field shows a part, in the order of the text, then the
+    /// highlight over each that is selected: behind it, a child that paints a background would hide
+    /// it. The others are not painted, whatever they would paint outside their boxes.
     pub(super) fn paint_inline_children(&self, ctx: &mut PaintContext<'_, Variable>) {
         if ctx.child_count() == 0 {
             return;
         }
+        let field = Rect::from_origin_size(Point::ZERO, ctx.size());
         for (slot, place) in self.shown_places() {
-            ctx.paint_child_at(slot, place);
+            if place.overlaps(&field) {
+                ctx.paint_child_at(slot, origin(place));
+            }
         }
         let Some(selected) = self.highlighted() else {
             return;

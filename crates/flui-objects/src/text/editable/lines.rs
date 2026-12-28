@@ -1,19 +1,14 @@
-//! A field of many lines: how tall it is, how its text scrolls inside it and
-//! how a caret moves through it by line (ADR-0485).
+//! A field of many lines: how tall it is and how a caret moves through it by line (ADR-0485).
 
 use std::ops::{Bound, Range, RangeBounds};
 
 use flui_foundation::geometry::Offset;
 use flui_foundation::inspect::{ToValue, Value};
-use flui_foundation::panic::FirstPanic;
 use flui_painting::typography::TextPosition;
 use flui_painting::{TextMeasurement, TextMeasurementError};
-use flui_rendering::pipeline::LocalRenderInvalidationHandle;
-use flui_rendering::view::{ScrollPosition, ViewportLayout, ViewportOffset};
-use flui_rendering::{RenderResult, RenderUpdateImpact};
+use flui_rendering::RenderUpdateImpact;
 
 use super::{FieldText, RenderEditable};
-use crate::subscription::RenderSubscription;
 
 /// How many lines an editable field shows.
 ///
@@ -139,24 +134,14 @@ pub struct LineMove {
     pub x: f64,
 }
 
-/// Lengths under this are rounding of the lines' `f32` heights, not text left
-/// out of view.
-const ROUNDING: f64 = 1e-2;
-
-/// What a field of many lines keeps beside its text: how many it shows, the
-/// offset its text is scrolled to and the height of one line.
+/// What a field of many lines keeps beside its text: how many it shows and the height of one.
 #[derive(Debug)]
-pub(super) struct LinesViewport {
+pub(super) struct ManyLines {
     lines: FieldLines,
-    position: ScrollPosition,
     /// An empty line in the text's style ([`line_of`]), whose height the
     /// least and the most lines multiply. It keeps its layout between the
     /// field's.
     line: FieldText,
-    /// Marks the field for paint when `position` moves, while it is attached.
-    listening: Option<RenderSubscription>,
-    /// The caret or the text changed since the last layout.
-    pub(super) reveal: bool,
 }
 
 /// An empty line with the style, direction and sizing of `text`.
@@ -175,15 +160,12 @@ fn take_style(line: &mut FieldText, text: &FieldText) {
     let _ = line.set_font_weight_adjustment(text.font_weight_adjustment());
 }
 
-impl LinesViewport {
-    /// The viewport of a field of `lines` lines that shows `text` through `position`.
-    pub(super) fn new(lines: FieldLines, position: ScrollPosition, text: &FieldText) -> Self {
+impl ManyLines {
+    /// `lines` lines of a field that shows `text`.
+    pub(super) fn new(lines: FieldLines, text: &FieldText) -> Self {
         Self {
             lines,
-            position,
             line: line_of(text),
-            listening: None,
-            reveal: true,
         }
     }
 
@@ -197,52 +179,6 @@ impl LinesViewport {
         }
         self.lines = lines;
         RenderUpdateImpact::LAYOUT
-    }
-
-    /// How far down the text the field shows.
-    pub(super) fn pixels(&self) -> f64 {
-        self.position.pixels()
-    }
-
-    /// Scrolls through `position` from now on, marking the field through
-    /// `handle` while it is attached.
-    pub(super) fn set_position(
-        &mut self,
-        position: ScrollPosition,
-        handle: Option<&LocalRenderInvalidationHandle>,
-    ) -> RenderUpdateImpact {
-        if self.position.ptr_eq(&position) {
-            return RenderUpdateImpact::NONE;
-        }
-        let mut failure = FirstPanic::new();
-        let outgoing = std::mem::replace(&mut self.position, position);
-        self.listen(handle, &mut failure);
-        failure.retire(outgoing);
-        failure.resume();
-        RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS
-    }
-
-    /// Repaints the field and publishes its text's new place whenever the
-    /// offset moves, for as long as `handle`'s node is attached. Nothing is
-    /// listened to without a handle.
-    pub(super) fn listen(
-        &mut self,
-        handle: Option<&LocalRenderInvalidationHandle>,
-        failure: &mut FirstPanic,
-    ) {
-        self.close(failure);
-        self.listening = RenderSubscription::subscribe(
-            || Some(self.position.listenable()),
-            handle,
-            RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS,
-            failure,
-        );
-    }
-
-    pub(super) fn close(&mut self, failure: &mut FirstPanic) {
-        if let Some(listening) = self.listening.take() {
-            listening.close(failure);
-        }
     }
 
     /// The height of one line of `text`.
@@ -263,46 +199,6 @@ impl LinesViewport {
     ) -> Result<f64, TextMeasurementError> {
         let line = line_of(text).dry_size(measurement, 0.0, f64::INFINITY)?;
         Ok(line.height)
-    }
-
-    /// Publishes a field `extent` tall over text `text` tall and, for a caret
-    /// whose line is `shown`, scrolls by the least that shows it.
-    ///
-    /// The scroll is part of the layout that moved the caret, so the frame
-    /// that paints the edit paints it in view.
-    pub(super) fn commit(
-        &mut self,
-        extent: f64,
-        text: f64,
-        shown: Option<Range<f64>>,
-    ) -> RenderResult<()> {
-        let overflow = text - extent;
-        let furthest = if overflow > ROUNDING { overflow } else { 0.0 };
-        let _ = self.position.apply_viewport_dimension(extent);
-        let mut layout = self.position.begin_layout();
-        let _ = layout.apply_content_dimensions(0.0, furthest);
-        if let Some(line) = shown {
-            let from = layout.pixels();
-            let to = if line.start < from {
-                line.start
-            } else if line.end > from + extent + ROUNDING {
-                (line.end - extent).min(line.start)
-            } else {
-                from
-            };
-            if to != from {
-                layout.correct_by(to.clamp(0.0, furthest) - from);
-            }
-        }
-        self.reveal = false;
-        self.position.accept_layout(layout)
-    }
-
-    /// Whether any part of a line between `top` and `bottom` of the text was
-    /// in view when the field was last laid out.
-    pub(super) fn showed(&self, line: &Range<f64>) -> bool {
-        let from = self.position.pixels();
-        line.end > from && line.start < from + self.position.viewport_dimension()
     }
 }
 
@@ -348,10 +244,7 @@ impl RenderEditable {
         let mut y = f64::midpoint(neighbour.top, neighbour.bottom);
         if page {
             let height = bounds.bottom - bounds.top;
-            let shown = self
-                .many
-                .as_ref()
-                .map_or(0.0, |many| many.position.viewport_dimension());
+            let shown = self.text_scroll.viewport_dimension();
             let middle = f64::midpoint(bounds.top, bounds.bottom);
             let by = shown - height;
             y = if up {

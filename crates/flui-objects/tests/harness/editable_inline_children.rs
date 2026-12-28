@@ -17,11 +17,11 @@ use flui_rendering::testing::{
     update_render_object,
 };
 use flui_rendering::traits::RenderBox as _;
-use flui_rendering::view::{OffsetWriteCause, ScrollPosition};
+use flui_rendering::view::{OffsetWriteCause, ScrollPosition, ViewportOffset as _};
 use flui_rendering::{RenderError, RenderUpdateImpact};
 use flui_semantics::TextRun;
 
-use super::inline_children::{CHILDREN, Chip, near};
+use super::inline_children::{Asked, CHILDREN, Chip, near};
 
 /// The bytes of a placeholder's character.
 const MARK: usize = PlaceholderSpan::TEXT.len();
@@ -348,18 +348,25 @@ const SEEN: [bool; 3] = [true; 3];
 const GONE: [bool; 3] = [false; 3];
 
 /// A child moves with the text it stands in when the field scrolls, and one scrolled out of the
-/// field is cut from what is painted, hit and read: along a line by the caret, and down the lines
+/// field is not painted, hit or read: along a line by the caret, and down the lines
 /// by whoever moves the position, where a scroll lays nothing out.
 pub(super) fn harness_editable_moves_and_clips_an_inline_child_with_its_scroll() {
     let chips = || vec![Chip::new(30.0, 10.0), Chip::new(30.0, 10.0)];
     let words = "some words between the two";
     let text = format!("*{words}*");
-    let mut run = shown(field(&text, FieldLines::ONE), chips(), 100.0);
+    let in_line = chips();
+    let asked: Vec<_> = in_line.iter().map(Chip::asked).collect();
+    let mut run = shown(field(&text, FieldLines::ONE), in_line, 100.0);
     assert_eq!([in_view(&run, "c0"), in_view(&run, "c1")], [SEEN, GONE]);
+    let painted = |asked: &[Rc<Asked>]| -> Vec<bool> {
+        asked.iter().map(|asked| asked.paints.take() > 0).collect()
+    };
+    assert_eq!(painted(&asked), [true, false]);
     let end = 2 * MARK + words.len();
     set(&mut run, |field| field.set_caret_byte_offset(end));
     run.pump();
     assert_eq!([in_view(&run, "c0"), in_view(&run, "c1")], [GONE, SEEN]);
+    assert_eq!(painted(&asked), [false, true]);
     let chip = rect_of(&run, "c1");
     assert!(
         near(chip.right(), caret(&run, end).left()),
@@ -374,6 +381,7 @@ pub(super) fn harness_editable_moves_and_clips_an_inline_child_with_its_scroll()
         .with_lines(FieldLines::many(2..=2), Some(position.clone()));
     let mut run = shown(field, chips, 400.0);
     assert_eq!([in_view(&run, "c0"), in_view(&run, "c1")], [SEEN, GONE]);
+    assert_eq!(painted(&asked), [true, false]);
     let top = rect_of(&run, "c1").top();
     let laid_out = || -> Vec<usize> { asked.iter().map(|asked| asked.layouts.get()).collect() };
     let before = laid_out();
@@ -381,8 +389,60 @@ pub(super) fn harness_editable_moves_and_clips_an_inline_child_with_its_scroll()
     writer.set_pixels(furthest, OffsetWriteCause::Programmatic);
     run.pump();
     assert_eq!([in_view(&run, "c0"), in_view(&run, "c1")], [GONE, SEEN]);
+    assert_eq!(painted(&asked), [false, true]);
     assert!(near(rect_of(&run, "c1").top(), top - furthest));
     assert_eq!(laid_out(), before, "a scroll lays no child out");
+}
+
+/// A field of one line shares its scroll as one of many does: whoever holds the position moves the
+/// text without a layout, a layout that changes neither the caret nor the text leaves a caret that
+/// was scrolled out of view where it is and keeps one in view there, and a caret that moves is
+/// shown again. A position of one axis is not taken for one of the other.
+pub(super) fn harness_editable_of_one_line_scrolls_through_a_position_it_shares() {
+    let words = "some words between the two";
+    let text = format!("*{words}*");
+    let end = 2 * MARK + words.len();
+    let chips = || vec![Chip::new(30.0, 10.0), Chip::new(30.0, 10.0)];
+    let (position, writer) = ScrollPosition::with_writer(0.0);
+    let chips = chips();
+    let asked = chips[0].asked();
+    let field = field(&text, FieldLines::ONE).with_lines(FieldLines::ONE, Some(position.clone()));
+    let mut run = shown(field, chips, 100.0);
+    set(&mut run, |field| field.set_caret_byte_offset(end));
+    run.pump();
+    let furthest = position.max_scroll_extent();
+    assert!(furthest > 30.0 && near(position.pixels(), furthest));
+
+    let before = asked.layouts.get();
+    writer.set_pixels(0.0, OffsetWriteCause::Programmatic);
+    run.pump();
+    assert_eq!([in_view(&run, "c0"), in_view(&run, "c1")], [SEEN, GONE]);
+    assert_eq!(asked.layouts.get(), before, "a scroll lays no child out");
+
+    // Another layout, of the same text and caret.
+    set(&mut run, |field| {
+        field.set_caret_size(2.0, Some(9.0)) | RenderUpdateImpact::LAYOUT
+    });
+    run.pump();
+    assert_eq!(position.pixels(), 0.0, "the caret was out of view");
+    set(&mut run, |field| {
+        field.set_reveals_caret(false) | field.set_reveals_caret(true)
+    });
+    run.pump();
+    let furthest = position.max_scroll_extent();
+    assert!(near(position.pixels(), furthest), "it takes input again");
+
+    set(&mut run, |field| {
+        field.set_reveals_caret(false)
+            | field.set_lines(FieldLines::many(1..=1), Some(position.clone()))
+    });
+    run.pump();
+    assert_eq!(
+        position.pixels(),
+        0.0,
+        "an offset along the line is none down"
+    );
+    assert!(position.max_scroll_extent() > 0.0);
 }
 
 /// In a field of many lines a child stands in its line, goes to the next one where its line has
