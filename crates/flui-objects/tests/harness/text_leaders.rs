@@ -94,6 +94,12 @@ fn update<T: 'static>(run: &mut FrameRun, change: impl FnOnce(&mut T) -> RenderU
     run.pump();
 }
 
+/// How wide `text` is on one line.
+fn width(text: &str) -> f64 {
+    let run = framed(box_node(paragraph(text)), ROOMY);
+    run.box_geometry(run.id("text")).width
+}
+
 /// A range has one box per stretch of a line, its rectangle is the least over them, and its ends
 /// are the carets before its first glyph and after its last; a caret is both its ends and no box.
 ///
@@ -101,8 +107,7 @@ fn update<T: 'static>(run: &mut FrameRun, change: impl FnOnce(&mut T) -> RenderU
 /// range on the line after it.
 pub(super) fn harness_paragraph_publishes_a_range_with_its_parts() {
     let text = "alpha beta gamma";
-    let line = framed(box_node(paragraph("alpha beta")), ROOMY);
-    let width = line.box_geometry(line.id("text")).width + 1.0;
+    let width = width("alpha beta") + 1.0;
     for (range, stretches) in [(6..10, 1), (6..16, 2), (6..11, 1)] {
         let place = AnchoredText::Range(range.clone());
         let (run, link) = with_place(paragraph(text), place, Size::new(width, 200.0));
@@ -128,6 +133,19 @@ pub(super) fn harness_paragraph_publishes_a_range_with_its_parts() {
         assert_near(start, at(first.left(), first), "the start");
         assert_near(end, at(last.right(), last), "the end");
     }
+
+    // The break after a range is not in it: the end stays on its line, in its run.
+    let broken = "\nabc\nשלום";
+    let (run, link) = with_place(paragraph(broken), AnchoredText::Range(0..5), ROOMY);
+    let abc = leader(&run, link).expect("abc is drawn");
+    let line = glyphs(&run, 1..4)[0].rect;
+    assert_near(abc.bounds(), line, "between its breaks");
+    let ends = parts(&abc);
+    assert_eq!(placed(&abc, &ends.start).top(), line.top());
+    assert_eq!(placed(&abc, &ends.end).top(), line.top());
+    assert_eq!(ends.end.direction, LTR);
+    let (run, link) = with_place(paragraph(broken), AnchoredText::Range(4..5), ROOMY);
+    assert!(leader(&run, link).is_none(), "a break alone");
 
     let caret = AnchoredText::Caret(TextPosition::upstream(5));
     let (run, link) = with_place(paragraph(text), caret, Size::new(width, 200.0));
@@ -268,6 +286,35 @@ pub(super) fn harness_paragraph_publishes_what_its_box_shows_of_a_range() {
     assert_eq!(widths(&run)[2], None);
     assert_eq!(widths(&run)[0], Some(alpha));
 
+    let within_beta = Size::new(width("alpha be…") + 0.5, 200.0);
+    // Of a word partly behind it, the ellipsis is shown whole, however much else it hides.
+    for rest in [
+        "",
+        " and very much more of the text than the line has room for",
+    ] {
+        let long = format!("{text}{rest}");
+        let kept = paragraph(&long)
+            .with_wrap(false)
+            .with_overflow(TextOverflow::Ellipsis)
+            .with_max_lines(Some(1));
+        let run = led(kept, within_beta);
+        let hidden = of_paragraph(&run, |text| text.painter().hidden_text().next());
+        let hidden = hidden.expect("the line ends in an ellipsis");
+        assert!(hidden.start > 6 && hidden.start < 10, "in beta: {hidden:?}");
+        let ellipsis = glyphs(&run, hidden)[0].rect;
+        let beta = leader(&run, links[1]).expect("some of beta is shown");
+        assert!((beta.bounds().right() - ellipsis.right()).abs() < 0.01);
+        let end = placed(&beta, &parts(&beta).end).left();
+        assert!((end - ellipsis.right()).abs() < 0.01, "{end}, {ellipsis:?}");
+    }
+
+    // A line cut before the word: the break after the word is no glyph of it.
+    let lines = paragraph("aaaa bbbb\ncccc dddd").with_wrap(false);
+    let most = Size::new(width("aaaa"), 200.0);
+    let place = AnchoredText::Range(5..10);
+    let (run, link) = with_place(lines.with_overflow(TextOverflow::Ellipsis), place, most);
+    assert!(leader(&run, link).is_none(), "bbbb is behind the ellipsis");
+
     let first_line = paragraph(text)
         .with_overflow(TextOverflow::Clip)
         .with_max_lines(Some(1));
@@ -335,7 +382,7 @@ pub(super) fn harness_paragraph_keeps_the_parts_a_layout_leaves_equal() {
 /// A place in a field stands where the field draws it, less its scroll, and a scroll moves the
 /// leader with the parts it has.
 ///
-/// Fails where the scroll is in the parts, or a scroll measures them again.
+/// Fails where the scroll is in the parts.
 pub(super) fn harness_editable_moves_its_places_with_its_scroll() {
     let text = "one\ntwo\nthree\nfour\nfive";
     let (position, writer) = ScrollPosition::with_writer(0.0);
@@ -382,7 +429,7 @@ pub(super) fn harness_editable_moves_its_places_with_its_scroll() {
     assert_eq!(at.offset().dx, line.left());
 }
 
-/// A frame that paints a text again without a layout measures none of its places: a range over a
+/// A frame that paints a text again or scrolls it without a layout measures none of its places: a range over a
 /// thousand lines asks no more of the heap than a caret does, which is what any leader asks.
 ///
 /// Fails where a repaint computes a box: each box of a range is bytes of a `Vec`.
@@ -409,8 +456,24 @@ pub(super) fn harness_text_measures_its_places_once_per_layout() {
             update::<RenderEditable>(run, |_| RenderUpdateImpact::PAINT);
         })
     };
+    let of_scroll = |place: &AnchoredText| {
+        let (position, writer) = ScrollPosition::with_writer(0.0);
+        let mut field = RenderEditable::new(&*text, TextStyle::default(), LTR)
+            .with_lines(FieldLines::many(2..=2), Some(position));
+        let _ = field.set_leaders(&[TextLeader::new(LayerLink::new(), place.clone())]);
+        let mut run = framed(box_node(field), ROOMY);
+        let mut scroll = |pixels: f64| {
+            writer.set_pixels(pixels, OffsetWriteCause::Programmatic);
+            run.pump();
+        };
+        for pixels in [10.0, 20.0, 10.0, 20.0] {
+            scroll(pixels);
+        }
+        HeapCounts::during(|| scroll(10.0)).0
+    };
     let caret = AnchoredText::Caret(TextPosition::downstream(0));
     let lines = AnchoredText::Range(0..text.len());
     assert_eq!(of_paragraph(&lines), of_paragraph(&caret), "a paragraph");
     assert_eq!(of_field(&lines), of_field(&caret), "a field");
+    assert_eq!(of_scroll(&lines), of_scroll(&caret), "a scrolled field");
 }

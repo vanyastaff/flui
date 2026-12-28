@@ -907,8 +907,8 @@ impl LaidOutText for &RenderEditable {
         self.text.boxes_for_selection(range)
     }
 
-    fn hides(&self, _range: &Range<usize>) -> bool {
-        false
+    fn hidden(&self) -> impl Iterator<Item = Range<usize>> {
+        std::iter::empty()
     }
 
     /// The scroll decides what the field shows, and its clip cuts it.

@@ -11,10 +11,13 @@ use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_foundation::inspect::{FieldValue, Payload, Seq, ToValue, Value};
 use flui_layer::{LayerLink, LeaderLayer, LeaderParts};
 use flui_painting::text_boundaries::{
-    grapheme_floor, next_grapheme_boundary, previous_grapheme_boundary,
+    grapheme_floor, is_line_break, next_grapheme_boundary, previous_grapheme_boundary,
 };
 use flui_painting::typography::{TextAffinity, TextBox, TextPosition};
 use flui_rendering::context::PaintContext;
+
+/// How far two `f32` edges that are one may stand apart: less than this of a glyph is not shown.
+const ROUNDING: f64 = 0.01;
 
 /// What a [`TextLeader`] stands over, in bytes of the plain text.
 ///
@@ -22,7 +25,8 @@ use flui_rendering::context::PaintContext;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AnchoredText {
-    /// The glyphs of these bytes, and the ellipsis that stands for some of them. An empty range has
+    /// The glyphs of these bytes, and whole the ellipsis that stands for some of them. A line break
+    /// at an end of the range is left out, as it draws nothing. An empty range has
     /// no place, and neither has one the text shows no glyph of.
     Range(Range<usize>),
     /// The caret at this position, as tall as its line.
@@ -56,8 +60,8 @@ pub(super) trait LaidOutText {
     fn caret(&self, position: TextPosition) -> Rect;
     /// One box per stretch of one direction of `range` on one line, in visual order.
     fn boxes(&self, range: Range<usize>) -> Vec<TextBox>;
-    /// Whether an ellipsis stands for all of `range`.
-    fn hides(&self, range: &Range<usize>) -> bool;
+    /// The ranges an ellipsis stands for, in order.
+    fn hidden(&self) -> impl Iterator<Item = Range<usize>>;
     /// The part of the text that is shown, where it is cut.
     fn shown(&self) -> Option<Rect>;
 }
@@ -185,11 +189,7 @@ fn measure(text: &impl LaidOutText, place: &AnchoredText) -> Option<(Rect, Leade
             (caret.rect, caret, caret, Vec::new())
         }
         AnchoredText::Range(range) => {
-            let start = grapheme_floor(text.text(), range.start);
-            let end = grapheme_floor(text.text(), range.end);
-            if start >= end || text.hides(&(start..end)) {
-                return None;
-            }
+            let Range { start, end } = shown_range(text, range)?;
             let shown = text.shown();
             let boxes: Vec<TextBox> = text
                 .boxes(start..end)
@@ -199,7 +199,8 @@ fn measure(text: &impl LaidOutText, place: &AnchoredText) -> Option<(Rect, Leade
                         Some(shown) => part.rect.intersect(&shown)?,
                         None => part.rect,
                     };
-                    (!rect.is_empty()).then(|| TextBox::new(rect, part.direction))
+                    (rect.width().min(rect.height()) > ROUNDING)
+                        .then(|| TextBox::new(rect, part.direction))
                 })
                 .collect();
             let over = boxes
@@ -233,6 +234,33 @@ fn measure(text: &impl LaidOutText, place: &AnchoredText) -> Option<(Rect, Leade
             LeaderParts::new(from_corner(start), from_corner(end), fragments.into()),
         )
     })
+}
+
+/// The bytes `range` marks: from grapheme to grapheme, without the line breaks at its ends, which
+/// draw nothing, and with an ellipsis that stands for some of it whole, as one character is. `None`
+/// where that leaves nothing the text shows.
+fn shown_range(text: &impl LaidOutText, range: &Range<usize>) -> Option<Range<usize>> {
+    let plain = text.text();
+    let glyphs = |start: usize, end: usize| plain.get(start..end).unwrap_or_default();
+    let (start, end) = (
+        grapheme_floor(plain, range.start),
+        grapheme_floor(plain, range.end),
+    );
+    let mut start = end - glyphs(start, end).trim_start_matches(is_line_break).len();
+    let mut end = start + glyphs(start, end).trim_end_matches(is_line_break).len();
+    let marked = start..end;
+    let (mut shown, mut after) = (false, start);
+    for hidden in text.hidden() {
+        if hidden.end <= marked.start || marked.end <= hidden.start {
+            continue;
+        }
+        shown |= glyphs(after, hidden.start).contains(|c| !is_line_break(c));
+        after = hidden.end;
+        start = start.min(hidden.start);
+        end = end.max(hidden.end);
+    }
+    shown |= glyphs(after, marked.end).contains(|c| !is_line_break(c));
+    shown.then_some(start..end)
 }
 
 /// The caret at `position` with the direction of the run it stands in: that of the grapheme its

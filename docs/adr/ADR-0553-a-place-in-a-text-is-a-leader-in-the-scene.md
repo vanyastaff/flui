@@ -88,7 +88,8 @@ pub enum AnchoredText {
 ```
 
 An end inside a grapheme moves to its start, as a selection's end does, and one past the text is
-clamped. An empty range publishes nothing: a caret is asked for by name. An ellipsis stands for the
+clamped. An empty range publishes nothing: a caret is asked for by name. A line break at an end of
+the range draws nothing and is left out. An ellipsis is one character, which stands whole for the
 glyphs it hides of a range that shows others, and a range it hides whole has no place.
 
 The bytes are those of the text the controller holds (`TextEditingController::text`), what an input
@@ -191,8 +192,9 @@ does not allocate, and beside the selection in `RenderEditable`. The parts
 are computed when the text was laid out again or the range changed, in the text's own space, before
 the field's scroll: the scroll is in the leader's offset, applied at each paint. Equal parts keep the
 `Arc`, so the leader is equal and the scene keeps its entry. A frame that repaints the text in
-another colour, scrolls the field or does not touch the text measures no place: the text allocates
-nothing for its anchors, and each costs the scene what any other leader does.
+another colour, scrolls a field of many lines or does not touch the text measures no place: the
+text allocates nothing for its anchors, and each costs the scene what any other leader does. A
+caret that moves asks its field for a layout, after which each anchor is measured once.
 
 §7 **The handles are on it; input methods and accessibility stay.** Both render objects publish
 their anchors through one `set_leaders(&[TextLeader])`, a `TextLeader` being an `AnchoredText` and
@@ -228,7 +230,7 @@ Each row is a test the change that builds the section brings.
 |----------|---------------|
 | §1, one text read | a cross-fade of two texts with one anchor: the follower stands by the later one, and by the earlier again once the later leaves; no debug assertion fires; an anchor twice on one text; an anchor given to and taken from a mounted text |
 | §1, no lost frame | a text replaced, and one reparented, in one frame: the follower is drawn in that frame, and the observer hears no `None` |
-| §2, clamping and graphemes | rows over an emoji sequence, an end past the text and an empty range |
+| §2, clamping, graphemes and ellipses | `paragraph_places_a_range_on_its_graphemes`, `paragraph_publishes_what_its_box_shows_of_a_range` |
 | §2, a field's text | the controller's own caret anchored while an input method composes, and a range in an obscured field, stand where the field draws them |
 | §3, ends and fragments | a wrapped range; an Arabic range with a number; a Latin range with a Hebrew tail; a `Caret` in Arabic text; for each the drawn glyphs against the parts, and a marker at `End` that covers none of them |
 | §4, no build | `Frame::report` of a scroll and of a new alignment: no element above the text's own is built |

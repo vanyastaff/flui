@@ -1001,11 +1001,8 @@ impl LaidOutText for ShownText<'_> {
             .boxes_for_selection(range.start, range.end)
     }
 
-    fn hides(&self, range: &std::ops::Range<usize>) -> bool {
-        self.paragraph
-            .painter
-            .hidden_text()
-            .any(|hidden| hidden.start <= range.start && range.end <= hidden.end)
+    fn hidden(&self) -> impl Iterator<Item = std::ops::Range<usize>> {
+        self.paragraph.painter.hidden_text()
     }
 
     fn shown(&self) -> Option<Rect> {
