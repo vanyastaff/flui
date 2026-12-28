@@ -941,6 +941,31 @@ fn a_child_a_clip_hides_only_at_its_untransformed_place_is_painted() {
     assert!(!rig.hits("tile2", 11.0, 1.0));
 }
 
+/// A sliver whose own box lies past the clip is measured before it is painted: one that placed a
+/// child under a transform is painted, since a measure bounds nothing under a transform.
+///
+/// Red-check: let the measure walk through a child under a transform.
+#[test]
+fn a_sliver_past_the_clip_is_painted_when_a_transform_brings_its_child_in() {
+    let own = Offset::new(10.0, 0.0);
+    let lifted = Matrix4::translation(0.0, -120.0, 0.0);
+    let slivers = [Place::At(Offset::ZERO), Place::At(Offset::new(0.0, 150.0))];
+    let near = sliver_node(Placer::new(placing([Place::At(Offset::ZERO)], false)));
+    let outer = sliver_node(Placer::new(placing(slivers, true)))
+        .child(near.child(box_node(Tile::new(0))))
+        .child(placer(&[Place::At(own)]).child(box_node(Tile::new(1))));
+    let mut rig = Rig::mount(viewport(AxisDirection::TopToBottom, outer));
+    assert_eq!(rig.drawn(1), [], "placed plainly it is past the clip");
+
+    let shown = [Rect::from_ltrb(10.0, 30.0, 50.0, 50.0)];
+    rig.place(&[Place::Under(own, lifted)]);
+    assert_eq!(rig.drawn(1), shown, "the transform brings it in");
+    let sliver = rig.id("placer");
+    rig.owner.mark_needs_paint(sliver);
+    rig.frame();
+    assert_eq!(rig.drawn(1), shown, "painted again");
+}
+
 /// Of a long run of children past the clip, which a repaint steps over a block at a time, the one
 /// a transform brings in is painted, and the scene is a first paint's.
 #[test]

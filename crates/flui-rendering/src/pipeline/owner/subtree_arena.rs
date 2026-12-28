@@ -259,8 +259,7 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
             }
             if state.laid_out_this_pass() {
                 node.set_placed_by(frame.id(), generation);
-                children_stay_in_size &=
-                    node.hit_test_stays_in_size() && !node.is_placed_under_transform();
+                children_stay_in_size &= node.hit_test_stays_in_size();
             } else {
                 children_stay_in_size = false;
             }

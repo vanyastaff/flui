@@ -820,7 +820,8 @@ impl RenderNode {
 
     /// Records whether every child of this node was laid out by the layout
     /// being committed and is hit only inside its own size
-    /// (`RenderFlags::CHILDREN_STAY_IN_SIZE`).
+    /// (`RenderFlags::CHILDREN_STAY_IN_SIZE`). The box walk alone reads it; a child a sliver placed
+    /// under a transform is hit where the transform puts it.
     #[inline]
     pub(crate) fn set_children_stay_in_size(&self, stay: bool) {
         use crate::storage::flags::RenderFlags;
