@@ -55,6 +55,17 @@ ignore = [
     { id = "RUSTSEC-2026-0371" },
     { id = "RUSTSEC-2026-0372" },
 
+    # RUSTSEC-2026-0724: zbus before 6.9.0 stops reading a connection at a
+    # message whose header holds a field it does not know, so one such message
+    # cuts the program off from the bus. flui-native's own D-Bus code is on
+    # zbus 6.9.0, which is patched. The advisory names no patched zbus 5, and
+    # zbus 5 is still reached through atspi by the same two crates as the three
+    # ignores above: accesskit_unix (Linux accessibility, on the session bus)
+    # and flui-driver's Linux lanes. On a session bus the sender is a process of
+    # the same user. Remove this ignore with those three, when accesskit_unix
+    # and atspi move to zbus 6.
+    { id = "RUSTSEC-2026-0724" },
+
     # RUSTSEC-2026-0543: chrono is unmaintained. No FLUI crate names it; the
     # only sources are tools/desktop-mcp, an MCP server that is not part of
     # the framework or its public API: rmcp ← desktop-mcp (rmcp's protocol
