@@ -548,7 +548,7 @@ fn the_engines_own_device_hears_every_thread_with_no_mark() {
         made.adapter.clone(),
         made.device.clone(),
         made.queue.clone(),
-        crate::device::recipe::DeviceRecipe::Offscreen(wgpu::Features::empty()),
+        crate::device::recipe::DeviceRecipe::offscreen(wgpu::Features::empty()),
     );
     let _engine = context.domain().enter();
     assert!(crate::device::watch::EngineCaller::current().is_none());
