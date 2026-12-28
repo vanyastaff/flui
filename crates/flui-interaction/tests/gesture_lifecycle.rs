@@ -1176,6 +1176,30 @@ fn secondary_button_starts_no_drag_and_no_long_press() {
     assert_eq!(presses.get(), 0, "a right-button hold is not a long press");
 }
 
+/// Red-check: leave the press out of one of the three details.
+#[test]
+fn drag_details_name_the_press_of_their_contact() {
+    let mut lane = Lane::new();
+    let mint = flui_foundation::IdMint::<flui_foundation::PressId>::new();
+    let press = mint.next().expect("a fresh mint");
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let (d, s, e) = (Rc::clone(&heard), Rc::clone(&heard), Rc::clone(&heard));
+    let drag = DragGestureRecognizer::builder(lane.arena.clone(), DragAxis::Horizontal)
+        .on_down(move |details| d.borrow_mut().push(("down", details.press)))
+        .on_start(move |details| s.borrow_mut().push(("start", details.press)))
+        .on_end(move |details| e.borrow_mut().push(("end", details.press)))
+        .build();
+    lane.join(&drag);
+    let PointerEvent::Down(begins) = down(id(1), at(0.0, 0.0), PointerKind::Touch) else {
+        unreachable!("a down builder builds a down")
+    };
+    lane.send(&PointerEvent::Down(begins.with_press(press)));
+    lane.send(&motion(id(1), at(80.0, 0.0), PointerKind::Touch));
+    lane.send(&up(id(1), at(80.0, 0.0), PointerKind::Touch));
+    let named = ["down", "start", "end"].map(|phase| (phase, Some(press)));
+    assert_eq!(*heard.borrow(), named);
+}
+
 fn drag_reports_the_device_kind_from_its_down() {
     let mut lane = Lane::new();
     let kinds = Rc::new(RefCell::new(Vec::new()));

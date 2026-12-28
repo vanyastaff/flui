@@ -3,8 +3,8 @@ use std::{cell::RefCell, rc::Rc};
 
 use flui_foundation::geometry::Offset;
 use flui_interaction::events::{
-    PointerKind, make_cancel_event_for_id, make_down_event_for_id, make_move_event_for_id,
-    make_up_event_for_id,
+    PointerEvent, PointerKind, make_cancel_event_for_id, make_down_event_for_id,
+    make_move_event_for_id, make_up_event_for_id,
 };
 use flui_interaction::gesture::GestureArena;
 use flui_interaction::pointer::PointerDispatch;
@@ -161,4 +161,31 @@ fn multi_contact_events_keep_independent_pointer_identity() {
         failures.is_empty(),
         "multi-contact cases failed: {failures:?}"
     );
+}
+
+/// Red-check: take the press of the newest contact, or of the lowest pointer id.
+#[test]
+fn a_tap_of_several_fingers_names_the_press_of_the_first() {
+    let mint = flui_foundation::IdMint::<flui_foundation::PressId>::new();
+    let taps = Rc::new(RefCell::new(Vec::new()));
+    let captured = Rc::clone(&taps);
+    let recognizer = MultiTapGestureRecognizer::builder(
+        GestureArena::new(),
+        flui_interaction::gesture::MultiTapCount::TWO,
+    )
+    .on_multi_tap(move |details| captured.borrow_mut().push(details.press))
+    .build();
+    let presses = [3, 2].map(|id| {
+        let press = mint.next().expect("a fresh mint");
+        let down = make_down_event_for_id(contact(id), Offset::ZERO, PointerKind::Touch);
+        let Ok(PointerEvent::Down(down)) = down else {
+            unreachable!("a down builder builds a down")
+        };
+        let down = PointerEvent::Down(down.with_press(press));
+        recognizer.add_pointer(PointerDispatch::at_root(&down));
+        press
+    });
+    complete(&recognizer, 3);
+    complete(&recognizer, 2);
+    assert_eq!(*taps.borrow(), [Some(presses[0])]);
 }

@@ -181,6 +181,7 @@ impl std::fmt::Debug for Inventory {
             .field("available_count", &self.available.len())
             .field("max_pool_size", &self.max_pool_size)
             .field("idle_memory_bytes", &self.idle_memory_bytes)
+            .field("lent_bytes", &self.lent_bytes)
             .field("now", &self.now)
             .finish_non_exhaustive()
     }

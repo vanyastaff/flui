@@ -1018,16 +1018,27 @@ impl LiveCallbacks {
     }
 }
 
-/// Run the callback `read` takes from the live slots, inside one write. The
-/// slot borrow ends before the callback runs.
+/// [`deliver_for_press`] for a callback no press is named to.
 fn deliver<T>(
     live: &LiveCallbacks,
     writer: &WriterSource,
     read: impl FnOnce(&LiveCallbacks) -> Option<ValueCallback<T>>,
     value: T,
 ) {
+    deliver_for_press(live, writer, None, read, value);
+}
+
+/// Run the callback `read` takes from the live slots, inside one write that
+/// answers `press`. The slot borrow ends before the callback runs.
+fn deliver_for_press<T>(
+    live: &LiveCallbacks,
+    writer: &WriterSource,
+    press: Option<PressId>,
+    read: impl FnOnce(&LiveCallbacks) -> Option<ValueCallback<T>>,
+    value: T,
+) {
     if let Some(callback) = read(live) {
-        writer.write(|ctx| callback(ctx, value));
+        writer.write_for_press(press, |ctx| callback(ctx, value));
     }
 }
 
@@ -1614,9 +1625,10 @@ impl GestureRecognizerFactory for MultiTapFactory {
         MultiTapGestureRecognizer::builder(ctx.arena().clone(), self.pointers)
             .settings(ctx.settings().clone())
             .on_multi_tap(move |details| {
-                deliver(
+                deliver_for_press(
                     &live,
                     &writer,
+                    details.press,
                     |live| live.multi_tap.borrow().clone(),
                     details,
                 );
@@ -1725,17 +1737,19 @@ impl GestureRecognizerFactory for DragFactory {
             .axis_lock(self.axis_lock)
             .settings(ctx.settings().clone())
             .on_down(move |details| {
-                deliver(
+                deliver_for_press(
                     &down,
                     &down_writer,
+                    details.press,
                     |live| live.drag.borrow().down.clone(),
                     details,
                 );
             })
             .on_start(move |details| {
-                deliver(
+                deliver_for_press(
                     &start,
                     &start_writer,
+                    details.press,
                     |live| live.drag.borrow().start.clone(),
                     details,
                 );
@@ -1749,9 +1763,10 @@ impl GestureRecognizerFactory for DragFactory {
                 );
             })
             .on_end(move |details| {
-                deliver(
+                deliver_for_press(
                     &end,
                     &end_writer,
+                    details.press,
                     |live| live.drag.borrow().end.clone(),
                     details,
                 );

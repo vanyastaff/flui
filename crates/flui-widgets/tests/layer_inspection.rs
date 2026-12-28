@@ -85,7 +85,7 @@ pub(crate) fn a_superellipse_clip_composites_and_updates_its_radius() {
             .expect("a pumped frame composites a tree")
             .iter()
             .filter_map(|(_, node)| match node.layer() {
-                flui_layer::Layer::ClipSuperellipse(layer) => Some(*layer.clip_superellipse()),
+                flui_layer::Layer::ClipSuperellipse(layer) => Some(layer.clip_superellipse()),
                 _ => None,
             })
             .collect::<Vec<_>>()
