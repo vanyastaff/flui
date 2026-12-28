@@ -906,6 +906,10 @@ impl LaidOutText for &RenderEditable {
         self.text.boxes_for_selection(range)
     }
 
+    fn hides(&self, _range: &Range<usize>) -> bool {
+        false
+    }
+
     /// The scroll decides what the field shows, and its clip cuts it.
     fn shown(&self) -> Option<Rect> {
         None

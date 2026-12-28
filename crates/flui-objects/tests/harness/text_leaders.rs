@@ -1,0 +1,416 @@
+//! Rows of the places a `RenderParagraph` and a `RenderEditable` publish as leaders (ADR-0553):
+//! where each stands against the glyphs that are drawn, and what a repaint costs.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use flui_foundation::TextDirection;
+use flui_foundation::geometry::{Offset, Rect, Size};
+use flui_foundation::testing::heap::HeapCounts;
+use flui_layer::{Layer, LayerLink, LeaderLayer, LeaderParts};
+use flui_objects::{AnchoredText, FieldLines, RenderEditable, RenderParagraph, TextLeader};
+use flui_painting::styling::Color;
+use flui_painting::typography::{TextBox, TextOverflow, TextPosition, TextSpan, TextStyle};
+use flui_rendering::RenderUpdateImpact;
+use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::testing::{
+    FrameRun, Probe as _, RenderTester, TreeNode, box_node, update_render_object,
+};
+use flui_rendering::view::{OffsetWriteCause, ScrollPosition};
+
+const LTR: TextDirection = TextDirection::Ltr;
+const RTL: TextDirection = TextDirection::Rtl;
+const ROOMY: Size = Size::new(10_000.0, 10_000.0);
+
+fn paragraph(text: &str) -> RenderParagraph {
+    RenderParagraph::new(TextSpan::new(text), LTR)
+}
+
+fn framed(node: TreeNode, most: Size) -> FrameRun {
+    RenderTester::mount(node.label("text"))
+        .with_constraints(BoxConstraints::new(0.0, most.width, 0.0, most.height))
+        .run_frame()
+}
+
+/// `paragraph` with `place` published under a link of its own, painted in a box of at most `most`.
+fn with_place(
+    mut paragraph: RenderParagraph,
+    place: AnchoredText,
+    most: Size,
+) -> (FrameRun, LayerLink) {
+    let link = LayerLink::new();
+    let _ = paragraph.set_leaders(&[TextLeader::new(link, place)]);
+    (framed(box_node(paragraph), most), link)
+}
+
+/// The leader the last frame has under `link`; `None` where it has none.
+fn leader(run: &FrameRun, link: LayerLink) -> Option<LeaderLayer> {
+    let tree = run.layer_tree().expect("the text is painted");
+    tree.iter().find_map(|(_, node)| match node.layer() {
+        Layer::Leader(leader) if leader.link() == link => Some(leader.clone()),
+        _ => None,
+    })
+}
+
+fn parts(leader: &LeaderLayer) -> &Arc<LeaderParts> {
+    leader.parts().expect("a place in a text has its ends")
+}
+
+/// `part` of `leader` in the text's own space.
+fn placed(leader: &LeaderLayer, part: &TextBox) -> Rect {
+    part.rect.translate_offset(leader.offset())
+}
+
+fn assert_near(rect: Rect, expected: Rect, what: &str) {
+    let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+    assert!(
+        near(rect.left(), expected.left())
+            && near(rect.top(), expected.top())
+            && near(rect.right(), expected.right())
+            && near(rect.bottom(), expected.bottom()),
+        "{what}: {rect:?}, not {expected:?}"
+    );
+}
+
+/// The boxes the paragraph of `run` draws the glyphs of `range` in.
+fn glyphs(run: &FrameRun, range: Range<usize>) -> Vec<TextBox> {
+    of_paragraph(run, |paragraph| {
+        let painter = paragraph.painter();
+        painter.boxes_for_selection(range.start, range.end)
+    })
+}
+
+fn of_paragraph<R>(run: &FrameRun, read: impl FnOnce(&RenderParagraph) -> R) -> R {
+    read(
+        run.owner()
+            .render_object::<RenderParagraph>(run.id("text"))
+            .expect("a paragraph"),
+    )
+}
+
+fn update<T: 'static>(run: &mut FrameRun, change: impl FnOnce(&mut T) -> RenderUpdateImpact) {
+    let text = run.id("text");
+    update_render_object::<T>(run.owner_mut(), text, change);
+    run.pump();
+}
+
+/// A range has one box per stretch of a line, its rectangle is the least over them, and its ends
+/// are the carets before its first glyph and after its last; a caret is both its ends and no box.
+///
+/// Fails where the parts stand in the text's space and not the leader's, or the end of a wrapped
+/// range on the line after it.
+pub(super) fn harness_paragraph_publishes_a_range_with_its_parts() {
+    let text = "alpha beta gamma";
+    let line = framed(box_node(paragraph("alpha beta")), ROOMY);
+    let width = line.box_geometry(line.id("text")).width + 1.0;
+    for (range, stretches) in [(6..10, 1), (6..16, 2), (6..11, 1)] {
+        let place = AnchoredText::Range(range.clone());
+        let (run, link) = with_place(paragraph(text), place, Size::new(width, 200.0));
+        let leader = leader(&run, link).expect("the range is drawn");
+        let drawn = glyphs(&run, range.clone());
+        assert_eq!(drawn.len(), stretches, "{range:?}");
+        let fragments: Vec<Rect> = parts(&leader)
+            .fragments
+            .iter()
+            .map(|part| placed(&leader, part))
+            .collect();
+        assert_eq!(fragments.len(), stretches, "{range:?}");
+        for (fragment, drawn) in fragments.iter().zip(&drawn) {
+            assert_near(*fragment, drawn.rect, "a box");
+        }
+        let over = drawn.iter().map(|part| part.rect);
+        let over = over.reduce(|over, rect| over.union(&rect));
+        assert_near(leader.bounds(), over.expect("a box"), "the rectangle");
+        let (first, last) = (drawn[0].rect, drawn[stretches - 1].rect);
+        let start = placed(&leader, &parts(&leader).start);
+        let end = placed(&leader, &parts(&leader).end);
+        let at = |x: f64, line: Rect| Rect::from_ltrb(x, line.top(), x, line.bottom());
+        assert_near(start, at(first.left(), first), "the start");
+        assert_near(end, at(last.right(), last), "the end");
+    }
+
+    let caret = AnchoredText::Caret(TextPosition::upstream(5));
+    let (run, link) = with_place(paragraph(text), caret, Size::new(width, 200.0));
+    let leader = leader(&run, link).expect("a caret is always somewhere");
+    let word = glyphs(&run, 0..5)[0].rect;
+    let expected = Rect::from_ltrb(word.right(), word.top(), word.right(), word.bottom());
+    assert_near(leader.bounds(), expected, "the caret");
+    let parts = parts(&leader);
+    assert_eq!((parts.start, parts.fragments.len()), (parts.end, 0));
+}
+
+/// Each end has the direction of the run it stands in, so what hangs on the side that direction
+/// leaves free covers no glyph of the range.
+///
+/// Fails where an end takes the paragraph's direction, or that of the run on its other side.
+pub(super) fn harness_paragraph_ends_a_range_by_the_direction_of_its_runs() {
+    let arabic = "سعر";
+    let hebrew = "שלום";
+    let number = format!("{arabic} 100");
+    let tail = format!("total {hebrew}");
+    for (text, base, range, start, end) in [
+        ("alpha beta", LTR, 0..5, LTR, LTR),
+        (arabic, RTL, 0..arabic.len(), RTL, RTL),
+        (&*number, RTL, 0..number.len(), RTL, LTR),
+        (&*number, RTL, 0..arabic.len(), RTL, RTL),
+        (&*tail, LTR, 0..tail.len(), LTR, RTL),
+        (&*tail, LTR, 0..5, LTR, LTR),
+        (&*tail, LTR, 6..tail.len(), RTL, RTL),
+    ] {
+        let paragraph = RenderParagraph::new(TextSpan::new(text), base);
+        let place = AnchoredText::Range(range.clone());
+        let (run, link) = with_place(paragraph, place, ROOMY);
+        let leader = leader(&run, link).expect("the range is drawn");
+        let ends = parts(&leader);
+        assert_eq!(
+            (ends.start.direction, ends.end.direction),
+            (start, end),
+            "{range:?} of {text:?}"
+        );
+        // The run the end stands in lies on the side its direction comes from.
+        let caret = placed(&leader, &ends.end).left();
+        let from = glyphs(&run, range.clone())
+            .into_iter()
+            .filter(|part| part.direction == end)
+            .map(|part| part.rect)
+            .any(|run| match end {
+                RTL => (run.left() - caret).abs() < 0.01,
+                _ => (run.right() - caret).abs() < 0.01,
+            });
+        assert!(from, "{range:?} of {text:?} ends at {caret}");
+    }
+
+    // A caret in a right-to-left text says so with no range beside it, and so does one in no text.
+    for (text, at) in [(arabic, 0), (arabic, arabic.len()), ("", 0)] {
+        let paragraph = RenderParagraph::new(TextSpan::new(text), RTL);
+        let caret = AnchoredText::Caret(TextPosition::upstream(at));
+        let (run, link) = with_place(paragraph, caret, ROOMY);
+        let leader = leader(&run, link).expect("a caret is always somewhere");
+        assert_eq!(parts(&leader).end.direction, RTL, "{at} of {text:?}");
+    }
+}
+
+/// An end inside a grapheme moves to its start and one past the text to its end, and a range that
+/// holds nothing is no place.
+///
+/// Fails where a range is measured at the bytes it was given.
+pub(super) fn harness_paragraph_places_a_range_on_its_graphemes() {
+    let family = "👨‍👩‍👧";
+    let text = format!("a{family}b");
+    let after = 1 + family.len();
+    for (given, whole) in [
+        (1..after, Some(1..after)),
+        (4..after, Some(1..after)),
+        (0..5, Some(0..1)),
+        (after..1000, Some(after..after + 1)),
+        (3..9, None),
+        (2..2, None),
+        (500..1000, None),
+        (after..1, None),
+    ] {
+        let place = AnchoredText::Range(given.clone());
+        let (run, link) = with_place(paragraph(&text), place, ROOMY);
+        let bounds = leader(&run, link).map(|leader| leader.bounds());
+        match (bounds, whole) {
+            (Some(bounds), Some(whole)) => {
+                assert_near(bounds, glyphs(&run, whole)[0].rect, &format!("{given:?}"));
+            }
+            (bounds, whole) => assert_eq!(bounds.is_some(), whole.is_some(), "{given:?}"),
+        }
+    }
+}
+
+/// A range the box cuts is as large as what is shown of it, and one it shows nothing of is no
+/// place: not past the last line kept, not behind an ellipsis, not past the side.
+///
+/// Fails where another overflow keeps the places of the one before, or a hidden range stands at
+/// the ellipsis.
+pub(super) fn harness_paragraph_publishes_what_its_box_shows_of_a_range() {
+    let text = "alpha beta gamma";
+    let words = [0..5, 6..10, 11..16];
+    let links = [(); 3].map(|()| LayerLink::new());
+    let led = |mut paragraph: RenderParagraph, most: Size| {
+        let leaders = [0, 1, 2].map(|word| {
+            let range = AnchoredText::Range(words[word].clone());
+            TextLeader::new(links[word], range)
+        });
+        let _ = paragraph.set_leaders(&leaders);
+        framed(box_node(paragraph), most)
+    };
+    let widths = |run: &FrameRun| links.map(|link| leader(run, link).map(|at| at.size().width));
+
+    let whole = led(paragraph(text).with_wrap(false), ROOMY);
+    let [Some(alpha), Some(beta), Some(gamma)] = widths(&whole) else {
+        panic!("a text in room of its own shows every word");
+    };
+    let cut = leader(&whole, links[1]).expect("beta").bounds().left() + beta / 2.0;
+    let most = Size::new(cut, 200.0);
+
+    let unwrapped = paragraph(text).with_wrap(false);
+    let mut run = led(unwrapped.with_overflow(TextOverflow::Visible), most);
+    assert_eq!(widths(&run), [Some(alpha), Some(beta), Some(gamma)]);
+    update::<RenderParagraph>(&mut run, |text| text.set_overflow(TextOverflow::Clip));
+    let [Some(first), Some(half), None] = widths(&run) else {
+        panic!("the box cuts beta and shows no gamma: {:?}", widths(&run));
+    };
+    assert_eq!(first, alpha);
+    assert!((half - beta / 2.0).abs() < 0.01, "{half} of {beta}");
+    update::<RenderParagraph>(&mut run, |text| text.set_overflow(TextOverflow::Visible));
+    assert_eq!(widths(&run), [Some(alpha), Some(beta), Some(gamma)]);
+
+    let kept = paragraph(text)
+        .with_overflow(TextOverflow::Ellipsis)
+        .with_max_lines(Some(1));
+    let run = led(kept, most);
+    let hidden = of_paragraph(&run, |text| text.painter().hidden_text().next());
+    let hidden = hidden.expect("the line ends in an ellipsis");
+    assert!(hidden.start <= 11, "gamma is behind it: {hidden:?}");
+    assert_eq!(widths(&run)[2], None);
+    assert_eq!(widths(&run)[0], Some(alpha));
+
+    let first_line = paragraph(text)
+        .with_overflow(TextOverflow::Clip)
+        .with_max_lines(Some(1));
+    let run = led(first_line, Size::new(cut, 200.0));
+    assert_eq!(widths(&run)[2], None, "past the last line kept");
+}
+
+/// A layout that leaves a place where it was, and a frame that lays out nothing, publish the same
+/// parts; a place that moves in the text gets new ones, and one no longer asked for goes.
+///
+/// Fails where the parts are made anew each time, or a place keeps the ones of another range.
+pub(super) fn harness_paragraph_keeps_the_parts_a_layout_leaves_equal() {
+    let link = LayerLink::new();
+    let place = |range: Range<usize>| TextLeader::new(link, AnchoredText::Range(range));
+    let mut text = paragraph("alpha beta");
+    let _ = text.set_leaders(&[place(0..5)]);
+    let mut run = framed(box_node(text), ROOMY);
+    let first = leader(&run, link).expect("alpha");
+    let same = |run: &FrameRun, what: &str| {
+        let now = leader(run, link).expect("alpha");
+        assert!(Arc::ptr_eq(parts(&now), parts(&first)), "{what}");
+        assert_eq!(now, first, "{what}");
+    };
+
+    update::<RenderParagraph>(&mut run, |text| {
+        text.set_text(TextSpan::styled(
+            "alpha beta",
+            TextStyle::new().with_color(Color::RED),
+        ))
+    });
+    same(&run, "another colour");
+    update::<RenderParagraph>(&mut run, |text| {
+        text.set_text(TextSpan::new("alpha beta and gamma"))
+    });
+    same(&run, "a longer text");
+    let other = LayerLink::new();
+    update::<RenderParagraph>(&mut run, |text| {
+        let after = TextLeader::new(other, AnchoredText::Range(6..10));
+        text.set_leaders(&[after, place(0..5)])
+    });
+    same(&run, "another place before it");
+    assert!(leader(&run, other).is_some());
+
+    update::<RenderParagraph>(&mut run, |text| text.set_leaders(&[place(0..10)]));
+    let longer = leader(&run, link).expect("alpha beta");
+    assert_near(
+        longer.bounds(),
+        glyphs(&run, 0..10)[0].rect,
+        "a longer range",
+    );
+    assert!(leader(&run, other).is_none(), "no longer asked for");
+    update::<RenderParagraph>(&mut run, |text| text.set_text(TextSpan::new("al")));
+    let shorter = leader(&run, link).expect("al");
+    assert_near(
+        shorter.bounds(),
+        glyphs(&run, 0..2)[0].rect,
+        "a shorter text",
+    );
+    update::<RenderParagraph>(&mut run, |text| text.set_text(TextSpan::new("")));
+    assert!(leader(&run, link).is_none(), "nothing of it is left");
+    update::<RenderParagraph>(&mut run, |text| text.set_leaders(&[]));
+    assert!(leader(&run, link).is_none());
+}
+
+/// A place in a field stands where the field draws it, less its scroll, and a scroll moves the
+/// leader with the parts it has.
+///
+/// Fails where the scroll is in the parts, or a scroll measures them again.
+pub(super) fn harness_editable_moves_its_places_with_its_scroll() {
+    let text = "one\ntwo\nthree\nfour\nfive";
+    let (position, writer) = ScrollPosition::with_writer(0.0);
+    let mut field = RenderEditable::new(text, TextStyle::default(), LTR)
+        .with_caret_height(None)
+        .with_lines(FieldLines::many(2..=2), Some(position));
+    let links = [LayerLink::new(), LayerLink::new()];
+    let caret = TextPosition::downstream(4);
+    let _ = field.set_leaders(&[
+        TextLeader::new(links[0], AnchoredText::Range(4..7)),
+        TextLeader::new(links[1], AnchoredText::Caret(caret)),
+    ]);
+    let mut run = framed(box_node(field), Size::new(400.0, 400.0));
+    let drawn = |run: &FrameRun| {
+        let field = run.owner().render_object::<RenderEditable>(run.id("text"));
+        field.and_then(|field| field.caret_rect_at(caret))
+    };
+    let before = links.map(|link| leader(&run, link).expect("two is on the second line"));
+    let line = drawn(&run).expect("the field is laid out");
+    assert_eq!(before[0].bounds().top(), line.top());
+    assert_eq!(before[1].bounds().height(), line.height());
+    assert!(line.top() > 0.0, "the second line: {line:?}");
+
+    writer.set_pixels(line.top(), OffsetWriteCause::Programmatic);
+    run.pump();
+    let after = links.map(|link| leader(&run, link).expect("two is on the first line shown"));
+    assert_eq!(drawn(&run).expect("still laid out").top(), 0.0);
+    for (before, after) in before.iter().zip(&after) {
+        assert_eq!(
+            after.offset(),
+            before.offset() - Offset::new(0.0, line.top())
+        );
+        assert!(Arc::ptr_eq(parts(before), parts(after)));
+    }
+
+    // A field of one line scrolls sideways to its caret.
+    let mut field = RenderEditable::new("alpha beta gamma", TextStyle::default(), LTR)
+        .with_caret_byte_offset(16);
+    let _ = field.set_leaders(&[TextLeader::new(links[0], AnchoredText::Caret(caret))]);
+    let run = framed(box_node(field), Size::new(60.0, 400.0));
+    let at = leader(&run, links[0]).expect("a caret is always somewhere");
+    let line = drawn(&run).expect("the field is laid out");
+    assert!(line.left() < 0.0, "it is scrolled out: {line:?}");
+    assert_eq!(at.offset().dx, line.left());
+}
+
+/// A frame that paints a text again without a layout measures none of its places: a range over a
+/// thousand lines asks no more of the heap than a caret does, which is what any leader asks.
+///
+/// Fails where a repaint computes a box: each box of a range is bytes of a `Vec`.
+pub(super) fn harness_text_measures_its_places_once_per_layout() {
+    let text = "alpha beta\n".repeat(1000);
+    let warm_repaint = |run: &mut FrameRun, repaint: fn(&mut FrameRun)| {
+        for _ in 0..4 {
+            repaint(run);
+        }
+        HeapCounts::during(|| repaint(run)).0
+    };
+    let of_paragraph = |place: &AnchoredText| {
+        let (mut run, _) = with_place(paragraph(&text), place.clone(), ROOMY);
+        warm_repaint(&mut run, |run| {
+            update::<RenderParagraph>(run, |_| RenderUpdateImpact::PAINT);
+        })
+    };
+    let of_field = |place: &AnchoredText| {
+        let mut field = RenderEditable::new(&*text, TextStyle::default(), LTR)
+            .with_lines(FieldLines::many(2..=2), None);
+        let _ = field.set_leaders(&[TextLeader::new(LayerLink::new(), place.clone())]);
+        let mut run = framed(box_node(field), ROOMY);
+        warm_repaint(&mut run, |run| {
+            update::<RenderEditable>(run, |_| RenderUpdateImpact::PAINT);
+        })
+    };
+    let caret = AnchoredText::Caret(TextPosition::downstream(0));
+    let lines = AnchoredText::Range(0..text.len());
+    assert_eq!(of_paragraph(&lines), of_paragraph(&caret), "a paragraph");
+    assert_eq!(of_field(&lines), of_field(&caret), "a field");
+}

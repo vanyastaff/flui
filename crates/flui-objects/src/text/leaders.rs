@@ -22,7 +22,8 @@ use flui_rendering::context::PaintContext;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AnchoredText {
-    /// The glyphs of these bytes. An empty range, and one the text does not show, has no place.
+    /// The glyphs of these bytes, and the ellipsis that stands for some of them. An empty range has
+    /// no place, and neither has one the text shows no glyph of.
     Range(Range<usize>),
     /// The caret at this position, as tall as its line.
     Caret(TextPosition),
@@ -55,6 +56,8 @@ pub(super) trait LaidOutText {
     fn caret(&self, position: TextPosition) -> Rect;
     /// One box per stretch of one direction of `range` on one line, in visual order.
     fn boxes(&self, range: Range<usize>) -> Vec<TextBox>;
+    /// Whether an ellipsis stands for all of `range`.
+    fn hides(&self, range: &Range<usize>) -> bool;
     /// The part of the text that is shown, where it is cut.
     fn shown(&self) -> Option<Rect>;
 }
@@ -184,7 +187,7 @@ fn measure(text: &impl LaidOutText, place: &AnchoredText) -> Option<(Rect, Leade
         AnchoredText::Range(range) => {
             let start = grapheme_floor(text.text(), range.start);
             let end = grapheme_floor(text.text(), range.end);
-            if start >= end {
+            if start >= end || text.hides(&(start..end)) {
                 return None;
             }
             let shown = text.shown();

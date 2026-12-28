@@ -235,6 +235,8 @@ mod sliver_testing;
 mod sticky_rows;
 #[path = "harness/tap_region.rs"]
 mod tap_region;
+#[path = "harness/text_leaders.rs"]
+mod text_leaders;
 #[path = "harness/toolbar_pages.rs"]
 mod toolbar_pages;
 #[path = "harness/transform_motion.rs"]
@@ -3079,37 +3081,6 @@ fn harness_editable_paints_the_selection_behind_the_glyphs() {
         "the highlight must precede the glyphs it sits behind, got \
          highlight at {highlight} and glyphs at {glyphs}; commands: {commands:#?}"
     );
-}
-
-/// A field publishes the caret under the start link while its selection is
-/// collapsed, and both ends of a selection under their links, as a
-/// paragraph does; without links it pushes no leader.
-///
-/// Red-check: publish both ends whatever the selection (the collapsed
-/// field pushes two leaders).
-fn harness_editable_publishes_its_selection_ends_for_handles() {
-    let leaders = |selection: Option<std::ops::Range<usize>>, links: bool| {
-        let (start, end) = if links {
-            (Some(LayerLink::new()), Some(LayerLink::new()))
-        } else {
-            (None, None)
-        };
-        let mut editable = RenderEditable::new("edit me", TextStyle::default(), TextDirection::Ltr)
-            .with_caret_byte_offset(4)
-            .with_selection(selection);
-        let _ = editable.set_selection_handles(start, end);
-        let run = RenderTester::mount(box_node(editable))
-            .with_constraints(loose(160.0))
-            .run_frame();
-        run.structure()
-            .iter()
-            .filter(|layer| **layer == "Leader")
-            .count()
-    };
-    assert_eq!(leaders(None, true), 1, "the caret alone");
-    assert_eq!(leaders(Some(4..4), true), 1, "a collapsed selection");
-    assert_eq!(leaders(Some(0..4), true), 2, "both ends of a selection");
-    assert_eq!(leaders(Some(0..4), false), 0, "no links, no leaders");
 }
 
 // ------------------------------------------------------------------------
@@ -16553,6 +16524,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     sliver_testing,
     sticky_rows,
     tap_region,
+    text_leaders,
     toolbar_pages,
     transform_motion,
     tree_sliver,
@@ -18578,10 +18550,6 @@ fn family_text_and_image() {
                 harness_editable_direction_relays_out_and_describes_again,
             ),
             (
-                "editable_publishes_its_selection_ends_for_handles",
-                harness_editable_publishes_its_selection_ends_for_handles,
-            ),
-            (
                 "editable_composing_underline_is_the_span_underline_of_its_bytes",
                 harness_editable_composing_underline_is_the_span_underline_of_its_bytes,
             ),
@@ -20466,6 +20434,43 @@ fn family_paragraph_overflow() {
 }
 
 #[test]
+fn family_text_leaders() {
+    run_family(
+        "text_leaders",
+        &[
+            (
+                "paragraph_publishes_a_range_with_its_parts",
+                text_leaders::harness_paragraph_publishes_a_range_with_its_parts,
+            ),
+            (
+                "paragraph_ends_a_range_by_the_direction_of_its_runs",
+                text_leaders::harness_paragraph_ends_a_range_by_the_direction_of_its_runs,
+            ),
+            (
+                "paragraph_places_a_range_on_its_graphemes",
+                text_leaders::harness_paragraph_places_a_range_on_its_graphemes,
+            ),
+            (
+                "paragraph_publishes_what_its_box_shows_of_a_range",
+                text_leaders::harness_paragraph_publishes_what_its_box_shows_of_a_range,
+            ),
+            (
+                "paragraph_keeps_the_parts_a_layout_leaves_equal",
+                text_leaders::harness_paragraph_keeps_the_parts_a_layout_leaves_equal,
+            ),
+            (
+                "editable_moves_its_places_with_its_scroll",
+                text_leaders::harness_editable_moves_its_places_with_its_scroll,
+            ),
+            (
+                "text_measures_its_places_once_per_layout",
+                text_leaders::harness_text_measures_its_places_once_per_layout,
+            ),
+        ],
+    );
+}
+
+#[test]
 fn family_wrap_overflow() {
     run_family(
         "wrap_overflow",
@@ -21282,7 +21287,19 @@ fn render_paragraph_selection_and_handles_repaint_without_plain_text_allocations
     let mut paragraph =
         RenderParagraph::new(TextSpan::new(text), TextDirection::Ltr).with_wrap(false);
     let _ = paragraph.set_selection_color(Color::BLUE);
-    let _ = paragraph.set_selection_handles(Some(LayerLink::new()), Some(LayerLink::new()));
+    let links = [LayerLink::new(), LayerLink::new()];
+    let select = |p: &mut RenderParagraph, range: Option<std::ops::Range<usize>>| {
+        let leaders = range.clone().map(|range| {
+            use flui_painting::typography::TextPosition;
+            let ends = [
+                TextPosition::downstream(range.start),
+                TextPosition::upstream(range.end),
+            ];
+            let caret = |end: usize| TextLeader::new(links[end], AnchoredText::Caret(ends[end]));
+            [caret(0), caret(1)]
+        });
+        p.set_leaders(leaders.as_ref().map_or(&[], |both| both.as_slice())) | p.set_selection(range)
+    };
     let mut run = RenderTester::mount(box_node(paragraph).label("para"))
         .with_constraints(BoxConstraints::new(0.0, 200_000.0, 0.0, 200.0))
         .run_frame();
@@ -21292,27 +21309,27 @@ fn render_paragraph_selection_and_handles_repaint_without_plain_text_allocations
         flui_rendering::testing::update_render_object::<RenderParagraph>(
             run.owner_mut(),
             para,
-            |p| p.set_selection(range),
+            |p| select(p, range),
         );
         run.pump();
     }
 
     let before_plain = HeapCounts::now();
     flui_rendering::testing::update_render_object::<RenderParagraph>(run.owner_mut(), para, |p| {
-        let _ = p.set_selection(None);
+        let _ = select(p, None);
         flui_rendering::RenderUpdateImpact::PAINT
     });
     run.pump();
     let without_selection = HeapCounts::now().since(before_plain);
 
     flui_rendering::testing::update_render_object::<RenderParagraph>(run.owner_mut(), para, |p| {
-        p.set_selection(Some(1..6))
+        select(p, Some(1..6))
     });
     run.pump();
 
     let before_selected = HeapCounts::now();
     flui_rendering::testing::update_render_object::<RenderParagraph>(run.owner_mut(), para, |p| {
-        p.set_selection(Some(2..7))
+        select(p, Some(2..7))
     });
     run.pump();
     let with_selection = HeapCounts::now().since(before_selected);
@@ -21340,7 +21357,7 @@ fn a_paragraph_without_links_or_a_selection_keeps_nothing_for_them() {
             | paragraph.set_selectable(None)
             | paragraph.set_selection(None)
             | paragraph.set_selection_color(paragraph.selection_color())
-            | paragraph.set_selection_handles(None, None)
+            | paragraph.set_leaders(&[])
     });
     assert_eq!(heap.allocations, 0);
     assert_eq!(impact, flui_rendering::RenderUpdateImpact::NONE);

@@ -1000,6 +1000,13 @@ impl LaidOutText for ShownText<'_> {
             .boxes_for_selection(range.start, range.end)
     }
 
+    fn hides(&self, range: &std::ops::Range<usize>) -> bool {
+        self.paragraph
+            .painter
+            .hidden_text()
+            .any(|hidden| hidden.start <= range.start && range.end <= hidden.end)
+    }
+
     fn shown(&self) -> Option<Rect> {
         self.within
     }
