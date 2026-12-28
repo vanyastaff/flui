@@ -21,6 +21,7 @@ use raw_window_handle::{
     RawWindowHandle, Win32WindowHandle, WindowHandle, WindowsDisplayHandle,
 };
 use windows::Win32::UI::Accessibility::UiaRootObjectId;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 use windows::Win32::{
     Foundation::{
         ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
@@ -102,13 +103,26 @@ impl WindowContext {
         );
     }
 
-    /// The user pressed where no window of FLUI's hears it as a press: the menus go at the
-    /// owner's turn.
+    /// The user pressed where no window of FLUI's hears it as a press: the menus of every window of
+    /// the application go at the owner's turn.
     pub(super) fn pressed_outside_popups(&self) {
-        for popup in self.popups.natives() {
-            popup.taken_away.set(Some(PopupDismissal::PressOutside));
+        self.each_window("press outside the popups", |context, _| {
+            if context.popups.press_outside() {
+                context.popup_post.ask();
+            }
+        });
+    }
+
+    /// Run `with` on every window of the application, this one included.
+    fn each_window(&self, why: &'static str, with: impl Fn(&WindowContext, HWND)) {
+        for hwnd in self.window_handles() {
+            let _ = with_window_context(hwnd, why, |context| with(context, hwnd));
         }
-        self.popups_follow();
+    }
+
+    fn window_handles(&self) -> Vec<HWND> {
+        let windows = self.windows.upgrade();
+        windows.map_or_default(|windows| windows.handles())
     }
 
     /// A message of the popup in `hwnd`, with its arguments as Win32 delivered them; `None` for
@@ -121,7 +135,7 @@ impl WindowContext {
     ) -> Option<LRESULT> {
         let (id, popup) = self.popups.find(|popup| popup.hwnd == hwnd)?;
         match msg {
-            WM_NCHITTEST => Some(popup.hit_test(window, screen_point(lparam))),
+            WM_NCHITTEST => Some(popup.hit_test(&self.window_handles(), screen_point(lparam))),
             WM_SETCURSOR if (lparam.0 as u32 & 0xffff) == HTCLIENT => {
                 self.show_cursor().then_some(LRESULT(1))
             }
@@ -195,15 +209,13 @@ impl OnWindow<'_> {
     /// A menu ends the hold of the pointer a window of the application has, this one or another:
     /// a pointer that may not leave the window would not reach it.
     fn free_the_pointer(&self) {
-        let windows = self.context.windows.upgrade();
-        for hwnd in windows.iter().flat_map(|windows| windows.handles()) {
-            let _ = with_window_context(hwnd, "free the pointer", |context| {
+        self.context
+            .each_window("free the pointer", |context, hwnd| {
                 if context.cursor_grab() != CursorGrab::None {
                     context.let_pointer_go(hwnd);
                     context.publish_window_state(hwnd);
                 }
             });
-        }
     }
 }
 
@@ -242,6 +254,12 @@ impl PopupHost for OnWindow<'_> {
     }
 
     fn open_popup(&self, show: &PopupShow, placed: Placed) -> Option<(Rc<PopupWindow>, bool)> {
+        // A press opened it, and the user went to another application meanwhile: nothing would tell
+        // of a press there any more.
+        // SAFETY: a plain query of this thread's active window.
+        if show.opened_by.is_some() && unsafe { GetActiveWindow() }.is_invalid() {
+            return None;
+        }
         let popup = PopupWindow::try_new(self.hwnd, placed)
             .inspect_err(|error| tracing::warn!(%error, "Win32 made no window for a popup"))
             .ok()?;
@@ -275,8 +293,9 @@ impl PopupHost for OnWindow<'_> {
         moved.is_ok()
     }
 
-    fn taken_away(&self, popup: &Rc<PopupWindow>) -> Option<PopupDismissal> {
-        popup.taken_away.get()
+    /// The user alone takes one away, by a press outside (`Popups::press_outside`).
+    fn taken_away(&self, _: &Rc<PopupWindow>) -> Option<PopupDismissal> {
+        None
     }
 
     fn popup_target(&self, popup: &Rc<PopupWindow>) -> Arc<dyn SurfaceTarget> {
@@ -296,7 +315,9 @@ impl PopupHost for OnWindow<'_> {
     }
 
     fn release_popup(&self, popup: Rc<PopupWindow>) {
-        popup.end();
+        // A renderer that draws inside a method of the handler lets go of the surface as that method
+        // returns, so the window under it goes after.
+        (self.context.delivery).between_methods(move || popup.end());
     }
 }
 
@@ -304,8 +325,6 @@ impl PopupHost for OnWindow<'_> {
 pub(crate) struct PopupWindow {
     hwnd: HWND,
     placed: Cell<Placed>,
-    /// Set by a press outside; the popup goes at the owner's turn.
-    taken_away: Cell<Option<PopupDismissal>>,
     /// What the targets of its surface read; started before the window is destroyed.
     gone: Retirement,
 }
@@ -342,7 +361,6 @@ impl PopupWindow {
         Ok(Self {
             hwnd,
             placed: Cell::new(placed),
-            taken_away: Cell::new(None),
             gone: Retirement::default(),
         })
     }
@@ -377,15 +395,20 @@ impl PopupWindow {
     }
 
     /// What `at` on the screen is on: the page, or the room for its shadow, where a press goes on
-    /// to the `window` under it. The system looks for it among the windows of the thread alone, so
-    /// elsewhere the popup takes the press itself ([`Self::press_off_the_page`]).
-    fn hit_test(&self, window: HWND, at: POINT) -> LRESULT {
-        let mut under = RECT::default();
-        // SAFETY: `under` is a live, writable local, read once the call filled it.
-        let over_window = unsafe {
-            GetWindowRect(window, &raw mut under).is_ok()
-                && PtInRect(&raw const under, at).as_bool()
-        };
+    /// to the window under it. The system looks for that one among the windows of the thread alone,
+    /// so where none of `windows` is, the popup takes the press itself
+    /// ([`Self::press_off_the_page`]).
+    fn hit_test(&self, windows: &[HWND], at: POINT) -> LRESULT {
+        let over_window = windows.iter().any(|&window| {
+            let mut under = RECT::default();
+            // SAFETY: `under` is a live, writable local, read once the call filled it; a stale handle
+            // fails the calls.
+            unsafe {
+                IsWindowVisible(window).as_bool()
+                    && GetWindowRect(window, &raw mut under).is_ok()
+                    && PtInRect(&raw const under, at).as_bool()
+            }
+        });
         let Placed { surface, page } = self.placed.get();
         let on_surface = POINT {
             x: at.x.saturating_sub(surface.origin.x),

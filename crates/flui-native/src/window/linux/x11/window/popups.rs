@@ -177,8 +177,7 @@ impl PopupHost for X11Window {
 /// Where the X window of a popup is on the root window, and its size.
 type Place = ((i16, i16), (u16, u16));
 
-/// The place of `placed`; `None` past the numbers X11
-/// holds.
+/// The place of `placed`; `None` past the numbers X11 holds.
 fn place_of(placed: Placed) -> Option<Place> {
     let Bounds { origin, size } = placed.surface;
     let at = (origin.x.try_into().ok()?, origin.y.try_into().ok()?);

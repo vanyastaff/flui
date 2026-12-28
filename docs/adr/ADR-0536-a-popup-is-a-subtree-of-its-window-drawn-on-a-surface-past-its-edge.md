@@ -160,7 +160,9 @@ hands placement to the system.
    surface to the renderer as it hands a window's, and destroys the native surface only after the slot
    released it, or at once on `popup_done`, which the protocol asks for, the slot then losing its surface
    as a window's does. The surface is transparent and larger than the page by the shadow it casts; its
-   input region is the page. This pipeline cannot show a popup without these rules, which is why this
+   input region is the page, but for Win32, which lets a press through to windows of the application alone:
+   elsewhere the room for the shadow takes it, as a press outside. This pipeline cannot show a popup
+   without these rules, which is why this
    record touches it while ADR-0304, ADR-0305 and ADR-0306 have gap entries.
 6. **A popup is an input surface of its window, named by its `PopupId`: `InputSurface::Popup` (ADR-0207
    §5).** It shows the page's subtree from the frame that commits the page to the one that commits a tree

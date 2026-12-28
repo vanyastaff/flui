@@ -1439,7 +1439,8 @@ impl InputWindow {
         }
     }
 
-    /// End every open pointer sequence and touchpad manipulation as
+    /// End every open pointer sequence of the window itself (a popup's ends with its popup) and its
+    /// touchpad manipulation as
     /// `FocusLost`: the window lost focus or was minimised, so the releases
     /// may never reach it. What still arrives for an ended contact is an
     /// orphan and delivers nothing.

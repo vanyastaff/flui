@@ -30,6 +30,10 @@ const SHADOW: f64 = 32.0;
 /// host holds it natively.
 pub(crate) struct Popups<N> {
     asked: RefCell<ShownPopups>,
+    /// Those the user pressed outside of, which go at the owner's turn: a popup asked for and not
+    /// on the screen yet is one of them.
+    #[cfg(windows)]
+    pressed_outside: RefCell<Vec<PopupId>>,
     /// In the order they opened.
     shown: RefCell<Vec<Shown<N>>>,
 }
@@ -38,6 +42,8 @@ impl<N> Default for Popups<N> {
     fn default() -> Self {
         Self {
             asked: RefCell::default(),
+            #[cfg(windows)]
+            pressed_outside: RefCell::default(),
             shown: RefCell::default(),
         }
     }
@@ -66,6 +72,16 @@ impl<N: Clone> Popups<N> {
         let shown = self.shown.borrow();
         let found = shown.iter().find(|shown| is(&shown.native))?;
         Some((found.id, found.native.clone()))
+    }
+
+    /// The user pressed outside every popup asked for. `false` where none is.
+    #[cfg(windows)]
+    pub(crate) fn press_outside(&self) -> bool {
+        let asked = self.asked.borrow();
+        let mut pressed_outside = self.pressed_outside.borrow_mut();
+        pressed_outside.clear();
+        pressed_outside.extend(asked.as_slice().iter().map(|show| show.id));
+        !pressed_outside.is_empty()
     }
 
     /// What the window system has.
@@ -183,6 +199,12 @@ pub(crate) fn popup_area(
 /// Take a command about a popup of `host`. The window system hears of it at the owner's turn: the
 /// window's handler, which may be what runs this, could not let go of a surface meanwhile.
 pub(crate) fn ask(host: &impl PopupHost, command: PopupCommand) {
+    // One closed and asked for again is another, which no press was outside of.
+    #[cfg(windows)]
+    if let PopupCommand::Close(id) = &command {
+        let mut pressed_outside = host.popups().pressed_outside.borrow_mut();
+        pressed_outside.retain(|pressed| pressed != id);
+    }
     let on_screen = host.is_on_screen();
     host.popups().asked.borrow_mut().take(command, on_screen);
     host.owe_popups();
@@ -196,6 +218,8 @@ pub(crate) fn settle(host: &impl PopupHost, failure: &mut FirstPanic) {
     } else {
         leave(host, failure);
     }
+    #[cfg(windows)]
+    dismiss_pressed_outside(host, failure);
     dismiss_taken_away(host, failure);
     // Only now is the state published that says why.
     let left = host.popups().asked.borrow_mut().take_left();
@@ -260,6 +284,15 @@ fn shadow(host: &impl PopupHost, scale: DevicePixelRatio) -> Option<i32> {
         return Some(0);
     }
     i32::try_from(device_extent(SHADOW, scale)?).ok()
+}
+
+/// Each popup the user pressed outside of goes, on the screen or not yet, the one on top first.
+#[cfg(windows)]
+fn dismiss_pressed_outside(host: &impl PopupHost, failure: &mut FirstPanic) {
+    let pressed_outside = std::mem::take(&mut *host.popups().pressed_outside.borrow_mut());
+    for popup in pressed_outside.into_iter().rev() {
+        dismiss(host, popup, PopupDismissal::PressOutside, failure);
+    }
 }
 
 /// A popup taken away by another than its owner goes, and one whose room for a shadow is no longer

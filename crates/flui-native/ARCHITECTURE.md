@@ -5558,17 +5558,22 @@ that places popups itself shares (`window::popups`).
 - **The keyboard and the activation stay with the window.** The popup is `WS_EX_NOACTIVATE`, shown
   `SW_SHOWNOACTIVATE`, and answers `WM_MOUSEACTIVATE` and `WM_POINTERACTIVATE` with "do not". So it
   needs no grab: a press in another application deactivates this one (`WM_ACTIVATEAPP`), one on the
-  system's frame is a `WM_NC*DOWN` of the window, and both take its menus away. A menu ends the hold
-  of the pointer (`CursorGrab`) any window of the application has.
+  system's frame is a `WM_NC*DOWN` of the window it is of, and both take the menus of every window
+  away, those asked for and not shown yet included. A menu a press opened is refused where the user left
+  the application before it showed. A menu ends the hold of the pointer (`CursorGrab`) any window of
+  the application has.
 - **A popup's pointer is its window's.** Its messages are read into the registry of the window, on a
   surface named by the popup's `HWND`, so the mouse going from one to the other stays one pointer and
   a press is named apart from every other of the window. A wheel turn goes to the popup under the
   pointer, whatever window the system sent it to.
 - **The room for a shadow is seen through.** The popup has no redirection bitmap, and its swap chains
   go on a `DirectComposition` tree. `WM_NCHITTEST` lets a press on that room through to the window
-  under it (`HTTRANSPARENT` reaches windows of the same thread alone); past the window the popup takes
-  the press itself, as one outside, and what is under it does not hear that press.
+  under it (`HTTRANSPARENT` reaches windows of the same thread alone); where no window of the
+  application is under it the popup takes the press itself, as one outside, and what is there does not
+  hear that press.
 - **A screen reader finds the page in the window's tree:** the popup hands `WM_GETOBJECT` to its window.
+- **The popup's window is destroyed with no method of the handler running**, since a renderer that draws
+  inside one lets go of the surface only as the method returns.
 - **A renderer that did not let go keeps the popup's window.** `keep_past_close` records it, and the
   window is then hidden and given no owner, so that it outlives its window, and stays until the
   process ends.

@@ -296,9 +296,8 @@ pub(crate) trait WindowTexts {
 }
 
 /// What the input of FLUI's window class tells the window's other features
-/// (the window itself, drag and drop, haptics) of a window, and how the window has it hear a popup.
-/// Each read
-/// answers `None` for a window the input does not hold: one it was never told
+/// (the window itself, drag and drop, haptics) of a window, and how the window has it hear a
+/// popup. Each read answers `None` for a window the input does not hold: one it was never told
 /// of, one already destroyed, or a reference whose handle now names another
 /// window.
 pub(crate) trait WindowInputs {

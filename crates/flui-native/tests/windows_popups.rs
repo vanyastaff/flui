@@ -32,8 +32,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, DispatchMessageW, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW,
     GetWindowRect, HTCLIENT, HTNOWHERE, HTTRANSPARENT, IsWindow, IsWindowVisible, MA_NOACTIVATE,
     MSG, PM_REMOVE, PeekMessageW, SendMessageW, TranslateMessage, WM_ACTIVATEAPP, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_NCLBUTTONDOWN,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 use crate::Opened;
@@ -54,6 +54,22 @@ fn win32_popups() {
             (
                 "a_press_outside_takes_a_win32_menu_away",
                 a_press_outside_takes_a_win32_menu_away,
+            ),
+            (
+                "a_win32_menu_goes_before_it_is_shown",
+                a_win32_menu_goes_before_it_is_shown,
+            ),
+            (
+                "a_press_on_another_windows_frame_takes_a_win32_menu_away",
+                a_press_on_another_windows_frame_takes_a_win32_menu_away,
+            ),
+            (
+                "a_press_held_on_a_win32_menu_ends_with_it",
+                a_press_held_on_a_win32_menu_ends_with_it,
+            ),
+            (
+                "a_wheel_turn_on_a_win32_menu_is_its_input",
+                a_wheel_turn_on_a_win32_menu_is_its_input,
             ),
             (
                 "a_win32_menu_moves_and_hides_with_its_window",
@@ -201,14 +217,24 @@ fn hwnd(surface: &PopupSurface) -> HWND {
     }
 }
 
+/// The point `(x, y)` of the page in the client area of the popup, in device pixels.
+fn client_point(surface: &PopupSurface, x: f64, y: f64) -> POINT {
+    let scale = surface.scale.get();
+    POINT {
+        x: ((surface.corner.x + x) * scale).round() as i32,
+        y: ((surface.corner.y + y) * scale).round() as i32,
+    }
+}
+
 /// Where the page's corner is on the screen.
 fn page_corner(surface: &PopupSurface) -> POINT {
     let mut rect = RECT::default();
     // SAFETY: `rect` is a stack local out-parameter of the live popup.
     unsafe { GetWindowRect(hwnd(surface), &raw mut rect) }.expect("the popup's place");
+    let shadow = client_point(surface, 0.0, 0.0);
     POINT {
-        x: rect.left + surface.corner.x.round() as i32,
-        y: rect.top + surface.corner.y.round() as i32,
+        x: rect.left + shadow.x,
+        y: rect.top + shadow.y,
     }
 }
 
@@ -337,6 +363,102 @@ fn a_press_outside_takes_a_win32_menu_away() {
         assert_eq!(shown.heard(), gone);
         assert!(!exists(native));
     }
+}
+
+/// The user who left the application before the menu they asked for came sees none.
+fn a_win32_menu_goes_before_it_is_shown() {
+    let shown = Shown::open();
+    let show = Box::new(menu(1, (300.0, 250.0), (180.0, 90.0)));
+    shown.window.handler.take_calls();
+    (shown.window)
+        .admit_and_apply(WindowCommand::Popup(PopupCommand::Show(show)))
+        .expect("admitted");
+    send(shown.hwnd(), WM_ACTIVATEAPP, 0, POINT::default());
+    pump();
+    assert_eq!(shown.heard(), [dismissed(1, PopupDismissal::PressOutside)]);
+}
+
+/// The frame of a window is the system's, so no window hears that press as input.
+fn a_press_on_another_windows_frame_takes_a_win32_menu_away() {
+    let shown = Shown::open();
+    let options = WindowOptions::default().title("another").visible(false);
+    let other = Opened::on(&shown.platform, options).expect("a Win32 window opens");
+    shown.show(menu(1, (300.0, 250.0), (180.0, 90.0)));
+    shown.window.handler.take_calls();
+    let other = crate::win32_handle(other.as_ref());
+    send(
+        other,
+        WM_NCLBUTTONDOWN,
+        HTNOWHERE as usize,
+        POINT::default(),
+    );
+    pump();
+    let gone = [released(1), dismissed(1, PopupDismissal::PressOutside)];
+    assert_eq!(shown.heard(), gone);
+}
+
+/// What the pointer did on popup 7.
+fn pointer_on_the_menu(shown: &Shown) -> Vec<PointerEvent> {
+    let calls = shown.window.handler.take_calls();
+    let on_the_menu = |call| match call {
+        HandlerCall::PopupInput(on, PlatformInput::Pointer(event)) if on == popup(7) => Some(event),
+        _ => None,
+    };
+    calls.into_iter().filter_map(on_the_menu).collect()
+}
+
+fn a_press_held_on_a_win32_menu_ends_with_it() {
+    let shown = Shown::open();
+    shown.show(menu(7, (300.0, 250.0), (180.0, 90.0)));
+    let surface = shown.surface(7);
+    let at = client_point(&surface, 20.0, 20.0);
+    send(hwnd(&surface), WM_LBUTTONDOWN, 1, at);
+    let is_press = |event: &PointerEvent| matches!(event, PointerEvent::Down(_));
+    assert_eq!(
+        pointer_on_the_menu(&shown)
+            .iter()
+            .filter(|it| is_press(it))
+            .count(),
+        1
+    );
+    shown.apply(WindowCommand::Popup(PopupCommand::Close(popup(7))));
+    let is_end = |event: &PointerEvent| matches!(event, PointerEvent::Cancel(_));
+    assert_eq!(
+        pointer_on_the_menu(&shown)
+            .iter()
+            .filter(|it| is_end(it))
+            .count(),
+        1
+    );
+}
+
+/// A wheel's message carries the point on the screen, not one of the popup's client area.
+fn a_wheel_turn_on_a_win32_menu_is_its_input() {
+    let shown = Shown::open();
+    shown.show(menu(7, (300.0, 250.0), (180.0, 90.0)));
+    let native = hwnd(&shown.surface(7));
+    shown.window.handler.take_calls();
+    let one_notch_down = usize::from((-120i16).cast_unsigned()) << 16;
+    send(
+        native,
+        WM_MOUSEWHEEL,
+        one_notch_down,
+        shown.on_screen(320.0, 260.0),
+    );
+    let turned = |event| match event {
+        PointerEvent::Scroll(turn) => Some(turn.position.get()),
+        _ => None,
+    };
+    let turns: Vec<_> = (pointer_on_the_menu(&shown).into_iter())
+        .filter_map(turned)
+        .collect();
+    let [at] = turns[..] else {
+        panic!("one turn: {turns:?}");
+    };
+    assert!(
+        (at.x - 20.0).abs() <= 1.0 && (at.y - 10.0).abs() <= 1.0,
+        "{at:?}"
+    );
 }
 
 /// A popup stands by its window as that moves, and goes as it is hidden.
