@@ -4166,6 +4166,7 @@ pages of the branches it hides, and cuts it as `recheck` does. `park_opening`
 holds what is left under the `RunKey` its branched run has now, found by any
 entry of that run still there. A run whose branched run lost every entry is
 dropped, and all of them when the guard redirects the stack.
+
 **Pinned by:** the rows `a_floor_opens_with_the_pages_its_path_derives`,
 `a_floor_its_path_does_not_parse_back_to_opens_alone` and
 `an_empty_restore_changes_nothing` (`tests/router.rs`), and

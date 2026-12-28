@@ -587,9 +587,9 @@ impl<R: Routable> RouterHandle<R> { pub fn parked(&self) -> Vec<ParkedRun<R>>; }
   does not admit, a redirect counting as a refusal, as in `recheck`, and one with none left is
   dropped. A restored parked run is dropped with its branched run, the runs parked inside it
   included, if the mount's guard pass admits no entry of that run or redirects the stack.
-  `RouterHandle::parked` answers the same
-  tree, with each top-level `at` taken from the current flat stack and each nested `at` from its
-  parent's entries, so a stored restore point round-trips.
+  `RouterHandle::parked` answers the same tree, with each top-level `at` taken from the current
+  flat stack and each nested `at` from its parent's entries, so a stored restore point
+  round-trips.
 
 ### §5. A guard decides an edit before it commits
 
