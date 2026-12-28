@@ -22,8 +22,8 @@ use flui_testing::scenario::{HeldPointer, Tester, find};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, LifecycleContext, ViewExt};
 use flui_widgets::{
-    ColoredBox, Column, EditableText, EditingText, FieldLines, GestureDetector, PlaceholderContent,
-    PlaceholderHandle, Row, Semantics, SizedBox, Text, TextEditingController,
+    ColoredBox, Column, EditableText, EditingText, FieldLines, GestureDetector, MergeSemantics,
+    PlaceholderContent, PlaceholderHandle, Row, Semantics, SizedBox, Text, TextEditingController,
 };
 
 use crate::selection_area_input::{Scene, shifted};
@@ -361,6 +361,32 @@ fn a_chip_in_a_field_is_a_node_under_the_fields_node() {
         );
         t.finish();
     }
+}
+
+/// Where an ancestor merges a label and the field into one node, a chip stays a node of its own: its
+/// name joins neither, and what the merged node does is not the chip's removal.
+#[test]
+fn a_chip_is_a_node_of_its_own_in_a_merged_field() {
+    let party = Party::of("to {Ada}");
+    let labelled = Column::new((Text::new("Send to"), party.field()));
+    let mut t = mounted(MergeSemantics::new().child(labelled));
+    let field = t.read(&find::role(Role::TextInput));
+    let name = field.name.clone().unwrap_or_default();
+    assert!(name.contains("Send to") && name.contains(FIELD), "{name:?}");
+    assert!(!name.contains("Ada"), "{name:?}");
+    assert!(
+        !field.actions.contains(&ActionName::Invoke),
+        "{:?}",
+        field.actions
+    );
+    let tree = t.snapshot();
+    let chips = children_of(&tree, field.id).expect("the field is in the tree");
+    let names: Vec<_> = chips.iter().map(|chip| chip.name.as_deref()).collect();
+    assert_eq!(names, [Some("Ada 1")]);
+
+    t.semantics_action(&find::button("Remove Ada"), ActionName::Invoke);
+    assert_eq!(party.written(), "to ");
+    t.finish();
 }
 
 /// The mask of an obscured field covers a chip as one character, and its content is not asked for

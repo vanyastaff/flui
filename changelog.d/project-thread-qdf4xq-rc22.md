@@ -19,6 +19,6 @@
 ### Changed
 
 - **`flui-widgets`**: a value set by assistive technology is one step of a field's undo history, and keeps the steps
-  before it. It began a new history.
+  before it. It ends a composition first, as a paste does. It began a new history and dropped what was composed.
 - **`flui-objects`**: `RenderEditable::set_text` takes the offsets of the text's placeholders between the text and its
   style; a text without any passes `&[]`.

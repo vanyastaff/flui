@@ -760,9 +760,13 @@ impl EditingSnapshot {
         value
     }
 
-    /// Whether the two texts are the same, whatever placeholders they hold.
-    pub(super) fn is_same_text(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0) || self.text == other.text
+    /// The text with no placeholder, each U+FFFC a character; the same value, shared, where it
+    /// holds none.
+    pub(super) fn text_alone(&self) -> Self {
+        if self.placeholders.is_empty() {
+            return self.clone();
+        }
+        EditingText::from(self.as_str()).into()
     }
 }
 

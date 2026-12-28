@@ -163,9 +163,10 @@ impl_render_view!(EditableTextRenderView);
 /// The child of one placeholder in a field, known by the placeholder's id: another chip that goes
 /// before it, or an undo that brings it back in time, leaves it its state.
 ///
-/// It is a node of its own under the field's, so its label joins neither the field's label nor
-/// its value. A text in it joins no selection area around the field: the field owns the selection
-/// of its text, and the text beside the chip would be left out of the area's copy.
+/// It is a node of its own under the field's, also where an ancestor merges the field into one node,
+/// so neither its label nor its actions are the field's. A text in it joins no selection area around
+/// the field: the field owns the selection of its text, and the text beside the chip would be left
+/// out of the area's copy.
 #[derive(Clone, StatelessView)]
 struct PlaceholderChild {
     #[view(key)]
@@ -184,7 +185,11 @@ impl PlaceholderChild {
 
 impl StatelessView for PlaceholderChild {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        SelectionContainer::disabled(Semantics::new().container(true).child(self.child.clone()))
+        SelectionContainer::disabled(
+            Semantics::new()
+                .merge_boundary(true)
+                .child(self.child.clone()),
+        )
     }
 }
 

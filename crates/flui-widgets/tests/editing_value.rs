@@ -429,6 +429,55 @@ fn a_content_is_dropped_when_nothing_can_show_its_chip() {
     assert_eq!(alive_of(&alive), 0);
 }
 
+/// A mounted field keeps no content the value and the history let go, also while nothing is told to
+/// an input method: before the field was ever focused, after it lost the focus, where it is
+/// read-only, and where it was handed another controller.
+#[test]
+fn a_mounted_field_keeps_no_content_its_value_let_go() {
+    type Lose = fn(&mut Harness, &TextEditingController, &Rc<FocusNode>);
+    let set_text: Lose = |_, controller, _| controller.set_text("plain");
+    let blurred: Lose = |harness, controller, node| {
+        let _ = node.request_focus();
+        harness.tick();
+        controller.insert_str("x");
+        harness.tick();
+        node.unfocus();
+        harness.tick();
+        controller.set_text("plain");
+    };
+    let another: Lose = |harness, controller, node| {
+        let _ = node.request_focus();
+        harness.tick();
+        controller.insert_str("x");
+        harness.tick();
+        node.unfocus();
+        harness.tick();
+        harness.swap_root(EditableText::new(
+            TextEditingController::new(),
+            Rc::clone(node),
+        ));
+    };
+    for (name, read_only, lose) in [
+        ("never focused", false, set_text),
+        ("no longer focused", false, blurred),
+        ("read-only", true, blurred),
+        ("another controller", false, another),
+    ] {
+        let alive = Rc::new(());
+        let chips = |number| Chip::counted(number, &alive);
+        let controller = TextEditingController::with_value(value_of("a01", chips));
+        let node = FocusNode::with_debug_label("field with counted chips");
+        let field = EditableText::new(controller.clone(), Rc::clone(&node)).read_only(read_only);
+        let mut harness = mount_with_ime_on(field, TargetPlatform::Linux);
+        harness.tick();
+        assert_eq!(alive_of(&alive), 2, "{name}");
+        lose(&mut harness, &controller, &node);
+        drop(controller);
+        harness.tick();
+        assert_eq!(alive_of(&alive), 0, "{name}");
+    }
+}
+
 /// The contents' own code runs with the controller free and the new value in it, wherever the
 /// last holder lets go, and a panic in it leaves the value whole and the field at work.
 #[test]
@@ -927,6 +976,42 @@ fn the_writes_of_one_lock_that_touch_are_one_replace() {
     }
 }
 
+/// An input method that writes nothing where nothing stood, as an empty marked text or an empty
+/// commit does, changes nothing: the chips stay, and nobody hears of a change.
+#[test]
+fn a_lock_that_writes_nothing_leaves_the_chips() {
+    let empty = |at: usize| (at..at, "");
+    let rows: &[&[(Range<usize>, &str)]] = &[
+        &[empty(1)],
+        &[empty(0), empty(2), empty(3)],
+        // A letter that goes again under the same lock.
+        &[(2..2, "x"), (2..3, "")],
+    ];
+    for writes in rows {
+        let mut field = Field::new("a0b");
+        let before = field.controller.value();
+        let all = writes.to_vec();
+        field.edit(move |session| {
+            for (range, text) in all {
+                session.replace(units(range), text).expect("in range");
+            }
+        });
+        field.harness.tick();
+        assert_eq!(field.controller.value(), before, "{writes:?}");
+        assert!(field.changed.borrow().is_empty(), "{writes:?}");
+        assert!(!field.controller.can_undo(), "{writes:?}");
+    }
+
+    // Beside a write that does change the text.
+    let field = Field::new("a0b1");
+    field.edit(|session| {
+        session.replace(units(1..1), "").expect("in range");
+        session.replace(units(3..3), "x").expect("in range");
+        session.replace(units(0..0), "").expect("in range");
+    });
+    assert_eq!(written(&field.controller), "a0bx1");
+}
+
 // ============================================================================
 // Assistive technology
 // ============================================================================
@@ -963,6 +1048,34 @@ fn a_value_set_by_assistive_technology_is_one_step_of_the_history() {
     assert!(field.controller.undo(), "one step");
     assert_eq!(field.controller.value(), before, "the chip under its id");
     assert!(field.controller.undo(), "the step made before the set");
+    assert_eq!(written(&field.controller), "a0");
+    assert!(!field.controller.can_undo());
+}
+
+/// A set in the middle of a composition ends it first, as a paste does: what was composed is a step
+/// of its own, which one undo of the set brings back.
+#[test]
+fn a_value_set_by_assistive_technology_ends_a_composition_first() {
+    let mut field = Field::new("a0");
+    field.edit(|session| {
+        session.replace(units(2..2), "xy").expect("in range");
+        session
+            .set_composition(Some(composing(2..4)))
+            .expect("in range");
+    });
+    assert!(field.controller.is_composing());
+    field.set_by_assistive_technology(&marked("b*xy"));
+    assert_eq!(written(&field.controller), "b0xy");
+    assert!(!field.controller.is_composing());
+    assert_eq!(
+        *field.changed.borrow(),
+        [marked("a*xy"), marked("b*xy")],
+        "the composed text, then the set"
+    );
+
+    assert!(field.controller.undo());
+    assert_eq!(written(&field.controller), "a0xy", "what was composed");
+    assert!(field.controller.undo());
     assert_eq!(written(&field.controller), "a0");
     assert!(!field.controller.can_undo());
 }

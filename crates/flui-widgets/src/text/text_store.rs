@@ -75,7 +75,9 @@ use flui_platform::text::store::{
 };
 use flui_rendering::pipeline::PipelineCell;
 
-use super::controller::{self, ComposingState, SessionWrite, TextEditingController};
+use super::controller::{
+    self, ComposingState, SessionWrite, TextEditingController, WeakController,
+};
 use super::editable_text::{
     EditObserver, FieldCommands, TextChanged, admitted, bounds_from_rect, obscure,
 };
@@ -126,9 +128,26 @@ struct Doc {
     origin: String,
 }
 
+/// A document as the platform holds it: characters, and no placeholder.
+///
+/// The store keeps what it told the platform for as long as the field is mounted, and reports
+/// nothing while no input method is attached, so a value kept here would keep the contents of
+/// placeholders the field can no longer show.
+#[derive(Clone, Debug)]
+struct Told(Doc);
+
+impl Told {
+    fn of(doc: &Doc) -> Self {
+        Self(Doc {
+            text: doc.text.text_alone(),
+            ..doc.clone()
+        })
+    }
+}
+
 enum Publication {
     Idle,
-    Snapshot(Doc),
+    Snapshot(Told),
     Settling,
 }
 
@@ -292,7 +311,7 @@ pub(super) struct EditableTextStore {
     observer: RefCell<Option<Rc<dyn TextStoreObserver>>>,
     /// The text and selection last reported to the observer (or written by a
     /// platform session), which app-side edits are diffed against.
-    reported: RefCell<Doc>,
+    reported: RefCell<Told>,
     /// A frozen view while one observer publishes an application change.
     publication: RefCell<Publication>,
     /// `false` once the field is disposed: every lock is then refused.
@@ -305,8 +324,10 @@ pub(super) struct EditableTextStore {
     /// The store answered `NoLayout` to a read and the observer has not been
     /// told that layout now exists (TSF's `OnLayoutChange` owes one).
     layout_owed: Cell<bool>,
-    /// The controller and revision the app-side diff last ran against.
-    diffed: RefCell<Option<(TextEditingController, u64)>>,
+    /// The controller and revision the app-side diff last ran against. Held
+    /// weakly: a field handed another controller while nothing may be reported
+    /// does not keep the one it had, nor what its value holds.
+    diffed: RefCell<Option<(WeakController, u64)>>,
     status_dirty: Cell<bool>,
     /// What sessions that wrote the controller back owe its listeners and
     /// `on_changed`, in commit order: delivered in [`Self::settle`], once
@@ -364,8 +385,6 @@ impl Drop for EditableTextStore {
             calls.retire(change);
             orphans.retire(&mut calls);
         }
-        let told = std::mem::take(&mut self.reported.get_mut().text);
-        Orphans::retire_value(told, &mut calls);
         self.edits.retire(&mut calls);
         calls.retire(controller);
         if !std::thread::panicking() {
@@ -391,7 +410,7 @@ pub(super) struct FieldParts {
 
 impl EditableTextStore {
     pub(super) fn new(parts: FieldParts) -> Rc<Self> {
-        let reported = Doc::from_controller(&parts.controller.borrow()).0;
+        let reported = Told::of(&Doc::from_controller(&parts.controller.borrow()).0);
         Rc::new(Self {
             controller: parts.controller,
             arbiter: LockArbiter::new(),
@@ -428,18 +447,18 @@ impl EditableTextStore {
     /// (`set_text`, a paste) are published at the next owner anchor instead.
     pub(super) fn controller_changed(&self) {
         let controller = self.controller.borrow().clone();
-        let revision = controller.revision();
+        let (held, revision) = (controller.downgrade(), controller.revision());
         let unchanged = self
             .diffed
             .borrow()
             .as_ref()
-            .is_some_and(|(seen, at)| seen.is_same_controller(&controller) && *at == revision);
+            .is_some_and(|(seen, at)| seen.is_same_controller(&held) && *at == revision);
         // A change that could not be reported now (a lock is held) leaves
         // the revision unseen, so the next call tries again.
         if unchanged || !self.may_notify() {
             return;
         }
-        *self.diffed.borrow_mut() = Some((controller, revision));
+        *self.diffed.borrow_mut() = Some((held, revision));
         let mut calls = OwnerCalls::new();
         self.report_app_changes(&mut calls);
         calls.resume();
@@ -581,34 +600,24 @@ impl EditableTextStore {
         (controller, doc, generation)
     }
 
-    /// What the observer is told from now on, the publication before it let go
-    /// inside `calls`.
-    fn publish_as(&self, publication: Publication, calls: &mut OwnerCalls) {
-        let before = self.publication.replace(publication);
-        if let Publication::Snapshot(doc) = before {
-            Orphans::retire_value(doc.text, calls);
-        }
-    }
-
-    /// `doc` is what the platform was told of last, the document before it
-    /// let go inside `calls`.
-    fn report(&self, doc: Doc, calls: &mut OwnerCalls) {
-        let before = self.reported.replace(doc);
-        Orphans::retire_value(before.text, calls);
+    /// What a platform reads of the field from now on.
+    fn publish_as(&self, publication: Publication) {
+        *self.publication.borrow_mut() = publication;
     }
 
     /// Diff the controller against what was last reported and tell the
     /// observer.
     fn report_app_changes(&self, calls: &mut OwnerCalls) {
-        let doc = self.read_doc();
+        let now = Told::of(&self.read_doc());
         let observer = self.observer.borrow().clone();
         let (changed, moved, composition_changed) = {
-            let old = self.reported.borrow();
+            let Told(old) = &*self.reported.borrow();
+            let Told(now) = &now;
             // The platform's document holds the characters: another placeholder at
             // the same character is no change of it.
-            let changed = !old.text.is_same_text(&doc.text);
-            let moved = changed || (old.anchor, old.caret) != (doc.anchor, doc.caret);
-            let composition_changed = old.composing != doc.composing || old.origin != doc.origin;
+            let changed = old.text != now.text;
+            let moved = changed || (old.anchor, old.caret) != (now.anchor, now.caret);
+            let composition_changed = old.composing != now.composing || old.origin != now.origin;
             (changed, moved, composition_changed)
         };
         if (moved || composition_changed)
@@ -616,21 +625,24 @@ impl EditableTextStore {
         {
             let old = self.reported.borrow().clone();
             let change = if changed {
-                TextStoreChange::Text(TextChange::between(old.text.as_str(), doc.text.as_str()))
+                TextStoreChange::Text(TextChange::between(
+                    old.0.text.as_str(),
+                    now.0.text.as_str(),
+                ))
             } else if composition_changed {
                 TextStoreChange::Composition
             } else {
                 TextStoreChange::Selection
             };
-            self.publish_as(Publication::Snapshot(old), calls);
+            self.publish_as(Publication::Snapshot(old));
             let mut published = false;
             let mut publish = |calls: &mut OwnerCalls| {
                 if published {
                     return;
                 }
                 published = true;
-                self.report(doc.clone(), calls);
-                self.publish_as(Publication::Snapshot(doc.clone()), calls);
+                *self.reported.borrow_mut() = now.clone();
+                self.publish_as(Publication::Snapshot(now.clone()));
                 if let TextStoreChange::Text(change) = change {
                     calls.run(|| observer.text_changed(change));
                 }
@@ -641,11 +653,11 @@ impl EditableTextStore {
                 // App edits made by either notification precede platform
                 // writes queued by them. Publish those edits before a
                 // write can update the reported snapshot and hide them.
-                self.publish_as(Publication::Idle, calls);
+                self.publish_as(Publication::Idle);
                 if self.arbiter.pending() > 0 && self.may_notify() {
                     self.report_app_changes(calls);
                 }
-                self.publish_as(Publication::Settling, calls);
+                self.publish_as(Publication::Settling);
                 self.arbiter.run_deferred_contained(
                     calls,
                     &mut |calls| {
@@ -669,10 +681,9 @@ impl EditableTextStore {
                 calls.keep(payload.into_payload());
             }
             publish(calls);
-            self.publish_as(Publication::Idle, calls);
-            Orphans::retire_value(doc.text, calls);
+            self.publish_as(Publication::Idle);
         } else {
-            self.report(doc, calls);
+            *self.reported.borrow_mut() = now;
         }
         calls.run(|| drop(observer));
     }
@@ -681,7 +692,7 @@ impl EditableTextStore {
         match grant {
             LockGrant::Read(body) => {
                 let doc = match &*self.publication.borrow() {
-                    Publication::Snapshot(doc) => doc.clone(),
+                    Publication::Snapshot(Told(doc)) => doc.clone(),
                     Publication::Idle | Publication::Settling => self.read_doc(),
                 };
                 let ledger = doc.ledger();
@@ -749,7 +760,7 @@ impl EditableTextStore {
         }
         // The platform holds what it wrote; the settle tells it of a break the
         // field did not take, as of any other change it did not make.
-        let reported = doc.clone();
+        let reported = Told::of(&doc);
         if breaks {
             doc.admit_breaks(&original, self.lines.get());
         }
@@ -776,8 +787,7 @@ impl EditableTextStore {
         let Some(mut orphans) = controller.write_session(generation, write) else {
             return;
         };
-        let told = self.reported.replace(reported);
-        orphans.let_go(told.text);
+        *self.reported.borrow_mut() = reported;
         // The `on_changed` owed is the one installed now, when the session is
         // accepted, as for a key edit: owner code that runs before settle
         // (an earlier obligation's listeners) may rebuild the field.

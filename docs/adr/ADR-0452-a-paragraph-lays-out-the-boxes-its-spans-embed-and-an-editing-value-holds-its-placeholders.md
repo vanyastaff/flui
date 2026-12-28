@@ -1026,17 +1026,20 @@ In a field the positions are the value's:
   in the bytes of the published value (`field_semantics.rs:80`), so the value, the runs, the
   store and the platform count the same positions, and the character is the one the
   platforms' own text models give an embedded object (§10).
-- The field mounts each child a content builds inside a semantics container
-  (`Semantics::container`, `crates/flui-widgets/src/semantics/annotation.rs:127`), so a chip is
-  a node of its own under the field's node, in ordinal order, and its label joins neither the
-  field's label nor its value. The editable authors no regions, so nothing is interleaved.
+- The field mounts each child a content builds as a merge boundary (`Semantics::merge_boundary`,
+  ADR-0214 §3), so a chip is a node of its own under the field's node, in ordinal order, and its
+  label joins neither the field's label nor its value. It is one under a `MergeSemantics` around
+  the field and its label too, where a container would be absorbed: the merged node would be named
+  after the chips, and its click could be the removal of one. The editable authors no regions, so
+  nothing is interleaved.
 - **A value set by assistive technology is a user's edit, and one step of the history.** On
   `main` the action (`on_set_value`, `field_view.rs:246`) calls the controller's `set_text`
   (`field_semantics.rs:72`, `:74`), which begins a new history (`controller.rs:692`): one set
   by a screen reader takes every undo step of the field with it, and with them the only way
   back to a chip the set removed. The user did not open another document, so the action
   becomes the controller's range replace (`controller.rs:727`) over the whole range, with
-  the composition ended first as before a paste (`field_semantics.rs:128`). §9 narrows it
+  the composition ended first as before a paste (`field_semantics.rs:128`), so what was composed is
+  a step of its own and an undo of the set brings it back. §9 narrows it
   like any other write, the history records what it changed as one step (§10), and one undo
   takes it back, chips and their ids included. A set to the text the field holds changes
   nothing and records no step: the action compares first, as `set_text` does
@@ -1411,11 +1414,15 @@ copies nothing, and an edit copies the value once when another holder keeps the 
 the rule `main` had for a shared string (ADR-0492 §6). Its `replace`, private to the crate, is
 `EditingText::replace`, and copies the text and the list when another holder shares them. The
 holders are the ones of that string: `ControllerInner.text`, `SessionWrite.text`, the history's
-text (`EditHistory.text`), `Doc.text` in the documents the store keeps, which are the
-`original` a lock opened with, the record of what was last reported and the snapshot a
-publication freezes, the change owed to `on_changed` (`Owed.change`) and the field view's text.
-A lock's working copy is the text alone until the lock is released (below). `EditingSnapshot`
-is also the public face of the value.
+text (`EditHistory.text`), the `original` a lock of the store opened with, the change owed to
+`on_changed` (`Owed.change`) and the field view's text. A lock's working copy is the text alone
+until the lock is released (below). `EditingSnapshot` is also the public face of the value.
+
+What the store told the platform is no holder: the record of what was last reported and the
+snapshot a publication freezes (`Told`, `text_store.rs`) are the text alone. A platform's document
+has characters and no placeholder, so nothing of a value is read there, and a field no input method
+is attached to reports nothing: a value kept there would keep the contents of chips the field let
+go for as long as the field is mounted.
 
 The controller's writes are the ones of `main`, each a `replace` of a range: the selection's
 deletion and replacement, an insertion, and `set_text`, which assigned a new text and is a
@@ -1510,7 +1517,7 @@ nothing (below). Each comparison of two documents says what it compares:
 | Comparison | Compares | So an id-only change |
 |---|---|---|
 | The value a lock leaves against the one it opened with (`text_store.rs:604`) | text and ids | does not arise from a session's own writes, and would be written back |
-| The last report against the controller (`report_app_changes`, `:511`) | the text as a string, for `changed`; the record of what was reported takes the new document either way (`:534`, `:575`) | sends the platform nothing: its document holds characters, and they did not change. No `TextChange` of an empty range is sent |
+| The last report against the controller (`report_app_changes`, `:511`) | the text, for `changed`, which is all the record of what was reported holds of a value | sends the platform nothing: its document holds characters, and they did not change. No `TextChange` of an empty range is sent |
 | `on_changed` (`write_back`, `:638`, `:664`; `EditObserver::around`, `edit_observer.rs:30`, the comparison at `:49`) | the committed value, text and ids | is reported, with the committed text, and the application reads `value()` for the ids |
 | A cut that waits for the clipboard (`cut_answer`, `clipboard.rs:135`, the guard at `:150`) | the value and the selection the cut wrote | is another value: the cut deletes nothing |
 | The controller's listeners | nothing: every edit notifies them | rebuilds the field from the new value |
@@ -1562,6 +1569,8 @@ once for each place a session wrote, when what the session made of it is known.
   typed in another are two replaces, and neither counts the other's U+FFFC.
 - A range the platform names stays as narrow as it was named: a backspace over the second of
   three adjacent chips is one stretch of that one character (§9).
+- A write of nothing for nothing, as an empty marked text or an empty commit is, is no stretch. A
+  lock with no stretch leaves the value it opened with, whatever the working copy went through.
 - A typed key is one entry, and a lock's writes are few: the list costs nothing a session
   can measure.
 
@@ -1668,7 +1677,7 @@ handed a value with placeholders shows them, in every catalog that wraps the fie
   snapshot: listeners hear it and the field builds again from the new value.
 - **A content's `Drop` runs application code.** A content is dropped where its last holder
   lets go: the controller's value at `set_text` and `set_value`, a step that leaves the
-  history (§10), the copies the store keeps of a session (§10), the snapshot the field's view
+  history (§10), the value a session of the store opened with (§10), the snapshot the field's view
   held. Each of those holders is replaced under a borrow of the controller or of the store. A
   write keeps the contents whose last holder it let go (`Orphans`, `text/editing_text.rs`) and
   drops them once the borrow has ended and the new state is in place: the controller's through
@@ -1708,8 +1717,8 @@ handed a value with placeholders shows them, in every catalog that wraps the fie
 | The order of an area's texts and of two positions in them | Derived at each read by `reading_order` (`selection_area/mod.rs:986`) | The rule `(rank, byte)`, written twice (`mod.rs:860`, `input.rs:474`) | One function, which `covered` and `compare` call (§6) |
 | What of a nested text is shown, and where | The render objects around it: every paragraph up to the area's content answers for its child (`InlineParts::shows`) and for its clip | The test for a host that is a text of the area, beside a walk that asked for excluded subtrees alone | One module of the selection area (`shown.rs`) derives both at each read, over `PipelineOwner::presents_to_semantics` and the clips of the paragraphs around the text; the order, the copy, the pointer and the keys read it (§6) |
 | The part of a text a selection covers | The area's selection: two ends | The bytes each entry kept for its paragraph to highlight, written when the selection changed | `CoveredPart` (`covered_part.rs`) in each entry: what bounds the part, and the bytes derived from that, the text and the nested texts' places each time one of them changes (§6) |
-| The editing value | `ControllerInner` | The shared handle's other holders: `SessionWrite.text` (`controller.rs:199`), the history's text and its steps' stretches (`edit_history.rs:36`, `:23`), `Doc.text` in a session's working copy and its `original` (`text_store.rs:112`, `:599`, `:596`), the last reported document (`:226`), a publication's snapshot (`:123`), the change owed to `on_changed` (`:791`), the field view's text (`field_view.rs:32`); the `String` `text()` returns (`controller.rs:467`) and the one `selected_text()` returns (`:542`); the semantics value (`field_view.rs:234`); the masked text (`obscuring.rs:55`); the editable's plain text (`editable.rs:613`); the composition's origin (`controller.rs:242`, `text_store.rs:118`, `composition_ledger.rs:76`); the platform's own document, which on the web is an element's value the host mirrors (`text/web.rs:363`) | The handle's holders hold the value, the text and each placeholder's id and content, shared and copied on a write (§10); a step's stretches hold their placeholders, ids and contents. `text()`, the semantics value, the masked text and the editable's plain text are text for display, derived in each build from the snapshot of §11, with one U+FFFC for each placeholder; `selected_text()` leaves those characters out. The origins stay text and are never read for identity. The platform's document holds the characters, U+FFFC included, and no write changes what it sent (§9) |
-| The input session's mirror | `EditableTextStore.reported` (`text_store.rs:226`) | The working copy and the snapshot above | `Doc` holds the value. The comparison that decides a write-back (`:604`) sees a change of ids as a change, the one that tells the platform (`:511`) compares text, and the mirror takes the new document in both (§10) |
+| The editing value | `ControllerInner` | The shared handle's other holders: `SessionWrite.text` (`controller.rs:199`), the history's text and its steps' stretches (`edit_history.rs:36`, `:23`), `Doc.text` of the `original` a session opened with (`text_store.rs:596`), the change owed to `on_changed` (`:791`), the field view's text (`field_view.rs:32`); the `String` `text()` returns (`controller.rs:467`) and the one `selected_text()` returns (`:542`); the semantics value (`field_view.rs:234`); the masked text (`obscuring.rs:55`); the editable's plain text (`editable.rs:613`); the composition's origin (`controller.rs:242`, `text_store.rs:118`, `composition_ledger.rs:76`); a session's working copy (`text_store.rs:599`), the last reported document (`:226`) and a publication's snapshot (`:123`); the platform's own document, which on the web is an element's value the host mirrors (`text/web.rs:363`) | The handle's holders hold the value, the text and each placeholder's id and content, shared and copied on a write (§10); a step's stretches hold their placeholders, ids and contents. `text()`, the semantics value, the masked text and the editable's plain text are text for display, derived in each build from the snapshot of §11, with one U+FFFC for each placeholder; `selected_text()` leaves those characters out. The origins stay text and are never read for identity. The working copy, the last reported document and the publication's snapshot are text alone. The platform's document holds the characters, U+FFFC included, and no write changes what it sent (§9) |
+| The input session's mirror | `EditableTextStore.reported` (`text_store.rs:226`) | The working copy and the snapshot above | The working copy is compared with the value the lock opened with, ids included, to decide a write-back (`:604`). The mirror and the snapshot hold the text alone (`Told`), which is what the comparison that tells the platform (`:511`) reads (§10) |
 | What a session wrote, by place | The session of one lock: `Replaced`, written by `Doc::replace` alone (§10) | None: each write is applied to the text and forgotten | Read once, when the lock is released, to make the replaces of the original value; dropped with the session, also one whose generation is stale |
 | A placeholder's id and its content | The value the pair was minted into: `insert_placeholder` makes the pair, and no method changes either half | None on `main`. What this record keeps out is a table of the application's keyed by the id (option 18) | The key of the field's child (§11), derived in each build; the pair again in each holder of the handle and in each step of the history that removed or inserted the chip, which share the one content behind its `Rc` (§9, §10); a value cloned or set into another controller, which holds the same pair. The content is dropped with its last holder (§12) |
 
@@ -2066,13 +2075,16 @@ Each change carries its `changelog.d` fragment (§8).
   an area: the copy holds the two texts, and a pointer over the chip selects nothing of it); in
   `flui-semantics`' tests,
   `a_document_lists_a_text_nested_in_a_text_after_it`; and
-  `a_chip_in_a_field_is_a_node_under_the_fields_node` and
+  `a_chip_in_a_field_is_a_node_under_the_fields_node`,
+  `a_chip_is_a_node_of_its_own_in_a_merged_field` (a label and a field with a chip under one
+  `MergeSemantics`: the merged node has no name of the chip and no click) and
   `a_value_set_by_assistive_technology_removes_only_the_chips_it_leaves_out` (the old value
   less a word keeps every id; one chip's character left out removes that chip; no U+FFFC
-  removes all; each set is performed) and
+  removes all; each set is performed),
   `a_value_set_by_assistive_technology_is_one_step_of_the_history` (one undo after a set that
   removed a chip restores the text and the chip under its id, the steps made before the set
-  are still undone after it, and a set to the same text records none).
+  are still undone after it, and a set to the same text records none) and
+  `a_value_set_by_assistive_technology_ends_a_composition_first`.
 - **§7 and §8**, in the same place:
   `a_widget_nested_in_a_styled_span_is_laid_out_in_the_text` (through `Text::rich` and through
   `RichText`), `text_inside_an_inline_widget_is_scaled_once`,
@@ -2115,7 +2127,9 @@ Each change carries its `changelog.d` fragment (§8).
   `a_content_is_dropped_when_nothing_can_show_its_chip` (alive while the value holds the
   chip, while a step can undo its removal and while a step can redo its insertion; dropped
   when a new edit cuts off the redo, when the step is the oldest of 1000 and leaves, and at
-  `set_text`), `a_chip_removes_itself_through_its_handle` (`remove` from the chip's own
+  `set_text`), `a_mounted_field_keeps_no_content_its_value_let_go` (a field never focused, one
+  that lost the focus, a read-only one, one handed another controller),
+  `a_chip_removes_itself_through_its_handle` (`remove` from the chip's own
   button, undone and redone; false once the value does not hold it and once the controller is
   gone), `a_chip_with_a_remove_button_does_not_keep_its_controller` (the field and the
   controller go while the test holds a handle: the content is dropped),
@@ -2163,7 +2177,7 @@ Each change carries its `changelog.d` fragment (§8).
   range, the second bringing the character back; a chip deleted in one place and a letter typed
   in another, which removes that chip alone; a backspace over the second of three adjacent
   chips, which removes that one; and the first two again under two locks, where the chip
-  returns as a character).
+  returns as a character) and `a_lock_that_writes_nothing_leaves_the_chips`.
 - **Runs owed on devices** are the rows the field change adds to
   `crates/flui-native/platform-parity.toml`.
 

@@ -1670,17 +1670,20 @@ new text holds as many U+FFFC as the old. A deletion the text shows at more than
 placeholders of each. A U+FFFC that came with text is a character, so what is a placeholder is read
 from the value and never by a scan of the text.
 
-Every holder, the controller, the history, the documents of the text store, the change owed to
-`on_changed` and the field's view, holds one `Rc` of it (`EditingSnapshot`): a clone copies nothing,
-and an edit copies the text and the list once when another holder keeps the older value. An
-application's content lives in the value and in the steps of the history that can bring it back, so
-nothing of the application's is keyed by the id. Its `Drop` is application code: what a write lets go
-of is kept in `Orphans` and dropped once no borrow of the controller or of the store is held.
+Every holder, the controller, the history, the value a session of the text store opened with, the
+change owed to `on_changed` and the field's view, holds one `Rc` of it (`EditingSnapshot`): a clone
+copies nothing, and an edit copies the text and the list once when another holder keeps the older
+value. An application's content lives in the value and in the steps of the history that can bring it
+back, so nothing of the application's is keyed by the id. Its `Drop` is application code: what a write lets go
+of is kept in `Orphans` and dropped once no borrow of the controller or of the store is held. What the
+store told the platform (`Told`, `text/text_store.rs`) is text alone: a field that is not focused
+reports nothing, and a value kept there would keep the contents of placeholders the field let go.
 
 **What a mounted field shows:** `build_field_view` (`text/editable_text/field_view.rs`) reads all it
 needs of the controller first, then asks each placeholder's content for its child with no borrow
 held, since `build` is application code and may edit the controller, which builds the field again.
-The child is keyed by the placeholder's id, is a node under the field's, and joins no selection area.
+The child is keyed by the placeholder's id, is a merge boundary, so a node of its own under the
+field's, and joins no selection area.
 An obscured field shows its mask, a text with no placeholder, and asks no content. A chip's own tap
 waits for the field's double tap to be ruled out, as any tap under a double tap does.
 

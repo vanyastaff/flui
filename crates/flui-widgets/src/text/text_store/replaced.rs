@@ -61,14 +61,15 @@ impl Replaced {
     }
 
     /// `original`, the value the lock opened with, once each stretch replaced its place in it by
-    /// what `written`, the working copy, holds there.
+    /// what `written`, the working copy, holds there. Without a stretch it is `original` itself: a write
+    /// of nothing for nothing leaves none, and the working copy has no placeholders to tell.
     pub(super) fn apply(
         self,
         original: &EditingSnapshot,
         written: EditingSnapshot,
     ) -> EditingSnapshot {
         if self.0.is_empty() {
-            return written;
+            return original.clone();
         }
         let writes = self.0.into_iter();
         original.rewritten(
