@@ -58,6 +58,16 @@ impl AppleTextKeys {
         controller: &TextEditingController,
         AppleTextKeyIntent { key, extend }: AppleTextKeyIntent,
     ) -> ActionOutcome {
+        let edits = matches!(
+            key,
+            AppleTextKey::Kill
+                | AppleTextKey::Yank
+                | AppleTextKey::Transpose
+                | AppleTextKey::OpenLine
+        );
+        if edits && self.rules.read_only.get() {
+            return ActionOutcome::NotPerformed;
+        }
         match key {
             AppleTextKey::Named(key) => {
                 let modifiers = if extend {

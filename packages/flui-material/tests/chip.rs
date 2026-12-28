@@ -148,6 +148,73 @@ pub fn a_right_to_left_chip_puts_its_delete_icon_on_the_left() {
     }
 }
 
+/// A label longer than the chip's room is cut to it: the delete icon stays inside the chip and
+/// takes a tap, with and without an avatar, for `Chip` and `FilterChip` alike.
+pub fn a_long_label_leaves_the_delete_icon_inside_the_chip() {
+    use flui_material::FilterChip;
+    use flui_sdk::view::{BoxedView, ViewExt};
+    use flui_sdk::widgets::SizedBox;
+
+    const LABEL: &str = "a label much longer than the chip has room for";
+    type Counter = Rc<RefCell<u32>>;
+    let chip = |avatar: bool, deletions: Counter| -> BoxedView {
+        let chip = Chip::new(Text::new(LABEL)).on_deleted(move |_ctx| *deletions.borrow_mut() += 1);
+        if avatar {
+            chip.avatar(SizedBox::new(18.0, 18.0)).boxed()
+        } else {
+            chip.boxed()
+        }
+    };
+    let filter_chip = |avatar: bool, deletions: Counter| -> BoxedView {
+        let chip = FilterChip::new(Text::new(LABEL))
+            .on_selected(|_ctx, _selected| {})
+            .on_deleted(move |_ctx| *deletions.borrow_mut() += 1);
+        if avatar {
+            chip.avatar(SizedBox::new(18.0, 18.0)).boxed()
+        } else {
+            chip.boxed()
+        }
+    };
+
+    for (name, build) in [
+        ("Chip", &chip as &dyn Fn(bool, Counter) -> BoxedView),
+        ("FilterChip", &filter_chip),
+    ] {
+        let short = {
+            let mut t =
+                Tester::mount_in(themed(Chip::new(Text::new("Tag"))), TestWindow::default());
+            let height = container_size(&mut t).height;
+            t.finish();
+            height
+        };
+        for avatar in [false, true] {
+            let deletions = Rc::new(RefCell::new(0_u32));
+            let mut t = Tester::mount_in(
+                Constrain::loose(Size::new(120.0, 300.0)).child(Theme::new(
+                    ThemeData::light(),
+                    build(avatar, Rc::clone(&deletions)),
+                )),
+                TestWindow::default(),
+            );
+            let size = container_size(&mut t);
+            assert!(size.width <= 120.0, "{name}, avatar {avatar}: {size:?}");
+            assert_eq!(
+                size.height, short,
+                "{name}, avatar {avatar}: the label stays on one line"
+            );
+            let delete = find::button(DELETE);
+            let rect = t.rect(&delete);
+            assert!(
+                rect.x >= 0.0 && rect.x + rect.width <= size.width,
+                "{name}, avatar {avatar}: the delete icon is at {rect:?} of {size:?}"
+            );
+            t.tap(&delete);
+            assert_eq!(*deletions.borrow(), 1, "{name}, avatar {avatar}");
+            t.finish();
+        }
+    }
+}
+
 /// The shared root arena the window installs makes the nested delete
 /// target and chip body compete exactly as they do in a production `UiRuntime`.
 pub fn tapping_the_delete_icon_fires_on_deleted_only_not_the_chip_tap() {

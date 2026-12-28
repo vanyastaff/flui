@@ -35,6 +35,8 @@ pub(super) struct ClipboardTextAction {
     /// The field's current node; its `can_request_focus` tracks `enabled`.
     pub(super) focus_node: Rc<RefCell<Rc<FocusNode>>>,
     pub(super) obscure: Rc<Cell<bool>>,
+    /// Whether the field takes no edit: it copies, and cuts and pastes nothing.
+    pub(super) read_only: Rc<Cell<bool>>,
     /// The lines the field shows as of a paste, whose breaks a field of one
     /// drops.
     pub(super) lines: Rc<Cell<FieldLines>>,
@@ -59,6 +61,7 @@ impl ClipboardTextAction {
         let attachment = self.attachment.borrow().clone();
         let node = self.focus_node.borrow().clone();
         self.enabled.get()
+            && !self.read_only.get()
             && attachment.is_some_and(|a| a.is_attached())
             && node.has_primary_focus()
             && node.can_request_focus()
@@ -321,6 +324,7 @@ mod tests {
             controller: Rc::new(RefCell::new(controller.clone())),
             focus_node: Rc::new(RefCell::new(focus_node)),
             obscure: Rc::new(Cell::new(true)),
+            read_only: Rc::new(Cell::new(false)),
             lines: Rc::new(Cell::new(FieldLines::ONE)),
             clipboard: Some(clipboard),
             primary: Rc::new(PrimarySelectionOwner::default()),

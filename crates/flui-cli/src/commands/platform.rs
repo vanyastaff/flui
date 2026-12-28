@@ -28,7 +28,7 @@ pub(crate) fn add(platforms: &[String]) -> CliResult<()> {
     }
 
     // Load project config.
-    let mut config = FluiConfig::load()?;
+    let config = FluiConfig::load()?;
     let project_dir = std::env::current_dir()?;
 
     // Derive scaffold params from config.
@@ -40,7 +40,7 @@ pub(crate) fn add(platforms: &[String]) -> CliResult<()> {
         package: &package_name,
     };
 
-    let mut added_count = 0u32;
+    let mut added = Vec::new();
     let mut invalid = Vec::new();
 
     for platform in platforms {
@@ -60,6 +60,7 @@ pub(crate) fn add(platforms: &[String]) -> CliResult<()> {
             .build
             .target_platforms
             .iter()
+            .chain(&added)
             .any(|p| p == &platform_lower);
 
         if is_duplicate {
@@ -77,8 +78,7 @@ pub(crate) fn add(platforms: &[String]) -> CliResult<()> {
         spinner.stop(format!("Created platforms/{platform_lower}/"));
 
         // Update config.
-        config.build.target_platforms.push(platform_lower.clone());
-        added_count += 1;
+        added.push(platform_lower.clone());
 
         ui::success(format!(
             "Updated flui.toml: added \"{platform_lower}\" to target_platforms"
@@ -87,14 +87,14 @@ pub(crate) fn add(platforms: &[String]) -> CliResult<()> {
     }
 
     // Save updated config.
-    if added_count > 0 {
-        config.save(&project_dir)?;
+    if !added.is_empty() {
+        FluiConfig::add_target_platforms(&project_dir, &added)?;
     }
 
     ui::outro(format!(
         "{} platform{} added successfully",
-        added_count,
-        if added_count == 1 { "" } else { "s" }
+        added.len(),
+        if added.len() == 1 { "" } else { "s" }
     ))?;
 
     if !invalid.is_empty() {
@@ -134,17 +134,11 @@ pub(crate) fn remove(platform: &str, yes: bool) -> CliResult<()> {
     }
 
     // Load project config.
-    let mut config = FluiConfig::load()?;
+    let config = FluiConfig::load()?;
     let project_dir = std::env::current_dir()?;
 
     // Verify platform is configured.
-    let idx = config
-        .build
-        .target_platforms
-        .iter()
-        .position(|p| p == &platform_lower);
-
-    let Some(idx) = idx else {
+    if !config.build.target_platforms.contains(&platform_lower) {
         ui::outro(
             style(format!(
                 "Platform '{platform_lower}' is not configured in this project"
@@ -154,7 +148,7 @@ pub(crate) fn remove(platform: &str, yes: bool) -> CliResult<()> {
         return Err(CliError::Missing(format!(
             "Platform '{platform_lower}' not in target_platforms"
         )));
-    };
+    }
 
     // Warn if this is the last platform.
     if config.build.target_platforms.len() == 1 {
@@ -203,8 +197,7 @@ pub(crate) fn remove(platform: &str, yes: bool) -> CliResult<()> {
     }
 
     // Update config.
-    config.build.target_platforms.remove(idx);
-    config.save(&project_dir)?;
+    FluiConfig::remove_target_platform(&project_dir, &platform_lower)?;
 
     ui::success(format!(
         "Updated flui.toml: removed \"{platform_lower}\" from target_platforms"

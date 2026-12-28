@@ -14,24 +14,56 @@ use super::view::{ElementBase, View};
 ///
 /// This enables ergonomic composition of Views:
 ///
-/// ```rust,ignore
-/// fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-///     Column::new()
-///         .child("Hello")           // &str implements IntoView
-///         .child(42)                // numbers implement IntoView
-///         .child(Text::new("Hi"))   // Views implement IntoView
+/// ```rust
+/// use flui_view::{BuildContext, IntoView, StatelessView};
+/// # #[derive(Clone, flui_view::StatelessView)]
+/// # struct Text(String);
+/// # impl Text { fn new(text: impl Into<String>) -> Self { Self(text.into()) } }
+/// # impl flui_view::StatelessView for Text {
+/// #     fn build(&self, _ctx: &dyn flui_view::BuildContext) -> impl flui_view::IntoView {
+/// #         flui_view::ErrorView::new(self.0.clone())
+/// #     }
+/// # }
+///
+/// #[derive(Clone, StatelessView)]
+/// struct Greeting;
+///
+/// impl StatelessView for Greeting {
+///     // Any view is `IntoView`, so `build` can name the view it returns.
+///     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+///         Text::new("Hi")
+///     }
 /// }
 /// ```
 ///
 /// # Implementing IntoView
 ///
-/// Most View types should implement `IntoView` by returning themselves:
+/// Every [`View`] is `IntoView` through a blanket implementation, so a view
+/// needs none of its own, and one would conflict with it. Implement it for a
+/// value that is not a view but stands for one:
 ///
-/// ```rust,ignore
-/// impl IntoView for MyView {
-///     type View = Self;
-///     fn into_view(self) -> Self::View { self }
+/// ```rust
+/// use flui_view::IntoView;
+/// # #[derive(Clone, flui_view::StatelessView)]
+/// # struct Text(String);
+/// # impl Text { fn new(text: impl Into<String>) -> Self { Self(text.into()) } }
+/// # impl flui_view::StatelessView for Text {
+/// #     fn build(&self, _ctx: &dyn flui_view::BuildContext) -> impl flui_view::IntoView {
+/// #         flui_view::ErrorView::new(self.0.clone())
+/// #     }
+/// # }
+///
+/// /// A count, shown as text.
+/// struct Count(u32);
+///
+/// impl IntoView for Count {
+///     type View = Text;
+///     fn into_view(self) -> Text {
+///         Text::new(self.0.to_string())
+///     }
 /// }
+///
+/// let shown: Text = Count(3).into_view();
 /// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be used where a view is expected",

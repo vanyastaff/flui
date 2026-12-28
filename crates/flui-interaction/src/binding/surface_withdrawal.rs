@@ -3,7 +3,7 @@
 
 use flui_foundation::PopupId;
 
-use super::{GestureBinding, pan_zoom_sequences, terminal_hit_test};
+use super::{GestureBinding, terminal_hit_test};
 use crate::{
     containment::{caught, keep_first},
     events::{CancelReason, PointerCancel, PointerEvent},
@@ -47,6 +47,9 @@ impl GestureBinding {
 
     /// Ends everything `surface`, any but the window, has open.
     fn withdraw(&self, surface: InputSurface) {
+        if self.close.is_closed() {
+            return;
+        }
         self.dispatch(|| {
             let now = crate::events::interaction_now(self.clock.as_ref());
             // Signal admissions are withdrawn before the first callback runs.
@@ -54,8 +57,12 @@ impl GestureBinding {
             let native = self.pan_zooms.withdraw_surface(surface);
             let mut first_panic = self.drop_queued_hovers(|(on, _), _| on == surface);
             self.cancel_orphaned_scroll_contacts(orphans, now, &mut first_panic);
-            pan_zoom_sequences::retire_sequences(native, &mut first_panic);
+            self.retire_pan_zoom_sequences(native, &mut first_panic);
             for swipe in self.touchpad_swipes.close_surface(surface) {
+                if self.close.withholds_delivery() {
+                    swipe.path.retire_metadata(&mut first_panic);
+                    continue;
+                }
                 self.cancel_touchpad_swipe(swipe, &mut first_panic);
             }
             let contacts = self.contacts.contacts(None);
@@ -63,6 +70,9 @@ impl GestureBinding {
                 .into_iter()
                 .filter(|contact| contact.surface == surface)
             {
+                if self.close.withholds_delivery() {
+                    break;
+                }
                 // A handler run by an earlier iteration may have ended or
                 // replaced this sequence.
                 if !self
@@ -97,11 +107,17 @@ impl GestureBinding {
             // must not decide later, nor compare a later contact with one
             // reported in the coordinates of the subtree the surface left.
             let held = self.arena.detach_surface(surface);
-            let abandoned =
-                caught(|| GestureArena::abandon_detached(held, ContestCancel::Abandoned));
-            keep_first(&mut first_panic, abandoned, "withdrawn-surface arena");
-            let left = caught(|| self.mouse_tracker.dispatch_surface_left(surface));
-            keep_first(&mut first_panic, left, "withdrawn-surface hover");
+            if self.close.withholds_delivery() {
+                self.arena.defer_withdrawn(held);
+            } else {
+                let abandoned =
+                    caught(|| GestureArena::abandon_detached(held, ContestCancel::Abandoned));
+                keep_first(&mut first_panic, abandoned, "withdrawn-surface arena");
+                if !self.close.withholds_delivery() {
+                    let left = caught(|| self.mouse_tracker.dispatch_surface_left(surface));
+                    keep_first(&mut first_panic, left, "withdrawn-surface hover");
+                }
+            }
             first_panic.resume();
         });
     }

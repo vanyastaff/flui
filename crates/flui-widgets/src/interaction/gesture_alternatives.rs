@@ -1213,7 +1213,9 @@ fn menu_long_press(
         .allowed_devices(LONG_PRESS_DEVICES)
         .on_long_press_start(move |details: LongPressStartDetails| {
             let open = opener.get();
-            open_writer.write(|ctx| open(ctx, MenuCause::LongPress, Some(details.global_position)));
+            open_writer.write_for_press(details.press, |ctx| {
+                open(ctx, MenuCause::LongPress, Some(details.global_position));
+            });
         });
     if let Some(branch) = branch {
         let (branch, settings, writer) = (Rc::clone(branch), settings.clone(), writer.clone());
@@ -1715,7 +1717,7 @@ impl GestureRecognizerFactory for SecondaryClickTrigger {
             .settings(ctx.settings().clone())
             .on_secondary_tap(move |details: TapUpDetails| {
                 let open = opener.get();
-                writer.write(|ctx| {
+                writer.write_for_press(details.press, |ctx| {
                     open(
                         ctx,
                         MenuCause::SecondaryClick,

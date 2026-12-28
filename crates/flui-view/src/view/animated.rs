@@ -16,10 +16,15 @@ use super::stateful::StatefulView;
 ///
 /// # Example
 ///
-/// ```rust,ignore
-/// use flui_view::{AnimatedView, ViewState, BuildContext, IntoView};
-/// use flui_animation::Animation;
+/// ```rust
 /// use std::rc::Rc;
+///
+/// use flui_animation::Animation;
+/// use flui_foundation::Listenable;
+/// use flui_view::{
+///     AnimatedView, BoxedView, BuildContext, IntoView, LifecycleContext, StatefulView, ViewState,
+///     impl_animated_view,
+/// };
 ///
 /// #[derive(Clone)]
 /// struct FadeTransition {
@@ -27,30 +32,31 @@ use super::stateful::StatefulView;
 ///     child: BoxedView,
 /// }
 ///
-/// impl AnimatedView for FadeTransition {
+/// // The state is a `StatefulView`'s; `AnimatedView` adds what to listen to.
+/// impl StatefulView for FadeTransition {
 ///     type State = FadeTransitionState;
-///
-///     fn listenable(&self) -> Rc<dyn Listenable> {
-///         // Return the animation as a Listenable
-///         // (Animation<T> extends Listenable)
-///         self.opacity.clone() as Rc<dyn Listenable>
-///     }
 ///
 ///     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
 ///         FadeTransitionState
 ///     }
 /// }
 ///
+/// impl AnimatedView for FadeTransition {
+///     fn listenable(&self) -> Rc<dyn Listenable> {
+///         // An animation is a listenable.
+///         self.opacity.clone()
+///     }
+/// }
+/// impl_animated_view!(FadeTransition);
+///
 /// struct FadeTransitionState;
 ///
-/// impl ViewState for FadeTransitionState {
-///     type View = FadeTransition;
-///
-///     fn build(&mut self, view: &FadeTransition, ctx: &dyn BuildContext) -> impl IntoView {
-///         let opacity = view.opacity.value();
-///         Container::new()
-///             .opacity(opacity)
-///             .child(view.child.clone())
+/// impl ViewState<FadeTransition> for FadeTransitionState {
+///     fn build(&self, view: &FadeTransition, _ctx: &dyn BuildContext) -> impl IntoView {
+///         // Read on every change of the animation; an opacity view would
+///         // paint the child at it.
+///         let _opacity = view.opacity.value();
+///         view.child.clone()
 ///     }
 /// }
 /// ```

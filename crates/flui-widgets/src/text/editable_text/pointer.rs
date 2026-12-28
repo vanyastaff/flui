@@ -370,13 +370,12 @@ impl EditableTextState {
                 else {
                     return;
                 };
-                let source_text = obscuring.map(|_| controller.borrow().value());
+                let obscured_text = obscuring.map(|_| controller.borrow().value());
                 let Some(range) = source_word_range_at_global(
                     owner,
                     &anchor,
                     pressed,
-                    obscuring,
-                    source_text.as_ref().map_or("", |value| value.as_str()),
+                    obscured_text.as_ref().map(|value| value.as_str()),
                 ) else {
                     return;
                 };

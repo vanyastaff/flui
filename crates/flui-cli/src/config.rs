@@ -1,7 +1,8 @@
-//! `flui.toml`, the project file the CLI reads and `flui platform` rewrites.
+//! `flui.toml`, the project file the CLI reads and `flui platform` edits.
 //!
-//! Only the keys a command consumes are modelled here, so what `save`
-//! writes back is exactly what the README documents:
+//! Only the keys a command consumes are modelled here, and they are the ones
+//! the README documents. `flui platform` changes its one list in the text and
+//! leaves the rest of the file as written:
 //!
 //! ```toml
 //! [app]
@@ -262,11 +263,104 @@ impl FluiConfig {
         Ok(self.platforms.floors()?)
     }
 
-    /// Write `flui.toml` into `dir`.
-    pub(crate) fn save(&self, dir: &Path) -> CliResult<()> {
-        let content = toml::to_string_pretty(self).context("failed to serialize configuration")?;
-        std::fs::write(dir.join("flui.toml"), content).context("failed to write flui.toml")?;
-        Ok(())
+    /// Declare `platforms` in the `[build] target_platforms` of the `flui.toml` in `dir`.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be read or written, or is not a TOML that holds a list there.
+    pub(crate) fn add_target_platforms(dir: &Path, platforms: &[String]) -> CliResult<()> {
+        edit_target_platforms(dir, |declared| {
+            for platform in platforms {
+                push_in_the_style_of_the_last(declared, platform);
+            }
+        })
+    }
+
+    /// Take `platform` out of the `[build] target_platforms` of the `flui.toml` in `dir`.
+    ///
+    /// # Errors
+    ///
+    /// As [`add_target_platforms`](Self::add_target_platforms).
+    pub(crate) fn remove_target_platform(dir: &Path, platform: &str) -> CliResult<()> {
+        edit_target_platforms(dir, |declared| {
+            remove_keeping_the_layout(declared, platform);
+        })
+    }
+}
+
+/// Rewrite the `flui.toml` in `dir` with `edit` run over its `[build] target_platforms`. The rest
+/// of the file is the developer's and stays as written: comments, layout, and the keys and tables
+/// this version of the CLI does not read.
+fn edit_target_platforms(dir: &Path, edit: impl FnOnce(&mut toml_edit::Array)) -> CliResult<()> {
+    let path = dir.join("flui.toml");
+    let invalid = |reason: String| CliError::InvalidConfig {
+        file: path.display().to_string(),
+        reason,
+    };
+    let mut document = read_bounded(&path)?
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|error| invalid(error.to_string()))?;
+    let declared = document
+        .entry("build")
+        .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
+        .as_table_like_mut()
+        .ok_or_else(|| invalid("`build` is not a table".into()))?
+        .entry("target_platforms")
+        .or_insert_with(|| toml_edit::value(toml_edit::Array::new()))
+        .as_array_mut()
+        .ok_or_else(|| invalid("`[build] target_platforms` is not a list".into()))?;
+    edit(declared);
+    std::fs::write(&path, document.to_string()).context("failed to write flui.toml")?;
+    Ok(())
+}
+
+/// The white space and comments around a value of an array, before and after it.
+fn surroundings(value: &toml_edit::Value) -> (String, String) {
+    let text = |raw: Option<&toml_edit::RawString>| {
+        raw.and_then(toml_edit::RawString::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    (text(value.decor().prefix()), text(value.decor().suffix()))
+}
+
+/// Append `platform`, on a line of its own where the last value has one.
+fn push_in_the_style_of_the_last(declared: &mut toml_edit::Array, platform: &str) {
+    let (mut before, mut after) = (String::new(), String::new());
+    if let Some(last) = declared.len().checked_sub(1)
+        && let Some(last) = declared.get_mut(last)
+    {
+        let (prefix, suffix) = surroundings(last);
+        // From the line break on: a comment before it belongs to the value above.
+        before = prefix
+            .rfind('\n')
+            .map_or_else(|| " ".to_owned(), |at| prefix[at..].to_owned());
+        // What stands before the closing bracket goes on standing there.
+        last.decor_mut().set_suffix("");
+        after = suffix;
+    }
+    declared.push_formatted(toml_edit::Value::from(platform).decorated(before, after));
+}
+
+/// Remove `platform`; the value that takes its place at an end of the list takes the white space
+/// that stood at the bracket.
+fn remove_keeping_the_layout(declared: &mut toml_edit::Array, platform: &str) {
+    let Some(at) = declared
+        .iter()
+        .position(|value| value.as_str() == Some(platform))
+    else {
+        return;
+    };
+    let (before, after) = surroundings(&declared.remove(at));
+    if at == 0
+        && let Some(first) = declared.get_mut(0)
+    {
+        first.decor_mut().set_prefix(before);
+    }
+    if at == declared.len()
+        && let Some(last) = at.checked_sub(1).and_then(|last| declared.get_mut(last))
+    {
+        last.decor_mut().set_suffix(after);
     }
 }
 

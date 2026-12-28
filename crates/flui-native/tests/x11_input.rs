@@ -541,6 +541,14 @@ impl flui_platform::WindowHandler for PanicsAtTheRelease {
         self.0.back_requested();
     }
 
+    fn location_requested(&self, location: String) {
+        self.0.location_requested(location);
+    }
+
+    fn back_gesture(&self, event: flui_platform::BackGestureEvent) {
+        self.0.back_gesture(event);
+    }
+
     fn popup_input(
         &self,
         id: flui_foundation::PopupId,

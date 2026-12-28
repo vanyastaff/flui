@@ -71,3 +71,32 @@ pub fn the_line_is_a_border_side_as_wide_as_the_box_is_high() {
     assert_eq!(fill, None, "the box is not filled");
     t.finish();
 }
+
+/// `indent` is the space before the line's leading edge and `end_indent` the space after its
+/// trailing one, so under RTL they stand on the right and on the left.
+pub fn the_indents_follow_the_reading_direction() {
+    use flui_sdk::foundation::TextDirection;
+    use flui_sdk::widgets::Directionality;
+
+    for (direction, left, right) in [
+        (TextDirection::Ltr, 72.0, 8.0),
+        (TextDirection::Rtl, 8.0, 72.0),
+    ] {
+        let mut t = Tester::mount_in(
+            Directionality::new(
+                direction,
+                Constrain::loose(Size::new(400.0, 400.0)).child(Theme::new(
+                    ThemeData::light(),
+                    Divider::new().indent(72.0).end_indent(8.0),
+                )),
+            ),
+            TestWindow::new(WindowSpec::new(400, 400)),
+        );
+        let margin = t
+            .frame()
+            .read::<RenderContainer, _>(&find::root(), RenderContainer::margin)
+            .expect("Divider must compose one decorated line");
+        assert_eq!((margin.left, margin.right), (left, right), "{direction:?}");
+        t.finish();
+    }
+}

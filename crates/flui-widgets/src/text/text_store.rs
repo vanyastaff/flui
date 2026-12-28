@@ -76,7 +76,9 @@ use flui_platform::text::store::{
 use flui_rendering::pipeline::PipelineCell;
 
 use super::controller::{self, ComposingState, SessionWrite, TextEditingController};
-use super::editable_text::{EditObserver, FieldCommands, TextChanged, bounds_from_rect, obscure};
+use super::editable_text::{
+    EditObserver, FieldCommands, TextChanged, admitted, bounds_from_rect, obscure,
+};
 use super::editing_text::{EditingSnapshot, Orphans};
 use replaced::Replaced;
 
@@ -171,6 +173,49 @@ impl Doc {
         )
     }
 
+    /// Takes the line breaks a session wrote as a field of `lines` takes them
+    /// from any other outside source ([`admitted`]). Breaks `original` held
+    /// already are the application's own and stay.
+    fn admit_breaks(&mut self, original: &Self, lines: FieldLines) {
+        let after = self.text.clone();
+        let (before, after) = (original.text.as_str(), after.as_str());
+        let start = common_prefix(before.chars(), after.chars());
+        let end = after.len()
+            - common_prefix(before[start..].chars().rev(), after[start..].chars().rev());
+        let written = &after[start..end];
+        let Cow::Owned(kept) = admitted(written, lines) else {
+            return;
+        };
+        let moved = |offset: usize| {
+            if offset <= start {
+                offset
+            } else if offset >= end {
+                offset - (written.len() - kept.len())
+            } else {
+                start + admitted(&written[..offset - start], lines).len()
+            }
+        };
+        self.anchor = moved(self.anchor);
+        self.caret = moved(self.caret);
+        if let Some((composed, _)) = &mut self.composing {
+            *composed = moved(composed.start)..moved(composed.end);
+        }
+        // Each run of breaks alone, the last first: a replace of all that was
+        // written could take out a placeholder between two of them.
+        let mut past = written.len();
+        while let Some(last) = written[..past].rfind(['\n', '\r']) {
+            let first = written[..last].trim_end_matches(['\n', '\r']).len();
+            let run = &written[first..=last];
+            // A run of breaks holds no placeholder, so none is orphaned.
+            self.text.replace(
+                start + first..start + last + 1,
+                &admitted(run, lines),
+                &mut Orphans::default(),
+            );
+            past = first;
+        }
+    }
+
     fn units(&self, byte: usize) -> Utf16Offset {
         utf16::utf16_offset(self.text.as_str(), byte)
             .unwrap_or_else(|_| utf16::utf16_len(self.text.as_str()))
@@ -228,6 +273,14 @@ impl Doc {
             new_end: Utf16Offset::new(range.start().get() + utf16::utf16_len(text).get()),
         })
     }
+}
+
+/// How many bytes `a` and `b` start with alike.
+fn common_prefix(a: impl Iterator<Item = char>, b: impl Iterator<Item = char>) -> usize {
+    a.zip(b)
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum()
 }
 
 /// A mounted field's text store. Built in `EditableTextState::init_state`
@@ -637,6 +690,7 @@ impl EditableTextStore {
                     doc,
                     ledger,
                     replaced: Replaced::default(),
+                    breaks: false,
                 });
             }
             LockGrant::ReadWrite(body) => {
@@ -646,18 +700,20 @@ impl EditableTextStore {
                     doc: original.clone(),
                     ledger: original.ledger(),
                     replaced: Replaced::default(),
+                    breaks: false,
                 };
                 body(&mut session);
                 let Session {
                     mut doc,
                     ledger,
                     replaced,
+                    breaks,
                     ..
                 } = session;
                 doc.origin = ledger.origin(doc.text.as_str()).unwrap_or_default();
                 doc.text = replaced.apply(&original.text, doc.text);
                 if doc != original {
-                    self.write_back(&controller, generation, doc, original);
+                    self.write_back(&controller, generation, doc, breaks, original);
                 }
             }
         }
@@ -669,13 +725,17 @@ impl EditableTextStore {
     /// platform hears of the edit once the lock is released (ADR-0142
     /// item 3). A controller whose edit count ran out drops every session.
     ///
+    /// `breaks` says that the session wrote a line break, which the field may
+    /// not take.
+    ///
     /// The listeners and `on_changed` are owed, not called: they run in
     /// [`Self::settle`], after the lock is released.
     fn write_back(
         &self,
         controller: &TextEditingController,
         generation: EditGeneration,
-        doc: Doc,
+        mut doc: Doc,
+        breaks: bool,
         original: Doc,
     ) {
         // A grant that unmounted the field (its owner code detached the
@@ -687,7 +747,12 @@ impl EditableTextStore {
         if !current.is_same_controller(controller) {
             return;
         }
+        // The platform holds what it wrote; the settle tells it of a break the
+        // field did not take, as of any other change it did not make.
         let reported = doc.clone();
+        if breaks {
+            doc.admit_breaks(&original, self.lines.get());
+        }
         // A session that moved only the selection leaves the committed text
         // as it was; building it twice is the cost of a long field.
         let committed_after = (doc.text != original.text
@@ -1012,6 +1077,8 @@ struct Session<'a> {
     ledger: CompositionLedger,
     /// What the session wrote, by place, for the value it leaves.
     replaced: Replaced,
+    /// Whether the session wrote a line break.
+    breaks: bool,
 }
 
 impl Session<'_> {
@@ -1348,7 +1415,9 @@ impl TextStoreEdit for Session<'_> {
     fn replace(&mut self, range: Utf16Range, text: &str) -> Result<TextChange, TextStoreError> {
         let bytes = utf16::byte_range(self.doc.text.as_str(), range)?;
         self.ledger.replace(self.doc.text.as_str(), bytes, text);
-        self.doc.replace(range, text, &mut self.replaced)
+        let change = self.doc.replace(range, text, &mut self.replaced)?;
+        self.breaks |= text.contains(['\n', '\r']);
+        Ok(change)
     }
 
     fn insert_at_selection(&mut self, text: &str) -> Result<TextChange, TextStoreError> {

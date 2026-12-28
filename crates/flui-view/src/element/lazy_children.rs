@@ -813,6 +813,12 @@ impl<K: fmt::Debug> From<ChildContext<K>> for String {
 /// Removes a child the map no longer names, with everything under it. A keyed descendant waits in
 /// the inactive queue for a retake in the same frame.
 fn evict_child<K: LazyKey>(resident: Resident<K>, scope: &mut ServiceScope<'_, '_>) {
+    // The host gives the child up: a claim it made on the child's key earlier in the frame goes,
+    // so another parent may take the child from the inactive queue.
+    scope
+        .owner
+        .global_key_reservations
+        .note_band_release(scope.host, resident.child);
     scope
         .tree
         .remove_subtree(resident.child, scope.owner, SubtreeRemoval::DeactivateKeyed);
@@ -875,6 +881,13 @@ fn update_lazy_child<K: LazyKey>(
     if replaced {
         resident.child = now;
         queue_build(now, RebuildReason::ChildListChange, scope);
+    } else if let Some(key) = view.key()
+        && key.is_global_key()
+    {
+        // Keeping a keyed item in place declares its key in this frame, as a dense parent's
+        // keeping does (ADR-0050 §2): another parent that mounts an element under the key in the
+        // same frame is then a duplicate. The error view that replaces a failed update has no key.
+        scope.owner.reserve_global_key(scope.host, now, key);
     }
     // An update that skipped its rebuild left the child clean, and a clean child is not queued.
     let dirty = scope

@@ -112,8 +112,16 @@ impl ListView {
     /// Prefer this constructor when the item count and content are known ahead
     /// of time; use [`ListView::builder`] for large or dynamically-generated
     /// lists.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `item_extent` is not finite and positive.
     #[track_caller]
     pub fn new(item_extent: f64, children: impl ViewSeq) -> Self {
+        assert!(
+            item_extent.is_finite() && item_extent > 0.0,
+            "item_extent must be finite and positive, got {item_extent}",
+        );
         Self {
             config: ScrollViewConfig::default(),
             item_extent,
@@ -152,6 +160,10 @@ impl ListView {
     where
         F: Fn(usize) -> Option<BoxedView> + 'static,
     {
+        assert!(
+            item_extent_estimate.is_finite() && item_extent_estimate > 0.0,
+            "item_extent_estimate must be finite and positive, got {item_extent_estimate}",
+        );
         Self {
             config: ScrollViewConfig::default(),
             item_extent: item_extent_estimate,

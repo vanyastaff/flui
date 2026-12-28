@@ -170,6 +170,7 @@ impl ViewState<TreeList> for TreeListState {
         let look = view.look.clone();
         let marked = view.shown.clone().filter(|_| view.is_here);
         let outline = Rc::clone(&self.outline);
+        let (named, chosen) = (Rc::clone(&self.outline), marked.clone());
         let rows = TreeSliver::new(
             Rc::clone(&self.outline),
             TreeRowExtent::fixed(ROW),
@@ -191,7 +192,15 @@ impl ViewState<TreeList> for TreeListState {
             },
         )
         .controller(self.openings.clone())
-        .duration(std::time::Duration::ZERO);
+        .duration(std::time::Duration::ZERO)
+        // The row's button keeps the row's text for itself, so its tree item is named here.
+        .row_label(move |node| {
+            named
+                .tree()
+                .get(node)
+                .map_or_default(|item| Name::of(item).spoken())
+        })
+        .selected(move |node| chosen.as_ref() == Some(node));
         let rows = Scrollbar::new(
             CustomScrollView::new((FocusableSliver::new(rows).empty_label("Nothing is listed"),))
                 .controller(self.scroll.clone()),
@@ -267,6 +276,14 @@ struct Name {
 }
 
 impl Name {
+    /// The row's name as a reader hears it: the node's kind, and its text where it has one.
+    fn spoken(&self) -> String {
+        match &self.text {
+            Some(text) => format!("{} \"{text}\"", self.kind),
+            None => self.kind.clone(),
+        }
+    }
+
     fn of(item: &Item) -> Self {
         Self {
             kind: item.kind.clone(),

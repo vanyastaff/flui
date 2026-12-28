@@ -618,6 +618,93 @@ fn a_tree_row_publishes_its_level_and_expanded_state() {
     t.finish();
 }
 
+/// A tree told which rows are selected publishes it on each row's tree item: the selected
+/// row is announced as selected and every other row as not, and a new rule moves it. A tree
+/// told nothing publishes no selection.
+///
+/// Red-check: leave the rule off the tree item (no row is selected), or put it only on the
+/// rows the rule picks (the others carry no state).
+#[test]
+fn a_tree_row_publishes_whether_it_is_selected() {
+    let source = Folders::starting_expanded(&["A", "B"], &[("A", &["A1", "A2"])], &["A"]);
+    let controller = TreeSliverController::new();
+    let scroll = ScrollController::new();
+    let app = |selected: &'static str| {
+        scrolled(
+            tree(&source, &controller)
+                .duration(Duration::ZERO)
+                .selected(move |node: &String| node == selected),
+            &scroll,
+        )
+    };
+    let mut t = Tester::mount(app("A1"));
+    t.pump();
+    let selected =
+        |t: &mut Tester| ["A", "A1", "A2", "B"].map(|name| t.read(&find::text(name)).selected);
+    assert_eq!(
+        selected(&mut t),
+        [Some(false), Some(true), Some(false), Some(false)],
+        "A1 is the selected row"
+    );
+
+    t.replace_root(app("B"));
+    t.pump();
+    assert_eq!(
+        selected(&mut t),
+        [Some(false), Some(false), Some(false), Some(true)],
+        "the selection moves to B"
+    );
+
+    t.replace_root(scrolled(
+        tree(&source, &controller).duration(Duration::ZERO),
+        &scroll,
+    ));
+    t.pump();
+    assert_eq!(
+        selected(&mut t),
+        [None; 4],
+        "a tree with no rule publishes no selection"
+    );
+    t.finish();
+}
+
+/// A tree given a row label names each row's tree item by it, as a row whose content is a
+/// button needs: the button keeps the row's text for itself, so without the label the tree
+/// item has no name of its own. A new label renames the rows.
+///
+/// Red-check: leave the label off the tree item, and no tree item is named "folder A1".
+#[test]
+fn a_tree_row_is_named_by_its_row_label() {
+    let source = Folders::starting_expanded(&["A", "B"], &[("A", &["A1", "A2"])], &["A"]);
+    let controller = TreeSliverController::new();
+    let scroll = ScrollController::new();
+    let app = |prefix: &'static str| {
+        let rows = TreeSliver::new(Rc::clone(&source), TreeRowExtent::fixed(50.0), |row| {
+            flui_widgets::RawButton::new(Text::new(row.node.clone()))
+                .on_pressed(|_| {})
+                .boxed()
+        });
+        scrolled(
+            rows.controller(controller.clone())
+                .duration(Duration::ZERO)
+                .row_label(move |node: &String| format!("{prefix} {node}")),
+            &scroll,
+        )
+    };
+    let mut t = Tester::mount(app("folder"));
+    t.pump();
+    for name in ["A", "A1", "A2", "B"] {
+        let item = t.read(&find::text(format!("folder {name}")));
+        assert_eq!(item.role, Role::TreeItem, "folder {name}");
+    }
+
+    t.replace_root(app("node"));
+    t.pump();
+    assert_eq!(t.read(&find::text("node A1")).role, Role::TreeItem);
+    t.expect(&find::text("folder A1"), matcher::gone());
+    t.finish();
+}
+
 /// A1 expands inside A, then A and B collapse in one frame, and A1 is turned back before its
 /// reveal ends, so it ends after theirs: A's and B's settle on one tick, A's rows leave with
 /// A1's reveal, and B's rows leave too, though A1's reveal, older than both, was dropped while
@@ -2087,5 +2174,46 @@ fn a_focusable_tree_sliver_traverses_expands_collapses_and_reaches_unbuilt_rows(
     t.expect(&find::button("R199"), matcher::focused());
     t.press_keys(&["Tab"]);
     t.expect(&find::button("After"), matcher::focused());
+    t.finish();
+}
+
+/// A focused row takes the bare arrow alone: a chord is a command of the application, as
+/// Alt+Left is Back, so it leaves the node as it was and goes on to the shortcuts above.
+#[test]
+fn a_chord_on_a_focused_tree_row_goes_on_to_the_shortcuts_above() {
+    use flui_widgets::{CallbackShortcuts, FocusableSliver, RawButton, SingleActivator};
+
+    let source = Folders::new(&["A", "B"], &[("A", &["A1"])]);
+    let tree = TreeSliver::new(source, TreeRowExtent::fixed(40.0), |row| {
+        RawButton::new(Text::new(row.node.clone()))
+            .on_pressed(|_ctx| {})
+            .boxed()
+    })
+    .controller(TreeSliverController::new())
+    .duration(Duration::ZERO);
+    let went_back = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&went_back);
+    let view = CallbackShortcuts::new(CustomScrollView::new((FocusableSliver::new(tree),)))
+        .binding(
+            SingleActivator::named(flui_platform::input::keyboard::NamedKey::ArrowLeft).alt(),
+            move |_ctx| counted.set(counted.get() + 1),
+        );
+    let mut t = Tester::mount(Constrain::tight(WINDOW).child(view));
+    t.press_keys(&["Tab", "ArrowRight"]);
+    t.expect(&find::button("A1"), matcher::visible());
+
+    for chord in [
+        "Alt+ArrowLeft",
+        "Control+ArrowLeft",
+        "Meta+ArrowLeft",
+        "Shift+ArrowLeft",
+    ] {
+        t.press_keys(&[chord]);
+        t.expect(&find::button("A1"), matcher::visible());
+    }
+    assert_eq!(went_back.get(), 1, "Alt+Left reached the shortcut above");
+
+    t.press_keys(&["ArrowLeft"]);
+    t.expect(&find::button("A1"), matcher::gone());
     t.finish();
 }

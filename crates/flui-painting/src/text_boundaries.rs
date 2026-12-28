@@ -377,8 +377,10 @@ pub(crate) fn grapheme_bounds(text: &str, offset: usize) -> (usize, usize) {
 
 /// The word segment at `offset` in `text`, as `(start, end)`.
 ///
-/// `offset` is clamped to the text and snapped down to a char boundary. `0`
-/// answers the first segment. Where `offset` sits between two segments:
+/// `offset` is clamped to the text and snapped down to a char boundary. A line
+/// break belongs to no word: at the start of a line the segment after `offset`
+/// answers, never the break before it, and an empty line answers
+/// `(offset, offset)`. Elsewhere, where `offset` sits between two segments:
 ///
 /// - one side whitespace, the other not: the non-whitespace side, whichever
 ///   side it is on, so a caret right after a word (`"café "` at the space)
@@ -390,6 +392,10 @@ pub(crate) fn grapheme_bounds(text: &str, offset: usize) -> (usize, usize) {
 pub(crate) fn word_at(text: &str, offset: usize) -> (usize, usize) {
     let total = text.len();
     let offset = text.floor_char_boundary(offset);
+    let starts_line = text[..offset].chars().next_back().is_none_or(is_line_break);
+    if starts_line && text[offset..].chars().next().is_none_or(is_line_break) {
+        return (offset, offset);
+    }
     if offset == 0 {
         return word_segments(text)
             .next()
@@ -409,7 +415,7 @@ pub(crate) fn word_at(text: &str, offset: usize) -> (usize, usize) {
         }
     }
     let chosen = match (preceding, following) {
-        (Some(_), Some(after)) if !after.whitespace => Some(after),
+        (Some(_), Some(after)) if starts_line || !after.whitespace => Some(after),
         (Some(before), _) => Some(before),
         (None, Some(after)) => Some(after),
         (None, None) => holding,

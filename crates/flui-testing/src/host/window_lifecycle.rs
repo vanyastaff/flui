@@ -334,6 +334,30 @@ impl HeadlessHost {
         self.ui_runtime().handle_system_back(window.0)
     }
 
+    /// Simulate a platform-initiated history traversal to `location` on
+    /// `window` ([`UiRuntime::handle_system_location`], ADR-0546).
+    ///
+    /// # Errors
+    ///
+    /// Whatever [`UiRuntime::handle_system_location`] returns.
+    pub fn simulate_system_location(
+        &self,
+        window: HeadlessWindowId,
+        location: &str,
+    ) -> Result<(), flui_view::navigation::NavigationRefused> {
+        self.ui_runtime().handle_system_location(window.0, location)
+    }
+
+    /// Simulate a live predictive-back gesture update on `window`
+    /// ([`UiRuntime::handle_back_gesture`], ADR-0547).
+    pub fn simulate_back_gesture(
+        &self,
+        window: HeadlessWindowId,
+        event: flui_platform::BackGestureEvent,
+    ) -> bool {
+        self.ui_runtime().handle_back_gesture(window.0, event)
+    }
+
     /// Move `window` among its monitors, or change what of them is free: the
     /// window reports `area` around it from the next state on, as a runner
     /// delivers the platform's report. For a window that shows popups

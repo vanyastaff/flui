@@ -32,7 +32,7 @@ use super::ParentData;
 /// let data = SliverParentData::zero()
 ///     .with_layout_offset(100.0);
 /// ```
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct SliverParentData {
     /// Logical offset in scrollable axis (not paint offset).
     ///
@@ -102,6 +102,15 @@ impl Hash for SliverParentData {
     fn hash<H: Hasher>(&self, state: &mut H) {
         // Hash offset as bits to avoid float precision issues
         canonical_bits_f64(self.layout_offset).hash(state);
+    }
+}
+
+// `PartialEq` by hand: a NaN field is the same as itself, as the canonical bits the
+// `Hash` below stores make it, so a value holding NaN keeps `Eq`'s promise.
+impl PartialEq for SliverParentData {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        crate::float_eq::same(self.layout_offset, other.layout_offset)
     }
 }
 

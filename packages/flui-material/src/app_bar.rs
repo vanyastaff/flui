@@ -13,7 +13,7 @@ use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
     Align, Center, Column, ConstrainedBox, DefaultTextStyle, Expanded, Flexible, IconTheme,
     IconThemeData, PageHandle, Positioned, PreferredSizeView, Row, SafeArea, Semantics, SizedBox,
-    Stack,
+    Spacer, Stack,
 };
 
 use crate::back_button::BackButton;
@@ -518,6 +518,11 @@ impl StatelessView for AppBar {
             );
         }
         if !self.actions.is_empty() {
+            // The title takes the free space; with none, a gap does, so the
+            // actions stay at the end edge.
+            if self.title.is_none() {
+                toolbar_children.push(Spacer::new().boxed());
+            }
             toolbar_children.push(Row::new(self.actions.clone()).boxed());
         }
 

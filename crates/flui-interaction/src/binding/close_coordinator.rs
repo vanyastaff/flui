@@ -36,9 +36,10 @@ impl CloseCoordinator {
     }
 
     /// A closed binding no longer delivers on its retained routes, except to
-    /// the cancellations its own drain owes them.
+    /// the cancellations an ordinary drain owes them. Once a failure is
+    /// preserved, even an active drain stops delivering.
     pub(super) fn withholds_delivery(&self) -> bool {
-        self.closed.get() && !self.draining.get()
+        self.closed.get() && (!self.draining.get() || self.tombstone.preserved())
     }
 
     pub(super) fn close(&self, mode: CloseMode) -> Retirement {

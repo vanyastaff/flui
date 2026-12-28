@@ -920,6 +920,22 @@ impl UiRuntime {
                     self.contain_lifecycle_step(&mut first_panic, || {
                         presentation.text_input().complete_composition();
                     });
+                    // Cancel any live predictive-back gesture on detach or
+                    // close so the active TransitionRoute settles cleanly back
+                    // to 1.0 and later `Started` events are not blocked
+                    // (ADR-0547 §1).
+                    if presentation.predictive_back_active.replace(None).is_some() {
+                        let slot = presentation.url_owner.clone();
+                        self.contain_step_of(&mut first_panic, &mut siblings, presentation, || {
+                            let _ = self.enter(|_| {
+                                slot.predictive_back(
+                                    flui_view::navigation::PredictiveBackEvent::Cancelled,
+                                )
+                            });
+                        });
+                    }
+                } else if step == AppLifecycleState::Detached {
+                    presentation.predictive_back_active.set(None);
                 }
                 if preserving(first_panic.is_held()) {
                     // Lifecycle cleanup runs contained so the other steps run.

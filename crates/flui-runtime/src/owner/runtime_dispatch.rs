@@ -100,6 +100,10 @@ pub(super) enum RuntimeWork {
     OpenUrl(PresentationAddress, String),
     /// A system Back action from the platform shell (`UiRuntime::handle_system_back`).
     SystemBack(PresentationAddress),
+    /// A browser history traversal to `location` (`UiRuntime::handle_system_location`, ADR-0546).
+    SystemLocation(PresentationAddress, String),
+    /// A live predictive-back gesture update (`UiRuntime::handle_back_gesture`, ADR-0547).
+    BackGesture(PresentationAddress, flui_platform::BackGestureEvent),
     /// What the window system made of a popup of the presentation's window
     /// (`UiRuntime::handle_popup`).
     Popup(
@@ -143,6 +147,8 @@ impl RuntimeWork {
             | Self::TextSizingWithdraw(address, _)
             | Self::OpenUrl(address, _)
             | Self::SystemBack(address)
+            | Self::SystemLocation(address, _)
+            | Self::BackGesture(address, _)
             | Self::Popup(address, ..)
             | Self::TextSizingSettled(address, ..)
             | Self::Input { address, .. } => *address,
@@ -218,6 +224,8 @@ impl RuntimeWork {
             | Self::TextSizingWithdraw(address, _)
             | Self::OpenUrl(address, _)
             | Self::SystemBack(address)
+            | Self::SystemLocation(address, _)
+            | Self::BackGesture(address, _)
             | Self::Popup(address, ..)
             | Self::TextSizingSettled(address, ..)
             | Self::Input { address, .. } => state.authorizer(*address),
@@ -246,6 +254,8 @@ impl RuntimeWork {
             | Self::TextSizingWithdraw(address, _)
             | Self::OpenUrl(address, _)
             | Self::SystemBack(address)
+            | Self::SystemLocation(address, _)
+            | Self::BackGesture(address, _)
             | Self::Popup(address, ..)
             | Self::TextSizingSettled(address, ..)
             | Self::Input { address, .. } => state.presentation_index(*address),
@@ -368,6 +378,12 @@ impl RuntimeWork {
             }
             Self::SystemBack(address) => {
                 let _ = runtime.handle_system_back(address.presentation_id);
+            }
+            Self::SystemLocation(address, location) => {
+                let _ = runtime.handle_system_location(address.presentation_id, &location);
+            }
+            Self::BackGesture(address, event) => {
+                let _ = runtime.handle_back_gesture(address.presentation_id, event);
             }
             Self::Popup(address, id, event) => {
                 runtime.handle_popup(address.presentation_id, id, event);

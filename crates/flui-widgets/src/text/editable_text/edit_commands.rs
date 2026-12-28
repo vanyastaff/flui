@@ -3,7 +3,7 @@
 //! field's store (iOS's `UITextInteraction`), performed by the same actions
 //! the field's chords and menu invoke, under the same rules.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -50,6 +50,8 @@ impl Action<SelectAllTextIntent> for SelectAllTextAction {
 pub(super) struct HistoryAction {
     pub(super) controller: Rc<RefCell<TextEditingController>>,
     pub(super) focus_node: Rc<RefCell<Rc<FocusNode>>>,
+    /// A field that takes no edit undoes and redoes nothing.
+    pub(super) read_only: Rc<Cell<bool>>,
     /// Both are user edits.
     pub(super) edits: EditObserver,
     /// An undo commits the composition first.
@@ -60,6 +62,7 @@ impl Action<TextHistoryIntent> for HistoryAction {
     fn is_enabled(&self, intent: &TextHistoryIntent) -> bool {
         let controller = self.controller.borrow();
         self.focus_node.borrow().can_request_focus()
+            && !self.read_only.get()
             && match intent {
                 TextHistoryIntent::Undo => controller.is_composing() || controller.can_undo(),
                 TextHistoryIntent::Redo => controller.can_redo(),

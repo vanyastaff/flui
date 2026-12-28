@@ -28,7 +28,10 @@ use flui_interaction::focus::{
 use flui_interaction::pointer::PressProbe;
 use flui_interaction::text_input::{ClientToken, ClipboardHandle, TextInputHandle};
 use flui_objects::FieldLines;
-use flui_painting::{styling::Color, typography::TextStyle};
+use flui_painting::{
+    styling::Color,
+    typography::{TextAlign, TextStyle},
+};
 use flui_platform::TargetPlatform;
 use flui_platform::input::keyboard::{Key, KeyState, NamedKey};
 use flui_platform::text::store::{OwnerCalls, TextInputOptions};
@@ -79,6 +82,7 @@ pub(super) use edit_observer::EditObserver;
 use field_semantics::FieldSemantics;
 pub(crate) use key_handler::is_word_jump_modifier;
 use key_handler::{KeptByTheField, KeyRules, build_key_handler};
+pub(super) use line_keys::admitted;
 use line_keys::{LineKeys, enter_breaks_line};
 use obscuring::DEFAULT_OBSCURING_CHARACTER;
 pub(super) use obscuring::{obscure, source_offset_for_masked_offset};
@@ -279,6 +283,9 @@ pub struct EditableText {
     /// Style applied to the field's [`TextSpan`], flowing through
     /// [`TextSpan::with_style`]. `None` renders with the span's own default.
     pub(super) text_style: Option<TextStyle>,
+    /// How each line is aligned within the field; see
+    /// [`text_align`](Self::text_align).
+    pub(super) text_align: TextAlign,
     /// Replace every character with [`obscuring_character`](Self::obscuring_character)
     /// before the render view is built — a password field.
     ///
@@ -293,6 +300,8 @@ pub struct EditableText {
     /// stronger than redacting at each of those points, because it cannot be
     /// forgotten at a new one.
     pub(super) obscure_text: bool,
+    /// Whether the field takes no edit; see [`read_only`](Self::read_only).
+    pub(super) read_only: bool,
     /// How many lines the field shows; see [`lines`](Self::lines).
     pub(super) lines: FieldLines,
     /// What the field asks of the input method and the on-screen keyboard
@@ -324,6 +333,12 @@ pub(crate) type TextChanged = Rc<dyn Fn(&mut EventContext<'_>, &str)>;
 
 impl EditableText {
     /// Create an `EditableText` driven by `controller` and `focus_node`.
+    ///
+    /// # Panics
+    ///
+    /// When the field mounts, or a rebuild hands it `focus_node`, if the node
+    /// is already hosted by another widget: a node is hosted by one widget at
+    /// a time.
     #[must_use]
     #[track_caller]
     pub fn new(controller: TextEditingController, focus_node: Rc<FocusNode>) -> Self {
@@ -338,7 +353,9 @@ impl EditableText {
             enabled: true,
             autofocus: false,
             text_style: None,
+            text_align: TextAlign::Start,
             obscure_text: false,
+            read_only: false,
             lines: FieldLines::ONE,
             text_input: TextInputOptions::TEXT,
             obscuring_character: DEFAULT_OBSCURING_CHARACTER,
@@ -455,6 +472,22 @@ impl EditableText {
         self
     }
 
+    /// Show the text without taking an edit (default `false`), as Flutter's
+    /// `readOnly` does.
+    ///
+    /// A read-only field still takes the focus, and its text can be selected
+    /// and copied with the keys, the pointer and the selection menu. It types,
+    /// deletes, cuts, pastes, undoes and breaks no line, draws no caret, asks
+    /// for no input method or on-screen keyboard, and tells assistive
+    /// technology that it is read-only and takes no value. Its controller is
+    /// still the owner's to change. Unlike [`enabled`](Self::enabled)`(false)`,
+    /// it leaves the field focusable, so its text can still be copied.
+    #[must_use]
+    pub fn read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
+    }
+
     /// How many lines the field shows (default [`FieldLines::ONE`]).
     ///
     /// A field of many lines wraps its text at its width, keeps the line
@@ -567,6 +600,15 @@ impl EditableText {
         self
     }
 
+    /// Align each line within the field's width (default
+    /// [`TextAlign::Start`], the side the reading direction starts from). An
+    /// empty field's caret stands where its line would start.
+    #[must_use]
+    pub fn text_align(mut self, align: TextAlign) -> Self {
+        self.text_align = align;
+        self
+    }
+
     /// Call `callback` with the field's current text when Enter is pressed
     /// while it has focus.
     ///
@@ -641,7 +683,9 @@ impl std::fmt::Debug for EditableText {
             .field("enabled", &self.enabled)
             .field("autofocus", &self.autofocus)
             .field("text_style", &self.text_style)
+            .field("text_align", &self.text_align)
             .field("obscure_text", &self.obscure_text)
+            .field("read_only", &self.read_only)
             .field("lines", &self.lines)
             .field("text_input", &self.text_input)
             .field("obscuring_character", &self.obscuring_character)
@@ -809,6 +853,10 @@ pub struct EditableTextState {
     /// Whether the field is obscured, read by the copy action at key time
     /// and kept current by `did_update_view`.
     obscure: Rc<Cell<bool>>,
+    /// Whether the field takes no edit, read by its keys, its clipboard and
+    /// history actions and its input method at the time each acts, and kept
+    /// current by `did_update_view`.
+    read_only: Rc<Cell<bool>>,
     /// The lines the field shows, read by the Enter and line keys, a paste,
     /// the accessibility edits and the text store's status, and kept current
     /// by `did_update_view`.
@@ -919,6 +967,7 @@ impl StatefulView for EditableText {
             primary: Rc::default(),
             selection_drag: Rc::new(Cell::new(None)),
             obscure: Rc::new(Cell::new(self.obscure_text)),
+            read_only: Rc::new(Cell::new(self.read_only)),
             lines: Rc::new(Cell::new(self.shown_lines())),
             scroll: ScrollController::new(),
             reveals_caret: Rc::new(Cell::new(true)),
@@ -1058,6 +1107,7 @@ impl EditableTextState {
             controller: Rc::clone(&self.controller),
             focus_node: Rc::clone(&self.observed_focus_node),
             obscure: Rc::clone(&self.obscure),
+            read_only: Rc::clone(&self.read_only),
             lines: Rc::clone(&self.lines),
             clipboard: self.clipboard.clone(),
             primary: Rc::clone(&self.primary),
@@ -1081,6 +1131,8 @@ impl EditableTextState {
             Rc::new(KeyRules {
                 platform: Rc::clone(&self.platform),
                 direction: Rc::clone(&self.direction),
+                obscure: Rc::clone(&self.obscure),
+                read_only: Rc::clone(&self.read_only),
                 line_keys: LineKeys::new(
                     Rc::clone(&self.lines),
                     self.pipeline_owner.clone(),
@@ -1097,6 +1149,7 @@ impl EditableTextState {
         HistoryAction {
             controller: Rc::clone(&self.controller),
             focus_node: Rc::clone(&self.observed_focus_node),
+            read_only: Rc::clone(&self.read_only),
             edits: self.edit_observer(),
             commit: self.composition_commit(),
         }

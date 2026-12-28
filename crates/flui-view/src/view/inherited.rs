@@ -264,14 +264,16 @@ pub trait InheritedData: Clone + 'static {
 ///
 /// # Example
 ///
-/// ```rust,ignore
-/// use flui_view::{BoxedView, BuildContext, InheritedView, IntoView};
+/// ```rust
+/// use flui_painting::styling::Color;
+/// use flui_view::{BoxedView, BuildContext, BuildContextExt, InheritedView, IntoView};
 ///
 /// #[derive(Clone)]
 /// struct Theme {
 ///     primary_color: Color,
 /// }
 ///
+/// #[derive(Clone)]
 /// struct ThemeProvider {
 ///     theme: Theme,
 ///     child: BoxedView,
@@ -293,10 +295,11 @@ pub trait InheritedData: Clone + 'static {
 ///     }
 /// }
 ///
-/// // Usage in a descendant:
-/// fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-///     let theme = ctx.depend_on::<ThemeProvider>().unwrap();
-///     Container::new().color(theme.primary_color)
+/// flui_view::impl_inherited_view!(ThemeProvider);
+///
+/// // Usage in a descendant's build: the descendant rebuilds when the color changes.
+/// fn primary_color(ctx: &dyn BuildContext) -> Option<Color> {
+///     ctx.depend_on::<ThemeProvider, _>(|provider| provider.theme.primary_color)
 /// }
 /// ```
 #[diagnostic::on_unimplemented(

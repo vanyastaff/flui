@@ -23,10 +23,10 @@ use crate::text::controller::TextEditingController;
 use crate::text::text_store::with_editable_global;
 
 /// `text` as a field of `lines` takes it from outside (a paste, assistive
-/// technology): without its line breaks in a field of one line, and with
+/// technology, an input method): without its line breaks in a field of one line, and with
 /// each of them a line feed in a field of many, so one Backspace removes a
 /// break that came as `\r\n`.
-pub(super) fn admitted(text: &str, lines: FieldLines) -> Cow<'_, str> {
+pub(in crate::text) fn admitted(text: &str, lines: FieldLines) -> Cow<'_, str> {
     if lines.is_one() {
         if !text.contains(['\n', '\r']) {
             return Cow::Borrowed(text);

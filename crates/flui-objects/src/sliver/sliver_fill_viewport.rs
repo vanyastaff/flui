@@ -32,7 +32,8 @@ impl RenderSliverFillViewport {
     ///
     /// # Panics
     ///
-    /// Panics when `viewport_fraction <= 0.0`.
+    /// Panics unless `viewport_fraction` is greater than zero, so a NaN
+    /// fraction panics too.
     #[inline]
     #[must_use]
     pub fn new(viewport_fraction: f64) -> Self {
@@ -57,7 +58,8 @@ impl RenderSliverFillViewport {
     ///
     /// # Panics
     ///
-    /// Panics when `viewport_fraction <= 0.0`.
+    /// Panics unless `viewport_fraction` is greater than zero, so a NaN
+    /// fraction panics too.
     #[inline]
     pub fn set_viewport_fraction(
         &mut self,

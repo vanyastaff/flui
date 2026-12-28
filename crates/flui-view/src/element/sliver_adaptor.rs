@@ -1325,8 +1325,7 @@ impl SliverList {
     ///
     /// Panics under the same condition as [`SliverList::new`]
     /// (`item_extent_estimate` must be finite and positive), and when
-    /// `item_count` is large enough that the interleaved child count
-    /// `2 * item_count - 1` overflows `usize`.
+    /// `item_count` is large enough that `2 * item_count` overflows `usize`.
     pub fn separated(
         item_count: usize,
         item_extent_estimate: f64,
@@ -1335,7 +1334,7 @@ impl SliverList {
     ) -> Self {
         let child_count = item_count
             .checked_mul(2)
-            .expect("BUG: item_count so large the interleaved child count overflows usize")
+            .expect("SliverList::separated: item_count so large that twice it overflows usize")
             .saturating_sub(1);
         let builder: ItemBuilder<usize> = Rc::new(move |index: usize| {
             // Out-of-range consultation answers `None` before either
@@ -1395,6 +1394,10 @@ impl SliverList {
     /// The same as [`Self::list`] over an already shared delegate: two views
     /// built over one `Rc` compare as the same delegate on update, so the
     /// residents are not refreshed (identity decides).
+    ///
+    /// # Panics
+    ///
+    /// Panics under the same condition as [`SliverList::new`].
     #[must_use]
     pub fn over(item_extent_estimate: f64, children: &Rc<StaticChildren>) -> Self {
         Self::new(0, item_extent_estimate, Rc::new(|_| None)).over_static_children(children)
@@ -1574,12 +1577,20 @@ impl SliverFixedExtentList {
 
     /// A fixed-extent list over a fixed list of children, served lazily by
     /// index with the delegate's key map.
+    ///
+    /// # Panics
+    ///
+    /// Panics under the same condition as [`SliverFixedExtentList::new`].
     #[must_use]
     pub fn list(item_extent: f64, children: Vec<BoxedView>) -> Self {
         Self::over(item_extent, &StaticChildren::new(children))
     }
 
     /// [`Self::list`] over an already shared delegate.
+    ///
+    /// # Panics
+    ///
+    /// Panics under the same condition as [`SliverFixedExtentList::new`].
     #[must_use]
     pub fn over(item_extent: f64, children: &Rc<StaticChildren>) -> Self {
         Self::new(item_extent, 0, Rc::new(|_| None)).over_static_children(children)
