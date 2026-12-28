@@ -453,6 +453,7 @@ fn text_editing() {
             ("editable_text::a_field_lays_its_line_out_at_the_alignment_it_is_given", crate::editable_text::a_field_lays_its_line_out_at_the_alignment_it_is_given),
             ("editable_text::the_raw_fields_pass_their_alignment_on", crate::editable_text::the_raw_fields_pass_their_alignment_on),
             ("editable_text::a_read_only_field_offers_no_value_to_assistive_technology", crate::editable_text::a_read_only_field_offers_no_value_to_assistive_technology),
+            ("editable_text::the_raw_fields_pass_read_only_on", crate::editable_text::the_raw_fields_pass_read_only_on),
             ("editable_text::arrow_keys_step_toward_the_side_of_the_line_they_name", crate::editable_text::arrow_keys_step_toward_the_side_of_the_line_they_name),
             ("editable_text_platform_selection::a_field_leaves_its_selection_ui_to_a_platform_that_draws_it", crate::editable_text_platform_selection::a_field_leaves_its_selection_ui_to_a_platform_that_draws_it),
             ("editable_text_platform_selection::the_fields_own_handles_go_when_the_platform_takes_the_selection_ui", crate::editable_text_platform_selection::the_fields_own_handles_go_when_the_platform_takes_the_selection_ui),
