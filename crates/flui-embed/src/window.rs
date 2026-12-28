@@ -187,7 +187,8 @@ impl PlatformWindow for EmbeddedWindow {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct TextInputTarget {
-    /// The caret in logical pixels from the interface's corner; `None` until the field was laid out.
+    /// The caret in logical pixels from the interface's corner; `None` until a field was laid out. While
+    /// the focus goes from one field to another it is the last one's until the new one is laid out.
     pub caret: Option<Bounds<f64>>,
     /// What the field is for, and whether its text is protected.
     pub status: TextStoreStatus,
@@ -219,6 +220,9 @@ impl EmbeddedTextInput {
 impl PlatformTextInput for EmbeddedTextInput {
     fn set_ime_allowed(&self, allowed: bool) {
         self.allowed.set(allowed);
+        if !allowed {
+            self.caret.set(None);
+        }
     }
 
     fn set_ime_cursor_area(&self, area: Bounds<f64>) {

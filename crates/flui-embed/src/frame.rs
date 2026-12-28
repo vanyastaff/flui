@@ -39,6 +39,11 @@ impl FrameLink {
         self.wake.wake();
     }
 
+    /// Whether a frame ended that no turn has heard of.
+    pub(crate) fn has_ended(&self) -> bool {
+        !self.ended.lock().is_empty()
+    }
+
     /// Takes the frame that ended first of those no turn has heard of.
     pub(crate) fn take_ended(&self) -> Option<(FrameEpoch, SubmitVerdict)> {
         let mut ended = self.ended.lock();

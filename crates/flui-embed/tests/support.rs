@@ -8,8 +8,11 @@ use std::time::Duration;
 
 use flui_embed::{EmbedOptions, EmbeddedFrame, EmbeddedUi, Turn, testing};
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Size};
-use flui_interaction::events::{PointerEvent, PointerKind, make_down_event, make_up_event};
+use flui_interaction::events::{
+    PointerEvent, PointerKind, make_down_event, make_move_event, make_up_event,
+};
 use flui_painting::styling::Color;
+use flui_platform::input::pointer::PointerButtons;
 use flui_platform::{EventTime, PlatformInput, TargetPlatform};
 use flui_view::prelude::*;
 use flui_view::{LifecycleContext, RebuildHandle, RebuildReason};
@@ -24,6 +27,9 @@ pub(crate) const WIDENS: Duration = Duration::from_millis(200);
 pub(crate) const FRAME: Duration = Duration::from_millis(16);
 pub(crate) const SCALE: DevicePixelRatio = DevicePixelRatio::ONE;
 
+/// Code a test has the panel run once.
+pub(crate) type Hook = Rc<RefCell<Option<Box<dyn FnOnce()>>>>;
+
 /// A panel that a double tap widens over [`WIDENS`], and that counts the gestures it heard.
 #[derive(Clone, Default, StatefulView)]
 pub(crate) struct Panel {
@@ -31,6 +37,8 @@ pub(crate) struct Panel {
     pub(crate) double_taps: Rc<Cell<u32>>,
     pub(crate) long_presses: Rc<Cell<u32>>,
     pub(crate) presses: Rc<Cell<u32>>,
+    pub(crate) in_a_build: Hook,
+    pub(crate) in_a_press: Hook,
     rebuild: Rc<RefCell<Option<RebuildHandle>>>,
 }
 
@@ -40,8 +48,20 @@ impl Panel {
     /// Widens the panel, or brings it back, as a double tap does.
     pub(crate) fn toggle(&self) {
         self.wide.set(!self.wide.get());
+        self.rebuild();
+    }
+
+    /// Has the panel built again.
+    pub(crate) fn rebuild(&self) {
         let rebuild = self.rebuild.borrow().clone().expect("the panel is built");
         rebuild.schedule(RebuildReason::StateChange);
+    }
+}
+
+fn run(hook: &Hook) {
+    let code = hook.borrow_mut().take();
+    if let Some(code) = code {
+        code();
     }
 }
 
@@ -58,9 +78,14 @@ impl ViewState<Panel> for PanelState {
     fn build(&self, view: &Panel, _: &dyn BuildContext) -> impl IntoView {
         let (tapped, pressed) = (view.clone(), Rc::clone(&view.long_presses));
         let presses = Rc::clone(&view.presses);
+        let in_a_press = Rc::clone(&view.in_a_press);
+        run(&view.in_a_build);
         let width = if view.wide.get() { 300.0 } else { 100.0 };
         let panel = Listener::new()
-            .on_pointer_down(move |_, _| presses.set(presses.get() + 1))
+            .on_pointer_down(move |_, _| {
+                presses.set(presses.get() + 1);
+                run(&in_a_press);
+            })
             .child(
                 AnimatedContainer::new()
                     .duration(WIDENS)
@@ -89,6 +114,15 @@ pub(crate) struct Application {
 impl Application {
     /// Embeds `root`, 400 by 300 pixels large, from `now` on.
     pub(crate) fn starting_at(now: Instant, root: impl IntoView) -> Self {
+        Self::with(now, root, |options| options)
+    }
+
+    /// The same with the options `set` gives.
+    pub(crate) fn with(
+        now: Instant,
+        root: impl IntoView,
+        set: impl FnOnce(EmbedOptions) -> EmbedOptions,
+    ) -> Self {
         let woken = Arc::new(AtomicUsize::new(0));
         let wakes = Arc::clone(&woken);
         let options = EmbedOptions::new(Size::new(400, 300), SCALE, now)
@@ -97,7 +131,7 @@ impl Application {
                 wakes.fetch_add(1, Ordering::SeqCst);
             });
         Self {
-            ui: EmbeddedUi::try_new(options, root).expect("the size has an area"),
+            ui: EmbeddedUi::try_new(set(options), root).expect("the size has an area"),
             now,
             woken,
         }
@@ -143,6 +177,17 @@ impl Application {
     /// The wakes since this was asked last.
     pub(crate) fn take_wakes(&self) -> usize {
         self.woken.swap(0, Ordering::SeqCst)
+    }
+
+    /// Moves a mouse over the middle of the panel.
+    pub(crate) fn hover(&mut self) {
+        let mut event = make_move_event(Offset::new(50.0, 50.0), PointerKind::Mouse)
+            .expect("a position on the panel");
+        let PointerEvent::Move(over) = &mut event else {
+            unreachable!("a move was made");
+        };
+        over.buttons = PointerButtons::NONE;
+        let _ = self.ui.input(PlatformInput::Pointer(event));
     }
 
     /// Presses the panel, or lets go of it, now.

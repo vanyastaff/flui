@@ -137,3 +137,54 @@ fn a_turn_wakes_nobody_and_a_change_between_turns_does() {
         app.take_wakes();
     }
 }
+
+/// Two render threads may end in any order: the newer picture stays, and the older frame's end is
+/// no news.
+#[test]
+fn frames_that_end_out_of_order_leave_the_newer_picture() {
+    let panel = Panel::default();
+    let mut app = Application::new(panel.clone());
+    app.settle();
+    app.begin_widening(&panel);
+    let older = app.turn_after(FRAME).frame.expect("the panel widens");
+    let newer = app.turn_after(FRAME).frame.expect("the panel widens");
+    draw(newer);
+    drop(older);
+    assert!(
+        app.turn_after(FRAME).frame.is_some(),
+        "both places are free"
+    );
+}
+
+/// The interface's own code may hold a frame and let go of it inside a turn, where nothing wakes
+/// the loop: the turn answers it.
+#[test]
+fn a_frame_dropped_inside_a_turn_is_answered_by_that_turn() {
+    let panel = Panel::default();
+    let mut app = Application::new(panel.clone());
+    let frame = app.turn().frame.expect("the first frame");
+    panel.in_a_build.replace(Some(Box::new(|| drop(frame))));
+    panel.rebuild();
+    let turn = app.turn();
+    assert!(panel.in_a_build.borrow().is_none(), "the panel was built");
+    assert_eq!(turn.next, NextTurn::Now);
+}
+
+/// A turn that unwinds answered nothing, so the loop is woken for the next one, which goes on.
+#[test]
+fn a_turn_that_unwinds_asks_for_the_next() {
+    let panel = Panel::default();
+    let mut app = Application::new(panel.clone());
+    let frame = app.turn().frame.expect("the first frame");
+    app.pointer(true);
+    draw(frame);
+    panel
+        .in_a_press
+        .replace(Some(Box::new(|| panic!("the press fails"))));
+    app.take_wakes();
+    let turn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(app.turn())));
+    assert!(turn.is_err(), "the turn delivered the press");
+    assert_eq!(app.take_wakes(), 1);
+    panel.rebuild();
+    app.settle();
+}

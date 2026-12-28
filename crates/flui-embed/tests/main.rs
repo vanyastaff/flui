@@ -4,6 +4,7 @@ mod at_rest;
 mod frames;
 mod loop_time;
 mod support;
+mod surroundings;
 
 /// Counts what the test's own thread asks of the heap (`at_rest`).
 #[global_allocator]

@@ -65,6 +65,9 @@ pub struct EmbeddedUi {
     clock: ManualClock,
     link: Arc<FrameLink>,
     wake: Arc<LoopWake>,
+    fonts: FontCollection,
+    /// The generation of `fonts` the interface was last told of.
+    fonts_seen: u64,
     /// Kept from turn to turn, so an interface at rest asks nothing of the heap.
     unsettled: Unsettled,
 }
@@ -141,6 +144,8 @@ impl EmbeddedUi {
             clock,
             link: Arc::new(FrameLink::new(Arc::clone(&wake))),
             wake,
+            fonts_seen: fonts.generation(),
+            fonts,
             unsettled: Unsettled::new(now),
         })
     }
@@ -167,10 +172,15 @@ impl EmbeddedUi {
         };
         // One at a time: a panic out of one leaves the rest for the next turn.
         while let Some((epoch, verdict)) = self.link.take_ended() {
-            let settled = self
+            // A frame that ends after a newer one was drawn has no record any more: `Stale`.
+            let _: Settled = self
                 .runtime
                 .settle_frame(FrameSettlement::new(address, epoch, verdict));
-            debug_assert_eq!(settled, Settled::Applied, "a frame settles once");
+        }
+        let fonts = self.fonts.generation();
+        if self.fonts_seen != fonts {
+            self.fonts_seen = fonts;
+            self.runtime.fonts_changed();
         }
         let asked = self.runtime.drain_owner_inbox();
         let due = match self.runtime.turn_due(&mut self.unsettled) {
@@ -188,6 +198,8 @@ impl EmbeddedUi {
         };
         let _ = self.runtime.turn_due(&mut self.unsettled);
         let next = match self.unsettled.wake() {
+            // One that a callback of this turn dropped.
+            _ if self.link.has_ended() => NextTurn::Now,
             Some(at) if at <= self.unsettled.at() => NextTurn::Now,
             Some(at) => NextTurn::At(at),
             None => NextTurn::WhenWoken,
@@ -216,9 +228,13 @@ impl EmbeddedUi {
     /// Positions are in logical pixels from the interface's corner. An event's time is what
     /// [`event_time`](Self::event_time) makes of the instant it happened. An event later than the
     /// last turn brings the interface's time to its own, so a long press or a double tap is
-    /// counted from when it happened. The widgets hear it here, and what they change is in the
-    /// next [`turn`](Self::turn), which the application calls without waiting for the time the
-    /// last one named.
+    /// counted from when it happened. What the widgets change is in the next [`turn`](Self::turn),
+    /// which the application calls without waiting for the time the last one named.
+    ///
+    /// A key is heard here. A pointer is heard here too when the newest picture of the interface was
+    /// drawn and a turn has taken note of it, and otherwise by the turn after that, so that it meets
+    /// the picture the user saw. An application that always has a frame on its render thread has it
+    /// one frame late.
     pub fn input(&mut self, input: PlatformInput) -> InputHandled {
         let happened = platform_input_time(&input).and_then(|time| {
             let since = Duration::from_nanos(time.as_nanos());
@@ -231,9 +247,6 @@ impl EmbeddedUi {
         let handled = self
             .runtime
             .enter(|runtime| runtime.handle_input_addressed(address, input));
-        // The dispatch is over: a drag that asked for a session of the OS hears here that this
-        // interface has none (ADR-0211 §7).
-        self.runtime.enter_pending_os_drags();
         if handled {
             InputHandled::Yes
         } else {

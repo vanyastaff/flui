@@ -43,7 +43,7 @@ impl EmbedOptions {
             wake: None,
             fonts: None,
             capabilities: None,
-            platform: TargetPlatform::current(),
+            platform: built_for(),
         }
     }
 
@@ -61,7 +61,8 @@ impl EmbedOptions {
     }
 
     /// The fonts text is shaped with, the framework's own by default. The fonts of the system are
-    /// among them only when the application put them there.
+    /// among them only when the application put them there. A font registered later is used from
+    /// the next [`turn`](crate::EmbeddedUi::turn), which nothing wakes the application for.
     #[must_use]
     pub fn fonts(mut self, fonts: FontCollection) -> Self {
         self.fonts = Some(fonts);
@@ -84,4 +85,13 @@ impl EmbedOptions {
         self.platform = platform;
         self
     }
+}
+
+/// The platform an interface follows unless the application names another.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "ADR-0028: what makes the runtime is the one root default, as the application's runner is"
+)]
+fn built_for() -> TargetPlatform {
+    TargetPlatform::current()
 }
