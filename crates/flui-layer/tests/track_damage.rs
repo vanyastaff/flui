@@ -124,7 +124,8 @@ fn moving_effect(rng: &mut Rng) -> Effect {
             let card = Rect::from_xywh(rng.coord(500), rng.coord(300), 160.0, 120.0);
             let side = [(); 4].map(|()| motion(rng, 0.0, 70.0));
             let [top, right, bottom, left] = side;
-            let radii = Corners::all(motion(rng, 0.0, 70.0));
+            let [tl, tr, br, bl] = [(); 4].map(|()| motion(rng, 0.0, 70.0));
+            let radii = Corners::new(tl, tr, br, bl);
             let sides = Edges::new(top, right, bottom, left);
             let corners = ClipTrack::new(card, ClipMotion::new(sides, radii));
             if kind == 13 {
@@ -449,11 +450,11 @@ pub(crate) fn a_fade_and_a_clipped_slide_damage_what_they_show() {
 }
 
 /// `card` cut from the insets `from` to the insets `to`, given from the top clockwise, with corners
-/// of `radius`.
-fn cut(card: Rect, from: [f64; 4], to: [f64; 4], radius: MotionTrack) -> ClipTrack {
+/// of `radii`.
+fn cut(card: Rect, from: [f64; 4], to: [f64; 4], radii: Corners<MotionTrack>) -> ClipTrack {
     let [top, right, bottom, left] = [0, 1, 2, 3].map(|side| linear(from[side], to[side]));
     let insets = Edges::new(top, right, bottom, left);
-    ClipTrack::new(card, ClipMotion::new(insets, Corners::all(radius)))
+    ClipTrack::new(card, ClipMotion::new(insets, radii))
 }
 
 /// Sides that move damage strips along their way, as deep as the corners at their ends, and nothing
@@ -468,7 +469,7 @@ pub(crate) fn sides_damage_strips_along_their_way() {
     let card = Rect::from_xywh(100.0, 100.0, 600.0, 400.0);
     let show = |from: [f64; 4], to: [f64; 4], radius: f64| {
         scene(|content, version| {
-            let clip = cut(card, from, to, linear(radius, radius));
+            let clip = cut(card, from, to, Corners::all(linear(radius, radius)));
             let clip = ClipRRectLayer::new(clip, Clip::AntiAlias);
             content.push_effect(Effect::from(clip), RenderId::new(1), 0);
             content.chunk(chunk(2, version, PAGE));
@@ -514,9 +515,64 @@ pub(crate) fn sides_damage_strips_along_their_way() {
         card,
         [200.0, 0.0, 200.0, 20.0],
         [50.0, -50.0, 0.0, 10.0],
-        linear(0.0, 0.0),
+        Corners::all(linear(0.0, 0.0)),
     );
     assert_eq!(track.bounds(), Rect::from_ltrb(110.0, 150.0, 700.0, 500.0));
+}
+
+/// Each side and each corner is damaged by its own radii, where all four differ: a strip is as deep as
+/// the two corners at its own ends, and a corner that moves alone is one box, a square one beside it
+/// or not. Where the radii fill a side but for less than a pixel the whole clip is damaged: the
+/// renderer fits them anew to the side it moved to a pixel.
+///
+/// Red-check: give a side in `difference` the corners of the one across, or a corner the place of
+/// another; let `fits` take radii that fill the side.
+pub(crate) fn corners_that_differ_damage_their_own_places() {
+    const PAGE: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 800.0, 600.0);
+    let card = Rect::from_xywh(100.0, 100.0, 600.0, 400.0);
+    let first_half = |to: [f64; 4], radii: [(f64, f64); 4]| {
+        let shown = scene(|content, version| {
+            let [tl, tr, br, bl] = radii.map(|(from, to)| linear(from, to));
+            let clip = cut(card, [0.0; 4], to, Corners::new(tl, tr, br, bl));
+            let clip = ClipRRectLayer::new(clip, Clip::AntiAlias);
+            content.push_effect(Effect::from(clip), RenderId::new(1), 0);
+            content.chunk(chunk(2, version, PAGE));
+        });
+        tick(&shown, START, after(50))
+    };
+    let radii = [10.0, 20.0, 30.0, 40.0].map(|radius| (radius, radius));
+    for (side, strip) in [
+        (0, covering(100.0, 100.0, 700.0, 130.0)),
+        (1, covering(660.0, 100.0, 700.0, 500.0)),
+        (2, covering(100.0, 450.0, 700.0, 500.0)),
+        (3, covering(100.0, 100.0, 150.0, 500.0)),
+    ] {
+        // It goes 10 in the first half.
+        let mut to = [0.0; 4];
+        to[side] = 20.0;
+        assert_eq!(first_half(to, radii), region(&[strip]), "side {side}");
+    }
+    for (corner, place) in [
+        (0, covering(100.0, 100.0, 140.0, 140.0)),
+        (1, covering(660.0, 100.0, 700.0, 140.0)),
+        (2, covering(660.0, 460.0, 700.0, 500.0)),
+        (3, covering(100.0, 460.0, 140.0, 500.0)),
+    ] {
+        let mut radii = [10.0, 0.0, 30.0, 0.0].map(|radius| (radius, radius));
+        radii[corner] = (40.0, 20.0);
+        let damage = first_half([0.0; 4], radii);
+        assert_eq!(damage, region(&[place]), "corner {corner}");
+    }
+
+    let whole = region(&[covering(100.0, 100.0, 700.0, 500.0)]);
+    for (radius, damage) in [
+        (195.0, whole),
+        (194.0, region(&[covering(100.0, 296.0, 700.0, 500.0)])),
+    ] {
+        // The lower side goes from 500 to 490, by which the corners are 390 of it or 388.
+        let pill = [(radius, radius); 4];
+        assert_eq!(first_half([0.0, 0.0, 20.0, 0.0], pill), damage, "{radius}");
+    }
 }
 
 /// Corners that move damage the four boxes that hold them at both times, as they land through the
@@ -534,7 +590,10 @@ pub(crate) fn corners_damage_their_boxes_alone() {
             if let Some(above) = above {
                 content.push_effect(above, RenderId::new(9), 0);
             }
-            let clip = ClipRRectLayer::new(cut(card, [0.0; 4], [0.0; 4], radius), behavior);
+            let clip = ClipRRectLayer::new(
+                cut(card, [0.0; 4], [0.0; 4], Corners::all(radius)),
+                behavior,
+            );
             content.push_effect(Effect::from(clip), RenderId::new(1), 0);
             content.chunk(chunk(2, version, PAGE));
         })
@@ -631,7 +690,10 @@ pub(crate) fn corners_damage_their_boxes_alone() {
     }
 
     let glass = scene(|content, version| {
-        let clip = ClipRRectLayer::new(cut(card, [0.0; 4], [0.0; 4], closes()), Clip::AntiAlias);
+        let clip = ClipRRectLayer::new(
+            cut(card, [0.0; 4], [0.0; 4], Corners::all(closes())),
+            Clip::AntiAlias,
+        );
         content.push_effect(Effect::from(clip), RenderId::new(1), 0);
         content.chunk(chunk(2, version, PAGE));
         content.pop_effect();

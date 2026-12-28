@@ -5324,8 +5324,34 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
             Impact::NONE,
             "a track that rests at another shape stays"
         );
+        let told = Cell::new(None);
+        let _ = change::<S>(&mut run, |node| {
+            let node = &*node;
+            told.set(flui_rendering::RenderObject::<
+                flui_rendering::protocol::BoxProtocol,
+            >::describe_approximate_paint_clip(
+                node, 0, Size::new(40.0, 30.0)
+            ));
+            Impact::NONE
+        });
+        assert_eq!(
+            told.get(),
+            Some(Rect::from_xywh(0.0, 0.0, 40.0, 18.0)),
+            "semantics hide what the shape at rest cuts off"
+        );
         assert_eq!(change(&mut run, state(&None)), layer);
         assert_eq!(shapes(&run, TrackTime::REST), [card(5.0)]);
+
+        for (lower, radius, impact) in [(5.0, 9.0, layer), (8.0, 9.0, layer | Impact::SEMANTICS)] {
+            let value = InsetClip {
+                insets: EdgeInsets::new(0.0, 0.0, lower, 0.0),
+                radii: Corners::all(radius),
+            };
+            let value = Rc::new(flui_animation::ConstantAnimation::new(value));
+            let mut next = cut_by(value, Clip::AntiAlias);
+            let marked = change(&mut run, |node| node.update(&mut next));
+            assert_eq!(marked, impact, "to {lower} and {radius}");
+        }
     }
     check(RenderAnimatedClipRRect::new, clip_rrects_at);
     check(RenderAnimatedClipRSuperellipse::new, clip_superellipses_at);

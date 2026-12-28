@@ -57,8 +57,9 @@ at `from` and at `to`; an opacity whose `composite_at` differs, and an image fil
 `filter_at` differs, adds its subtree's bounds at `to`, the filter's within the reach of the strongest blur of its motion; a
 backdrop filter whose `filter_at` differs adds its box; a rounded clip whose shape differs adds a strip along the way
 of each side that moved, as deep as its corners, and a box for each other corner whose radius differs, since all else it holds
-shows as it did, or the box around both shapes where a round corner is under two device pixels or the map above it is uneven: the
-renderer may cut the whole edge otherwise there. Strips that meet are parted on the line between two pixels, or the region would
+shows as it did, or the box around both shapes where a round corner is under two device pixels, the radii leave less than a pixel of a side
+or reach past each other, or the map above is uneven: the renderer may cut the whole edge otherwise there. While a clip moves the
+renderer drops no link of a clip that repeats another, so it cuts one way at every tick. Strips that meet are parted on the line between two pixels, or the region would
 join them into the box they surround. `sample`
 includes whether the layer moves, so the tick a track settles at redraws a layer that lands on the
 pixel grid (ADR-0425). The sum is closed over what filters and destination-reading chunks read, with
@@ -133,7 +134,8 @@ the scene changed, and `track_damage` is what the time changed.
   of scales, one through nothing, turns and one inside the other, and
   `a_tick_of_a_blur_draws_what_a_full_frame_does` and `a_tick_of_glass_draws_what_a_full_frame_does` of blurs and panes
   that clear and set in, and `a_tick_of_corners_draws_what_a_full_frame_does` of corners that open and close
-  and `a_tick_of_sides_draws_what_a_full_frame_does` of sides that do.
+  and `a_tick_of_sides_draws_what_a_full_frame_does` of sides that do,
+  `a_tick_of_sides_holds_the_corners_that_stand` where they meet corners that differ, a pill and a card of their own shape.
 - `flui-layer` `a_bound_holds_a_turn_and_a_scale_at_every_time` and
   `a_scale_about_the_middle_is_bounded_by_its_largest_box`.
 - `flui-layer` `a_warm_ticks_damage_allocates_nothing`, closure included, and `flui-engine`

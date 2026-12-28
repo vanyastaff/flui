@@ -59,7 +59,8 @@ pub type RenderAnimatedClipRSuperellipse = RenderAnimatedClip<RSuperellipse>;
 /// motion can be stated at once with [`with_track`](Self::with_track) (ADR-0439 §2): the raster side
 /// then draws it with no frame from this tree, and a refresh damages a strip along each side that
 /// moved and the corners that did, not what the clip holds, while each corner is square or its
-/// radius spans two device pixels or more. Once the raster side reports the track settled the node
+/// radius spans two device pixels or more, a pixel of each side is left between the radii, and the
+/// map above scales both axes alike. Once the raster side reports the track settled the node
 /// states the animation's value alone again.
 ///
 /// A value that is not finite is not taken. Radii that do not fit the sides between them shrink by

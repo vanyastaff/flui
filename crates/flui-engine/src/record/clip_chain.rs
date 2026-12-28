@@ -224,6 +224,16 @@ impl ClipLinkPool {
     }
 }
 
+/// How a link is kept beside the ones above it.
+#[derive(Debug)]
+pub(crate) struct ClipLinks<'p> {
+    /// Where its allocation comes from.
+    pub(crate) pool: &'p mut ClipLinkPool,
+    /// Whether one that repeats the last is a link of its own
+    /// ([`GpuStateStack::hold_clip_links`](crate::record::state_stack::GpuStateStack::hold_clip_links)).
+    pub(crate) hold_repeats: bool,
+}
+
 impl PartialEq for ClipChain {
     fn eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
@@ -420,7 +430,7 @@ impl ClipChain {
         hard: bool,
         budget: &mut RecordingBudget,
     ) -> Result<Self, RecordError> {
-        self.append_inner(shape, affine, op, hard, budget, None)
+        self.append_inner(shape, affine, op, hard, budget, None, false)
     }
 
     pub(crate) fn append_pooled(
@@ -430,9 +440,9 @@ impl ClipChain {
         op: ClipOp,
         hard: bool,
         budget: &mut RecordingBudget,
-        pool: &mut ClipLinkPool,
+        ClipLinks { pool, hold_repeats }: ClipLinks<'_>,
     ) -> Result<Self, RecordError> {
-        self.append_inner(shape, affine, op, hard, budget, Some(pool))
+        self.append_inner(shape, affine, op, hard, budget, Some(pool), hold_repeats)
     }
 
     fn append_inner(
@@ -443,6 +453,7 @@ impl ClipChain {
         hard: bool,
         budget: &mut RecordingBudget,
         pool: Option<&mut ClipLinkPool>,
+        hold_repeats: bool,
     ) -> Result<Self, RecordError> {
         if let Some(error) = budget.error() {
             return Err(error);
@@ -455,10 +466,8 @@ impl ClipChain {
             || matches!(shape, ValidatedClip::Rect(rect) if held_pixels(rect, affine, hard).is_some());
         // Membership in a shape twice is membership in it once, so a clip repeated
         // over itself is the chain it repeats, slot included.
-        if self
-            .0
-            .as_ref()
-            .is_some_and(|last| last.is_repeated_by(&shape, affine, op, hard))
+        if !hold_repeats
+            && (self.0.as_ref()).is_some_and(|last| last.is_repeated_by(&shape, affine, op, hard))
         {
             return Ok(self.clone());
         }

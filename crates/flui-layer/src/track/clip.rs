@@ -118,7 +118,7 @@ impl ClipTrack {
         Self { rect, motion }
     }
 
-    /// The smallest box that no moment of the motion leaves.
+    /// A box that holds all the clip shows at any time.
     #[must_use]
     pub fn bounds(&self) -> Rect {
         inside(self.rect, self.motion.least_insets())

@@ -356,8 +356,10 @@ pub(crate) fn track_damage(
 const CURVED: f64 = 2.0;
 
 /// Whether the renderer cuts the edges of two shapes alike where they stand alike, under a map of
-/// this `scale` ([`ToSurface::even_scale`]): each corner is square in both or cut by its curve in
-/// both, and one line parts the corners.
+/// this `scale` ([`ToSurface::even_scale`]): the map is even, each corner is square in both or cut by
+/// its curve in both, one line parts the corners, and the radii leave a device pixel of each side
+/// between them. The renderer moves a side to the line between two pixels and fits the radii to it
+/// anew, so one that they fill could lose or win a little of every corner.
 fn cut_alike(shapes: [&RRect; 2], scale: Option<f64>) -> bool {
     let [ones, others] = shapes.map(|shape| {
         let corners = [
@@ -368,10 +370,22 @@ fn cut_alike(shapes: [&RRect; 2], scale: Option<f64>) -> bool {
         ];
         corners.map(|corner| corner.x)
     });
-    let parted = |shape: &RRect, [tl, tr, br, bl]: [f64; 4]| {
-        tl.max(bl) + tr.max(br) <= shape.width() || tl.max(tr) + bl.max(br) <= shape.height()
+    let Some(scale) = scale else {
+        return false;
     };
-    let bends = |radius: f64| scale.is_some_and(|scale| radius * scale >= CURVED);
+    let fits = |[one, other]: [f64; 2], side: f64| {
+        let taken = one + other;
+        taken == 0.0 || taken + 1.0 / scale <= side
+    };
+    let parted = |shape: &RRect, [tl, tr, br, bl]: [f64; 4]| {
+        let (width, height) = (shape.width(), shape.height());
+        fits([tl, tr], width)
+            && fits([bl, br], width)
+            && fits([tl, bl], height)
+            && fits([tr, br], height)
+            && (fits([tl.max(bl), tr.max(br)], width) || fits([tl.max(tr), bl.max(br)], height))
+    };
+    let bends = |radius: f64| radius * scale >= CURVED;
     parted(shapes[0], ones)
         && parted(shapes[1], others)
         && (ones.into_iter().zip(others))

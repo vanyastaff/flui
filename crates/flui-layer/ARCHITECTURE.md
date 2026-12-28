@@ -388,8 +388,8 @@ leaders under what it changed and no other, and over random patches no leader mo
 
 `src/track.rs` holds an animation as a function of time: `MotionTrack` (`SpringTrack`,
 `CubicBezierTrack`), `TransformTrack` and the clock they are read on, `TrackTime`, nanoseconds
-from `MonotonicClock::epoch()` as an input event's time is. A track is `Copy`, holds no clock and
-no interior state, and `evaluate` is a closed form that allocates nothing. Its settle time is
+from `MonotonicClock::epoch()` as an input event's time is. A track holds no clock and no interior
+state, a `MotionTrack` is `Copy`, those of a blur and of a clip share what they hold, and `evaluate` is a closed form that allocates nothing. Its settle time is
 computed when it is built and stored: from `settles_at` on, `evaluate` answers the target with
 zero velocity exactly, so every reader agrees on when a track rests without a message.
 `TrackTime::REST` is the end of the timeline, where every track is at its target.
@@ -405,7 +405,7 @@ motion for the same reason, a blur's reach growing with its deviation, and `filt
 A `ClipRRectLayer` or a `ClipSuperellipseLayer` is made of a shape or of a `ClipTrack` (`LayerClip`), bounded by the least inset of
 each side over the motion. A tick damages strips along the sides that moved and the boxes of the other corners that did
 (`track::difference`), not what the clip holds, but where the renderer may cut the whole edge otherwise at one of the two times: a
-round corner under two device pixels, or an uneven map (`sides_damage_strips_along_their_way`, `corners_damage_their_boxes_alone`).
+round corner under two device pixels, radii that fill a side or reach past each other, or an uneven map (`sides_damage_strips_along_their_way`, `corners_damage_their_boxes_alone`).
 `Geometry::at` answers for one time, and `SceneVersion::track_damage` is the difference of two
 ([ADR-0530](../../docs/adr/ADR-0530-a-tick-redraws-where-its-tracks-stood-and-where-they-stand.md), `tests/track_damage.rs`).
 `SceneVersion::tracks_settle_at` is the latest settle time of the version's tracks, kept by the

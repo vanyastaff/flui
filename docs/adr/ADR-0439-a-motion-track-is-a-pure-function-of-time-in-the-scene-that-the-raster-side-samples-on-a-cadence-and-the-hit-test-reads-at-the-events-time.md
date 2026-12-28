@@ -116,7 +116,7 @@ impl MotionTrack {
 }
 ```
 
-`flui_layer::track` holds the types. A track is `Copy`, holds no clock, no callback and no
+`flui_layer::track` holds the types. A `MotionTrack` is `Copy`. A track holds no clock, no callback and no
 interior state, and `evaluate` is a closed form: a spring's displacement in its under-damped,
 critically damped and over-damped cases, and a cubic Bézier easing whose parameter is found by
 Newton's method with a bisection behind it, as WebKit's `UnitBezier` does. A constructor that can
