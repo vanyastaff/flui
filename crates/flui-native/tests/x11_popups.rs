@@ -1,13 +1,14 @@
 //! The X11 host's popups on the harness's X server (ADR-0536): where the server has a menu, what
 //! XTest's pointer and keys on it reach, and what takes it away.
 
+use std::cell::RefCell;
 use std::num::NonZeroU64;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use flui_foundation::geometry::{Point, Rect, Size};
-use flui_foundation::{PopupId, PressId};
+use flui_foundation::{DragSessionId, IdMint, PopupId, PressId, UiRuntimeId};
 use flui_native::testing::x11::run_for;
 use flui_platform::input::keyboard::KeyState;
 use flui_platform::input::pointer::PointerEvent;
@@ -16,6 +17,10 @@ use flui_platform::popup::{
     PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration, PopupPage,
     PopupPlacement, PopupShow, PopupSurface, PopupSurfaceChange,
 };
+use flui_platform::transfer::data::{
+    RepresentationDescriptor, TransferActions, TransferFormat, TransferPayload,
+};
+use flui_platform::transfer::drag::{DragSessionKey, OsDragRequest, OsDragTerms, ProcessNonce};
 use flui_platform::{
     AppTitleBar, CursorGrab, PlatformInput, WindowCommand, WindowExtent, WindowFrame, WindowOptions,
 };
@@ -85,6 +90,18 @@ pub(crate) const CASES: &[(&str, fn())] = &[
     (
         "a_press_on_the_title_bar_takes_an_x11_menu_away",
         a_press_on_the_title_bar_takes_an_x11_menu_away,
+    ),
+    (
+        "the_press_that_closed_an_x11_menu_opens_the_next",
+        the_press_that_closed_an_x11_menu_opens_the_next,
+    ),
+    (
+        "the_hover_follows_a_press_across_an_x11_menu",
+        the_hover_follows_a_press_across_an_x11_menu,
+    ),
+    (
+        "a_drag_begun_under_an_x11_menu_drops",
+        a_drag_begun_under_an_x11_menu_drops,
     ),
 ];
 
@@ -771,4 +788,121 @@ fn a_press_on_the_title_bar_takes_an_x11_menu_away() {
     assert_eq!(pressed(&handler), []);
     fixture.settle();
     assert_eq!(Xtest::new(&fixture).origin(), origin, "no move began");
+}
+
+/// The press that closes a menu as it lands may open the next as its click ends: the pointer goes
+/// from the first menu to the window for the rest of the press, and to the second, at the time of
+/// that press.
+///
+/// Red-check: give the pointer back at the server's time, or let go of it with the first menu.
+fn the_press_that_closed_an_x11_menu_opens_the_next() {
+    let (fixture, handler) = focused("with one menu after another");
+    let xtest = Xtest::new(&fixture);
+    open_menu(&fixture, &xtest, &handler);
+    xtest.move_to(50, 60);
+    xtest.send(BUTTON_PRESS_EVENT, 1, (0, 0));
+    let press = |call| match call {
+        HandlerCall::Input(PlatformInput::Pointer(PointerEvent::Down(down))) => down.press(),
+        _ => None,
+    };
+    let press = handler.calls().into_iter().find_map(press);
+    apply(&fixture, PopupCommand::Close(popup(7)));
+    xtest.send(BUTTON_RELEASE_EVENT, 1, (0, 0));
+    handler.take_calls();
+    let next = PopupShow::new(popup(8), page((420.0, 100.0), (100.0, 60.0)))
+        .opened_by(press.expect("the press"));
+    show(&fixture, next);
+    assert!(viewable(&fixture.server, xid(&surface(&handler, 8))));
+    assert!(fixture.pointer_grabbed_elsewhere(), "the second holds it");
+}
+
+/// The window's hover follows a press that crossed from the menu to it, or the other way round.
+///
+/// Red-check: leave out the crossings held back while the button was down.
+fn the_hover_follows_a_press_across_an_x11_menu() {
+    let (fixture, handler) = focused("hovered past a menu");
+    let xtest = Xtest::new(&fixture);
+    let press = click(&xtest, &handler);
+    let menu = PopupShow::new(popup(7), page((100.0, 100.0), (100.0, 60.0))).opened_by(press);
+    show(&fixture, menu);
+    xtest.move_to(110, 110);
+    let drag_to = |x, y| {
+        handler.take_calls();
+        xtest.send(BUTTON_PRESS_EVENT, 1, (0, 0));
+        xtest.move_to(x, y);
+        xtest.send(BUTTON_RELEASE_EVENT, 1, (0, 0));
+        let crossed = |call| match call {
+            HandlerCall::Input(PlatformInput::Pointer(event)) => Some((None, event)),
+            HandlerCall::PopupInput(id, PlatformInput::Pointer(event)) => Some((Some(id), event)),
+            _ => None,
+        };
+        let crossed = handler.calls().into_iter().filter_map(crossed);
+        crossed
+            .filter_map(|(on, event)| match event {
+                PointerEvent::Enter(_) => Some((on, "enter")),
+                PointerEvent::Leave(_) => Some((on, "leave")),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let on = Some(popup(7));
+    let crossed = drag_to(50, 60);
+    assert_eq!(crossed.last(), Some(&(None, "enter")), "{crossed:?}");
+    assert!(crossed.contains(&(on, "leave")), "{crossed:?}");
+    run_for(&fixture.platform, Duration::from_millis(40)).expect("the loop turns");
+    assert!(fixture.window.state().hovered);
+    let crossed = drag_to(110, 110);
+    assert_eq!(crossed.last(), Some(&(on, "enter")), "{crossed:?}");
+    assert!(crossed.contains(&(None, "leave")), "{crossed:?}");
+    run_for(&fixture.platform, Duration::from_millis(40)).expect("the loop turns");
+    assert!(!fixture.window.state().hovered);
+}
+
+/// An OS drag begun on the page of a menu follows the pointer past every window to its release, and
+/// the menu goes, as a compositor takes it away on Wayland.
+///
+/// Red-check: leave the pointer with the menu, or hear the drag's pointer on its window alone.
+fn a_drag_begun_under_an_x11_menu_drops() {
+    let (fixture, handler) = focused("dragged from a menu");
+    let xtest = Xtest::new(&fixture);
+    open_menu(&fixture, &xtest, &handler);
+    xtest.move_to(430, 30);
+    xtest.send(BUTTON_PRESS_EVENT, 1, (0, 0));
+    let ended = Rc::new(RefCell::new(None));
+    let end = Rc::clone(&ended);
+    let key = DragSessionKey::new(
+        ProcessNonce::from_raw(NonZeroU64::MIN),
+        UiRuntimeId::new(1),
+        IdMint::<DragSessionId>::new().next().expect("fresh mint"),
+    );
+    let text = RepresentationDescriptor {
+        format: TransferFormat::Text,
+        declared_len: None,
+    };
+    let terms = OsDragTerms::try_new(key, vec![text], TransferActions::COPY);
+    (fixture.window.drag_source().expect("a drag source"))
+        .start(OsDragRequest::new(
+            terms.expect("one text representation under COPY"),
+            None,
+            Box::new(|_| Ok(TransferPayload::Text("dragged".to_owned()))),
+            Box::new(move |outcome| *end.borrow_mut() = Some(outcome)),
+        ))
+        .expect("the session starts");
+    handler.take_calls();
+    xtest.move_to_root(1000, 900);
+    assert_eq!(
+        of_popups(&handler),
+        [released(7), dismissed(7, PopupDismissal::System)]
+    );
+    assert!(ended.borrow().is_none(), "the button is down");
+    assert!(fixture.pointer_grabbed_elsewhere(), "for the drag");
+    xtest.send(BUTTON_RELEASE_EVENT, 1, (0, 0));
+    run_for(&fixture.platform, Duration::from_millis(100)).expect("the loop turns");
+    assert!(ended.borrow().is_some(), "it heard the release");
+    assert!(!fixture.pointer_grabbed_elsewhere());
+    handler.take_calls();
+    xtest.move_to(50, 60);
+    xtest.click(1);
+    let at = Point::new(50.0, 60.0);
+    assert_eq!(pressed(&handler), [(None, "down", at), (None, "up", at)]);
 }

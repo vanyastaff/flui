@@ -1,6 +1,6 @@
 //! The loop's input over the platform's connection.
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroU64;
 use std::rc::Rc;
@@ -35,7 +35,7 @@ use super::decode::{
     Axis, AxisLabel, DeviceChanges, DeviceDescription, HierarchyInfo, ScrollAxis, X11Pointers,
     XiAction, XiEvent, XiMaster, XiSlave, XiTime, valuators,
 };
-use crate::input::assembly::{NativeCancel, NativeClock, NativeSurface, is_device_change};
+use crate::input::assembly::{NativeCancel, NativeClock, NativeSurface};
 use crate::input::availability;
 use crate::input::event_timestamp_ns;
 use crate::input::linux::presses::Presses;
@@ -145,6 +145,9 @@ struct State {
     /// The devices the menus took, the newest last: of one pointer, that one holds it, and the
     /// one before has it back as it goes.
     popup_grabs: Vec<PopupGrab>,
+    /// The master pointers grabbed for the window a button of theirs is held on, the menu that had
+    /// them gone.
+    press_holds: FxHashSet<xinput::DeviceId>,
     /// The cursor each window shows, which a popup it opens shows too.
     shown: FxHashMap<WindowId, Cursor>,
     keyboard: Option<CoreKeyboard>,
@@ -213,8 +216,6 @@ pub(crate) struct X11Input {
     /// The pointer a window holds: one at most, as the server grabs it
     /// for one window of the client.
     held: Cell<Option<Held>>,
-    /// The master pointer grabbed for the window its button is held on, the menu that had it gone.
-    press_hold: Cell<Option<xinput::DeviceId>>,
 }
 
 impl std::fmt::Debug for X11Input {
@@ -484,6 +485,7 @@ impl X11Input {
             presses: Presses::default(),
             held_presses: FxHashMap::default(),
             popup_grabs: Vec::new(),
+            press_holds: FxHashSet::default(),
             shown: FxHashMap::default(),
             keyboard,
             cursors,
@@ -504,7 +506,6 @@ impl X11Input {
             keymap_stale: Cell::new(false),
             text,
             held: Cell::new(None),
-            press_hold: Cell::new(None),
         });
         if xinput {
             input.select_root_events(false);
@@ -694,42 +695,28 @@ impl X11Input {
             event,
         } = reported;
         self.with_state(|state| {
-            let Some((xid, corner, event)) = state.where_held(window, corner, event) else {
+            let Some((xid, on, event)) = state.where_held(window, corner, event) else {
                 return Vec::new();
             };
-            let Some((place, event)) = state.place(xid).zip(state.on_surface(xid, event)) else {
-                return Vec::new();
-            };
-            let decoded = state.pointers.event(place.surface, place.scale, &event);
-            if let Some(press) = ServerPress::of(&event) {
-                state.presses.name(&decoded.inputs, press);
-            }
-            if event.action == XiAction::ButtonPress
-                && state.pointers.is_pressed(place.surface, &event)
-            {
-                let held = HeldPress {
-                    xid,
-                    corner,
-                    press: event.clone(),
+            let mut out = state.hear_pointer(xid, on, event.clone());
+            let ended = event.action == XiAction::ButtonRelease
+                && (state.held_presses.get(&event.master))
+                    .is_none_or(|held| !state.is_held(held, &event));
+            if xid != window && ended {
+                // The crossings the press held back, as the server sends them at the end of a
+                // grab of its own.
+                let leave = XiEvent {
+                    action: XiAction::Leave { grabbed: false },
+                    ..event.clone()
                 };
-                state.held_presses.insert(event.master, held);
-            }
-            // An enter is heard before the input it starts, a leave after
-            // what ends the contact.
-            let mut out = Vec::new();
-            if decoded.hover == Some(true) {
-                out.extend(place.hover(true));
-            }
-            for input in decoded.inputs {
-                // A master's first pinch or swipe makes its touchpad a device.
-                if is_device_change(&input) {
-                    out.extend(for_every_window(&state.windows, input));
-                } else {
-                    out.push(place.input(input));
-                }
-            }
-            if decoded.hover == Some(false) {
-                out.extend(place.hover(false));
+                let mut enter = XiEvent {
+                    action: XiAction::Enter,
+                    ..event
+                };
+                enter.position.0 += on.0 - corner.0;
+                enter.position.1 += on.1 - corner.1;
+                out.extend(state.hear_pointer(xid, on, leave));
+                out.extend(state.hear_pointer(window, corner, enter));
             }
             out
         })
@@ -1316,21 +1303,22 @@ impl LoopInput for X11Input {
 
     fn pointer_taken(&self, window: xproto::Window) {
         let time = EventTime::from_nanos(event_timestamp_ns());
+        self.give_to_drag(window);
         let deliveries = self.with_state(|state| {
-            // The session took the keyboard too.
-            for grab in &mut state.popup_grabs {
-                grab.keyboard = None;
+            let popups = state.popups.iter();
+            let of_window = popups.filter(|(_, heard)| heard.popup.window.xid == window);
+            let mut xids: Vec<_> = of_window.map(|(xid, _)| *xid).collect();
+            xids.push(window);
+            let mut out = Vec::new();
+            for xid in xids {
+                let Some(place) = state.place(xid) else {
+                    continue;
+                };
+                let ended =
+                    (state.pointers).cancel_surface(place.surface, NativeCancel::CaptureLost, time);
+                out.extend(ended.into_iter().map(|input| place.input(input)));
             }
-            let Some(target) = state.windows.get(&window) else {
-                return Vec::new();
-            };
-            let delivery = Rc::clone(&target.delivery);
-            state
-                .pointers
-                .cancel_surface(surface_of(target.window), NativeCancel::CaptureLost, time)
-                .into_iter()
-                .map(|input| (Rc::clone(&delivery), Delivery::Input(input)))
-                .collect()
+            out
         });
         deliver(deliveries);
     }
@@ -1428,7 +1416,10 @@ impl LoopInput for X11Input {
                     ) {
                         // The keys the window holds are typed before
                         // the press that may move its caret.
-                        let typed = self.with_state(|state| state.window_under(on.window));
+                        let typed = self.with_state(|state| {
+                            let to = state.where_held(on.window, on.corner, on.event.clone());
+                            state.window_under(to.map_or(on.window, |(xid, ..)| xid))
+                        });
                         self.text.pointer_pressed(typed);
                     }
                     self.pointer_event(on)
@@ -1518,6 +1509,7 @@ impl LoopInput for X11Input {
         if self.with_state(|state| !state.popup_grabs.is_empty()) {
             return Err(failed("a menu holds the pointer".to_owned()));
         }
+        self.end_press_holds();
         let cursor = if locked {
             self.with_state(|state| state.blank_cursor(&self.connection))
                 .map_err(|error| failed(error.to_string()))?
@@ -1557,7 +1549,6 @@ impl LoopInput for X11Input {
             .and_then(|cookie| cookie.reply().ok())
             .map(|reply| XiMaster(reply.deviceid))
             .filter(|master| master.0 != 0);
-        self.press_hold.set(None);
         self.held.set(Some(Held {
             window,
             grab,

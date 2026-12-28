@@ -1102,6 +1102,7 @@ impl X11Window {
                     return false;
                 };
                 self.move_resize(direction, press);
+                return true;
             }
             ChromePress::ToggleMaximize => {
                 let mode = match mode {
@@ -1133,6 +1134,8 @@ impl X11Window {
             chrome.held == Some(1) && chrome.presses.moved(point, scale.get())
         };
         if starts {
+            // The window manager takes the pointer, and with it the release.
+            self.chrome.borrow_mut().held = None;
             self.move_resize(MOVERESIZE_MOVE, motion);
         }
     }

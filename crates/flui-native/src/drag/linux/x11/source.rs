@@ -466,12 +466,14 @@ impl X11Drag {
             return false;
         };
         match event {
-            Event::XinputMotion(motion) if motion.event == window => {
+            // Under a menu that holds the pointer the server reports each where
+            // the pointer is, a popup of the application included.
+            Event::XinputMotion(motion) => {
                 self.moved(root_of(motion.root_x, motion.root_y), motion.time);
                 true
             }
-            Event::XinputButtonPress(press) if press.event == window => true,
-            Event::XinputButtonRelease(release) if release.event == window => {
+            Event::XinputButtonPress(_) => true,
+            Event::XinputButtonRelease(release) => {
                 // Another button, or a wheel's notch, goes by.
                 if release.detail == button {
                     self.released(release.time);
@@ -533,7 +535,10 @@ impl X11Drag {
             Event::FocusOut(focus)
                 if !keyboard
                     && focus.event == window
-                    && focus.mode == xproto::NotifyMode::NORMAL
+                    && matches!(
+                        focus.mode,
+                        xproto::NotifyMode::NORMAL | xproto::NotifyMode::WHILE_GRABBED
+                    )
                     && focus.detail != xproto::NotifyDetail::INFERIOR =>
             {
                 self.cancel();
