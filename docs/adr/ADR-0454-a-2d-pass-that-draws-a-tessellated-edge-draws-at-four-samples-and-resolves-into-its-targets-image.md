@@ -339,8 +339,8 @@ with no byte bound of its own:
 An attachment the ledger's hard limit refuses downgrades its pass to `One` (ADR-0461 §4). The
 seeding and resolve scratches are single-sample pool textures, which a pass asks for with its
 attachments in one request and downgrades without
-([ADR-0551](ADR-0551-what-four-samples-cost-a-pass-is-admitted-whole-and-a-refusal-costs-it-its-samples.md) §1),
-so the passes of a frame that seed from one target share one scratch and one admission.
+([ADR-0551](ADR-0551-what-four-samples-cost-a-pass-is-admitted-whole-and-a-refusal-costs-it-its-samples.md) §1).
+The passes of a frame that seed from one target share one scratch and one admission.
 
 **Memory.** A multisample attachment is 4x the bytes of its colour target: a 1920x1080
 `Rgba8Unorm` target is 8,294,400 B and its attachment 33,177,600 B; at 3840x2160, 132,710,400 B,
