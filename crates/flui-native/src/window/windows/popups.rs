@@ -267,13 +267,17 @@ impl PopupHost for OnWindow<'_> {
         if show.opened_by.is_some() && unsafe { GetActiveWindow() }.is_invalid() {
             return None;
         }
+        // Before there is a window to forget: what hears of it may close this one, or panic.
+        self.free_the_pointer();
+        if !self.is_on_screen() {
+            return None;
+        }
         let popup = PopupWindow::try_new(self.hwnd, placed)
             .inspect_err(|error| tracing::warn!(%error, "Win32 made no window for a popup"))
             .ok()?;
         if self.context.out_of_captures.get() {
             popup.exclude_from_capture(true);
         }
-        self.free_the_pointer();
         if let Some(input) = window_inputs() {
             input.popup_opened(self.window(), show.id, popup.hwnd, placed.page.origin);
         }

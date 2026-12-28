@@ -337,7 +337,7 @@ fn show<H: PopupHost>(host: &H, failure: &mut FirstPanic) {
                 }
                 None => false,
             },
-            None => open(host, asked, content, scale),
+            None => open(host, asked, content, scale, failure),
         };
         if !stays {
             refused.push(asked.id);
@@ -355,13 +355,17 @@ fn open<H: PopupHost>(
     show: &PopupShow,
     content: Point<i32>,
     scale: DevicePixelRatio,
+    failure: &mut FirstPanic,
 ) -> bool {
     let placed = shadow(host, scale)
         .and_then(|shadow| Some((shadow, Placed::of(&show.page, content, scale, shadow)?)));
     let Some((shadow, placed)) = placed else {
         return false;
     };
-    let Some((native, stays)) = host.open_popup(show, placed) else {
+    // What hears of it on the way, of another window too, may panic.
+    let mut opened = None;
+    failure.contain(|| opened = host.open_popup(show, placed));
+    let Some((native, stays)) = opened else {
         return false;
     };
     host.popups().shown.borrow_mut().push(Shown {

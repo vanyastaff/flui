@@ -31,9 +31,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, DispatchMessageW, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW,
     GetWindowRect, HTCLIENT, HTNOWHERE, HTTRANSPARENT, IsWindow, IsWindowVisible, MA_NOACTIVATE,
-    MSG, PM_REMOVE, PeekMessageW, SendMessageW, TranslateMessage, WM_ACTIVATEAPP, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_NCLBUTTONDOWN,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    MSG, PM_REMOVE, PeekMessageW, SendMessageW, TranslateMessage, WA_INACTIVE, WM_ACTIVATE,
+    WM_ACTIVATEAPP, WM_CANCELMODE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEWHEEL,
+    WM_NCHITTEST, WM_NCLBUTTONDOWN, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
 };
 
 use crate::Opened;
@@ -285,7 +285,7 @@ fn a_win32_menu_goes_past_the_edge() {
         )
     };
     assert_eq!(owner, shown.hwnd());
-    let wanted = WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0;
+    let wanted = WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOREDIRECTIONBITMAP.0;
     assert_eq!(style & wanted, wanted);
     assert_eq!(focus(), focused, "the keyboard stays where it was");
     let answer = send(native, WM_MOUSEACTIVATE, 0, POINT::default());
@@ -304,17 +304,7 @@ fn a_press_on_a_win32_menu_is_its_input() {
     shown.show(menu(7, (300.0, 250.0), (180.0, 90.0)));
     let surface = shown.surface(7);
     let native = hwnd(&surface);
-    let scale = shown
-        .window
-        .state()
-        .metrics
-        .expect("drawable")
-        .scale()
-        .get();
-    let at = POINT {
-        x: (surface.corner.x + 130.0 * scale).round() as i32,
-        y: (surface.corner.y + 70.0 * scale).round() as i32,
-    };
+    let at = client_point(&surface, 130.0, 70.0);
     shown.window.handler.take_calls();
     send(native, WM_LBUTTONDOWN, 1, at);
     send(native, WM_LBUTTONUP, 0, at);
@@ -343,13 +333,23 @@ fn a_press_on_a_win32_menu_is_its_input() {
     }
 }
 
-/// The application deactivated, a press on the system's frame and one on the shadow past the
+/// The application deactivated, or the window alone, a modal loop of the system, a press on its frame
+/// and one on the shadow past the
 /// window each take the menus away, and the window hears no press.
 fn a_press_outside_takes_a_win32_menu_away() {
     let shown = Shown::open();
     let nowhere = HTNOWHERE as usize;
-    let presses: [&dyn Fn(HWND) -> LRESULT; 3] = [
+    let presses: [&dyn Fn(HWND) -> LRESULT; 5] = [
         &|_| send(shown.hwnd(), WM_ACTIVATEAPP, 0, POINT::default()),
+        &|_| {
+            send(
+                shown.hwnd(),
+                WM_ACTIVATE,
+                WA_INACTIVE as usize,
+                POINT::default(),
+            )
+        },
+        &|_| send(shown.hwnd(), WM_CANCELMODE, 0, POINT::default()),
         &|_| send(shown.hwnd(), WM_NCLBUTTONDOWN, nowhere, POINT::default()),
         &|popup| send(popup, WM_LBUTTONDOWN, 1, POINT { x: 1, y: 1 }),
     ];

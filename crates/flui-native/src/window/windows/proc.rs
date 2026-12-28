@@ -918,8 +918,8 @@ impl WindowMessages for WindowProc {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<LRESULT> {
-        if is_press_outside_popups(msg, wparam) {
-            // Heard, not answered: the press or the deactivation is the system's.
+        if takes_the_menus_away(msg, wparam) {
+            // Heard, not answered: the message is the system's.
             // SAFETY: as below.
             unsafe {
                 with_message_context(hwnd, |ctx, _| {
@@ -939,17 +939,19 @@ impl WindowMessages for WindowProc {
     }
 }
 
-/// Whether `msg` says that the user pressed where no window of FLUI's hears a press: on the
-/// system's frame of the window, or in another application, which deactivates this one.
-fn is_press_outside_popups(msg: u32, wparam: WPARAM) -> bool {
+/// Whether `msg` says that the user turned to what no window of FLUI's hears a press on: the
+/// system's frame or menu of the window, another application, which deactivates this one, or another
+/// window or a modal dialog of this one.
+fn takes_the_menus_away(msg: u32, wparam: WPARAM) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{
-        WM_ACTIVATEAPP, WM_NCLBUTTONDOWN, WM_NCMBUTTONDOWN, WM_NCPOINTERDOWN, WM_NCRBUTTONDOWN,
-        WM_NCXBUTTONDOWN,
+        WM_ACTIVATEAPP, WM_CANCELMODE, WM_ENTERMENULOOP, WM_NCLBUTTONDOWN, WM_NCMBUTTONDOWN,
+        WM_NCPOINTERDOWN, WM_NCRBUTTONDOWN, WM_NCXBUTTONDOWN,
     };
     match msg {
         WM_ACTIVATEAPP => wparam.0 == 0,
-        WM_NCLBUTTONDOWN | WM_NCMBUTTONDOWN | WM_NCPOINTERDOWN | WM_NCRBUTTONDOWN
-        | WM_NCXBUTTONDOWN => true,
+        WM_ACTIVATE => (wparam.0 & 0xffff) as u32 == WA_INACTIVE,
+        WM_CANCELMODE | WM_ENTERMENULOOP | WM_NCLBUTTONDOWN | WM_NCMBUTTONDOWN
+        | WM_NCPOINTERDOWN | WM_NCRBUTTONDOWN | WM_NCXBUTTONDOWN => true,
         _ => false,
     }
 }
