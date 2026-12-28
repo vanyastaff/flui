@@ -4,6 +4,8 @@
 - **Date:** 2026-12-09
 - **Revised:** 2026-12-24: the pipelines are an entry of the warm-up's list, where a worker built them (ADR-0513 §4).
 - **Revised:** 2026-12-25: §1's op carries no mapping to the root, which was the identity in every one (ADR-0102 §3).
+- **Revised:** 2026-12-28: §1's op holds the tiles the path cache keeps for the path, and triangles for
+  what those refuse, so the mask of §2 is anti-aliased and §3 has a pipeline for each.
 - **Superseded-by:** [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md) for §2 the graph the passes join (the frame graph) and the tile (a transient of that graph)
 - **Superseded-by:** [ADR-0545](ADR-0545-a-draws-blur-is-measured-in-its-own-space-and-the-map-carries-it-whole.md)
   for §1's deviation of each axis and §2's two axis passes, where a blur leans across the device's axes:
@@ -67,8 +69,7 @@ one channel of coverage.
 ```rust
 // crates/flui-engine/src/record/command_ir.rs
 pub(crate) struct PathShadowOp {
-    pub(crate) vertices: BudgetVec<Vertex>,   // the silhouette's triangles, device pixels
-    pub(crate) indices: BudgetVec<u32>,
+    pub(crate) silhouette: Silhouette,
     pub(crate) device_bounds: Rect<f64>,
     pub(crate) sigma: [f32; 2],               // along device x and y: a shadow's elevation × the
                                               // largest basis scale on both; a mask blur's sigma ×
@@ -79,13 +80,26 @@ pub(crate) struct PathShadowOp {
     pub(crate) clip: Option<GroupClip>,
     pub(crate) record_error: Option<RecordError>,
 }
+pub(crate) enum Silhouette {
+    Tiles { slot: EntryId, generation: Generation, place: TilePlacement },
+    Triangles { vertices: BudgetVec<Vertex>, indices: BudgetVec<u32> },   // device pixels
+}
 pub(crate) enum DrawItem { /* … */ PathShadow(PathShadowOp), /* … */ }
 ```
 
-`DrawBatcher::draw_shadow` tries the analytic instance first. Any other path is tessellated once
-at the transform's scale into the segment pool's recycled buffers, on the frame's budget, and the
-segment is sealed so the shadow keeps its place in paint order. A chunk holding one is not kept by
-the recording cache, as no chunk that opens a draw item of its own is.
+`DrawBatcher::draw_shadow` tries the analytic instance first. Any other path, and a path or a stroke
+with a mask filter no instance fits, goes through `DrawBatcher::cast_silhouette`: the op names the tiles
+the path cache keeps for it ([ADR-0512](ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md),
+[ADR-0520](ADR-0520-a-paths-solid-stroke-is-the-tiles-of-its-outline.md)), those its own fill draws where the
+blur leaves the texel of the mask at a device pixel. A wide blur makes the texel coarser
+(`ShadowTile::texel_of`), and the tiles are cut for that texel, so its box stays inside a tile's reach.
+A path the tiles refuse (a transform that leans its axes past ADR-0512's bound, a contour past its
+limits) and a paint without anti-aliasing are tessellated once at the transform's scale into the segment
+pool's recycled buffers, on the frame's budget. A frame that draws its fills from triangles
+([ADR-0515](ADR-0515-the-fills-of-a-frame-are-tiles-while-their-pieces-cost-less-than-a-four-sample-pass.md))
+still cuts its masks from tiles, whose pages it uploads with those of its shaded paths. The segment is
+sealed so the shadow keeps its place in paint order. A chunk holding one is not kept by the recording
+cache, as no chunk that opens a draw item of its own is.
 
 ### §2 Replay
 
@@ -101,7 +115,7 @@ filter `RenderGraph`:
 
 | Pass | Kind | Reads | Writes |
 |---|---|---|---|
-| mask | `Render2d` | the silhouette's triangles | `R8Unorm` transient |
+| mask | `Render2d` | the silhouette's tiles and their sheet, or its triangles | `R8Unorm` transient |
 | blur across | `Filter` | mask | `R8Unorm` transient |
 | blur down | `Filter` | blur across | the tile (imported, exported) |
 
@@ -111,7 +125,7 @@ draws it at the offset, tinted by the colour, under the recorded clip and scisso
 
 ### §3 Pipelines
 
-`PathShadowPipeline` (the mask and both blurs, three pipelines of one module) is the entry
+`PathShadowPipeline` (a mask of tiles, a mask of triangles and both blurs, four pipelines of two modules) is the entry
 `DeferredPipeline::PathShadow` of the warm-up's list (ADR-0513 §4). A frame that
 outruns the warm-up builds it through `PipelineDevice::on_frame` and counts it.
 
@@ -126,8 +140,10 @@ outruns the warm-up builds it through `PipelineDevice::on_frame` and counts it.
   the transients pooled, and the pipelines prebuilt.
 - Bad, because a path shadow is three passes and a composite where the copies were one batch, and
   its chunk is recorded again each frame. No frame time has been measured on any device.
-- Bad, because the mask is rasterized without anti-aliasing: below a sigma of about half a pixel
-  its edge shows the pixel grid.
+- Bad, because a path the tiles refuse and one drawn without anti-aliasing keep a mask of whole texels:
+  below a sigma of about half a pixel its edge shows the pixel grid.
+- Bad, because a tile past the device's texture limit has a texel wider than its tiles were cut for, and a
+  pixel's box is held to a tile's reach (`pathHalfBox`): the edge there is that of a narrower box.
 - Neutral, because the analytic instance blurs a shape by its convolution too
   ([ADR-0479](ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md)):
   a rectangle is the exact separable product on both routes, and a rounded corner differs by
@@ -140,6 +156,12 @@ outruns the warm-up builds it through `PipelineDevice::on_frame` and counts it.
   each quadrant, with a penumbra in each; the shifted copies fail it above and left of the star.
 - `tests::path_shadow_readback::a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle`:
   at every pixel, corners included, the blurred rectangle matches the analytic one within 3 levels.
+- `path_shadow_readback::a_narrow_blur_of_a_path_softens_its_exact_coverage`: under sigmas of 0.3, 0.7 and
+  2 pixels, upright, turned, scaled and mirrored, a star is within 4 levels of 255 of its exact coverage
+  blurred; `a_blurred_path_without_anti_aliasing_is_cut_from_whole_pixels` holds the other mask.
+- `shape_shadow_readback::a_wide_path_blur_samples_each_axis_at_its_own_texel`: the tiles are cut for a
+  coarser texel.
+- `shader_tiles_readback::a_shaded_or_a_blurred_path_has_its_tiles_in_a_frame_of_triangles`.
 - `replay::path_shadow::tests`: the tile's padding, cut, refusal of non-finite input and coarser
   texel.
 - `warm_frame_allocations` records a path shadow and asserts no allocation and no pipeline build;

@@ -6,7 +6,7 @@ use flui_foundation::geometry::{Point, Rect};
 use flui_layer::SceneBuilder;
 use flui_painting::{
     Canvas,
-    paint::{Paint, Path},
+    paint::{BlurStyle, MaskFilter, Paint, Path},
     styling::Color,
 };
 
@@ -221,4 +221,154 @@ fn a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle() {
         red(&blurred, 48, 64) < 250,
         "precondition: the shadow is visible below the rectangle"
     );
+}
+
+/// Levels of 255 a pixel of [`blurred_star`] may differ from the exact coverage: the mask, the
+/// first blur and the tile round to 8 bits each, and the reference counts 256 samples a pixel.
+const CLOSE: f64 = 4.0;
+/// The levels a turn adds: the box a pixel is given lies along the axes of the path, which is up to
+/// 6% of the pixel off (ADR-0512 §4).
+const TURNED: f64 = 0.06 * 255.0;
+
+/// The red channel of [`star`], moved to the origin and drawn by `place` through a blur of
+/// `sigma` on the device, white on black.
+fn blurred_star(place: Place, sigma: f64, anti_alias: bool) -> Vec<u8> {
+    let renderer = crate::tests::support::renderer_or_skip().expect("checked by the caller");
+    let mut canvas = Canvas::new();
+    let whole = Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE));
+    canvas.draw_rect(whole, &Paint::fill(Color::BLACK));
+    canvas.translate(48.3, 45.7);
+    canvas.rotate(place.turn);
+    canvas.scale(place.scale.0, place.scale.1);
+    let blur = MaskFilter::blur(BlurStyle::Normal, sigma / place.scale.1).expect("a blur");
+    let paint = Paint::fill(Color::WHITE)
+        .with_mask_filter(blur)
+        .with_anti_alias(anti_alias);
+    let centred: Vec<_> = star().iter().map(|(x, y)| (x - 48.3, y - 45.7)).collect();
+    canvas.draw_path(&polygon_path(&centred), &paint);
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    renderer
+        .render_scene(&builder.build(), (SIDE, SIDE))
+        .expect("render the blurred star")
+        .chunks_exact(4)
+        .map(|pixel| pixel[0])
+        .collect()
+}
+
+/// A turn and the scale before it, whose sides are as long as each other.
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    turn: f64,
+    scale: (f64, f64),
+}
+
+/// The levels of [`blurred_star`]: the share of each pixel the star covers, at 16 by 16 samples,
+/// blurred by a normalized Gaussian of `sigma` out to three sigma.
+fn blurred_coverage(place: Place, sigma: f64) -> Vec<f64> {
+    let (sin, cos) = place.turn.sin_cos();
+    let corners: Vec<_> = star()
+        .iter()
+        .map(|(x, y)| {
+            let (x, y) = ((x - 48.3) * place.scale.0, (y - 45.7) * place.scale.1);
+            (48.3 + x * cos - y * sin, 45.7 + x * sin + y * cos)
+        })
+        .collect();
+    let side = SIDE as usize;
+    let mask: Vec<f64> = (0..side * side)
+        .map(|at| {
+            let (x, y) = ((at % side) as f64, (at / side) as f64);
+            let inside = (0..256).filter(|sample| {
+                let [across, down] =
+                    [sample % 16, sample / 16].map(|n| (f64::from(n) + 0.5) / 16.0);
+                contains(&corners, x + across, y + down)
+            });
+            inside.count() as f64 / 256.0
+        })
+        .collect();
+    let radius = (3.0 * sigma).ceil() as i64;
+    let weight = |tap: i64| (-((tap * tap) as f64) / (2.0 * sigma * sigma)).exp();
+    let total: f64 = (-radius..=radius).map(weight).sum();
+    let blurred = |source: &[f64], step: usize| -> Vec<f64> {
+        (0..source.len())
+            .map(|at| {
+                let taps = -radius..=radius;
+                let read = |tap: i64| at.checked_add_signed((tap * step as i64) as isize);
+                taps.filter_map(|tap| Some(weight(tap) * source.get(read(tap)?)?))
+                    .sum::<f64>()
+                    / total
+            })
+            .collect()
+    };
+    let covered = blurred(&blurred(&mask, 1), side);
+    covered.into_iter().map(|share| 255.0 * share).collect()
+}
+
+/// The largest difference between `drawn` and `expected`.
+fn furthest(drawn: &[u8], expected: &[f64]) -> f64 {
+    assert_eq!(drawn.len(), expected.len());
+    let apart = drawn.iter().zip(expected);
+    apart
+        .map(|(drawn, expected)| (f64::from(*drawn) - expected).abs())
+        .fold(0.0, f64::max)
+}
+
+/// A path under a blur narrower than a pixel is the exact coverage of its silhouette, blurred:
+/// its edges do not show the pixel grid, upright, turned, scaled and mirrored.
+///
+/// Red-check: refuse every path in `DrawBatcher::tiled_silhouette`, and the mask of triangles,
+/// whose texel is all or nothing, is over fifty levels off.
+#[test]
+fn a_narrow_blur_of_a_path_softens_its_exact_coverage() {
+    if crate::tests::support::renderer_or_skip().is_none() {
+        return;
+    }
+    let places = [
+        (0.0, (1.0, 1.0)),
+        (0.4, (1.0, 1.0)),
+        (-1.1, (1.7, 1.7)),
+        (0.3, (-0.6, 0.6)),
+    ];
+    for (turn, scale) in places {
+        let place = Place { turn, scale };
+        for sigma in [0.3, 0.7, 2.0] {
+            let drawn = blurred_star(place, sigma, true);
+            let expected = blurred_coverage(place, sigma);
+            let off = furthest(&drawn, &expected);
+            let bound = if turn == 0.0 { CLOSE } else { CLOSE + TURNED };
+            assert!(
+                off <= bound,
+                "{place:?} at sigma {sigma}: {off:.1} levels off"
+            );
+            assert!(
+                expected.iter().any(|level| *level > 200.0),
+                "{place:?} shows"
+            );
+        }
+    }
+}
+
+/// A paint without anti-aliasing keeps the mask of whole pixels: under a blur too narrow to reach
+/// a neighbour each pixel is the star or is not.
+///
+/// Red-check: ask `DrawBatcher::cast_silhouette` for tiles whatever the paint says.
+#[test]
+fn a_blurred_path_without_anti_aliasing_is_cut_from_whole_pixels() {
+    if crate::tests::support::renderer_or_skip().is_none() {
+        return;
+    }
+    let place = Place {
+        turn: 0.4,
+        scale: (1.0, 1.0),
+    };
+    let between = |anti_alias| {
+        let drawn = blurred_star(place, 0.1, anti_alias);
+        assert!(drawn.contains(&255), "the star is drawn");
+        drawn
+            .iter()
+            .filter(|level| !matches!(level, 0 | 255))
+            .count()
+    };
+    assert_eq!(between(false), 0);
+    assert!(between(true) > 60, "its smooth self has an edge");
 }
