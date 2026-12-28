@@ -2,8 +2,6 @@
 
 - **Status:** Accepted (2026-10-11)
 - **Date:** 2026-10-11
-- **Superseded-by:** [ADR-0446](ADR-0446-a-window-is-opened-through-a-context-capability-and-closes-with-its-owner.md), for a window opened through
-  `Windows`, the sentence that dropping the observer cancels no accepted installation.
 - **Related:** [ADR-0027](ADR-0027-owner-affine-ui-realms.md), [ADR-0039](ADR-0039-event-loop-affinity-capability.md), [ADR-0175](ADR-0175-owner-local-scheduling-and-animation.md), [ADR-0182](ADR-0182-complete-owner-execution.md).
 
 ## Decision

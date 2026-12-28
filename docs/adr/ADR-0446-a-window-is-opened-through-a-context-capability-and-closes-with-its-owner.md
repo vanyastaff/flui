@@ -7,9 +7,7 @@
   shown main window's address still becomes a handle through `flui_app::window_handle`);
   [ADR-0211](ADR-0211-unified-drag-and-drop.md) §4's `WindowPolicy::Shared` sentence;
   [ADR-0266](ADR-0266-one-owner-thread-ui-runtimes-isolate.md) §5's second bullet (a thread per
-  runtime as a `WindowPolicy` variant); [ADR-0185](ADR-0185-addressed-host-delivery.md)'s sentence
-  that dropping the observer does not cancel an accepted installation, for a window opened
-  through `Windows`
+  runtime as a `WindowPolicy` variant)
 - **Related:** [ADR-0091](ADR-0091-one-owner-thread-isolated-realms-raster-thread.md) §3–§5 (the
   windows share one `GpuContext`; its Verification gates this record's step that deletes
   `unstable-windows`), [ADR-0266](ADR-0266-one-owner-thread-ui-runtimes-isolate.md) (a UI runtime
