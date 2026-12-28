@@ -5545,6 +5545,34 @@ that the window's press ends cancelled and its next click arrives whole, and
 - **An X window lives as long as its last holder** (`PopupWindow`): a popup that goes is unmapped at
   once and destroyed when the renderer let go of the surface, so a late present meets a live window.
 
+### A popup of a Win32 window is an owned window that never takes the activation
+
+`window::windows::popups` holds what ADR-0536 §3, §5, §6 and §9 ask of this host, and
+`input::windows::popups` its input. When a popup is made, moved and destroyed is the rule every host
+that places popups itself shares (`window::popups`).
+
+- **A command changes only what the window is to show** and posts `SETTLE_POPUPS`, on whose turn the
+  popups are brought up to date. That turn may come while a method of the handler runs (one that
+  opened a modal dialog of the system): `WindowDelivery::between_methods` then keeps the work until the
+  method returned, since the handler could not let go of a surface before.
+- **The keyboard and the activation stay with the window.** The popup is `WS_EX_NOACTIVATE`, shown
+  `SW_SHOWNOACTIVATE`, and answers `WM_MOUSEACTIVATE` and `WM_POINTERACTIVATE` with "do not". So it
+  needs no grab: a press in another application deactivates this one (`WM_ACTIVATEAPP`), one on the
+  system's frame is a `WM_NC*DOWN` of the window, and both take its menus away. A menu ends the hold
+  of the pointer (`CursorGrab`) any window of the application has.
+- **A popup's pointer is its window's.** Its messages are read into the registry of the window, on a
+  surface named by the popup's `HWND`, so the mouse going from one to the other stays one pointer and
+  a press is named apart from every other of the window. A wheel turn goes to the popup under the
+  pointer, whatever window the system sent it to.
+- **The room for a shadow is seen through.** The popup has no redirection bitmap, and its swap chains
+  go on a `DirectComposition` tree. `WM_NCHITTEST` lets a press on that room through to the window
+  under it (`HTTRANSPARENT` reaches windows of the same thread alone); past the window the popup takes
+  the press itself, as one outside, and what is under it does not hear that press.
+- **A screen reader finds the page in the window's tree:** the popup hands `WM_GETOBJECT` to its window.
+- **A renderer that did not let go keeps the popup's window.** `keep_past_close` records it, and the
+  window is then hidden and given no owner, so that it outlives its window, and stays until the
+  process ends.
+
 ### A Wayland window draws its own frame on subsurfaces, not through the engine
 
 Where the compositor draws no frame (Weston, GNOME) or leaves it to the

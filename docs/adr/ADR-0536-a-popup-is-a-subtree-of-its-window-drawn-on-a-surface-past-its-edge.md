@@ -26,7 +26,7 @@ A menu (`MenuAnchor`) and a context menu (`ContextMenuArea`) are pages of a `Pop
 their window's overlay, placed by `flui_widgets::overlay::AnchoredLayout` over `PopupPlacement` against
 the overlay less the keyboard and the safe area (`PlacementArea::of`). A menu opened near the window's
 edge is moved inside it, shrunk or laid over its anchor, where every desktop toolkit shows it past the
-edge ([gaps](../gaps.md#custom-title-bars-are-unrun-with-a-real-pointer-and-popups-leave-their-window-on-linux-alone)).
+edge ([gaps](../gaps.md#custom-title-bars-are-unrun-with-a-real-pointer-and-popups-stay-in-their-window-on-macos)).
 
 Each desktop has a surface for this, and each differs in who places it, how it is dismissed and where its
 keys go:
@@ -341,6 +341,7 @@ hands placement to the system.
   `the_press_that_closed_an_x11_menu_opens_the_next`, `the_hover_follows_a_press_across_an_x11_menu`,
   `a_drag_begun_under_an_x11_menu_drops` and
   `a_press_on_the_shadow_of_an_x11_popup_falls_through` under Xvfb and openbox.
+- `win32_popups` on Windows (nightly), type-checked elsewhere.
 - Owed on devices: Win32 and AppKit popups past the edge, across two monitors of different scales, the
   outside press, Narrator and VoiceOver exploring a menu by point.
 
