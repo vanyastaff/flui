@@ -3067,12 +3067,13 @@ This private seam is necessary because the renderer discards the future returned
 when starting the snap; the public mounted case separately proves the gesture and
 unmount entry points.
 
-### Sliver fade owns a stable animation proxy
+### A fade hands its animation to the render object
 
-`SliverFadeTransition` connects `RenderSliverAnimatedOpacity` to a sliver view.
-Its existing `ProxySlot` retargets source identity without replacing the render
-object or its listener. The caller owns the animation run; render subscriptions
-end at detach or owner release. Opacity changes leave scroll geometry unchanged.
+`FadeTransition` and `SliverFadeTransition` are views of `RenderAnimatedOpacity`, in a box tree and in a
+sliver tree, with no state between: the render object holds the animation in a `Tracked` field
+(ADR-0521 §6), and an update that brings another listens to that one in its place. The caller owns the
+animation run; the subscription ends at detach or owner release. Opacity changes leave scroll geometry
+unchanged.
 `sliver_fade_keeps_geometry_and_retargets_paint_and_semantics` observes submitted
 layer alpha, zero-opacity semantics, retained identity, replacement, stale source
 silence and source retirement after unmount through a real viewport.

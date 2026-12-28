@@ -1206,8 +1206,8 @@ impl LaidOut {
             if let Some(render) = node.downcast_render_object::<Mounted<RenderOpacity>>() {
                 return render.configuration().opacity();
             }
-            if let Some(render) = node.downcast_render_object::<RenderAnimatedOpacity>() {
-                return render.opacity();
+            if let Some(render) = node.downcast_render_object::<Mounted<RenderAnimatedOpacity>>() {
+                return render.configuration().opacity();
             }
             panic!("render node should be a RenderOpacity or RenderAnimatedOpacity");
         })

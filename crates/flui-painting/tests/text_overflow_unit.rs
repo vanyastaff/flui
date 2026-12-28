@@ -623,10 +623,15 @@ pub(crate) fn every_style_and_span_field_is_classified_by_what_the_shaped_paragr
     ];
 
     // A span is open, so a pattern here would not meet a new field: its derived `Debug` names each.
-    for line in format!("{:#?}", TextSpan::default()).lines() {
-        let Some((field, _)) = line.trim().split_once(": ") else {
-            continue;
-        };
+    let printed = format!("{:#?}", TextSpan::default());
+    let fields: Vec<&str> = printed
+        .lines()
+        .filter_map(|line| line.strip_prefix("    "))
+        .filter(|line| !line.starts_with(char::is_whitespace))
+        .filter_map(|line| Some(line.split_once(": ")?.0))
+        .collect();
+    assert!(fields.contains(&"text"), "the fields of a span: {printed}");
+    for field in fields {
         assert!(
             rows.iter().any(|(row, ..)| *row == format!("span {field}")),
             "`TextSpan::{field}` has no row"
