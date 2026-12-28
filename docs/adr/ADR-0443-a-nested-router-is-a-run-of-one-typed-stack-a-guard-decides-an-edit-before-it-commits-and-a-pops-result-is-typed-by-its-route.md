@@ -588,7 +588,8 @@ impl<R: Routable> RouterHandle<R> { pub fn parked(&self) -> Vec<ParkedRun<R>>; }
   included, if the mount's guard pass admits no entry of that run or redirects the stack.
   `RouterHandle::parked` answers the same tree, with each top-level `at` taken from the current
   flat stack and each nested `at` from its parent's entries, so a stored restore point
-  round-trips.
+  round-trips, runs of one variant and prefix that a dismissed page between them left side by side
+  apart: a stack holds no boundary between them, so they reopen as one run (`docs/gaps.md`).
 
 ### §5. A guard decides an edit before it commits
 

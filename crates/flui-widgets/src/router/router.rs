@@ -375,7 +375,7 @@ impl<R: Routable> Router<R> {
     /// redirects loop, the router opens on its floor, guarded the same way.
     /// A floor that is not admitted leaves the stack empty, over a blank page,
     /// until a navigation is admitted, and is reported.
-    /// The stacks of the branches not shown, which a [`Restore`](super::Restore)
+    /// The stacks of the branches not shown, which a [`Restore`]
     /// brings, are asked about after it, each cut below its first entry not
     /// admitted, the page at `/` included.
     ///

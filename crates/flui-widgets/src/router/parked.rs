@@ -509,7 +509,7 @@ pub(super) fn branched_run<R: Routable>(
 }
 
 /// A parked branch as a handle at any level reads it: see
-/// [`ParkedRun`](super::ParkedRun).
+/// [`ParkedRun`].
 pub(super) struct ParkedRoutes {
     pub(super) at: usize,
     pub(super) depth: usize,

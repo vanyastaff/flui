@@ -322,6 +322,9 @@ impl<R: Routable> RouterHandle<R> {
     ///
     /// A handle of a run answers for the branched runs inside it, by their place
     /// in its own stack.
+    ///
+    /// Two runs that a page dismissed from between them left side by side reopen
+    /// as one, and what is parked in the upper of them is refused then.
     #[must_use]
     pub fn parked(&self) -> Vec<ParkedRun<R>> {
         self.core.parked()
