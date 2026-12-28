@@ -210,7 +210,7 @@ impl<R: Routable> RouterShared<R> {
             // starts a run of its own, inside the one the edit is made
             // within.
             let below = top.as_ref().filter(|_| given_back < 2);
-            entry.runs = self.runs_for(&entry.route, below, &held, &mut started);
+            entry.runs = self.runs_for(&entry.route, below, &held, None, &mut started);
             let shared = below.map_or(held.len(), |below| entry.shared_depth(below));
             // An entry that keeps the runs it was given is of the branch the
             // top entry is of now, or switches.
@@ -777,7 +777,7 @@ impl<R: Routable> RouterShared<R> {
                 self.parked_entry(&route, &below.runs, &next.0)
             });
             let entry = entry.unwrap_or_else(|| RouterEntry {
-                runs: self.runs_for(&route, below, held, &mut started),
+                runs: self.runs_for(&route, below, held, None, &mut started),
                 key: self.keys.entry(),
                 route,
                 revision: 0,

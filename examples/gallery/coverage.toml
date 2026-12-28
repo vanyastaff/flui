@@ -311,6 +311,8 @@ support = [
     "RouterHandle",
     "RouterState",
     "RowExtent",
+    "RunStart",
+    "RunStartError",
     "ScaleTransitionState",
     "Scene",
     "SceneStrategy",

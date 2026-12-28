@@ -286,8 +286,8 @@ pub use router::{
     AdaptiveRouterScene, BlockedNavigation, BlockerCause, BlockerDecision, Branches, BranchesState,
     Guard, LinkMode, ListDetailStrategy, Navigation, NavigationBlocker, NavigationBlockerState,
     NavigationCause, Nested, Outlet, OutletState, ParkedRun, ParkedRunError, Recheck, Restore,
-    Routable, RouteLink, Router, RouterError, RouterHandle, RouterState, Scene, SceneStrategy,
-    SinglePaneStrategy,
+    Routable, RouteLink, Router, RouterError, RouterHandle, RouterState, RunStart, RunStartError,
+    Scene, SceneStrategy, SinglePaneStrategy,
 };
 // What `#[derive(Routable)]` expands to calls of, and the types the hidden
 // `Routable` methods name: no semver guarantee.

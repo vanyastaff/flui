@@ -12,7 +12,7 @@ use std::marker::PhantomData;
 
 use flui_foundation::geometry::{Matrix4, Point, RRect, RSuperellipse, Rect};
 
-use super::{BlendMode, ColorFilter, FilterQuality, ImageRepeat};
+use super::{BlendMode, BorderBand, ColorFilter, FilterQuality, ImageRepeat};
 use crate::paint::{Path, VertexMode};
 use crate::scene3d::{CardScene3d, Scene3d};
 use crate::styling::Color;
@@ -253,13 +253,14 @@ pub enum SpatialPlacement {
 /// A kind of payload a display list keeps beside its commands: [`Path`],
 /// [`RRect`], [`RSuperellipse`], [`NestedRRects`], [`ImageRegionPlacement`],
 /// [`ImageNineSlicePlacement`], [`TexturePlacement`], [`VertexMesh`],
-/// [`SpriteAtlas`], [`ColorFilter`] and [`SpatialPlacement`].
+/// [`SpriteAtlas`], [`ColorFilter`], [`BorderBand`] and [`SpatialPlacement`].
 pub trait Payload: private::Sealed {}
 
 impl Payload for Path {}
 impl Payload for RRect {}
 impl Payload for RSuperellipse {}
 impl Payload for NestedRRects {}
+impl Payload for BorderBand {}
 impl Payload for ImageRegionPlacement {}
 impl Payload for ImageNineSlicePlacement {}
 impl Payload for TexturePlacement {}
@@ -272,8 +273,8 @@ pub(crate) use private::StoredPayload;
 
 mod private {
     use super::{
-        ColorFilter, ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Path, RRect,
-        RSuperellipse, SpatialPlacement, SpriteAtlas, TexturePlacement, VertexMesh,
+        BorderBand, ColorFilter, ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Path,
+        RRect, RSuperellipse, SpatialPlacement, SpriteAtlas, TexturePlacement, VertexMesh,
     };
 
     /// One entry of a list's payload buffer.
@@ -283,6 +284,7 @@ mod private {
         RRect(RRect),
         RSuperellipse(RSuperellipse),
         NestedRRects(NestedRRects),
+        BorderBand(BorderBand),
         ImageRegion(ImageRegionPlacement),
         ImageNineSlice(ImageNineSlicePlacement),
         Texture(TexturePlacement),
@@ -302,6 +304,7 @@ mod private {
                 (Self::RRect(mine), Self::RRect(theirs)) => mine == theirs,
                 (Self::RSuperellipse(mine), Self::RSuperellipse(theirs)) => mine == theirs,
                 (Self::NestedRRects(mine), Self::NestedRRects(theirs)) => mine == theirs,
+                (Self::BorderBand(mine), Self::BorderBand(theirs)) => mine == theirs,
                 (Self::ImageRegion(mine), Self::ImageRegion(theirs)) => mine == theirs,
                 (Self::ImageNineSlice(mine), Self::ImageNineSlice(theirs)) => mine == theirs,
                 (Self::Texture(mine), Self::Texture(theirs)) => mine == theirs,
@@ -337,6 +340,18 @@ mod private {
         fn from_stored(stored: &StoredPayload) -> Option<&Self> {
             match stored {
                 StoredPayload::NestedRRects(rrects) => Some(rrects),
+                _ => None,
+            }
+        }
+    }
+
+    impl Sealed for BorderBand {
+        fn into_stored(self) -> StoredPayload {
+            StoredPayload::BorderBand(self)
+        }
+        fn from_stored(stored: &StoredPayload) -> Option<&Self> {
+            match stored {
+                StoredPayload::BorderBand(band) => Some(band),
                 _ => None,
             }
         }

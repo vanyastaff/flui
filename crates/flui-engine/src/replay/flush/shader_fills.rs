@@ -46,9 +46,12 @@ use crate::{
         stage_geometry::invert_3x3_affine,
     },
     replay::{
-        ReplayContext, clip::MaskFootprint, composite::GroupCompositeSpec,
-        pipeline_set::PipelineSet, portable_coverage::PreparedCoverage,
-        sample_pass::RenderTargetPass as _,
+        ReplayContext,
+        clip::MaskFootprint,
+        composite::GroupCompositeSpec,
+        pipeline_set::PipelineSet,
+        portable_coverage::PreparedCoverage,
+        sample_pass::{RenderTargetPass as _, TessellatedEdges},
     },
     resources::{
         generation::Generation,
@@ -605,9 +608,10 @@ impl GpuReplay {
             |replay, ctx| {
                 let pass = isolation_pass(
                     ctx.encoder,
-                    ctx.resources,
+                    (ctx.device, ctx.resources),
                     &scratch,
                     cropped,
+                    TessellatedEdges::Absent,
                     fill.single_coverage,
                 );
                 let size = ctx.viewport_size;
