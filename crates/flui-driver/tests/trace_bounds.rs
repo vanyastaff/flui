@@ -492,12 +492,14 @@ mod scripted {
 
     #[test]
     fn events_lost_mid_trace_mark_every_stream_and_the_callers_count() {
+        const TRACE_ROOM: u64 = 65_536;
+        const CALLERS_ROOM: u64 = 1024;
         let lost = 6;
         let mut listed = 0;
-        // More events than the connection keeps, arriving before an answer: the oldest are
+        // More events than the connection keeps for a trace, arriving before an answer: the oldest are
         // dropped, and which they were is not known.
         let overflow = move || -> Vec<Value> {
-            (0..1024 + lost)
+            (0..TRACE_ROOM + lost)
                 .map(|_| json!({ "event": "events.gap", "params": { "missed": 0 } }))
                 .collect()
         };
@@ -549,8 +551,12 @@ mod scripted {
         driver.windows().expect("the stream's rows are taken");
         driver.windows().expect("the events that overflow");
         let (events, dropped) = driver.take_events();
-        assert_eq!(dropped, lost, "the caller's count has the loss");
-        assert_eq!(events.len(), 1024);
+        assert_eq!(
+            dropped,
+            lost + TRACE_ROOM - CALLERS_ROOM,
+            "the caller's count has the loss, and what is past its own room"
+        );
+        assert_eq!(events.len() as u64, CALLERS_ROOM);
         assert!(
             events
                 .iter()
@@ -596,11 +602,11 @@ mod scripted {
             .expect("the stand-in ends");
     }
 
-    /// The connection keeps the newest 1024 events. A session that waits for its next command while
+    /// The connection keeps the newest 65536 events for a trace. A session that waits for its next command while
     /// somebody uses the app hands them to its trace each time it looks whether the app is there.
     #[test]
     fn a_trace_takes_what_comes_while_its_session_only_looks_at_the_app() {
-        const BURST: usize = 1000;
+        const BURST: usize = 40_000;
         let burst = || -> Vec<Value> {
             let row = json!({ "gap": { "rows": 1 } });
             let event = json!({

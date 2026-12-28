@@ -435,9 +435,12 @@ fn a_page_shown_without_its_glyphs_is_drawn_once_more() {
 
 /// A panic a page was shown without a display list for is reported with its window's frames.
 ///
+/// It names where it was raised.
+///
 /// Red-check: leave `take_popups_left_out` out of `RasterHost::take_frame_panics`.
 #[test]
 fn a_panic_a_page_was_shown_without_reaches_the_windows_report() {
+    flui_foundation::panic::location::install_hook();
     let mut menu = Menu::open();
     menu.frame();
     menu.slots.leave_an_entry_out("a painter");
@@ -452,6 +455,8 @@ fn a_panic_a_page_was_shown_without_reaches_the_windows_report() {
     };
     let left_out = taken().expect("the page left it out");
     assert_eq!(left_out.payload().downcast_ref(), Some(&"a painter"));
+    // Raised in the scripted backend, whose line a debug build alone keeps (ADR-0537).
+    assert_eq!(left_out.location().is_some(), cfg!(debug_assertions));
     assert!(taken().is_none(), "once");
 }
 

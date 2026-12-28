@@ -76,6 +76,32 @@ pub(super) fn solid_source_over(paint: &Paint) -> bool {
         && !DrawBatcher::shades_with_gradient_pipeline(paint)
 }
 
+/// Whether `paint` strokes a square corner of a box to a point: a miter join
+/// whose finite limit admits the miter of a right angle, `√2` half-widths long. A
+/// lower limit bevels it, as a bevel join does.
+pub(super) fn miters_square_corners(paint: &Paint) -> bool {
+    paint.stroke_join == StrokeJoin::Miter
+        && paint.stroke_miter_limit.is_finite()
+        && paint.stroke_miter_limit >= std::f64::consts::SQRT_2
+}
+
+/// The width of a stroke that a distance field may draw: a solid
+/// `SrcOver` stroke, not dashed, of a positive width. `None` for any other
+/// stroke.
+fn solid_stroke_width(paint: &Paint) -> Option<f64> {
+    let width = paint.stroke_width;
+    (paint.style == PaintStyle::Stroke
+        && solid_source_over(paint)
+        && paint.dash_pattern.is_none()
+        && width.is_finite()
+        && width > 0.0)
+        .then_some(width)
+}
+
+fn is_rounded(radius: Radius<f64>) -> bool {
+    radius.x > 0.0 && radius.y > 0.0
+}
+
 /// The width of a stroke of `rrect` whose ink is every point within half the
 /// width of its contour, which a distance field draws exactly: a solid
 /// `SrcOver` stroke, not dashed, of a positive width, on corners that are all
@@ -83,30 +109,66 @@ pub(super) fn solid_source_over(paint: &Paint) -> bool {
 /// miter or bevel join has ink the distance does not reach. `None` for any
 /// other stroke.
 pub(super) fn contour_stroke_width(rrect: &RRect, paint: &Paint) -> Option<f64> {
-    let rrect = rrect.normalized();
-    let width = paint.stroke_width;
-    if paint.style != PaintStyle::Stroke
-        || !solid_source_over(paint)
-        || paint.dash_pattern.is_some()
-        || !(width.is_finite() && width > 0.0)
-    {
-        return None;
-    }
-    let rounded = corners(&rrect)
-        .into_iter()
-        .all(|radius| radius.x > 0.0 && radius.y > 0.0);
-    (rounded || paint.stroke_join == StrokeJoin::Round).then_some(width)
+    let rounded = corners(&rrect.normalized()).into_iter().all(is_rounded);
+    solid_stroke_width(paint).filter(|_| rounded || paint.stroke_join == StrokeJoin::Round)
 }
 
 /// The outer box of a stroke of `rrect` whose ink is a concentric band of
-/// the stroke's width: a [`contour_stroke_width`] stroke on circular corners,
-/// so the stroke's outer edge is the box inflated by half the width with
-/// each radius `r + w/2`. `None` for any other stroke.
+/// the stroke's width: a solid `SrcOver` stroke, not dashed, on circular
+/// corners at most half the shorter side long, so its outer edge is the box
+/// moved out by half the width with each radius `r + w/2`. A square corner
+/// stays square where the join miters it ([`miters_square_corners`]) and takes
+/// the radius `w/2` under a round join. `None` for any other stroke, a
+/// bevelled square corner among them.
 pub(super) fn stroke_band_outer(rrect: &RRect, paint: &Paint) -> Option<RRect> {
     let rrect = rrect.normalized();
-    let width = contour_stroke_width(&rrect, paint)?;
-    crate::record::instancing::is_direct_circular_box(rrect.rect, corners(&rrect))
-        .then(|| rrect.inflate(width * 0.5))
+    let half = solid_stroke_width(paint)? * 0.5;
+    if !crate::record::instancing::is_direct_circular_box(rrect.rect, corners(&rrect)) {
+        return None;
+    }
+    if paint.stroke_join == StrokeJoin::Round || corners(&rrect).into_iter().all(is_rounded) {
+        Some(rrect.inflate(half))
+    } else {
+        miters_square_corners(paint).then(|| offset_with_square_corners(&rrect, half))
+    }
+}
+
+/// The two boxes whose difference is the ink of a mitred stroke of `rrect`
+/// with circular corners, one of them longer than half the shorter side (the
+/// top corners of a tall tab), which no band draws
+/// ([`stroke_band_outer`]). `None` for any other stroke.
+pub(super) fn mitred_stroke_ring(rrect: &RRect, paint: &Paint) -> Option<(RRect, RRect)> {
+    let rrect = rrect.normalized();
+    let half = solid_stroke_width(paint)? * 0.5;
+    let circular = corners(&rrect)
+        .into_iter()
+        .all(|radius| radius.x == radius.y || !is_rounded(radius));
+    (circular && miters_square_corners(paint)).then(|| {
+        (
+            offset_with_square_corners(&rrect, half),
+            offset_with_square_corners(&rrect, -half),
+        )
+    })
+}
+
+/// `rrect` with its sides and the arcs of its rounded corners moved out by
+/// `by`, its square corners left square.
+fn offset_with_square_corners(rrect: &RRect, by: f64) -> RRect {
+    let moved = rrect.inflate(by);
+    let corner = |from: Radius<f64>, moved: Radius<f64>| {
+        if is_rounded(from) {
+            moved
+        } else {
+            Radius::ZERO
+        }
+    };
+    RRect::from_rect_and_corners(
+        moved.rect,
+        corner(rrect.top_left, moved.top_left),
+        corner(rrect.top_right, moved.top_right),
+        corner(rrect.bottom_right, moved.bottom_right),
+        corner(rrect.bottom_left, moved.bottom_left),
+    )
 }
 
 /// The device scale on each axis of the grid a [`GpuStateStack::fit_ring`]

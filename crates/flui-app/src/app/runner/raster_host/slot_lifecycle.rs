@@ -622,16 +622,17 @@ impl RasterHost {
             flui_engine::executor::SnapshotRefusal::SlotGone,
             &mut self.snapshot_deliveries,
         );
-        for payload in unreported.into_iter().flatten() {
+        for caught in unreported.into_iter().flatten() {
             // A window that closed before it reported its frame's panic (a
             // wake that unwound first, a window hidden since): the closing
             // window has no handler left to tell, and its close must not
             // throw a panic that is not the close's.
             tracing::error!(
-                panic = payload.text().unwrap_or("<non-text payload>"),
+                panic = caught.text().unwrap_or("<non-text payload>"),
+                panic_location = ?caught.location(),
                 "raster host: a closing window's GPU panic was never reported"
             );
-            drop(payload);
+            drop(caught);
         }
         // A slot the busy path's wait already took down answers stale; any
         // other stale answer is a fault the log keeps.

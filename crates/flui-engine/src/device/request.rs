@@ -5,6 +5,8 @@ use std::{num::NonZeroU64, sync::Arc};
 
 use web_time::Instant;
 
+use crate::error::log_contained;
+
 /// The identity of one device request an executor started.
 ///
 /// Minted by the executor, once per request, and never reissued: a backend
@@ -42,20 +44,9 @@ impl DeviceWaker {
     /// Schedule the executor's turn that installs the answer.
     pub fn wake(&self) {
         let mut caught = flui_foundation::panic::FirstPanic::new();
-        let _woken = caught.contain(|| (self.0)());
-        if let Some(payload) = caught.into_payload() {
-            // Nobody on this thread can take it: its text is logged, so the
-            // wake that never came is told, once the payload is discarded,
-            // since a subscriber is user code too.
-            let text = flui_foundation::panic::payload_text(&*payload)
-                .unwrap_or("non-text payload")
-                .to_owned();
-            flui_foundation::panic::discard_payload(payload);
-            tracing::error!(
-                target: "flui.gpu",
-                panic = %text,
-                "the wake of an answered device request panicked",
-            );
+        caught.contain(|| (self.0)());
+        if let Some(caught) = caught.into_caught() {
+            log_contained(caught, "the wake of an answered device request panicked");
         }
     }
 }

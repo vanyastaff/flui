@@ -5510,6 +5510,41 @@ with the host's own loop and window, XTest holding and moving the pointer:
 that the window's press ends cancelled and its next click arrives whole, and
 `an_xtest_escape_cancels_a_drag_after_the_focus_moved`.
 
+### A popup of an X11 window is an override-redirect window the owner's turn brings to the server
+
+`window::linux::x11::window::popups` holds what ADR-0536 §3, §5 and §9 ask of this host, and
+`input::linux::x11::live::popups` its input and its grab (§6, §8).
+
+- **A command changes only what the window is to show** (`ShownPopups`) and wakes the owner, whose turn
+  makes, moves and destroys the X windows (`settle_popups`), after the turn's reads. A window that is
+  not on the screen refuses a popup (`PopupDismissal::WindowChanged`), and one whose place X11's 16-bit
+  numbers do not hold is dismissed.
+- **The host moves a popup with its window's content**, since an override-redirect window follows
+  nothing. No window manager frames, places or focuses it.
+- **A shadow needs a compositing manager.** While one runs (`_NET_WM_CM_S<n>`), the popup has a 32-bit
+  visual and room for the shadow, which its SHAPE input region leaves out, so a press there reaches
+  what is behind. Without one the surface is the page: nothing would blend the room. An X window keeps
+  the visual it was made with, so a popup is dismissed as the manager comes or goes, or as the room it
+  has is another at a new scale.
+- **A menu holds the pointer and the keyboard paired with it from the press that opened it.** The input
+  keeps the newest 32 presses by their `PressId` (`input::linux::presses`) with the server time and the
+  master pointer of each, and grabs with `owner_events`: a press on the application's windows is
+  reported to them, one elsewhere to the popup, which takes it away
+  (`PopupDismissal::PressOutside`). A wheel turn outside dismisses nothing. A refused grab dismisses
+  the menu. A newer menu takes the grab over from an older one, which has it back as the newer goes. A
+  press on the title bar an application draws takes the menu away too. A window is refused a hold of the
+  pointer (`CursorGrab`) meanwhile.
+- **A press belongs to the surface it was made on until it is up.** The server sees to that with the
+  grab it starts for a press, but starts none while a menu holds the pointer: the input keeps where each
+  master pointer pressed (`HeldPress`) and hands its motion and release there. A button still down on a
+  window as the menu goes keeps the pointer that window's until the release (`press_holds`), taken at the
+  time of the press, so that the same press may open the next menu. An OS drag begun under a menu takes
+  the pointer the same way, and the menu goes.
+- **Keys stay the window's.** The focus does not move, and a key the grab reports on the popup goes to
+  its parent window.
+- **An X window lives as long as its last holder** (`PopupWindow`): a popup that goes is unmapped at
+  once and destroyed when the renderer let go of the surface, so a late present meets a live window.
+
 ### A Wayland window draws its own frame on subsurfaces, not through the engine
 
 Where the compositor draws no frame (Weston, GNOME) or leaves it to the

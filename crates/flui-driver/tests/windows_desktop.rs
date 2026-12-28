@@ -42,7 +42,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::private_desktop::{self, LiveDesktop};
 use crate::scenarios::{self, certify};
 use crate::trees::find;
-use crate::waits::{shows, started};
+use crate::waits::{contacts_once_ended, shows, started};
 use flui_testing::scenario::matcher::name;
 
 /// The scenario app `app`, built from this crate's example in its debug profile, which carries
@@ -688,13 +688,7 @@ fn a_foreign_mouse_move_mid_run_ends_it_and_releases_its_input() {
         "the run ended on the foreign move: {held:?}"
     );
     // The contact the lane put down was lifted: the app's journal ends it.
-    let journal = window.journal().expect("the journal");
-    let touch: Vec<InputKind> = journal
-        .entries
-        .iter()
-        .filter(|entry| entry.device == DeviceClass::Touch)
-        .map(|entry| entry.kind)
-        .collect();
+    let touch = contacts_once_ended(&mut driver, DeviceClass::Touch);
     assert_eq!(touch.first(), Some(&InputKind::PointerDown), "{touch:?}");
     assert!(
         matches!(

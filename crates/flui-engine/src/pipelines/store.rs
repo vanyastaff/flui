@@ -454,15 +454,12 @@ impl PipelineStore {
         let mut caught = flui_foundation::panic::FirstPanic::new();
         caught.contain(|| store.save());
         crate::pulse::beat();
-        if let Some(payload) = caught.into_payload() {
+        if let Some(caught) = caught.into_caught() {
             #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
             if let Kept::Bytecode(bytecode) = &store.kept {
                 bytecode.save_again();
             }
-            crate::pipelines::discard_logged(
-                payload,
-                "the storage panicked saving the pipeline cache",
-            );
+            crate::error::log_contained(caught, "the storage panicked saving the pipeline cache");
         }
     }
 }

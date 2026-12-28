@@ -516,14 +516,23 @@ enum TabRoute {
   bounded by its types.
 - **Where `Branches` places pages.**
   `Branches::new(page: impl Fn(&TabRoute, &dyn BuildContext) -> BoxedView)` takes the shell's
-  `Outlet` place and, like it, no route value. It has no navigator: it keeps one slot per visited
-  branch mounted, the active branch's run and each parked run, and builds each slot's view from
-  that run's bottom entry's child under `RunScope` of that run's `RunKey`, and under the hidden
-  scope (§3) for a parked one, so a tab keeps its scroll and state. The branch's own `Outlet`, in
-  the slot, reads that `RunScope` and registers under the branch's run, not under the branched run
-  (`a_branch_outlet_registers_under_its_branch_run`), and its pages enter `pages` as entries of
-  that run, parked or not. A parked run is never on the flat stack, so Back never reaches it, and
-  its handle answers `NotCurrent` (§2).
+  `Outlet` place and, like it, no route value. It has no navigator: it keeps one slot mounted per
+  run one level inside the branched one, that of the top entry and those parked, and builds each
+  slot's view from that run's bottom entry's child under `RunScope` of that run's `RunKey`. A slot
+  not shown is under the hidden scope (§3), out of focus order and with its tickers muted, so a tab
+  keeps its scroll and state, and is not built again until it is shown. The branch's own `Outlet`,
+  in the slot, reads that `RunScope` and registers under the branch's run, not under the branched
+  run (`a_branch_outlet_registers_under_its_branch_run`), and its pages enter `pages` as entries of
+  that run, parked or not; none of a slot not shown is current. A parked run is never on the flat
+  stack, so Back never reaches it, and its handle answers `NotCurrent` (§2). The entries a
+  `recheck` cuts from a parked run take their pages with them at once, without an exit transition.
+  A `PopScope` in a slot's shell is asked and told of the pops of its branch alone, though its page
+  is the one around `Branches` (`a_scope_of_a_shell_answers_for_its_own_branch`).
+- **A branch whose prefix has parameters** may hold two runs on the stack, `/user/7` under
+  `/user/3`. Each has its slot, the upper one shown. No page stands for the upper one, so a pop of
+  its last entry is the Router's own: it asks the pages in the slot and the scopes in the slot's
+  shell, takes the entry off the stack
+  and completes its result (`a_pop_goes_back_to_the_shell_below_in_the_branch`).
 - **Restoration carries the parked runs as untrusted input.**
 
 ```rust
