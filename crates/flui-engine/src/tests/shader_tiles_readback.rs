@@ -151,7 +151,7 @@ fn a_program_reads_the_box_of_the_contour_at_every_scale() {
             let (work, drawn) = draw(&paint.clone().with_shader(uv_program()));
             assert_eq!(work.multisample_passes, 0, "{what}: {work:?}");
             let span = |at: usize, low: f32, high: f32| {
-                let place = (at as f32 + 0.5) / scale as f32;
+                let place = (at as f32 + 0.5) / scale;
                 ((place - low) / (high - low)).clamp(0.0, 1.0)
             };
             let side = SIZE as usize;
