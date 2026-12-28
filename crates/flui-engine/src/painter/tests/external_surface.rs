@@ -547,6 +547,46 @@ fn a_failed_frame_lets_its_surface_go() {
     assert_eq!(*ends.lock(), [SurfaceEnd::Sampled]);
 }
 
+/// A turned frame of video has the sides an image has: each pixel of them is covered by the
+/// distance of its middle from the side, and shows the colour of the frame's edge.
+///
+/// Red-check: read the planes of `texture_yuv.wgsl` at `in.uv` in place of `at`, and the crop shows
+/// the black beside it.
+#[test]
+fn a_turned_surface_has_smooth_sides() {
+    let (device, queue) = test_device_and_queue();
+    let id = TextureId::new(44);
+    let (white, black) = ([235, 128, 128], [16, 128, 128]);
+    // The left half is white and the right one black: the crop holds the white alone.
+    let planes = nv12_planes(&device, &queue, [white, black, white, black]);
+    let access = nv12_access(BT709_LIMITED, &Ends::default());
+    let area = Rect::from_xywh(7.0, 9.0, 17.0, 14.0);
+    let turn = |painter: &mut FramePainter| painter.rotate(0.2);
+    let video = render_to_rgba(&device, &queue, SIZE, wgpu::Color::BLACK, |painter| {
+        let registry = painter.external_texture_registry_mut();
+        registry
+            .install(id, planes, &access)
+            .expect("planes that fit their surface");
+        turn(painter);
+        let crop = Rect::from_xywh(0.0, 0.0, 2.0, 4.0);
+        painter.draw_texture(id, area, Some(crop), FilterQuality::Low, 1.0);
+    });
+    let image = render_to_rgba(&device, &queue, SIZE, wgpu::Color::BLACK, |painter| {
+        turn(painter);
+        let image = flui_painting::paint::Image::from_rgba8(4, 4, vec![255; 64]);
+        painter.draw_image(&image, area, flui_painting::paint::BlendMode::SrcOver);
+    });
+    let mut partial = 0;
+    for (at, (video, image)) in video.iter().zip(&image).enumerate() {
+        partial += u32::from((40..215).contains(image));
+        assert!(
+            video.abs_diff(*image) <= 2,
+            "byte {at}: {video} of the video, {image} of the image"
+        );
+    }
+    assert!(partial > 60, "{partial} channels are covered in part");
+}
+
 /// Encodes nonlinear source R'G'B' in `[0.0, 1.0]` into 10-bit P010 `[Y, Cb, Cr]`
 /// codes (`0..=1023`, before the `<< 6` shift `p010_planes` applies).
 fn encode_p010_code10(color: YuvColor, [r, g, b]: [f32; 3]) -> [u16; 3] {

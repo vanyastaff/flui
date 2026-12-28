@@ -31,6 +31,8 @@ struct VertexOutput {
     // buffer for it: a device may allow only two per stage.
     @location(7) @interpolate(flat) headroom: f32,
     @location(8) clip_place: vec2<f32>,
+    // How far inside each side of the picture the pixel lies, in pixels: left, top, right, bottom.
+    @location(9) inside: vec4<f32>,
 }
 
 // Viewport uniform (for screen-space to clip-space conversion)
@@ -51,6 +53,37 @@ var texture_sampler: sampler;
 
 @group(1) @binding(1)
 var texture_view: texture_2d<f32>;
+
+// The sides of the quad that leave parts of pixels uncovered, a bit each from this one of its read
+// up (`SmoothSides::bits`). Such a side lies `SIDE_REACH` pixels inside the quad.
+const READ_SIDES_SHIFT: u32 = 16u;
+const SIDE_REACH: f32 = 1.0;
+
+// `VertexOutput::inside` of the corner `at` of an instance's quad. Far from a side that is not
+// smooth, the quad being all the picture has there.
+fn insideSides(instance: InstanceInput, at: vec2<f32>) -> vec4<f32> {
+    let x = instance.origin_and_x.zw;
+    let y = instance.axis_y;
+    // The left and the right side are `apart.x` pixels from each other, the others `apart.y`.
+    let apart = abs(x.x * y.y - x.y * y.x) / vec2<f32>(length(y), length(x));
+    let inside = vec4<f32>(at, 1.0 - at) * apart.xyxy - SIDE_REACH;
+    let sides = (vec4<u32>(instance.clip_and_read.y >> READ_SIDES_SHIFT) >> vec4<u32>(0u, 1u, 2u, 3u)) & vec4<u32>(1u);
+    return select(vec4<f32>(1.0), inside, sides != vec4<u32>(0u));
+}
+
+// The part of the pixel the picture covers: along each axis what is inside both of its sides, which
+// holds for a picture thinner than the pixel. Exactly 1 where no side is smooth.
+fn coveredBySides(in: VertexOutput) -> f32 {
+    let sides = clamp(in.inside + 0.5, vec4<f32>(0.0), vec4<f32>(1.0));
+    let along = max(sides.xy + sides.zw - 1.0, vec2<f32>(0.0));
+    return along.x * along.y;
+}
+
+// The part of the pixel the draw covers: the picture's and the clip's together.
+// `attachment_pos` is the pixel in the target the clip's mask lies over.
+fn imageCoverage(in: VertexOutput, attachment_pos: vec2<f32>) -> f32 {
+    return clipAlphaFromTable(attachment_pos, in.world_pos, in.clip_id, in.clip_place) * coveredBySides(in);
+}
 
 fn vertexStage(
     vertex: VertexInput,
@@ -90,11 +123,12 @@ fn vertexStage(
     out.near = instance.near;
     out.far = instance.far;
     out.headroom = viewport.headroom;
+    out.inside = insideSides(instance, vertex.position);
 
     return out;
 }
 
-// The clip's coverage folded into a tinted premultiplied colour, shared by every
+// The draw's coverage folded into a tinted premultiplied colour, shared by every
 // fragment entry over this vertex stage.
 //
 // The clip lookup discards a fragment it excludes outright, and nothing here
@@ -102,8 +136,8 @@ fn vertexStage(
 // replaces the destination (`Clear`, `Src`, `SrcIn`, ...) changes the pixels its
 // source left transparent. A second `discard` on the lookup's answer would also be an
 // internal error of FXC, which optimises a release build's shaders on Direct3D 12.
-fn fold_clip(source: vec4<f32>, in: VertexOutput) -> vec4<f32> {
-    return source * clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id, in.clip_place);
+fn fold_coverage(source: vec4<f32>, in: VertexOutput) -> vec4<f32> {
+    return source * imageCoverage(in, in.position.xy);
 }
 
 @vertex

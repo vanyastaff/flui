@@ -5,6 +5,7 @@ use flui_painting::paint::{Image, ImageRepeat};
 use flui_painting::{Alignment, BoxFit, Canvas, ImagePlacement};
 use flui_painting::{DrawOp, ImageRegionPlacement};
 
+use super::super::quad::SmoothSides;
 use super::{ImageTiling, TileAxis};
 use crate::record::state_stack::GpuStateStack;
 
@@ -47,6 +48,7 @@ fn quads(image: &Image, placed: ImageRegionPlacement) -> Option<Vec<Rect<f64>>> 
         dst: placed.dst,
         tile: placed.tile,
         repeat: placed.repeat,
+        smooth: SmoothSides::ALL,
     }
     .try_each(|quad, _source| {
         quads.push(quad.bounds);

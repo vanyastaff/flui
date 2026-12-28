@@ -47,6 +47,9 @@
   - [ADR-0551](ADR-0551-what-four-samples-cost-a-pass-is-admitted-whole-and-a-refusal-costs-it-its-samples.md)
     for §3's scratches only: a pass asks for its attachments and scratches at once, and a refused
     scratch is a downgrade, not a refused frame.
+  - [ADR-0558](ADR-0558-a-picture-between-pixels-covers-its-sides-in-its-own-draw.md)
+    for §6's rule for an image only: a picture between pixels covers its sides in its own draw, in a pass at
+    either count.
 - **Supersedes:** [ADR-0103](ADR-0103-portable-independent-primitive-coverage.md), its sentences
   on the SSAA tile only (SSAA `Plus` resolving an independent geometry plane, the tile skipped
   before admission, SSAA destinations carrying their backing textures); the portable isolation of
@@ -436,9 +439,8 @@ pass at either count. Their quads reach 1.5 device px past the shape
 (`fringe_device` in `shaders/rect_instanced.wgsl` and `shaders/rect_rounded_z.wgsl`), where the analytic
 coverage is already 0. Every sample of a pixel whose coverage is above 0 lies inside the quad, so
 the sample mask is full there and an edge is not smoothed twice. Alpha-to-coverage stays off: it
-would quantise analytic coverage to five levels. An image quad computes no edge coverage, so in a
-`Four` pass its rotated or fractional edge takes the sample mask's coverage, and in a `One` pass
-it stays as it is.
+would quantise analytic coverage to five levels. The sides of an image are covered the same way
+([ADR-0558](ADR-0558-a-picture-between-pixels-covers-its-sides-in-its-own-draw.md)).
 
 ### §7 What goes
 
@@ -554,8 +556,7 @@ it stays as it is.
   device width; a 0.25 px `Src` or `DstIn` stroke at 17° covers its width within 1/4 summed along
   32 px. Under a (1, 3) scale: a 0.5 px stroke (lengths 0.5 and 1.5, not thin) sums within 1/8 of
   1.5 horizontally and of 0.5 vertically; a 0.25 px stroke (lengths 0.25 and 0.75, thin) sums
-  within 1/8 of 0.5 horizontally and of 1/6 vertically, §5's own numbers. A rotated image quad in
-  a pass holding a path matches the oracle at its edge.
+  within 1/8 of 0.5 horizontally and of 1/6 vertically, §5's own numbers.
 - `every_blend_mode_covers_a_path_edge`, the 29 modes in the same module, each without a clip and
   under a rounded clip, on the device and on `HeadlessRenderer::without_dual_source_blending`
   (`headless.rs:143`): a path over a two-colour backdrop, its edge pixels matched to
@@ -569,7 +570,7 @@ it stays as it is.
   arm so a new kind fails to compile until it has a row, a frame draws one draw of that kind in
   the pass of a path and again with no path. Both present; the second reports
   `multisample_passes` 0; the analytic kinds' pixels, their edges included, equal between the two
-  within 1/255 (§6: not smoothed twice), and the image kinds' interiors do. A frame whose segment
+  within 1/255 (§6: not smoothed twice). A frame whose segment
   takes early-Z beside a segment holding a path presents too, its early-Z pass at `One`.
 - `a_frames_paths_draw_in_its_content_pass`: for each of the 14 Porter-Duff modes,
   `GpuWork::render_passes` of a frame of one large path and of 100 large fills and strokes among

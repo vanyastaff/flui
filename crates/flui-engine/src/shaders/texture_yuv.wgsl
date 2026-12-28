@@ -79,11 +79,12 @@ fn yuv_hlg_linear(encoded: vec3<f32>, lum_weights: vec3<f32>) -> vec3<f32> {
 fn sample_yuv(in: VertexOutput) -> vec4<f32> {
     // Both planes are sampled at the luma plane's coordinates: a normalized
     // coordinate names the same place in each, and the sampler's filter
-    // upsamples the chroma.
+    // upsamples the chroma. A pixel of a smooth side may lie past the frame, and reads its edge.
     let uv_dx = dpdx(in.uv);
     let uv_dy = dpdy(in.uv);
-    let luma = textureSampleGrad(texture_view, texture_sampler, in.uv, uv_dx, uv_dy).r;
-    let chroma = textureSampleGrad(chroma_view, texture_sampler, in.uv, uv_dx, uv_dy).rg;
+    let at = clamp(in.uv, in.near.xy, in.near.zw);
+    let luma = textureSampleGrad(texture_view, texture_sampler, at, uv_dx, uv_dy).r;
+    let chroma = textureSampleGrad(chroma_view, texture_sampler, at, uv_dx, uv_dy).rg;
     let sample = vec4<f32>(luma, chroma, 1.0);
     let nonlinear = clamp(
         vec3<f32>(
@@ -121,5 +122,5 @@ fn sample_yuv(in: VertexOutput) -> vec4<f32> {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    return fold_clip(sample_yuv(in), in);
+    return fold_coverage(sample_yuv(in), in);
 }

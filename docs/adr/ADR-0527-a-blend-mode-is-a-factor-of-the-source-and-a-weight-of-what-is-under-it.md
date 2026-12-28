@@ -15,6 +15,8 @@
   - [ADR-0115](ADR-0115-image-source-affine-paint-boundary.md) for the
     modes an image isolates and those the portable compositor mixes only.
 - **Revised:** 2026-12-24: §2 and §3 take in images and layers, whose shaders have the second source too.
+- **Superseded-by:** [ADR-0558](ADR-0558-a-picture-between-pixels-covers-its-sides-in-its-own-draw.md)
+  for §2's statement that an image's coverage is its clip's alone only.
 - **Related:** [ADR-0103](ADR-0103-portable-independent-primitive-coverage.md) (the portable compositor, which keeps coverage
   apart where a blend state cannot); [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) §6
   (a draw that reads what is under it widens the damage); [ADR-0481](ADR-0481-a-stroke-whose-blend-is-not-idempotent-tests-and-writes-a-monotonic-per-draw-depth-step-in-its-pass.md)
@@ -105,8 +107,8 @@ On a device with `wgpu::Features::DUAL_SOURCE_BLENDING` a pipeline's blend state
 
 which is `mix(d, factor * S + d * W, c)`. One such pipeline draws every mode of its factor (`BlendKey::Weighted`), and
 the draws carry the mode (`weighted_mode_number`): a path's batch in its clip uniform, a gradient in its instance flags, an
-image or a layer in its instance's read (`TexelRead::blended`). An image's edges are the sides of its quad and its coverage
-is its clip's alone, so it hands the blender its premultiplied colour as it is.
+image or a layer in its instance's read (`TexelRead::blended`). The coverage of an image is that of its sides
+([ADR-0558](ADR-0558-a-picture-between-pixels-covers-its-sides-in-its-own-draw.md)) and its clip, and it hands the blender its premultiplied colour as it is.
 
 The second source costs a pixel up to three times what one does (Confirmation), so a mode is drawn by it for a reason.
 `SourceFactor::of(mode)`, exhaustive over `BlendMode`, says which of the modes of §1 are:

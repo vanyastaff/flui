@@ -3,7 +3,7 @@
 use flui_foundation::geometry::{Matrix4, Rect};
 use flui_painting::paint::{Image, ImageRepeat};
 
-use super::{ImageQuad, source_uv, valid_rect};
+use super::{ImageQuad, SmoothSides, source_uv, valid_rect};
 use crate::record::state_stack::GpuStateStack;
 
 /// The quads that draw `src` of an image over `dst`.
@@ -19,6 +19,8 @@ pub(super) struct ImageTiling<'a> {
     /// where it is not stated.
     pub(super) tile: Option<Rect<f64>>,
     pub(super) repeat: ImageRepeat,
+    /// The sides of the picture drawn smoothly where they lie between pixels.
+    pub(super) smooth: SmoothSides,
 }
 
 impl ImageTiling<'_> {
@@ -31,7 +33,7 @@ impl ImageTiling<'_> {
     ) -> Option<()> {
         let Self { src, dst, .. } = *self;
         if self.repeat == ImageRepeat::NoRepeat {
-            let quad = self.quad(dst)?;
+            let quad = self.quad(dst, SmoothSides::ALL)?;
             self.holds(src).then_some(())?;
             return draw(&quad, src).then_some(());
         }
@@ -55,6 +57,8 @@ impl ImageTiling<'_> {
             fitted.height(),
             self.repeat != ImageRepeat::RepeatX,
         )?;
+        let ([left, right], [top, bottom]) = (columns.outline(dst.left()), rows.outline(dst.top()));
+        let picture = Rect::from_ltrb(left, top, right, bottom);
         for row in rows {
             let (top, bottom) = row.ok()?;
             for column in columns.clone() {
@@ -72,8 +76,9 @@ impl ImageTiling<'_> {
                 // The edge of the destination may leave a sliver of a repeat too thin to draw. It is
                 // left out where the whole repeat would have drawn.
                 let is_cut = shown != whole;
-                let Some(quad) = self.quad(shown) else {
-                    if is_cut && self.quad(whole).is_some() {
+                let outline = SmoothSides::on_outline(shown, picture);
+                let Some(quad) = self.quad(shown, outline) else {
+                    if is_cut && self.quad(whole, outline).is_some() {
                         continue;
                     }
                     return None;
@@ -91,8 +96,14 @@ impl ImageTiling<'_> {
         Some(())
     }
 
-    fn quad(&self, dst: Rect<f64>) -> Option<ImageQuad> {
-        ImageQuad::try_new(self.matrix, dst, self.state.fit_edges(dst))
+    /// The quad of `dst`, of whose sides those in `outline` end the picture.
+    fn quad(&self, dst: Rect<f64>, outline: SmoothSides) -> Option<ImageQuad> {
+        ImageQuad::try_new(
+            self.matrix,
+            dst,
+            self.state.fit_edges(dst),
+            self.smooth.and(outline),
+        )
     }
 
     /// Whether `src` lies in the image and has an area.
@@ -169,6 +180,16 @@ impl TileAxis {
     /// Where repeat `number` starts.
     fn edge(&self, number: f64) -> f64 {
         self.origin + number * self.step
+    }
+
+    /// Where the picture starts and ends in a destination that starts at `start`: with it along an
+    /// axis that repeats, and with the one repeat, which may stop short of it, along another.
+    fn outline(&self, start: f64) -> [f64; 2] {
+        if self.repeat {
+            [start, self.end]
+        } else {
+            [start.max(self.edge(0.0)), self.end.min(self.edge(1.0))]
+        }
     }
 }
 
