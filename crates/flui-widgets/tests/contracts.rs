@@ -2607,6 +2607,10 @@ fn motion_tracks() {
                 crate::motion_tracks::a_clip_opens_with_no_frame_of_the_tree,
             ),
             (
+                "motion_tracks::a_container_changes_its_colour_with_no_frame_of_the_tree",
+                crate::motion_tracks::a_container_changes_its_colour_with_no_frame_of_the_tree,
+            ),
+            (
                 "motion_tracks::a_run_that_does_not_move_with_the_clock_states_no_track",
                 crate::motion_tracks::a_run_that_does_not_move_with_the_clock_states_no_track,
             ),

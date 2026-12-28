@@ -10,11 +10,11 @@ use flui_foundation::geometry::{Corners, Edges, Matrix4, Offset, Point, Rect, Si
 use flui_foundation::testing::heap::HeapCounts;
 use flui_layer::{
     BackdropFilterLayer, BackdropGroupKey, BlurTrack, BoundaryContent, Bounds, ClipMotion,
-    ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ClipTrack, CubicBezier, CubicBezierTrack,
-    DamageRect, DamageRegion, Effect, FollowerLayer, FullReason, ImageFilterLayer, Layer,
-    LayerLink, LeaderLayer, MotionTrack, OpacityLayer, RedrawScratch, Region, SceneNodeId,
-    SceneOwner, SceneVersion, Spring, SpringTrack, SubtreeBounds, TrackSample, TrackTime,
-    TransformLayer, TransformTrack,
+    ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ClipTrack, ColorFilterLayer, ColorTrack,
+    CubicBezier, CubicBezierTrack, DamageRect, DamageRegion, Effect, FollowerLayer, FullReason,
+    ImageFilterLayer, Layer, LayerLink, LeaderLayer, MotionTrack, OpacityLayer, RedrawScratch,
+    Region, SceneNodeId, SceneOwner, SceneVersion, Spring, SpringTrack, SubtreeBounds, TrackSample,
+    TrackTime, TransformLayer, TransformTrack,
 };
 use flui_painting::paint::{
     BlendMode, Clip, FilterLength, ImageFilter, ImageSampling, ImageTransform,
@@ -414,6 +414,34 @@ pub(crate) fn a_fade_and_a_clipped_slide_damage_what_they_show() {
     );
     assert_eq!(
         tick(&sharpening, after(100), after(200)),
+        DamageRegion::Unchanged
+    );
+
+    let still = linear(1.0, 1.0);
+    let lightening = scene(|content, version| {
+        let light = ColorTrack::new([
+            linear(0.2, 0.8),
+            still.clone(),
+            still.clone(),
+            still.clone(),
+        ]);
+        content.push_effect(
+            Effect::from(ColorFilterLayer::tint(light)),
+            RenderId::new(1),
+            0,
+        );
+        content.chunk(chunk(2, version, Rect::from_xywh(40.0, 30.0, 20.0, 10.0)));
+        content.pop_effect();
+        content.chunk(chunk(3, version, Rect::from_xywh(0.0, 0.0, 200.0, 100.0)));
+    });
+    assert_eq!(lightening.current().tracks_settle_at(), Some(after(100)));
+    assert_eq!(
+        tick(&lightening, START, after(50)),
+        region(&[covering(40.0, 30.0, 60.0, 40.0)]),
+        "the ink that takes the colour alone"
+    );
+    assert_eq!(
+        tick(&lightening, after(100), after(200)),
         DamageRegion::Unchanged
     );
 

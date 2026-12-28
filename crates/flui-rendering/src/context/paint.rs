@@ -50,7 +50,7 @@ use std::ops::Range;
 
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_foundation::{Arity, Optional, Single, Variable};
-use flui_layer::{FollowerLayer, LayerFilter, LayerLink};
+use flui_layer::{ColorTrack, FollowerLayer, LayerFilter, LayerLink};
 use flui_painting::paint::{BlendMode, Clip, Shader};
 use flui_painting::{Canvas, DamageExtent, DisplayList, MeasuringCanvas, RecordingCanvas};
 
@@ -181,6 +181,8 @@ pub enum FragmentScope {
         /// The mask rect in node-local coordinates.
         bounds: Rect<f64>,
     },
+    /// Gives everything drawn inside the colour of a track, in place of its own (ADR-0439 §2).
+    Tint(ColorTrack),
     /// Backdrop filter (`RenderBackdropFilter`) — samples and filters
     /// whatever was already painted behind this scope before the scope's
     /// own content (the child) is painted on top.
@@ -889,6 +891,15 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         let bounds = Rect::from_origin_size(Point::ZERO, self.size);
         self.rec
             .push_scope(FragmentScope::AnnotatedRegion { value, bounds });
+        f(self);
+        self.rec.pop_scope();
+    }
+
+    /// Gives everything recorded inside `f` the colour `track` has at each time, and leaves it its
+    /// own coverage: a fill drawn in opaque white shows the colour, stated once and drawn by the
+    /// raster side at each tick (ADR-0439 §2).
+    pub fn with_tint(&mut self, track: ColorTrack, f: impl FnOnce(&mut Self)) {
+        self.rec.push_scope(FragmentScope::Tint(track));
         f(self);
         self.rec.pop_scope();
     }

@@ -128,9 +128,9 @@ pub use texture_registry::{
     TextureIdsExhaustedError, TextureRegistration, TextureRegistry, TextureUpdates,
 };
 pub use track::{
-    BlurTrack, ClipMotion, ClipTrack, CubicBezier, CubicBezierTrack, MotionTrack, Spring,
-    SpringTrack, TrackCadence, TrackError, TrackSample, TrackSettled, TrackTicks, TrackTime,
-    TransformTrack, inset_shape,
+    BlurTrack, ClipMotion, ClipTrack, ColorTrack, CubicBezier, CubicBezierTrack, MotionTrack,
+    Spring, SpringTrack, TrackCadence, TrackError, TrackSample, TrackSettled, TrackTicks,
+    TrackTime, TransformTrack, inset_shape,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use tree::{

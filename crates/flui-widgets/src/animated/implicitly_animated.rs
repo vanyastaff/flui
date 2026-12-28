@@ -6,7 +6,8 @@ use std::time::Duration;
 use flui_animation::__runtime::{Turn, Underway, take_turn, underway};
 use flui_animation::Curve;
 use flui_animation::{
-    Animatable, AnimatedValue, AnimatedValueView, MotionSpec, MotionValue, SpringDescription, Tween,
+    Animatable, AnimatedValue, AnimatedValueView, MotionSpec, MotionValue, SpringDescription,
+    Tween, Vsync,
 };
 use flui_foundation::geometry::Matrix4;
 use flui_view::prelude::LifecycleContext;
@@ -96,7 +97,12 @@ impl<T: MotionValue + 'static> ImplicitMotion<T> {
     /// Follow the ambient clock: call from `init_state` and
     /// `did_change_dependencies`.
     pub(crate) fn bind(&mut self, ctx: &dyn LifecycleContext) {
-        if let Err(error) = self.owner.rebind(VsyncScope::maybe_of(ctx).as_ref()) {
+        self.bind_to(VsyncScope::maybe_of(ctx).as_ref());
+    }
+
+    /// Follow `vsync`, the ambient clock of the widget.
+    pub(crate) fn bind_to(&mut self, vsync: Option<&Vsync>) {
+        if let Err(error) = self.owner.rebind(vsync) {
             tracing::error!(%error, label = self.label, "implicit animation has no clock");
         }
     }

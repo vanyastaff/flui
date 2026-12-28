@@ -959,6 +959,14 @@ pub(crate) struct GlyphInstance {
 }
 
 impl GlyphInstance {
+    /// Whether the glyph is coverage drawn in the instance's one colour: neither the texels of a
+    /// colour image nor a gradient.
+    pub(crate) fn is_in_its_own_colour(&self) -> bool {
+        let lane = self.atlas[2];
+        !GlyphPage::lane_is_gradient(lane)
+            && GlyphPage::from_lane(lane).is_some_and(|page| page.kind != GlyphPageKind::Color)
+    }
+
     /// A glyph quad covering `dst_rect` in device pixels, sampled from a
     /// mask or colour `page` at texel `(u, v)`.
     #[must_use]

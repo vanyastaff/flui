@@ -10,10 +10,11 @@ use flui_animation::{
 };
 use flui_foundation::geometry::{Corners, Edges};
 use flui_layer::{
-    ClipMotion, CubicBezier, CubicBezierTrack, MotionTrack, Spring, SpringTrack, TrackError,
-    TrackSample, TrackTime,
+    ClipMotion, ColorTrack, CubicBezier, CubicBezierTrack, MotionTrack, Spring, SpringTrack,
+    TrackError, TrackSample, TrackTime,
 };
 use flui_objects::{InsetClip, TranslationFraction};
+use flui_painting::styling::Color;
 use flui_scheduler::ClockSource;
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::LifecycleContext;
@@ -87,9 +88,27 @@ impl TrackedValue for InsetClip {
     }
 }
 
+impl TrackedValue for Color {
+    type Track = ColorTrack;
+
+    /// The vector of a colour is what a [`ColorTrack`] takes: premultiplied Oklab.
+    fn lay(
+        mut lay: impl FnMut(usize) -> Result<MotionTrack, TrackError>,
+    ) -> Result<Self::Track, TrackError> {
+        Ok(ColorTrack::new([lay(0)?, lay(1)?, lay(2)?, lay(3)?]))
+    }
+
+    fn read(track: &Self::Track, mut each: impl FnMut(usize, &MotionTrack)) {
+        for (component, track) in track.components().iter().enumerate() {
+            each(component, track);
+        }
+    }
+}
+
 /// The owner of one implicitly animated value, for a widget over
 /// `RenderAnimatedTransform`, `RenderAnimatedOpacity`, `RenderAnimatedBlur`,
-/// `RenderAnimatedBackdropBlur` or `RenderAnimatedClip`.
+/// `RenderAnimatedBackdropBlur` or `RenderAnimatedClip`, and for the colour of a
+/// `RenderContainer`.
 ///
 /// A new target is stated as a track, with the animation held at that target, when its motion
 /// has a closed form the raster side evaluates (a spring, a [`Cubic`](flui_animation::Cubic)
@@ -160,9 +179,15 @@ impl<T: TrackedValue> TrackedMotion<T> {
         motion: &MotionSpec,
         ctx: &dyn LifecycleContext,
     ) -> Self {
+        let animation = ImplicitMotion::new(label, initial, fallback, motion);
+        Self::over(animation, clock_of(ctx))
+    }
+
+    /// `animation`, whose runs may be stated on `clock` ([`clock_of`]).
+    pub(crate) fn over(animation: ImplicitMotion<T>, clock: Option<ClockSource>) -> Self {
         Self {
-            animation: ImplicitMotion::new(label, initial, fallback, motion),
-            clock: ctx.timer().map(|timer| timer.clock().clone()),
+            animation,
+            clock,
             vsync: None,
             run: None,
         }
@@ -170,8 +195,13 @@ impl<T: TrackedValue> TrackedMotion<T> {
 
     /// Follow the ambient clock: call from `init_state` and `did_change_dependencies`.
     pub(crate) fn bind(&mut self, ctx: &dyn LifecycleContext) {
-        self.animation.bind(ctx);
-        self.vsync = VsyncScope::maybe_of(ctx);
+        self.bind_to(VsyncScope::maybe_of(ctx));
+    }
+
+    /// Follow `vsync`, the ambient clock of the widget.
+    pub(crate) fn bind_to(&mut self, vsync: Option<Vsync>) {
+        self.animation.bind_to(vsync.as_ref());
+        self.vsync = vsync;
     }
 
     /// The value shown now.
@@ -287,6 +317,12 @@ impl<T: TrackedValue> TrackedMotion<T> {
             }
         }
     }
+}
+
+/// The UI runtime's clock, whose epoch a track's times count from; `None` in a tree bound to no
+/// runtime.
+pub(crate) fn clock_of(ctx: &dyn LifecycleContext) -> Option<ClockSource> {
+    ctx.timer().map(|timer| timer.clock().clone())
 }
 
 /// A motion the raster side evaluates.

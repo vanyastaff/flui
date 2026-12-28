@@ -404,6 +404,7 @@ impl FramePainter {
                 self.segment_pool.park_segment(replaced);
                 self.draw_order = saved_draw_order;
 
+                let clip_bounds = self.clip_bounds();
                 if composite_bounds.width() <= 0.0 || composite_bounds.height() <= 0.0 {
                     self.segment_pool.recycle_draw_items(offscreen_items);
                     self.segment_pool.park_segment(offscreen_final_segment);
@@ -419,6 +420,7 @@ impl FramePainter {
                         composite_clip: composite_clip.as_ref(),
                         offscreen_items: &offscreen_items,
                         composite_bounds,
+                        clip_bounds,
                         parent_scissor: self.state.current_scissor(),
                     },
                 ) {

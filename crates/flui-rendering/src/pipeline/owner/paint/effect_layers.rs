@@ -4,8 +4,8 @@
 use flui_foundation::geometry::{Matrix4, Offset};
 use flui_layer::{
     AnnotatedRegionLayer, BackdropFilterLayer, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
-    ClipSuperellipseLayer, Effect, EntryIndex, LeaderLayer, MeshSurfaceLayer, OpacityLayer,
-    PopupLayer, ShaderMaskLayer, TransformLayer,
+    ClipSuperellipseLayer, ColorFilterLayer, Effect, EntryIndex, LeaderLayer, MeshSurfaceLayer,
+    OpacityLayer, PopupLayer, ShaderMaskLayer, TransformLayer,
 };
 use smallvec::SmallVec;
 
@@ -137,6 +137,7 @@ pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
             Effect::from(OpacityLayer::group(opacity.composite(), Offset::ZERO))
         }
         FragmentScope::Clip(clip) => clip_layer(clip, origin),
+        FragmentScope::Tint(track) => Effect::from(ColorFilterLayer::tint(track)),
         FragmentScope::ShaderMask {
             shader,
             blend_mode,

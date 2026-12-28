@@ -4,16 +4,18 @@ use std::rc::Rc;
 
 use flui_animation::{Animation, MotionSpec, MotionUpdate, MotionValue, Vsync, VsyncUpdate};
 use flui_foundation::geometry::{EdgeInsets, Matrix4};
-use flui_foundation::{ChangeNotifier, CreationSite};
+use flui_foundation::{ChangeNotifier, CreationSite, Subscription};
 use flui_painting::Alignment;
 use flui_painting::styling::Color;
 use flui_rendering::traits::Motion;
+use flui_scheduler::ClockSource;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{Child, IntoView, ViewState};
 
-use crate::animated::implicitly_animated::{MotionBuilder, TransformTween};
+use crate::animated::implicitly_animated::{ImplicitMotion, MotionBuilder, TransformTween};
 use crate::animated::logical_length::LogicalLength;
-use crate::animated::property_motion::PropertyMotion;
+use crate::animated::property_motion::{PropertyMotion, relay_to};
+use crate::animated::tracked_motion::{TrackedMotion, clock_of};
 use crate::{AnimatedBuilder, Container};
 use flui_view::environment::VsyncScope;
 
@@ -29,7 +31,10 @@ use flui_view::environment::VsyncScope;
 /// its progress has separate motion. Non-finite initial properties are omitted,
 /// and non-finite updates preserve all previously admitted property targets.
 ///
-/// Driven by a binding under a [`VsyncScope`].
+/// Driven by a binding under a [`VsyncScope`]. Under a [`spring`](MotionBuilder::spring), a cubic
+/// curve (the default) or a linear one the colour is stated once as a motion track that the raster
+/// side draws with no frame from this tree, as [`AnimatedSlide`](crate::AnimatedSlide) says; a
+/// refresh then repaints the background and nothing beside it.
 #[derive(Clone, StatefulView)]
 pub struct AnimatedContainer {
     alignment: Option<Alignment>,
@@ -146,12 +151,44 @@ impl std::fmt::Debug for AnimatedContainer {
     }
 }
 
+/// The motion of the background, stated as a track where the raster side can draw it. A run of the
+/// animation in its place rebuilds the container.
+#[derive(Debug)]
+struct MovingColor {
+    motion: TrackedMotion<Color>,
+    /// Held for its drop.
+    _relay: Subscription,
+}
+
+impl MovingColor {
+    /// At rest at `color`.
+    fn at(
+        color: Color,
+        motion: &MotionSpec,
+        clock: Option<ClockSource>,
+        vsync: Option<Vsync>,
+        notifications: &Rc<ChangeNotifier>,
+    ) -> Self {
+        let animation =
+            ImplicitMotion::new("AnimatedContainer.color", color, Color::TRANSPARENT, motion);
+        let mut motion = TrackedMotion::over(animation, clock);
+        motion.bind_to(vsync);
+        let relay = relay_to(notifications, &motion.stream());
+        Self {
+            motion,
+            _relay: relay,
+        }
+    }
+}
+
 /// State for [`AnimatedContainer`] — owns independent property trajectories.
 #[derive(Debug)]
 pub struct AnimatedContainerState {
     alignment: PropertyMotion<Alignment>,
     padding: PropertyMotion<EdgeInsets>,
-    color: PropertyMotion<Color>,
+    color: Option<MovingColor>,
+    /// The clock a run of the colour is stated on, for one that appears later.
+    clock: Option<ClockSource>,
     width: PropertyMotion<LogicalLength>,
     height: PropertyMotion<LogicalLength>,
     margin: PropertyMotion<EdgeInsets>,
@@ -165,8 +202,9 @@ pub struct AnimatedContainerState {
 impl StatefulView for AnimatedContainer {
     type State = AnimatedContainerState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         let notifications = Rc::new(ChangeNotifier::new());
+        let clock = clock_of(ctx);
         let transform = self.transform.filter(|m| m.m.iter().all(|v| v.is_finite()));
         let transform_progress = PropertyMotion::try_new(
             "AnimatedContainer.transform",
@@ -193,14 +231,10 @@ impl StatefulView for AnimatedContainer {
                 None,
             )
             .expect("BUG: initial padding was made finite"),
-            color: PropertyMotion::try_new(
-                "AnimatedContainer.color",
-                self.color,
-                self.motion.clone(),
-                &notifications,
-                None,
-            )
-            .expect("BUG: color components are finite"),
+            color: (self.color).map(|color| {
+                MovingColor::at(color, &self.motion, clock.clone(), None, &notifications)
+            }),
+            clock,
             width: PropertyMotion::try_new(
                 "AnimatedContainer.width",
                 self.width.filter(finite).map(LogicalLength),
@@ -240,7 +274,6 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
         if let Err(error) = VsyncUpdate::run(|update| {
             self.alignment.stage_binding(update, self.vsync.as_ref());
             self.padding.stage_binding(update, self.vsync.as_ref());
-            self.color.stage_binding(update, self.vsync.as_ref());
             self.width.stage_binding(update, self.vsync.as_ref());
             self.height.stage_binding(update, self.vsync.as_ref());
             self.margin.stage_binding(update, self.vsync.as_ref());
@@ -248,6 +281,9 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                 .stage_binding(update, self.vsync.as_ref());
         }) {
             tracing::error!(%error, "container animation has no clock");
+        }
+        if let Some(color) = &mut self.color {
+            color.motion.bind_to(self.vsync.clone());
         }
     }
 
@@ -259,7 +295,8 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
         let progress = self.transform_progress.animation();
         let alignment = self.alignment.animation();
         let padding = self.padding.animation();
-        let color = self.color.animation();
+        let color =
+            (self.color.as_ref()).map(|color| (color.motion.stream(), color.motion.track()));
         let width = self.width.animation();
         let height = self.height.animation();
         let margin = self.margin.animation();
@@ -276,8 +313,8 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
             if let Some(value) = &padding {
                 container = container.padding(value.value().clamp_non_negative());
             }
-            if let Some(value) = &color {
-                container = container.color(value.value());
+            if let Some((value, track)) = &color {
+                container = container.color(value.value()).color_track(track.clone());
             }
             if let Some(value) = &width {
                 container = container.width(non_negative(value.value().0));
@@ -336,13 +373,6 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                     &self.notifications,
                     self.vsync.as_ref(),
                 )?;
-                self.color.stage(
-                    update,
-                    new_view.color,
-                    new_view.motion.clone(),
-                    &self.notifications,
-                    self.vsync.as_ref(),
-                )?;
                 self.width.stage(
                     update,
                     new_view.width.map(LogicalLength),
@@ -381,6 +411,27 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
         );
         if let Err(error) = result {
             tracing::warn!(%error, "container motion refused; retaining its admitted properties");
+            return;
+        }
+        match (&mut self.color, new_view.color) {
+            (Some(color), Some(target)) => {
+                color.motion.retarget(target, &new_view.motion);
+            }
+            // An appearing colour has no value to come from.
+            (color @ None, Some(target)) => {
+                *color = Some(MovingColor::at(
+                    target,
+                    &new_view.motion,
+                    self.clock.clone(),
+                    self.vsync.clone(),
+                    &self.notifications,
+                ));
+            }
+            (color, None) => {
+                if let Some(mut gone) = color.take() {
+                    gone.motion.dispose();
+                }
+            }
         }
     }
 
@@ -388,7 +439,6 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
         MotionUpdate::run(|update| {
             self.alignment.stage_disposal(update);
             self.padding.stage_disposal(update);
-            self.color.stage_disposal(update);
             self.width.stage_disposal(update);
             self.height.stage_disposal(update);
             self.margin.stage_disposal(update);
@@ -396,6 +446,9 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
             Ok(())
         })
         .expect("BUG: retiring motion owners has no preparation refusal");
+        if let Some(color) = &mut self.color {
+            color.motion.dispose();
+        }
     }
 }
 

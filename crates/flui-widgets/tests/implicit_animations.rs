@@ -348,6 +348,7 @@ pub(crate) fn container_retarget_preserves_the_laid_out_size_velocity() {
     }
 }
 
+/// The animation is seen through curves no track can state: a track's run records its rest.
 pub(crate) fn container_color_retarget_preserves_painted_alpha_progress() {
     let alpha = |t: &mut Tester| {
         t.frame()
@@ -366,8 +367,11 @@ pub(crate) fn container_color_retarget_preserves_painted_alpha_progress() {
             loose(200.0),
         )
     };
-    let mut t = Tester::mount(tree(Color::TRANSPARENT, SharedCurve::new(curves::LINEAR)));
-    t.replace_root(tree(Color::WHITE, SharedCurve::new(curves::LINEAR)));
+    let mut t = Tester::mount(tree(
+        Color::TRANSPARENT,
+        SharedCurve::new(Untold(curves::LINEAR)),
+    ));
+    t.replace_root(tree(Color::WHITE, SharedCurve::new(Untold(curves::LINEAR))));
     t.pump_for(Duration::from_millis(1));
     for (delta, progress) in [(30, 0.03_f64), (10, 0.04)] {
         t.pump_for(Duration::from_millis(delta));
@@ -388,7 +392,10 @@ pub(crate) fn container_color_retarget_preserves_painted_alpha_progress() {
         arriving >= 3.0 / 255.0,
         "painted alpha must be moving: {arriving}"
     );
-    t.replace_root(tree(Color::BLACK, SharedCurve::new(curves::EASE_IN)));
+    t.replace_root(tree(
+        Color::BLACK,
+        SharedCurve::new(Untold(curves::EASE_IN)),
+    ));
     assert_eq!(alpha(&mut t), seam);
     t.pump_for(h);
     let departing = alpha(&mut t) - seam;

@@ -44,7 +44,7 @@ const STEPS: i32 = 2;
 
 type Pixels = Vec<[u8; 4]>;
 
-fn roboto() -> FontCollection {
+pub(super) fn roboto() -> FontCollection {
     let fonts = FontCollection::new();
     fonts
         .register_font(include_bytes!(
