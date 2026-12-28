@@ -2327,7 +2327,8 @@ pub(crate) mod text_store {
 
         let controller = TextEditingController::with_text("ab");
         let heard = Rc::new(RefCell::new(Vec::new()));
-        let window: Rc<RefCell<Option<(Harness, Rc<FocusNode>)>>> = Rc::default();
+        type Open = (Harness, Rc<FocusNode>);
+        let window: Rc<RefCell<Option<Open>>> = Rc::default();
         let (log, closing) = (Rc::clone(&heard), Rc::clone(&window));
         let (harness, focus_node) = focused_with(&controller, move |text| {
             log.borrow_mut().push(text.to_owned());
