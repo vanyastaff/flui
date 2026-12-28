@@ -500,7 +500,7 @@ fn a_refused_rect_draws_its_edges_at_one_sample() {
     );
 }
 
-/// A rect whose attachment the ledger takes and whose scratch it refuses
+/// A rect whose attachment fits the ledger without its scratch takes neither, and
 /// draws its edges aliased, not the frame an error.
 #[test]
 fn a_refused_scratch_draws_its_edges_at_one_sample() {
@@ -522,7 +522,7 @@ fn a_refused_scratch_draws_its_edges_at_one_sample() {
             &Paint::fill(Color::BLUE).with_shared_edges(true),
         );
     });
-    assert_eq!(work.texture_creations, 1, "precondition: the attachment");
+    assert_eq!(work.texture_creations, 0, "the attachment is not made");
     assert_eq!(work.sample_downgrades, 1);
     assert_eq!(work.multisample_passes, 0);
     assert_eq!(

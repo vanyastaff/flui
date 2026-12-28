@@ -30,8 +30,7 @@
   - [ADR-0482](ADR-0482-a-four-sample-pass-is-bounded-to-the-rects-that-hold-its-edges-where-they-cost-less-than-its-target.md)
     for the area a `Four` pass covers only: the rejection of option 10, and §3's attachment of the
     target's size (of the damage rect's in a partial frame). A pass draws at four samples over up to
-    four rects that hold its edges where they cost less, and a rect whose scratch the ledger refuses
-    is a downgrade, not a refused frame.
+    four rects that hold its edges where they cost less.
   - [ADR-0512](ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)
     for the fills its §4 draws as tiles only, a solid anti-aliased fill in an absorbing mode
     that the tiles do not refuse: such a fill is tiles of its contour covered by area in a pass
@@ -45,6 +44,9 @@
     for §4's close of a segment after a tessellated draw of another mode than `SrcOver` only, and for
     `Screen` and `Multiply`, which it draws in the pass of their neighbours where §4 counts them among the
     advanced modes: two draws that may be isolated are kept apart as batches, and a segment goes on.
+  - [ADR-0551](ADR-0551-what-four-samples-cost-a-pass-is-admitted-whole-and-a-refusal-costs-it-its-samples.md)
+    for §3's scratches only: a pass asks for its attachments and scratches at once, and a refused
+    scratch is a downgrade, not a refused frame.
 - **Supersedes:** [ADR-0103](ADR-0103-portable-independent-primitive-coverage.md), its sentences
   on the SSAA tile only (SSAA `Plus` resolving an independent geometry plane, the tile skipped
   before admission, SSAA destinations carrying their backing textures); the portable isolation of

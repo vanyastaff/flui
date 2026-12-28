@@ -910,9 +910,8 @@ fn a_granted_early_z_depth_refuses_no_later_pass() {
 }
 
 /// A loading pass whose attachment the ledger refuses draws at one sample
-/// before its seed scratch is admitted, so a limit that cannot hold the
-/// scratch does not refuse the frame: the scratch is admitted only once the
-/// attachment is granted.
+/// and takes no seed scratch: the two are admitted together, so a limit that
+/// holds neither costs the pass its samples and the frame nothing else.
 #[test]
 fn a_refused_attachment_reserves_no_seed_scratch() {
     let Some(mut opener) = opener("a refused attachment that loads") else {
@@ -1415,11 +1414,11 @@ fn the_seed_scratch_is_reserved_once_per_scratch_the_pool_creates() {
     assert_eq!(work.sample_downgrades, 0);
 }
 
-/// A hard limit that grants the attachment and refuses the seed scratch
-/// refuses the frame, as every other admitted resource does, rather than
-/// drawing its paths at one sample.
+/// A hard limit that holds a pass's attachment and not the seed scratch beside
+/// it refuses the pass its four samples and takes neither: the path is drawn at
+/// one sample, and the frame is not lost.
 #[test]
-fn a_refused_seed_scratch_refuses_the_frame() {
+fn a_refused_seed_scratch_draws_the_pass_at_one_sample() {
     let Some((device, queue)) =
         crate::tests::support::try_test_device_and_queue("a refused seed scratch")
     else {
@@ -1431,27 +1430,54 @@ fn a_refused_seed_scratch_refuses_the_frame() {
     let side = 1024;
     let mut painter = painter_with_budget(&device, &queue, 18 * MIB / 4, side);
     draw_whole(&mut painter);
-    let (texture, _view) = crate::tests::support::create_sampleable_target(
+    let (texture, view) = crate::tests::support::create_sampleable_target(
         &device,
         "refused seed",
         side,
         side,
         FORMAT,
     );
+    crate::tests::support::clear_target(&device, &queue, &view, wgpu::Color::WHITE);
     let (result, work) = render(&mut painter, &texture, wgpu::LoadOp::Load, |painter| {
         wedge_at(painter, 8.0, Color::BLUE);
     });
+    result.expect("the pass draws at one sample");
+    assert_eq!((work.multisample_passes, work.sample_downgrades), (0, 1));
+    assert_eq!(work.texture_creations, 0, "the attachment is not made");
+    let pixels = crate::tests::support::readback_pixels(&device, &queue, &texture, side, side);
     assert!(
-        matches!(
-            result,
-            Err(crate::error::Error::PreparedResourceLimit {
-                resource: "multisample seed scratch bytes",
-                ..
-            })
-        ),
-        "the frame is refused: {result:?}"
+        pixels.contains(&[0, 0, 255, 255]),
+        "the path is not drawn over the image it loads"
     );
-    assert_eq!(work.sample_downgrades, 0, "the refusal is no downgrade");
+    assert_eq!(pixels.last(), Some(&[255; 4]), "the loaded image is lost");
+}
+
+/// A device whose prepared objects are spent refuses a loading pass its four
+/// samples, not the frame its pass.
+#[test]
+fn a_pass_with_no_objects_for_its_scratch_draws_at_one_sample() {
+    use crate::device::domain::{MAX_PREPARED_OBJECTS, PreparedCost};
+
+    let Some(mut opener) = opener("a scratch past the device's objects") else {
+        return;
+    };
+    let (texture, view) = crate::tests::support::create_sampleable_target(
+        &opener.device,
+        "a loading target",
+        SIZE,
+        SIZE,
+        FORMAT,
+    );
+    opener
+        .resources
+        .reserve_prepared(PreparedCost::objects(MAX_PREPARED_OBJECTS))
+        .expect("precondition: an idle device has its objects");
+    let (samples, work) = opener.open_empty(
+        crate::device::RenderTarget::sampleable(&view, &texture),
+        wgpu::LoadOp::Load,
+    );
+    assert_eq!(samples, crate::device::samples::Samples::One);
+    assert_eq!((work.sample_downgrades, work.texture_creations), (1, 0));
 }
 
 /// The texture a frame creates before it unwinds is not reported by a later
