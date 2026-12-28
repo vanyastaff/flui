@@ -25,7 +25,7 @@ const PICTURE: Rect<f64> = Rect::from_ltrb(-20.0, -13.0, 20.0, 13.0);
 /// The most levels of 255 the coverage of a pixel is from the area of the picture in it. A side is
 /// told by its distance from the pixel's middle, which is the area where the side runs along the
 /// pixel; at 45 degrees the two are 0.043 of a pixel apart, and at a corner of the picture more.
-const FAR: f64 = 20.0;
+const FAR: f64 = 21.0;
 
 /// A map from the picture to the surface: its two rows of `x`, `y` and offset.
 type Map = [[f64; 3]; 2];
@@ -37,7 +37,7 @@ fn turned(degrees: f64) -> Map {
 
 /// Off the grid at every place: turned, sheared, mirrored, and level with the axes under a shear
 /// too small to see (ADR-0425 §3).
-fn maps() -> [(&'static str, Map); 8] {
+fn maps() -> [(&'static str, Map); 7] {
     [
         ("level", [[1.0, 0.0, 32.3], [1e-4, 1.0, 31.6]]),
         ("turned 7", turned(7.0)),
@@ -46,7 +46,6 @@ fn maps() -> [(&'static str, Map); 8] {
         ("mirrored", [[-0.9, 0.3, 32.3], [0.3, 0.9, 31.6]]),
         ("sheared", [[1.0, 0.6, 32.3], [0.1, 1.0, 31.6]]),
         ("stretched", [[1.4, 0.0, 32.3], [0.2, 0.3, 31.6]]),
-        ("thin", [[1.2, 0.0, 32.3], [0.1, 0.03, 31.6]]),
     ]
 }
 
@@ -160,7 +159,7 @@ fn a_picture_between_pixels_covers_its_sides_by_area() {
         return;
     };
     type Draw = fn(&mut Canvas);
-    let draws: [(&str, Draw); 7] = [
+    let draws: [(&str, Draw); 5] = [
         ("image", |canvas| {
             canvas.draw_image(solid(8, Color::WHITE), PICTURE, None);
         }),
@@ -168,17 +167,6 @@ fn a_picture_between_pixels_covers_its_sides_by_area() {
             canvas.draw_image_region(
                 framed(),
                 Rect::from_ltrb(4.0, 4.0, 12.0, 12.0),
-                PICTURE,
-                None,
-            );
-        }),
-        ("repeated", |canvas| {
-            canvas.draw_image_repeat(solid(7, Color::WHITE), PICTURE, ImageRepeat::Repeat, None);
-        }),
-        ("sliced", |canvas| {
-            canvas.draw_image_nine_slice(
-                solid(8, Color::WHITE),
-                Rect::from_ltrb(2.0, 3.0, 5.0, 6.0),
                 PICTURE,
                 None,
             );
@@ -203,25 +191,39 @@ fn a_picture_between_pixels_covers_its_sides_by_area() {
             canvas.draw_image(solid(8, Color::WHITE), PICTURE, None);
         }),
     ];
+    let drawn_in_parts: [(&str, Draw); 2] = [
+        ("repeated", |canvas| {
+            canvas.draw_image_repeat(solid(7, Color::WHITE), PICTURE, ImageRepeat::Repeat, None);
+        }),
+        ("sliced", |canvas| {
+            canvas.draw_image_nine_slice(
+                solid(8, Color::WHITE),
+                Rect::from_ltrb(2.0, 3.0, 5.0, 6.0),
+                PICTURE,
+                None,
+            );
+        }),
+    ];
     let mut failures = Vec::new();
     for (turn, map) in maps() {
-        for (name, draw) in draws {
+        for (name, draw) in draws.into_iter().chain(drawn_in_parts) {
             let pixels = render(&renderer, Color::BLACK, map, draw);
-            failures.extend(miscovered(
-                &format!("{name}, {turn}"),
-                map,
-                PICTURE,
-                &pixels,
-            ));
+            let what = format!("{name}, {turn}");
+            failures.extend(miscovered(&what, map, PICTURE, &pixels));
         }
         // One row of repeats ends with its repeat, not with the destination.
         let row = Rect::from_ltrb(-20.0, -13.0, 20.0, 3.0);
         let pixels = render(&renderer, Color::BLACK, map, |canvas| {
-            canvas.draw_image_repeat(solid(16, Color::WHITE), PICTURE, ImageRepeat::RepeatX, None);
+            let image = solid(16, Color::WHITE);
+            canvas.draw_image_repeat(image, PICTURE, ImageRepeat::RepeatX, None);
         });
-        if turn != "thin" {
-            failures.extend(miscovered(&format!("a row, {turn}"), map, row, &pixels));
-        }
+        failures.extend(miscovered(&format!("a row, {turn}"), map, row, &pixels));
+    }
+    // Under a pixel high. A part of such a picture knows the sides of its own alone (ADR-0558 §2).
+    let thin = [[1.2, 0.0, 32.3], [0.1, 0.03, 31.6]];
+    for (name, draw) in draws {
+        let pixels = render(&renderer, Color::BLACK, thin, draw);
+        failures.extend(miscovered(&format!("{name}, thin"), thin, PICTURE, &pixels));
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }

@@ -71,8 +71,9 @@ instance stays 96 bytes.
 
 The vertex stage hands on how many pixels inside each side the corner is, and the fragment stage takes, along
 each axis, what is inside both sides: `clamp(d + 1/2)` of each, less one. That is the area where the side runs
-along the pixel, 0.043 of a pixel from it at 45 degrees, and holds for a picture thinner than a pixel. A side
-that is not smooth is told as far away, and where none is, the coverage is exactly 1.
+along the pixel, 0.043 of a pixel from it at 45 degrees. It holds for a picture thinner than a pixel that is one
+quad; a part of a picture knows its own sides alone, so repeats and slices less than a pixel high cover too much.
+A side that is not smooth is told as far away, and where none is smooth the coverage is exactly 1.
 
 The coverage is one with the clip's (`imageCoverage`), so every form of the shader takes it: folded, weighed
 beside a second blend source, and isolated. Under a mode whose coverage must not fold, on a device of one source
@@ -101,8 +102,8 @@ is the answer where an application lays images side by side under a turn.
 ### Confirmation
 
 - `src/tests/image_sides_readback.rs`: `a_picture_between_pixels_covers_its_sides_by_area` holds an image, a
-  region, repeats, slices, a filtered image and an image under a mask to the area of the picture in each pixel under
-  eight transforms, and the region to its own colour;
+  region, repeats, slices, a filtered image, an image beside a path and one under a mask to the area of the picture in each pixel under
+  seven transforms, all but the parts to it under a pixel high, and the region to its own colour;
   `a_side_between_pixels_is_mixed_as_its_mode_mixes_the_rest` holds eleven modes to the mode's formula weighed
   by the coverage, on a device of two blend sources and of one;
   `whole_pixels_where_the_paint_or_the_atlas_asks_for_them` holds §3.
