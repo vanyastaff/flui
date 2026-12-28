@@ -1148,7 +1148,9 @@ fn a_wide_text_shadow_is_blurred_as_stated(renderer: &crate::headless::HeadlessR
         let filtered = draw(builder);
 
         let strongest = drawn
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|p| p[0].saturating_sub(p[1]))
             .max();
         assert!(
