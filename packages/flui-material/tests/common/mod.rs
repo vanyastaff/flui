@@ -166,6 +166,9 @@ impl WidgetsLocalizations for German {
     fn menu_dismiss_label(&self) -> &'static str {
         DefaultWidgetsLocalizations.menu_dismiss_label()
     }
+    fn menu_title(&self, menu: flui_sdk::widgets::StandardMenu) -> &'static str {
+        DefaultWidgetsLocalizations.menu_title(menu)
+    }
     fn select_row_label(&self, row: usize) -> String {
         format!("Zeile {row} auswählen")
     }

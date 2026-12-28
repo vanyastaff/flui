@@ -5,7 +5,7 @@ use std::rc::Rc;
 use flui_animation::{Animation, MotionSpec};
 use flui_foundation::CreationSite;
 use flui_layer::MotionTrack;
-use flui_objects::{RenderAnimatedBlur, ValueTrack};
+use flui_objects::RenderAnimatedBlur;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{
@@ -135,7 +135,7 @@ impl ViewState<AnimatedBlur> for AnimatedBlurState {
 #[derive(Clone)]
 struct AnimatedBlurRenderView {
     source: Rc<dyn Animation<f64>>,
-    track: Option<ValueTrack>,
+    track: Option<MotionTrack>,
     child: Child,
 }
 
@@ -143,15 +143,6 @@ impl std::fmt::Debug for AnimatedBlurRenderView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AnimatedBlurRenderView")
             .finish_non_exhaustive()
-    }
-}
-
-impl AnimatedBlurRenderView {
-    fn sigma(&self) -> Option<MotionTrack> {
-        match self.track? {
-            ValueTrack::Scalar(track) => Some(track),
-            ValueTrack::Pair(..) => None,
-        }
     }
 }
 
@@ -164,7 +155,7 @@ impl ConfiguredView for AnimatedBlurRenderView {
         _ctx: &RenderObjectContext<'_>,
         _shown: Option<&RenderAnimatedBlur>,
     ) -> RenderAnimatedBlur {
-        RenderAnimatedBlur::new(Rc::clone(&self.source)).with_track(self.sigma())
+        RenderAnimatedBlur::new(Rc::clone(&self.source)).with_track(self.track)
     }
 
     flui_view::single_child_view_children!();

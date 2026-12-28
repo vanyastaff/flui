@@ -131,7 +131,7 @@ pub(super) fn walk_marked_children<'f>(
     regions: &mut AssemblyRegions<'f>,
 ) -> MarkedChildren<'f> {
     // Marks under one that presents no child change nothing about it.
-    let marked = if presents_children(id, node, regions) {
+    let marked = if presents_children(id, node, regions.paint_poison) {
         last.marks.below(id)
     } else {
         &[]

@@ -999,6 +999,9 @@ fn the_page_label_comes_from_the_widgets_localizations() {
         fn menu_dismiss_label(&self) -> &'static str {
             DefaultWidgetsLocalizations.menu_dismiss_label()
         }
+        fn menu_title(&self, menu: flui_widgets::StandardMenu) -> &'static str {
+            DefaultWidgetsLocalizations.menu_title(menu)
+        }
         fn select_row_label(&self, row: usize) -> String {
             DefaultWidgetsLocalizations.select_row_label(row)
         }
