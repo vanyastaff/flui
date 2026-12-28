@@ -293,7 +293,9 @@ fn the_pointer_goes_to_a_submenu_across_other_lines() {
     // It turns down inside Export, and Share does not wait.
     on_its_way(&mut menu);
     let turned = way(part);
-    menu.move_to(LogicalPoint::new(turned.x, turned.y + 6.0));
+    for down in [3.0, 6.0] {
+        menu.move_to(LogicalPoint::new(turned.x, turned.y + down));
+    }
     menu.settle();
     assert_eq!(menu.lines(), ROOT, "it turned");
     menu.t.finish();
