@@ -41,6 +41,7 @@ pub struct RecordingTextStoreHost {
     depth: Cell<u32>,
     nested: Cell<bool>,
     unavailable: Cell<bool>,
+    puts_off: Cell<bool>,
     /// The host's one answer for its life.
     selection_ui: SelectionUi,
 }
@@ -96,6 +97,12 @@ impl RecordingTextStoreHost {
         self.unavailable.set(true);
     }
 
+    /// From now on, answer completions with [`CompositionEnd::Deferred`] and never end one, as a host asked
+    /// from inside its own call into the store does until that call returns.
+    pub fn put_completions_off(&self) {
+        self.puts_off.set(true);
+    }
+
     fn enter(&self, call: StoreHostCall) -> Depth<'_> {
         if self.depth.get() > 0 {
             self.nested.set(true);
@@ -141,6 +148,9 @@ impl TextStoreHost for RecordingTextStoreHost {
             .is_some_and(|focused| Rc::ptr_eq(focused, store));
         if !focused {
             return Err(TextStoreHostError::NotFocused);
+        }
+        if self.puts_off.get() {
+            return Ok(CompositionEnd::Deferred);
         }
         let committed = store.edit_now(|session| {
             if session.composition().is_some() {

@@ -33,6 +33,8 @@ mod raw_button;
 pub(crate) mod raw_gesture_detector;
 pub(crate) mod recognizer_attachment;
 mod shortcuts;
+#[doc(hidden)]
+pub mod slot_focus;
 mod system_gesture_exclusion;
 mod tap_region;
 mod transformation_controller;
