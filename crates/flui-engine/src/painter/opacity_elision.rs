@@ -79,9 +79,20 @@ pub(super) fn weigh_letters_by_tint(
         return;
     };
     segment.colour_letters([r, g, b]);
+    colour_letters(items, [r, g, b]);
+}
+
+/// Gives the letters among `items` the colour `rgb`, those of a group that gives them none of its
+/// own with them.
+fn colour_letters(items: &mut [DrawItem], rgb: [f32; 3]) {
     for item in items {
-        if let DrawItem::Segment(segment) = item {
-            segment.colour_letters([r, g, b]);
+        match item {
+            DrawItem::Segment(segment) => segment.colour_letters(rgb),
+            DrawItem::OpacityLayer(group) if group.filters.is_empty() => {
+                colour_letters(&mut group.items, rgb);
+                group.final_segment.colour_letters(rgb);
+            }
+            _ => {}
         }
     }
 }
@@ -441,6 +452,62 @@ mod tests {
         }
         let opaque = drawn(BlendMode::SrcIn, GlyphPageKind::Mask, 30.0, 1.0).expect("no target");
         assert!((opaque[1][3] - 0.2).abs() < 1e-6, "{opaque:?}");
+    }
+
+    /// A letter in a group that keeps a target of its own is weighed by the tint around the group.
+    ///
+    /// Red-check: colour the segments of the tinted layer alone, and the letter stays white.
+    #[test]
+    fn a_tint_weighs_the_letters_of_a_group_in_it() {
+        use crate::record::command_ir::{DrawRun, LayerFilter};
+        use crate::record::instancing::{GlyphInstance, GlyphPage, GlyphPageKind};
+
+        let mut painter = noop_painter();
+        painter.begin_frame().expect("begin_frame");
+        painter.save_layer_with_filter(
+            None,
+            LayerFilter::Mode {
+                color: [0.25, 0.5, 0.75, 0.5],
+                blend_mode: BlendMode::SrcIn,
+            },
+        );
+        painter.save_layer(None, &Paint::fill(Color::rgba(255, 255, 255, 128)));
+        for x in [10.0, 30.0] {
+            painter.draw_rect(
+                Rect::from_xywh(x, 10.0, 40.0, 40.0),
+                &Paint::fill(Color::WHITE),
+            );
+        }
+        let _ = painter.current_segment.glyph_batch.add_budgeted(
+            &mut painter.current_segment.budget,
+            GlyphInstance::with_rgba(
+                [180.0, 180.0, 20.0, 24.0],
+                [0, 0],
+                GlyphPage::new(GlyphPageKind::Mask),
+                [1.0, 1.0, 1.0, 0.8],
+            ),
+        );
+        painter
+            .current_segment
+            .record_run(DrawRun::Glyph(0..1), painter.state.clip_chain_ref());
+        painter.restore_layer();
+        painter.restore_layer();
+
+        let group = |items: &[DrawItem]| {
+            items
+                .iter()
+                .position(|item| matches!(item, DrawItem::OpacityLayer(_)))
+        };
+        let outer = group(&painter.draw_order).expect("the tint takes a target");
+        let DrawItem::OpacityLayer(outer) = &painter.draw_order[outer] else {
+            unreachable!()
+        };
+        let inner = group(&outer.items).expect("ink that touches keeps the group's target");
+        let DrawItem::OpacityLayer(inner) = &outer.items[inner] else {
+            unreachable!()
+        };
+        let letter = &inner.final_segment.glyph_batch.instances[0];
+        assert_eq!(letter.color, [0.25, 0.5, 0.75, 0.8]);
     }
 
     /// Red-check: ask the innermost shape alone, and the layer the outer one cuts is elided.

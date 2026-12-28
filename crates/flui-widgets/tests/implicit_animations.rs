@@ -665,15 +665,18 @@ pub(crate) fn container_registry_migration_finishes_before_a_wake_failure() {
     assert_registry_migration_survives_a_wake_failure(|registry, changed| {
         let size = if changed { 100.0 } else { 20.0 };
         let scale = if changed { 2.0 } else { 1.0 };
+        let color = if changed { Color::RED } else { Color::BLUE };
         VsyncScope::new(
             registry,
             AnimatedContainer::new()
                 .child(SizedBox::shrink())
                 .width(size)
                 .height(size)
+                .color(color)
                 .transform(Matrix4::scaling(scale, scale, 1.0))
                 .duration(RUN)
-                .curve(curves::LINEAR),
+                // Told to no raster side, the colour runs as an animation on the registry.
+                .curve(Untold(curves::LINEAR)),
         )
     });
 }

@@ -7,7 +7,7 @@ use std::time::Duration;
 use flui_animation::__runtime::{Reversal, Turn, Underway, stage_turn};
 use flui_animation::{
     AnimatedValueView, AnimationError, AnimationVector, MotionSpec, MotionUpdate, MotionValue,
-    SharedCurve, SpringDescription, Vsync,
+    SharedCurve, SpringDescription, Vsync, VsyncUpdate,
 };
 use flui_foundation::geometry::{Corners, Edges};
 use flui_layer::{
@@ -219,6 +219,17 @@ impl<T: TrackedValue> TrackedMotion<T> {
         self.vsync = vsync;
     }
 
+    /// Stages what [`bind`](Self::bind) does in an `update` of several values, which all follow
+    /// `vsync` before the first of its callbacks runs.
+    pub(crate) fn stage_binding<'owners>(
+        &'owners mut self,
+        update: &mut VsyncUpdate<'owners>,
+        vsync: Option<Vsync>,
+    ) {
+        update.rebind(self.animation.owner_mut(), vsync.as_ref());
+        self.vsync = vsync;
+    }
+
     /// The value shown now.
     pub(crate) fn value(&self) -> T {
         T::from_vector(self.underway(self.now()).value)
@@ -297,6 +308,11 @@ impl<T: TrackedValue> TrackedMotion<T> {
 
     pub(crate) fn dispose(&mut self) {
         self.animation.dispose();
+    }
+
+    /// Stages [`dispose`](Self::dispose) in an `update` of several values.
+    pub(crate) fn stage_disposal<'owners>(&'owners mut self, update: &mut MotionUpdate<'owners>) {
+        update.dispose(self.animation.owner_mut());
     }
 
     fn now(&self) -> TrackTime {

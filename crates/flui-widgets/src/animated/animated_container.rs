@@ -289,11 +289,11 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
             self.margin.stage_binding(update, self.vsync.as_ref());
             self.transform_progress
                 .stage_binding(update, self.vsync.as_ref());
+            if let Some(color) = &mut self.color {
+                color.motion.stage_binding(update, self.vsync.clone());
+            }
         }) {
             tracing::error!(%error, "container animation has no clock");
-        }
-        if let Some(color) = &mut self.color {
-            color.motion.bind_to(self.vsync.clone());
         }
     }
 
@@ -368,6 +368,8 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                 .value()
         });
         let color = Cell::new(None);
+        // Closed once the others have told of their change.
+        let mut gone = None;
         let result = MotionUpdate::run_with(
             |update| {
                 self.alignment.stage(
@@ -445,9 +447,7 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                                 &self.notifications,
                             )
                         });
-                        if let Some(mut gone) = std::mem::replace(slot, next) {
-                            gone.motion.dispose();
-                        }
+                        gone = std::mem::replace(slot, next);
                     }
                     None => {}
                 }
@@ -455,6 +455,9 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
         );
         if let Err(error) = result {
             tracing::warn!(%error, "container motion refused; retaining its admitted properties");
+        }
+        if let Some(mut gone) = gone {
+            gone.motion.dispose();
         }
     }
 
@@ -466,12 +469,12 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
             self.height.stage_disposal(update);
             self.margin.stage_disposal(update);
             self.transform_progress.stage_disposal(update);
+            if let Some(color) = &mut self.color {
+                color.motion.stage_disposal(update);
+            }
             Ok(())
         })
         .expect("BUG: retiring motion owners has no preparation refusal");
-        if let Some(color) = &mut self.color {
-            color.motion.dispose();
-        }
     }
 }
 
