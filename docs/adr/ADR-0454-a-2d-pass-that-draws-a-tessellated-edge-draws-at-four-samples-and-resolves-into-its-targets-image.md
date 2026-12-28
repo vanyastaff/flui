@@ -337,15 +337,10 @@ with no byte bound of its own:
   change asks for another key and leaves the old entry to age out or be evicted for room.
 
 An attachment the ledger's hard limit refuses downgrades its pass to `One` (ADR-0461 §4). The
-seeding and resolve scratches are single-sample pool textures. A pass admits its scratch after
-the cache grants its attachment, and only when the pool holds no idle texture of its size and so
-creates one: its bytes through `MemoryLedger::admit` and its objects through `reserve_prepared`
-(`GpuResources::admit_seed_scratch`), so the passes of a frame that seed from one target share
-one scratch and one admission. A refusal refuses the frame as for every admitted resource: past
-the hard limit or the device's objects is `Error::PreparedResourceLimit` and an overflow
-`PreparedResourceOverflow`; submitted work still holding the budget is `Error::GpuBackpressure`,
-which the next frame retries; a lost device is `Error::DeviceLost`. It is not a downgrade: a
-one-sample draw into a retained target keeps its aliased edges after the budget frees.
+seeding and resolve scratches are single-sample pool textures, which a pass asks for with its
+attachments in one request and downgrades without
+([ADR-0551](ADR-0551-what-four-samples-cost-a-pass-is-admitted-whole-and-a-refusal-costs-it-its-samples.md) §1),
+so the passes of a frame that seed from one target share one scratch and one admission.
 
 **Memory.** A multisample attachment is 4x the bytes of its colour target: a 1920x1080
 `Rgba8Unorm` target is 8,294,400 B and its attachment 33,177,600 B; at 3840x2160, 132,710,400 B,
@@ -483,8 +478,6 @@ it stays as it is.
 - Bad, because a four-sample pass after a break pays a copy of its target and a seeding draw, and
   an edge drawn before the break loses its samples, so a path that meets it blends against the
   average there.
-- Bad, because a loading pass whose seed scratch the prepared budget cannot hold drops its
-  frame (§3), where option 1 copied nothing and drew it.
 - Bad, because a path in a mode other than `SrcOver` ends its segment (§4), so a path drawn after
   it opens a seeded pass and pays that copy and draw.
 - Bad, because a path the portable isolation draws (`Plus`, and the `Replacing` and `Masking`
