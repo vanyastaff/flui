@@ -129,7 +129,7 @@ mod measured {
     };
     use flui_sdk::painting::typography::{
         DecorationThickness as _, TextDecoration as _, TextDecorationLines as _,
-        TextDecorationStyle as _,
+        TextDecorationSkipInk as _, TextDecorationStyle as _,
     };
     use flui_sdk::painting::typography::{FontWeight as _, TextStyle as _};
     use flui_sdk::painting::{Canvas as _, DrawOp as _};
@@ -452,6 +452,9 @@ fn the_re_exports_are_the_facades_types() {
     let _: fn(
         flui::painting::typography::TextDecorationStyle,
     ) -> flui_sdk::painting::typography::TextDecorationStyle = |x| x;
+    let _: fn(
+        flui::painting::typography::TextDecorationSkipInk,
+    ) -> flui_sdk::painting::typography::TextDecorationSkipInk = |x| x;
     let _: fn(
         flui::painting::typography::DecorationThickness,
     ) -> flui_sdk::painting::typography::DecorationThickness = |x| x;

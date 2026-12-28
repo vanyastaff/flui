@@ -15,15 +15,15 @@
 An underline ran through the tails of `g`, `p` and `y`. The two shapes merge at text sizes, and a word
 of a link is harder to read than the same word plain. CSS asks for the line to be interrupted by
 default (`text-decoration-skip-ink: auto`), and the browsers do so. Flutter 3.50.3 does not: its
-`TextDecoration` (`engine/src/flutter/lib/ui/text.dart:1362`) has no such property. Where does the line stop, who finds that out, and for which
-glyphs?
+`TextDecoration` (`engine/src/flutter/lib/ui/text.dart:1362`) has no such property. Where does the line
+stop, who finds that out, and for which glyphs?
 
 ## Decision drivers
 
 - The gap is where the ink is, for any face, size, slant and thickness, and not by a list of letters.
 - One line for every reader: a span's underline, a composing one and one of a long text are the same.
 - The recorded picture stays rectangles and paths (ADR-0066): no new op, no second text pass.
-- Paid once a layout and only by decorated text. A repaint finds nothing out again.
+- Paid by decorated text alone, and not again when the same text is painted again.
 - A decoration says something (a link, a misspelling), so it never vanishes.
 
 ## Considered options
@@ -58,24 +58,26 @@ alike. A glyph gives one span: the bowl of a `g` is not underlined inside. A gly
 (a bitmap) gives none, and the line runs on behind it.
 
 The band is what the line covers, less a quarter of its thickness at the top and at the bottom, so that
-a round letter that dips to the line does not break it. For a wavy line it is the middle three
-thicknesses of its four less that quarter, since a crest is seldom where the letter is. Every glyph of
-the line within four em of the stretch is looked at, so a tail from the letter beside a link is left
-free too.
+a round letter that dips to the line does not break it. For a wavy line it is the two thicknesses under
+the line's top less that quarter: a crest rises over it, but is seldom where a letter stands, and a thick
+wave would find every letter there. Every glyph of the line within four em of the stretch is looked at,
+so a tail from the letter beside a link is left free too.
 
 ### §3 What is drawn
 
 - Each span is left out with the line's thickness beside it, or the font's own where the line is
   thicker.
-- A run shorter than the line is thick is not drawn: between two tails it would be a crumb.
-- A stretch that would be left with nothing is drawn whole: a linked `g` is still seen to be a link.
+- A run too short to show its style is not drawn: one shorter than the line is thick, than three and a
+  half thicknesses for dots and than four for dashes, which could fall between two of them.
+- A stretch that would be left with nothing is drawn whole: a linked `g` is still seen to be a link. A
+  word of tails in a longer stretch does lose its line.
 - `Solid` and `Double` record a rectangle a run. A dot is drawn where a run holds it whole, a dash is
   cut to the run, and a wave is cut along its curve. The pattern counts from the start of the stretch,
   so it goes on past a tail in step.
 
-`Ruled` holds a stretch with its runs and is what `SpanDecor` keeps for a layout, so a second paint
-reads no outline. The decorations over byte ranges (ADR-0310 §5) are found at each paint, as their
-stretches are.
+`Ruled` holds a stretch with its runs, and `SpanDecor` keeps it beside the styles it was made of: a
+second paint reads no outline, and a change of the text's colour reads them again. The decorations
+over byte ranges (ADR-0310 §5) are found at each paint, as their stretches are.
 
 ### Consequences
 
@@ -93,6 +95,7 @@ stretches are.
 
 - `flui-painting` table `skip_ink_contract`: `an_underline_leaves_the_ink_that_crosses_it_free` (against
   the glyphs' own bitmaps: slanted, thick, centred, cut), `a_line_is_whole_where_it_is_asked_to_be`,
+  `letters_that_are_all_tails_keep_a_line`, `a_thick_line_runs_on_under_letters_without_a_tail`,
   `a_line_runs_on_under_scripts_set_close_to_it`, `every_style_leaves_a_tail_free`,
   `a_long_text_breaks_its_lines_as_a_short_one_does`,
   `leaving_glyphs_free_switches_at_the_midpoint`.
@@ -102,7 +105,7 @@ stretches are.
 
 1. **Runs from the outlines.**
    - Good, because nothing below the painter changes and the runs are testable as numbers.
-   - Bad, because an outline is read on the UI thread, once a layout.
+   - Bad, because an outline is read on the UI thread.
 2. **A mask or a distance field in the engine.**
    - Good, because the gap could follow the shape of the tail.
    - Bad, because it needs an op that joins a line to a paragraph, a pass or a sampled field for each

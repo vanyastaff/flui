@@ -190,6 +190,7 @@ pub struct TextDecoration {
     /// Their thickness, as a multiple of the font's.
     pub thickness: DecorationThickness,
     /// Whether underlines and overlines leave the glyphs they cross free.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub skip_ink: TextDecorationSkipInk,
 }
 

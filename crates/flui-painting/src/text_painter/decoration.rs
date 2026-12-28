@@ -171,9 +171,9 @@ impl Crossed {
         let (top, bottom) = match (stretch.value.style, kind) {
             (TextDecorationStyle::Double, Kind::Over) => (top - 2.0 * thickness, top + thickness),
             (TextDecorationStyle::Double, _) => (top, top + 3.0 * thickness),
-            // The crests reach a thickness and a half from the centre, but the wave is as often
-            // away from a letter that comes that near as at it.
-            (TextDecorationStyle::Wavy, _) => (top - thickness, top + 2.0 * thickness),
+            // Its crests rise a thickness and a half over that, but one is seldom where a letter
+            // stands, and a thick wave would find every letter there.
+            (TextDecorationStyle::Wavy, _) => (top, top + 2.0 * thickness),
             _ => (top, top + thickness),
         };
         Self {
@@ -188,13 +188,13 @@ impl Crossed {
             },
             every_script: stretch.value.skip_ink == TextDecorationSkipInk::All,
             clear: thickness.min(placement.thickness),
-            shortest: thickness,
+            shortest: thickness * shown_from(stretch.value.style),
             ink: Vec::new(),
         }
     }
 
-    /// What of the line is drawn: all of it where the ink would leave nothing, so that a
-    /// decorated letter is never shown as a plain one.
+    /// What of the line is drawn: all of it where the ink would leave nothing of the stretch, so
+    /// that a linked letter is not shown as a plain one.
     fn runs(mut self) -> Runs {
         self.ink.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
         let (left, right) = (self.band.left, self.band.right);
@@ -219,6 +219,17 @@ impl Crossed {
             return smallvec![[left, right]];
         }
         runs
+    }
+}
+
+/// The shortest run of a line of `style`, in thicknesses, that shows some of it wherever the run
+/// falls in the pattern: a whole dot, a thickness of a dash, and as much of an unbroken line.
+fn shown_from(style: TextDecorationStyle) -> f64 {
+    match style {
+        TextDecorationStyle::Dotted => DOTTED + 1.0,
+        // With two of paper in it, the longer of the dashes beside that is half of the rest.
+        TextDecorationStyle::Dashed => 4.0,
+        _ => 1.0,
     }
 }
 
@@ -476,12 +487,15 @@ impl Along {
         }
     }
 
-    /// Adds what of the dashes is in `run`.
+    /// Adds what of the dashes is in `run`, but for a splinter of one: what a run has less than a
+    /// thickness of.
     fn add_dashes(self, run: [f64; 2], dashes: &mut Path) {
         let bottom = self.top + self.thickness;
         for (_, x) in self.steps(run, DASHED) {
-            let (from, end) = (x.max(run[0]), (x + 4.0 * self.thickness).min(run[1]));
-            if end > from {
+            let dash_end = (x + 4.0 * self.thickness).min(self.right);
+            let (from, end) = (x.max(run[0]), dash_end.min(run[1]));
+            let is_cut = from > x || end < dash_end;
+            if end > from && !(is_cut && end - from < self.thickness * 0.99) {
                 dashes.add_rect(Rect::from_ltrb(from, self.top, end, bottom));
             }
         }

@@ -9,8 +9,8 @@ use smallvec::SmallVec;
 
 use super::key::Synthesis;
 
-/// The straight pieces a curve is read as. A curve half an em high strays from eight of them by
-/// under a five-hundredth of an em.
+/// The straight pieces a curve is read as. A quarter of a circle an em across strays from eight of
+/// them by a few thousandths of an em.
 const PIECES: u8 = 8;
 
 /// The outlines of one face at one size, each read once for a band however often its glyph is

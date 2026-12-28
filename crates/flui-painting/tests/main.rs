@@ -2116,6 +2116,14 @@ fn skip_ink_contract() {
                 si::a_line_is_whole_where_it_is_asked_to_be,
             ),
             (
+                "letters_that_are_all_tails_keep_a_line",
+                si::letters_that_are_all_tails_keep_a_line,
+            ),
+            (
+                "a_thick_line_runs_on_under_letters_without_a_tail",
+                si::a_thick_line_runs_on_under_letters_without_a_tail,
+            ),
+            (
                 "a_line_runs_on_under_scripts_set_close_to_it",
                 si::a_line_runs_on_under_scripts_set_close_to_it,
             ),

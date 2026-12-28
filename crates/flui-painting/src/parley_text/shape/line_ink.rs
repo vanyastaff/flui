@@ -26,8 +26,10 @@ pub(crate) struct LineBand {
 }
 
 impl ParagraphLayout {
-    /// Tells `found` how far left and right each glyph inks inside each of `bands`, which are in
-    /// the order of their lines: by the band's index, in the paragraph's coordinates, neither
+    /// Tells `found` how far left and right each glyph inks inside each of `bands`, which are in the
+    /// order of their lines, and those of one line in the order they come from its left: neither
+    /// end of one is left of the same end of the one before. A span is told by the band's index,
+    /// in the paragraph's coordinates, neither
     /// sorted nor cut to the band's ends. A glyph is left out where `skips` says so of the
     /// first character of its cluster.
     pub(crate) fn ink_within(
@@ -52,9 +54,10 @@ impl ParagraphLayout {
                     for (glyph, across) in glyphs {
                         let pen = f64::from(glyph.x + across);
                         let lower = f64::from(glyph.y - run.baseline());
-                        for &(index, band) in &on_line {
-                            if pen < band.left - reach || pen > band.right + reach {
-                                continue;
+                        let near = on_line.partition_point(|(_, band)| band.right + reach < pen);
+                        for &(index, band) in &on_line[near..] {
+                            if pen < band.left - reach {
+                                break;
                             }
                             // The outline is y up, from the glyph's own baseline.
                             let (low, high) =

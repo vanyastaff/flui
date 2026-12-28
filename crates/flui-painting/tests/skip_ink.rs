@@ -125,7 +125,7 @@ fn runs_between(
 /// on a second line that is centred, and past an ellipsis.
 ///
 /// Red-check: leave the skew out of `OutlineSpans` and the slanted row moves; leave `across` out
-/// of `ink_of_run` and the centred and the cut rows do.
+/// of `runs_of_line` and the centred and the cut rows do.
 pub(crate) fn an_underline_leaves_the_ink_that_crosses_it_free() {
     let thick = TextDecoration::UNDERLINE
         .with_thickness(DecorationThickness::try_new(2.0).expect("a valid scale"));
@@ -219,6 +219,71 @@ pub(crate) fn a_line_is_whole_where_it_is_asked_to_be() {
             !lines.is_empty(),
             "{text:?} with {decoration:?} shows a line"
         );
+    }
+}
+
+/// No style and no thickness leaves decorated letters without a line, however little of one is
+/// left between their tails: a dot, a dash or a wave that would fall in a gap is drawn whole.
+///
+/// Red-check: let a run of one thickness show dots and `gg` has none.
+pub(crate) fn letters_that_are_all_tails_keep_a_line() {
+    for style in [
+        TextDecorationStyle::Solid,
+        TextDecorationStyle::Double,
+        TextDecorationStyle::Dotted,
+        TextDecorationStyle::Dashed,
+        TextDecorationStyle::Wavy,
+    ] {
+        for scale in [1.0, 1.5, 2.0, 3.0] {
+            let thickness = DecorationThickness::try_new(scale).expect("a valid scale");
+            for text in ["g", "y", "gg", "gj", "jg", "jjj", "gyp"] {
+                let decoration = TextDecoration::UNDERLINE
+                    .with_style(style)
+                    .with_thickness(thickness);
+                let ops = record(decorated(text, decoration), 4000.0).iter().count();
+                assert!(ops > 1, "{text:?} {style:?} {scale} thick has its line");
+            }
+        }
+    }
+    let whole = TextDecoration::UNDERLINE.with_skip_ink(TextDecorationSkipInk::None);
+    assert_eq!(
+        bars(&record(underlined("g"), 4000.0)),
+        bars(&record(decorated("g", whole), 4000.0)),
+        "a letter that leaves nothing of its line has all of it"
+    );
+}
+
+/// A thick line of any style is broken by tails alone: it grows away from the letters that stand
+/// on the baseline.
+///
+/// Red-check: begin the band of a wave over its top and the round letters break it.
+pub(crate) fn a_thick_line_runs_on_under_letters_without_a_tail() {
+    let drawn = |style, scale, skip_ink| {
+        let decoration = TextDecoration::UNDERLINE
+            .with_style(style)
+            .with_thickness(DecorationThickness::try_new(scale).expect("a valid scale"))
+            .with_skip_ink(skip_ink);
+        let list = record(decorated("season", decoration), 4000.0);
+        list.iter()
+            .filter(|command| !matches!(command.op, DrawOp::Paragraph { .. }))
+            .map(|command| match &command.op {
+                DrawOp::Path { path, .. } => extents(command.payload(*path).commands()),
+                other => panic!("a pattern is a path: {other:?}"),
+            })
+            .collect::<Vec<Vec<[f64; 2]>>>()
+    };
+    for style in [
+        TextDecorationStyle::Dotted,
+        TextDecorationStyle::Dashed,
+        TextDecorationStyle::Wavy,
+    ] {
+        for scale in [1.0, 2.0, 3.0, 6.0] {
+            assert_eq!(
+                drawn(style, scale, TextDecorationSkipInk::Auto),
+                drawn(style, scale, TextDecorationSkipInk::None),
+                "{style:?}, {scale} thick"
+            );
+        }
     }
 }
 
