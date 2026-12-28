@@ -202,7 +202,7 @@ fn measure(text: &impl LaidOutText, place: &AnchoredText) -> Option<(Rect, Leade
                         Some(shown) => part.rect.intersect(&shown)?,
                         None => part.rect,
                     };
-                    (rect.width().min(rect.height()) > ROUNDING)
+                    (rect.width() > ROUNDING && rect.height() > ROUNDING)
                         .then(|| TextBox::new(rect, part.direction))
                 })
                 .collect();
