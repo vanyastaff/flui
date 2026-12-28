@@ -119,9 +119,10 @@ frame is owed; otherwise it runs the background turn. An application that draws 
 every iteration and may ignore `next`. One that sleeps waits for `next`, its own events or `wake`,
 which any thread may call and which only schedules.
 
-The choice between a frame, a background turn and nothing, and the instant of the next one, move into
-`flui_runtime::owner_turn` as a function of the runtime, and the test kit's `HeadlessHost` uses it in
-the same change. `flui-app` keeps its own gate, which also paces by a display. Pacing is the one part
+When the next turn is due is already one answer of the runtime (`has_pending_work` and `next_wake`),
+which the test kit's host reads as well (`Unsettled::wake`). The choice between a frame, a background
+turn and nothing becomes a function beside them, tested against that list, so the two cannot disagree.
+`flui-app` keeps its own gate, which also paces by a display. Pacing is the one part
 an embedded interface does not have: its display is the application's loop.
 
 `EmbeddedUi` is `!Send`: it stays on the thread that made it, as every `UiRuntime` does. `turn` takes
