@@ -95,7 +95,7 @@ store of the target, and WebGPU and GLES do not say. It also stays for:
 - Bad, because a browser and a GLES device keep the whole target, an integrated desktop GPU there
   included.
 - Bad, because the weights are fitted on two GPUs, and an adapter's type stands for its bandwidth.
-- Neutral, because a rotated image quad takes the sample mask's coverage at its edge only where it
+- Neutral, because the hard side of a rotated image (ADR-0559 §3) takes the sample mask's coverage only where it
   crosses a rect; outside, it is drawn as in a pass without a path.
 - Neutral, because a gradient's dither pattern starts at a rect's corner inside it, within 1/255.
 - Neutral, because a rect places its vertices from its own corner, where `f32` rounds them apart from

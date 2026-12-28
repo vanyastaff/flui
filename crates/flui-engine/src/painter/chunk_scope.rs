@@ -170,13 +170,13 @@ impl FramePainter {
             || self.suppressed_layer_depth != 0
             || self.mesh_surfaces.is_recording()
         {
-            return ChunkStart::Record(self.open_scope(ScopeEnd::Closed, None));
+            return self.record_settled(None);
         }
-        let ctm = self.state.ctm();
+        let ctm = self.state.ctm().settled();
         let (Some(epoch), Some((raster, origin))) =
             (self.recording_cache.epoch(), RasterKey::from_ctm(&ctm))
         else {
-            return ChunkStart::Record(self.open_scope(ScopeEnd::Closed, None));
+            return self.record_settled(None);
         };
         let key = RecordingKey {
             content: chunk.version(),
@@ -237,7 +237,7 @@ impl FramePainter {
             self.recording_cache.remove(&key);
         }
         if self.recording_cache.admission(key) == Admission::RecordOnly {
-            return ChunkStart::Record(self.open_scope(ScopeEnd::Closed, None));
+            return self.record_settled(None);
         }
         let _ = self.state.take_clip_opened();
         let _ = self.state.take_cut_asked();
@@ -248,7 +248,18 @@ impl FramePainter {
             clip: self.state.active_clip(),
             origin,
         };
-        ChunkStart::Record(self.open_scope(ScopeEnd::Closed, Some(capture)))
+        self.record_settled(Some(capture))
+    }
+
+    /// Opens the scope a chunk's commands record in, under its transform settled on the lattice
+    /// its key holds ([`Ctm::settled`]): a chunk no recording is kept of draws as the replay of
+    /// one that is. The scope's end gives back the transform it was entered with.
+    ///
+    /// [`Ctm::settled`]: crate::record::ctm::Ctm::settled
+    fn record_settled(&mut self, capture: Option<Capture>) -> ChunkStart {
+        let scope = self.open_scope(ScopeEnd::Closed, capture);
+        self.state.set_ctm(self.state.ctm().settled());
+        ChunkStart::Record(scope)
     }
 
     /// Opens the scope a picture layer's list records in: never kept.

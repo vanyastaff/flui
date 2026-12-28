@@ -172,6 +172,26 @@ clips the text, so `set_overflow` asks for semantics again when there are any
 
 **Tests:** `harness/inline_children.rs`, and in `flui-widgets` `inline_content.rs`.
 
+### A field shows a child at each of its placeholders and scrolls it with the text
+
+`RenderEditable` is given its text with the byte offset of each placeholder's U+FFFC in it
+(`set_text`), and the n-th child stands at the n-th (ADR-0452 §5). It measures, places and records its
+children by the functions a paragraph does (`text/inline_children.rs`, `InlineParts`), each aligned to
+the baseline of the words, and no wider than its lines or, on the one line that does not break, than
+the field. A caret, a selection and a deletion count a child as the one character it stands for.
+
+A child's offset is its place in the laid-out text. The position of the field is moved between two
+layouts by what shares it, the scrollable of a field of many lines or the focus on a child, which
+repaints and lays nothing out, so paint, the hit test and `apply_paint_transform` take the scroll off
+when they read the place. The field answers its own box as the clip of each child, so one scrolled out
+of it is neither hit nor read, and paint leaves it out. The highlight of a selected child is painted
+over it, as in a paragraph.
+
+Offsets that name no placeholder's character place no child, and the layout then fails by the count.
+
+**Tests:** `harness/editable_inline_children.rs`, the shared row of `harness/shown.rs`, and in
+`flui-widgets` `field_chips.rs`.
+
 ### A paragraph's links are parts of its hit and nodes of their own
 
 A paragraph keeps its links and its selection in one `Interaction`, made by the first setter
@@ -272,6 +292,18 @@ destroyed under the same `FirstPanic` containment (ADR-0281 §3).
 `harness_viewport_reports_what_its_offset_raises` and
 `harness_viewport_replacement_finishes_subscription_migration_after_failure`
 cover the three viewport types, competing failures, stale callbacks and recovery.
+
+### A viewport lays out at a whole device pixel of its offset
+
+Every viewport reads its offset through `ScrollRange::layout_pixels`
+(`src/sliver/viewport/core.rs`, ADR-0425 §6): content moves by whole device
+pixels, so a row keeps its device height and the engine replays its recording,
+while the offset, its metrics and the physics stay exact. An end of the range is
+laid out as it is, so the last row meets the viewport's end. A row's place on
+screen and the exact offset differ by up to half a device pixel, which a reveal
+does not count in yet ([gaps](../../docs/gaps.md)).
+`harness_viewport_lays_out_at_a_whole_device_pixel_of_its_offset` covers the
+three viewport types at four ratios.
 
 ### A viewport is a repaint boundary
 
@@ -582,11 +614,12 @@ change of the flag republishes semantics only when the visit changes
 (`harness_static_opacity_changes_report_their_exact_impact`).
 Nonzero opacity retains accessibility even
 when raster alpha rounds toward zero. Box opacity retains its independent
-pointer hit-testing contract. `RenderSliverOffstage` excludes the whole
-hidden subtree while retaining child layout. The assembled-tree and stale
+pointer hit-testing contract. `RenderOffstage`, in either tree, excludes the whole
+hidden subtree and its input regions while retaining child layout. The assembled-tree and stale
 action contracts are pinned by
 `harness_static_opacity_visibility_controls_semantics_and_actions` and
-`harness_sliver_offstage_removes_hidden_semantics_and_stale_actions`.
+`harness_sliver_offstage_removes_hidden_semantics_and_stale_actions`, the regions by
+`harness_offstage_reports_no_input_region`.
 
 `RenderVisibility` lays its child out even when hidden. Its child participates
 in semantics only when visible or explicitly retained with `maintain_semantics`.
@@ -836,12 +869,11 @@ distinguishing a stale retained transform from successful rasterization.
 factor, a stack rectangle) or a decoration would otherwise rebuild its child
 subtree each tick, as a rebuild-per-tick builder does.
 
-**Choice:** `RenderAnimatedAlign`, `RenderAnimatedInset` and
-`RenderAnimatedDecoratedBox` each own their proxy and a cached sample
-(`src/animation_sample.rs`): the listener reads the animation, publishes a
-changed, admitted value and marks layout (align, inset) or paint (decoration)
-on that node only. Frame walks read the cache; a non-finite layout sample is
-refused and the last one stays; the listener holds the proxy weakly.
+**Choice:** `RenderAnimatedDecoratedBox` holds its decoration in a `Tracked` field (ADR-0521 §6), whose
+change marks paint. `RenderAnimatedAlign` and `RenderAnimatedInset`, whose value changes layout, each
+own their proxy and a cached sample (`src/animation_sample.rs`): the listener reads the animation,
+publishes a changed, admitted value and marks layout on that node only. Frame walks read the cache; a
+non-finite sample is refused and the last one stays; the listener holds the proxy weakly.
 `RenderAnimatedAlign` delegates to a `RenderAlign` carrying the resolved
 configuration rather than duplicating its sizing rules. `RenderAnimatedInset`
 admits negative insets, which `RenderPadding` rejects, because a positioned
@@ -1467,12 +1499,13 @@ rows of `harness/sliver_decorated.rs` and the pass-through rows pin it.
 it touches and the field paints the ones it shows
 ([ADR-0492](../../docs/adr/ADR-0492-a-long-text-is-laid-out-in-blocks-and-an-edit-lays-out-the-blocks-it-touches.md)), and clips text, selection,
 composition and caret to the allocated viewport. A field of one line
-(`FieldLines::ONE`) displaces its text sideways by an offset of its own; a field
-of many wraps at its width and displaces it down its lines by the
-`ScrollPosition` it is lent, which `perform_layout` corrects (ADR-0485 §2, the
+(`FieldLines::ONE`) displaces its text sideways and a field of many, which wraps at
+its width, down its lines. Both do so by the `ScrollPosition` they are lent
+(`text/editable/text_scroll.rs`), which `perform_layout` corrects (ADR-0485 §2, the
 rows of `harness/editable_lines.rs`). Painting subtracts the displacement;
 pointer lookup adds it back. Caret movement reveals the active caret without
-changing the allocated size.
+changing the allocated size; a position written elsewhere stays, though the caret
+leaves the view, until the caret or the text changes.
 An absent caret-height override resolves to the shaped height of one line.
 Paint and collapsed-range/IME rectangles use that same resolved height;
 dry layout and intrinsics derive it from their own text measurement. Explicit

@@ -101,6 +101,11 @@ pub mod rendering {
 /// t.settle().golden(&goldens, "hello");
 /// ```
 ///
+/// `flui test --bless` takes the references that are missing or differ, and the first of a crate
+/// writes that file; `flui test --goldens` fails a frame that differs or cannot be verified. The
+/// frames are drawn on the adapter the file names where the machine has it, else on the one that
+/// draws in software (Mesa's lavapipe, Direct3D's WARP), or the only one there is.
+///
 /// [`Settled::screenshot`](scenario::Settled::screenshot) draws the same frame for a page or
 /// a document with [`Goldens::renderer`](golden::Goldens::renderer). Not on wasm32, where the
 /// browser's one thread cannot wait for the adapter.
@@ -108,9 +113,10 @@ pub mod rendering {
 pub mod golden {
     use std::path::PathBuf;
 
+    use flui_engine::HeadlessRenderer;
     pub use flui_testing::golden::{
-        GoldenError, Goldens, Held, HoldFailure, RasterAdapter, Rasterize, RasterizeError,
-        Screenshot,
+        GoldenError, GoldenStore, Goldens, Held, HoldFailure, RasterAdapter, Rasterize,
+        RasterizeError, Screenshot,
     };
 
     /// The goldens of the crate under test: the references in its `tests/goldens/`, drawn by
@@ -132,8 +138,8 @@ pub mod golden {
     /// directory (`CARGO_TARGET_TMPDIR`), or `FLUI_READBACK_DUMP_DIR`.
     pub use crate::__flui_goldens as goldens;
 
-    /// The goldens in `store`, drawn by the engine's headless renderer, or with no renderer
-    /// when this host has no usable GPU; a failure's images go to `goldens/` under
+    /// The goldens in `store`, drawn by the engine's headless renderer on the adapter the store
+    /// names, or with no renderer when this host has none; a failure's images go to `goldens/` under
     /// `target_tmpdir`, or under the system's temporary directory. [`goldens!`] names the
     /// crate's own.
     #[must_use]
@@ -141,9 +147,29 @@ pub mod golden {
         let failures = target_tmpdir
             .map_or_else(std::env::temp_dir, PathBuf::from)
             .join("goldens");
-        match pollster::block_on(flui_engine::HeadlessRenderer::try_new()) {
+        let store = store.into();
+        let record = GoldenStore::open(&store).ok();
+        match renderer(record.as_ref().map(|record| record.adapter().name())) {
             Ok(renderer) => Goldens::new(store, failures, renderer),
             Err(error) => Goldens::without_renderer(store, failures, error),
+        }
+    }
+
+    /// The renderer on the adapter of the machine that is `named`, else on its software one,
+    /// which a crate's first golden is best taken on: another machine has it too.
+    fn renderer(named: Option<&str>) -> flui_engine::Result<HeadlessRenderer> {
+        let is_named = |renderer: &HeadlessRenderer| {
+            named.is_some_and(|named| renderer.adapter_info().name == named)
+        };
+        let software = pollster::block_on(HeadlessRenderer::try_new_in_software());
+        if matches!(&software, Ok(software) if named.is_none() || is_named(software)) {
+            return software;
+        }
+        // The card costs a device of its own, so it is asked for only where it may be the one.
+        match (software, pollster::block_on(HeadlessRenderer::try_new())) {
+            (Ok(software), Ok(card)) if !is_named(&card) => Ok(software),
+            (Ok(software), Err(_)) => Ok(software),
+            (_, card) => card,
         }
     }
 }

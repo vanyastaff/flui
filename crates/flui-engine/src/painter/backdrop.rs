@@ -104,7 +104,7 @@ impl FramePainter {
             &mut self.current_segment.budget,
             ClipLinks {
                 pool: self.state.clip_pool_mut(),
-                hold_repeats: false,
+                moves: false,
             },
         ) {
             Ok(clips) => clips,

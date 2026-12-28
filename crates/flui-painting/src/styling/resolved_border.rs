@@ -8,6 +8,7 @@ use flui_foundation::geometry::{
     DevicePixelRatio, EdgeInsets, RRect, Radius, Rect, StrokeWidth, resolve_stroke_width,
 };
 
+use crate::display_list::BorderBand;
 use crate::styling::{Border, BorderSide, Color};
 
 /// One side of a [`ResolvedBorder`]: the colour it paints and its width.
@@ -155,6 +156,24 @@ impl ResolvedBorder {
         let mut painting = self.sides().into_iter().filter(|side| side.paints());
         let first = painting.next()?.color;
         painting.all(|side| side.color == first).then_some(first)
+    }
+
+    /// Whether two sides that meet in a corner paint in different colours.
+    pub(crate) fn has_joint(&self) -> bool {
+        let [left, top, right, bottom] = self.sides();
+        [(left, top), (top, right), (right, bottom), (bottom, left)]
+            .into_iter()
+            .any(|(a, b)| a.paints() && b.paints() && a.color != b.color)
+    }
+
+    /// The band this border paints about `shape`, each side in its own colour.
+    pub(crate) fn band(&self, shape: &RRect) -> BorderBand {
+        let [left, top, right, bottom] = self.sides().map(ResolvedSide::logical);
+        BorderBand::new(
+            self.outer_edge(shape),
+            EdgeInsets::new(top, right, bottom, left),
+            self.sides().map(|side| side.color),
+        )
     }
 
     /// The outer edge of the band this border paints about `shape`: each side moved out by what of

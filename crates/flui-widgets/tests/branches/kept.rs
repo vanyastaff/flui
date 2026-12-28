@@ -4,10 +4,10 @@ use super::*;
 
 /// While it lives, [`App::open`] shows the branches with `Branches`. The next
 /// test of this thread has them back as they were.
-struct Keeping(bool);
+pub(super) struct Keeping(bool);
 
 impl Keeping {
-    fn set(keeps: bool) -> Self {
+    pub(super) fn set(keeps: bool) -> Self {
         Self(KEEPS.replace(keeps))
     }
 }

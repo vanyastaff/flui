@@ -422,10 +422,9 @@ pub(crate) struct PipelineVariants {
     /// partial coverage under a mode that does not fold it uses the portable isolation
     /// pipeline rather than this cache.
     sources: BlendSources,
-    // Isolation has no blend state and draws into single-sample scratch,
-    // indexed by `StrokeDepth::index()` (`Absent` depth-free, `Present`
-    // single-coverage `Depth16Unorm`).
-    isolation: [Option<RenderPipeline>; 2],
+    // Isolation has no blend state: a pipeline for each sample count and
+    // each `StrokeDepth` of its pass.
+    isolation: FxHashMap<(Samples, StrokeDepth), RenderPipeline>,
     isolation_bind_group_layout: GroupLayout,
 
     /// Surface format
@@ -475,7 +474,7 @@ impl PipelineVariants {
             geometry,
             cache: FxHashMap::default(),
             sources: BlendSources::of(gpu.device()),
-            isolation: [None, None],
+            isolation: FxHashMap::default(),
             isolation_bind_group_layout: isolation_bind_group_layout(gpu),
             format,
             viewport_bind_group_layout,
@@ -525,24 +524,22 @@ impl PipelineVariants {
         &self.isolation_bind_group_layout
     }
 
-    /// The pipeline that draws a tessellated shape into the single-sample
-    /// isolation pair, with or without single-coverage `Depth16Unorm`
-    /// (ADR-0481 §3 & §4).
+    /// The pipeline that draws a tessellated shape into the isolation pair of a
+    /// pass at `samples`, with or without single-coverage `Depth16Unorm`
+    /// (ADR-0454 §4, ADR-0481 §3 & §4).
     pub(crate) fn isolation(
         &mut self,
         gpu: PipelineDevice<'_>,
+        samples: Samples,
         stroke_depth: StrokeDepth,
     ) -> &RenderPipeline {
-        let slot = stroke_depth.index();
-        if self.isolation[slot].is_none() {
+        let key = (samples, stroke_depth);
+        if !self.isolation.contains_key(&key) {
             let depth = PassDepth::single_coverage(stroke_depth);
-            let built =
-                self.create_pipeline_inner(gpu, BlendKey::Opaque, Samples::One, depth, true);
-            self.isolation[slot] = Some(built);
+            let built = self.create_pipeline_inner(gpu, BlendKey::Opaque, samples, depth, true);
+            self.isolation.insert(key, built);
         }
-        self.isolation[slot]
-            .as_ref()
-            .expect("BUG: the isolation pipeline was put in place above")
+        &self.isolation[&key]
     }
 
     fn create_pipeline_inner(

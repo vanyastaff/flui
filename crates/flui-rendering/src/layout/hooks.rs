@@ -96,6 +96,7 @@ pub struct Hooks<T> {
     pub(super) clip: Option<fn(&Shown<'_, T>) -> PaintClip>,
     pub(super) paint: Option<Paint<T>>,
     pub(super) skip_paint: Option<fn(&T) -> bool>,
+    pub(super) offstage: Option<fn(&T) -> bool>,
     pub(super) boundary: Option<Boundary>,
     pub(super) popup: Option<fn(&T) -> PopupId>,
     pub(super) line: Line,
@@ -122,6 +123,7 @@ impl<T> Hooks<T> {
         clip: None,
         paint: None,
         skip_paint: None,
+        offstage: None,
         boundary: None,
         popup: None,
         line: Line::Child,
@@ -235,6 +237,18 @@ impl<T> Hooks<T> {
     #[must_use]
     pub const fn skip_paint(mut self, hook: fn(&T) -> bool) -> Self {
         self.skip_paint = Some(hook);
+        self
+    }
+
+    /// Whether the node is out of the picture with its child: it is not painted, not hit, adds no
+    /// input region and leaves its descendants out of the semantics. The child is still laid out
+    /// as it would be shown, so it keeps its state and its geometry can be read, while the node
+    /// takes the least room: the smallest size of a box, which has no line of text then, and no
+    /// extent in a sliver, whatever scroll correction the child asked for. A field that changes
+    /// the answer marks a layout and the semantics. Without the hook, the node is in the picture.
+    #[must_use]
+    pub const fn offstage(mut self, hook: fn(&T) -> bool) -> Self {
+        self.offstage = Some(hook);
         self
     }
 
@@ -440,6 +454,7 @@ impl<T> fmt::Debug for Hooks<T> {
             .field("clip", &self.clip.is_some())
             .field("paint", &self.paint.is_some())
             .field("skip_paint", &self.skip_paint.is_some())
+            .field("offstage", &self.offstage.is_some())
             .field("boundary", &self.boundary)
             .field("popup", &self.popup.is_some())
             .field("line", &self.line)

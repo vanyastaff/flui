@@ -3,7 +3,9 @@
 use flui_foundation::CreationSite;
 use flui_objects::RenderOffstage;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{BoxedView, Child, IntoView, RenderView, ViewExt, impl_render_view};
+use flui_view::{
+    BoxedView, Child, ConfiguredView, IntoView, RenderObjectContext, ViewExt, impl_render_view,
+};
 
 use super::hidden_scope::HiddenScope;
 
@@ -67,25 +69,16 @@ impl Offstage {
     }
 }
 
-impl RenderView for Offstage {
+impl ConfiguredView for Offstage {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderOffstage;
+    type Render = RenderOffstage;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderOffstage>,
+    ) -> RenderOffstage {
         RenderOffstage::new(self.hides)
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_offstage(self.hides);
-        impact
     }
 
     flui_view::single_child_view_children!();

@@ -1,106 +1,213 @@
-//! The text a field lays out, in the painter that serves its number of lines.
+//! The text a field lays out, in the painter that serves its number of lines, with the
+//! placeholders its inline children stand at.
 
 use std::ops::Range;
 
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::{Offset, Size};
+use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_painting::typography::{
-    InlineSpan, TextAlign, TextBaseline, TextBox, TextDecoration, TextLineBounds, TextPosition,
-    TextRange, TextSpan, TextStyle,
+    InlineSpan, PlaceholderAlignment, PlaceholderSpan, TextAlign, TextBaseline, TextBox,
+    TextDecoration, TextLineBounds, TextPosition, TextRange, TextSpan, TextStyle,
 };
 use flui_painting::{
     Canvas, Invalidation, LongTextPainter, TextConstraints, TextMeasurement, TextMeasurementError,
     TextPainter, TextSizing,
 };
+use smallvec::SmallVec;
 
 use crate::text::runs::LaidLines;
 
 /// A field's text with its style, laid out and painted: one line as one
 /// paragraph, and many in blocks, since a text of many may be long (ADR-0492).
+///
+/// A placeholder is one U+FFFC of the text at a byte the field names, its box on the baseline and
+/// sized by the measurement (ADR-0452 §5).
 #[derive(Debug)]
 pub(super) enum FieldText {
-    Line(Box<TextPainter>),
+    Line(Box<Line>),
     Lines(Box<LongTextPainter>),
+}
+
+/// A text on one line: one span, cut where its placeholders stand.
+#[derive(Debug)]
+pub(super) struct Line {
+    painter: TextPainter,
+    /// `None` for a text with no placeholder, whose one span holds it.
+    embedding: Option<Box<Embedding>>,
+}
+
+/// A text with placeholders in it, whole.
+#[derive(Debug)]
+struct Embedding {
+    text: String,
+    /// The byte of each placeholder's character, in text order.
+    placeholders: Vec<usize>,
 }
 
 /// Asks whichever painter there is.
 macro_rules! ask {
     ($text:expr, $painter:ident => $answer:expr) => {
         match $text {
-            FieldText::Line($painter) => $answer,
+            FieldText::Line(line) => {
+                let $painter = &line.painter;
+                $answer
+            }
             FieldText::Lines($painter) => $answer,
         }
     };
 }
 
-fn span(text: String, style: TextStyle) -> InlineSpan {
-    TextSpan::styled(text, style).into()
+/// Whether each of `placeholders` starts a U+FFFC of `text`, in its order.
+fn are_in(text: &str, placeholders: &[usize]) -> bool {
+    placeholders.is_sorted_by(|a, b| a < b)
+        && placeholders.iter().all(|&at| {
+            text.get(at..)
+                .is_some_and(|rest| rest.starts_with(PlaceholderSpan::TEXT))
+        })
+}
+
+impl Line {
+    /// `text` in `style`, with a measured placeholder at each of `placeholders`.
+    fn embedding_span(text: &str, placeholders: &[usize], style: TextStyle) -> InlineSpan {
+        let mut parts: Vec<InlineSpan> = Vec::with_capacity(2 * placeholders.len() + 1);
+        let words = |parts: &mut Vec<InlineSpan>, words: &str| {
+            if !words.is_empty() {
+                parts.push(TextSpan::new(words).into());
+            }
+        };
+        let mut from = 0;
+        for &at in placeholders {
+            words(&mut parts, &text[from..at]);
+            parts.push(PlaceholderSpan::measured(PlaceholderAlignment::Baseline).into());
+            from = at + PlaceholderSpan::TEXT.len();
+        }
+        words(&mut parts, &text[from..]);
+        TextSpan::with_children(parts).with_style(style).into()
+    }
+
+    fn root(&self) -> &TextSpan {
+        let Some(InlineSpan::Text(root)) = self.painter.text() else {
+            unreachable!("BUG: a field's line is a span of text");
+        };
+        root
+    }
+
+    fn text(&self) -> &str {
+        match &self.embedding {
+            Some(embedding) => &embedding.text,
+            None => self.root().text.as_deref().unwrap_or_default(),
+        }
+    }
+
+    fn style(&self) -> &TextStyle {
+        let style = self.root().style.as_ref();
+        style.expect("BUG: a field's line has a style")
+    }
+
+    fn placeholders(&self) -> &[usize] {
+        self.embedding
+            .as_ref()
+            .map_or(&[], |embedding| &embedding.placeholders)
+    }
+
+    fn set(&mut self, text: &str, placeholders: &[usize], style: &TextStyle) -> Invalidation {
+        if (self.text(), self.placeholders(), self.style()) == (text, placeholders, style) {
+            return Invalidation::None;
+        }
+        let span = if placeholders.is_empty() {
+            self.embedding = None;
+            TextSpan::styled(text, style.clone()).into()
+        } else {
+            self.embedding = Some(Box::new(Embedding {
+                text: text.to_owned(),
+                placeholders: placeholders.to_vec(),
+            }));
+            Self::embedding_span(text, placeholders, style.clone())
+        };
+        self.painter.set_text(Some(span))
+    }
 }
 
 impl FieldText {
     /// `text` on one line.
     pub(super) fn new(text: String, style: TextStyle, direction: TextDirection) -> Self {
-        Self::Line(Box::new(
-            TextPainter::new()
-                .with_text(span(text, style))
-                .with_text_direction(direction)
-                .with_max_lines(Some(1)),
-        ))
+        let painter = TextPainter::new()
+            .with_text(TextSpan::styled(text, style))
+            .with_text_direction(direction)
+            .with_max_lines(Some(1));
+        Self::Line(Box::new(Line {
+            painter,
+            embedding: None,
+        }))
     }
 
     /// Lays the text out on one line or on `many`, with every setting as it was.
     pub(super) fn set_many(&mut self, many: bool) {
-        *self = match self {
-            Self::Line(line) if many => {
-                let (text, style) = span_of(line);
-                let direction = line.text_direction().unwrap_or(TextDirection::Ltr);
-                let mut lines = LongTextPainter::new(text, style.clone(), direction);
-                let _ = lines.set_text_align(line.text_align());
-                let _ = lines.set_text_sizing(line.text_sizing().cloned());
-                let _ = lines.set_font_weight_adjustment(line.font_weight_adjustment());
-                Self::Lines(Box::new(lines))
-            }
-            Self::Lines(lines) if !many => {
-                let text = lines.text().to_owned();
-                let mut line = Self::new(text, lines.style().clone(), lines.text_direction());
-                let _ = line.set_text_align(lines.text_align());
-                line.set_text_sizing(lines.text_sizing().cloned());
-                line.set_font_weight_adjustment(lines.font_weight_adjustment());
-                line
-            }
+        let mut other = match &*self {
+            Self::Line(line) if many => Self::Lines(Box::new(LongTextPainter::new(
+                line.text(),
+                line.style().clone(),
+                self.text_direction(),
+            ))),
+            Self::Lines(lines) if !many => Self::new(
+                lines.text().to_owned(),
+                lines.style().clone(),
+                lines.text_direction(),
+            ),
             Self::Line(_) | Self::Lines(_) => return,
         };
+        let _ = other.set(self.text(), self.placeholders(), self.style());
+        let _ = other.set_text_align(self.text_align());
+        let _ = other.set_text_sizing(self.text_sizing().cloned());
+        let _ = other.set_font_weight_adjustment(self.font_weight_adjustment());
+        *self = other;
     }
 
     pub(super) fn text(&self) -> &str {
         match self {
-            Self::Line(line) => span_of(line).0,
+            Self::Line(line) => line.text(),
             Self::Lines(lines) => lines.text(),
         }
     }
 
     pub(super) fn style(&self) -> &TextStyle {
         match self {
-            Self::Line(line) => span_of(line).1,
+            Self::Line(line) => line.style(),
             Self::Lines(lines) => lines.style(),
         }
     }
 
-    pub(super) fn set(&mut self, text: &str, style: &TextStyle) -> Invalidation {
+    /// The byte of each placeholder's character, in text order.
+    pub(super) fn placeholders(&self) -> &[usize] {
         match self {
-            Self::Line(line) => {
-                if span_of(line) == (text, style) {
-                    return Invalidation::None;
-                }
-                line.set_text(Some(span(text.to_owned(), style.clone())))
-            }
+            Self::Line(line) => line.placeholders(),
+            Self::Lines(lines) => lines.placeholders(),
+        }
+    }
+
+    /// Sets the text with its placeholders, and its style. A text of which one placeholder is
+    /// not at a U+FFFC, or out of order, is set with none: the count of the children then fails
+    /// the layout.
+    pub(super) fn set(
+        &mut self,
+        text: &str,
+        placeholders: &[usize],
+        style: &TextStyle,
+    ) -> Invalidation {
+        let placeholders = if are_in(text, placeholders) {
+            placeholders
+        } else {
+            &[]
+        };
+        match self {
+            Self::Line(line) => line.set(text, placeholders, style),
             Self::Lines(lines) => {
                 let styled = if lines.style() == style {
                     Invalidation::None
                 } else {
                     lines.set_style(style.clone())
                 };
-                lines.set_text(text, &[]).max(styled)
+                lines.set_text(text, placeholders).max(styled)
             }
         }
     }
@@ -111,12 +218,16 @@ impl FieldText {
 
     /// Whether that changed the alignment.
     pub(super) fn set_text_align(&mut self, align: TextAlign) -> bool {
-        ask!(self, painter => painter.set_text_align(align)) != Invalidation::None
+        let set = match self {
+            Self::Line(line) => line.painter.set_text_align(align),
+            Self::Lines(lines) => lines.set_text_align(align),
+        };
+        set != Invalidation::None
     }
 
     pub(super) fn text_direction(&self) -> TextDirection {
         match self {
-            Self::Line(line) => line.text_direction().unwrap_or(TextDirection::Ltr),
+            Self::Line(line) => line.painter.text_direction().unwrap_or(TextDirection::Ltr),
             Self::Lines(lines) => lines.text_direction(),
         }
     }
@@ -127,7 +238,7 @@ impl FieldText {
             return false;
         }
         match self {
-            Self::Line(line) => line.set_text_direction(Some(direction)),
+            Self::Line(line) => line.painter.set_text_direction(Some(direction)),
             Self::Lines(lines) => {
                 let _ = lines.set_text_direction(direction);
             }
@@ -143,7 +254,7 @@ impl FieldText {
     pub(super) fn set_text_sizing(&mut self, sizing: Option<TextSizing>) -> bool {
         let changed = self.text_sizing() != sizing.as_ref();
         match self {
-            Self::Line(line) => line.set_text_sizing(sizing),
+            Self::Line(line) => line.painter.set_text_sizing(sizing),
             Self::Lines(lines) => {
                 let _ = lines.set_text_sizing(sizing);
             }
@@ -159,7 +270,7 @@ impl FieldText {
     pub(super) fn set_font_weight_adjustment(&mut self, adjustment: i32) -> bool {
         let changed = self.font_weight_adjustment() != adjustment;
         match self {
-            Self::Line(line) => line.set_font_weight_adjustment(adjustment),
+            Self::Line(line) => line.painter.set_font_weight_adjustment(adjustment),
             Self::Lines(lines) => {
                 let _ = lines.set_font_weight_adjustment(adjustment);
             }
@@ -180,9 +291,10 @@ impl FieldText {
         max_width: f64,
     ) -> Result<(), TextMeasurementError> {
         match self {
-            Self::Line(line) => {
-                measurement.layout(line, TextConstraints::of_width(min_width, max_width))
-            }
+            Self::Line(line) => measurement.layout(
+                &mut line.painter,
+                TextConstraints::of_width(min_width, max_width),
+            ),
             Self::Lines(lines) => lines.layout(measurement, min_width, max_width),
         }
     }
@@ -194,9 +306,10 @@ impl FieldText {
         max_width: f64,
     ) -> Result<Size<f64>, TextMeasurementError> {
         match self {
-            Self::Line(line) => {
-                measurement.dry_size(line, TextConstraints::of_width(min_width, max_width))
-            }
+            Self::Line(line) => measurement.dry_size(
+                &line.painter,
+                TextConstraints::of_width(min_width, max_width),
+            ),
             Self::Lines(lines) => lines.dry_size(measurement, min_width, max_width),
         }
     }
@@ -210,7 +323,7 @@ impl FieldText {
     ) -> Result<Option<f64>, TextMeasurementError> {
         match self {
             Self::Line(line) => measurement.dry_baseline(
-                line,
+                &line.painter,
                 TextConstraints::of_width(min_width, max_width),
                 baseline,
             ),
@@ -225,7 +338,7 @@ impl FieldText {
         measurement: &mut TextMeasurement<'_>,
     ) -> Result<f64, TextMeasurementError> {
         match self {
-            Self::Line(line) => measurement.min_intrinsic_width(line),
+            Self::Line(line) => measurement.min_intrinsic_width(&line.painter),
             Self::Lines(lines) => Ok(lines.intrinsic_widths(measurement)?.0),
         }
     }
@@ -235,7 +348,7 @@ impl FieldText {
         measurement: &mut TextMeasurement<'_>,
     ) -> Result<f64, TextMeasurementError> {
         match self {
-            Self::Line(line) => measurement.max_intrinsic_width(line),
+            Self::Line(line) => measurement.max_intrinsic_width(&line.painter),
             Self::Lines(lines) => Ok(lines.intrinsic_widths(measurement)?.1),
         }
     }
@@ -248,8 +361,18 @@ impl FieldText {
 
     pub(super) fn first_baseline(&self, baseline: TextBaseline) -> f64 {
         match self {
-            Self::Line(line) => line.compute_distance_to_actual_baseline(baseline),
+            Self::Line(line) => line.painter.compute_distance_to_actual_baseline(baseline),
             Self::Lines(lines) => lines.first_baseline(baseline),
+        }
+    }
+
+    /// Where the lines have the box of each placeholder, in text order; `None` for one on a line
+    /// that is not shown.
+    pub(super) fn placeholder_rects(&self) -> SmallVec<[Option<Rect>; 4]> {
+        match self {
+            Self::Line(line) if line.embedding.is_none() => SmallVec::new(),
+            Self::Line(line) => line.painter.placeholder_rects().into(),
+            Self::Lines(lines) => lines.placeholder_rects().collect(),
         }
     }
 
@@ -287,8 +410,8 @@ impl FieldText {
         let (line, blocks) = match self {
             Self::Line(line) => {
                 let laid = LaidLines {
-                    text: span_of(line).0,
-                    lines: line.line_layouts(),
+                    text: line.text(),
+                    lines: line.painter.line_layouts(),
                     start: 0,
                     first_line: 0,
                 };
@@ -318,20 +441,10 @@ impl FieldText {
         decorated: &[(Range<usize>, TextDecoration)],
     ) {
         match self {
-            Self::Line(line) => line.paint_with_decorations(canvas, offset, decorated),
+            Self::Line(line) => line
+                .painter
+                .paint_with_decorations(canvas, offset, decorated),
             Self::Lines(lines) => lines.paint(canvas, offset, shown, decorated),
         }
     }
-}
-
-/// The text and style of `line`, whose only span [`FieldText`] gave it.
-fn span_of(line: &TextPainter) -> (&str, &TextStyle) {
-    let Some(InlineSpan::Text(root)) = line.text() else {
-        unreachable!("BUG: a field's line is one span of text");
-    };
-    let style = root
-        .style
-        .as_ref()
-        .expect("BUG: a field's line has a style");
-    (root.text.as_deref().unwrap_or_default(), style)
 }

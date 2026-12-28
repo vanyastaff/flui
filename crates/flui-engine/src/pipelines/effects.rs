@@ -97,7 +97,7 @@ pub(crate) struct GradientPipelines {
     /// How many colours the device's blender takes, which says what modes share a pipeline.
     sources: BlendSources,
     cache: FxHashMap<(GradientKind, BlendKey, Samples, PassDepth), wgpu::RenderPipeline>,
-    isolation_cache: FxHashMap<(GradientKind, StrokeDepth), wgpu::RenderPipeline>,
+    isolation_cache: FxHashMap<(GradientKind, Samples, StrokeDepth), wgpu::RenderPipeline>,
     isolation_layout: PipelineLayout,
     isolation_bind_group_layout: GroupLayout,
 }
@@ -187,16 +187,17 @@ impl GradientPipelines {
         &self.isolation_bind_group_layout
     }
 
-    /// The pipeline that draws a gradient of `kind` into the isolation pair, with or without
-    /// single-coverage `Depth16Unorm` (ADR-0481 §4).
+    /// The pipeline that draws a gradient of `kind` into the isolation pair of a pass at
+    /// `samples`, with or without single-coverage `Depth16Unorm` (ADR-0454 §4, ADR-0481 §4).
     pub(crate) fn isolation(
         &mut self,
         gpu: PipelineDevice<'_>,
         kind: GradientKind,
+        samples: Samples,
         stroke_depth: StrokeDepth,
     ) -> &wgpu::RenderPipeline {
         self.isolation_cache
-            .entry((kind, stroke_depth))
+            .entry((kind, samples, stroke_depth))
             .or_insert_with(|| {
                 create_unit_quad_pipeline(
                     gpu,
@@ -214,7 +215,7 @@ impl GradientPipelines {
                         instance_layout: kind.instance_layout(),
                         constants: &[],
                     },
-                    Samples::One,
+                    samples,
                     PassDepth::single_coverage(stroke_depth).state(),
                 )
             })
