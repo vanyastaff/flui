@@ -492,6 +492,9 @@ mod tests {
         assert_eq!(rig.heard(), ["handler 1", "bar 1"]);
         rig.down(2);
         assert_eq!(rig.heard(), ["down 2"], "another key is heard");
+        assert!(rig.ask(3, Content::Takes, true));
+        assert!(rig.ask(3, Content::Leaves, false), "a yes stands too");
+        assert_eq!(rig.heard(), ["handler 3"]);
     }
 
     /// Command-period comes again as Escape while it is still the event at hand.

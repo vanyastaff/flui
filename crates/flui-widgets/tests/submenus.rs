@@ -230,6 +230,10 @@ fn the_pointer_opens_a_submenu_as_it_rests() {
     menu.rest();
     assert_eq!(menu.lines(), ROOT, "on its way to Close");
     menu.point_at("Share");
+    menu.move_to(LogicalPoint::new(5.0, 595.0));
+    menu.rest();
+    assert_eq!(menu.lines(), ROOT, "it left the menu");
+    menu.point_at("Share");
     assert_eq!(menu.lines(), ROOT, "not at once");
     menu.rest();
     assert_eq!(menu.lines(), SHARE);
