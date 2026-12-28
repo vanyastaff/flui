@@ -1498,6 +1498,65 @@ fn go_cut_short(seen: &Rc<Seen>, t: &mut Tester) {
     assert!(!seen.built(&note));
 }
 
+/// A popup, whose code fails as it is dismissed where `failing`.
+fn popup_that(failing: bool) -> PopupRoute<()> {
+    PopupRoute::new(move |_ctx, _animation, _secondary| {
+        PopScope::new(SizedBox::new(10.0, 10.0))
+            .on_pop_invoked(move |_ctx, _| {
+                if failing {
+                    fails();
+                }
+            })
+            .boxed()
+    })
+}
+
+#[test]
+fn a_popup_that_fails_as_an_edit_dismisses_it_keeps_none_of_the_others() {
+    // Whether each popup fails, the lowest first: those above the page inside
+    // the run, and those above its shell.
+    type Popups = &'static [bool];
+    let edits: [(&str, Popups, Popups, Edit); 4] = [
+        ("go", &[false, true], &[], |router| {
+            let _ = router.go("/settings/security");
+        }),
+        ("replace", &[false, true], &[], |router| {
+            let _ = router.replace(settings(SettingsRoute::Security));
+        }),
+        ("push", &[], &[false, true], |router| {
+            let _ = router.push(settings(SettingsRoute::Security));
+        }),
+        ("go, outside", &[], &[false, true], |router| {
+            let _ = router.go("/login");
+        }),
+    ];
+    for (name, inside, above, edit) in edits {
+        let (mut t, seen, _) = open(vec![
+            AppRoute::Home,
+            settings(SettingsRoute::Index),
+            settings(SettingsRoute::Privacy),
+        ]);
+        let (outer, inner) = (seen.outer(), seen.inner());
+        for &failing in inside {
+            drop(inner.push(popup_that(failing)));
+        }
+        for &failing in above {
+            drop(outer.push(popup_that(failing)));
+        }
+        settle(&mut t);
+        let router = seen.router();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0287: the test observes the panic a popup's callback raises in an edit"
+        )]
+        let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| edit(&router)));
+        assert!(gone.is_err(), "{name}: the panic reaches the caller");
+        settle(&mut t);
+        assert_eq!(outer.route_ids().len(), 2, "{name}: home and the shell");
+        assert_eq!(inner.route_ids().len(), 2, "{name}: index and privacy");
+    }
+}
+
 #[test]
 fn an_edit_ends_the_go_a_panic_cut_short_first() {
     let note = SettingsRoute::Note { fuse: Fuse(1) };

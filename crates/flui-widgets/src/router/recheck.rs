@@ -260,7 +260,7 @@ impl<R: Routable> RouterShared<R> {
     /// Dismiss each popup above the top page of `navigator`, outermost first.
     /// One whose code panics or pushes a page over the next does not keep that
     /// one.
-    fn dismiss_each(&self, navigator: &NavigatorHandle, first: &mut FirstPanic) {
+    pub(super) fn dismiss_each(&self, navigator: &NavigatorHandle, first: &mut FirstPanic) {
         let popups: Vec<RouteId> = {
             let pages = self.pages.borrow();
             let shown = navigator.present_route_ids().into_iter().rev();

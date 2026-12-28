@@ -17,6 +17,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use flui_foundation::panic::FirstPanic;
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -910,7 +911,9 @@ impl<R: Routable> RouterShared<R> {
                 // go before any page does.
                 dismissed = true;
                 let covered = navigator.current();
-                navigator.pop_until(|id| self.pages.borrow().contains_key(&id));
+                let mut first = FirstPanic::new();
+                self.dismiss_popups(navigator, &mut first);
+                first.resume();
                 moved |= navigator.current() != covered;
                 continue;
             }
