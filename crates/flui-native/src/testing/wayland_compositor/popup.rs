@@ -57,6 +57,8 @@ pub struct AskedPopup {
     pub buffer: Option<(i32, i32)>,
     /// The serial it grabbed the seat with, once it did.
     pub grab: Option<u32>,
+    /// The number of the popup it is of, for one that is not of the toplevel.
+    pub parent: Option<u32>,
 }
 
 /// A role the client destroyed.
@@ -72,6 +74,7 @@ pub enum Ended {
 /// A popup, as the compositor holds it.
 pub(super) struct Popup {
     number: u32,
+    parent: Option<u32>,
     pub(super) surface: WlSurface,
     xdg: XdgSurface,
     role: XdgPopup,
@@ -128,10 +131,14 @@ impl Compositor {
         let popup = data_init.init(id, surface.clone());
         let place = positioner.data::<Place>().map(|place| *place.0.lock());
         let place = place.unwrap_or_default();
+        let parent = parent.and_then(|parent| parent.data::<WlSurface>().cloned());
         let mapped = parent
-            .and_then(|parent| parent.data::<WlSurface>().cloned())
-            .and_then(|parent| self.surface_mut(&parent))
-            .is_some_and(|parent| parent.role == Role::Toplevel && parent.buffer.is_some());
+            .as_ref()
+            .and_then(|parent| self.surface_mut(parent))
+            .is_some_and(|parent| {
+                matches!(parent.role, Role::Toplevel | Role::Popup) && parent.buffer.is_some()
+            });
+        let parent = parent.and_then(|parent| Some(self.popup_of(&parent)?.number));
         let (.., width, height) = place.anchor_rect;
         let refused = if !mapped {
             Some((
@@ -159,11 +166,13 @@ impl Compositor {
             heard.popups.push(AskedPopup {
                 number,
                 place,
+                parent,
                 ..AskedPopup::default()
             });
         });
         self.popups.push(Popup {
             number,
+            parent,
             surface: surface.clone(),
             xdg: xdg.clone(),
             role: popup,
@@ -300,6 +309,22 @@ impl Compositor {
         self.asked_popup(number, |asked| asked.grab = Some(serial));
     }
 
+    /// The popup of `surface` is destroyed, which none that has another on it may be.
+    fn popup_goes(&mut self, surface: &WlSurface, display: &DisplayHandle) {
+        let Some((number, xdg)) = (self.popup_of(surface)).map(|it| (it.number, it.xdg.clone()))
+        else {
+            return;
+        };
+        if self.popups.iter().any(|popup| popup.parent == Some(number)) {
+            self.post(
+                display,
+                &xdg,
+                xdg_wm_base::Error::NotTheTopmostPopup as u32,
+                "a popup destroyed before the one on it".to_owned(),
+            );
+        }
+    }
+
     pub(super) fn dismiss_popup(&self, number: u32) {
         if let Some(popup) = self.popups.iter().find(|popup| popup.number == number) {
             popup.role.popup_done();
@@ -322,6 +347,10 @@ impl Dispatch<XdgPopup, WlSurface> for Compositor {
         display: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
+        if let xdg_popup::Request::Destroy = request {
+            state.popup_goes(surface, display);
+            return;
+        }
         if let xdg_popup::Request::Grab { serial, .. } = request {
             state.grab_popup(surface, popup, serial, display);
             return;

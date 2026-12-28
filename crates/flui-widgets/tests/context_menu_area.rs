@@ -44,8 +44,9 @@ use flui_view::prelude::*;
 use flui_widgets::__test_access::{Navigator, NavigatorHandle};
 use flui_widgets::{
     Actions, Alternative, AlternativeKind, CallbackAction, ColoredBox, CommandAppearance,
-    ContextMenuArea, Directionality, DragCommands, Draggable, GestureAlternatives, GestureCommand,
-    Intent, MenuSpec, Padding, PageRoute, Positioned, SizedBox, Stack,
+    ContextMenuArea, Directionality, DragCommands, Draggable, GestureAlternatives,
+    GestureAlternativesError, GestureCommand, Intent, MenuEntry, MenuSpec, Padding, PageRoute,
+    Positioned, SizedBox, Stack,
 };
 
 use crate::common::paragraphs::paragraph_with;
@@ -1316,5 +1317,50 @@ impl std::fmt::Debug for Shown {
 impl std::fmt::Debug for ShownState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("ShownState")
+    }
+}
+
+/// Two submenus may have an entry of one name, which assistive technology hears
+/// with the name of its submenu; one menu may not.
+#[test]
+fn entries_of_two_submenus_may_share_a_name() {
+    let command = |label: &str| GestureCommand::new(label, Archive);
+    let csv = || [MenuEntry::from(command("CSV"))];
+    let area = ContextMenuArea::try_new(
+        command("Open"),
+        [
+            MenuEntry::submenu("Import", csv()),
+            MenuEntry::submenu("Export", csv()),
+        ],
+    )
+    .expect("each is in a menu of its own");
+    let row = area.child(SizedBox::new(100.0, 40.0));
+    let mut laid = lay_out(flui_widgets::WidgetsApp::new(row), tight(400.0, 300.0));
+    laid.enable_semantics();
+    laid.pump();
+    let tree = laid.a11y_tree().expect("semantics enabled");
+    let offered = tree.nodes().find_map(|node| {
+        let actions = node.raw().custom_actions();
+        let names = actions.iter().map(|action| action.description.clone());
+        (!actions.is_empty()).then(|| names.collect::<Vec<_>>())
+    });
+    let names = ["Open", "Import, CSV", "Export, CSV"].map(str::to_owned);
+    assert_eq!(offered, Some(names.to_vec()));
+
+    let twice = [command("CSV").into(), command("CSV").into()];
+    for (entry, error) in [
+        (
+            MenuEntry::submenu("Export", twice),
+            GestureAlternativesError::DuplicateLabel {
+                label: "Export, CSV".to_owned(),
+            },
+        ),
+        (
+            MenuEntry::submenu("", csv()),
+            GestureAlternativesError::EmptyLabel,
+        ),
+    ] {
+        let refused = ContextMenuArea::try_new(command("Open"), [entry]);
+        assert_eq!(refused.map(drop), Err(error));
     }
 }
