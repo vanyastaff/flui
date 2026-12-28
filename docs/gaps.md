@@ -706,6 +706,12 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The likely shape is `window.rendered_screenshot`: the held scene drawn into an image of its own, on no surface and with no word to the frame loop. The protocol has the method, and the runtime answers it `not_supported`.
 - The check is `flui inspect` maximized over the gallery from its start, with a picture.
 
+### A page in Chrome loses its WebGPU device on Windows without a GPU
+
+> **Environments:** Web driven on Windows · **Who it hurts:** Whoever drives a web app on a virtual machine or a CI runner without a GPU · **Parity:** none yet (the driver agent has no row)
+
+- Headless Chrome started by the driver on a Windows runner without a GPU destroys the device of a page that draws to its canvas by WebGPU at the first frame, as it did on Linux before the driver had Chrome draw by Vulkan. No switch that cures it on Windows is known yet: none was tried on such a machine. `chrome_browser::a_page_drawing_by_webgpu_keeps_its_device` holds the behaviour on Linux and macOS, and is compiled out on Windows until then. On Linux a host without a GPU needs a software Vulkan driver (`mesa-vulkan-drivers`).
+
 ### The driver agent cannot reach a page in Safari
 
 > **Environments:** Web (Safari) · **Who it hurts:** Agents and tests that drive a FLUI app in Safari · **Parity:** none yet (the driver agent has no row)

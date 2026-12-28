@@ -22,7 +22,7 @@ const SESSION_KEY: &str = "__flui_session";
 const INDEX_KEY: &str = "__flui_index";
 const PATH_KEY: &str = "__flui_path";
 
-/// Resolve the cold-start browser location into an `origin + route_path` URL
+/// Resolve the cold-start browser location into an `origin + route_path + fragment` URL
 /// using the active [`WebUrlStrategy`] (`<base href>` or hash mode) so
 /// `OpenedUrl::parse` hands the router the exact route path on initial load.
 pub(crate) fn initial_route_url() -> Option<String> {
@@ -33,10 +33,15 @@ pub(crate) fn initial_route_url() -> Option<String> {
     let hash = location.hash().ok().unwrap_or_default();
     let strategy = detect_url_strategy();
     let route_path = strategy.parse_location(&pathname, &search, &hash);
+    // A hash URL carries its route there; any other fragment is the application's to read.
+    let fragment = match strategy {
+        WebUrlStrategy::Path { .. } => hash.as_str(),
+        WebUrlStrategy::Hash => "",
+    };
     if origin == "null" || origin.is_empty() {
         location.href().ok()
     } else {
-        Some(format!("{origin}{route_path}"))
+        Some(format!("{origin}{route_path}{fragment}"))
     }
 }
 
