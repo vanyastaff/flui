@@ -339,6 +339,10 @@ fn navigation_contracts() {
             route::cupertino_app_page_pops_on_an_edge_swipe_through_the_tester,
         ),
         (
+            "tab_scaffold::a tab keeps its focus to itself",
+            tab_scaffold::a_tab_keeps_its_focus_to_itself,
+        ),
+        (
             "tab_scaffold::an inactive tabs state survives switching away and back",
             tab_scaffold::an_inactive_tabs_state_survives_switching_away_and_back,
         ),

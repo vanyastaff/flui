@@ -143,18 +143,43 @@ fn a_branch_that_comes_back_has_the_focus_it_had() {
     let mut home = Home::open();
     home.focus(|nodes| &nodes.feed[1]);
 
-    assert_eq!(
-        home.go("/search"),
-        Some("search 1"),
-        "as a pushed page does"
-    );
+    assert_eq!(home.go("/search"), None, "Tab enters a new branch");
     home.focus(|nodes| &nodes.search[1]);
     assert_eq!(home.go("/"), Some("feed 2"));
     assert_eq!(home.go("/search"), Some("search 2"));
 
     assert_eq!(home.go("/empty"), None, "nothing there takes it");
-    assert_eq!(home.go("/"), Some("feed 2"), "and it is not lost");
+    assert_eq!(home.press("Tab"), Some("bar"));
+    home.nodes.bar.unfocus();
+    assert_eq!(home.go("/search"), Some("search 2"), "and it is not lost");
     home.tester.finish();
+}
+
+/// A field left by a tap outside it does not open the keyboard again.
+#[test]
+fn a_branch_left_without_the_focus_comes_back_without_it() {
+    let mut home = Home::open();
+    home.focus(|nodes| &nodes.feed[1]);
+    home.nodes.feed[1].unfocus();
+    home.go("/search");
+    home.focus(|nodes| &nodes.search[1]);
+    assert_eq!(home.go("/"), None);
+    home.tester.finish();
+}
+
+/// The page pushed holds the focus, with no control to give it to.
+#[test]
+fn tab_leaves_a_page_with_nothing_to_focus() {
+    for (keys, reached) in [("Tab", "bar"), ("Shift+Tab", "bar"), ("ArrowUp", "bar")] {
+        let mut home = Home::open();
+        home.go("/empty");
+        let detail = HomeTab::Empty(Nested::new(TabPage::Detail));
+        let pushed = home.router.push(HomeRoute::Tabs(Nested::new(detail)));
+        pushed.expect("the page is pushed");
+        home.tester.settle();
+        assert_eq!(home.press(keys), Some(reached), "{keys}");
+        home.tester.finish();
+    }
 }
 
 #[test]

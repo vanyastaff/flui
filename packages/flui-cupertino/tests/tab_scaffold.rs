@@ -10,8 +10,9 @@ use flui_cupertino::{
     CupertinoTabBar, CupertinoTabBarItem, CupertinoTabController, CupertinoTabScaffold,
 };
 use flui_objects::RenderErrorBox;
+use flui_sdk::interaction::focus::FocusNode;
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{Icon, IconData, SizedBox};
+use flui_sdk::widgets::{Focus, Icon, IconData, SizedBox};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 static_assertions::assert_not_impl_any!(CupertinoTabController: Send, Sync);
@@ -269,5 +270,41 @@ pub fn a_swapped_in_controller_refuses_writes_during_build() {
         outcome.borrow()
     );
     assert_eq!(second.index(), 0);
+    t.finish();
+}
+
+/// The controls of a tab out of sight are not to be focused, and the tab that
+/// comes back has the focus it was left with, unless the user moved it away.
+pub fn a_tab_keeps_its_focus_to_itself() {
+    let nodes = ["first", "second"].map(FocusNode::with_debug_label);
+    let held = nodes.clone();
+    let controller = CupertinoTabController::new(0);
+    let scaffold = CupertinoTabScaffold::new(two_tab_bar(), controller.clone(), move |_, index| {
+        Focus::new(SizedBox::new(10.0, 10.0))
+            .focus_node(Rc::clone(&held[index]))
+            .boxed()
+    });
+    let mut t = Tester::mount_unobserved(scaffold, scaffold_window());
+    t.pump();
+    let show = |t: &mut Tester<_>, index: usize| {
+        controller.set_index(index).expect("no build is running");
+        t.pump();
+    };
+
+    let _ = nodes[0].request_focus();
+    assert!(nodes[0].has_primary_focus());
+    show(&mut t, 1);
+    assert!(!nodes[0].has_primary_focus(), "the tab is out of sight");
+    assert!(!nodes[0].can_request_focus());
+    let _ = nodes[1].request_focus();
+    assert!(nodes[1].has_primary_focus());
+
+    show(&mut t, 0);
+    assert!(nodes[0].has_primary_focus());
+    nodes[0].unfocus();
+    show(&mut t, 1);
+    assert!(nodes[1].has_primary_focus());
+    show(&mut t, 0);
+    assert!(!nodes[0].has_primary_focus(), "it was left without it");
     t.finish();
 }

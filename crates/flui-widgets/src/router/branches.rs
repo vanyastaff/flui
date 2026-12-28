@@ -7,7 +7,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use flui_foundation::CreationSite;
-use flui_interaction::focus::{FocusScopeNode, TraversalEdgeBehavior};
+use flui_interaction::focus::FocusManager;
 use flui_objects::StackFit;
 use flui_painting::paint::Clip;
 use flui_view::element::ElementKind;
@@ -19,7 +19,8 @@ use super::registration::Registration;
 use super::routable::Routable;
 use super::run::{ChildPageBuilder, EntryKey, OutletParts, PageContent, RecordId, RunLevel, Slot};
 use crate::Stack;
-use crate::interaction::{FocusScope, Visibility};
+use crate::interaction::Visibility;
+use crate::interaction::slot_focus::{SlotFocus, SlotFocusHost, follow_shown};
 use crate::layout::SizedBox;
 use crate::navigator::lifecycle::Terminal;
 use crate::navigator::pop_scope::{PartScopes, PopEntryRegistry, PopEntryScope};
@@ -39,9 +40,9 @@ use crate::support::retirement::RetiredValues;
 /// `docs/gaps.md`). Its shell is not built again until it is shown,
 /// with the `page` of that moment.
 ///
-/// When the focus is inside the branch that hides, the one shown takes it: what
-/// had it there last, else the first that can. A focus outside, on the tab
-/// bar, stays where it is.
+/// A branch that had the focus as it was hidden takes it back as it is shown,
+/// unless the focus is outside the branches by then, on the tab bar for one.
+/// A branch shown for the first time takes none: Tab enters it.
 ///
 /// It has no transitions: a branch takes the place of another at once. Where
 /// a prefix has parameters, `/user/1` and `/user/2` are two shells of one
@@ -147,7 +148,7 @@ impl<C: Routable> View for Branches<C> {
 impl<C: Routable> StatefulView for Branches<C> {
     type State = BranchesState<C>;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         BranchesState {
             registration: Registration::new(
                 "Branches",
@@ -159,6 +160,7 @@ impl<C: Routable> StatefulView for Branches<C> {
                 },
             ),
             mounted: RefCell::new(Vec::new()),
+            focus_manager: ctx.focus_manager(),
             generation: Rc::new(()),
         }
     }
@@ -171,6 +173,7 @@ pub struct BranchesState<C: Routable> {
     /// The branches' shells, in the order they were first shown. Those of a
     /// run that has left stay while the page of its shell runs its exit.
     mounted: RefCell<Vec<MountedSlot>>,
+    focus_manager: Rc<FocusManager>,
     /// Replaced with the page function: see [`BuiltFrom`].
     generation: Rc<()>,
 }
@@ -202,9 +205,7 @@ struct MountedSlot {
     /// while it is shown.
     scopes: Rc<PartScopes>,
     /// Remembers what had the focus in the shell.
-    focus: Rc<FocusScopeNode>,
-    /// How often the shell took the focus over from the one shown before it.
-    focused: usize,
+    focus: SlotFocus,
     shown: bool,
     built_from: BuiltFrom,
 }
@@ -229,11 +230,6 @@ impl<C: Routable> BranchesState<C> {
     fn follow(&self, level: &dyn RunLevel<C>, around: &PopEntryRegistry) {
         let slots = level.slots();
         let mut mounted = RetiredValues(self.mounted.take());
-        // Read before the build below takes it from the shell that hides.
-        let focused = mounted
-            .0
-            .iter()
-            .any(|held| held.focus.as_focus_node().has_focus());
         let mut left = RetiredValues(Vec::new());
         let stands = |held: &mut MountedSlot| slots.iter().any(|slot| slot.record == held.record);
         left.0
@@ -250,9 +246,6 @@ impl<C: Routable> BranchesState<C> {
                 bottom,
             };
             if let Some(held) = mounted.0.iter_mut().find(|held| held.record == record) {
-                if focused && shown && !held.shown {
-                    held.focused += 1;
-                }
                 held.shown = shown;
                 held.scopes.set_shown(shown);
                 if shown {
@@ -265,13 +258,15 @@ impl<C: Routable> BranchesState<C> {
                     record,
                     content,
                     scopes,
-                    focus: branch_focus(),
-                    focused: usize::from(focused && shown),
+                    focus: SlotFocus::new(),
                     shown,
                     built_from,
                 });
             }
         }
+        let stay = mounted.0.iter().map(|held| (&held.focus, held.shown));
+        let leave = left.0.iter().map(|held| (&held.focus, false));
+        follow_shown(&self.focus_manager, stay.chain(leave));
         let parts = mounted.0.iter();
         let parts = parts.map(|held| (held.record.clone(), Rc::downgrade(&held.scopes)));
         level.keep_parts(parts.collect());
@@ -318,11 +313,10 @@ impl<C: Routable> ViewState<Branches<C>> for BranchesState<C> {
                 };
                 BranchSlot {
                     key: slot.record.key(),
-                    child: Visibility::new(BranchFocus {
-                        focus: Rc::clone(&slot.focus),
-                        focused: slot.focused,
-                        child: PopEntryScope::new(slot.scopes.registry().clone(), shell).boxed(),
-                    })
+                    child: Visibility::new(SlotFocusHost::new(
+                        &slot.focus,
+                        PopEntryScope::new(slot.scopes.registry().clone(), shell),
+                    ))
                     .visible(slot.shown)
                     .maintain_state(true)
                     .boxed(),
@@ -361,53 +355,6 @@ struct BranchSlot {
 impl StatelessView for BranchSlot {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
         self.child.clone()
-    }
-}
-
-/// The focus scope of a branch's shell, which Tab leaves for what is around
-/// the [`Branches`].
-fn branch_focus() -> Rc<FocusScopeNode> {
-    let focus = FocusScopeNode::with_debug_label("Branch");
-    focus.set_traversal_edge_behavior(TraversalEdgeBehavior::ParentScope);
-    focus
-}
-
-/// Hosts the focus scope of a shell and moves the focus into it each time
-/// `focused` grows: to what had it in the shell last, or to the first that can
-/// take it. It stands inside the [`Visibility`] of the shell, so by its update
-/// the shell can hold the focus.
-#[derive(Clone, StatefulView)]
-#[view(always_rebuild)]
-struct BranchFocus {
-    focus: Rc<FocusScopeNode>,
-    focused: usize,
-    child: BoxedView,
-}
-
-struct BranchFocusState;
-
-impl StatefulView for BranchFocus {
-    type State = BranchFocusState;
-
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        // A branch shown for the first time is entered as a pushed page is. The
-        // request waits for the scope to be hosted.
-        if self.focused > 0 {
-            self.focus.set_provisional_first_focus();
-        }
-        BranchFocusState
-    }
-}
-
-impl ViewState<BranchFocus> for BranchFocusState {
-    fn did_update_view(&mut self, old_view: &BranchFocus, new_view: &BranchFocus) {
-        if new_view.focused != old_view.focused {
-            new_view.focus.set_first_focus();
-        }
-    }
-
-    fn build(&self, view: &BranchFocus, _ctx: &dyn BuildContext) -> impl IntoView {
-        FocusScope::with_external_node(Rc::clone(&view.focus), view.child.clone())
     }
 }
 

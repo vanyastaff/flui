@@ -265,7 +265,16 @@ pub(super) fn linear_step(
     direction: TraversalDirection,
 ) -> ResolvedStep {
     let Some(current) = current else {
-        return scope.step(None, direction);
+        let step = scope.step(None, direction);
+        // A scope that holds the focus with nothing in it to enter is left from
+        // where it stands, as its last control would be.
+        let leaves = matches!(step, ResolvedStep::None)
+            && scope.traversal_edge_behavior() == TraversalEdgeBehavior::ParentScope
+            && scope.as_focus_node().enclosing_scope().is_some();
+        if leaves {
+            return linear_step(manager, Some(scope.as_focus_node()), scope, direction);
+        }
+        return step;
     };
     let transitions = manager.transitions();
     let current_generation = current.attachment_generation();

@@ -510,8 +510,9 @@ impl ModalInner {
     /// still run, its page still lays out at real size, and nothing of it paints.
     /// Inside it, `FocusScope::with_external_node` over
     /// [`focus_scope`](Self::focus_scope): heroes, text fields and `Focus`
-    /// widgets in the page attach under the route's own scope, so traversal stays
-    /// within the route (ADR-0026).
+    /// widgets in the page attach under the route's own scope. Tab stays within a
+    /// dialog or a menu and goes on from a page to what is around its navigator
+    /// (ADR-0026).
     fn build_scope(self: &Rc<Self>) -> BoxedView {
         let scope = match self.transition.get() {
             Some(transition) => ModalScope {

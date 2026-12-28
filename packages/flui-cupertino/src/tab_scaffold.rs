@@ -2,7 +2,8 @@
 //!
 //! Implementation notes: each tab's subtree is nested as
 //! `HeroMode(enabled: active, child: Offstage(offstage: !active,
-//! child: TickerMode(enabled: active, child: …)))`.
+//! child: TickerMode(enabled: active, child: ExcludeFocus(excluding: !active,
+//! child: …))))`. A tab that had the focus as it was left takes it back.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -11,15 +12,17 @@ use flui_sdk::foundation::{
     BuildPhase, ChangeNotifier, CreationSite, Listenable, MutatedDuringBuild,
 };
 use flui_sdk::geometry::EdgeInsets;
+use flui_sdk::interaction::focus::FocusManager;
 use flui_sdk::painting::styling::BoxDecoration;
 use flui_sdk::rendering::objects::StackFit;
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{AnimatedView, impl_animated_view};
+use flui_sdk::widgets::__private::slot_focus::{SlotFocus, SlotFocusHost, follow_shown};
 use flui_sdk::widgets::{
-    DecoratedBox, HeroMode, Offstage, Padding, Positioned, PreferredSizeView, SizedBox, Stack,
-    TickerMode,
+    DecoratedBox, ExcludeFocus, HeroMode, Offstage, Padding, Positioned, PreferredSizeView,
+    SizedBox, Stack, TickerMode,
 };
 
 use crate::CupertinoColor;
@@ -166,8 +169,8 @@ type TabBuilder = Rc<dyn Fn(&dyn BuildContext, usize) -> BoxedView>;
 ///
 /// # Not implemented
 ///
-/// The scaffold has no state restoration, no per-tab focus scope (`Offstage`
-/// alone governs visibility) and no text-scaling suppression on the tab bar,
+/// The scaffold has no state restoration
+/// and no text-scaling suppression on the tab bar,
 /// because `MediaQueryData` has no no-scaling variant.
 ///
 /// Flutter reference: `flutter/flutter@3.50.1 packages/flutter/lib/src/cupertino/tab_scaffold.dart`.
@@ -262,6 +265,8 @@ impl StatefulView for CupertinoTabScaffold {
         let phase_binding = self.controller.bind_build_phase(build_phase.clone());
         CupertinoTabScaffoldState {
             should_build_tab: RefCell::new(Vec::new()),
+            tab_focus: RefCell::new(Vec::new()),
+            focus_manager: ctx.focus_manager(),
             build_phase,
             bound_controller: self.controller.clone(),
             phase_binding,
@@ -275,6 +280,9 @@ impl StatefulView for CupertinoTabScaffold {
 /// built once.
 pub struct CupertinoTabScaffoldState {
     should_build_tab: RefCell<Vec<bool>>,
+    /// What each tab remembers of the focus.
+    tab_focus: RefCell<Vec<SlotFocus>>,
+    focus_manager: Rc<FocusManager>,
     /// The build phase of this scaffold's element tree, which the view's
     /// controller is bound to.
     build_phase: BuildPhase,
@@ -327,6 +335,15 @@ impl ViewState<CupertinoTabScaffold> for CupertinoTabScaffoldState {
              the tab bar with {tab_count} tabs"
         );
 
+        let tab_focus = {
+            let mut tabs = self.tab_focus.borrow_mut();
+            tabs.resize_with(tab_count, SlotFocus::new);
+            tabs.clone()
+        };
+        let shown = tab_focus.iter().enumerate();
+        let shown = shown.map(|(index, tab)| (tab, index == current_index));
+        follow_shown(&self.focus_manager, shown);
+
         let tab_layers: Vec<BoxedView> = {
             let flags: Vec<bool> = {
                 let mut should_build = self.should_build_tab.borrow_mut();
@@ -347,6 +364,10 @@ impl ViewState<CupertinoTabScaffold> for CupertinoTabScaffoldState {
                     } else {
                         SizedBox::shrink().boxed()
                     };
+                    // `Offstage` alone would leave the controls of a tab out of sight
+                    // to the Tab key.
+                    let content = ExcludeFocus::new(SlotFocusHost::new(&tab_focus[index], content))
+                        .excluding(!active);
                     HeroMode::new(
                         Offstage::new()
                             .offstage(!active)
@@ -470,6 +491,8 @@ mod tests {
         let build_phase = BuildPhase::new();
         let state = Rc::new(CupertinoTabScaffoldState {
             should_build_tab: RefCell::new(Vec::new()),
+            tab_focus: RefCell::new(Vec::new()),
+            focus_manager: ctx.focus_manager(),
             phase_binding: Rc::new(build_phase.clone()),
             build_phase,
             bound_controller: view.controller.clone(),
