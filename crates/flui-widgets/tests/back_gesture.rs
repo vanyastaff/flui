@@ -507,3 +507,294 @@ pub(crate) fn mounted_back_swipe_settle_uses_the_admitted_fling_bound() {
         }
     }
 }
+
+pub(crate) fn finish_recovers_from_mid_gesture_veto_local_history_blocker_and_callback_panic() {
+    use std::cell::{Cell, RefCell};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::rc::Rc;
+
+    use crate::common::{lay_out_animated, tight};
+    use crate::navigator::local_history::HandleProbe;
+    use flui_animation::Vsync;
+    use flui_painting::styling::Color;
+    use flui_view::environment::VsyncScope;
+    use flui_widgets::__test_access::LocalHistoryEntry;
+    use flui_widgets::{
+        BlockerCause, ColoredBox, NavigationBlocker, PageTransitions, ParallaxPageTransition,
+        PopOutcome, PopScope, Routable, Router, RouterHandle,
+    };
+
+    // 1. Mid-drag `PopScope(can_pop: false)` and `LocalHistoryEntry` settle forward to 1.0.
+    let veto = Rc::new(Cell::new(false));
+    let veto_flag = Rc::clone(&veto);
+    let veto_toggle = Rc::new(flui_foundation::ChangeNotifier::new());
+    let vt = Rc::clone(&veto_toggle);
+    let pop_outcomes = Rc::new(RefCell::new(Vec::new()));
+    let outcomes_sink = Rc::clone(&pop_outcomes);
+    let local_sink = Rc::new(RefCell::new(None));
+    let local_capture = Rc::clone(&local_sink);
+
+    let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
+    navigator.seed_initial(SimpleRoute::<i32>::new(|_| {
+        ColoredBox::new(Color::BLACK).boxed()
+    }));
+    let mut harness = mount(Navigator::new(navigator.clone()));
+
+    let route = PageRoute::<i32>::new(move |_ctx, _primary, _secondary| {
+        let outcomes_sink = Rc::clone(&outcomes_sink);
+        let local_capture = Rc::clone(&local_capture);
+        let veto_flag = Rc::clone(&veto_flag);
+        flui_widgets::AnimatedBuilder::new(
+            Rc::clone(&vt) as Rc<dyn flui_foundation::Listenable>,
+            move || {
+                let outcomes_sink = Rc::clone(&outcomes_sink);
+                let local_capture = Rc::clone(&local_capture);
+                PopScope::new(HandleProbe {
+                    sink: local_capture,
+                })
+                .can_pop(!veto_flag.get())
+                .on_pop_invoked(move |_ctx, pop| {
+                    outcomes_sink.borrow_mut().push(pop.outcome());
+                })
+                .boxed()
+            },
+        )
+        .boxed()
+    })
+    .transition_duration(Duration::from_millis(200));
+    let transition = route.transition_handle();
+    let _pushed = harness.enter_owner_scope(|| navigator.push(route));
+    harness.tick();
+    let top = *navigator.route_ids().last().expect("pushed top route");
+    let controller = transition.controller().expect("installed controller");
+
+    // 1a. Mid-drag LocalHistoryEntry: `drag_end(2.0)` pops the local entry and animates Forward.
+    let local = local_sink.borrow().clone().expect("local history handle");
+    let local_removed = Rc::new(Cell::new(0_u32));
+    let lr = Rc::clone(&local_removed);
+    let _entry = local.add(LocalHistoryEntry::new().on_remove(move || {
+        lr.set(lr.get() + 1);
+    }));
+    controller.set_value(0.35).expect("scrubbed");
+    let gesture_local = BackGestureController::new(navigator.clone(), top, controller.clone());
+    assert!(gesture_local.drag_end(2.0));
+    assert_eq!(
+        controller.status(),
+        AnimationStatus::Forward,
+        "route holding local history animates forward back to 1.0"
+    );
+    harness.tick();
+    assert_eq!(local_removed.get(), 1, "local history entry popped once");
+    assert_eq!(navigator.route_ids().len(), 2);
+
+    // 1b. Mid-drag PopScope toggle: rebuild route with `veto = true`, then `drag_end(2.0)`.
+    controller.set_value(1.0).expect("reset to 1.0");
+    veto.set(true);
+    veto_toggle.notify_listeners();
+    harness.tick();
+    controller.set_value(0.35).expect("scrubbed");
+    let gesture_veto = BackGestureController::new(navigator.clone(), top, controller.clone());
+    assert!(gesture_veto.drag_end(2.0));
+    assert_eq!(*pop_outcomes.borrow(), [PopOutcome::Refused]);
+    assert_eq!(
+        controller.status(),
+        AnimationStatus::Forward,
+        "mid-gesture PopScope veto animates forward back to 1.0"
+    );
+    assert_eq!(navigator.route_ids().len(), 2);
+
+    // 2. Mid-drag `NavigationBlocker` on a `Router` page settles forward to 1.0.
+    #[derive(Routable, Clone, Debug, PartialEq)]
+    enum SwipeRoute {
+        #[route("/")]
+        Home,
+        #[route("/edit")]
+        Edit,
+    }
+    let router_handle: Rc<RefCell<Option<RouterHandle<SwipeRoute>>>> = Rc::default();
+    let rh = Rc::clone(&router_handle);
+    let nav_slot: Rc<RefCell<Option<NavigatorHandle>>> = Rc::default();
+    let ns = Rc::clone(&nav_slot);
+    let block_edit = Rc::new(Cell::new(false));
+    let be = Rc::clone(&block_edit);
+    let blocked_causes: Rc<RefCell<Vec<BlockerCause>>> = Rc::default();
+    let bc = Rc::clone(&blocked_causes);
+    let toggle = Rc::new(flui_foundation::ChangeNotifier::new());
+    let tog = Rc::clone(&toggle);
+
+    let router = Router::new(SwipeRoute::Home, move |r: &SwipeRoute, ctx| {
+        *rh.borrow_mut() = Router::<SwipeRoute>::of(ctx).ok();
+        *ns.borrow_mut() = NavigatorHandle::maybe_of(ctx);
+        match r {
+            SwipeRoute::Home => ColoredBox::new(Color::BLACK).boxed(),
+            SwipeRoute::Edit => {
+                let be = Rc::clone(&be);
+                let bc = Rc::clone(&bc);
+                flui_widgets::AnimatedBuilder::new(
+                    Rc::clone(&tog) as Rc<dyn flui_foundation::Listenable>,
+                    move || {
+                        let bc = Rc::clone(&bc);
+                        NavigationBlocker::<SwipeRoute>::new(ColoredBox::new(Color::WHITE))
+                            .when(be.get())
+                            .on_blocked(move |_ctx, blocked| {
+                                bc.borrow_mut().push(blocked.cause());
+                            })
+                            .boxed()
+                    },
+                )
+                .boxed()
+            }
+        }
+    });
+    use flui_protocol::geometry::LogicalPoint;
+    use flui_testing::scenario::{HeldPointer, Tester};
+
+    let mut r_t =
+        Tester::mount(PageTransitions::new(router).page(Rc::new(ParallaxPageTransition::new())));
+    r_t.wait_settled();
+    let r = router_handle.borrow().clone().expect("router handle");
+    r.push(SwipeRoute::Edit).expect("push edit");
+    r_t.wait_settled();
+    let r_nav = nav_slot.borrow().clone().expect("router navigator");
+
+    // When `NavigationBlocker` is active before pointer-down, `pop_gesture_enabled`
+    // refuses admitting the edge swipe without firing `on_blocked`.
+    block_edit.set(true);
+    toggle.notify_listeners();
+    r_t.wait_settled();
+    let blocked_finger = HeldPointer::touch();
+    blocked_finger.press(&mut r_t, LogicalPoint::new(4.0, 150.0));
+    blocked_finger.sweep(
+        &mut r_t,
+        &[
+            LogicalPoint::new(80.0, 150.0),
+            LogicalPoint::new(160.0, 150.0),
+            LogicalPoint::new(240.0, 150.0),
+        ],
+    );
+    assert!(
+        !r_nav.user_gesture_in_progress(),
+        "active NavigationBlocker must disable edge-swipe admission"
+    );
+    blocked_finger.release(&mut r_t);
+    r_t.wait_settled();
+    assert!(blocked_causes.borrow().is_empty());
+
+    // Disarm blocker, start edge drag, then arm blocker mid-drag before release.
+    block_edit.set(false);
+    toggle.notify_listeners();
+    r_t.wait_settled();
+    let finger = HeldPointer::touch();
+    finger.press(&mut r_t, LogicalPoint::new(4.0, 150.0));
+    finger.sweep(
+        &mut r_t,
+        &[
+            LogicalPoint::new(120.0, 150.0),
+            LogicalPoint::new(260.0, 150.0),
+            LogicalPoint::new(520.0, 150.0),
+        ],
+    );
+    assert!(r_nav.user_gesture_in_progress());
+    block_edit.set(true);
+    toggle.notify_listeners();
+    r_t.pump();
+    finger.release(&mut r_t);
+    r_t.wait_settled();
+    assert_eq!(r.stack(), vec![SwipeRoute::Home, SwipeRoute::Edit]);
+    assert_eq!(*blocked_causes.borrow(), vec![BlockerCause::Pop]);
+    assert!(!r_nav.user_gesture_in_progress());
+    r_t.finish();
+
+    // 3. A panic in `PopScope::on_pop_invoked` during edge-swipe release restores the route
+    //    animation to 1.0 and never leaks `user_gesture_in_progress`.
+    let panic_on_pop = Rc::new(Cell::new(true));
+    let pop_flag = Rc::clone(&panic_on_pop);
+    let p_nav = NavigatorHandle::new(flui_foundation::BuildPhase::default());
+    p_nav.seed_initial(SimpleRoute::<i32>::new(|_| {
+        ColoredBox::new(Color::BLACK).boxed()
+    }));
+    let vsync2 = Vsync::new();
+    let mut p_laid = lay_out_animated(
+        VsyncScope::new(vsync2.clone(), Navigator::new(p_nav.clone())),
+        tight(300.0, 300.0),
+        vsync2,
+    );
+    let p_route = PageRoute::<i32>::new(move |_, _, _| {
+        let pop_flag = Rc::clone(&pop_flag);
+        PopScope::new(ColoredBox::new(Color::WHITE))
+            .can_pop(false)
+            .on_pop_invoked(move |_ctx, _| {
+                assert!(!pop_flag.get(), "pop callback panics on release");
+            })
+            .boxed()
+    })
+    .back_gesture(true)
+    .transition_duration(Duration::from_millis(100));
+    let p_transition = p_route.transition_handle();
+    p_laid.enter_owner_scope(|| drop(p_nav.push(p_route)));
+    for _ in 0..25 {
+        p_laid.pump_for(Duration::from_millis(16));
+    }
+    let p_controller = p_transition.controller().expect("controller");
+    // Temporarily allow starting the gesture by driving `BackGestureRuntime` or flipping `can_pop`
+    // via a fresh route whose `can_pop` starts true and flips false mid-drag.
+    let mid_veto = Rc::new(Cell::new(false));
+    let mv = Rc::clone(&mid_veto);
+    let mid_veto_toggle = Rc::new(flui_foundation::ChangeNotifier::new());
+    let mvt = Rc::clone(&mid_veto_toggle);
+    let p_route2 = PageRoute::<i32>::new(move |_, _, _| {
+        let mv = Rc::clone(&mv);
+        let pop_flag = Rc::clone(&panic_on_pop);
+        flui_widgets::AnimatedBuilder::new(
+            Rc::clone(&mvt) as Rc<dyn flui_foundation::Listenable>,
+            move || {
+                let pop_flag = Rc::clone(&pop_flag);
+                PopScope::new(ColoredBox::new(Color::WHITE))
+                    .can_pop(!mv.get())
+                    .on_pop_invoked(move |_ctx, _| {
+                        assert!(!pop_flag.get(), "mid-gesture pop callback panics");
+                    })
+                    .boxed()
+            },
+        )
+        .boxed()
+    })
+    .back_gesture(true)
+    .transition_duration(Duration::from_millis(100));
+    let p_transition2 = p_route2.transition_handle();
+    p_laid.enter_owner_scope(|| drop(p_nav.push(p_route2)));
+    for _ in 0..25 {
+        p_laid.pump_for(Duration::from_millis(16));
+    }
+    let c2 = p_transition2.controller().expect("controller 2");
+    let _ = p_controller;
+    p_laid.dispatch_pointer_down(10.0, 150.0);
+    p_laid.dispatch_pointer_move(220.0, 150.0);
+    assert!(p_nav.user_gesture_in_progress());
+    assert!(c2.value() < 0.5);
+
+    mid_veto.set(true);
+    mid_veto_toggle.notify_listeners();
+    p_laid.pump();
+
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        p_laid.dispatch_pointer_up(220.0, 150.0);
+    }));
+    assert!(
+        unwound.is_err(),
+        "panic from on_pop_invoked propagates after containment"
+    );
+
+    for _ in 0..25 {
+        p_laid.pump_for(Duration::from_millis(16));
+    }
+    assert!(
+        (c2.value() - 1.0).abs() < 1e-4,
+        "panicking release must still restore route animation to 1.0, got {}",
+        c2.value()
+    );
+    assert!(
+        !p_nav.user_gesture_in_progress(),
+        "panicking release must not leak user_gesture_in_progress"
+    );
+}

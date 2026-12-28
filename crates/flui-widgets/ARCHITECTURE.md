@@ -3707,10 +3707,11 @@ page gives the focus back to the element that opened it
 
 ### The `Router` is derived from the route type, and reached from the build context
 
-**Choice:** `Router<R>` (`src/router/`, ADR-0330) needs only `R: Routable`
-(`to_path`, `from_path`, a provided `back_stack`, and the hidden `__from_ref`, a
-location read in place for a parent's `#[nest]`, and `__nest_site`, which the derive
-writes and a hand-written impl leaves at their defaults) and keeps its stack
+**Choice:** `Router<R>` (`src/router/`, ADR-0330, ADR-0548) needs only `R: Routable`
+(`to_path`, `from_path`, a provided `back_stack`, and the hidden `__from_ref`,
+`__nest_site`, `__is_root_route`, `__same_page`, `__back_stack_canonical` and
+`__is_catch_all`, which the derive writes and a hand-written impl leaves at
+their defaults) and keeps its stack
 of `R` itself; the parser and delegate are the route type. The page per value
 in no run (below) is a `PageRoute<()>` named with the value's path, on a
 `Navigator` the router builds, so transitions, heroes and `PopScope` are
@@ -3985,8 +3986,12 @@ sits below the handle's and popping would not take a Router's last page.
 on an `Outlet`'s navigator, on the Router's outer one, above the shell: the
 barrier covers what the shell draws beside the `Outlet`, and the rules that a
 popup covers the page, goes first and leaves with an edit are those of any
-popup over an outer page. The popup is built there, so what the shell provides
-(a theme, the run's `Router::<C>::of`) does not reach it. Popup and context menus stay on the nearest
+popup over an outer page. The popup is built there, so the run's `Router::<C>::of` does not reach it;
+local `InheritedTheme` overrides active where `PageHandle::of` was called
+(including themes wrapped around the shell page) are captured into
+`CapturedThemes` (`navigator/inherited_theme.rs`) and replayed around the
+popup, while themes mounted above the popup-hosting navigator remain live across
+`CapturedThemes::boundary` (ADR-0548 §4). Popup and context menus stay on the nearest
 navigator, whose overlay they are placed in, as Flutter's `showMenu` does by
 default. While the UI runtime builds, once the route has left its
 navigator, and once its run has left the stack though its shell still runs its
@@ -4078,19 +4083,36 @@ navigator: a bare `Navigator` in a page, which no application builds
 `a_home_navigator_moved_by_the_app_builder_stays_the_back_root` and
 `a_second_back_root_waits_until_the_first_leaves` (`tests/back_root.rs`).
 
-### `go` reconciles by common prefix
+### `go` reconciles by common prefix and updates `__same_page` queries in place
 
 **Choice:** `RouterHandle::go(location)` derives the new stack with
-`Routable::back_stack` — every prefix of the path that parses, the full path
-required — and keeps the longest common prefix with the current stack
-(compared with `PartialEq`). A new stack that is a prefix of the current one
-pops back to it with exit transitions; otherwise the pages above the common
-prefix are removed and the new pages are placed in one flush, the ones
-beneath the new top entering quietly (`RouteLifecycle::Add`) and only the new
-top running its entrance. The pages that stay keep their state; a page above
-the divergence point is rebuilt. When the full path does not match, `go` and
-`Router::from_location` report `RouteParseError::NoMatch` and change nothing,
-rather than falling back to a default route.
+`Routable::back_stack` (canonicalizing `#[redirect]` targets, skipping
+`:..catchall` prefixes, truncating at `root`, and deduplicating `__same_page`
+prefixes, ADR-0548 §1) and keeps the longest common prefix with the current
+stack (compared with `PartialEq`). Above that prefix, kept entries that match
+their target counterpart by `Routable::__same_page` (differing only in
+`#[query]` fields, verified by `EntryKey`) update their route value and bump
+their `revision` in place, rebuilding the outer navigator and every enclosing
+shell `Outlet` navigator without remounting or running transitions (ADR-0548
+§2); when entries are also added or removed, those updated `(route, revision)`
+entries commit atomically with the switch after `prepare` and `require_current`
+succeed. A new stack that is a prefix of the current one pops back to it with
+exit transitions; otherwise the pages above the kept prefix are removed and the
+new pages are placed in one flush, the ones beneath the new top entering
+quietly (`RouteLifecycle::Add`) and only the new top running its entrance. When
+the full path does not match, `go` and `Router::from_location` report
+`RouteParseError::NoMatch` and change nothing, rather than falling back to a
+default route.
+
+`NavigationBlocker<R>` (`router/blocker.rs`, ADR-0548 §3) complements
+`Router::guard` and `PopScope` at the mounted-widget level: any number of
+blockers may register on `RouterShared` (directly or through a `NestLevel`),
+evaluating `BlockedNavigation` predicates for active non-hidden pages across
+`push`, `replace`, `go`, `pop`, `PageHandle` pops/dismissals, System Back, and
+back gestures, and running `on_blocked(&mut EventContext<'_>, &BlockedNavigation<'_>)`
+outside all borrows. `RouterHandle::watch` subscribes build contexts to a
+synchronous `Signal<u64>` tracked against `signal_told`, driving
+`RouteLink::is_active` and `AdaptiveRouterScene`.
 
 **Pinned by:** `router_opens_at_a_location_with_its_back_stack` (the matching
 prefix chain beneath an opened location, across the gap `/note`, and

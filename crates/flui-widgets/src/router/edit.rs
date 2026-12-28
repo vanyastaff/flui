@@ -374,7 +374,13 @@ impl<R: Routable> RouterShared<R> {
         if matches!(target, PopTarget::Outer) && self.stack.borrow().len() <= 1 {
             return Ok(false);
         }
-        self.check_blockers(|| None, BlockerCause::Pop)?;
+        let mut first = flui_foundation::panic::FirstPanic::new();
+        let check = self.check_blockers_with(&mut first, None, || None, BlockerCause::Pop, true);
+        if check.is_err() || first.is_held() {
+            first.retire(result.take());
+            first.resume();
+            return Err(RouterError::Blocked);
+        }
         self.require_current(within)?;
         let _suppress = self.suppress_nav_blockers();
         match self.pop_target() {
@@ -526,7 +532,16 @@ impl<R: Routable> RouterShared<R> {
         if !self.blockers.borrow().is_empty() {
             let (initial_kept, initial_matched, initial_current) = self.kept_by(&target.0, within);
             if initial_matched != target.0.len() || initial_kept != initial_current {
-                self.check_blockers(|| Some(path.clone()), BlockerCause::Go)?;
+                let target_top = within.and_then(|_| target.0.last().cloned());
+                self.check_blockers(
+                    || {
+                        target_top
+                            .as_ref()
+                            .map(|route| route.to_path())
+                            .or_else(|| Some(path.clone()))
+                    },
+                    BlockerCause::Go,
+                )?;
                 self.require_current(within)?;
             }
         }
@@ -632,35 +647,49 @@ impl<R: Routable> RouterShared<R> {
         let mut next = self.entries();
         let mut kept = kept.min(next.0.len());
         let mut matched = matched;
-        let mut in_place: Vec<(usize, Rc<R>)> = Vec::new();
+        let mut in_place: Vec<(EntryKey, Rc<R>)> = Vec::new();
         while kept < next.0.len() && matched < target.0.len() {
+            let key = next.0[kept].key;
             if !next.0[kept].route.__same_page(&target.0[matched]) {
                 break;
             }
             // `__same_page` ran user code (`PartialEq` on path fields): verify
-            // the entry is still at this index before keeping it.
-            let still_there = self
-                .stack
-                .borrow()
-                .get(kept)
-                .is_some_and(|live| live.key == next.0[kept].key);
-            if !still_there {
+            // our `next` snapshot still matches `self.stack` key-for-key.
+            let unchanged_stack = {
+                let live = self.stack.borrow();
+                live.len() == next.0.len()
+                    && live.iter().zip(next.0.iter()).all(|(a, b)| a.key == b.key)
+            };
+            if !unchanged_stack {
+                in_place.clear();
+                let (re_kept, re_matched, _) = self.kept_by(&target.0, within);
+                next = self.entries();
+                kept = re_kept.min(next.0.len());
+                matched = re_matched;
                 break;
             }
             let next_route = Rc::clone(&target.0[matched]);
             next.0[kept].route = Rc::clone(&next_route);
             next.0[kept].revision = next.0[kept].revision.wrapping_add(1);
-            in_place.push((kept, next_route));
+            in_place.push((key, next_route));
             kept += 1;
             matched += 1;
         }
-        if !in_place.is_empty() {
-            self.update_in_place(in_place);
-        }
         if matched == target.0.len() && kept == next.0.len() {
+            self.require_current(within)?;
+            if !in_place.is_empty() {
+                self.update_in_place(in_place);
+            }
             self.end_cut_syncs();
             return Ok(());
         }
+        drop(RouterRetiredValues(
+            in_place.into_iter().map(|(_, route)| route).collect(),
+        ));
+        // When entries are also added or removed, `next.0[..kept]` carries the
+        // updated `(route, revision)` values so `apply` prepares added pages,
+        // checks `require_current`, and commits the entire switch atomically
+        // before dropping any retired `#[query]` values.
         let held = held_within(next.0.last(), within);
         let leaving = RouterRetiredValues(next.0.split_off(kept));
         let added = RouterRetiredValues(target.0.split_off(matched));
@@ -763,10 +792,11 @@ impl<R: Routable> RouterShared<R> {
         synced
     }
 
-    /// The levels that show a shell of a run the stack and `next` both hold
-    /// and whose bottom entry is another in `next`: the shell stays and is
-    /// built again from that one. `None` is the outer navigator.
-    fn reshelled(&self, next: &[RouterEntry<R>]) -> SmallVec<[Option<RunKey>; 2]> {
+    /// The levels that show a shell whose bottom entry changed in `next`, or
+    /// that show an entry kept in `next` whose `revision` was bumped in place
+    /// (`#[query]` update combined with added/removed entries). `None` is the
+    /// outer navigator.
+    fn reshelled(&self, next: &[RouterEntry<R>]) -> SmallVec<[Option<RunKey>; 3]> {
         let stack = self.stack.borrow();
         let bottom = |entries: &[RouterEntry<R>], run: RunKey| {
             entries
@@ -776,6 +806,20 @@ impl<R: Routable> RouterShared<R> {
         };
         let mut levels = SmallVec::new();
         for entry in next {
+            let revision_changed = stack
+                .iter()
+                .find(|old| old.key == entry.key)
+                .is_some_and(|old| old.revision != entry.revision);
+            if revision_changed {
+                if !levels.contains(&None) {
+                    levels.push(None);
+                }
+                for &run in &entry.runs {
+                    if !levels.contains(&Some(run)) {
+                        levels.push(Some(run));
+                    }
+                }
+            }
             let mut level = None;
             for &run in &entry.runs {
                 let was = bottom(&stack, run);

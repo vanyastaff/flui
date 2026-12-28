@@ -1639,3 +1639,686 @@ pub(crate) fn predictive_back_handles_mid_gesture_push_nested_inner_veto_and_unb
         "outer shell animation must remain untouched at 1.0"
     );
 }
+
+/// Predictive-back blockers, mid-gesture vetoes, local history, panicking
+/// blockers (`PopPacing` cleanup), and direct supersession without intermediate
+/// `Progressed` events.
+pub(crate) fn predictive_back_respects_navigation_blocker_and_mid_gesture_vetoes() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    use crate::navigator::local_history::HandleProbe;
+    use flui_platform::{BackGestureEdge, BackGestureEvent};
+    use flui_widgets::__test_access::LocalHistoryEntry;
+    use flui_widgets::{BlockerCause, NavigationBlocker, PopOutcome, PopScope};
+
+    let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
+    let window = host.primary_window();
+    let captured: Captured<AppRoute> = Captured::default();
+    let captured_p = Rc::clone(&captured);
+    let anims: Rc<RefCell<Vec<flui_widgets::RouteAnimation>>> = Rc::default();
+    let anims_t = Rc::clone(&anims);
+
+    let block_active = Rc::new(Cell::new(true));
+    let ba = Rc::clone(&block_active);
+    let panic_in_blocker = Rc::new(Cell::new(false));
+    let pib = Rc::clone(&panic_in_blocker);
+    let blocked_causes: Rc<RefCell<Vec<BlockerCause>>> = Rc::default();
+    let bc = Rc::clone(&blocked_causes);
+
+    let veto_pop = Rc::new(Cell::new(false));
+    let vp = Rc::clone(&veto_pop);
+    let pop_refused = Rc::new(Cell::new(0_u32));
+    let pr = Rc::clone(&pop_refused);
+
+    let local_sink = Rc::new(RefCell::new(None));
+    let ls = Rc::clone(&local_sink);
+    let toggle = Rc::new(ChangeNotifier::new());
+    let tog = Rc::clone(&toggle);
+
+    let app = Router::new(
+        AppRoute::Home,
+        move |route: &AppRoute, ctx: &dyn BuildContext| {
+            *captured_p.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+            match route {
+                AppRoute::Home => SizedBox::new(10.0, 10.0).boxed(),
+                AppRoute::Note { .. } => {
+                    let ba = Rc::clone(&ba);
+                    let pib = Rc::clone(&pib);
+                    let bc = Rc::clone(&bc);
+                    let vp = Rc::clone(&vp);
+                    let pr = Rc::clone(&pr);
+                    let ls = Rc::clone(&ls);
+                    AnimatedBuilder::new(
+                        Rc::clone(&tog) as Rc<dyn flui_foundation::Listenable>,
+                        move || {
+                            let bc = Rc::clone(&bc);
+                            let pib = Rc::clone(&pib);
+                            let pr = Rc::clone(&pr);
+                            let inner = HandleProbe {
+                                sink: Rc::clone(&ls),
+                            };
+                            let scoped = PopScope::new(inner).can_pop(!vp.get()).on_pop_invoked(
+                                move |_ctx, pop| {
+                                    if pop.outcome() == PopOutcome::Refused {
+                                        pr.set(pr.get() + 1);
+                                    }
+                                },
+                            );
+                            NavigationBlocker::<AppRoute>::new(scoped)
+                                .when(ba.get())
+                                .on_blocked(move |_ctx, blocked| {
+                                    bc.borrow_mut().push(blocked.cause());
+                                    assert!(!pib.get(), "blocker callback panics on commit");
+                                })
+                                .boxed()
+                        },
+                    )
+                    .boxed()
+                }
+            }
+        },
+    )
+    .transitions(move |_ctx, anim, _secondary, child| {
+        let mut list = anims_t.borrow_mut();
+        if !list.iter().any(|existing| Rc::ptr_eq(existing, anim)) {
+            list.push(anim.clone());
+        }
+        child
+    });
+
+    host.attach(&app).expect("attach router");
+    settle(&mut host);
+    let handle = captured.borrow().clone().expect("router handle");
+    handle.push(AppRoute::Note { id: 1 }).expect("push note 1");
+    settle(&mut host);
+    let anim1 = anims.borrow().last().cloned().expect("note 1 animation");
+
+    // 1. Active NavigationBlocker before Started refuses scrubbing WITHOUT calling `on_blocked`
+    //    on `Started`, keeps animation at 1.0 across `Progressed`, and fires `on_blocked` once on `Committed`.
+    assert!(!host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Started {
+            edge: BackGestureEdge::Left,
+            touch_x: 0.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!(
+        blocked_causes.borrow().is_empty(),
+        "Started readiness probe must not prematurely fire on_blocked"
+    );
+    assert!(!host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Progressed {
+            edge: BackGestureEdge::Left,
+            progress: 0.6,
+            touch_x: 120.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!(
+        (anim1.value() - 1.0).abs() < 1e-6,
+        "blocked route must never scrub off-screen"
+    );
+    assert!(host.simulate_back_gesture(window, BackGestureEvent::Committed));
+    settle(&mut host);
+    assert_eq!(*blocked_causes.borrow(), vec![BlockerCause::Pop]);
+    assert_eq!(
+        handle.stack(),
+        vec![AppRoute::Home, AppRoute::Note { id: 1 }]
+    );
+
+    // 2. Mid-gesture NavigationBlocker activation (normal + panicking) settles route back to 1.0
+    //    and cleans up `PopPacing`.
+    block_active.set(false);
+    blocked_causes.borrow_mut().clear();
+    toggle.notify_listeners();
+    settle(&mut host);
+
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Started {
+            edge: BackGestureEdge::Left,
+            touch_x: 0.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Progressed {
+            edge: BackGestureEdge::Left,
+            progress: 0.6,
+            touch_x: 120.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!((anim1.value() - 0.4).abs() < 1e-4);
+
+    block_active.set(true);
+    toggle.notify_listeners();
+    settle(&mut host);
+    assert!(host.simulate_back_gesture(window, BackGestureEvent::Committed));
+    settle(&mut host);
+    assert_eq!(*blocked_causes.borrow(), vec![BlockerCause::Pop]);
+    assert!((anim1.value() - 1.0).abs() < 1e-4);
+    assert_eq!(
+        handle.stack(),
+        vec![AppRoute::Home, AppRoute::Note { id: 1 }]
+    );
+
+    // Panicking `on_blocked` during Committed must still restore animation and clean up `PopPacing`.
+    block_active.set(false);
+    toggle.notify_listeners();
+    settle(&mut host);
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Started {
+            edge: BackGestureEdge::Left,
+            touch_x: 0.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Progressed {
+            edge: BackGestureEdge::Left,
+            progress: 0.7,
+            touch_x: 140.0,
+            touch_y: 100.0,
+        }
+    ));
+    block_active.set(true);
+    panic_in_blocker.set(true);
+    toggle.notify_listeners();
+    let _ = host.pump(FRAME);
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        let _ = host.simulate_back_gesture(window, BackGestureEvent::Committed);
+    }));
+    assert!(unwound.is_err());
+    panic_in_blocker.set(false);
+    block_active.set(false);
+    toggle.notify_listeners();
+    settle(&mut host);
+    assert!((anim1.value() - 1.0).abs() < 1e-4);
+
+    // 3. Mid-gesture `PopScope(can_pop: false)` toggle settles back to 1.0 and notifies `Refused`.
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Started {
+            edge: BackGestureEdge::Left,
+            touch_x: 0.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Progressed {
+            edge: BackGestureEdge::Left,
+            progress: 0.6,
+            touch_x: 120.0,
+            touch_y: 100.0,
+        }
+    ));
+    veto_pop.set(true);
+    toggle.notify_listeners();
+    let _ = host.pump(FRAME);
+    assert!(host.simulate_back_gesture(window, BackGestureEvent::Committed));
+    settle(&mut host);
+    assert_eq!(pop_refused.get(), 1);
+    assert!((anim1.value() - 1.0).abs() < 1e-4);
+    assert_eq!(
+        handle.stack(),
+        vec![AppRoute::Home, AppRoute::Note { id: 1 }]
+    );
+    veto_pop.set(false);
+    toggle.notify_listeners();
+    settle(&mut host);
+
+    // 4. Mid-gesture `LocalHistoryEntry` pops internally and settles route animation to 1.0.
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Started {
+            edge: BackGestureEdge::Left,
+            touch_x: 0.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Progressed {
+            edge: BackGestureEdge::Left,
+            progress: 0.65,
+            touch_x: 130.0,
+            touch_y: 100.0,
+        }
+    ));
+    let local = local_sink.borrow().clone().expect("local history handle");
+    let local_pops = Rc::new(Cell::new(0_u32));
+    let lp = Rc::clone(&local_pops);
+    let _entry = local.add(LocalHistoryEntry::new().on_remove(move || {
+        lp.set(lp.get() + 1);
+    }));
+    assert!(host.simulate_back_gesture(window, BackGestureEvent::Committed));
+    settle(&mut host);
+    assert_eq!(local_pops.get(), 1);
+    assert!((anim1.value() - 1.0).abs() < 1e-4);
+    assert_eq!(
+        handle.stack(),
+        vec![AppRoute::Home, AppRoute::Note { id: 1 }]
+    );
+
+    // 5. Supersession directly to `Committed` WITHOUT an intermediate `Progressed` frame.
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Started {
+            edge: BackGestureEdge::Left,
+            touch_x: 0.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Progressed {
+            edge: BackGestureEdge::Left,
+            progress: 0.5,
+            touch_x: 100.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!((anim1.value() - 0.5).abs() < 1e-4);
+    handle.push(AppRoute::Note { id: 2 }).expect("push note 2");
+    let _ = host.pump(FRAME);
+    // Deliver Committed immediately without any Progressed after the push.
+    assert!(host.simulate_back_gesture(window, BackGestureEvent::Committed));
+    settle(&mut host);
+    assert_eq!(
+        handle.stack(),
+        vec![
+            AppRoute::Home,
+            AppRoute::Note { id: 1 },
+            AppRoute::Note { id: 2 },
+        ],
+        "direct Committed after mid-gesture push must keep Note(2) and restore Note(1)"
+    );
+    assert!((anim1.value() - 1.0).abs() < 1e-4);
+}
+
+/// Predictive back on a 1-entry `#[nest]` shell re-checks `stands_for_single_top_entry`
+/// on `Committed`: mid-gesture inner `PopScope` vetoes notify the inner scope
+/// without force-popping the shell, and mid-gesture inner child pushes settle
+/// the shell back to `1.0` without popping multiple entries.
+pub(crate) fn predictive_back_rechecks_nested_outlet_shell_veto_and_child_push_on_commit() {
+    use flui_platform::{BackGestureEdge, BackGestureEvent};
+    use flui_widgets::{Nested, Outlet, PopOutcome, PopScope, RouterHandle};
+
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum Inner {
+        #[route("/")]
+        Index,
+        #[route("/edit")]
+        Edit,
+    }
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum Outer {
+        #[route("/")]
+        Home,
+        #[nest("/docs")]
+        Docs(Nested<Inner>),
+    }
+
+    let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
+    let window = host.primary_window();
+    let outer_handle: Captured<Outer> = Captured::default();
+    let outer_p = Rc::clone(&outer_handle);
+    let inner_handle: Rc<RefCell<Option<RouterHandle<Inner>>>> = Rc::default();
+    let inner_p = Rc::clone(&inner_handle);
+    let shell_anims: Rc<RefCell<Vec<flui_widgets::RouteAnimation>>> = Rc::default();
+    let sa = Rc::clone(&shell_anims);
+    let inner_veto = Rc::new(Cell::new(false));
+    let iv = Rc::clone(&inner_veto);
+    let inner_refusals = Rc::new(Cell::new(0_u32));
+    let ir = Rc::clone(&inner_refusals);
+    let toggle = Rc::new(ChangeNotifier::new());
+    let tog = Rc::clone(&toggle);
+
+    let app = Router::new(Outer::Home, move |route: &Outer, ctx| {
+        *outer_p.borrow_mut() = Router::<Outer>::of(ctx).ok();
+        match route {
+            Outer::Home => SizedBox::new(10.0, 10.0).boxed(),
+            Outer::Docs(_) => {
+                let inner_p = Rc::clone(&inner_p);
+                let iv = Rc::clone(&iv);
+                let ir = Rc::clone(&ir);
+                let tog = Rc::clone(&tog);
+                Outlet::<Inner>::new(move |sub: &Inner, ctx| {
+                    *inner_p.borrow_mut() = Router::<Inner>::of(ctx).ok();
+                    match sub {
+                        Inner::Index => {
+                            let iv = Rc::clone(&iv);
+                            let ir = Rc::clone(&ir);
+                            AnimatedBuilder::new(
+                                Rc::clone(&tog) as Rc<dyn flui_foundation::Listenable>,
+                                move || {
+                                    let ir = Rc::clone(&ir);
+                                    PopScope::new(SizedBox::new(10.0, 10.0))
+                                        .can_pop(!iv.get())
+                                        .on_pop_invoked(move |_ctx, pop| {
+                                            if pop.outcome() == PopOutcome::Refused {
+                                                ir.set(ir.get() + 1);
+                                            }
+                                        })
+                                        .boxed()
+                                },
+                            )
+                            .boxed()
+                        }
+                        Inner::Edit => SizedBox::new(10.0, 10.0).boxed(),
+                    }
+                })
+                .boxed()
+            }
+        }
+    })
+    .transitions(move |_ctx, anim, _secondary, child| {
+        let mut list = sa.borrow_mut();
+        if !list.iter().any(|existing| Rc::ptr_eq(existing, anim)) {
+            list.push(anim.clone());
+        }
+        child
+    });
+
+    host.attach(&app).expect("attach nested app");
+    settle(&mut host);
+
+    let outer = outer_handle.borrow().clone().expect("outer router");
+    outer
+        .push(Outer::Docs(Nested::new(Inner::Index)))
+        .expect("push docs shell");
+    settle(&mut host);
+    let shell_anim = shell_anims.borrow().last().cloned().expect("shell anim");
+    let inner = inner_handle.borrow().clone().expect("inner router");
+
+    // Case A: 1-entry shell starts predictive back on outer Docs route, then
+    // Inner::Index arms `PopScope(can_pop: false)` mid-gesture before `Committed`.
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Started {
+            edge: BackGestureEdge::Left,
+            touch_x: 0.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Progressed {
+            edge: BackGestureEdge::Left,
+            progress: 0.5,
+            touch_x: 100.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!((shell_anim.value() - 0.5).abs() < 1e-4);
+
+    inner_veto.set(true);
+    toggle.notify_listeners();
+    let _ = host.pump(FRAME);
+    assert!(host.simulate_back_gesture(window, BackGestureEvent::Committed));
+    settle(&mut host);
+    assert_eq!(
+        outer.stack(),
+        vec![Outer::Home, Outer::Docs(Nested::new(Inner::Index))],
+        "mid-gesture inner PopScope veto must not force-pop the outer shell"
+    );
+    assert_eq!(
+        inner_refusals.get(),
+        1,
+        "inner PopScope must hear the refused pop on commit"
+    );
+    assert!((shell_anim.value() - 1.0).abs() < 1e-4);
+
+    // Case B: Disarm inner veto, start predictive back on outer shell, then push
+    // `Inner::Edit` mid-gesture so the shell now holds 2 entries.
+    inner_veto.set(false);
+    toggle.notify_listeners();
+    settle(&mut host);
+
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Started {
+            edge: BackGestureEdge::Left,
+            touch_x: 0.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Progressed {
+            edge: BackGestureEdge::Left,
+            progress: 0.5,
+            touch_x: 100.0,
+            touch_y: 100.0,
+        }
+    ));
+    inner
+        .push(Inner::Edit)
+        .expect("push inner edit mid-gesture");
+    let _ = host.pump(FRAME);
+    assert!(host.simulate_back_gesture(window, BackGestureEvent::Committed));
+    settle(&mut host);
+    assert_eq!(
+        outer.stack(),
+        vec![
+            Outer::Home,
+            Outer::Docs(Nested::new(Inner::Index)),
+            Outer::Docs(Nested::new(Inner::Edit)),
+        ],
+        "outer shell predictive-back commit must not pop multiple inner entries after a mid-gesture child push"
+    );
+    assert!((shell_anim.value() - 1.0).abs() < 1e-4);
+}
+
+/// Predictive-back lifecycle contracts:
+/// 1. `user_gesture_in_progress` stays `true` until the post-release settle
+///    animation completes (preventing `ParallaxPageTransition` mid-flight curve snaps).
+/// 2. Scrubbing directly from `1.0` to `Progressed(1.0)` (`0.0`) clears
+///    `OverlayEntry::opaque` so the route underneath renders immediately.
+/// 3. Unmounting `BackRoot` A mid-gesture and mounting `BackRoot` B never falls
+///    back to popping `BackRoot` B on `Committed`.
+pub(crate) fn predictive_back_keeps_user_gesture_until_settle_clears_opaque_at_full_scrub_and_binds_owner()
+ {
+    use flui_platform::{BackGestureEdge, BackGestureEvent};
+    use flui_widgets::__test_access::{
+        NavigatorHandle, NavigatorProbe as _, OverlayEntryProbe as _,
+    };
+
+    // --- 1 & 2: Settle curve guard + direct `Progressed(1.0)` opaque clearing ---
+    let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
+    let window = host.primary_window();
+    let captured: Captured<AppRoute> = Captured::default();
+    let captured_p = Rc::clone(&captured);
+    let nav_slot: Rc<RefCell<Option<NavigatorHandle>>> = Rc::default();
+    let ns = Rc::clone(&nav_slot);
+
+    let app = Router::new(
+        AppRoute::Home,
+        move |_route: &AppRoute, ctx: &dyn BuildContext| {
+            *captured_p.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+            *ns.borrow_mut() = NavigatorHandle::maybe_of(ctx);
+            SizedBox::new(20.0, 20.0).boxed()
+        },
+    );
+    host.attach(&app).expect("attach router");
+    settle(&mut host);
+
+    let handle = captured.borrow().clone().expect("router handle");
+    handle.push(AppRoute::Note { id: 1 }).expect("push note 1");
+    settle(&mut host);
+    let nav = nav_slot.borrow().clone().expect("navigator handle");
+    let top_id = *nav.route_ids().last().expect("top route id");
+
+    // Settled at 1.0: top overlay entry is opaque.
+    assert!(
+        nav.entry_of(top_id).expect("top entry").opaque(),
+        "settled top PageRoute entry starts opaque"
+    );
+
+    // Direct `Started -> Progressed(1.0)` jumps controller straight from 1.0 to 0.0
+    // (`ForwardSettled -> ReverseSettled`) and must clear `opaque` immediately.
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Started {
+            edge: BackGestureEdge::Left,
+            touch_x: 0.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Progressed {
+            edge: BackGestureEdge::Left,
+            progress: 1.0,
+            touch_x: 380.0,
+            touch_y: 100.0,
+        }
+    ));
+    let _ = host.pump(FRAME);
+    assert!(
+        !nav.entry_of(top_id).expect("top entry").opaque(),
+        "direct full scrub to 0.0 must clear OverlayEntry::opaque so underlying route renders"
+    );
+
+    // Scrub to 0.5 and Cancel: `user_gesture_in_progress()` must remain true while
+    // `controller.forward()` is animating back to 1.0, then clear once settled.
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Progressed {
+            edge: BackGestureEdge::Left,
+            progress: 0.5,
+            touch_x: 150.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!(nav.user_gesture_in_progress());
+    assert!(host.simulate_back_gesture(window, BackGestureEvent::Cancelled));
+    assert!(
+        nav.user_gesture_in_progress(),
+        "user_gesture_in_progress must stay true while cancel settle animation is in flight"
+    );
+    settle(&mut host);
+    assert!(
+        !nav.user_gesture_in_progress(),
+        "user_gesture_in_progress must clear once cancel settle reaches 1.0"
+    );
+
+    // Scrub to 0.5 and Commit: `user_gesture_in_progress()` stays true during reverse
+    // settle and clears once Note(1) completes its pop.
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Started {
+            edge: BackGestureEdge::Left,
+            touch_x: 0.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Progressed {
+            edge: BackGestureEdge::Left,
+            progress: 0.5,
+            touch_x: 150.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!(host.simulate_back_gesture(window, BackGestureEvent::Committed));
+    assert!(
+        nav.user_gesture_in_progress(),
+        "user_gesture_in_progress must stay true while commit pop animation settles to 0.0"
+    );
+    settle(&mut host);
+    assert!(!nav.user_gesture_in_progress());
+    assert_eq!(handle.stack(), vec![AppRoute::Home]);
+
+    // --- 3: Unmounting `BackRoot` A mid-gesture never pops newly mounted `BackRoot` B ---
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum RouteB {
+        #[route("/")]
+        Home,
+        #[route("/feed")]
+        Feed,
+    }
+
+    let mut host_swap = HeadlessHost::new(HeadlessWindow::new(400, 400));
+    let win_swap = host_swap.primary_window();
+    let use_b = Rc::new(Cell::new(false));
+    let ub = Rc::clone(&use_b);
+    let swap_toggle = Rc::new(ChangeNotifier::new());
+    let st = Rc::clone(&swap_toggle);
+    let handle_a: Captured<AppRoute> = Captured::default();
+    let ha = Rc::clone(&handle_a);
+    let handle_b: Captured<RouteB> = Captured::default();
+    let hb = Rc::clone(&handle_b);
+
+    let router_a = Router::new(AppRoute::Home, move |_: &AppRoute, ctx| {
+        *ha.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+        SizedBox::new(10.0, 10.0).boxed()
+    })
+    .restore(flui_widgets::Restore::new(vec![
+        AppRoute::Home,
+        AppRoute::Note { id: 1 },
+    ]));
+    let router_b = Router::new(RouteB::Home, move |_: &RouteB, ctx| {
+        *hb.borrow_mut() = Router::<RouteB>::of(ctx).ok();
+        SizedBox::new(10.0, 10.0).boxed()
+    })
+    .restore(flui_widgets::Restore::new(vec![RouteB::Home, RouteB::Feed]));
+
+    let root_swap = AnimatedBuilder::new(
+        Rc::clone(&st) as Rc<dyn flui_foundation::Listenable>,
+        move || {
+            if ub.get() {
+                router_b.clone().boxed()
+            } else {
+                router_a.clone().boxed()
+            }
+        },
+    );
+    host_swap.attach(&root_swap).expect("attach swap root");
+    settle(&mut host_swap);
+
+    assert!(host_swap.simulate_back_gesture(
+        win_swap,
+        BackGestureEvent::Started {
+            edge: BackGestureEdge::Left,
+            touch_x: 0.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!(host_swap.simulate_back_gesture(
+        win_swap,
+        BackGestureEvent::Progressed {
+            edge: BackGestureEdge::Left,
+            progress: 0.4,
+            touch_x: 80.0,
+            touch_y: 100.0,
+        }
+    ));
+
+    // Unmount Router A and mount Router B mid-gesture.
+    use_b.set(true);
+    swap_toggle.notify_listeners();
+    settle(&mut host_swap);
+    let rb = handle_b.borrow().clone().expect("router B handle");
+    assert_eq!(rb.stack(), vec![RouteB::Home, RouteB::Feed]);
+
+    // Committed belongs to unmounted Router A and must NOT fall back to popping Router B.
+    assert!(
+        !host_swap.simulate_back_gesture(win_swap, BackGestureEvent::Committed),
+        "Committed for an unmounted BackRoot must return false without touching the new BackRoot"
+    );
+    settle(&mut host_swap);
+    assert_eq!(
+        rb.stack(),
+        vec![RouteB::Home, RouteB::Feed],
+        "newly mounted Router B must keep its top route intact"
+    );
+}

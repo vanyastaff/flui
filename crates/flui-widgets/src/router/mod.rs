@@ -55,7 +55,7 @@ pub mod __derive;
 /// `#[route("…")]` pattern or one `#[nest("…")]` prefix per variant
 /// (ADR-0330 §1, ADR-0443 §1).
 pub use blocker::{
-    BlockerCause, BlockerContext, BlockerDecision, NavigationBlocker, NavigationBlockerState,
+    BlockedNavigation, BlockerCause, BlockerDecision, NavigationBlocker, NavigationBlockerState,
 };
 pub use flui_macros::Routable;
 pub use guard::{Guard, Navigation, NavigationCause};

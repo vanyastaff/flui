@@ -154,32 +154,103 @@ fn is_scheme(scheme: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
 }
 
-/// Parse `authority` (`[userinfo@]host[:port]`) into its normalized host and
-/// optional port, rejecting unclosed brackets, trailing characters after an IP
-/// literal, multiple colons or invalid host characters.
-fn parse_authority(authority: &str) -> Result<(Option<String>, Option<u16>), &'static str> {
-    let host_port = match authority.rsplit_once('@') {
-        Some((userinfo, host_port)) => {
-            if userinfo
-                .bytes()
-                .any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'\\' | b'/' | b'?' | b'#' | b'@'))
+/// `*( unreserved / pct-encoded / sub-delims [ / ":" ] )`, RFC 3986 §3.2.
+fn is_rfc3986_authority_token(text: &str, allow_colon: bool) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'%' {
+            if i + 2 >= bytes.len()
+                || !bytes[i + 1].is_ascii_hexdigit()
+                || !bytes[i + 2].is_ascii_hexdigit()
             {
+                return false;
+            }
+            i += 3;
+        } else if b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'-' | b'.'
+                    | b'_'
+                    | b'~'
+                    | b'!'
+                    | b'$'
+                    | b'&'
+                    | b'\''
+                    | b'('
+                    | b')'
+                    | b'*'
+                    | b'+'
+                    | b','
+                    | b';'
+                    | b'='
+            )
+            || (allow_colon && b == b':')
+        {
+            i += 1;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+/// `IPvFuture = "v" 1*HEXDIG "." 1*( unreserved / sub-delims / ":" )`, RFC 3986 §3.2.2.
+fn is_ipv_future(inner: &str) -> bool {
+    let Some(rest) = inner.strip_prefix(['v', 'V']) else {
+        return false;
+    };
+    let Some((version, addr)) = rest.split_once('.') else {
+        return false;
+    };
+    !version.is_empty()
+        && version.bytes().all(|b| b.is_ascii_hexdigit())
+        && !addr.is_empty()
+        && addr.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'-' | b'.'
+                        | b'_'
+                        | b'~'
+                        | b'!'
+                        | b'$'
+                        | b'&'
+                        | b'\''
+                        | b'('
+                        | b')'
+                        | b'*'
+                        | b'+'
+                        | b','
+                        | b';'
+                        | b'='
+                        | b':'
+                )
+        })
+}
+
+/// Parse `authority` (`[userinfo@]host[:port]`) into its normalized host and
+/// optional port using RFC 3986 §3.2 allow-lists.
+fn parse_authority(authority: &str) -> Result<(Option<String>, Option<u16>), &'static str> {
+    if authority.is_empty() {
+        return Ok((None, None));
+    }
+    let (has_userinfo, host_port) = match authority.rsplit_once('@') {
+        Some((userinfo, host_port)) => {
+            if !is_rfc3986_authority_token(userinfo, true) {
                 return Err("its userinfo contains an invalid character");
             }
-            host_port
+            (true, host_port)
         }
-        None => authority,
+        None => (false, authority),
     };
     if host_port.starts_with('[') {
         let Some(end) = host_port.find(']') else {
             return Err("its IP literal is missing a closing `]`");
         };
         let inner = &host_port[1..end];
-        if inner.is_empty()
-            || !inner
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'-' | b'_'))
-        {
+        if inner.parse::<std::net::Ipv6Addr>().is_err() && !is_ipv_future(inner) {
             return Err("its IP literal is invalid");
         }
         let after = &host_port[end + 1..];
@@ -193,21 +264,27 @@ fn parse_authority(authority: &str) -> Result<(Option<String>, Option<u16>), &'s
         return Ok((Some(host_port[..=end].to_ascii_lowercase()), port));
     }
 
-    let (raw_host, port) = match host_port.split_once(':') {
-        Some((host, raw_port)) => (host, parse_port(raw_port)?),
-        None => (host_port, None),
+    let (raw_host, has_port_delim, port) = match host_port.split_once(':') {
+        Some((host, raw_port)) => (host, true, parse_port(raw_port)?),
+        None => (host_port, false, None),
     };
-    if raw_host.bytes().any(|b| {
-        b <= 0x20 || b == 0x7f || matches!(b, b'[' | b']' | b'\\' | b'/' | b'?' | b'#' | b'@')
-    }) {
+    if raw_host.is_empty() {
+        return if has_userinfo {
+            Err("its authority names userinfo without a host")
+        } else if has_port_delim {
+            Err("its authority names a port without a host")
+        } else {
+            Ok((None, None))
+        };
+    }
+    if !is_rfc3986_authority_token(raw_host, false) {
         return Err("its host contains an invalid character");
     }
     let host = raw_host.strip_suffix('.').unwrap_or(raw_host);
-    let host = (!host.is_empty()).then(|| host.to_ascii_lowercase());
-    if host.is_none() && port.is_some() {
-        return Err("its authority names a port without a host");
+    if host.is_empty() || host.split('.').any(str::is_empty) {
+        return Err("its host has an empty domain label");
     }
-    Ok((host, port))
+    Ok((Some(host.to_ascii_lowercase()), port))
 }
 
 /// Parse an optional RFC 3986 §3.2.3 port (empty is `None`).

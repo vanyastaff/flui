@@ -130,6 +130,17 @@ fn malformed_authorities_are_refused() {
         "https://a@b@example.com/admin",
         "https://user\n@example.com/admin",
         "http://:8080/x",
+        "https://%zz/note/1",
+        "https://%2/note/1",
+        "myapp://a<b>/note/1",
+        "https://user\u{0085}@example.com/note/1",
+        "https://[example.com]/note/1",
+        "http://:/x",
+        "http://./x",
+        "http://../x",
+        "http://.example.com/x",
+        "http://example..com/x",
+        "http://user@/x",
     ];
     for url in invalid {
         assert!(
@@ -147,11 +158,17 @@ fn malformed_authorities_are_refused() {
             Some(8443),
         ),
         (
+            "https://[v1.fe80::a+en1]:443/note/1",
+            Some("[v1.fe80::a+en1]"),
+            Some(443),
+        ),
+        (
             "https://user@example.com.:443/note/1",
             Some("example.com"),
             Some(443),
         ),
         ("https://example.com:/note/1", Some("example.com"), None),
+        ("myapp:///note/3", None, None),
     ];
     for (url, expected_host, expected_port) in valid {
         let parsed = OpenedUrl::parse(url).unwrap_or_else(|err| panic!("{url:?}: {err}"));

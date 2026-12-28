@@ -3,11 +3,27 @@
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
+use std::num::NonZeroU64;
 use std::rc::{Rc, Weak};
 
-use super::{
-    NavigationIntent, NavigationOp, NavigationRefused, PredictiveBackEvent, RoutePath, UrlOwner,
-};
+use flui_foundation::IdMint;
+
+use super::{NavigationIntent, NavigationOp, NavigationRefused, RoutePath, UrlOwner};
+
+/// Live predictive-back gesture phase forwarded from the runtime to the
+/// presentation's Back root (ADR-0547).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PredictiveBackEvent {
+    /// A platform predictive-back swipe began.
+    Started,
+    /// Normalized swipe progress in `0.0..=1.0`.
+    Progressed(f32),
+    /// The user released past the commit threshold to pop the route.
+    Committed,
+    /// The user cancelled the swipe; the route animates back to full coverage.
+    Cancelled,
+}
 
 /// A presentation's URL-owner slot. The runtime makes one per presentation
 /// and installs it among the presentation's capabilities, which a lifecycle
@@ -37,7 +53,10 @@ struct SlotInner {
     /// Registrations, oldest first.
     owners: RefCell<Vec<Weak<dyn UrlOwner>>>,
     /// Back roots, oldest first; only the oldest still alive answers.
-    back_roots: RefCell<Vec<Weak<dyn BackParticipant>>>,
+    back_roots: RefCell<Vec<(NonZeroU64, Weak<dyn BackParticipant>)>>,
+    /// Distinct identities for registered Back roots so an in-flight gesture
+    /// stays bound to the root that accepted its `Started` event.
+    back_root_ids: IdMint<NonZeroU64>,
     /// The location a URL opened during the cold start, for the first Router
     /// that registers.
     initial: RefCell<Option<RoutePath>>,
@@ -181,11 +200,16 @@ impl UrlOwnerSlot {
     /// until the first leaves, as a second URL owner does.
     #[must_use = "the root leaves the slot when the registration drops"]
     pub fn register_back_root(&self, root: Rc<dyn BackParticipant>) -> BackRootRegistration {
+        let id = self
+            .0
+            .back_root_ids
+            .next()
+            .expect("BUG: BackRoot registration id space exhausted");
         let others = {
             let mut roots = self.0.back_roots.borrow_mut();
-            roots.retain(|registered| registered.strong_count() > 0);
+            roots.retain(|(_, registered)| registered.strong_count() > 0);
             let others = roots.len();
-            roots.push(Rc::downgrade(&root));
+            roots.push((id, Rc::downgrade(&root)));
             others
         };
         if others > 0 {
@@ -196,20 +220,37 @@ impl UrlOwnerSlot {
         }
         BackRootRegistration {
             slot: Rc::downgrade(&self.0),
+            id,
             root,
         }
     }
 
     /// The Back root that answers: the oldest registration still alive.
-    fn back_root(&self) -> Option<Rc<dyn BackParticipant>> {
-        self.0.back_roots.borrow().iter().find_map(Weak::upgrade)
+    fn back_root(&self) -> Option<(NonZeroU64, Rc<dyn BackParticipant>)> {
+        self.0
+            .back_roots
+            .borrow()
+            .iter()
+            .find_map(|(id, weak)| weak.upgrade().map(|root| (*id, root)))
+    }
+
+    /// Identity of the currently active Back root, or `None` when none is
+    /// registered.
+    #[must_use]
+    pub fn active_back_root_id(&self) -> Option<NonZeroU64> {
+        self.0
+            .back_roots
+            .borrow()
+            .iter()
+            .find(|(_, weak)| weak.strong_count() > 0)
+            .map(|(id, _)| *id)
     }
 
     /// Whether a Back root is registered: without one, `pop_back` answers
     /// `false` and a Back that starts in the tree descends on its own.
     #[must_use]
     pub fn has_back_root(&self) -> bool {
-        self.back_root().is_some()
+        self.active_back_root_id().is_some()
     }
 
     /// Whether a system Back now would pop a page or be refused by a scope,
@@ -217,7 +258,8 @@ impl UrlOwnerSlot {
     #[must_use]
     pub fn handles_back(&self) -> bool {
         // The root runs with the slot released, so it may register or leave.
-        self.back_root().is_some_and(|root| root.handles_back())
+        self.back_root()
+            .is_some_and(|(_, root)| root.handles_back())
     }
 
     /// The current route path reported by the presentation's URL owner, if
@@ -243,14 +285,22 @@ impl UrlOwnerSlot {
     /// registered or nothing along the descent can pop, so the platform
     /// shell handles it.
     pub fn pop_back(&self) -> bool {
-        self.back_root().is_some_and(|root| root.pop_back())
+        self.back_root().is_some_and(|(_, root)| root.pop_back())
     }
 
     /// Forward a live predictive-back gesture update to the presentation's
     /// Back root (ADR-0547).
     pub fn predictive_back(&self, event: PredictiveBackEvent) -> bool {
         self.back_root()
-            .is_some_and(|root| root.predictive_back(event))
+            .is_some_and(|(_, root)| root.predictive_back(event))
+    }
+
+    /// Forward a live predictive-back gesture update only if `id` is still the
+    /// active Back root of this presentation. Returns `None` if `id` unmounted
+    /// or is not the active Back root.
+    pub fn predictive_back_for(&self, id: NonZeroU64, event: PredictiveBackEvent) -> Option<bool> {
+        let (active_id, root) = self.back_root()?;
+        (active_id == id).then(|| root.predictive_back(event))
     }
 
     /// Hand `intent` to the URL owner. Its owner runs with the slot released,
@@ -335,6 +385,7 @@ impl fmt::Debug for UrlOwnerRegistration {
 /// registration.
 pub struct BackRootRegistration {
     slot: Weak<SlotInner>,
+    id: NonZeroU64,
     /// The registration keeps the root alive.
     root: Rc<dyn BackParticipant>,
 }
@@ -356,8 +407,9 @@ impl Drop for BackRootRegistration {
         // borrow covers no user code.
         let removed = {
             let mut roots = slot.back_roots.borrow_mut();
-            let at = roots.iter().position(|registered| {
-                std::ptr::addr_eq(registered.as_ptr(), Rc::as_ptr(&self.root))
+            let at = roots.iter().position(|(registered_id, registered)| {
+                *registered_id == self.id
+                    && std::ptr::addr_eq(registered.as_ptr(), Rc::as_ptr(&self.root))
             });
             at.map(|at| roots.remove(at))
         };

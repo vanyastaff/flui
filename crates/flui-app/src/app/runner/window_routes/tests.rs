@@ -243,6 +243,112 @@ fn every_back_request_reaches_its_route() {
     assert_eq!(backs.get(), 3, "a routed request is heard at once");
 }
 
+/// Platform history location requests and predictive-back gestures arriving
+/// before their routes are installed are held in FIFO order, flushed when
+/// `route_location_requested` and `route_back_gesture` are registered, and
+/// queued in order when re-entered or when a route panics.
+fn every_location_request_and_back_gesture_reaches_its_route() {
+    use flui_platform::{BackGestureEdge, BackGestureEvent};
+
+    let started = BackGestureEvent::Started {
+        edge: BackGestureEdge::Left,
+        touch_x: 2.0,
+        touch_y: 80.0,
+    };
+    let progressed = BackGestureEvent::Progressed {
+        edge: BackGestureEdge::Left,
+        progress: 0.5,
+        touch_x: 120.0,
+        touch_y: 80.0,
+    };
+    let committed = BackGestureEvent::Committed;
+
+    let routes = WindowRoutes::new();
+    routes.location_requested("/note/1".to_owned());
+    routes.location_requested("/note/2".to_owned());
+    routes.back_gesture(started);
+    routes.back_gesture(progressed);
+
+    let heard_locations = Rc::new(RefCell::new(Vec::new()));
+    let loc_log = Rc::clone(&heard_locations);
+    let weak_for_loc = Rc::downgrade(&routes);
+    routes.route_location_requested(move |loc| {
+        loc_log.borrow_mut().push(loc.clone());
+        if loc == "/reenter-ok" {
+            weak_for_loc
+                .upgrade()
+                .expect("live routes")
+                .location_requested("/queued-ok".to_owned());
+            assert_eq!(
+                loc_log.borrow().len(),
+                3,
+                "re-entrant location request waits behind the running route"
+            );
+        } else if loc == "/reenter-panic" {
+            weak_for_loc
+                .upgrade()
+                .expect("live routes")
+                .location_requested("/queued-after-panic".to_owned());
+            panic!("location route fails");
+        }
+    });
+    assert_eq!(
+        *heard_locations.borrow(),
+        ["/note/1".to_owned(), "/note/2".to_owned()],
+        "early location requests flush in order when route is set"
+    );
+
+    routes.location_requested("/reenter-ok".to_owned());
+    assert_eq!(
+        *heard_locations.borrow(),
+        [
+            "/note/1".to_owned(),
+            "/note/2".to_owned(),
+            "/reenter-ok".to_owned(),
+            "/queued-ok".to_owned(),
+        ],
+        "re-entrant location request drains before outer call returns"
+    );
+
+    routes.location_requested("/reenter-panic".to_owned());
+    let held = super::super::terminal::take_terminal().expect("location route panic is held");
+    assert_eq!(
+        flui_foundation::panic::payload_text(held.as_ref()),
+        Some("location route fails")
+    );
+    routes.location_requested("/after".to_owned());
+    assert_eq!(
+        *heard_locations.borrow(),
+        [
+            "/note/1".to_owned(),
+            "/note/2".to_owned(),
+            "/reenter-ok".to_owned(),
+            "/queued-ok".to_owned(),
+            "/reenter-panic".to_owned(),
+            "/queued-after-panic".to_owned(),
+            "/after".to_owned(),
+        ],
+        "queued location request behind a panic drains ahead of later calls"
+    );
+
+    let heard_gestures = Rc::new(RefCell::new(Vec::new()));
+    let gesture_log = Rc::clone(&heard_gestures);
+    routes.route_back_gesture(move |event| {
+        gesture_log.borrow_mut().push(event);
+    });
+    assert_eq!(
+        *heard_gestures.borrow(),
+        [started, progressed],
+        "early back-gesture events flush in order when route is set"
+    );
+    routes.back_gesture(committed);
+    assert_eq!(
+        *heard_gestures.borrow(),
+        [started, progressed, committed],
+        "post-install back-gesture event reaches route immediately"
+    );
+}
+
 /// Reports of popups reach their route in order, one the window system makes
 /// from inside the route after it, and one that failed the route loses none
 /// behind it.
@@ -383,6 +489,10 @@ fn window_routes_contract() {
             every_back_request_reaches_its_route,
         ),
         (
+            "every location request and back gesture reaches its route",
+            every_location_request_and_back_gesture_reaches_its_route,
+        ),
+        (
             "every popup report reaches its route in order",
             every_popup_report_reaches_its_route_in_order,
         ),
@@ -503,6 +613,75 @@ mod runner_paths {
         run.join().expect("the run ends");
     }
 
+    fn location_and_back_gesture_reach_the_mounted_router() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        use flui_platform::{BackGestureEdge, BackGestureEvent, WindowHandler as _};
+        use flui_view::prelude::*;
+        use flui_widgets::{Routable, Router, RouterHandle};
+
+        #[derive(Routable, Clone, Debug, PartialEq)]
+        enum RunRoute {
+            #[route("/")]
+            Home,
+            #[route("/note/:id")]
+            Note { id: u32 },
+        }
+
+        let captured: Rc<RefCell<Option<RouterHandle<RunRoute>>>> = Rc::default();
+        let cap = Rc::clone(&captured);
+        let root = Router::new(RunRoute::Home, move |_route: &RunRoute, ctx| {
+            *cap.borrow_mut() = Router::<RunRoute>::of(ctx).ok();
+            SizedBox::new(10.0, 10.0).boxed()
+        });
+
+        let run = HeadlessRun::start(Application::new(), root);
+        for _ in 0..4 {
+            run.run_owner_turn();
+        }
+        let windows = run.open_windows();
+        let routes = WindowRoutes::of(&windows[0]);
+        let handle = captured.borrow().clone().expect("mounted router handle");
+        assert_eq!(handle.stack(), vec![RunRoute::Home]);
+
+        // Drive `WindowHandler::location_requested` through `WindowRoutes` ->
+        // `WindowInstall::observe_window` -> `RuntimeEvent::SystemLocation` -> `UiRuntime`.
+        routes.location_requested("/note/7".to_owned());
+        for _ in 0..4 {
+            run.run_owner_turn();
+        }
+        assert_eq!(
+            handle.stack(),
+            vec![RunRoute::Home, RunRoute::Note { id: 7 }],
+            "WindowHandler::location_requested must navigate the mounted Router end-to-end"
+        );
+
+        // Drive `WindowHandler::back_gesture` (`Started` -> `Progressed` -> `Committed`)
+        // through the full runner dispatch pipeline to pop `/note/7`.
+        routes.back_gesture(BackGestureEvent::Started {
+            edge: BackGestureEdge::Left,
+            touch_x: 0.0,
+            touch_y: 50.0,
+        });
+        routes.back_gesture(BackGestureEvent::Progressed {
+            edge: BackGestureEdge::Left,
+            progress: 0.6,
+            touch_x: 120.0,
+            touch_y: 50.0,
+        });
+        routes.back_gesture(BackGestureEvent::Committed);
+        for _ in 0..6 {
+            run.run_owner_turn();
+        }
+        assert_eq!(
+            handle.stack(),
+            vec![RunRoute::Home],
+            "WindowHandler::back_gesture Committed must pop the mounted Router end-to-end"
+        );
+        run.join().expect("the run ends");
+    }
+
     #[test]
     fn every_runner_path_routes_input_by_the_end_of_its_installing_turn() {
         crate::table_test::run_table(
@@ -512,6 +691,10 @@ mod runner_paths {
                 (
                     "a window opened through Windows",
                     a_window_opened_through_windows as fn(),
+                ),
+                (
+                    "location and back gesture reach the mounted router",
+                    location_and_back_gesture_reach_the_mounted_router as fn(),
                 ),
             ],
         );

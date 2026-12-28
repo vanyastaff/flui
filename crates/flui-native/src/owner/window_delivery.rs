@@ -224,7 +224,7 @@ enum Delivery {
     Surface(SurfaceChange),
     BackRequested,
     #[cfg_attr(
-        not(target_arch = "wasm32"),
+        not(any(target_arch = "wasm32", test)),
         expect(dead_code, reason = "constructed by the web history adapter on wasm32")
     )]
     LocationRequested(String),
@@ -1211,7 +1211,7 @@ impl WindowDelivery {
     /// Deliver a platform-shell location traversal request (browser Forward or
     /// history dropdown jump, ADR-0546) in the window's causal FIFO.
     #[cfg_attr(
-        not(target_arch = "wasm32"),
+        not(any(target_arch = "wasm32", test)),
         expect(dead_code, reason = "called by the web history adapter on wasm32")
     )]
     pub(crate) fn dispatch_location_requested(&self, location: String) {

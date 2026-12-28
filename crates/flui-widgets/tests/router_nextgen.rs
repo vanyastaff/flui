@@ -1,57 +1,40 @@
 //! Routing ergonomics and platform next-gen contracts:
 //! - `/:..catchall` multi-segment wildcard and `#[redirect("...")]` in `#[derive(Routable)]`
-//! - In-place `#[query]` updates without remounting stateful pages
-//! - Typed `RouteLink<R>` (compile-time open-redirect immunity, `Dioxus#4134`)
-//! - Multi-instance `NavigationBlocker<R>` (`TanStack#701/#834/#6393`, `react-router#10073/#12182`)
-//! - Adaptive `SceneStrategy<R>` (`SinglePaneStrategy`, `ListDetailStrategy`, `AdaptiveRouterScene`)
+//! - In-place `#[query]` updates across flat and nested `#[nest]` shells and atomic mixed `go`
+//! - Typed `RouteLink<R>` (`on_refused` with `&mut EventContext`, agent trail recording, keyboard)
+//! - Multi-instance `NavigationBlocker<R>` (`BlockedNavigation`, `&mut EventContext`, `HiddenScope`, popups)
+//! - Adaptive `SceneStrategy<R>` (`SinglePaneStrategy`, `ListDetailStrategy`, `AdaptiveRouterScene`, `pane_flex`, live resize)
 
 use std::cell::{Cell, RefCell};
+use std::num::NonZeroU32;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::Vsync;
 use flui_foundation::ChangeNotifier;
-use flui_view::environment::VsyncScope;
+use flui_foundation::trail::TRAIL_TARGET;
+use flui_protocol::input::{GestureOptions, InputPath, InputPolicy};
+use flui_protocol::wire::Role;
+use flui_testing::log_capture::{capture, disarm_interest_cache};
+use flui_testing::scenario::matcher::{exists, focused, gone, name};
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
+use flui_view::Signal;
 use flui_view::navigation::RoutePath;
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    AdaptiveRouterScene, BlockerCause, BlockerDecision, Guard, ListDetailStrategy,
-    NavigationBlocker, RouteLink, RouterError, Scene, SceneStrategy, SinglePaneStrategy, Text,
+    Action, ActionOutcome, Actions, ActivateIntent, AdaptiveRouterScene, BlockerCause,
+    BlockerDecision, DefaultFocusTraversal, Guard, InheritedTheme, InheritedThemeCapture, LinkMode,
+    ListDetailStrategy, NavigationBlocker, Nested, Offstage, Outlet, PageError, PageHandle,
+    PopupRoute, Restore, RouteLink, RouterError, Scene, SceneStrategy, Shortcuts, SingleActivator,
+    SinglePaneStrategy, Text,
 };
-
-use crate::common::{LaidOut, lay_out_animated, tight};
 
 const FRAME: Duration = Duration::from_millis(50);
 
-fn mount_sized<R: Routable>(router: Router<R>, width: f64, height: f64) -> LaidOut {
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(vsync.clone(), router),
-        tight(width, height),
-        vsync,
-    );
-    laid.pump_for(FRAME);
-    laid
-}
-
-fn settle(laid: &mut LaidOut) {
-    for _ in 0..10 {
-        laid.pump_for(FRAME);
-    }
-}
-
-fn center_of(laid: &LaidOut, id: flui_foundation::RenderId) -> (f64, f64) {
-    let origin = laid.absolute_offset(id);
-    let size = laid.size(id);
-    (origin.dx + size.width * 0.5, origin.dy + size.height * 0.5)
-}
-
-fn tap_text(laid: &mut LaidOut, label: &str) {
-    let id = laid.find_text(label).expect(label);
-    let (x, y) = center_of(laid, id);
-    laid.dispatch_pointer_down(x, y);
-    laid.dispatch_pointer_up(x, y);
-    settle(laid);
+fn mount_window(view: impl IntoView, width: u32, height: u32) -> Tester {
+    let mut t = Tester::mount_in(view, TestWindow::new(WindowSpec::new(width, height)));
+    t.wait_settled();
+    t
 }
 
 #[derive(Routable, Debug, Clone, PartialEq)]
@@ -94,34 +77,34 @@ pub(crate) fn catchall_and_declarative_redirect_work_end_to_end() {
             }
         }
     });
-    let mut laid = mount_sized(router, 400.0, 400.0);
-    settle(&mut laid);
+    let mut t = mount_window(router, 400, 400);
     let r = handle_cell.borrow().clone().expect("router handle");
 
     // Redirect `/posts/42` lands on canonical `/articles/42`.
     r.go("/posts/42").expect("go via redirect");
-    settle(&mut laid);
+    t.wait_settled();
     assert_eq!(r.current(), Some(AppRoute::Article { id: 42 }));
     assert_eq!(
         r.location(),
         Some(RoutePath::parse("/articles/42").unwrap())
     );
+    t.expect(&find::text("Article 42"), exists());
 
     // Second redirect `/legacy/article/9` also lands on canonical `/articles/9`.
     r.go("/legacy/article/9").expect("go via legacy redirect");
-    settle(&mut laid);
+    t.wait_settled();
     assert_eq!(r.current(), Some(AppRoute::Article { id: 9 }));
     assert_eq!(r.location(), Some(RoutePath::parse("/articles/9").unwrap()));
 
     // Prefixed catch-all `/docs/:..path` matches 0 and N segments.
     r.go("/docs").expect("go to empty docs catch-all");
-    settle(&mut laid);
+    t.wait_settled();
     assert_eq!(r.current(), Some(AppRoute::Docs { path: vec![] }));
     assert_eq!(r.location(), Some(RoutePath::parse("/docs").unwrap()));
 
     r.go("/docs/guides/routing/v4")
         .expect("go to nested docs catch-all");
-    settle(&mut laid);
+    t.wait_settled();
     assert_eq!(
         r.current(),
         Some(AppRoute::Docs {
@@ -135,7 +118,7 @@ pub(crate) fn catchall_and_declarative_redirect_work_end_to_end() {
 
     // Global catch-all `/:..segments` handles unknown paths without shadowing `/`.
     r.go("/does/not/exist").expect("go to global catch-all");
-    settle(&mut laid);
+    t.wait_settled();
     assert_eq!(
         r.current(),
         Some(AppRoute::NotFound {
@@ -143,13 +126,15 @@ pub(crate) fn catchall_and_declarative_redirect_work_end_to_end() {
         })
     );
     r.go("/").expect("go home");
-    settle(&mut laid);
+    t.wait_settled();
     assert_eq!(r.current(), Some(AppRoute::Home));
+    t.finish();
 }
 
 /// Updating only `#[query]` fields via `go` refreshes the page in place
-/// without remounting stateful widgets or resetting their local state, while
-/// still notifying `RouterHandle` listeners.
+/// without remounting stateful widgets, rebuilds enclosing `#[nest]` shell
+/// pages that inspect the outer route, and keeps mixed `go` edits atomic when
+/// `prepare` fails or `__same_page` re-enters.
 pub(crate) fn query_only_go_updates_page_in_place_without_remounting() {
     use flui_foundation::Listenable;
 
@@ -172,29 +157,63 @@ pub(crate) fn query_only_go_updates_page_in_place_without_remounting() {
 
     impl ViewState<StatefulSearchPage> for StatefulSearchState {
         fn build(&self, view: &StatefulSearchPage, _ctx: &dyn BuildContext) -> impl IntoView {
-            Text::new(format!("Query: {}", view.query))
+            Text::new(format!("Inner Query: {}", view.query))
         }
     }
 
-    let handle_cell: Rc<RefCell<Option<RouterHandle<AppRoute>>>> = Rc::default();
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum ShellChild {
+        #[route("/")]
+        Index {
+            #[query]
+            q: Option<String>,
+        },
+        #[route("/item/:id")]
+        Item { id: u32 },
+    }
+
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum ShellOuter {
+        #[route("/")]
+        Home,
+        #[nest("/app")]
+        App(Nested<ShellChild>),
+    }
+
+    let handle_cell: Rc<RefCell<Option<RouterHandle<ShellOuter>>>> = Rc::default();
     let hc = Rc::clone(&handle_cell);
     let mounts = Rc::new(Cell::new(0_u32));
     let m = Rc::clone(&mounts);
 
-    let router = Router::new(AppRoute::Home, move |route: &AppRoute, ctx| {
-        *hc.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+    let router = Router::new(ShellOuter::Home, move |route: &ShellOuter, ctx| {
+        *hc.borrow_mut() = Router::<ShellOuter>::of(ctx).ok();
         match route {
-            AppRoute::Search { q } => StatefulSearchPage {
-                query: q.clone(),
-                mounts: Rc::clone(&m),
+            ShellOuter::Home => Text::new("Home").boxed(),
+            ShellOuter::App(nested) => {
+                let m = Rc::clone(&m);
+                let shell_header = match &**nested {
+                    ShellChild::Index { q } => {
+                        format!("Shell Header: {}", q.as_deref().unwrap_or("none"))
+                    }
+                    ShellChild::Item { id } => format!("Shell Header Item: {id}"),
+                };
+                Column::new((
+                    Text::new(shell_header),
+                    Outlet::<ShellChild>::new(move |sub: &ShellChild, _ctx| match sub {
+                        ShellChild::Index { q } => StatefulSearchPage {
+                            query: q.clone().unwrap_or_default(),
+                            mounts: Rc::clone(&m),
+                        }
+                        .boxed(),
+                        ShellChild::Item { id } => Text::new(format!("Item {id}")).boxed(),
+                    }),
+                ))
+                .boxed()
             }
-            .boxed(),
-            _ => Text::new("Home").boxed(),
         }
     });
 
-    let mut laid = mount_sized(router, 400.0, 400.0);
-    settle(&mut laid);
+    let mut t = mount_window(router, 400, 400);
     let r = handle_cell.borrow().clone().expect("router handle");
 
     let listener_hits = Rc::new(Cell::new(0_u32));
@@ -203,35 +222,86 @@ pub(crate) fn query_only_go_updates_page_in_place_without_remounting() {
         hits.set(hits.get() + 1);
     }));
 
-    r.go("/search?q=alpha").expect("go search alpha");
-    settle(&mut laid);
+    r.go("/app?q=alpha").expect("go index alpha");
+    t.wait_settled();
     assert_eq!(mounts.get(), 1);
-    assert!(laid.find_text("Query: alpha").is_some());
+    t.expect(&find::text("Inner Query: alpha"), exists());
+    t.expect(&find::text("Shell Header: alpha"), exists());
 
     let hits_before = listener_hits.get();
-    r.go("/search?q=beta").expect("go search beta in place");
-    settle(&mut laid);
+    r.go("/app?q=beta").expect("go index beta in place");
+    t.wait_settled();
     assert_eq!(
         mounts.get(),
         1,
-        "query-only go must update the page in place without remounting state"
+        "query-only go inside #[nest] must update the page in place without remounting state"
     );
-    assert_eq!(
-        r.current(),
-        Some(AppRoute::Search {
-            q: "beta".to_owned()
-        })
+    t.expect(&find::text("Inner Query: beta"), exists());
+    t.expect(
+        &find::text("Shell Header: beta"),
+        exists(),
+        // Enclosing shell page reading `&ShellOuter` (`bottom_of(run)`) must rebuild too.
     );
-    assert!(laid.find_text("Query: beta").is_some());
     assert!(
         listener_hits.get() > hits_before,
-        "in-place query update must still notify RouterHandle listeners"
+        "in-place query update must notify RouterHandle listeners"
     );
+
+    // Mixed `go` that updates the bottom entry's `#[query]` (`Some("beta") -> None`)
+    // AND pushes a new child page updates the kept entry and adds the new leaf atomically.
+    r.go("/app/item/7").expect("mixed go");
+    t.wait_settled();
+    t.expect(&find::text("Shell Header: none"), exists());
+    assert_eq!(
+        r.stack(),
+        vec![
+            ShellOuter::Home,
+            ShellOuter::App(Nested::new(ShellChild::Index { q: None })),
+            ShellOuter::App(Nested::new(ShellChild::Item { id: 7 })),
+        ]
+    );
+    t.finish();
 }
 
 /// Typed `RouteLink<R>` reports active state, navigates on tap in Push / Go /
-/// Replace modes, and invokes `on_refused` when the router guard refuses.
+/// Replace modes, passes `&mut EventContext` to `on_refused` so signal writes
+/// work directly, and records an application handler in the window's trail.
 pub(crate) fn route_link_navigates_typed_routes_reports_active_and_refused() {
+    #[derive(Clone, StatefulView)]
+    struct HomeLinks {
+        refused_seen: Rc<RefCell<Option<RouterError>>>,
+    }
+
+    struct HomeLinksState {
+        refused_banner: Signal<String>,
+    }
+
+    impl StatefulView for HomeLinks {
+        type State = HomeLinksState;
+        fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+            HomeLinksState {
+                refused_banner: ctx.signal(String::from("No refusal")),
+            }
+        }
+    }
+
+    impl ViewState<HomeLinks> for HomeLinksState {
+        fn build(&self, view: &HomeLinks, ctx: &dyn BuildContext) -> impl IntoView {
+            let banner = self.refused_banner.get(ctx);
+            let sig = self.refused_banner;
+            let rs = Rc::clone(&view.refused_seen);
+            Column::new((
+                Text::new(banner),
+                RouteLink::new(AppRoute::Article { id: 5 }, Text::new("Go Article 5")),
+                RouteLink::new(AppRoute::Article { id: 99 }, Text::new("Blocked Article"))
+                    .on_refused(move |event_ctx, err| {
+                        *rs.borrow_mut() = Some(err.clone());
+                        sig.set(event_ctx, format!("Refused: {err}"))
+                    }),
+            ))
+        }
+    }
+
     let handle_cell: Rc<RefCell<Option<RouterHandle<AppRoute>>>> = Rc::default();
     let home_active = Rc::new(Cell::new(false));
     let article_active = Rc::new(Cell::new(false));
@@ -247,17 +317,10 @@ pub(crate) fn route_link_navigates_typed_routes_reports_active_and_refused() {
         ha.set(RouteLink::is_active(ctx, &AppRoute::Home));
         aa.set(RouteLink::is_active(ctx, &AppRoute::Article { id: 5 }));
         match route {
-            AppRoute::Home => {
-                let rs = Rc::clone(&rs);
-                Column::new((
-                    RouteLink::new(AppRoute::Article { id: 5 }, Text::new("Go Article 5")),
-                    RouteLink::new(AppRoute::Article { id: 99 }, Text::new("Blocked Article"))
-                        .on_refused(move |err| {
-                            *rs.borrow_mut() = Some(err.clone());
-                        }),
-                ))
-                .boxed()
+            AppRoute::Home => HomeLinks {
+                refused_seen: Rc::clone(&rs),
             }
+            .boxed(),
             AppRoute::Article { id } => {
                 RouteLink::new(AppRoute::Help, Text::new(format!("Article {id} -> Help")))
                     .replace()
@@ -271,14 +334,16 @@ pub(crate) fn route_link_navigates_typed_routes_reports_active_and_refused() {
         _ => Guard::Allow,
     });
 
-    let mut laid = mount_sized(router, 400.0, 400.0);
-    settle(&mut laid);
+    let mut t = mount_window(router, 400, 400);
     let r = handle_cell.borrow().clone().expect("router handle");
     assert!(home_active.get());
     assert!(!article_active.get());
+    t.expect(&find::text("No refusal"), exists());
 
-    // Tap the blocked link -> guard refuses and `on_refused` hears `RouterError::Refused`.
-    tap_text(&mut laid, "Blocked Article");
+    // Tap the blocked link -> guard refuses, `on_refused` receives `&mut EventContext`
+    // and writes `Signal<String>`, updating the UI banner immediately.
+    t.tap(&find::text("Blocked Article"));
+    t.wait_settled();
     assert_eq!(r.current(), Some(AppRoute::Home));
     assert_eq!(
         *refused_seen.borrow(),
@@ -286,28 +351,50 @@ pub(crate) fn route_link_navigates_typed_routes_reports_active_and_refused() {
             to: RoutePath::parse("/articles/99").unwrap()
         })
     );
+    t.expect(
+        &find::text("Refused: the Router's guard refuses /articles/99"),
+        exists(),
+    );
 
-    // Tap the allowed link -> pushes Article(5).
-    tap_text(&mut laid, "Go Article 5");
+    // Tap the allowed link -> pushes Article(5) AND records an application-level
+    // DEBUG trail handler entry naming `AppRoute` (ADR-0496).
+    disarm_interest_cache();
+    let ((), log) = capture(|| {
+        t.tap(&find::text("Go Article 5"));
+    });
+    t.wait_settled();
     assert_eq!(r.stack(), vec![AppRoute::Home, AppRoute::Article { id: 5 }]);
     assert!(!home_active.get());
     assert!(article_active.get());
+    assert!(
+        log.records().iter().any(|rec| {
+            rec.target == TRAIL_TARGET
+                && rec.level == tracing::Level::DEBUG
+                && rec.message.contains("AppRoute")
+        }),
+        "RouteLink activation must record an application-typed DEBUG trail handler, got {log}"
+    );
 
     // Tap the `.replace()` link on Article(5) -> replaces top with Help.
-    tap_text(&mut laid, "Article 5 -> Help");
+    t.tap(&find::text("Article 5 -> Help"));
+    t.wait_settled();
     assert_eq!(r.stack(), vec![AppRoute::Home, AppRoute::Help]);
+    t.finish();
 }
 
 /// Multi-instance `NavigationBlocker<R>` supports N concurrent blockers across
-/// all router edits (`push`, `replace`, `go`, `pop`, `pop_with`), supports
-/// dynamic `when_fn`, notifies `on_blocked` outside borrows, and cleans up
-/// automatically on unmount.
+/// all router edits (`push`, `replace`, `go`, `pop`, `pop_with`), passes
+/// `&mut EventContext` and `&BlockedNavigation` to `on_blocked` (allowing live
+/// `Signal` writes), supports dynamic `when_fn`, and cleans up on unmount.
 pub(crate) fn navigation_blocker_supports_multiple_blockers_and_cleans_up_on_unmount() {
+    type BlockedEvent = (char, BlockerCause, Option<String>, Option<String>);
+    type BlockedLog = Rc<RefCell<Vec<BlockedEvent>>>;
+
     let handle_cell: Rc<RefCell<Option<RouterHandle<AppRoute>>>> = Rc::default();
     let dirty_a = Rc::new(Cell::new(true));
     let dirty_b = Rc::new(Cell::new(true));
     let mount_b = Rc::new(Cell::new(true));
-    let blocked_events: Rc<RefCell<Vec<(char, BlockerCause)>>> = Rc::default();
+    let blocked_events: BlockedLog = Rc::default();
     let toggle = Rc::new(ChangeNotifier::new());
 
     #[derive(Clone)]
@@ -316,7 +403,7 @@ pub(crate) fn navigation_blocker_supports_multiple_blockers_and_cleans_up_on_unm
         dirty_a: Rc<Cell<bool>>,
         dirty_b: Rc<Cell<bool>>,
         mount_b: Rc<Cell<bool>>,
-        events: Rc<RefCell<Vec<(char, BlockerCause)>>>,
+        events: BlockedLog,
     }
 
     impl View for BlockerHost {
@@ -327,6 +414,7 @@ pub(crate) fn navigation_blocker_supports_multiple_blockers_and_cleans_up_on_unm
 
     struct BlockerHostState {
         _sub: flui_foundation::Subscription,
+        blocked_count: Signal<u32>,
     }
 
     impl StatefulView for BlockerHost {
@@ -336,36 +424,52 @@ pub(crate) fn navigation_blocker_supports_multiple_blockers_and_cleans_up_on_unm
             let sub = self.toggle.listen(Rc::new(move || {
                 rebuild.schedule(flui_view::RebuildReason::StateChange);
             }));
-            BlockerHostState { _sub: sub }
+            BlockerHostState {
+                _sub: sub,
+                blocked_count: ctx.signal(0),
+            }
         }
     }
 
     impl ViewState<BlockerHost> for BlockerHostState {
-        fn build(&self, view: &BlockerHost, _ctx: &dyn BuildContext) -> impl IntoView {
+        fn build(&self, view: &BlockerHost, ctx: &dyn BuildContext) -> impl IntoView {
+            let count = self.blocked_count.get(ctx);
+            let sig = self.blocked_count;
             let ev_a = Rc::clone(&view.events);
             let ev_b = Rc::clone(&view.events);
             let da = view.dirty_a.get();
             let db = view.dirty_b.get();
-            let blocker_a = NavigationBlocker::<AppRoute>::new(Text::new("Form A"))
-                .when_fn(move |ctx| {
-                    if !da {
-                        return BlockerDecision::Allow;
-                    }
-                    // Dynamic predicate: allow `/help`, block everything else.
-                    if ctx.to().is_some_and(|p| p.as_str() == "/help") {
-                        BlockerDecision::Allow
-                    } else {
-                        BlockerDecision::Block
-                    }
-                })
-                .on_blocked(move |ctx| {
-                    ev_a.borrow_mut().push(('A', ctx.cause()));
-                });
+            let blocker_a =
+                NavigationBlocker::<AppRoute>::new(Text::new(format!("Form A (blocked {count})")))
+                    .when_fn(move |blocked| {
+                        if !da {
+                            return BlockerDecision::Allow;
+                        }
+                        if blocked.to().is_some_and(|p| p.as_str() == "/help") {
+                            BlockerDecision::Allow
+                        } else {
+                            BlockerDecision::Block
+                        }
+                    })
+                    .on_blocked(move |event_ctx, blocked| {
+                        ev_a.borrow_mut().push((
+                            'A',
+                            blocked.cause(),
+                            blocked.from().map(|p| p.as_str().to_owned()),
+                            blocked.to().map(|p| p.as_str().to_owned()),
+                        ));
+                        sig.update(event_ctx, |n| *n += 1)
+                    });
             let second = if view.mount_b.get() {
                 NavigationBlocker::<AppRoute>::new(Text::new("Form B"))
                     .when(db)
-                    .on_blocked(move |ctx| {
-                        ev_b.borrow_mut().push(('B', ctx.cause()));
+                    .on_blocked(move |_event_ctx, blocked| {
+                        ev_b.borrow_mut().push((
+                            'B',
+                            blocked.cause(),
+                            blocked.from().map(|p| p.as_str().to_owned()),
+                            blocked.to().map(|p| p.as_str().to_owned()),
+                        ));
                     })
                     .boxed()
             } else {
@@ -391,64 +495,92 @@ pub(crate) fn navigation_blocker_supports_multiple_blockers_and_cleans_up_on_unm
         }
     });
 
-    let mut laid = mount_sized(router, 400.0, 400.0);
-    settle(&mut laid);
+    let mut t = mount_window(router, 400, 400);
     let r = handle_cell.borrow().clone().expect("router handle");
     r.push(AppRoute::Article { id: 1 }).expect("push article 1");
-    settle(&mut laid);
+    t.wait_settled();
+    t.expect(&find::text("Form A (blocked 0)"), exists());
 
-    // 1. Both A and B block push, replace, go, pop, pop_with.
+    // 1. Both A and B block push, replace, go, pop, pop_with and receive `from()` + `to()`.
     assert_eq!(
         r.push(AppRoute::Article { id: 2 }),
         Err(RouterError::Blocked)
     );
-    assert_eq!(r.replace(AppRoute::Help), Err(RouterError::Blocked));
+    assert_eq!(
+        r.replace(AppRoute::Article { id: 3 }),
+        Err(RouterError::Blocked)
+    );
     assert_eq!(r.go("/"), Err(RouterError::Blocked));
     assert_eq!(r.pop(), Err(RouterError::Blocked));
     assert_eq!(r.pop_with(()), Err(RouterError::Blocked));
     assert_eq!(r.stack(), vec![AppRoute::Home, AppRoute::Article { id: 1 }]);
+    t.wait_settled();
+    t.expect(&find::text("Form A (blocked 5)"), exists());
     assert!(
-        blocked_events.borrow().contains(&('A', BlockerCause::Push))
-            && blocked_events.borrow().contains(&('B', BlockerCause::Push)),
-        "both concurrent blockers were notified"
+        blocked_events.borrow().contains(&(
+            'A',
+            BlockerCause::Push,
+            Some("/articles/1".to_owned()),
+            Some("/articles/2".to_owned()),
+        )) && blocked_events.borrow().contains(&(
+            'B',
+            BlockerCause::Push,
+            Some("/articles/1".to_owned()),
+            Some("/articles/2".to_owned()),
+        )),
+        "both concurrent blockers were notified with accurate from() and to()"
     );
 
-    // 2. Disable A -> B still blocks.
+    // 2. Same-location no-op `go("/articles/1")` does NOT trigger blockers.
+    blocked_events.borrow_mut().clear();
+    assert_eq!(r.go("/articles/1"), Ok(()));
+    assert!(
+        blocked_events.borrow().is_empty(),
+        "no-op go to current location must bypass blockers"
+    );
+
+    // 3. Disable A -> B still blocks.
     dirty_a.set(false);
     toggle.notify_listeners();
-    settle(&mut laid);
+    t.wait_settled();
     blocked_events.borrow_mut().clear();
     assert_eq!(r.pop(), Err(RouterError::Blocked));
-    assert_eq!(*blocked_events.borrow(), vec![('B', BlockerCause::Pop)]);
+    assert_eq!(
+        *blocked_events.borrow(),
+        vec![('B', BlockerCause::Pop, Some("/articles/1".to_owned()), None,)]
+    );
 
-    // 3. Unmount B while `dirty_b == true` -> dispose removes B automatically.
+    // 4. Unmount B while `dirty_b == true` -> dispose removes B automatically.
     mount_b.set(false);
     toggle.notify_listeners();
-    settle(&mut laid);
+    t.wait_settled();
     assert_eq!(r.pop(), Ok(true));
-    settle(&mut laid);
+    t.wait_settled();
     assert_eq!(r.stack(), vec![AppRoute::Home]);
 
-    // 4. Re-enter Article(1) with only A dirty -> `/help` allowed by `when_fn`.
+    // 5. Re-enter Article(1) with only A dirty -> `/help` allowed by `when_fn`.
     dirty_a.set(true);
     toggle.notify_listeners();
     r.push(AppRoute::Article { id: 1 }).expect("push article 1");
-    settle(&mut laid);
+    t.wait_settled();
     assert_eq!(
         r.push(AppRoute::Article { id: 2 }),
         Err(RouterError::Blocked)
     );
     assert_eq!(r.push(AppRoute::Help), Ok(()));
-    settle(&mut laid);
+    t.wait_settled();
     assert_eq!(
         r.stack(),
         vec![AppRoute::Home, AppRoute::Article { id: 1 }, AppRoute::Help]
     );
+    t.finish();
 }
 
 /// Adaptive `SceneStrategy<R>` (`SinglePaneStrategy`, `ListDetailStrategy`,
 /// `AdaptiveRouterScene`) projects one flat stack `Vec<R>` as single-pane on
-/// narrow widths and side-by-side list-detail on wide widths.
+/// narrow widths and side-by-side list-detail on wide widths, honours
+/// `pane_flex(primary, secondary)` width proportions, and adapts live on window
+/// resize across the breakpoint.
 pub(crate) fn adaptive_router_scene_switches_single_pane_and_list_detail_over_one_flat_stack() {
     #[derive(Routable, Debug, Clone, PartialEq)]
     enum MailRoute {
@@ -486,48 +618,86 @@ pub(crate) fn adaptive_router_scene_switches_single_pane_and_list_detail_over_on
         Some(Scene::Single(MailRoute::Settings))
     );
 
-    // Mount AdaptiveRouterScene on a narrow 400px viewport -> only Detail 7 visible.
-    let make_router = || {
+    let list_width = Rc::new(Cell::new(0.0_f64));
+    let detail_width = Rc::new(Cell::new(0.0_f64));
+    let lw = Rc::clone(&list_width);
+    let dw = Rc::clone(&detail_width);
+
+    let router = Router::new(MailRoute::List, move |_route: &MailRoute, _ctx| {
+        let lw = Rc::clone(&lw);
+        let dw = Rc::clone(&dw);
         let strategy = ListDetailStrategy::new(600.0, |a: &MailRoute, b: &MailRoute| {
             matches!((a, b), (MailRoute::List, MailRoute::Detail { .. }))
         });
-        Router::new(MailRoute::List, move |_route: &MailRoute, _ctx| {
-            AdaptiveRouterScene::new(strategy.clone(), |r: &MailRoute, _ctx| match r {
-                MailRoute::List => Text::new("Mail List").boxed(),
-                MailRoute::Detail { id } => Text::new(format!("Detail {id}")).boxed(),
-                MailRoute::Settings => Text::new("Settings").boxed(),
-            })
-            .boxed()
+        AdaptiveRouterScene::new(strategy, move |r: &MailRoute, _ctx| match r {
+            MailRoute::List => {
+                let lw = Rc::clone(&lw);
+                flui_widgets::LayoutBuilder::new(move |_ctx, constraints| {
+                    lw.set(constraints.max_width);
+                    Text::new("Mail List")
+                })
+                .boxed()
+            }
+            MailRoute::Detail { id } => {
+                let dw = Rc::clone(&dw);
+                let id = *id;
+                flui_widgets::LayoutBuilder::new(move |_ctx, constraints| {
+                    dw.set(constraints.max_width);
+                    Text::new(format!("Detail {id}"))
+                })
+                .boxed()
+            }
+            MailRoute::Settings => Text::new("Settings").boxed(),
         })
-        .restore(flui_widgets::Restore::new(vec![
-            MailRoute::List,
-            MailRoute::Detail { id: 7 },
-        ]))
-    };
+        .pane_flex(1, 3)
+        .boxed()
+    })
+    .restore(Restore::new(vec![
+        MailRoute::List,
+        MailRoute::Detail { id: 7 },
+    ]));
 
-    let mut narrow = mount_sized(make_router(), 400.0, 400.0);
-    settle(&mut narrow);
-    assert!(narrow.find_text("Detail 7").is_some());
+    // Start narrow at 400px -> single-pane Detail 7.
+    let mut t = mount_window(router, 400, 400);
+    t.expect(&find::text("Detail 7"), exists());
+    t.expect(&find::text("Mail List"), gone());
+
+    // Resize live across the 600px breakpoint to 800px -> two-pane with 1:3 flex widths (200px / 600px).
+    t.resize(800, 400, NonZeroU32::new(2).unwrap());
+    t.wait_settled();
+    t.expect(&find::text("Mail List"), exists());
+    t.expect(&find::text("Detail 7"), exists());
     assert!(
-        narrow.find_text("Mail List").is_none(),
-        "narrow viewport shows only Detail 7"
+        (list_width.get() - 200.0).abs() < 1.0 && (detail_width.get() - 600.0).abs() < 1.0,
+        "pane_flex(1, 3) on 800px viewport must allocate 200px and 600px, got ({}, {})",
+        list_width.get(),
+        detail_width.get(),
     );
 
-    // Mount same flat stack on a wide 800px viewport -> both Mail List and Detail 7 visible side by side.
-    let mut wide = mount_sized(make_router(), 800.0, 400.0);
-    settle(&mut wide);
-    let list_id = wide
-        .find_text("Mail List")
-        .expect("wide viewport shows Mail List");
-    let detail_id = wide
-        .find_text("Detail 7")
-        .expect("wide viewport shows Detail 7");
-    let list_pos = center_of(&wide, list_id);
-    let detail_pos = center_of(&wide, detail_id);
+    // Verify rendered horizontal order in window space via `Tester::frame`.
+    let list_rect = t
+        .frame()
+        .geometry::<flui_objects::RenderParagraph>(&find::text("Mail List"))
+        .expect("Mail List paragraph")
+        .rect()
+        .expect("Mail List rect");
+    let detail_rect = t
+        .frame()
+        .geometry::<flui_objects::RenderParagraph>(&find::text("Detail 7"))
+        .expect("Detail 7 paragraph")
+        .rect()
+        .expect("Detail 7 rect");
     assert!(
-        list_pos.0 < detail_pos.0,
-        "primary List pane sits to the left of secondary Detail pane: {list_pos:?} vs {detail_pos:?}"
+        list_rect.left() < detail_rect.left(),
+        "primary List pane must render to the left of secondary Detail pane: {list_rect:?} vs {detail_rect:?}"
     );
+
+    // Resize back below breakpoint to 450px -> returns to single-pane Detail 7.
+    t.resize(450, 400, NonZeroU32::new(2).unwrap());
+    t.wait_settled();
+    t.expect(&find::text("Detail 7"), exists());
+    t.expect(&find::text("Mail List"), gone());
+    t.finish();
 }
 
 /// Live reactivity and accessibility for `AdaptiveRouterScene` and `RouteLink`:
@@ -537,11 +707,6 @@ pub(crate) fn adaptive_router_scene_switches_single_pane_and_list_detail_over_on
 ///   click, and keyboard `Enter`.
 pub(crate) fn adaptive_router_scene_and_route_link_react_to_live_stack_changes_and_keyboard_activation()
  {
-    use flui_protocol::input::{GestureOptions, InputPath, InputPolicy};
-    use flui_protocol::wire::Role;
-    use flui_testing::scenario::matcher::{exists, gone, name};
-    use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
-
     #[derive(Routable, Debug, Clone, PartialEq)]
     enum ShellChild {
         #[route("/")]
@@ -558,8 +723,6 @@ pub(crate) fn adaptive_router_scene_and_route_link_react_to_live_stack_changes_a
         App(Nested<ShellChild>),
     }
 
-    // Persistent shell header reading `RouteLink::is_active` alongside an
-    // `AdaptiveRouterScene` over the nested child router.
     #[derive(Clone, StatelessView)]
     struct ShellHeader;
 
@@ -613,14 +776,9 @@ pub(crate) fn adaptive_router_scene_and_route_link_react_to_live_stack_changes_a
         },
     );
 
-    let mut t = Tester::mount_in(
-        DefaultFocusTraversal::new(router),
-        TestWindow::new(WindowSpec::new(800, 400)),
-    );
-    t.wait_settled();
+    let mut t = mount_window(DefaultFocusTraversal::new(router), 800, 400);
     let child = child_handle.borrow().clone().expect("child router handle");
 
-    // Initial state: single-pane List, About link inactive and published with Role::Link.
     t.expect(&find::text("Pane List"), exists());
     t.expect(&find::text("Pane Detail 3"), gone());
     t.expect(
@@ -628,7 +786,6 @@ pub(crate) fn adaptive_router_scene_and_route_link_react_to_live_stack_changes_a
         name("About [inactive]"),
     );
 
-    // Live push switches AdaptiveRouterScene to TwoPane without remounting.
     child
         .push(ShellChild::Detail { id: 3 })
         .expect("push detail 3");
@@ -636,23 +793,37 @@ pub(crate) fn adaptive_router_scene_and_route_link_react_to_live_stack_changes_a
     t.expect(&find::text("Pane List"), exists());
     t.expect(&find::text("Pane Detail 3"), exists());
 
-    // Live pop returns AdaptiveRouterScene to Single(List).
+    // Synchronous `push -> pop` without draining async tasks still updates
+    // `RouterHandle::watch` subscribers (`AdaptiveRouterScene`, `RouteLink::is_active`).
+    assert_eq!(child.pop(), Ok(true));
+    child
+        .push(ShellChild::Detail { id: 3 })
+        .expect("re-push detail 3");
     assert_eq!(child.pop(), Ok(true));
     t.wait_settled();
     t.expect(&find::text("Pane List"), exists());
     t.expect(&find::text("Pane Detail 3"), gone());
 
-    // Semantic click activates the ShellHeader RouteLink (`About` in `.go()` mode)
-    // and reactively updates `RouteLink::is_active` in the persistent ShellHeader.
+    // Semantic click activates the ShellHeader RouteLink and records an app trail handler.
     let mut semantic = GestureOptions::default();
     semantic.via = Some(InputPolicy::require(InputPath::Semantic));
-    t.with(semantic).tap(&find::role(Role::Link).all().nth(0));
+    disarm_interest_cache();
+    let ((), sem_log) = capture(|| {
+        t.with(semantic).tap(&find::role(Role::Link).all().nth(0));
+    });
     t.wait_settled();
     assert_eq!(child.current(), Some(ShellChild::About));
     t.expect(&find::role(Role::Link).all().nth(0), name("About [active]"));
     t.expect(&find::text("Pane About"), exists());
+    assert!(
+        sem_log.records().iter().any(|rec| {
+            rec.target == TRAIL_TARGET
+                && rec.level == tracing::Level::DEBUG
+                && rec.message.contains("ShellApp")
+        }),
+        "semantic click on RouteLink must record an application DEBUG trail handler"
+    );
 
-    // Return to List and activate the in-page RouteLink via keyboard Tab + Enter.
     assert_eq!(child.pop(), Ok(true));
     t.wait_settled();
     t.expect(
@@ -666,23 +837,23 @@ pub(crate) fn adaptive_router_scene_and_route_link_react_to_live_stack_changes_a
     t.finish();
 }
 
-/// `NavigationBlocker` hardening:
-/// - Blocks System Back, `NavigationOp::Pop`, `PageHandle::pop`, `maybe_pop`,
-///   and `dismiss`;
-/// - Preserves the attempted target path in `NavigationRefused::Refused(path)`;
-/// - Does NOT block pops when mounted on a covered page or a parked `branches` tab.
+/// `NavigationBlocker` hardening across host intents, `PageHandle`, covered
+/// pages, `NestLevel` blocker registration (`BlockedNavigation::from/to` outer
+/// path consistency), `HiddenScope` (`Offstage`) filtering, and parked
+/// `branches` deep links with `root` child variants.
 pub(crate) fn navigation_blocker_guards_system_back_page_handle_ignores_covered_and_parked_and_preserves_target()
  {
     use flui_testing::host::{HeadlessHost, HeadlessWindow};
     use flui_view::navigation::{NavigationIntent, NavigationOp, NavigationRefused};
-    use flui_widgets::{Nested, Outlet, PageHandle};
 
     // Part 1: System Back, NavigationOp::Pop, PageHandle::pop/maybe_pop/dismiss,
-    // target path preservation, and covered-page isolation.
+    // target path preservation, and covered-page targeted `dismiss` isolation.
     let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
     let window = host.primary_window();
     let router_handle: Rc<RefCell<Option<RouterHandle<AppRoute>>>> = Rc::default();
     let rh = Rc::clone(&router_handle);
+    let home_page: Rc<RefCell<Option<PageHandle>>> = Rc::default();
+    let hp = Rc::clone(&home_page);
     let article_page: Rc<RefCell<Option<PageHandle>>> = Rc::default();
     let ap = Rc::clone(&article_page);
     let home_blocks = Rc::new(Cell::new(true));
@@ -694,6 +865,7 @@ pub(crate) fn navigation_blocker_guards_system_back_page_handle_ignores_covered_
         *rh.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
         match route {
             AppRoute::Home => {
+                *hp.borrow_mut() = PageHandle::of(ctx);
                 let hb = Rc::clone(&hb);
                 NavigationBlocker::<AppRoute>::new(Text::new("Home"))
                     .when_fn(move |_| {
@@ -728,25 +900,32 @@ pub(crate) fn navigation_blocker_guards_system_back_page_handle_ignores_covered_
     }
     let r = router_handle.borrow().clone().expect("router handle");
 
-    // Allow pushing Article(1) by temporarily disabling Home's blocker.
     home_blocks.set(false);
     r.push(AppRoute::Article { id: 1 }).expect("push article 1");
     for _ in 0..10 {
         let _ = host.pump(FRAME);
     }
-    // Re-enable Home's blocker while Home is COVERED by Article(1).
     home_blocks.set(true);
-    let page = article_page.borrow().clone().expect("article page handle");
+    let covered_home = home_page.borrow().clone().expect("home page handle");
+    let top_article = article_page.borrow().clone().expect("article page handle");
 
-    // With Article's blocker active: System Back, NavigationOp::Pop, PageHandle::pop/maybe_pop/dismiss all keep Article(1) on top.
+    // Covered page targeted `dismiss`: with `home_blocks == true` and
+    // `article_blocks == false`, `covered_home.dismiss()` must consult Home's
+    // blocker (returning `Ok(false)`), NOT `top_article`'s.
+    article_blocks.set(false);
+    assert_eq!(
+        covered_home.dismiss(),
+        Ok(false),
+        "covered_page.dismiss() must check covered_page's own NavigationBlocker"
+    );
+    article_blocks.set(true);
+
     let _ = host.simulate_system_back(window);
     assert_eq!(r.stack(), vec![AppRoute::Home, AppRoute::Article { id: 1 }]);
     assert_eq!(
         host.navigate(window, NavigationIntent::new(NavigationOp::Pop)),
         Ok(()),
-        "NavigationOp::Pop treats a blocker veto as handled Back while keeping the page"
     );
-    assert_eq!(r.stack(), vec![AppRoute::Home, AppRoute::Article { id: 1 }]);
     assert_eq!(
         host.navigate(
             window,
@@ -755,29 +934,35 @@ pub(crate) fn navigation_blocker_guards_system_back_page_handle_ignores_covered_
         Err(NavigationRefused::Refused(
             RoutePath::parse("/articles/7").unwrap()
         )),
-        "blocked NavigationOp::Go must preserve the attempted target path"
     );
-    assert_eq!(page.pop(), Ok(false));
-    assert!(
-        page.maybe_pop(),
-        "NavigationBlocker veto handles maybe_pop while keeping the page"
-    );
-    assert_eq!(page.dismiss(), Ok(false));
-    assert_eq!(r.stack(), vec![AppRoute::Home, AppRoute::Article { id: 1 }]);
+    assert_eq!(top_article.pop(), Ok(false));
+    assert!(top_article.maybe_pop());
+    assert_eq!(top_article.dismiss(), Ok(false));
 
-    // Disabling ONLY Article's blocker while covered Home's blocker stays TRUE allows popping Article(1).
+    // Disabling ONLY top Article's blocker while covered Home's blocker stays TRUE allows popping Article(1).
     article_blocks.set(false);
-    assert_eq!(page.pop(), Ok(true));
+    assert_eq!(top_article.pop(), Ok(true));
     for _ in 0..10 {
         let _ = host.pump(FRAME);
     }
     assert_eq!(r.stack(), vec![AppRoute::Home]);
 
-    // Part 2: A blocker inside a PARKED `branches` tab does NOT block navigation on the active tab.
+    // Part 2: `NestLevel::register_blocker`, `NestLevel::go` outer `BlockedNavigation::from/to`
+    // paths, `HiddenScope` (`Offstage`) filtering of mounted parked blockers,
+    // and deep links / queries into parked `branches` with `root` child variants.
     #[derive(Routable, Debug, Clone, PartialEq)]
     enum TabA {
-        #[route("/")]
-        Index,
+        #[route("/", root)]
+        Index {
+            #[query]
+            q: Option<String>,
+        },
+        #[route("/edit")]
+        Edit,
+        #[route("/onboarding", root)]
+        Onboarding,
+        #[route("/help")]
+        Help,
     }
     #[derive(Routable, Debug, Clone, PartialEq)]
     enum TabB {
@@ -799,29 +984,61 @@ pub(crate) fn navigation_blocker_guards_system_back_page_handle_ignores_covered_
         Tabs(Nested<Tabs>),
     }
 
-    let tabs_handle: Rc<RefCell<Option<RouterHandle<ShellTabs>>>> = Rc::default();
-    let th = Rc::clone(&tabs_handle);
-    let block_tab_a = Rc::new(Cell::new(false));
-    let ba = Rc::clone(&block_tab_a);
+    type FromToLog = Rc<RefCell<Vec<(Option<String>, Option<String>)>>>;
+
+    let outer_tabs: Rc<RefCell<Option<RouterHandle<ShellTabs>>>> = Rc::default();
+    let ot = Rc::clone(&outer_tabs);
+    let child_tab_a: Rc<RefCell<Option<RouterHandle<TabA>>>> = Rc::default();
+    let cta = Rc::clone(&child_tab_a);
+    let hide_a_blocker = Rc::new(Cell::new(false));
+    let hab = Rc::clone(&hide_a_blocker);
+    let seen_from_to: FromToLog = Rc::default();
+    let sft = Rc::clone(&seen_from_to);
+    let hide_toggle = Rc::new(ChangeNotifier::new());
+    let ht = Rc::clone(&hide_toggle);
+
+    // Mount a persistent `NavigationBlocker<TabA>` inside an `Offstage` wrapper
+    // alongside the active tab content so when `hide_a_blocker` is true, the
+    // blocker remains MOUNTED in the element tree under `HiddenScope(true)`.
     let branches_app = Router::new(
-        ShellTabs::Tabs(Nested::new(Tabs::A(Nested::new(TabA::Index)))),
+        ShellTabs::Tabs(Nested::new(Tabs::A(Nested::new(TabA::Index { q: None })))),
         move |_route: &ShellTabs, ctx| {
-            *th.borrow_mut() = Router::<ShellTabs>::of(ctx).ok();
-            let ba = Rc::clone(&ba);
+            *ot.borrow_mut() = Router::<ShellTabs>::of(ctx).ok();
+            let cta = Rc::clone(&cta);
+            let hab = Rc::clone(&hab);
+            let sft = Rc::clone(&sft);
+            let ht = Rc::clone(&ht);
             Outlet::<Tabs>::new(move |tab: &Tabs, _ctx| match tab {
                 Tabs::A(_) => {
-                    let ba = Rc::clone(&ba);
-                    Outlet::<TabA>::new(move |_: &TabA, _ctx| {
-                        let ba = Rc::clone(&ba);
-                        NavigationBlocker::<ShellTabs>::new(Text::new("Tab A"))
-                            .when_fn(move |_| {
-                                if ba.get() {
-                                    BlockerDecision::Block
-                                } else {
-                                    BlockerDecision::Allow
-                                }
-                            })
-                            .boxed()
+                    let cta = Rc::clone(&cta);
+                    let hab = Rc::clone(&hab);
+                    let sft = Rc::clone(&sft);
+                    let ht = Rc::clone(&ht);
+                    Outlet::<TabA>::new(move |sub: &TabA, ctx| {
+                        *cta.borrow_mut() = Router::<TabA>::of(ctx).ok();
+                        let hab = Rc::clone(&hab);
+                        let sft = Rc::clone(&sft);
+                        let label = format!("TabA: {sub:?}");
+                        flui_widgets::AnimatedBuilder::new(
+                            Rc::clone(&ht) as Rc<dyn flui_foundation::Listenable>,
+                            move || {
+                                let sft = Rc::clone(&sft);
+                                Offstage::new()
+                                    .offstage(hab.get())
+                                    .child(
+                                        NavigationBlocker::<TabA>::new(Text::new(label.clone()))
+                                            .when(true)
+                                            .on_blocked(move |_ctx, blocked| {
+                                                sft.borrow_mut().push((
+                                                    blocked.from().map(|p| p.as_str().to_owned()),
+                                                    blocked.to().map(|p| p.as_str().to_owned()),
+                                                ));
+                                            }),
+                                    )
+                                    .boxed()
+                            },
+                        )
+                        .boxed()
                     })
                     .boxed()
                 }
@@ -834,48 +1051,231 @@ pub(crate) fn navigation_blocker_guards_system_back_page_handle_ignores_covered_
             .boxed()
         },
     );
-    let mut laid = mount_sized(branches_app, 400.0, 400.0);
-    settle(&mut laid);
-    let tr = tabs_handle.borrow().clone().expect("tabs handle");
 
-    // Switch to Tab B (parking Tab A), then arm Tab A's blocker.
-    tr.go("/tabs/b").expect("switch to tab B");
-    settle(&mut laid);
-    block_tab_a.set(true);
+    let mut t = mount_window(branches_app, 400, 400);
+    let tr = outer_tabs.borrow().clone().expect("outer tabs router");
+    let tab_a = child_tab_a.borrow().clone().expect("TabA nested router");
 
-    // Navigation inside active Tab B must succeed despite parked Tab A's blocker.
-    assert_eq!(tr.go("/tabs/b/sub"), Ok(()));
-    settle(&mut laid);
+    // 1. While TabA's blocker is visible (`Offstage(false)`), `NestLevel::go` is blocked
+    //    and reports full outer paths for BOTH `from()` and `to()`.
+    assert_eq!(tab_a.go("/help"), Err(RouterError::Blocked));
     assert_eq!(
-        tr.location().as_ref().map(RoutePath::as_str),
-        Some("/tabs/b/sub")
+        *seen_from_to.borrow(),
+        vec![(Some("/tabs/a".to_owned()), Some("/tabs/a/help".to_owned()),)],
+        "NestLevel::go must report full outer paths for both from() and to()"
     );
+
+    // 2. Park TabA's blocker under `Offstage(true)` (`HiddenScope(true)`) while keeping it
+    //    mounted: navigation on TabA now succeeds because hidden blockers do not block.
+    hide_a_blocker.set(true);
+    hide_toggle.notify_listeners();
+    t.wait_settled();
+    tab_a
+        .push(TabA::Edit)
+        .expect("push edit while blocker is offstage");
+    t.wait_settled();
+
+    // 3. Switch to Tab B (parking Tab A at `[Index { q: None }, Edit]`), then deep-link
+    //    back into Tab A with a query (`/tabs/a?q=rust`) and with a non-`/` `root` variant
+    //    (`/tabs/a/onboarding`): neither must be discarded for the stale parked stack.
+    tr.go("/tabs/b").expect("switch to tab B");
+    t.wait_settled();
+    tr.go("/tabs/a?q=rust")
+        .expect("deep link with query into parked branch");
+    t.wait_settled();
+    assert_eq!(
+        tr.current(),
+        Some(ShellTabs::Tabs(Nested::new(Tabs::A(Nested::new(
+            TabA::Index {
+                q: Some("rust".to_owned()),
+            }
+        ))))),
+        "deep link with query into parked branch must not be discarded as root `/`"
+    );
+
+    tr.go("/tabs/a/edit").expect("go edit");
+    t.wait_settled();
+    tr.go("/tabs/b").expect("park Tab A at edit");
+    t.wait_settled();
+    tr.go("/tabs/a/onboarding")
+        .expect("deep link to root onboarding variant in parked branch");
+    t.wait_settled();
+    assert_eq!(
+        tr.current(),
+        Some(ShellTabs::Tabs(Nested::new(Tabs::A(Nested::new(
+            TabA::Onboarding
+        ))))),
+        "non-`/` variant marked `root` must open directly rather than restoring stale parked stack"
+    );
+    t.finish();
 }
 
-/// Regression contracts from review:
-/// 1. `Routable::back_stack` never synthesizes catch-all (`/:..name`) routes
-///    as intermediate ancestors (even when marked `root` or nested).
-/// 2. `AdaptiveRouterScene` inside a memoized `StatelessView` keeps its
-///    `stack_signal` subscription while covered and re-renders after `pop`.
-/// 3. `NavigationBlockerState` unregisters on `Drop` even if a sibling panics
-///    during mount before `dispose` runs.
-/// 4. Local `InheritedThemeCapture` on a shell page survives the inner `Outlet`
-///    navigator boundary and reaches popups opened from inside `Outlet`.
-/// 5. `PageHandle::{push_popup_with_handle, dismiss, dismiss_with}` target a
-///    specific popup (top, covered, wrong result type, already dismissed).
-/// 6. `RouteLink` exposes focusable semantics and declines Space (`ActivateIntent`)
-///    so Space neither activates the link nor bubbles to an enclosing control.
-pub(crate) fn review_regression_contracts() {
-    use flui_protocol::wire::Role;
-    use flui_testing::scenario::matcher::{exists, focused};
-    use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
-    use flui_widgets::{
-        Action, ActionOutcome, Actions, ActivateIntent, DefaultFocusTraversal, InheritedTheme,
-        InheritedThemeCapture, Nested, Outlet, PageError, PageHandle, PopupRoute, Shortcuts,
-        SingleActivator,
-    };
+/// Opening a `PopupRoute` dialog above a `Router` page keeps `AdaptiveRouterScene`
+/// rendered underneath, keeps the active page's `NavigationBlocker` armed,
+/// delivers typed `push_for_result` values from `PageHandle::dismiss_with`,
+/// enforces `Router::guard` locking on `PageHandle::dismiss`, and preserves
+/// caller values when a blocker callback panics in `maybe_pop_with`.
+pub(crate) fn popup_routes_preserve_active_blockers_adaptive_scene_and_typed_page_dismiss() {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Picked {
+        Teal,
+    }
 
-    // --- 1. Catch-all routes are never synthesized as back_stack ancestors ---
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum FlowRoute {
+        #[route("/")]
+        List,
+        #[route("/detail/:id")]
+        Detail { id: u32 },
+        #[route("/pick", returns = Picked)]
+        Pick,
+    }
+
+    let router_slot: Rc<RefCell<Option<RouterHandle<FlowRoute>>>> = Rc::default();
+    let rs = Rc::clone(&router_slot);
+    let detail_slot: Rc<RefCell<Option<PageHandle>>> = Rc::default();
+    let ds = Rc::clone(&detail_slot);
+    let pick_slot: Rc<RefCell<Option<PageHandle>>> = Rc::default();
+    let ps = Rc::clone(&pick_slot);
+    let block_page = Rc::new(Cell::new(true));
+    let bp = Rc::clone(&block_page);
+    let panic_on_block = Rc::new(Cell::new(false));
+    let pob = Rc::clone(&panic_on_block);
+    let guard_dismiss_err: Rc<RefCell<Option<Result<bool, PageError>>>> = Rc::default();
+    let gde = Rc::clone(&guard_dismiss_err);
+    let try_dismiss_in_guard = Rc::new(Cell::new(false));
+    let tdig = Rc::clone(&try_dismiss_in_guard);
+    let ps_for_guard = Rc::clone(&pick_slot);
+
+    let strategy = ListDetailStrategy::new(600.0, |a: &FlowRoute, b: &FlowRoute| {
+        matches!((a, b), (FlowRoute::List, FlowRoute::Detail { .. }))
+    });
+
+    let router = Router::new(FlowRoute::List, move |route: &FlowRoute, ctx| {
+        *rs.borrow_mut() = Router::<FlowRoute>::of(ctx).ok();
+        match route {
+            FlowRoute::Detail { id: 1 } => *ds.borrow_mut() = PageHandle::of(ctx),
+            FlowRoute::Pick => *ps.borrow_mut() = PageHandle::of(ctx),
+            _ => {}
+        }
+        let bp = Rc::clone(&bp);
+        let pob = Rc::clone(&pob);
+        let scene = AdaptiveRouterScene::new(strategy.clone(), |r: &FlowRoute, _ctx| match r {
+            FlowRoute::List => Text::new("Background List").boxed(),
+            FlowRoute::Detail { id } => Text::new(format!("Background Detail {id}")).boxed(),
+            FlowRoute::Pick => Text::new("Color Picker").boxed(),
+        });
+        match route {
+            FlowRoute::Detail { .. } | FlowRoute::Pick => {
+                NavigationBlocker::<FlowRoute>::new(scene)
+                    .when_fn(move |_| {
+                        if bp.get() {
+                            BlockerDecision::Block
+                        } else {
+                            BlockerDecision::Allow
+                        }
+                    })
+                    .on_blocked(move |_ctx, _| {
+                        assert!(!pob.get(), "blocker callback panics");
+                    })
+                    .boxed()
+            }
+            FlowRoute::List => scene.boxed(),
+        }
+    })
+    .restore(Restore::new(vec![
+        FlowRoute::List,
+        FlowRoute::Detail { id: 1 },
+    ]))
+    .guard(move |_nav| {
+        if tdig.get()
+            && let Some(page) = ps_for_guard.borrow().clone()
+        {
+            *gde.borrow_mut() = Some(page.dismiss());
+        }
+        Guard::Allow
+    });
+
+    let mut t = mount_window(router, 800, 400);
+    let r = router_slot.borrow().clone().expect("router handle");
+    let detail_page = detail_slot.borrow().clone().expect("detail page handle");
+    t.expect(&find::text("Background List"), exists());
+    t.expect(&find::text("Background Detail 1"), exists());
+
+    // 1. Open a modal PopupRoute above Detail(1): `AdaptiveRouterScene` stays
+    //    mounted underneath (not blanked to SizedBox::shrink()) and Detail(1)'s
+    //    `NavigationBlocker` still blocks `router.push`.
+    let (dialog_handle, _) = detail_page
+        .push_popup_with_handle(PopupRoute::<()>::new(|_, _, _| {
+            Text::new("Floating Popup").boxed()
+        }))
+        .expect("open popup");
+    t.wait_settled();
+    assert_eq!(
+        t.frame()
+            .render_all::<flui_objects::RenderParagraph>()
+            .len(),
+        3,
+        "Background List, Background Detail 1, and Floating Popup must all remain rendered"
+    );
+    assert_eq!(
+        r.push(FlowRoute::Detail { id: 2 }),
+        Err(RouterError::Blocked),
+        "active page's NavigationBlocker must remain enforced while a PopupRoute is open above it"
+    );
+    dialog_handle.dismiss().expect("close popup");
+    t.wait_settled();
+
+    // 2. `Router::push_for_result` + `PageHandle::maybe_pop_with` preserves caller's
+    //    typed `value` and captures panic payload when `NavigationBlocker::on_blocked` panics.
+    block_page.set(false);
+    let picked = r
+        .push_for_result::<Picked>(FlowRoute::Pick)
+        .expect("push pick route");
+    t.wait_settled();
+    let pick_page = pick_slot.borrow().clone().expect("pick page handle");
+
+    block_page.set(true);
+    panic_on_block.set(true);
+    let Ok(flui_widgets::MaybePopped::Refused(refused)) = pick_page.maybe_pop_with(Picked::Teal)
+    else {
+        panic!("blocked maybe_pop_with must return Ok(MaybePopped::Refused)");
+    };
+    let (returned_value, captured_panic) = refused.into_parts();
+    assert!(
+        captured_panic.is_some(),
+        "RefusedPop must carry the blocker callback's panic payload"
+    );
+    assert_eq!(returned_value, Picked::Teal);
+    panic_on_block.set(false);
+    block_page.set(false);
+
+    // 3. `PageHandle::dismiss` inside `Router::guard` is refused cleanly with `Ok(false)`,
+    //    and `PageHandle::dismiss_with` delivers `push_for_result`'s typed value.
+    try_dismiss_in_guard.set(true);
+    let _ = r.push(FlowRoute::Detail { id: 5 });
+    try_dismiss_in_guard.set(false);
+    t.wait_settled();
+    assert_eq!(
+        *guard_dismiss_err.borrow(),
+        Some(Ok(false)),
+        "PageHandle::dismiss called re-entrantly inside Router::guard must refuse with Ok(false)"
+    );
+
+    // Dismiss the covered `Pick` route with `Picked::Teal` while `Detail(5)` sits above it!
+    assert_eq!(pick_page.dismiss_with(Picked::Teal), Ok(true));
+    t.wait_settled();
+    assert_eq!(
+        picked.try_take(),
+        Some(Some(Picked::Teal)),
+        "PageHandle::dismiss_with on a Router page must deliver push_for_result's typed value"
+    );
+    t.finish();
+}
+
+/// `Routable::back_stack` never synthesizes catch-all (`/:..name`) routes as
+/// intermediate ancestors, even when marked `root`.
+pub(crate) fn catch_all_routes_are_excluded_from_synthesized_back_stacks() {
     #[derive(Routable, Debug, Clone, PartialEq)]
     enum WithCatchAll {
         #[route("/")]
@@ -888,7 +1288,6 @@ pub(crate) fn review_regression_contracts() {
     assert_eq!(
         WithCatchAll::back_stack(&RoutePath::parse("/articles/42").unwrap()).unwrap(),
         vec![WithCatchAll::Home, WithCatchAll::Article { id: 42 }],
-        "/articles prefix must not synthesize NotFound([\"articles\"])"
     );
     assert_eq!(
         WithCatchAll::back_stack(&RoutePath::parse("/does/not/exist").unwrap()).unwrap(),
@@ -898,7 +1297,6 @@ pub(crate) fn review_regression_contracts() {
                 segments: vec!["does".into(), "not".into(), "exist".into()],
             },
         ],
-        "multi-segment unknown path must keep only one NotFound entry"
     );
 
     #[derive(Routable, Debug, Clone, PartialEq)]
@@ -913,10 +1311,12 @@ pub(crate) fn review_regression_contracts() {
     assert_eq!(
         WithRootCatchAll::back_stack(&RoutePath::parse("/articles/42").unwrap()).unwrap(),
         vec![WithRootCatchAll::Home, WithRootCatchAll::Article { id: 42 }],
-        "a root catch-all prefix must not clear Home from back_stack"
     );
+}
 
-    // --- 2. Memoized AdaptiveRouterScene recovers after push -> pop ---
+/// `AdaptiveRouterScene` inside a memoized `StatelessView` keeps its
+/// `stack_signal` subscription while covered and re-renders after `pop`.
+pub(crate) fn memoized_adaptive_router_scene_recovers_after_push_and_pop() {
     #[derive(Clone, PartialEq, StatelessView)]
     struct MemoizedScenePage;
 
@@ -939,19 +1339,24 @@ pub(crate) fn review_regression_contracts() {
             _ => Text::new("PushedDetail").boxed(),
         }
     });
-    let mut scene_t = Tester::mount_in(scene_router, TestWindow::new(WindowSpec::new(400, 400)));
-    scene_t.wait_settled();
-    scene_t.expect(&find::text("MemoHome"), exists());
+    let mut t = mount_window(scene_router, 400, 400);
+    t.expect(&find::text("MemoHome"), exists());
     let sr = scene_router_handle.borrow().clone().expect("scene router");
     sr.push(AppRoute::Article { id: 9 }).expect("push article");
-    scene_t.wait_settled();
-    scene_t.expect(&find::text("PushedDetail"), exists());
+    t.wait_settled();
+    t.expect(&find::text("PushedDetail"), exists());
     assert_eq!(sr.pop(), Ok(true));
-    scene_t.wait_settled();
-    scene_t.expect(&find::text("MemoHome"), exists());
-    scene_t.finish();
+    t.wait_settled();
+    t.expect(&find::text("MemoHome"), exists());
+    t.finish();
+}
 
-    // --- 3. NavigationBlockerState unregisters on Drop when mount unwinds ---
+/// `NavigationBlockerState` unregisters cleanly on `Drop` when a sibling panics
+/// during mount before `dispose` runs, and commits `hidden` / `mounted` state
+/// before dropping a replaced `PageHandle`.
+pub(crate) fn navigation_blocker_cleans_up_when_mount_or_dependency_drop_panics() {
+    use flui_testing::host::{HeadlessHost, HeadlessWindow};
+
     #[derive(Clone, StatelessView)]
     struct PanicInBuild {
         arm: bool,
@@ -964,6 +1369,7 @@ pub(crate) fn review_regression_contracts() {
         }
     }
 
+    let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
     let panic_handle: Rc<RefCell<Option<RouterHandle<AppRoute>>>> = Rc::default();
     let ph = Rc::clone(&panic_handle);
     let trigger_panic_child = Rc::new(Cell::new(true));
@@ -972,35 +1378,34 @@ pub(crate) fn review_regression_contracts() {
         *ph.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
         match route {
             AppRoute::Home => Text::new("Home").boxed(),
-            AppRoute::Article { .. } if tpc.get() => {
-                // Mounts NavigationBlocker (create_state registers blocker)
-                // followed by a panicking sibling in the same Row.
-                Row::new((
-                    NavigationBlocker::<AppRoute>::new(Text::new("B")).when(true),
-                    PanicInBuild { arm: true },
-                ))
-                .boxed()
-            }
+            AppRoute::Article { .. } if tpc.get() => Row::new((
+                NavigationBlocker::<AppRoute>::new(Text::new("B")).when(true),
+                PanicInBuild { arm: true },
+            ))
+            .boxed(),
             _ => Text::new("Recovered").boxed(),
         }
     });
-    let mut unwind_laid = mount_sized(unwind_router, 400.0, 400.0);
-    settle(&mut unwind_laid);
+    host.attach(&unwind_router).expect("attach");
+    let _ = host.pump(FRAME);
     let ur = panic_handle.borrow().clone().expect("unwind router");
     assert_eq!(ur.push(AppRoute::Article { id: 1 }), Ok(()));
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        unwind_laid.pump_for(FRAME);
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let _ = host.pump(FRAME);
     }));
     trigger_panic_child.set(false);
-    // If NavigationBlocker leaked on unwind, pushing another route would return
-    // Err(RouterError::Blocked).
     assert_eq!(
         ur.push(AppRoute::Article { id: 2 }),
         Ok(()),
         "blocker dropped during mount unwind must be unregistered"
     );
+}
 
-    // --- 4. Local InheritedThemeCapture on shell page reaches Outlet popups ---
+/// Local `InheritedThemeCapture` on a shell page survives the inner `Outlet`
+/// navigator boundary and reaches popups opened from inside `Outlet`, and
+/// `PageHandle::{push_popup_with_handle, dismiss, dismiss_with}` target a
+/// specific popup (top, covered, wrong result type, already dismissed).
+pub(crate) fn local_shell_theme_reaches_outlet_popups_and_targeted_popup_dismiss() {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
     struct AccentToken(u8);
 
@@ -1080,7 +1485,6 @@ pub(crate) fn review_regression_contracts() {
         ShellApp::Shell(Nested::new(OutletSub::Index)),
         move |_route: &ShellApp, _ctx| {
             let ip = Rc::clone(&ip);
-            // Shell page mounts a local AccentTheme(42) around its Outlet.
             AccentTheme::provide(
                 AccentToken(42),
                 Outlet::<OutletSub>::new(move |_: &OutletSub, ctx| {
@@ -1091,13 +1495,8 @@ pub(crate) fn review_regression_contracts() {
         },
     );
     let root_themed = AccentTheme::provide(AccentToken(1), outlet_router);
-    let vsync = Vsync::new();
-    let mut outlet_laid = lay_out_animated(
-        VsyncScope::new(vsync.clone(), root_themed),
-        tight(400.0, 400.0),
-        vsync,
-    );
-    settle(&mut outlet_laid);
+    let mut t = mount_window(root_themed, 400, 400);
+
     let page_in_outlet = inner_page.borrow().clone().expect("inner page handle");
     let seen_token = Rc::new(Cell::new(AccentToken(0)));
     let st = Rc::clone(&seen_token);
@@ -1107,40 +1506,40 @@ pub(crate) fn review_regression_contracts() {
             Text::new("Popup 1").boxed()
         }))
         .expect("push popup 1");
-    settle(&mut outlet_laid);
+    t.wait_settled();
     assert_eq!(
         seen_token.get(),
         AccentToken(42),
         "popup opened from inside Outlet must inherit shell page's local theme"
     );
 
-    // --- 5. PageHandle::{push_popup_with_handle, dismiss, dismiss_with} ---
     let (popup2_handle, popup2_result) = page_in_outlet
         .push_popup_with_handle(PopupRoute::<()>::new(|_, _, _| {
             Text::new("Popup 2").boxed()
         }))
         .expect("push popup 2");
-    settle(&mut outlet_laid);
+    t.wait_settled();
 
-    // Wrong result type is refused with PageError::ResultType without closing popup 1.
     assert!(matches!(
         popup1_handle.dismiss_with("wrong_type"),
         Err(PageError::ResultType { .. })
     ));
-    // Dismiss covered popup 1 by handle with its typed result while popup 2 stays open.
     assert_eq!(popup1_handle.dismiss_with(77_u32), Ok(true));
-    settle(&mut outlet_laid);
+    t.wait_settled();
     assert_eq!(popup1_result.try_take(), Some(Some(77_u32)));
-    assert_eq!(popup2_result.try_take(), None, "popup 2 stays open");
-    // Dismissing already-dismissed popup 1 reports PageError::Gone.
+    assert_eq!(popup2_result.try_take(), None);
     assert_eq!(popup1_handle.dismiss(), Err(PageError::Gone));
-    // Dismiss top popup 2 via dismiss() (completes its result with `None`).
+
     assert_eq!(popup2_handle.dismiss(), Ok(true));
-    settle(&mut outlet_laid);
+    t.wait_settled();
     assert_eq!(popup2_result.try_take(), Some(None));
     assert_eq!(popup2_handle.dismiss(), Err(PageError::Gone));
+    t.finish();
+}
 
-    // --- 6. RouteLink exposes focusable semantics and declines Space ---
+/// `RouteLink` exposes focusable semantics and declines Space (`ActivateIntent`)
+/// so Space neither activates the link nor bubbles to an enclosing control.
+pub(crate) fn route_link_exposes_focusable_semantics_and_declines_space() {
     let outer_activated = Rc::new(Cell::new(false));
     struct OuterActivate(Rc<Cell<bool>>);
     impl Action<ActivateIntent> for OuterActivate {
@@ -1162,7 +1561,7 @@ pub(crate) fn review_regression_contracts() {
             *lrh.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
             match route {
                 AppRoute::Home => RouteLink::new(AppRoute::Article { id: 5 }, Text::new("Read"))
-                    .mode(flui_widgets::LinkMode::Push)
+                    .mode(LinkMode::Push)
                     .boxed(),
                 _ => Text::new("Article 5").boxed(),
             }
@@ -1171,28 +1570,14 @@ pub(crate) fn review_regression_contracts() {
     )
     .action::<ActivateIntent>(OuterActivate(oa));
 
-    let mut link_t = Tester::mount_in(
-        DefaultFocusTraversal::new(link_app),
-        TestWindow::new(WindowSpec::new(400, 400)),
-    );
-    link_t.wait_settled();
-    // Focus the link via Tab: verify its semantics node reports focused
-    // (proving Focus semantics were not suppressed), then press Space and
-    // confirm neither the link nor the enclosing OuterActivate fires.
-    link_t.press_keys(&["Tab"]);
-    link_t.wait_settled();
-    link_t.expect(&find::role(Role::Link).all().nth(0), focused());
-    link_t.press_keys(&[" "]);
-    link_t.wait_settled();
+    let mut t = mount_window(DefaultFocusTraversal::new(link_app), 400, 400);
+    t.press_keys(&["Tab"]);
+    t.wait_settled();
+    t.expect(&find::role(Role::Link).all().nth(0), focused());
+    t.press_keys(&[" "]);
+    t.wait_settled();
     let lr = link_router_handle.borrow().clone().expect("link router");
-    assert_eq!(
-        lr.stack(),
-        vec![AppRoute::Home],
-        "Space must not activate RouteLink"
-    );
-    assert!(
-        !outer_activated.get(),
-        "RouteLink must decline ActivateIntent so Space does not bubble to outer control"
-    );
-    link_t.finish();
+    assert_eq!(lr.stack(), vec![AppRoute::Home]);
+    assert!(!outer_activated.get());
+    t.finish();
 }

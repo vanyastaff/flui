@@ -339,15 +339,115 @@ pub fn show_dialog_inherits_local_theme_override_from_opening_page() {
 
 /// Changing the root `Theme` mounted above `Router` updates an already-open
 /// dialog immediately (the navigator boundary resets `CapturedThemes` so root
-/// themes are not frozen onto popups), and `PageHandle::eq` distinguishes
-/// handles captured under different local `Theme` overrides.
+/// themes are not frozen onto popups), mutating a local `Theme` override below
+/// `Router` notifies `PageHandle::of` subscribers so newly opened dialogs see
+/// the updated local theme, and multiple distinct `InheritedTheme` types plus
+/// nested overrides preserve inner-wins ordering across popup replay.
 pub fn root_theme_change_reaches_open_dialog_while_local_override_updates_page_handle() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+    struct DialogBadgeToken(u8);
+
+    #[derive(Clone)]
+    struct DialogBadgeTheme {
+        token: DialogBadgeToken,
+        child: flui_view::BoxedView,
+    }
+
+    flui_view::impl_inherited_view!(DialogBadgeTheme);
+
+    impl flui_view::InheritedView for DialogBadgeTheme {
+        type Data = DialogBadgeToken;
+
+        fn data(&self) -> &Self::Data {
+            &self.token
+        }
+
+        fn update_should_notify(&self, old: &Self) -> bool {
+            self.token != old.token
+        }
+
+        fn child(&self) -> &flui_view::BoxedView {
+            &self.child
+        }
+    }
+
+    impl flui_sdk::widgets::InheritedTheme for DialogBadgeTheme {
+        fn wrap(
+            &self,
+            _ctx: &dyn BuildContext,
+            child: flui_view::BoxedView,
+        ) -> flui_view::BoxedView {
+            Self {
+                token: self.token,
+                child,
+            }
+            .boxed()
+        }
+    }
+
+    impl DialogBadgeTheme {
+        fn provide(token: DialogBadgeToken, child: impl IntoView) -> flui_view::BoxedView {
+            let inner = Self {
+                token,
+                child: child.into_view().boxed(),
+            };
+            flui_sdk::widgets::InheritedThemeCapture::new::<Self, DialogBadgeToken>(
+                Rc::new(token),
+                |tok, _ctx, child| {
+                    Self {
+                        token: **tok,
+                        child,
+                    }
+                    .boxed()
+                },
+                inner,
+            )
+            .boxed()
+        }
+
+        fn of(ctx: &dyn BuildContext) -> DialogBadgeToken {
+            ctx.depend_on::<Self, _>(|t| t.token).unwrap_or_default()
+        }
+    }
+
+    fn theme_with_primary(primary: Color) -> ThemeData {
+        let mut td = ThemeData::light();
+        td.color_scheme.primary = primary;
+        td
+    }
+
+    // PartialEq so a parent rebuild skips `CapturePage` unless `PageHandle::of`
+    // registered a real dependency on `CapturedThemesScope`.
+    #[derive(Clone, StatelessView)]
+    struct CapturePage {
+        id: u8,
+        slot: PageSlot,
+        builds: Rc<Cell<u32>>,
+    }
+
+    impl PartialEq for CapturePage {
+        fn eq(&self, other: &Self) -> bool {
+            self.id == other.id
+        }
+    }
+
+    impl StatelessView for CapturePage {
+        fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+            self.builds.set(self.builds.get() + 1);
+            *self.slot.borrow_mut() = PageHandle::of(ctx);
+            Text::new("Captured")
+        }
+    }
+
     #[derive(Clone, StatefulView)]
     struct RootThemeHost {
         dark: Rc<Cell<bool>>,
+        local_primary: Rc<Cell<Color>>,
+        badge: Rc<Cell<u8>>,
         toggle: Rc<flui_sdk::foundation::ChangeNotifier>,
         slot: PageSlot,
         local_slot_a: PageSlot,
+        local_builds_a: Rc<Cell<u32>>,
         local_slot_b: PageSlot,
     }
 
@@ -366,15 +466,50 @@ pub fn root_theme_change_reaches_open_dialog_while_local_override_updates_page_h
         }
     }
 
-    #[derive(Clone, StatelessView)]
-    struct CapturePage {
+    #[derive(Clone, StatefulView)]
+    struct DynamicLocalSubtree {
+        local_primary: Rc<Cell<Color>>,
+        badge: Rc<Cell<u8>>,
+        toggle: Rc<flui_sdk::foundation::ChangeNotifier>,
         slot: PageSlot,
+        builds: Rc<Cell<u32>>,
     }
 
-    impl StatelessView for CapturePage {
-        fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-            *self.slot.borrow_mut() = PageHandle::of(ctx);
-            Text::new("Captured")
+    struct DynamicLocalSubtreeState {
+        _sub: flui_sdk::foundation::Subscription,
+    }
+
+    impl StatefulView for DynamicLocalSubtree {
+        type State = DynamicLocalSubtreeState;
+        fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+            let rebuild = ctx.rebuild_handle();
+            let sub = self.toggle.listen(Rc::new(move || {
+                rebuild.schedule(flui_view::RebuildReason::StateChange);
+            }));
+            DynamicLocalSubtreeState { _sub: sub }
+        }
+    }
+
+    impl ViewState<DynamicLocalSubtree> for DynamicLocalSubtreeState {
+        fn build(&self, view: &DynamicLocalSubtree, _ctx: &dyn BuildContext) -> impl IntoView {
+            let outer_shadowed = theme_with_primary(Color::rgb(200, 10, 10));
+            let inner_active = theme_with_primary(view.local_primary.get());
+            // Outer Theme (shadowed) -> DialogBadgeTheme (second distinct type) ->
+            // inner Theme (must win deduplication and wrapping order).
+            Theme::new(
+                outer_shadowed,
+                DialogBadgeTheme::provide(
+                    DialogBadgeToken(view.badge.get()),
+                    Theme::new(
+                        inner_active,
+                        CapturePage {
+                            id: 1,
+                            slot: Rc::clone(&view.slot),
+                            builds: Rc::clone(&view.builds),
+                        },
+                    ),
+                ),
+            )
         }
     }
 
@@ -387,20 +522,27 @@ pub fn root_theme_change_reaches_open_dialog_while_local_override_updates_page_h
             };
             let slot = Rc::clone(&view.slot);
             let a = Rc::clone(&view.local_slot_a);
+            let builds_a = Rc::clone(&view.local_builds_a);
             let b = Rc::clone(&view.local_slot_b);
+            let lp = Rc::clone(&view.local_primary);
+            let badge = Rc::clone(&view.badge);
+            let toggle = Rc::clone(&view.toggle);
             let router = Router::new(Screen::Home, move |_route: &Screen, ctx| {
                 *slot.borrow_mut() = PageHandle::of(ctx);
                 flui_sdk::widgets::Column::new((
-                    Theme::new(
-                        ThemeData::light(),
-                        CapturePage {
-                            slot: Rc::clone(&a),
-                        },
-                    ),
+                    DynamicLocalSubtree {
+                        local_primary: Rc::clone(&lp),
+                        badge: Rc::clone(&badge),
+                        toggle: Rc::clone(&toggle),
+                        slot: Rc::clone(&a),
+                        builds: Rc::clone(&builds_a),
+                    },
                     Theme::new(
                         ThemeData::dark(),
                         CapturePage {
+                            id: 2,
                             slot: Rc::clone(&b),
+                            builds: Rc::new(Cell::new(0)),
                         },
                     ),
                 ))
@@ -410,26 +552,76 @@ pub fn root_theme_change_reaches_open_dialog_while_local_override_updates_page_h
         }
     }
 
+    let seed_teal = Color::rgb(0, 150, 136);
+    let seed_amber = Color::rgb(255, 160, 0);
     let dark = Rc::new(Cell::new(false));
+    let local_primary = Rc::new(Cell::new(seed_teal));
+    let badge = Rc::new(Cell::new(7));
     let toggle = Rc::new(flui_sdk::foundation::ChangeNotifier::new());
     let slot = PageSlot::default();
     let local_slot_a = PageSlot::default();
+    let local_builds_a = Rc::new(Cell::new(0));
     let local_slot_b = PageSlot::default();
 
     let mut t = mount(RootThemeHost {
         dark: Rc::clone(&dark),
+        local_primary: Rc::clone(&local_primary),
+        badge: Rc::clone(&badge),
         toggle: Rc::clone(&toggle),
         slot: Rc::clone(&slot),
         local_slot_a: Rc::clone(&local_slot_a),
+        local_builds_a: Rc::clone(&local_builds_a),
         local_slot_b: Rc::clone(&local_slot_b),
     });
     let home = page(&slot);
-    let handle_a = page(&local_slot_a);
+    let handle_a_before = page(&local_slot_a);
     let handle_b = page(&local_slot_b);
     assert_ne!(
-        handle_a, handle_b,
+        handle_a_before, handle_b,
         "PageHandle equality must account for captured local Theme overrides"
     );
+    assert_eq!(local_builds_a.get(), 1);
+
+    // Mutate only the local override inside the Router page (root `dark` stays false):
+    // memoized `CapturePage` must rebuild through its `PageHandle::of` dependency on
+    // `CapturedThemesScope` and capture the updated inner `Theme` + `DialogBadgeTheme`.
+    local_primary.set(seed_amber);
+    badge.set(19);
+    toggle.notify_listeners();
+    t.wait_settled();
+    let handle_a_after = page(&local_slot_a);
+    assert!(
+        local_builds_a.get() >= 2,
+        "PageHandle::of must subscribe to CapturedThemesScope so local theme edits rebuild memoized readers"
+    );
+    assert_ne!(
+        handle_a_before, handle_a_after,
+        "mutating local overrides must update the captured PageHandle"
+    );
+
+    let seen_local: Rc<RefCell<Option<(Color, DialogBadgeToken)>>> = Rc::default();
+    let sl = Rc::clone(&seen_local);
+    let (local_dialog, _) = handle_a_after
+        .push_popup_with_handle(flui_sdk::widgets::PopupRoute::<()>::new(
+            move |ctx, _, _| {
+                *sl.borrow_mut() = Some((
+                    Theme::of(ctx).color_scheme.primary,
+                    DialogBadgeTheme::of(ctx),
+                ));
+                AlertDialog::new()
+                    .title(Text::new("Local override dialog"))
+                    .boxed()
+            },
+        ))
+        .expect("open local dialog");
+    t.wait_settled();
+    assert_eq!(
+        *seen_local.borrow(),
+        Some((seed_amber, DialogBadgeToken(19))),
+        "popup must see the inner mutated Theme (overriding outer red Theme) and the second distinct InheritedTheme"
+    );
+    local_dialog.dismiss().expect("dismiss local dialog");
+    t.wait_settled();
 
     let seen_primary: Rc<RefCell<Option<Color>>> = Rc::default();
     let seen = Rc::clone(&seen_primary);

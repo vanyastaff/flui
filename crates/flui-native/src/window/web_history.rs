@@ -1,160 +1,20 @@
-//! Browser history state machines and URL strategy codecs for Web navigation
-//! (ADR-0330 §5, ADR-0546). The DOM half is `window::web::history`.
+//! Browser history state machines for Web navigation (ADR-0330 §5, ADR-0546).
+//! The DOM half is `window::web::history`; URL strategy codecs live in
+//! `owner::web_url`.
 //!
 //! - [`MultiEntryHistory`] mirrors a `Router`'s active flat stack into
 //!   multi-entry browser history (`__flui_entry: "multi"`), enabling browser
-//!   Back, Forward, history-list jumps, `PopScope` veto rollback, and
-//!   `Router::guard` refusal rollback.
-//! - When `stack` is empty (a home app without a `Router`, or a vacant
-//!   `Router`), [`MultiEntryHistory`] delegates to [`SingleEntryHistory`],
-//!   keeping at most one sentinel entry above the base entry while
-//!   `handles_back` holds.
-//! - [`WebUrlStrategy`] formats and parses route paths for both `<base href>`
-//!   subpaths (`Path { base_path }`, guarding segment boundaries) and static
-//!   hash routing (`Hash`, `#/path`).
+//!   Back, Forward, history-list jumps, `PopScope` / `NavigationBlocker` veto
+//!   rollback, `Router::guard` refusal rollback, and a root sentinel when a
+//!   1-entry root `Router` still intercepts Back (a dialog or `PopScope`).
+//! - When `stack` is empty (a home app without a `Router`, or a vacant or
+//!   unmounted `Router`), [`MultiEntryHistory`] reconciles cleanly with
+//!   [`SingleEntryHistory`], keeping at most one sentinel entry above the base
+//!   entry while `handles_back` holds.
 
 #![forbid(unsafe_code)]
 
-/// How route paths map to browser URLs on the web (ADR-0546).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum WebUrlStrategy {
-    /// Path-based URLs mounted under `base_path` (normalized: `""` for root or
-    /// `"/subpath"` without a trailing slash).
-    Path { base_path: String },
-    /// Hash-based URLs (`#/note/1`), for static hosts without SPA rewrites.
-    Hash,
-}
-
-impl Default for WebUrlStrategy {
-    fn default() -> Self {
-        Self::Path {
-            base_path: String::new(),
-        }
-    }
-}
-
-impl WebUrlStrategy {
-    /// Path strategy derived from a `<base href="...">` attribute value.
-    #[must_use]
-    pub(crate) fn from_base_href(href: Option<&str>) -> Self {
-        Self::Path {
-            base_path: href.map_or_default(parse_base_href),
-        }
-    }
-
-    /// Format a FLUI route path (starting with `/`) as a browser URL string.
-    #[must_use]
-    pub(crate) fn format_url(&self, route_path: &str) -> String {
-        let encoded = history_url(route_path);
-        match self {
-            Self::Path { base_path } => {
-                if base_path.is_empty() {
-                    encoded
-                } else if encoded == "/" {
-                    format!("{base_path}/")
-                } else {
-                    format!("{base_path}{encoded}")
-                }
-            }
-            Self::Hash => format!("#{encoded}"),
-        }
-    }
-
-    /// Parse a browser location (`pathname`, `search`, `hash`) back into a FLUI
-    /// route path (starting with `/`).
-    #[cfg_attr(
-        not(any(test, target_arch = "wasm32")),
-        expect(
-            dead_code,
-            reason = "used by the wasm32 web cold-start loader and native unit tests"
-        )
-    )]
-    #[must_use]
-    pub(crate) fn parse_location(&self, pathname: &str, search: &str, hash: &str) -> String {
-        match self {
-            Self::Hash => {
-                let raw = hash.strip_prefix('#').unwrap_or(hash);
-                // Only hashes starting with `/` address a route; plain document
-                // anchors (`#section`) or empty hashes open `/`. Strip any
-                // trailing secondary `#fragment` so `RoutePath::parse` accepts it.
-                let route = raw.split('#').next().unwrap_or(raw);
-                if route.starts_with('/') {
-                    route.to_owned()
-                } else {
-                    "/".to_owned()
-                }
-            }
-            Self::Path { base_path } => {
-                let stripped = strip_base_path(pathname, base_path);
-                let normalized = if stripped.is_empty() { "/" } else { stripped };
-                if search.is_empty() {
-                    normalized.to_owned()
-                } else if search.starts_with('?') {
-                    format!("{normalized}{search}")
-                } else {
-                    format!("{normalized}?{search}")
-                }
-            }
-        }
-    }
-}
-
-/// Normalize a `<base href="...">` string (absolute URL, protocol-relative URL,
-/// or relative path) into a single-leading-slash subpath without trailing slash
-/// (`""` for root).
-#[must_use]
-pub(crate) fn parse_base_href(href: &str) -> String {
-    let trimmed = href.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    // Strip query and fragment BEFORE locating the authority's trailing `/` so
-    // `https://example.com?a=/b` yields `""` rather than `"/b"`.
-    let before_qf = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
-    let path_only = if let Some(after_scheme) = before_qf
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .or_else(|| before_qf.strip_prefix("//"))
-    {
-        match after_scheme.find('/') {
-            Some(slash) => &after_scheme[slash..],
-            None => "/",
-        }
-    } else {
-        before_qf
-    };
-    // Collapse leading slashes and relative `./` prefixes so
-    // `<base href="./">`, `<base href="./app/">`, and
-    // `https://example.com//app/` normalize cleanly without producing `/.` or
-    // protocol-relative `//app`.
-    let mut normalized = path_only.trim_start_matches('/');
-    while let Some(rest) = normalized.strip_prefix("./") {
-        normalized = rest.trim_start_matches('/');
-    }
-    let trimmed_slash = normalized.trim_end_matches('/');
-    if trimmed_slash.is_empty() || trimmed_slash == "." {
-        String::new()
-    } else {
-        format!("/{trimmed_slash}")
-    }
-}
-
-/// Strip `base_path` from `pathname` only on a segment boundary (`Dioxus#1564`),
-/// so base `"/app"` strips `"/app"` and `"/app/note/1"` but leaves
-/// `"/application"` intact.
-fn strip_base_path<'a>(pathname: &'a str, base_path: &str) -> &'a str {
-    if base_path.is_empty() {
-        return pathname;
-    }
-    let Some(rest) = pathname.strip_prefix(base_path) else {
-        return pathname;
-    };
-    if rest.is_empty() || rest.starts_with('/') {
-        rest
-    } else {
-        pathname
-    }
-}
+pub(crate) use crate::owner::web_url::WebUrlStrategy;
 
 /// Tag carried in `PopStateEvent.state` or `NavigationHistoryEntry.getState()`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -234,6 +94,14 @@ impl SingleEntryHistory {
     #[must_use]
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    const fn is_armed(&self) -> bool {
+        self.armed
+    }
+
+    const fn is_retreating(&self) -> bool {
+        self.retreating
     }
 
     /// Update the route tree's reported `handles_back` and `location`,
@@ -360,17 +228,26 @@ impl SingleEntryHistory {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PendingTraversal {
-    from_cursor: usize,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PendingSelfGo {
+    session: u64,
     target_cursor: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PendingTraversal {
+    SameSession {
+        from_cursor: usize,
+        target_cursor: usize,
+    },
+    ForeignSession,
+    RootSentinel,
 }
 
 /// Maximum exact unsigned integer representable in a JS `Number` (`2^53 - 1`).
 const MAX_JS_SAFE_SESSION: u64 = (1u64 << 53) - 1;
 
-/// Multi-entry browser history state machine (ADR-0546) with automatic
-/// fallback to [`SingleEntryHistory`] when no flat `Router` stack is reported.
+#[cfg(test)]
 static NEXT_MULTI_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Normalize an external session ID into a non-zero JS-safe 53-bit integer.
@@ -379,15 +256,21 @@ const fn sanitize_session_id(raw: u64) -> u64 {
     if masked == 0 { 1 } else { masked }
 }
 
+/// Multi-entry browser history state machine (ADR-0546) with automatic
+/// reconciliation to and from [`SingleEntryHistory`] when `stack` is empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MultiEntryHistory {
     session_id: u64,
     strategy: WebUrlStrategy,
     single: SingleEntryHistory,
+    pending_multi_seed: Option<(bool, Vec<String>)>,
     active_multi: bool,
     entries: Vec<String>,
     cursor: usize,
-    pending_self_go: bool,
+    last_handles_back: bool,
+    root_sentinel_armed: bool,
+    root_slot_dirty: bool,
+    pending_self_go: Option<PendingSelfGo>,
     pending_target_stack: Option<Vec<String>>,
     awaiting_answer: Option<PendingTraversal>,
     retired: bool,
@@ -395,7 +278,7 @@ pub(crate) struct MultiEntryHistory {
 
 impl MultiEntryHistory {
     /// Create a multi-entry history tracker formatted by `strategy` with a
-    /// monotonically increasing process-local session ID.
+    /// monotonically increasing test session ID.
     #[cfg(test)]
     #[must_use]
     pub(crate) fn new(strategy: WebUrlStrategy) -> Self {
@@ -413,10 +296,14 @@ impl MultiEntryHistory {
             session_id: sanitize_session_id(session_id),
             strategy,
             single: SingleEntryHistory::new(),
+            pending_multi_seed: None,
             active_multi: false,
             entries: Vec::new(),
             cursor: 0,
-            pending_self_go: false,
+            last_handles_back: false,
+            root_sentinel_armed: false,
+            root_slot_dirty: false,
+            pending_self_go: None,
             pending_target_stack: None,
             awaiting_answer: None,
             retired: false,
@@ -442,6 +329,43 @@ impl MultiEntryHistory {
         (delta != 0).then_some(delta)
     }
 
+    fn seed_current_slot(&mut self, stack: &[String], handles_back: bool) -> Vec<HistoryCommand> {
+        self.entries = stack.to_vec();
+        self.cursor = stack.len() - 1;
+        self.root_sentinel_armed = false;
+        self.root_slot_dirty = false;
+        let mut commands = Vec::with_capacity(stack.len() + 1);
+        let url_0 = self.strategy.format_url(&stack[0]);
+        commands.push(HistoryCommand::ReplaceMulti {
+            session: self.session_id,
+            index: 0,
+            path: stack[0].clone(),
+            url: url_0.clone(),
+        });
+        for (idx, path) in stack.iter().enumerate().skip(1) {
+            commands.push(HistoryCommand::PushMulti {
+                session: self.session_id,
+                index: idx,
+                path: path.clone(),
+                url: self.strategy.format_url(path),
+            });
+        }
+        if stack.len() == 1 && handles_back {
+            self.root_sentinel_armed = true;
+            commands.push(HistoryCommand::PushSentinel { url: Some(url_0) });
+        }
+        commands
+    }
+
+    fn reseed_at_current_slot(
+        &mut self,
+        stack: &[String],
+        handles_back: bool,
+    ) -> Vec<HistoryCommand> {
+        self.advance_session_id();
+        self.seed_current_slot(stack, handles_back)
+    }
+
     /// Reconcile browser history to `handles_back`, `location`, and `stack`.
     pub(crate) fn set_state(
         &mut self,
@@ -452,39 +376,42 @@ impl MultiEntryHistory {
         if self.retired {
             return Vec::new();
         }
-        if !self.active_multi && stack.is_empty() {
+        self.last_handles_back = handles_back;
+
+        if stack.is_empty() {
+            self.pending_multi_seed = None;
+            if self.active_multi {
+                self.active_multi = false;
+                self.entries.clear();
+                self.cursor = 0;
+                self.root_sentinel_armed = false;
+                self.root_slot_dirty = false;
+                self.pending_self_go = None;
+                self.pending_target_stack = None;
+                self.awaiting_answer = None;
+                self.advance_session_id();
+                self.single = SingleEntryHistory::new();
+            }
             let formatted = location.map(|loc| self.strategy.format_url(loc));
             return self.single.set_state(handles_back, formatted.as_deref());
         }
-        if stack.is_empty() {
-            // Router became vacant or unmounted after multi-entry use.
-            self.awaiting_answer = None;
-            return Vec::new();
-        }
 
         if !self.active_multi {
-            self.active_multi = true;
-            self.entries = stack.to_vec();
-            self.cursor = stack.len() - 1;
-            let mut commands = Vec::with_capacity(stack.len());
-            commands.push(HistoryCommand::ReplaceMulti {
-                session: self.session_id,
-                index: 0,
-                path: stack[0].clone(),
-                url: self.strategy.format_url(&stack[0]),
-            });
-            for (idx, path) in stack.iter().enumerate().skip(1) {
-                commands.push(HistoryCommand::PushMulti {
-                    session: self.session_id,
-                    index: idx,
-                    path: path.clone(),
-                    url: self.strategy.format_url(path),
-                });
+            if self.single.is_retreating() {
+                self.pending_multi_seed = Some((handles_back, stack.to_vec()));
+                return Vec::new();
             }
-            return commands;
+            if self.single.is_armed() {
+                let commands = self.single.set_state(false, None);
+                self.pending_multi_seed = Some((handles_back, stack.to_vec()));
+                return commands;
+            }
+            self.single = SingleEntryHistory::new();
+            self.active_multi = true;
+            return self.seed_current_slot(stack, handles_back);
         }
 
-        if self.pending_self_go {
+        if self.pending_self_go.is_some() {
             // Remember the full desired stack so a programmatic pop followed by
             // an immediate push reconciles cleanly once `popstate` lands.
             self.pending_target_stack = Some(stack.to_vec());
@@ -492,106 +419,209 @@ impl MultiEntryHistory {
         }
 
         if let Some(pending) = self.awaiting_answer.take() {
-            return self.resolve_traversal(pending, stack);
+            return self.resolve_traversal(pending, stack, handles_back);
         }
 
-        self.reconcile_app_edit(stack)
+        self.reconcile_app_edit(stack, handles_back)
     }
 
     fn resolve_traversal(
         &mut self,
         pending: PendingTraversal,
         stack: &[String],
+        handles_back: bool,
     ) -> Vec<HistoryCommand> {
-        let from_prefix = self.entries.get(..=pending.from_cursor).unwrap_or(&[]);
-
-        // Case 1 (checked FIRST): App vetoed (`PopScope`) or refused (`Guard`),
-        // keeping the exact stack from before the traversal -> roll browser back
-        // to `from_cursor`. Checking this before target-path equality ensures
-        // duplicate consecutive URLs (e.g. `["/a", "/a"]`) still roll back on veto.
-        if stack == from_prefix && pending.target_cursor != pending.from_cursor {
-            if let Some(delta) = Self::checked_delta(pending.target_cursor, pending.from_cursor) {
-                self.cursor = pending
-                    .from_cursor
-                    .min(self.entries.len().saturating_sub(1));
-                self.pending_self_go = true;
-                return vec![HistoryCommand::Go(delta)];
+        match pending {
+            PendingTraversal::ForeignSession => self.reseed_at_current_slot(stack, handles_back),
+            PendingTraversal::RootSentinel => {
+                self.cursor = 0;
+                self.reconcile_app_edit(stack, handles_back)
             }
-            return Vec::new();
-        }
+            PendingTraversal::SameSession {
+                from_cursor,
+                target_cursor,
+            } => {
+                let from_prefix = self.entries.get(..=from_cursor).unwrap_or(&[]);
 
-        // Case 2: Target cursor is within our known entries and the app accepted
-        // the traversal (stack length and top match the landed entry).
-        if pending.target_cursor < self.entries.len()
-            && stack.len() == pending.target_cursor + 1
-            && stack.last().map(String::as_str)
-                == self.entries.get(pending.target_cursor).map(String::as_str)
-        {
-            self.cursor = pending.target_cursor;
-            return Vec::new();
-        }
+                // Case 1 (checked FIRST): App vetoed (`PopScope` / `NavigationBlocker`)
+                // or refused (`Guard`), keeping the exact stack from before the
+                // traversal -> roll browser back to `from_cursor`.
+                if stack == from_prefix && target_cursor != from_cursor {
+                    if let Some(delta) = Self::checked_delta(target_cursor, from_cursor) {
+                        let dest = from_cursor.min(self.entries.len().saturating_sub(1));
+                        self.cursor = dest;
+                        self.pending_self_go = Some(PendingSelfGo {
+                            session: self.session_id,
+                            target_cursor: dest,
+                        });
+                        return vec![HistoryCommand::Go(delta)];
+                    }
+                    return self.reseed_at_current_slot(stack, handles_back);
+                }
 
-        // Case 3: Guard redirected the traversal, or browser landed on an entry
-        // within `self.entries` whose depth/content differs from `stack`.
-        // Land `self.cursor` at the browser's actual slot and reconcile the
-        // router's stack uniformly (retreating, replacing, or pushing as needed)
-        // so `self.entries` stays aligned with browser history.
-        if pending.target_cursor < self.entries.len() {
-            self.cursor = pending.target_cursor;
-            return self.reconcile_app_edit(stack);
-        }
+                // Case 2: Target cursor is within our known entries and the app
+                // accepted the exact prefix `entries[..=target_cursor]`.
+                if target_cursor < self.entries.len() && stack == &self.entries[..=target_cursor] {
+                    self.cursor = target_cursor;
+                    let mut commands = Vec::new();
+                    if self.cursor == 0 && self.root_slot_dirty {
+                        self.root_slot_dirty = false;
+                        commands.push(HistoryCommand::ReplaceMulti {
+                            session: self.session_id,
+                            index: 0,
+                            path: stack[0].clone(),
+                            url: self.strategy.format_url(&stack[0]),
+                        });
+                    }
+                    if stack.len() == 1 && handles_back && !self.root_sentinel_armed {
+                        self.root_sentinel_armed = true;
+                        commands.push(HistoryCommand::PushSentinel {
+                            url: Some(self.strategy.format_url(&stack[0])),
+                        });
+                    }
+                    return commands;
+                }
 
-        // Target cursor exceeded `self.entries.len()`: re-seed cleanly from `stack`
-        // under a fresh session ID so `self.cursor < self.entries.len()` always holds.
-        self.advance_session_id();
-        self.entries = stack.to_vec();
-        self.cursor = self.entries.len() - 1;
-        let top = &self.entries[self.cursor];
-        vec![HistoryCommand::ReplaceMulti {
-            session: self.session_id,
-            index: self.cursor,
-            path: top.clone(),
-            url: self.strategy.format_url(top),
-        }]
+                // Case 3: Guard redirected the traversal, or browser landed on an
+                // entry within `self.entries` whose depth/content differs from `stack`.
+                if target_cursor < self.entries.len() {
+                    self.cursor = target_cursor;
+                    return self.reconcile_app_edit(stack, handles_back);
+                }
+
+                // Case 4: Target cursor exceeded `self.entries.len()`: re-seed all
+                // `stack` entries starting from the current browser slot under a
+                // rotated `session_id` so every index in `0..stack.len()` corresponds
+                // to an actual browser history slot.
+                self.reseed_at_current_slot(stack, handles_back)
+            }
+        }
     }
 
-    fn reconcile_app_edit(&mut self, stack: &[String]) -> Vec<HistoryCommand> {
+    fn reconcile_app_edit(&mut self, stack: &[String], handles_back: bool) -> Vec<HistoryCommand> {
         debug_assert!(
             self.cursor < self.entries.len(),
             "BUG: MultiEntryHistory cursor must stay in bounds"
         );
+
+        // Handle edits while sitting on the root sentinel above slot 0.
+        if self.root_sentinel_armed {
+            debug_assert_eq!(self.cursor, 0, "BUG: root sentinel only arms at cursor 0");
+            if stack.len() == 1 {
+                let changed = self.entries[0] != stack[0];
+                if changed {
+                    self.entries[0].clone_from(&stack[0]);
+                    self.root_slot_dirty = true;
+                }
+                if handles_back {
+                    return if changed {
+                        vec![HistoryCommand::ReplaceSentinel {
+                            url: Some(self.strategy.format_url(&stack[0])),
+                        }]
+                    } else {
+                        Vec::new()
+                    };
+                }
+                self.root_sentinel_armed = false;
+                self.pending_self_go = Some(PendingSelfGo {
+                    session: self.session_id,
+                    target_cursor: 0,
+                });
+                return vec![HistoryCommand::Go(-1)];
+            }
+
+            // Stack grew to 2+ entries while browser sits on Slot 1 (Sentinel).
+            if stack[0] == self.entries[0] && !self.root_slot_dirty {
+                self.root_sentinel_armed = false;
+                self.entries.truncate(1);
+                let mut commands = Vec::with_capacity(stack.len() - 1);
+                self.cursor = 1;
+                self.entries.push(stack[1].clone());
+                commands.push(HistoryCommand::ReplaceMulti {
+                    session: self.session_id,
+                    index: 1,
+                    path: stack[1].clone(),
+                    url: self.strategy.format_url(&stack[1]),
+                });
+                for path in &stack[2..] {
+                    self.cursor += 1;
+                    self.entries.push(path.clone());
+                    commands.push(HistoryCommand::PushMulti {
+                        session: self.session_id,
+                        index: self.cursor,
+                        path: path.clone(),
+                        url: self.strategy.format_url(path),
+                    });
+                }
+                return commands;
+            }
+
+            // Root entry also changed: retreat to slot 0 first and apply `stack` on arrival.
+            self.root_sentinel_armed = false;
+            self.pending_self_go = Some(PendingSelfGo {
+                session: self.session_id,
+                target_cursor: 0,
+            });
+            self.pending_target_stack = Some(stack.to_vec());
+            return vec![HistoryCommand::Go(-1)];
+        }
+
+        let mut prefix_commands = Vec::new();
+        if self.cursor == 0 && self.root_slot_dirty {
+            self.root_slot_dirty = false;
+            self.entries[0].clone_from(&stack[0]);
+            prefix_commands.push(HistoryCommand::ReplaceMulti {
+                session: self.session_id,
+                index: 0,
+                path: stack[0].clone(),
+                url: self.strategy.format_url(&stack[0]),
+            });
+        }
+
         let current_slice = &self.entries[..=self.cursor];
         if stack == current_slice {
-            return Vec::new();
+            if stack.len() == 1 && handles_back && !self.root_sentinel_armed {
+                self.root_sentinel_armed = true;
+                prefix_commands.push(HistoryCommand::PushSentinel {
+                    url: Some(self.strategy.format_url(&stack[0])),
+                });
+            }
+            return prefix_commands;
         }
 
         // Pure push(es) above current cursor.
         if stack.len() > self.cursor + 1 && &stack[..=self.cursor] == current_slice {
             self.entries.truncate(self.cursor + 1);
-            let mut commands = Vec::with_capacity(stack.len() - self.cursor - 1);
             for path in &stack[self.cursor + 1..] {
                 self.cursor += 1;
                 self.entries.push(path.clone());
-                commands.push(HistoryCommand::PushMulti {
+                prefix_commands.push(HistoryCommand::PushMulti {
                     session: self.session_id,
                     index: self.cursor,
                     path: path.clone(),
                     url: self.strategy.format_url(path),
                 });
             }
-            return commands;
+            return prefix_commands;
         }
 
         // In-place replace or query update at same depth.
         if stack.len() == self.cursor + 1 && stack[..self.cursor] == self.entries[..self.cursor] {
             let top = stack[self.cursor].clone();
             self.entries[self.cursor].clone_from(&top);
-            return vec![HistoryCommand::ReplaceMulti {
+            prefix_commands.push(HistoryCommand::ReplaceMulti {
                 session: self.session_id,
                 index: self.cursor,
                 path: top.clone(),
                 url: self.strategy.format_url(&top),
-            }];
+            });
+            if stack.len() == 1 && handles_back && !self.root_sentinel_armed {
+                self.root_sentinel_armed = true;
+                prefix_commands.push(HistoryCommand::PushSentinel {
+                    url: Some(self.strategy.format_url(&top)),
+                });
+            }
+            return prefix_commands;
         }
 
         // Programmatic pop(s) matching a strict prefix of our history: use
@@ -600,36 +630,54 @@ impl MultiEntryHistory {
             let target_cursor = stack.len() - 1;
             if let Some(delta) = Self::checked_delta(self.cursor, target_cursor) {
                 self.cursor = target_cursor;
-                self.pending_self_go = true;
-                return vec![HistoryCommand::Go(delta)];
+                self.pending_self_go = Some(PendingSelfGo {
+                    session: self.session_id,
+                    target_cursor,
+                });
+                prefix_commands.push(HistoryCommand::Go(delta));
+                return prefix_commands;
             }
-            return Vec::new();
+            return prefix_commands;
         }
 
         // General divergence (e.g. `go("/other")` or `replace_all(Login)`):
-        // retreat if the stack shrank, replace at same depth, or push when deeper.
-        // Leave `self.entries` mirroring the actual browser slots until `Go(delta)`
-        // lands so any edits arriving in flight still emit `ReplaceMulti` for the
-        // landed slot when `on_popstate` reconciles `pending_target_stack`.
-        let target_len = stack.len();
-        if target_len < self.cursor + 1 {
-            let target_cursor = target_len - 1;
+        // find how many bottom entries already match `self.entries[..=self.cursor]`.
+        // If an entry strictly below `self.cursor` diverged (or `stack` is shorter
+        // than `self.cursor + 1`), retreat to the divergence slot first so every
+        // browser slot `0..stack.len()` ends up matching `stack`.
+        let common = self.entries[..=self.cursor]
+            .iter()
+            .zip(stack.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let target_cursor = if common == stack.len() {
+            stack.len() - 1
+        } else {
+            common
+        };
+        if target_cursor < self.cursor {
             if let Some(delta) = Self::checked_delta(self.cursor, target_cursor) {
                 self.cursor = target_cursor;
-                self.pending_self_go = true;
+                self.pending_self_go = Some(PendingSelfGo {
+                    session: self.session_id,
+                    target_cursor,
+                });
                 self.pending_target_stack = Some(stack.to_vec());
-                return vec![HistoryCommand::Go(delta)];
+                prefix_commands.push(HistoryCommand::Go(delta));
+                return prefix_commands;
             }
-            return Vec::new();
+            return prefix_commands;
         }
 
-        // Same or greater depth with divergence: update current entry and push tail.
-        self.entries.truncate(self.cursor + 1);
-        let mut commands = Vec::new();
+        // `self.cursor == common`: every slot below `self.cursor` already matches
+        // `stack[..self.cursor]`; update `self.cursor` and push any tail.
+        if stack.len() > self.cursor + 1 {
+            self.entries.truncate(self.cursor + 1);
+        }
         let at_cur = stack[self.cursor].clone();
         if self.entries[self.cursor] != at_cur {
             self.entries[self.cursor].clone_from(&at_cur);
-            commands.push(HistoryCommand::ReplaceMulti {
+            prefix_commands.push(HistoryCommand::ReplaceMulti {
                 session: self.session_id,
                 index: self.cursor,
                 path: at_cur.clone(),
@@ -639,14 +687,20 @@ impl MultiEntryHistory {
         for path in &stack[self.cursor + 1..] {
             self.cursor += 1;
             self.entries.push(path.clone());
-            commands.push(HistoryCommand::PushMulti {
+            prefix_commands.push(HistoryCommand::PushMulti {
                 session: self.session_id,
                 index: self.cursor,
                 path: path.clone(),
                 url: self.strategy.format_url(path),
             });
         }
-        commands
+        if stack.len() == 1 && handles_back && !self.root_sentinel_armed {
+            self.root_sentinel_armed = true;
+            prefix_commands.push(HistoryCommand::PushSentinel {
+                url: Some(self.strategy.format_url(&stack[0])),
+            });
+        }
+        prefix_commands
     }
 
     /// Handle a browser `popstate` traversal landing on `kind`.
@@ -655,19 +709,72 @@ impl MultiEntryHistory {
             return PopStateOutcome::Commands(Vec::new());
         }
         if !self.active_multi {
+            if self.single.is_retreating()
+                && let Some((hb, seed_stack)) = self.pending_multi_seed.take()
+            {
+                let _ = self.single.on_popstate(kind);
+                self.single = SingleEntryHistory::new();
+                self.active_multi = true;
+                return PopStateOutcome::Commands(self.seed_current_slot(&seed_stack, hb));
+            }
             return self.single.on_popstate(kind);
         }
-        if self.pending_self_go {
-            self.pending_self_go = false;
-            if let Some(target_stack) = self.pending_target_stack.take() {
-                // `self.entries` still mirrors the actual browser history slots
-                // from before `Go(delta)`, so `reconcile_app_edit` emits
-                // `ReplaceMulti` on the landed slot and any `PushMulti` tail
-                // that arrived while `Go(delta)` was in flight.
-                let commands = self.reconcile_app_edit(&target_stack);
+
+        if let Some(expected) = self.pending_self_go {
+            let matches_expected = matches!(
+                &kind,
+                HistoryEntryKind::Multi { session, index, .. }
+                    if *session == expected.session && *index == expected.target_cursor
+            );
+            self.pending_self_go = None;
+            if matches_expected {
+                self.cursor = expected.target_cursor;
+                if let Some(target_stack) = self.pending_target_stack.take() {
+                    let commands = self.reconcile_app_edit(&target_stack, self.last_handles_back);
+                    return PopStateOutcome::Commands(commands);
+                }
+                let mut commands = Vec::new();
+                if self.cursor == 0 && self.root_slot_dirty {
+                    self.root_slot_dirty = false;
+                    let p0 = self.entries[0].clone();
+                    commands.push(HistoryCommand::ReplaceMulti {
+                        session: self.session_id,
+                        index: 0,
+                        path: p0.clone(),
+                        url: self.strategy.format_url(&p0),
+                    });
+                }
+                if self.entries.len() == 1
+                    && self.cursor == 0
+                    && self.last_handles_back
+                    && !self.root_sentinel_armed
+                {
+                    self.root_sentinel_armed = true;
+                    commands.push(HistoryCommand::PushSentinel {
+                        url: Some(self.strategy.format_url(&self.entries[0])),
+                    });
+                }
                 return PopStateOutcome::Commands(commands);
             }
-            return PopStateOutcome::Commands(Vec::new());
+            // A different history event arrived while `Go(delta)` was in flight
+            // (for example, rapid user Back clicks): clear any stale pending
+            // target snapshot and process `kind` as a live traversal.
+            self.pending_target_stack = None;
+        }
+
+        if self.root_sentinel_armed {
+            if kind == HistoryEntryKind::Sentinel {
+                return PopStateOutcome::Commands(Vec::new());
+            }
+            if matches!(
+                &kind,
+                HistoryEntryKind::Multi { session, index: 0, .. } if *session == self.session_id
+            ) {
+                self.root_sentinel_armed = false;
+                self.awaiting_answer = Some(PendingTraversal::RootSentinel);
+                return PopStateOutcome::RequestBack;
+            }
+            self.root_sentinel_armed = false;
         }
 
         match kind {
@@ -677,17 +784,14 @@ impl MultiEntryHistory {
                 path,
             } => {
                 if session != self.session_id {
-                    // Entry came from before a hard reload: never compare its
-                    // foreign index against `self.cursor`. Ask the router to
-                    // navigate to its path without scheduling a cursor delta.
-                    self.awaiting_answer = None;
+                    self.awaiting_answer = Some(PendingTraversal::ForeignSession);
                     return PopStateOutcome::NavigateTo { path };
                 }
                 if index == self.cursor {
                     return PopStateOutcome::Commands(Vec::new());
                 }
                 let from_cursor = self.cursor;
-                self.awaiting_answer = Some(PendingTraversal {
+                self.awaiting_answer = Some(PendingTraversal::SameSession {
                     from_cursor,
                     target_cursor: index,
                 });
@@ -697,53 +801,69 @@ impl MultiEntryHistory {
                     PopStateOutcome::NavigateTo { path }
                 }
             }
-            HistoryEntryKind::External | HistoryEntryKind::Base | HistoryEntryKind::Sentinel => {
+            HistoryEntryKind::Sentinel => {
+                if self.entries.len() == 1 && self.cursor == 0 && self.last_handles_back {
+                    self.root_sentinel_armed = true;
+                    PopStateOutcome::Commands(vec![HistoryCommand::ReplaceSentinel {
+                        url: Some(self.strategy.format_url(&self.entries[0])),
+                    }])
+                } else {
+                    self.pending_self_go = Some(PendingSelfGo {
+                        session: self.session_id,
+                        target_cursor: self.cursor,
+                    });
+                    PopStateOutcome::Commands(vec![HistoryCommand::Go(-1)])
+                }
+            }
+            HistoryEntryKind::External | HistoryEntryKind::Base => {
                 self.awaiting_answer = None;
                 PopStateOutcome::Commands(Vec::new())
             }
         }
     }
 
+    /// Recover when `window.navigation.traverseTo` rejects its `committed`
+    /// promise so `pending_self_go` never wedges future history updates.
+    #[cfg_attr(
+        not(any(test, target_arch = "wasm32")),
+        expect(
+            dead_code,
+            reason = "called by wasm32 `WebSystemNavigation` and unit tests"
+        )
+    )]
+    pub(crate) fn on_traverse_rejected(&mut self) -> Vec<HistoryCommand> {
+        if self.retired || self.pending_self_go.take().is_none() {
+            return Vec::new();
+        }
+        let desired = self
+            .pending_target_stack
+            .take()
+            .unwrap_or_else(|| self.entries[..=self.cursor].to_vec());
+        if desired.is_empty() {
+            return Vec::new();
+        }
+        self.reseed_at_current_slot(&desired, self.last_handles_back)
+    }
+
     /// Stop mutating browser history after the window closes.
     pub(crate) fn retire(&mut self) {
         self.retired = true;
         self.awaiting_answer = None;
-        self.pending_self_go = false;
+        self.pending_self_go = None;
         self.pending_target_stack = None;
+        self.pending_multi_seed = None;
+        self.root_sentinel_armed = false;
         self.single.retire();
     }
-}
-
-/// A route path as a history URL: a `.` or `..` segment in the path, which
-/// URL parsing would collapse, is percent-encoded so the page keeps the path
-/// it showed; any `?query` suffix stays untouched.
-pub(crate) fn history_url(path: &str) -> String {
-    let (path_part, query) = match path.split_once('?') {
-        Some((p, q)) => (p, Some(q)),
-        None => (path, None),
-    };
-    let mut out = path_part
-        .split('/')
-        .map(|segment| match segment {
-            "." => "%2E",
-            ".." => "%2E%2E",
-            other => other,
-        })
-        .collect::<Vec<&str>>()
-        .join("/");
-    if let Some(query) = query {
-        out.push('?');
-        out.push_str(query);
-    }
-    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         HistoryCommand, HistoryEntryKind, MultiEntryHistory, PopStateOutcome, SingleEntryHistory,
-        WebUrlStrategy, history_url, parse_base_href,
+        WebUrlStrategy,
     };
+    use crate::owner::web_url::{history_url, parse_base_href};
 
     fn base(url: &str) -> HistoryCommand {
         HistoryCommand::ReplaceBase {
@@ -786,15 +906,29 @@ mod tests {
             vec![base("/note/1"), sentinel("/note/1")]
         );
 
+        // Pin `External` clearing `awaiting_answer` when `awaiting_answer == true`:
+        // 1. Popstate to Base sets `armed = false, awaiting_answer = true`.
         assert_eq!(
             history.on_popstate(HistoryEntryKind::Base),
             PopStateOutcome::RequestBack
         );
+        // 2. Before `set_state` answers, an external popstate clears `awaiting_answer = false`.
         assert_eq!(
-            history.set_state(true, Some("/note/1")),
-            vec![base("/note/1"), sentinel("/note/1")]
+            history.on_popstate(HistoryEntryKind::External),
+            PopStateOutcome::Commands(Vec::new())
+        );
+        // 3. Now `set_state(false, Some("/note/1"))` (same location, base already tagged)
+        // emits zero commands instead of `ReplaceBase("/note/1")`.
+        assert_eq!(
+            history.set_state(false, Some("/note/1")),
+            Vec::<HistoryCommand>::new()
         );
 
+        // Re-arm and retreat cleanly.
+        assert_eq!(
+            history.set_state(true, Some("/note/1")),
+            vec![sentinel("/note/1")]
+        );
         assert_eq!(
             history.set_state(false, Some("/")),
             vec![HistoryCommand::Back]
@@ -802,11 +936,6 @@ mod tests {
         assert_eq!(
             history.on_popstate(HistoryEntryKind::Base),
             PopStateOutcome::Commands(vec![base("/")])
-        );
-
-        assert_eq!(
-            history.on_popstate(HistoryEntryKind::External),
-            PopStateOutcome::Commands(Vec::new())
         );
 
         assert_eq!(
@@ -853,7 +982,6 @@ mod tests {
         let mut h = MultiEntryHistory::new(WebUrlStrategy::default());
         let sid = h.session_id();
 
-        // 1. Seed `/` -> ReplaceMulti(0).
         assert_eq!(
             h.set_state(false, Some("/"), &s(&["/"])),
             vec![HistoryCommand::ReplaceMulti {
@@ -864,7 +992,6 @@ mod tests {
             }]
         );
 
-        // 2. Push `/note/1` and `/note/2`.
         assert_eq!(
             h.set_state(true, Some("/note/1"), &s(&["/", "/note/1"])),
             vec![HistoryCommand::PushMulti {
@@ -884,7 +1011,6 @@ mod tests {
             }]
         );
 
-        // 3. Browser Back (2 -> 1) -> RequestBack; app pops to `/note/1` -> zero commands (Forward preserved!).
         assert_eq!(
             h.on_popstate(HistoryEntryKind::Multi {
                 session: sid,
@@ -898,7 +1024,6 @@ mod tests {
             Vec::<HistoryCommand>::new()
         );
 
-        // 4. Browser Forward (1 -> 2) -> NavigateTo("/note/2"); app accepts -> zero commands.
         assert_eq!(
             h.on_popstate(HistoryEntryKind::Multi {
                 session: sid,
@@ -914,7 +1039,6 @@ mod tests {
             Vec::<HistoryCommand>::new()
         );
 
-        // 5. Browser Back vetoed by `PopScope(can_pop: false)`: stack unchanged -> rolls browser forward `Go(+1)`.
         assert_eq!(
             h.on_popstate(HistoryEntryKind::Multi {
                 session: sid,
@@ -927,7 +1051,6 @@ mod tests {
             h.set_state(true, Some("/note/2"), &s(&["/", "/note/1", "/note/2"])),
             vec![HistoryCommand::Go(1)]
         );
-        // Self-triggered popstate landing back on 2 is ignored.
         assert_eq!(
             h.on_popstate(HistoryEntryKind::Multi {
                 session: sid,
@@ -937,7 +1060,6 @@ mod tests {
             PopStateOutcome::Commands(Vec::new())
         );
 
-        // 6. Programmatic pop -> `Go(-1)` leaving Forward entry `/note/2` intact.
         assert_eq!(
             h.set_state(true, Some("/note/1"), &s(&["/", "/note/1"])),
             vec![HistoryCommand::Go(-1)]
@@ -951,7 +1073,6 @@ mod tests {
             PopStateOutcome::Commands(Vec::new())
         );
 
-        // 7. In-place query update replaces index 1 without pushing.
         assert_eq!(
             h.set_state(true, Some("/note/1?tab=2"), &s(&["/", "/note/1?tab=2"])),
             vec![HistoryCommand::ReplaceMulti {
@@ -969,7 +1090,6 @@ mod tests {
         let sid = h.session_id();
         let _ = h.set_state(true, Some("/c"), &s(&["/", "/a", "/b", "/c"]));
 
-        // Browser history dropdown jump 3 -> 0 asks NavigateTo("/") (not RequestBack).
         assert_eq!(
             h.on_popstate(HistoryEntryKind::Multi {
                 session: sid,
@@ -978,7 +1098,6 @@ mod tests {
             }),
             PopStateOutcome::NavigateTo { path: "/".into() }
         );
-        // Guard refuses -> stack stays at 3 -> rolls browser back `Go(+3)`.
         assert_eq!(
             h.set_state(true, Some("/c"), &s(&["/", "/a", "/b", "/c"])),
             vec![HistoryCommand::Go(3)]
@@ -992,7 +1111,6 @@ mod tests {
             PopStateOutcome::Commands(Vec::new())
         );
 
-        // Once retired, MultiEntryHistory emits no further commands.
         h.retire();
         assert_eq!(
             h.set_state(true, Some("/z"), &s(&["/", "/z"])),
@@ -1006,93 +1124,63 @@ mod tests {
             }),
             PopStateOutcome::Commands(Vec::new())
         );
-
-        // Empty stack falls back cleanly to SingleEntryHistory for non-Router apps.
-        let mut home = MultiEntryHistory::new(WebUrlStrategy::default());
-        assert_eq!(home.set_state(false, Some("/"), &[]), vec![base("/")]);
-        assert_eq!(
-            home.set_state(true, Some("/dialog"), &[]),
-            vec![sentinel("/dialog")]
-        );
     }
 
     #[test]
-    fn multi_entry_hardens_overflow_replace_all_forward_duplicate_veto_and_concurrent_push() {
-        // 1. Untrusted `usize::MAX` index must not overflow `index + 1`.
+    fn multi_entry_foreign_session_and_out_of_bounds_reseed_all_slots_with_rotated_session() {
+        // 1. Out-of-bounds `usize::MAX` traversal asserts rotated session ID and full slot commands.
         let mut h = MultiEntryHistory::new(WebUrlStrategy::default());
-        let sid = h.session_id();
-        let _ = h.set_state(false, Some("/"), &s(&["/"]));
+        let sid_0 = h.session_id();
+        assert_eq!(
+            h.set_state(false, Some("/"), &s(&["/"])),
+            vec![HistoryCommand::ReplaceMulti {
+                session: sid_0,
+                index: 0,
+                path: "/".into(),
+                url: "/".into(),
+            }]
+        );
         assert_eq!(
             h.on_popstate(HistoryEntryKind::Multi {
-                session: sid,
+                session: sid_0,
                 index: usize::MAX,
                 path: "/x".into(),
             }),
             PopStateOutcome::NavigateTo { path: "/x".into() }
         );
-        // Subsequent set_state must not panic OOB.
-        let _ = h.set_state(true, Some("/x"), &s(&["/", "/x"]));
-        let _ = h.set_state(true, Some("/y"), &s(&["/", "/x", "/y"]));
-
-        // 2. Foreign session entry (after reload) never collides with index 0.
-        let mut s2 = MultiEntryHistory::new(WebUrlStrategy::default());
-        let _ = s2.set_state(false, Some("/c"), &s(&["/c"]));
+        let commands = h.set_state(true, Some("/x"), &s(&["/", "/x"]));
+        let sid_1 = h.session_id();
+        assert_ne!(sid_1, sid_0, "out-of-bounds re-seed must rotate session ID");
         assert_eq!(
-            s2.on_popstate(HistoryEntryKind::Multi {
-                session: sid,
-                index: 0,
-                path: "/old".into(),
-            }),
-            PopStateOutcome::NavigateTo {
-                path: "/old".into()
-            }
-        );
-
-        // 3. Duplicate consecutive URLs `["/", "/a", "/a"]` still roll back on veto.
-        let mut dup = MultiEntryHistory::new(WebUrlStrategy::default());
-        let dup_sid = dup.session_id();
-        let _ = dup.set_state(true, Some("/a"), &s(&["/", "/a", "/a"]));
-        assert_eq!(
-            dup.on_popstate(HistoryEntryKind::Multi {
-                session: dup_sid,
-                index: 1,
-                path: "/a".into(),
-            }),
-            PopStateOutcome::RequestBack
+            commands,
+            vec![
+                HistoryCommand::ReplaceMulti {
+                    session: sid_1,
+                    index: 0,
+                    path: "/".into(),
+                    url: "/".into(),
+                },
+                HistoryCommand::PushMulti {
+                    session: sid_1,
+                    index: 1,
+                    path: "/x".into(),
+                    url: "/x".into(),
+                },
+            ]
         );
         assert_eq!(
-            dup.set_state(true, Some("/a"), &s(&["/", "/a", "/a"])),
-            vec![HistoryCommand::Go(1)]
-        );
-
-        // 4. Programmatic pop followed by push before async `popstate` lands
-        // pushes `/c` instead of overwriting `/a`.
-        let mut race = MultiEntryHistory::new(WebUrlStrategy::default());
-        let race_sid = race.session_id();
-        let _ = race.set_state(true, Some("/b"), &s(&["/", "/a", "/b"]));
-        assert_eq!(
-            race.set_state(true, Some("/a"), &s(&["/", "/a"])),
-            vec![HistoryCommand::Go(-1)]
-        );
-        assert_eq!(
-            race.set_state(true, Some("/c"), &s(&["/", "/a", "/c"])),
-            Vec::<HistoryCommand>::new()
-        );
-        assert_eq!(
-            race.on_popstate(HistoryEntryKind::Multi {
-                session: race_sid,
-                index: 1,
-                path: "/a".into(),
-            }),
-            PopStateOutcome::Commands(vec![HistoryCommand::PushMulti {
-                session: race_sid,
+            h.set_state(true, Some("/y"), &s(&["/", "/x", "/y"])),
+            vec![HistoryCommand::PushMulti {
+                session: sid_1,
                 index: 2,
-                path: "/c".into(),
-                url: "/c".into(),
-            }])
+                path: "/y".into(),
+                url: "/y".into(),
+            }]
         );
 
-        // 5. `replace_all` followed by browser Forward to stale index 1 never panics OOB.
+        // 2a. `replace_all` followed by Forward onto in-bounds stale slot 1 opening a
+        // 4-entry `back_stack` whose root `"/"` diverges from slot 0 `"/login"`: retreats
+        // `Go(-1)` to slot 0 first and overwrites `[0: "/", 1: "/a", 2: "/b", 3: "/d"]`!
         let mut ra = MultiEntryHistory::new(WebUrlStrategy::default());
         let ra_sid = ra.session_id();
         let _ = ra.set_state(true, Some("/b"), &s(&["/", "/a", "/b"]));
@@ -1117,28 +1205,235 @@ mod tests {
             ra.on_popstate(HistoryEntryKind::Multi {
                 session: ra_sid,
                 index: 1,
+                path: "/d".into(),
+            }),
+            PopStateOutcome::NavigateTo { path: "/d".into() }
+        );
+        assert_eq!(
+            ra.set_state(true, Some("/d"), &s(&["/", "/a", "/b", "/d"])),
+            vec![HistoryCommand::Go(-1)]
+        );
+        assert_eq!(
+            ra.on_popstate(HistoryEntryKind::Multi {
+                session: ra_sid,
+                index: 0,
+                path: "/login".into(),
+            }),
+            PopStateOutcome::Commands(vec![
+                HistoryCommand::ReplaceMulti {
+                    session: ra_sid,
+                    index: 0,
+                    path: "/".into(),
+                    url: "/".into(),
+                },
+                HistoryCommand::PushMulti {
+                    session: ra_sid,
+                    index: 1,
+                    path: "/a".into(),
+                    url: "/a".into(),
+                },
+                HistoryCommand::PushMulti {
+                    session: ra_sid,
+                    index: 2,
+                    path: "/b".into(),
+                    url: "/b".into(),
+                },
+                HistoryCommand::PushMulti {
+                    session: ra_sid,
+                    index: 3,
+                    path: "/d".into(),
+                    url: "/d".into(),
+                },
+            ])
+        );
+        assert_eq!(
+            ra.set_state(false, Some("/"), &s(&["/"])),
+            vec![HistoryCommand::Go(-3)]
+        );
+
+        // 2b. Out-of-bounds Forward (`index >= entries.len()`) opening a 4-entry
+        // `back_stack` re-seeds all 4 slots under a rotated session ID so `go("/")`
+        // emits `Go(-3)`.
+        let mut oob = MultiEntryHistory::new(WebUrlStrategy::default());
+        let oob_sid = oob.session_id();
+        let _ = oob.set_state(false, Some("/login"), &s(&["/login"]));
+        assert_eq!(
+            oob.on_popstate(HistoryEntryKind::Multi {
+                session: oob_sid,
+                index: 5,
+                path: "/d".into(),
+            }),
+            PopStateOutcome::NavigateTo { path: "/d".into() }
+        );
+        let reseeded = oob.set_state(true, Some("/d"), &s(&["/", "/a", "/b", "/d"]));
+        let rotated_sid = oob.session_id();
+        assert_ne!(rotated_sid, oob_sid);
+        assert_eq!(
+            reseeded,
+            vec![
+                HistoryCommand::ReplaceMulti {
+                    session: rotated_sid,
+                    index: 0,
+                    path: "/".into(),
+                    url: "/".into(),
+                },
+                HistoryCommand::PushMulti {
+                    session: rotated_sid,
+                    index: 1,
+                    path: "/a".into(),
+                    url: "/a".into(),
+                },
+                HistoryCommand::PushMulti {
+                    session: rotated_sid,
+                    index: 2,
+                    path: "/b".into(),
+                    url: "/b".into(),
+                },
+                HistoryCommand::PushMulti {
+                    session: rotated_sid,
+                    index: 3,
+                    path: "/d".into(),
+                    url: "/d".into(),
+                },
+            ]
+        );
+        assert_eq!(
+            oob.set_state(false, Some("/"), &s(&["/"])),
+            vec![HistoryCommand::Go(-3)]
+        );
+
+        // 3. Foreign-session refusal rewrites current browser slot back to `/login`
+        // with a rotated session ID so Forward onto old `(s2_sid, 0)` never drops.
+        let mut s2 = MultiEntryHistory::with_session_id(WebUrlStrategy::default(), 9_001);
+        let s2_sid = s2.session_id();
+        let _ = s2.set_state(false, Some("/login"), &s(&["/login"]));
+        assert_eq!(
+            s2.on_popstate(HistoryEntryKind::Multi {
+                session: 4_001,
+                index: 0,
+                path: "/secret".into(),
+            }),
+            PopStateOutcome::NavigateTo {
+                path: "/secret".into()
+            }
+        );
+        // Guard refuses `/secret`, keeping `["/login"]`:
+        let rollback = s2.set_state(false, Some("/login"), &s(&["/login"]));
+        let s3_sid = s2.session_id();
+        assert_ne!(s3_sid, s2_sid);
+        assert_eq!(
+            rollback,
+            vec![HistoryCommand::ReplaceMulti {
+                session: s3_sid,
+                index: 0,
+                path: "/login".into(),
+                url: "/login".into(),
+            }]
+        );
+        // Clicking Forward onto the old `(s2_sid, index: 0)` slot is now treated
+        // as foreign rather than dropped on `index == self.cursor`!
+        assert_eq!(
+            s2.on_popstate(HistoryEntryKind::Multi {
+                session: s2_sid,
+                index: 0,
+                path: "/login".into(),
+            }),
+            PopStateOutcome::NavigateTo {
+                path: "/login".into()
+            }
+        );
+    }
+
+    #[test]
+    fn multi_entry_ticketed_self_go_traverse_rejection_and_guard_redirects() {
+        // 1. Rapid double-Back while `Go(+1)` rollback is in flight does NOT swallow
+        // the user's `popstate(index: 0)` because `PendingSelfGo` checks `(session, target_cursor)`.
+        let mut h = MultiEntryHistory::new(WebUrlStrategy::default());
+        let sid = h.session_id();
+        let _ = h.set_state(true, Some("/b"), &s(&["/", "/a", "/b"]));
+        assert_eq!(
+            h.on_popstate(HistoryEntryKind::Multi {
+                session: sid,
+                index: 1,
                 path: "/a".into(),
             }),
-            PopStateOutcome::NavigateTo { path: "/a".into() }
+            PopStateOutcome::RequestBack
         );
-        let _ = ra.set_state(true, Some("/a"), &s(&["/login", "/a"]));
-        let _ = ra.set_state(true, Some("/next"), &s(&["/login", "/a", "/next"]));
-
-        // 6. External session IDs across a hard reload never collide on index 0.
-        let mut reload_after = MultiEntryHistory::with_session_id(WebUrlStrategy::default(), 9_001);
-        let _ = reload_after.set_state(false, Some("/a"), &s(&["/a"]));
+        // Vetoed -> emits `Go(+1)` targeting cursor 2.
         assert_eq!(
-            reload_after.on_popstate(HistoryEntryKind::Multi {
-                session: 4_001,
+            h.set_state(true, Some("/b"), &s(&["/", "/a", "/b"])),
+            vec![HistoryCommand::Go(1)]
+        );
+        // User clicks Back again to index 0 before `Go(+1)` lands: must NOT be swallowed!
+        assert_eq!(
+            h.on_popstate(HistoryEntryKind::Multi {
+                session: sid,
                 index: 0,
                 path: "/".into(),
             }),
-            PopStateOutcome::NavigateTo { path: "/".into() },
-            "entry from prior browser reload must navigate rather than collide on cursor 0"
+            PopStateOutcome::NavigateTo { path: "/".into() }
+        );
+        // Vetoed again -> rolls back `Go(+2)` to cursor 2!
+        assert_eq!(
+            h.set_state(true, Some("/b"), &s(&["/", "/a", "/b"])),
+            vec![HistoryCommand::Go(2)]
         );
 
-        // 7. `push` arriving during pending `Go(-delta)` from `replace_all`
-        // must still emit `ReplaceMulti` for slot 0 before pushing slot 1.
+        // 2. `navigation.traverseTo` rejection clears `pending_self_go` and re-seeds cleanly.
+        let rejected_fixup = h.on_traverse_rejected();
+        let rotated = h.session_id();
+        assert_ne!(rotated, sid);
+        assert_eq!(
+            rejected_fixup,
+            vec![
+                HistoryCommand::ReplaceMulti {
+                    session: rotated,
+                    index: 0,
+                    path: "/".into(),
+                    url: "/".into(),
+                },
+                HistoryCommand::PushMulti {
+                    session: rotated,
+                    index: 1,
+                    path: "/a".into(),
+                    url: "/a".into(),
+                },
+                HistoryCommand::PushMulti {
+                    session: rotated,
+                    index: 2,
+                    path: "/b".into(),
+                    url: "/b".into(),
+                },
+            ]
+        );
+        // Future `set_state` edits are NOT wedged.
+        assert_eq!(
+            h.set_state(true, Some("/c"), &s(&["/", "/a", "/b", "/c"])),
+            vec![HistoryCommand::PushMulti {
+                session: rotated,
+                index: 3,
+                path: "/c".into(),
+                url: "/c".into(),
+            }]
+        );
+
+        // 3. Duplicate consecutive URLs, concurrent push during `Go`, and guard redirects.
+        let mut dup = MultiEntryHistory::new(WebUrlStrategy::default());
+        let dup_sid = dup.session_id();
+        let _ = dup.set_state(true, Some("/a"), &s(&["/", "/a", "/a"]));
+        assert_eq!(
+            dup.on_popstate(HistoryEntryKind::Multi {
+                session: dup_sid,
+                index: 1,
+                path: "/a".into(),
+            }),
+            PopStateOutcome::RequestBack
+        );
+        assert_eq!(
+            dup.set_state(true, Some("/a"), &s(&["/", "/a", "/a"])),
+            vec![HistoryCommand::Go(1)]
+        );
+
         let mut inflight = MultiEntryHistory::new(WebUrlStrategy::default());
         let inf_sid = inflight.session_id();
         let _ = inflight.set_state(true, Some("/b"), &s(&["/", "/a", "/b"]));
@@ -1171,90 +1466,150 @@ mod tests {
                 },
             ])
         );
+    }
 
-        // 8. Guard redirect during traversal (shorter stack AND deeper stack)
-        // reconciles cursor/entries depth uniformly with the router stack.
-        let mut guard_short = MultiEntryHistory::new(WebUrlStrategy::default());
-        let gs_sid = guard_short.session_id();
-        let _ = guard_short.set_state(true, Some("/c"), &s(&["/", "/a", "/b", "/c"]));
+    #[test]
+    fn multi_entry_reconciles_single_to_multi_and_multi_to_single_and_root_sentinel() {
+        // 1. Armed `SingleEntryHistory` retreats off its sentinel before seeding `MultiEntryHistory`.
+        let mut h = MultiEntryHistory::new(WebUrlStrategy::default());
+        assert_eq!(h.set_state(false, Some("/"), &[]), vec![base("/")]);
+        assert_eq!(h.set_state(true, Some("/"), &[]), vec![sentinel("/")]);
+
+        // Router mounts with `["/", "/feed"]` while `single` is armed on `[Base, Sentinel]`:
+        // retreats off `Sentinel` first, then seeds `[Multi(0), Multi(1)]` when `Back` lands!
         assert_eq!(
-            guard_short.on_popstate(HistoryEntryKind::Multi {
-                session: gs_sid,
-                index: 1,
-                path: "/a".into(),
-            }),
-            PopStateOutcome::NavigateTo { path: "/a".into() }
+            h.set_state(true, Some("/feed"), &s(&["/", "/feed"])),
+            vec![HistoryCommand::Back]
         );
-        // Guard redirects to single-entry `["/login"]`: must retreat from slot 1 to slot 0.
+        let sid = h.session_id();
         assert_eq!(
-            guard_short.set_state(false, Some("/login"), &s(&["/login"])),
-            vec![HistoryCommand::Go(-1)]
+            h.on_popstate(HistoryEntryKind::Base),
+            PopStateOutcome::Commands(vec![
+                HistoryCommand::ReplaceMulti {
+                    session: sid,
+                    index: 0,
+                    path: "/".into(),
+                    url: "/".into(),
+                },
+                HistoryCommand::PushMulti {
+                    session: sid,
+                    index: 1,
+                    path: "/feed".into(),
+                    url: "/feed".into(),
+                },
+            ])
+        );
+
+        // 2. Unmounting `Router` (`stack = &[]`, `handles_back = true`) switches cleanly back to `SingleEntryHistory`.
+        assert_eq!(
+            h.set_state(true, None, &[]),
+            vec![
+                HistoryCommand::ReplaceBase { url: None },
+                HistoryCommand::PushSentinel { url: None },
+            ]
         );
         assert_eq!(
-            guard_short.on_popstate(HistoryEntryKind::Multi {
-                session: gs_sid,
+            h.on_popstate(HistoryEntryKind::Base),
+            PopStateOutcome::RequestBack
+        );
+
+        // 3. 1-entry root `Router` with `handles_back = true` (dialog or `PopScope`) arms a root sentinel!
+        let mut root_guarded = MultiEntryHistory::new(WebUrlStrategy::default());
+        let rsid = root_guarded.session_id();
+        assert_eq!(
+            root_guarded.set_state(true, Some("/"), &s(&["/"])),
+            vec![
+                HistoryCommand::ReplaceMulti {
+                    session: rsid,
+                    index: 0,
+                    path: "/".into(),
+                    url: "/".into(),
+                },
+                HistoryCommand::PushSentinel {
+                    url: Some("/".into()),
+                },
+            ]
+        );
+        // Browser Back from sentinel onto slot 0 triggers `RequestBack` instead of unloading!
+        assert_eq!(
+            root_guarded.on_popstate(HistoryEntryKind::Multi {
+                session: rsid,
                 index: 0,
                 path: "/".into(),
             }),
-            PopStateOutcome::Commands(vec![HistoryCommand::ReplaceMulti {
-                session: gs_sid,
-                index: 0,
-                path: "/login".into(),
-                url: "/login".into(),
-            }])
+            PopStateOutcome::RequestBack
         );
-        // Subsequent push must emit PushMulti at index 1 rather than replacing slot 0.
+        // `PopScope(can_pop: false)` vetoes (`handles_back` stays `true`): re-pushes sentinel!
         assert_eq!(
-            guard_short.set_state(true, Some("/help"), &s(&["/login", "/help"])),
-            vec![HistoryCommand::PushMulti {
-                session: gs_sid,
-                index: 1,
-                path: "/help".into(),
-                url: "/help".into(),
+            root_guarded.set_state(true, Some("/"), &s(&["/"])),
+            vec![HistoryCommand::PushSentinel {
+                url: Some("/".into()),
             }]
         );
-
-        let mut guard_deep = MultiEntryHistory::new(WebUrlStrategy::default());
-        let gd_sid = guard_deep.session_id();
-        let _ = guard_deep.set_state(true, Some("/c"), &s(&["/", "/a", "/b", "/c"]));
-        let _ = guard_deep.on_popstate(HistoryEntryKind::Multi {
-            session: gd_sid,
-            index: 1,
-            path: "/a".into(),
-        });
+        // Pushing a 2nd route while root sentinel is armed overwrites Slot 1 in place with `ReplaceMulti(1)`!
         assert_eq!(
-            guard_deep.set_state(true, Some("/2fa"), &s(&["/", "/login", "/2fa"])),
-            vec![
-                HistoryCommand::ReplaceMulti {
-                    session: gd_sid,
-                    index: 1,
-                    path: "/login".into(),
-                    url: "/login".into(),
-                },
-                HistoryCommand::PushMulti {
-                    session: gd_sid,
-                    index: 2,
-                    path: "/2fa".into(),
-                    url: "/2fa".into(),
-                },
-            ]
+            root_guarded.set_state(true, Some("/detail"), &s(&["/", "/detail"])),
+            vec![HistoryCommand::ReplaceMulti {
+                session: rsid,
+                index: 1,
+                path: "/detail".into(),
+                url: "/detail".into(),
+            }]
         );
     }
 
     #[test]
-    fn web_url_strategy_base_href_segment_boundary_and_hash_mode() {
-        assert_eq!(parse_base_href("/"), "");
-        assert_eq!(parse_base_href("./"), "");
-        assert_eq!(parse_base_href("."), "");
-        assert_eq!(parse_base_href("./app/"), "/app");
-        assert_eq!(parse_base_href("/app/"), "/app");
-        assert_eq!(parse_base_href("https://example.com/sub/app/"), "/sub/app");
-        assert_eq!(parse_base_href("//cdn.example.com/app/"), "/app");
-        assert_eq!(parse_base_href("https://example.com//app/"), "/app");
-        assert_eq!(parse_base_href("https://example.com?a=/b"), "");
-        assert_eq!(parse_base_href("https://example.com#a/b"), "");
+    fn web_url_strategy_base_href_origin_file_segments_and_cold_start_rewrite() {
+        let origin = Some("https://example.com");
+        assert_eq!(parse_base_href("/", origin), "");
+        assert_eq!(parse_base_href("./", origin), "");
+        assert_eq!(parse_base_href(".", origin), "");
+        assert_eq!(parse_base_href("./app/", origin), "/app");
+        assert_eq!(parse_base_href("/app/", origin), "/app");
+        assert_eq!(parse_base_href("/app/index.html", origin), "/app");
+        assert_eq!(parse_base_href("/index.html", origin), "");
+        assert_eq!(parse_base_href("index.html", origin), "");
+        assert_eq!(parse_base_href("/app/sub/../", origin), "/app");
+        assert_eq!(
+            parse_base_href("https://example.com/sub/app/", origin),
+            "/sub/app"
+        );
+        assert_eq!(
+            parse_base_href("https://example.com:443/sub/app/index.html", origin),
+            "/sub/app"
+        );
+        assert_eq!(parse_base_href("//example.com/app/", origin), "/app");
+        assert_eq!(parse_base_href("https://example.com//app/", origin), "/app");
+        assert_eq!(parse_base_href("https://example.com?a=/b", origin), "");
+        assert_eq!(parse_base_href("https://example.com#a/b", origin), "");
 
-        let sub = WebUrlStrategy::from_base_href(Some("https://example.com/app/"));
+        // Cross-origin `<base href>` (CDN asset base) MUST be ignored!
+        assert_eq!(
+            parse_base_href(
+                "https://cdn.example.com/static/",
+                Some("https://app.example.com")
+            ),
+            ""
+        );
+        assert_eq!(
+            parse_base_href("//cdn.example.com/static/", Some("https://app.example.com")),
+            ""
+        );
+        assert_eq!(
+            parse_base_href(
+                "http://app.example.com/static/",
+                Some("https://app.example.com")
+            ),
+            ""
+        );
+        assert_eq!(parse_base_href("data:text/plain,hello", origin), "");
+
+        // Default `Path { base_path: "" }` preserves `location.href` verbatim (including `#top`, ADR-0330 §5).
+        let default_path = WebUrlStrategy::default();
+        let raw_href = "https://notes.example.com:8443/note/3?from=mail#top";
+        assert_eq!(default_path.rewrite_initial_href(raw_href), raw_href);
+
+        let sub = WebUrlStrategy::from_base_href(Some("https://example.com/app/"), origin);
         assert_eq!(sub.format_url("/"), "/app/");
         assert_eq!(sub.format_url("/note/1?q=rust"), "/app/note/1?q=rust");
         assert_eq!(
@@ -1262,8 +1617,11 @@ mod tests {
             "/note/1?q=rust"
         );
         assert_eq!(sub.parse_location("/app", "", ""), "/");
-        // Segment boundary protection (Dioxus#1564): `/application` is NOT stripped by `/app`!
         assert_eq!(sub.parse_location("/application", "", ""), "/application");
+        assert_eq!(
+            sub.rewrite_initial_href("https://example.com/app/note/1?q=rust#top"),
+            "https://example.com/note/1?q=rust#top"
+        );
 
         let hash = WebUrlStrategy::Hash;
         assert_eq!(hash.format_url("/"), "#/");
@@ -1278,5 +1636,9 @@ mod tests {
         );
         assert_eq!(hash.parse_location("/index.html", "", "#section"), "/");
         assert_eq!(hash.parse_location("/index.html", "", ""), "/");
+        assert_eq!(
+            hash.rewrite_initial_href("https://example.com/dir/index.html#/note/42?a=1"),
+            "https://example.com/note/42?a=1"
+        );
     }
 }

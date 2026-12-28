@@ -26,8 +26,9 @@ use flui_animation::{Animation as _, AnimationController};
 use flui_foundation::IdMint;
 use flui_interaction::focus::FocusNode;
 use flui_interaction::pointer::HitTestBehavior;
-use flui_view::__runtime::{BackParticipant, BackRootRegistration, UrlOwnerSlot};
-use flui_view::navigation::PredictiveBackEvent;
+use flui_view::__runtime::{
+    BackParticipant, BackRootRegistration, PredictiveBackEvent, UrlOwnerSlot,
+};
 use flui_view::{BoxedView, ViewExt};
 
 use crate::interaction::{Focus, Listener};
@@ -67,10 +68,15 @@ enum PredictiveBackSession {
     #[default]
     Idle,
     Active(ActivePredictiveBack),
+    /// The finger lifted (or the gesture was superseded mid-drag) while the
+    /// route's release animation is still settling to `0.0` or `1.0`. Keeps
+    /// `user_gesture_in_progress` active until the controller settles so
+    /// curved transitions do not snap mid-flight.
+    Settling(SettlingPredictiveBack),
     /// The route that started the gesture ceased to be current mid-gesture
-    /// (for example, another route was pushed over it). Its animation was
-    /// already restored; absorb remaining events so `Committed` does not fall
-    /// back to popping the newly pushed route.
+    /// (for example, another route was pushed over it) and its release
+    /// animation has already settled; absorb remaining events so `Committed`
+    /// does not fall back to popping the newly pushed route.
     Superseded,
 }
 
@@ -78,6 +84,13 @@ struct ActivePredictiveBack {
     navigator: NavigatorHandle,
     route: RouteId,
     controller: AnimationController,
+}
+
+struct SettlingPredictiveBack {
+    navigator: NavigatorHandle,
+    done: Rc<Cell<bool>>,
+    superseded: bool,
+    _subscription: flui_foundation::Subscription,
 }
 
 /// A stack built in one of a navigator's pages.
@@ -145,10 +158,16 @@ impl BackStacks {
 
     /// Leave the descent: the navigator is disposed.
     pub(super) fn unplace(&self) {
-        let active = std::mem::take(&mut *self.predictive_back.borrow_mut());
+        let session = std::mem::take(&mut *self.predictive_back.borrow_mut());
         let mut first = flui_foundation::panic::FirstPanic::new();
-        if let PredictiveBackSession::Active(active) = active {
-            first.contain(|| active.navigator.did_stop_user_gesture());
+        match session {
+            PredictiveBackSession::Active(active) => {
+                first.contain(|| active.navigator.did_stop_user_gesture());
+            }
+            PredictiveBackSession::Settling(settling) => {
+                close_settling_predictive_back(settling, &mut first);
+            }
+            PredictiveBackSession::Idle | PredictiveBackSession::Superseded => {}
         }
         let place = self.place.replace(BackPlace::Unplaced);
         drop(place);
@@ -339,8 +358,14 @@ impl BackParticipant for BackRoot {
         match event {
             PredictiveBackEvent::Started => {
                 let stale = std::mem::take(&mut *root.back().predictive_back.borrow_mut());
-                if let PredictiveBackSession::Active(stale) = stale {
-                    finish_stale_predictive_back(stale);
+                match stale {
+                    PredictiveBackSession::Active(stale) => finish_stale_predictive_back(stale),
+                    PredictiveBackSession::Settling(settling) => {
+                        let mut first = flui_foundation::panic::FirstPanic::new();
+                        close_settling_predictive_back(settling, &mut first);
+                        first.resume();
+                    }
+                    PredictiveBackSession::Idle | PredictiveBackSession::Superseded => {}
                 }
                 let Some((navigator, route, controller)) = find_predictive_target(&root) else {
                     return false;
@@ -359,6 +384,7 @@ impl BackParticipant for BackRoot {
                         first.contain(|| active.navigator.did_stop_user_gesture());
                     }
                     first.resume();
+                    return false;
                 }
                 true
             }
@@ -368,19 +394,29 @@ impl BackParticipant for BackRoot {
                     match &*guard {
                         PredictiveBackSession::Idle => return false,
                         PredictiveBackSession::Superseded => return true,
+                        PredictiveBackSession::Settling(s) => return s.superseded,
                         PredictiveBackSession::Active(a) => {
                             (a.navigator.clone(), a.route, a.controller.clone())
                         }
                     }
                 };
                 let (navigator, route, controller) = target;
-                if !navigator.is_mounted() || !navigator.is_route_current(route) {
-                    let stale = std::mem::replace(
-                        &mut *root.back().predictive_back.borrow_mut(),
-                        PredictiveBackSession::Superseded,
-                    );
+                if !navigator.is_mounted()
+                    || !navigator.is_route_current(route)
+                    || !navigator.stands_for_single_top_entry(route)
+                {
+                    let stale = std::mem::take(&mut *root.back().predictive_back.borrow_mut());
                     if let PredictiveBackSession::Active(stale) = stale {
-                        finish_stale_predictive_back(stale);
+                        let mut first = flui_foundation::panic::FirstPanic::new();
+                        if stale.navigator.route_is_active(stale.route)
+                            && stale.controller.value() < 1.0
+                        {
+                            first.contain(|| {
+                                let _ = stale.controller.forward();
+                            });
+                        }
+                        release_predictive_back_gesture(&root, stale, true, &mut first);
+                        first.resume();
                     }
                     return true;
                 }
@@ -389,10 +425,24 @@ impl BackParticipant for BackRoot {
                 true
             }
             PredictiveBackEvent::Cancelled => {
-                let active = match std::mem::take(&mut *root.back().predictive_back.borrow_mut()) {
-                    PredictiveBackSession::Idle => return false,
-                    PredictiveBackSession::Superseded => return true,
-                    PredictiveBackSession::Active(active) => active,
+                let active = {
+                    let mut guard = root.back().predictive_back.borrow_mut();
+                    match &mut *guard {
+                        PredictiveBackSession::Idle => return false,
+                        PredictiveBackSession::Superseded => {
+                            *guard = PredictiveBackSession::Idle;
+                            return true;
+                        }
+                        PredictiveBackSession::Settling(s) => {
+                            let was_superseded = s.superseded;
+                            s.superseded = false;
+                            return was_superseded;
+                        }
+                        PredictiveBackSession::Active(_) => match std::mem::take(&mut *guard) {
+                            PredictiveBackSession::Active(active) => active,
+                            _ => unreachable!(),
+                        },
+                    }
                 };
                 let mut first = flui_foundation::panic::FirstPanic::new();
                 if active.navigator.route_is_active(active.route) {
@@ -400,41 +450,61 @@ impl BackParticipant for BackRoot {
                         let _ = active.controller.forward();
                     });
                 }
-                first.contain(|| active.navigator.did_stop_user_gesture());
+                release_predictive_back_gesture(&root, active, false, &mut first);
                 first.resume();
                 true
             }
             PredictiveBackEvent::Committed => {
-                let active = match std::mem::take(&mut *root.back().predictive_back.borrow_mut()) {
-                    PredictiveBackSession::Idle => return false,
-                    PredictiveBackSession::Superseded => return true,
-                    PredictiveBackSession::Active(active) => active,
+                let active = {
+                    let mut guard = root.back().predictive_back.borrow_mut();
+                    match &mut *guard {
+                        PredictiveBackSession::Idle => return false,
+                        PredictiveBackSession::Superseded => {
+                            *guard = PredictiveBackSession::Idle;
+                            return true;
+                        }
+                        PredictiveBackSession::Settling(s) => {
+                            let was_superseded = s.superseded;
+                            s.superseded = false;
+                            return was_superseded;
+                        }
+                        PredictiveBackSession::Active(_) => match std::mem::take(&mut *guard) {
+                            PredictiveBackSession::Active(active) => active,
+                            _ => unreachable!(),
+                        },
+                    }
                 };
                 let mut first = flui_foundation::panic::FirstPanic::new();
                 if !active.navigator.is_mounted()
                     || !active.navigator.is_route_current(active.route)
+                    || !active.navigator.stands_for_single_top_entry(active.route)
                 {
-                    // Another route was pushed over `active.route` (or its shell
-                    // was covered) mid-gesture: restore `active.route` to full
-                    // coverage and return `true` so `UiRuntime` does not fall
-                    // back to popping the newly pushed route.
-                    if active.navigator.route_is_active(active.route) {
+                    // Another route was pushed over `active.route` (or into its
+                    // `Outlet` shell, or its shell was covered) mid-gesture:
+                    // restore `active.route` to full coverage without popping
+                    // the newly pushed route.
+                    if active.navigator.route_is_active(active.route)
+                        && active.controller.value() < 1.0
+                    {
                         first.contain(|| {
                             let _ = active.controller.forward();
                         });
                     }
-                    first.contain(|| active.navigator.did_stop_user_gesture());
+                    release_predictive_back_gesture(&root, active, false, &mut first);
                     first.resume();
                     return true;
                 }
                 if active.navigator.route_vetoes_pop(active.route)
                     || active.navigator.pops_internally(active.route)
+                    || !active.navigator.swipe_takes_one_entry(active.route)
                 {
-                    // A `PopScope(can_pop: false)` or `LocalHistoryEntry` became
-                    // active mid-gesture: honour it via `maybe_pop` and restore
-                    // the route animation to 1.0 if the route stays active.
+                    // A `PopScope(can_pop: false)` or `LocalHistoryEntry` (on
+                    // `active.route` or on an inner `Outlet` page of a 1-entry
+                    // shell) became active mid-gesture: descend normally to
+                    // deliver the pop/veto to that scope or local history
+                    // without force-popping the shell, then restore `1.0`.
                     first.contain(|| {
-                        let _ = active.navigator.maybe_pop();
+                        let _ = descend(&active.navigator, true);
                     });
                     if active.navigator.route_is_active(active.route)
                         && active.controller.value() < 1.0
@@ -443,7 +513,7 @@ impl BackParticipant for BackRoot {
                             let _ = active.controller.forward();
                         });
                     }
-                    first.contain(|| active.navigator.did_stop_user_gesture());
+                    release_predictive_back_gesture(&root, active, false, &mut first);
                     first.resume();
                     return true;
                 }
@@ -462,18 +532,95 @@ impl BackParticipant for BackRoot {
                     && active.navigator.route_is_active(active.route)
                     && active.controller.value() < 1.0
                 {
-                    // Blocked (for example by `NavigationBlocker`): restore
-                    // the route to 1.0 instead of leaving it stuck mid-scrub.
+                    // Blocked (for example by `NavigationBlocker` armed mid-gesture):
+                    // restore the route to 1.0 instead of leaving it stuck mid-scrub.
                     first.contain(|| {
                         let _ = active.controller.forward();
                     });
                 }
-                first.contain(|| active.navigator.did_stop_user_gesture());
+                release_predictive_back_gesture(&root, active, false, &mut first);
                 first.resume();
                 true
             }
             _ => false,
         }
+    }
+}
+
+/// Release `did_stop_user_gesture()` immediately if `active.controller` already
+/// settled, or defer it via a status listener until the release animation stops
+/// so curved transitions (`ParallaxPageTransition`) do not snap mid-flight.
+fn release_predictive_back_gesture(
+    root: &NavigatorHandle,
+    active: ActivePredictiveBack,
+    superseded: bool,
+    first: &mut flui_foundation::panic::FirstPanic,
+) {
+    if active.controller.is_animating() && active.navigator.is_mounted() && root.is_mounted() {
+        let done = Rc::new(Cell::new(false));
+        let done_cb = Rc::clone(&done);
+        let weak_root = root.downgrade();
+        let nav_cb = active.navigator.clone();
+        let ctrl_cb = active.controller.clone();
+        let sub = active.controller.listen_status(Rc::new(move |_status| {
+            if ctrl_cb.is_animating() || done_cb.replace(true) {
+                return;
+            }
+            let retired_session = weak_root.upgrade().and_then(|r| {
+                let mut slot = r.back().predictive_back.borrow_mut();
+                match &*slot {
+                    PredictiveBackSession::Settling(s) if Rc::ptr_eq(&s.done, &done_cb) => {
+                        let next = if s.superseded {
+                            PredictiveBackSession::Superseded
+                        } else {
+                            PredictiveBackSession::Idle
+                        };
+                        Some(std::mem::replace(&mut *slot, next))
+                    }
+                    _ => None,
+                }
+            });
+            drop(retired_session);
+            nav_cb.did_stop_user_gesture();
+        }));
+        // Re-check in case the controller settled synchronously during registration.
+        if !active.controller.is_animating() {
+            done.set(true);
+            drop(sub);
+            if superseded {
+                *root.back().predictive_back.borrow_mut() = PredictiveBackSession::Superseded;
+            }
+            first.contain(|| active.navigator.did_stop_user_gesture());
+            return;
+        }
+        *root.back().predictive_back.borrow_mut() =
+            PredictiveBackSession::Settling(SettlingPredictiveBack {
+                navigator: active.navigator,
+                done,
+                superseded,
+                _subscription: sub,
+            });
+    } else {
+        if superseded {
+            *root.back().predictive_back.borrow_mut() = PredictiveBackSession::Superseded;
+        }
+        first.contain(|| active.navigator.did_stop_user_gesture());
+    }
+}
+
+fn close_settling_predictive_back(
+    settling: SettlingPredictiveBack,
+    first: &mut flui_foundation::panic::FirstPanic,
+) {
+    let SettlingPredictiveBack {
+        navigator,
+        done,
+        superseded: _,
+        _subscription: subscription,
+    } = settling;
+    drop(subscription);
+    if !done.replace(true) {
+        first.contain(|| navigator.did_stop_user_gesture());
     }
 }
 
@@ -566,6 +713,60 @@ pub(super) fn is_shown_on_top(navigator: &NavigatorHandle, route: RouteId) -> bo
             None => return true,
         }
     }
+}
+
+/// Whether `route` is the topmost present page on `navigator` (ignoring
+/// pageless `PopupRoute`s pushed above it), and every enclosing host page up to
+/// the outermost navigator is likewise the topmost present page of its own
+/// navigator. If `route` itself is a `PopupRoute`, requires it to be the top
+/// route of its navigator.
+pub(super) fn is_shown_as_active_page(navigator: &NavigatorHandle, route: RouteId) -> bool {
+    if navigator.is_present_popup(route) {
+        if navigator.current() != Some(route) {
+            return false;
+        }
+    } else if navigator.top_page() != Some(route) {
+        return false;
+    }
+    let mut current_nav = navigator.clone();
+    while let Some((host, page)) = host_page(&current_nav) {
+        if host.top_page() != Some(page) {
+            return false;
+        }
+        current_nav = host;
+    }
+    true
+}
+
+/// Whether `route` on `navigator` is `target` itself or an active page inside a
+/// nested navigator hosted by `target` (excluding pages covered inside `target`
+/// by another page on that inner navigator).
+pub(super) fn is_active_within_route(
+    navigator: &NavigatorHandle,
+    route: RouteId,
+    target: RouteId,
+) -> bool {
+    if route == target {
+        return navigator.route_is_active(route);
+    }
+    if navigator.is_present_popup(route) {
+        if navigator.current() != Some(route) {
+            return false;
+        }
+    } else if navigator.top_page() != Some(route) {
+        return false;
+    }
+    let mut current_nav = navigator.clone();
+    while let Some((host, page)) = host_page(&current_nav) {
+        if page == target {
+            return host.route_is_active(target);
+        }
+        if host.top_page() != Some(page) {
+            return false;
+        }
+        current_nav = host;
+    }
+    false
 }
 
 /// The Back root above `navigator`: the outermost navigator its Back

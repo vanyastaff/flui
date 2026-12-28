@@ -18,7 +18,11 @@
   for §1's "Nesting" bullet and the refusal of every tuple variant, §2's "Dialogs" bullet for a
   popup opened from a page inside an `Outlet`, §3's `can_pop` for a page in a run, its
   typed-result block and its sentence on the Back key, §4's "whose Router owns the app's only
-  navigator", and the guard sketched in "More information".
+  navigator", and the guard sketched in "More information";
+  [ADR-0548](ADR-0548-routable-supports-redirects-catch-alls-roots-in-place-queries-and-navigation-blockers.md)
+  for §1 where it forbade variant attributes beyond `#[route("...")]`, multi-segment parameters,
+  or non-prefix `back_stack` rules (`#[redirect]`, `:..name` catch-all segments, and `root`), and
+  §2 where `RouterHandle::go` replaced kept pages whose `#[query]` fields changed.
 - **Related:** [ADR-0262](ADR-0262-persisted-documents-over-a-byte-storage-capability.md) §6 (the
   router's stack restored from the application's own document),
   [ADR-0254](ADR-0254-window-contract.md) (the URLs the platform opens reach `AppHandler`),

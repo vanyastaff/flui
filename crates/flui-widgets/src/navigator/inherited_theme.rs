@@ -16,7 +16,7 @@ use flui_view::prelude::*;
 use flui_view::{BoxedView, BuildContext, InheritedView, impl_inherited_view};
 
 /// Wraps a subtree in one captured [`InheritedTheme`].
-type ThemeWrapper = Rc<dyn Fn(&dyn BuildContext, BoxedView) -> BoxedView>;
+type WrapTheme = Rc<dyn Fn(&dyn BuildContext, BoxedView) -> BoxedView>;
 
 /// An [`InheritedView`] that defines visual properties (colors, text
 /// styles, etc.) which the subtree it wraps depends on, and that knows how to
@@ -31,7 +31,7 @@ struct ThemeEntry {
     type_id: TypeId,
     data: Rc<dyn Any>,
     same_data: fn(&dyn Any, &dyn Any) -> bool,
-    wrapper: ThemeWrapper,
+    wrap: WrapTheme,
 }
 
 impl ThemeEntry {
@@ -87,7 +87,7 @@ impl CapturedThemes {
         self.entries
             .iter()
             .rev()
-            .fold(child, |acc, entry| (entry.wrapper)(ctx, acc))
+            .fold(child, |acc, entry| (entry.wrap)(ctx, acc))
     }
 
     fn with_entry(&self, entry: ThemeEntry) -> Self {
@@ -113,7 +113,7 @@ impl CapturedThemes {
                     .all(|(a, b)| a.same(b)))
     }
 
-    /// Reset the ambient [`CapturedThemes`] chain at a [`Navigator`](crate::navigator::Navigator)'s
+    /// Reset the ambient [`CapturedThemes`] chain at a [`Navigator`](super::Navigator)'s
     /// overlay boundary so themes mounted *above* the navigator remain live
     /// through inheritance rather than being frozen onto open popups.
     #[must_use]
@@ -176,7 +176,7 @@ impl InheritedThemeCapture {
                     .zip(b.downcast_ref::<D>())
                     .is_some_and(|(a, b)| a == b)
             },
-            wrapper: Rc::new(move |ctx, child| wrap(&data_for_wrap, ctx, child)),
+            wrap: Rc::new(move |ctx, child| wrap(&data_for_wrap, ctx, child)),
         };
         Self {
             entry,

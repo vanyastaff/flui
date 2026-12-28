@@ -189,7 +189,7 @@ impl UiRuntime {
         event: flui_platform::BackGestureEvent,
     ) -> bool {
         use flui_platform::BackGestureEvent;
-        use flui_view::navigation::PredictiveBackEvent;
+        use flui_view::__runtime::PredictiveBackEvent;
 
         let Some(state) = self.presentations.get(presentation) else {
             return false;
@@ -202,52 +202,65 @@ impl UiRuntime {
             )
             || state.window_execution.get() == flui_platform::WindowExecutionState::Detached
         {
-            if state.predictive_back_active.replace(None).is_some() {
+            if let Some((_, root_id)) = state.predictive_back_active.replace(None) {
                 let slot = state.url_owner.clone();
                 let mut failure = flui_foundation::panic::FirstPanic::new();
                 failure.contain(|| {
-                    self.enter(|_| slot.predictive_back(PredictiveBackEvent::Cancelled))
+                    self.enter(|_| {
+                        slot.predictive_back_for(root_id, PredictiveBackEvent::Cancelled)
+                    })
                 });
                 failure.resume();
             }
             return false;
         }
+        let slot = state.url_owner.clone();
         // Enforce balanced `Started -> Progressed* -> Committed | Cancelled`
+        // bound to the exact `BackRoot` registration that admitted `Started`
         // at the runtime seam so every host (native and headless) follows the
         // same gesture contract (ADR-0547).
-        let view_event = match event {
+        let (root_id, view_event) = match event {
             BackGestureEvent::Started { edge, .. } => {
                 if state.predictive_back_active.get().is_some() {
                     return false;
                 }
-                state.predictive_back_active.set(Some(edge));
-                PredictiveBackEvent::Started
+                let Some(root_id) = slot.active_back_root_id() else {
+                    return false;
+                };
+                state.predictive_back_active.set(Some((edge, root_id)));
+                (root_id, PredictiveBackEvent::Started)
             }
             BackGestureEvent::Progressed { progress, .. } => {
-                if state.predictive_back_active.get().is_none() || !progress.is_finite() {
+                let Some((_, root_id)) = state.predictive_back_active.get() else {
+                    return false;
+                };
+                if !progress.is_finite() {
                     return false;
                 }
-                PredictiveBackEvent::Progressed(progress.clamp(0.0, 1.0))
+                (
+                    root_id,
+                    PredictiveBackEvent::Progressed(progress.clamp(0.0, 1.0)),
+                )
             }
             BackGestureEvent::Committed => {
-                if state.predictive_back_active.replace(None).is_none() {
+                let Some((_, root_id)) = state.predictive_back_active.replace(None) else {
                     return self.handle_system_back(presentation);
-                }
-                PredictiveBackEvent::Committed
+                };
+                (root_id, PredictiveBackEvent::Committed)
             }
             BackGestureEvent::Cancelled => {
-                if state.predictive_back_active.replace(None).is_none() {
+                let Some((_, root_id)) = state.predictive_back_active.replace(None) else {
                     return false;
-                }
-                PredictiveBackEvent::Cancelled
+                };
+                (root_id, PredictiveBackEvent::Cancelled)
             }
             _ => return false,
         };
-        let slot = state.url_owner.clone();
         let mut failure = flui_foundation::panic::FirstPanic::new();
-        let consumed = failure
-            .contain(|| self.enter(|_| slot.predictive_back(view_event)))
-            .unwrap_or(false);
+        let outcome = failure
+            .contain(|| self.enter(|_| slot.predictive_back_for(root_id, view_event)))
+            .flatten();
+        let consumed = outcome.unwrap_or(false);
         if matches!(event, BackGestureEvent::Started { .. }) && !consumed {
             // If no scrubbable route started a gesture (e.g. a PopScope or
             // NavigationBlocker route), leave the state clean so a later
@@ -255,9 +268,6 @@ impl UiRuntime {
             if let Some(state) = self.presentations.get(presentation) {
                 state.predictive_back_active.set(None);
             }
-        }
-        if matches!(event, BackGestureEvent::Committed) && !consumed && failure.held().is_none() {
-            return self.handle_system_back(presentation);
         }
         if matches!(
             event,

@@ -524,10 +524,6 @@ impl WindowHandler for WindowRoutes {
 
     fn back_requested(&self) {
         contained((), "window back request", || {
-            if self.held.borrow().backs == 0 && self.back_requested.is_set() {
-                let _ = self.back_requested.call(());
-                return;
-            }
             self.held.borrow_mut().backs += 1;
             self.deliver_held_backs();
         });
@@ -535,10 +531,6 @@ impl WindowHandler for WindowRoutes {
 
     fn location_requested(&self, location: String) {
         contained((), "window location request", || {
-            if self.held.borrow().locations.is_empty() && self.location_requested.is_set() {
-                let _ = self.location_requested.call(location);
-                return;
-            }
             self.held.borrow_mut().locations.push_back(location);
             self.deliver_held_locations();
         });
@@ -546,10 +538,6 @@ impl WindowHandler for WindowRoutes {
 
     fn back_gesture(&self, event: flui_platform::BackGestureEvent) {
         contained((), "window back gesture", || {
-            if self.held.borrow().back_gestures.is_empty() && self.back_gesture.is_set() {
-                let _ = self.back_gesture.call(event);
-                return;
-            }
             self.held.borrow_mut().back_gestures.push_back(event);
             self.deliver_held_back_gestures();
         });

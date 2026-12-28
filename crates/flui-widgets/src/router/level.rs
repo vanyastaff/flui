@@ -339,6 +339,6 @@ impl<T: Routable> NestedValue for T {
     }
 
     fn is_root(&self) -> bool {
-        self.__is_root_route() || self.to_path() == RoutePath::root()
+        self.to_path() == RoutePath::root()
     }
 }

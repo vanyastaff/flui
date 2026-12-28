@@ -14,7 +14,7 @@
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 
-use crate::app::CapturedThemes;
+use super::inherited_theme::CapturedThemes;
 
 use super::lifecycle::Terminal;
 use super::maybe_pop::{MaybePopped, PopRequest};
@@ -137,6 +137,25 @@ impl PageHandle {
     pub fn is_current(&self) -> bool {
         self.mounted()
             .is_some_and(|navigator| super::back_root::is_shown_on_top(&navigator, self.route))
+    }
+
+    /// Whether this route is the active page of its navigator (ignoring
+    /// pageless `PopupRoute`s pushed above it) and every enclosing host page
+    /// up to the outermost navigator is likewise the active page of its own.
+    #[must_use]
+    pub(crate) fn is_active_page(&self) -> bool {
+        self.mounted().is_some_and(|navigator| {
+            super::back_root::is_shown_as_active_page(&navigator, self.route)
+        })
+    }
+
+    /// Whether this route is `target` itself or an active page inside a nested
+    /// navigator hosted by `target`.
+    #[must_use]
+    pub(crate) fn is_active_within_route(&self, target: RouteId) -> bool {
+        self.mounted().is_some_and(|navigator| {
+            super::back_root::is_active_within_route(&navigator, self.route, target)
+        })
     }
 
     /// Whether a route sits below this one for a pop to return to: Flutter's
@@ -371,14 +390,21 @@ impl PageHandle {
     /// covers it, completing its [`RouteResult`] with `None`.
     ///
     /// Returns `Ok(false)` when removing this route would take a Router's last
-    /// page or is blocked by an active [`NavigationBlocker`](crate::NavigationBlocker).
+    /// page, when the Router's guard is deciding an edit, or when blocked by an
+    /// active [`NavigationBlocker`](crate::NavigationBlocker).
     ///
     /// # Errors
     ///
     /// [`PageError::DuringBuild`] while the UI runtime builds, and
     /// [`PageError::Gone`] once this route has left its navigator.
     pub fn dismiss(&self) -> Result<bool, PageError> {
-        Ok(self.editable()?.remove_route(self.route))
+        let navigator = self.editable()?;
+        if let Some(stack) = stack_of(&navigator, self.route) {
+            return Ok(stack
+                .dismiss(&navigator, self.route, &mut None)
+                .unwrap_or(false));
+        }
+        Ok(navigator.remove_route(self.route))
     }
 
     /// Remove this route from its navigator even when another popup or route
@@ -392,13 +418,26 @@ impl PageHandle {
     pub fn dismiss_with<T: 'static>(&self, value: T) -> Result<bool, PageError> {
         let navigator = self.editable()?;
         let asked = ResultType::of::<T>();
-        if let Some(declared) = self.result_type()
+        let mut result = Some(AnyResult::new(value));
+        if let Some(stack) = stack_of(&navigator, self.route) {
+            return match stack.dismiss(&navigator, self.route, &mut result) {
+                Ok(removed) => {
+                    drop(result);
+                    Ok(removed)
+                }
+                Err(declared) => {
+                    drop(result);
+                    Err(PageError::ResultType { declared, asked })
+                }
+            };
+        }
+        if let Some(declared) = navigator.result_type(self.route)
             && declared != asked
         {
-            drop(value);
+            drop(result);
             return Err(PageError::ResultType { declared, asked });
         }
-        Ok(navigator.remove_route_erased(self.route, Some(AnyResult::new(value))))
+        Ok(navigator.remove_route_erased(self.route, result))
     }
 
     /// Take the route away at once, with no value and no exit transition, from
