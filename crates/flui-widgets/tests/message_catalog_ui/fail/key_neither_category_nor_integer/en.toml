@@ -1,0 +1,2 @@
+[messages]
+m = '.input {$x :integer} .match $x foo {{a}} * {{b}}'

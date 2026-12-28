@@ -1,0 +1,5 @@
+error: exact_key_covers_no_category/en.toml: locale `en`, message `rows`: the plural category `one` has no key (`*` stands for `other` alone, and an exact key covers no category), by the rules of `en` (selector `$count`)
+ --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/exact_key_covers_no_category.rs
+  |
+  | flui_widgets::catalog!(pub Messages, "exact_key_covers_no_category", source = "en");
+  |                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

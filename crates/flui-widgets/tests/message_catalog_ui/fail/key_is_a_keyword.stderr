@@ -1,0 +1,5 @@
+error: key_is_a_keyword/en.toml: locale `en`, message `type`: a key is no Rust keyword, since it becomes an item's name
+ --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/key_is_a_keyword.rs
+  |
+  | flui_widgets::catalog!(pub Messages, "key_is_a_keyword", source = "en");
+  |                                      ^^^^^^^^^^^^^^^^^^

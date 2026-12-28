@@ -10,6 +10,7 @@ use super::build::{self, ReadFile};
 fn file(tag: &str, text: String) -> ReadFile {
     ReadFile {
         path: PathBuf::from(format!("l10n/{tag}.toml")),
+        shown: format!("l10n/{tag}.toml"),
         bytes: text.into_bytes(),
     }
 }

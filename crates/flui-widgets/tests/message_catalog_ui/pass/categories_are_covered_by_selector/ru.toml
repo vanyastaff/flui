@@ -1,0 +1,12 @@
+[messages]
+pair = '''
+.input {$a :integer}
+.input {$b :integer}
+.match $a $b
+one * {{1}}
+few * {{2}}
+many * {{3}}
+* one {{4}}
+* few {{5}}
+* many {{6}}
+* * {{7}}'''

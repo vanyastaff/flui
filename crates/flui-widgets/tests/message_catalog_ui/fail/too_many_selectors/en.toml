@@ -1,0 +1,2 @@
+[messages]
+m = '.input {$a :integer} .input {$b :integer} .input {$c :integer} .input {$d :integer} .input {$e :integer} .match $a $b $c $d $e * * * * * {{x}}'

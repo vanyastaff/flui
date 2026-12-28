@@ -11,6 +11,7 @@ use super::profile::Kind;
 fn file(tag: &str, text: &str) -> ReadFile {
     ReadFile {
         path: PathBuf::from(format!("l10n/{tag}.toml")),
+        shown: format!("l10n/{tag}.toml"),
         bytes: text.as_bytes().to_vec(),
     }
 }

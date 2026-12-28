@@ -1,0 +1,3 @@
+[messages]
+back = 'x'
+rows = '{$count :string} Zeilen'

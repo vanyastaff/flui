@@ -1,0 +1,5 @@
+error: pack_file_with_inherits/pack.toml: locale `de-AT`: the file of a `pack!` has no `inherits`: a bound pack has no parent, and the order goes on past it
+ --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/pack_file_with_inherits.rs
+  |
+  | const PACK: flui_widgets::Pack<Messages> = flui_widgets::pack!(Messages, "de-AT", "pack_file_with_inherits/pack.toml");
+  |                                                                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

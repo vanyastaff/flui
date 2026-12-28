@@ -1,0 +1,5 @@
+error: inherits_cycle/de-AT.toml: locale `de-AT`: `inherits = "de-AT"` leads back to a file that inherits from it
+ --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/inherits_cycle.rs
+  |
+  | flui_widgets::catalog!(pub Messages, "inherits_cycle", source = "en");
+  |                                      ^^^^^^^^^^^^^^^^

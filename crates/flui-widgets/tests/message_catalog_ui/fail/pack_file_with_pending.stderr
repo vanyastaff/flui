@@ -1,0 +1,5 @@
+error: pack_file_with_pending/pack.toml: locale `de`: the file of a `pack!` has no `pending`: a bound pack may hold any subset of the messages
+ --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/pack_file_with_pending.rs
+  |
+  | const PACK: flui_widgets::Pack<Messages> = flui_widgets::pack!(Messages, "de", "pack_file_with_pending/pack.toml");
+  |                                                                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

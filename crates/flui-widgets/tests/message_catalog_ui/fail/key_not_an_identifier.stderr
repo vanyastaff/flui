@@ -1,0 +1,5 @@
+error: key_not_an_identifier/en.toml: locale `en`, message `Back`: a key is a name of `[a-z][a-z0-9_]*`, since it becomes an item's name
+ --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/key_not_an_identifier.rs
+  |
+  | flui_widgets::catalog!(pub Messages, "key_not_an_identifier", source = "en");
+  |                                      ^^^^^^^^^^^^^^^^^^^^^^^

@@ -1,0 +1,5 @@
+error: data_model_error/en.toml: locale `en`, message `m`: data model error (missing-fallback-variant): no variant has `*` for every key
+ --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/data_model_error.rs
+  |
+  | flui_widgets::catalog!(pub Messages, "data_model_error", source = "en");
+  |                                      ^^^^^^^^^^^^^^^^^^

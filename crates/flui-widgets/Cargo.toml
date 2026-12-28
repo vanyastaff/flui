@@ -173,6 +173,13 @@ name = "routable_ui"
 path = "tests/routable_ui.rs"
 harness = true
 
+# The message catalog trybuild suite (ADR-0550): a nested cargo build like
+# `routable_ui`, in the same `trybuild` test group.
+[[test]]
+name = "message_catalog_ui"
+path = "tests/message_catalog_ui.rs"
+harness = true
+
 # The nested scroll connection trybuild suite (ADR-0209 §10): a nested cargo
 # build like `routable_ui`, in the same `trybuild` test group.
 [[test]]

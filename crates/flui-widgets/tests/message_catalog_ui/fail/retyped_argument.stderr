@@ -1,0 +1,5 @@
+error: retyped_argument/de.toml: locale `de`, message `rows`: `$count` is annotated as a string where the source message declares an integer
+ --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/retyped_argument.rs
+  |
+  | flui_widgets::catalog!(pub Messages, "retyped_argument", source = "en");
+  |                                      ^^^^^^^^^^^^^^^^^^

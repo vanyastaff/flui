@@ -1,0 +1,5 @@
+error: key_neither_category_nor_integer/en.toml: locale `en`, message `m`: the key `foo` is neither a plural category nor an integer
+ --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/key_neither_category_nor_integer.rs
+  |
+  | flui_widgets::catalog!(pub Messages, "key_neither_category_nor_integer", source = "en");
+  |                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

@@ -1,0 +1,5 @@
+error: integer_literal/en.toml: locale `en`, message `m`: `:integer` of the literal `5`: the operand of `:integer` is an argument
+ --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/integer_literal.rs
+  |
+  | flui_widgets::catalog!(pub Messages, "integer_literal", source = "en");
+  |                                      ^^^^^^^^^^^^^^^^^

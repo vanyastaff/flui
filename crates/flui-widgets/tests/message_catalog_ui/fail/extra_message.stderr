@@ -1,0 +1,5 @@
+error: extra_message/de.toml: locale `de`, message `front`: the source has no such message
+ --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/extra_message.rs
+  |
+  | flui_widgets::catalog!(pub Messages, "extra_message", source = "en");
+  |                                      ^^^^^^^^^^^^^^^

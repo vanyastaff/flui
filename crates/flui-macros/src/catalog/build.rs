@@ -17,12 +17,16 @@ pub(crate) const MAX_MESSAGES: usize = 4096;
 /// A locale file as read.
 pub(crate) struct ReadFile {
     pub(crate) path: PathBuf,
+    /// The file as its catalog or pack names it: the path written in the
+    /// source, then the file's name, so that a refusal reads the same on
+    /// every machine.
+    pub(crate) shown: String,
     pub(crate) bytes: Vec<u8>,
 }
 
 impl ReadFile {
     fn display(&self) -> String {
-        self.path.display().to_string()
+        self.shown.clone()
     }
 
     /// The tag its name gives.

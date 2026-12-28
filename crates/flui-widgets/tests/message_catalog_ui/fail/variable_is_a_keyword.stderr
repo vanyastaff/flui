@@ -1,0 +1,5 @@
+error: variable_is_a_keyword/en.toml: locale `en`, message `m`: the variable `$type` is a Rust keyword, and a variable becomes a parameter
+ --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/variable_is_a_keyword.rs
+  |
+  | flui_widgets::catalog!(pub Messages, "variable_is_a_keyword", source = "en");
+  |                                      ^^^^^^^^^^^^^^^^^^^^^^^

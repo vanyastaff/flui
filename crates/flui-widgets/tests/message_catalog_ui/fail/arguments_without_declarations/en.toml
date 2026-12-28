@@ -1,0 +1,2 @@
+[messages]
+m = 'Tab {$index :integer} of {$count :integer}'

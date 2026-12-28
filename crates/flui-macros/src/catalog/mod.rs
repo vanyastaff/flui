@@ -92,12 +92,16 @@ fn file_of(span: Span) -> Option<PathBuf> {
 }
 
 /// Read every `*.toml` of `directory`.
-fn read_directory(directory: &std::path::Path) -> Result<Vec<ReadFile>, String> {
+fn read_directory(directory: &std::path::Path, written: &str) -> Result<Vec<ReadFile>, String> {
     let mut read = Vec::new();
     for path in files::locale_files(directory)? {
         let bytes = std::fs::read(&path)
             .map_err(|error| format!("the file `{}`: {error}", path.display()))?;
-        read.push(ReadFile { path, bytes });
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let shown = format!("{}/{name}", written.trim_end_matches('/'));
+        read.push(ReadFile { path, shown, bytes });
     }
     Ok(read)
 }
@@ -185,7 +189,8 @@ pub(crate) fn catalog(input: CatalogInput) -> syn::Result<TokenStream> {
     let refuse = |span: Span, message: String| syn::Error::new(span, message);
     let path = files::beside(file_of(directory.span()), &directory.value())
         .map_err(|message| refuse(directory.span(), message))?;
-    let read = read_directory(&path).map_err(|message| refuse(directory.span(), message))?;
+    let read = read_directory(&path, &directory.value())
+        .map_err(|message| refuse(directory.span(), message))?;
     let catalog = build::catalog(&name.to_string(), &read, &source.value())
         .map_err(|message| refuse(directory.span(), message))?;
     let includes = includes(read.iter().map(|file| file.path.clone()));
@@ -440,7 +445,11 @@ pub(crate) fn pack_tables(input: PackTablesInput) -> syn::Result<TokenStream> {
     let path = files::beside(file_of(pack.file.span()), &pack.file.value()).map_err(refuse)?;
     let bytes = std::fs::read(&path)
         .map_err(|error| refuse(format!("the file `{}`: {error}", path.display())))?;
-    let file = ReadFile { path, bytes };
+    let file = ReadFile {
+        path,
+        shown: pack.file.value(),
+        bytes,
+    };
     let catalog_name = pack
         .catalog
         .segments

@@ -1,0 +1,7 @@
+[messages]
+back = 'x'
+rows = '''
+.input {$n :integer}
+.match $n
+one {{eine}}
+* {{viele}}'''

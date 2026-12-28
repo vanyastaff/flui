@@ -1,0 +1,5 @@
+error: deprecated_language_code/iw.toml: locale `iw`: `iw` of `iw` is a deprecated language code: write `he`
+ --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/deprecated_language_code.rs
+  |
+  | flui_widgets::catalog!(pub Messages, "deprecated_language_code", source = "en");
+  |                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^

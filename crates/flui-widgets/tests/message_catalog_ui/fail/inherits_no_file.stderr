@@ -1,0 +1,5 @@
+error: inherits_no_file/de-AT.toml: locale `de-AT`: `inherits = "de"` names no file of the catalog
+ --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/inherits_no_file.rs
+  |
+  | flui_widgets::catalog!(pub Messages, "inherits_no_file", source = "en");
+  |                                      ^^^^^^^^^^^^^^^^^^

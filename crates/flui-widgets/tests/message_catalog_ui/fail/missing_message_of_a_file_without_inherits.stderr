@@ -1,0 +1,5 @@
+error: missing_message_of_a_file_without_inherits/de.toml: locale `de`, message `rows`: missing: a file without `inherits` stands alone and translates every message of the source, or lists it under `pending`
+ --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/missing_message_of_a_file_without_inherits.rs
+  |
+  | flui_widgets::catalog!(pub Messages, "missing_message_of_a_file_without_inherits", source = "en");
+  |                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
