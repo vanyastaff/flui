@@ -243,6 +243,12 @@ struct PendingSelfGo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingTargetStack {
+    stack: Vec<String>,
+    is_rollback: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum PendingTraversal {
     SameSession {
         prior_stack: Vec<String>,
@@ -292,8 +298,7 @@ pub(crate) struct MultiEntryHistory {
     root_sentinel_armed: bool,
     root_slot_dirty: bool,
     pending_self_go: Option<PendingSelfGo>,
-    pending_target_stack: Option<Vec<String>>,
-    pending_target_is_rollback: bool,
+    pending_target_stack: Option<PendingTargetStack>,
     awaiting_answer: Option<PendingTraversal>,
     retired: bool,
 }
@@ -367,7 +372,6 @@ impl MultiEntryHistory {
             root_slot_dirty: false,
             pending_self_go: None,
             pending_target_stack: None,
-            pending_target_is_rollback: false,
             awaiting_answer: None,
             retired: false,
         }
@@ -471,7 +475,6 @@ impl MultiEntryHistory {
         self.root_slot_dirty = false;
         self.pending_self_go = None;
         self.pending_target_stack = None;
-        self.pending_target_is_rollback = false;
         self.pending_single_handoff = None;
         self.awaiting_answer = None;
         self.advance_session_id();
@@ -601,9 +604,12 @@ impl MultiEntryHistory {
         if self.pending_self_go.is_some() {
             // Remember the full desired stack so a programmatic pop followed by
             // an immediate push reconciles cleanly once `popstate` lands.
-            self.pending_target_is_rollback =
+            let is_rollback =
                 stack == prior_stack.as_slice() && self.entries.get(..stack.len()) == Some(stack);
-            self.pending_target_stack = Some(stack.to_vec());
+            self.pending_target_stack = Some(PendingTargetStack {
+                stack: stack.to_vec(),
+                is_rollback,
+            });
             return Vec::new();
         }
 
@@ -757,7 +763,10 @@ impl MultiEntryHistory {
             // Root entry also changed: retreat to slot 0 first and apply `stack` on arrival.
             self.root_sentinel_armed = false;
             self.arm_self_go(0, -1);
-            self.pending_target_stack = Some(stack.to_vec());
+            self.pending_target_stack = Some(PendingTargetStack {
+                stack: stack.to_vec(),
+                is_rollback: false,
+            });
             return vec![HistoryCommand::Go(-1)];
         }
 
@@ -851,7 +860,10 @@ impl MultiEntryHistory {
         if target_cursor < self.cursor {
             if let Some(delta) = Self::checked_delta(self.cursor, target_cursor) {
                 self.arm_self_go(target_cursor, delta);
-                self.pending_target_stack = Some(stack.to_vec());
+                self.pending_target_stack = Some(PendingTargetStack {
+                    stack: stack.to_vec(),
+                    is_rollback: false,
+                });
                 prefix_commands.push(HistoryCommand::Go(delta));
                 return prefix_commands;
             }
@@ -932,8 +944,11 @@ impl MultiEntryHistory {
                         );
                     }
                 }
-                if let Some(target_stack) = self.pending_target_stack.take() {
-                    let is_rollback = std::mem::take(&mut self.pending_target_is_rollback);
+                if let Some(PendingTargetStack {
+                    stack: target_stack,
+                    is_rollback,
+                }) = self.pending_target_stack.take()
+                {
                     if is_rollback
                         && target_stack.len() > self.cursor + 1
                         && self.entries.get(..target_stack.len()) == Some(target_stack.as_slice())
@@ -1003,9 +1018,12 @@ impl MultiEntryHistory {
                     return PopStateOutcome::Commands(Vec::new());
                 }
                 if self.pending_target_stack.is_none() && !self.last_stack.is_empty() {
-                    self.pending_target_is_rollback = self.entries.get(..self.last_stack.len())
+                    let is_rollback = self.entries.get(..self.last_stack.len())
                         == Some(self.last_stack.as_slice());
-                    self.pending_target_stack = Some(self.last_stack.clone());
+                    self.pending_target_stack = Some(PendingTargetStack {
+                        stack: self.last_stack.clone(),
+                        is_rollback,
+                    });
                 }
                 return if index.checked_add(1) == Some(from_cursor) {
                     PopStateOutcome::RequestBack
@@ -1037,7 +1055,6 @@ impl MultiEntryHistory {
                 }
             }
             self.pending_target_stack = None;
-            self.pending_target_is_rollback = false;
         }
 
         if self.root_sentinel_armed {
@@ -1131,7 +1148,7 @@ impl MultiEntryHistory {
         let desired = self
             .pending_target_stack
             .take()
-            .unwrap_or_else(|| self.last_stack.clone());
+            .map_or_else(|| self.last_stack.clone(), |p| p.stack);
         if desired.is_empty() {
             return Vec::new();
         }

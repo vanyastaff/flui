@@ -371,19 +371,19 @@ impl BackParticipant for BackRoot {
                 let Some((navigator, route, controller)) = find_predictive_target(&root) else {
                     return false;
                 };
-                *root.back().predictive_back.borrow_mut() =
+                let mut first = flui_foundation::panic::FirstPanic::new();
+                replace_predictive_back_session(
+                    &root,
                     PredictiveBackSession::Active(ActivePredictiveBack {
                         navigator: navigator.clone(),
                         route,
                         controller,
-                    });
-                let mut first = flui_foundation::panic::FirstPanic::new();
+                    }),
+                    &mut first,
+                );
                 first.contain(|| navigator.did_start_user_gesture());
                 if first.is_held() {
-                    let active = std::mem::take(&mut *root.back().predictive_back.borrow_mut());
-                    if let PredictiveBackSession::Active(active) = active {
-                        first.contain(|| active.navigator.did_stop_user_gesture());
-                    }
+                    replace_predictive_back_session(&root, PredictiveBackSession::Idle, &mut first);
                     first.resume();
                     return false;
                 }
