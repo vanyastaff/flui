@@ -365,7 +365,12 @@ fn a_removal_batch_whose_scope_unwinds_still_marks_the_parent() {
 
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             cell.with_batched_removals(top, || {
-                let _ = cell.remove_render_object(row);
+                if removed_node_panics {
+                    // Its destructor runs in a removal through the owner, not through the cell.
+                    cell.with_mut(|owner| owner.remove_render_object(row));
+                } else {
+                    assert_eq!(cell.remove_render_object(row), 1);
+                }
                 panic!("a hook of the batch panics");
             })
         }))
@@ -504,11 +509,11 @@ fn a_teardown_removes_at_its_end_the_members_still_in_the_tree() {
     });
 }
 
-/// The sweep at a teardown's end takes out every member still in the tree, past two whose
-/// destructors panic, and raises the first panic once it is done; the destructors run outside the
-/// cell's borrow.
+/// The sweep at a teardown's end takes out every member still in the tree, and freeing them
+/// destroys each, the one that left last first, past two whose destructors panic; each panic is
+/// told of with the kind of its render object, and none is raised.
 #[test]
-fn the_end_of_a_teardown_removes_every_member_past_the_panicking_ones() {
+fn the_end_of_a_teardown_removes_every_member_and_freeing_goes_past_the_panicking_ones() {
     let log = DropLog::default();
     let (cell, top, rows) = parent_of_rows(2, &log);
     let failing = cell
@@ -521,16 +526,25 @@ fn the_end_of_a_teardown_removes_every_member_past_the_panicking_ones() {
         .with_mut(|owner| owner.insert_child_render_object(rows[1], object("after", &log)))
         .expect("live parent");
 
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        cell.with_teardown(&[failing, failing_too, after], || {});
-    }))
-    .expect_err("the panic goes on");
+    cell.with_teardown(&[failing, failing_too, after], || {});
+    assert!(log.borrow().is_empty(), "nothing is destroyed yet");
 
-    assert_eq!(
-        flui_foundation::panic::payload_text(unwound.as_ref()),
-        Some("the row's destructor panics")
-    );
-    assert_eq!(*log.borrow(), ["panicking row", "panicking row", "after"]);
+    let mut told = Vec::new();
+    let mut free = |count| {
+        cell.free_retired(
+            std::num::NonZeroUsize::new(count).expect("at least one"),
+            &mut |kind, panic| {
+                let text = panic.text().map(str::to_owned);
+                told.push((kind, text));
+            },
+        )
+    };
+    assert_eq!(free(2), 1);
+    assert_eq!(*log.borrow(), ["after", "panicking row"]);
+    assert_eq!(free(2), 0);
+    assert_eq!(*log.borrow(), ["after", "panicking row", "panicking row"]);
+    let panic = ("Dropped", Some("the row's destructor panics".to_owned()));
+    assert_eq!(told, [panic.clone(), panic]);
     cell.with(|owner| {
         assert_eq!(owner.render_tree().len(), 3);
         assert_eq!(owner.render_tree().children(top), rows);
@@ -575,4 +589,131 @@ fn a_teardown_that_unwinds_closes_and_one_inside_another_does_not_open() {
         cell.with(|owner| assert!(owner.render_tree().contains(inner), "it is still open"));
     });
     cell.with(|owner| assert!(!owner.render_tree().contains(inner)));
+}
+
+/// Asks its cell for the owner, to write, when it drops.
+#[derive(Debug)]
+struct ComesBack {
+    pipeline: std::rc::Weak<RefCell<Option<PipelineCell>>>,
+    left: Rc<std::cell::Cell<Option<usize>>>,
+}
+
+impl Drop for ComesBack {
+    fn drop(&mut self) {
+        let Some(slot) = self.pipeline.upgrade() else {
+            return;
+        };
+        let pipeline = slot.borrow().clone().expect("the test filled it");
+        let nodes = pipeline.with_mut(|owner| owner.render_tree().len());
+        self.left.set(Some(nodes));
+    }
+}
+
+impl flui_foundation::inspect::Inspect for ComesBack {
+    fn kind(&self) -> &'static str {
+        "ComesBack"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl flui_rendering::traits::RenderBox for ComesBack {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut flui_rendering::context::BoxLayoutContext<'_, Self::Arity, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<flui_foundation::geometry::Size> {
+        Ok(ctx.constraints().biggest())
+    }
+}
+
+/// The destructor of a render object that is freed may take the owner to write.
+#[test]
+fn a_freed_render_object_finds_its_pipeline_not_borrowed() {
+    let (cell, top, _) = parent_of_rows(1, &DropLog::default());
+    let slot = Rc::new(RefCell::new(Some(cell.clone())));
+    let left = Rc::new(std::cell::Cell::new(None));
+    let object: BoxedRenderObject = Box::new(ComesBack {
+        pipeline: Rc::downgrade(&slot),
+        left: Rc::clone(&left),
+    });
+    let id = cell
+        .with_mut(|owner| owner.insert_child_render_object(top, object))
+        .expect("live parent");
+
+    assert_eq!(cell.remove_render_object(id), 1);
+    assert_eq!(left.get(), None, "it waits");
+    let waiting = cell.free_retired(std::num::NonZeroUsize::MAX, &mut |kind, _| {
+        panic!("the destructor of {kind} fails");
+    });
+    assert_eq!((waiting, left.get()), (0, Some(2)));
+}
+
+/// Panics when it is asked what kind it is, and when it drops.
+#[derive(Debug)]
+struct Unnamed {
+    log: DropLog,
+}
+
+impl Drop for Unnamed {
+    fn drop(&mut self) {
+        self.log.borrow_mut().push("unnamed");
+        panic!("its destructor fails");
+    }
+}
+
+impl flui_foundation::inspect::Inspect for Unnamed {
+    fn kind(&self) -> &'static str {
+        panic!("it has no kind")
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl flui_rendering::traits::RenderBox for Unnamed {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut flui_rendering::context::BoxLayoutContext<'_, Self::Arity, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<flui_foundation::geometry::Size> {
+        Ok(ctx.constraints().biggest())
+    }
+}
+
+/// A render object that panics as it is asked its kind, which naming a failure needs, is told of by
+/// the panic of its destructor alone, and stops none
+/// of the rest from being freed.
+#[test]
+fn a_render_object_whose_kind_panics_is_freed_with_the_rest() {
+    let log = DropLog::default();
+    let (cell, top, _) = parent_of_rows(1, &log);
+    let unnamed: BoxedRenderObject = Box::new(Unnamed {
+        log: Rc::clone(&log),
+    });
+    let ids = cell.with_mut(|owner| {
+        [object("before", &log), unnamed].map(|object| {
+            owner
+                .insert_child_render_object(top, object)
+                .expect("live parent")
+        })
+    });
+    for id in ids {
+        assert_eq!(cell.remove_render_object(id), 1);
+    }
+
+    let mut told = Vec::new();
+    let waiting = cell.free_retired(std::num::NonZeroUsize::MAX, &mut |kind, panic| {
+        let text = panic.text().map(str::to_owned);
+        told.push((kind, text));
+    });
+    assert_eq!(waiting, 0);
+    assert_eq!(*log.borrow(), ["unnamed", "before"]);
+    assert_eq!(
+        told,
+        [("render object", Some("its destructor fails".to_owned()))]
+    );
 }

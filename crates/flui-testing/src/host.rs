@@ -38,6 +38,9 @@
 //! object's box filled and its subtree left out (ADR-0478). The host keeps each such report, and
 //! the next pump raises the first one no test took, before it frames;
 //! [`HeadlessHost::take_paint_panics`] takes them, as a test that expects the panic does.
+//! A removed view or render object whose destructor panics, which runs once the frame is out
+//! (ADR-0541 §4), is kept, raised and taken the same way, by
+//! [`HeadlessHost::take_destructor_panics`].
 
 use std::cell::RefCell;
 use std::num::NonZeroU32;
@@ -72,6 +75,7 @@ use crate::text_store_host::RecordingTextStoreHost;
 mod accessibility;
 mod app_links;
 mod clock;
+mod destructor_panics;
 mod dev_agent;
 mod errors;
 mod frame_report;
@@ -96,6 +100,8 @@ pub(crate) use work_totals::WorkTotals;
 
 use accessibility::HeadlessAccessibility;
 pub use clock::HostClock;
+pub use destructor_panics::DestructorPanicSeen;
+pub(crate) use destructor_panics::KeptDestructorPanics;
 pub use dev_agent::HeadlessDevAgent;
 pub use errors::{NotSettled, WindowSystemMismatch};
 pub use os_drag::{HeadlessOsDrags, StartedOsDrag};
@@ -152,9 +158,12 @@ pub struct HeadlessHost {
     /// The paint panics the UI runtime reported and no test took yet
     /// ([`Self::take_paint_panics`]).
     paint_panics: KeptPaintPanics,
-    /// Whether [`Self::pump`] raises a paint panic no test took; the scenario
+    /// The panics of late destructors the UI runtime reported and no test took yet
+    /// ([`Self::take_destructor_panics`]).
+    destructor_panics: KeptDestructorPanics,
+    /// Whether [`Self::pump`] raises a paint or destructor panic no test took; the scenario
     /// tester raises them at its own verbs instead, since its mount pumps twice.
-    raises_paint_panics: bool,
+    raises_contained_panics: bool,
     /// The presentation report the next pump's frame requests carry
     /// ([`Self::report_presented`]).
     presented: Option<flui_platform::FramePresented>,
@@ -482,11 +491,14 @@ impl HeadlessHost {
         let mounts = windows.mount_watch();
         let paint_panics = KeptPaintPanics::default();
         let kept = paint_panics.clone();
+        let destructor_panics = KeptDestructorPanics::default();
+        let kept_destructors = destructor_panics.clone();
         ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
             if let Some(text) = dropped_frame_text(report) {
                 recorded.borrow_mut().push(text);
             }
             kept.keep(report);
+            kept_destructors.keep(report);
             mounts.witness(report);
         })));
         let primary = HostWindow {
@@ -507,7 +519,8 @@ impl HeadlessHost {
             embedded: Vec::new(),
             failures,
             paint_panics,
-            raises_paint_panics: true,
+            destructor_panics,
+            raises_contained_panics: true,
             presented: None,
             flush,
             flush_writes,
@@ -650,16 +663,27 @@ impl HeadlessHost {
         self.paint_panics.take()
     }
 
-    /// Leaves a paint panic no test took to the scenario tester, which owns
+    /// Leaves a paint or destructor panic no test took to the scenario tester, which owns
     /// this host and raises it at its own verbs and its end: its mount pumps
     /// twice, and a pump that raised would fail the mount instead.
-    pub(crate) fn raise_paint_panics_elsewhere(&mut self) {
-        self.raises_paint_panics = false;
+    pub(crate) fn raise_contained_panics_elsewhere(&mut self) {
+        self.raises_contained_panics = false;
     }
 
-    /// The paint panics kept for the scenario tester that owns this host.
-    pub(crate) fn kept_paint_panics(&self) -> &KeptPaintPanics {
-        &self.paint_panics
+    /// The removed views and render objects whose destructors panicked since the last take,
+    /// oldest first, the first of each window's turn (ADR-0541 §4): at most sixteen. Such a
+    /// panic fails no frame, so the next [`pump`](Self::pump) raises the first a test did not
+    /// take.
+    pub fn take_destructor_panics(&mut self) -> Vec<DestructorPanicSeen> {
+        self.destructor_panics.take()
+    }
+
+    /// Raises the first paint panic, or else the first panic of a late destructor, that no test
+    /// took.
+    #[track_caller]
+    pub(crate) fn raise_contained_panic(&self) {
+        self.paint_panics.raise_first();
+        self.destructor_panics.raise_first();
     }
 
     /// Advance the clock by `dt`, then run one frame through
@@ -674,7 +698,8 @@ impl HeadlessHost {
     /// With a dropped-frame report the UI runtime made since the last pump, before
     /// this one frames or moves the clock; then with a render object's paint
     /// panic an earlier frame reported and no test took
-    /// ([`Self::take_paint_panics`]); with the first dropped-frame
+    /// ([`Self::take_paint_panics`]) or a late destructor's
+    /// ([`Self::take_destructor_panics`]); with the first dropped-frame
     /// report of this pump (a segment panic or a pipeline error the UI runtime
     /// contained), after the pump returned; or with a panic that unwound out
     /// of the pump when nothing was reported before it; after a frame that
@@ -691,8 +716,8 @@ impl HeadlessHost {
         if let Some(failure) = pending.into_iter().next() {
             panic!("{failure}");
         }
-        if self.raises_paint_panics {
-            self.paint_panics.raise_first();
+        if self.raises_contained_panics {
+            self.raise_contained_panic();
         }
         let Turn {
             outcome,
@@ -725,7 +750,7 @@ impl HeadlessHost {
     /// failed in it, as the runner of a native app does: for a host that stands in for the app
     /// itself, whose agent reads the failures in the window's log.
     ///
-    /// The UI runtime has logged a dropped frame and a paint panic by itself. A panic that unwound
+    /// The UI runtime has logged a dropped frame, a paint panic and a destructor's by itself. A panic that unwound
     /// out of the turn, as a handler's does, is reported here as a contained callback panic
     /// ([`FrameFailureKind::CallbackPanic`]). The turn does not tell whose handler it was, so the
     /// primary window's log has it, whichever window it came from, and one of two in a turn. The
@@ -743,6 +768,7 @@ impl HeadlessHost {
         // Told in the log, whether here or as they happened: the next frame has only its own.
         self.failures.borrow_mut().clear();
         drop(self.paint_panics.take());
+        drop(self.destructor_panics.take());
         let ui_runtime = self
             .try_ui_runtime()
             .filter(|_| !self.is_closed(self.primary_window()));

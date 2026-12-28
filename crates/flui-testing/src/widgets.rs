@@ -689,6 +689,13 @@ impl LaidOut {
         })
     }
 
+    /// The removed views and render objects whose destructors panicked since the last take
+    /// ([`HeadlessHost::take_destructor_panics`](crate::host::HeadlessHost::take_destructor_panics)):
+    /// one not taken fails the next pump.
+    pub fn take_destructor_panics(&mut self) -> Vec<crate::host::DestructorPanicSeen> {
+        self.host.take_destructor_panics()
+    }
+
     /// The owner-local post-frame handle the UI runtime installed on this tree's
     /// `BuildOwner`, so a test can `schedule` a callback that captures
     /// the (`!Send`) [`PipelineCell`] on its owning thread.

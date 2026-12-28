@@ -906,6 +906,10 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// `add_listener` subscription so a running notifier doesn't keep it
     /// alive for nothing.
     ///
+    /// It is also the last call that comes on time: the render object itself is destroyed after
+    /// the frame (ADR-0541), so what must be released when the node leaves is released here and
+    /// not in a `Drop`.
+    ///
     /// Default: no-op.
     fn detach(&mut self) {}
 

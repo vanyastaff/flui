@@ -290,7 +290,9 @@ impl HeadlessHost {
     ///
     /// # Panics
     ///
-    /// With the first panic of a `dispose` or a destructor the unmount runs.
+    /// With the first panic of a `dispose` or of a state's destructor. The views and render
+    /// objects are destroyed by the next [`pump`](Self::pump), which keeps their panics
+    /// ([`Self::take_destructor_panics`]).
     pub(crate) fn unmount_root(&self) {
         let Some(runtime) = self.try_ui_runtime() else {
             return;
