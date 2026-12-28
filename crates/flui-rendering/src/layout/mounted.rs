@@ -109,7 +109,7 @@ impl<T: Render> Mounted<T> {
             .visit_watched(&mut |field| impact |= field.settle(at, &mut failure));
         if failure.is_held() {
             // The answer is lost in the unwind, and what it marks has changed already.
-            self.mark(impact);
+            failure.contain(|| self.mark(impact));
         }
         failure.resume();
         impact

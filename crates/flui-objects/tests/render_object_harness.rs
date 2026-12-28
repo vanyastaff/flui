@@ -4848,8 +4848,7 @@ fn ticking_controller(ms: u64, value: f64) -> AnimationController {
     controller
 }
 
-/// Wraps `controller` in a [`ProxyAnimation<f64>`] — the composed-animation
-/// shape the animated render objects take. `controller` is an
+/// `controller` behind a [`ProxyAnimation<f64>`], whose parent a test can replace. `controller` is an
 /// `Arc`-backed shared handle, so the caller's own clone keeps driving the
 /// SAME underlying state the proxy wraps (`controller.set_value` after this
 /// call is still observed).
@@ -5111,10 +5110,15 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
         "a refused value keeps the last"
     );
     sigma.set_parent(Rc::new(controller));
-    assert_eq!(
-        RenderAnimatedBlur::new(Rc::new(held(f64::NAN))).sigma(),
-        0.0
-    );
+    let unread = RenderTester::mount(
+        box_node(Mounted::new(RenderAnimatedBlur::new(Rc::new(held(
+            f64::NAN,
+        )))))
+        .child(box_node(RenderColoredBox::red(40.0, 30.0))),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    assert_eq!(filters(&unread, start), [blur(0.0)], "none was usable yet");
     let child = run.id("child");
     assert!(run.hit(39.0, 29.0).contains(&child));
     assert!(!run.hit(41.0, 29.0).contains(&child), "the halo is not hit");

@@ -75,7 +75,8 @@ pub struct RenderAnimatedClip<S: AnimatedClipShape> {
 }
 
 impl<S: AnimatedClipShape> RenderAnimatedClip<S> {
-    /// Rounds the corners by the value of `radius`; one that is not finite at the start is zero.
+    /// Rounds the corners by the value of `radius`; zero until the node is mounted, and while no finite one
+    /// was read.
     /// [`Clip::None`] cuts nothing.
     #[must_use]
     pub fn new(radius: Rc<dyn Animation<f64>>, behavior: Clip) -> Self {

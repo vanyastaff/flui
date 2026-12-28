@@ -110,6 +110,9 @@
 - **`flui-objects`**: `RenderAnimatedOpacity` is a configuration and serves a sliver tree as well,
   where it is inspected under this name. `new` takes the `Rc<dyn Animation<f64>>` itself, and
   `with_always_include_semantics` the switch. An opacity that is not finite leaves the last one.
+- **`flui-objects`**: `RenderAnimatedBlur`, `RenderAnimatedBackdropBlur` and `RenderAnimatedClip` are
+  configurations too: `new` takes the `Rc<dyn Animation<f64>>`, and `with_track` and `with_group` stand in
+  place of the setters.
 - **`flui-widgets`**: `FadeTransition` and `SliverFadeTransition` are views of their render object, with
   no state.
 - **`flui-widgets`**: `ClipOval::clipper` takes the `Rect` the ellipse is inscribed in, in place of an
