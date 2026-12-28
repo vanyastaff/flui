@@ -179,6 +179,8 @@ mod child_sized_header;
 mod column_content;
 #[path = "harness/configuration.rs"]
 mod configuration;
+#[path = "harness/content_sizes.rs"]
+mod content_sizes;
 #[path = "harness/editable_inline_children.rs"]
 mod editable_inline_children;
 #[path = "harness/editable_lines.rs"]
@@ -17016,6 +17018,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     child_sized_header,
     column_content,
     configuration,
+    content_sizes,
     editable_inline_children,
     editable_lines,
     filters,
