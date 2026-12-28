@@ -39,7 +39,8 @@ pub(crate) use filter::{
 };
 
 pub(crate) use shader_fills::{
-    FillPass, MeshGradient, ShaderFill, ShaderFillGeometry, ShaderFillPaint, TexturedMeshVertex,
+    FillPass, MeshGradient, PlacedPath, ShaderFill, ShaderFillGeometry, ShaderFillPaint,
+    TexturedMeshVertex,
 };
 
 /// The stages an op was lowered to, in the frame graph that lowered it.

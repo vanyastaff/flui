@@ -58,7 +58,7 @@ enum Compare {
     /// Edges included, but for the pixels a side of a tile splits: there the
     /// tile without the pixel's centre gives its samples the box of its own
     /// nearest point, at most 0.4 of a pixel away, and it has at most half
-    /// the samples (`path_tiles.wgsl`).
+    /// the samples (`include/path_coverage.wgsl`).
     Tiles,
     /// The interior only: an image quad's edge takes the sample mask's
     /// coverage in a four-sample pass.

@@ -1021,6 +1021,12 @@ impl DrawBatcher {
             return;
         }
 
+        // So is one in an image or a program, whose shader reads the tiles (ADR-0555): under any
+        // blend mode, since what cannot fold a coverage keeps it beside the colour.
+        if paint.anti_alias && !paint.shares_edges && self.shade_tiles(target, state, path, paint) {
+            return;
+        }
+
         // A tessellated stroke thinner than a pixel draws at the hairline's
         // width with its alpha scaled, or at its true width (ADR-0454 §5).
         let paint_cow = effective_stroke_paint(paint, state);
@@ -1241,13 +1247,13 @@ impl DrawBatcher {
         true
     }
 
-    /// Record a path whose paint carries a gradient shader.
+    /// Record the triangles of a path whose paint carries a shader and that no tiles draw.
     ///
-    /// The tessellated outline — fill, stroke or dashed stroke, in local
-    /// space — is the coverage; the gradient pipeline evaluates the shader
-    /// where it lands, under the current transform, clip and blend mode,
-    /// exactly as it does for a rounded box. The outline draws in a four-sample
-    /// pass, like the solid tessellated route (ADR-0454 §2).
+    /// The tessellated outline (a fill, a stroke or a dashed stroke, in local space) is the
+    /// coverage; the shader is evaluated where it lands, under the current transform, clip and
+    /// blend mode, as it is for a rounded box. In a gradient the outline draws in a four-sample
+    /// pass, like the solid tessellated route (ADR-0454 §2); in an image or a program at one
+    /// sample, in whole pixels (ADR-0555 §1).
     ///
     /// Outlines share the solid route's path cache: an entry is local
     /// geometry, independent of how it is painted.
@@ -1277,7 +1283,7 @@ impl DrawBatcher {
             .insert(&key, &self.scratch_positions, indices);
     }
 
-    /// Paint local-space triangles with `paint`'s gradient shader; the
+    /// Paint local-space triangles with the shader of `paint`; the
     /// triangles are the coverage.
     fn draw_shaded_mesh(
         target: &mut RecordTarget<'_>,

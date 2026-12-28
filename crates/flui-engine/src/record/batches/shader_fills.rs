@@ -1,13 +1,15 @@
 //! Recording the fills of image shaders and fragment programs.
 
 use flui_foundation::geometry::Rect;
-use flui_painting::paint::{FragmentShader, Paint, Shader};
+use flui_painting::paint::{FragmentShader, ImageShader, Paint, Path, Shader};
 
 use super::{DrawBatcher, RecordTarget, ShaderGeometry};
 use crate::record::{
     command_ir::{
-        DrawRun, DrawSegment, RecordError, ShaderFill, ShaderFillGeometry, ShaderFillPaint,
+        DrawRun, DrawSegment, PlacedPath, RecordError, ShaderFill, ShaderFillGeometry,
+        ShaderFillPaint,
     },
+    path_tiles::TileScale,
     state_stack::GpuStateStack,
 };
 
@@ -54,9 +56,65 @@ impl DrawBatcher {
             |segment, bounds| {
                 let unit = positions.map(|position| unit_in(bounds, position));
                 let drawn = segment.append_gradient_mesh(unit.into_iter(), &PAST_BOX_INDICES)?;
-                Some(ShaderFillShape::mesh(ShaderFillGeometry::Mesh(drawn)))
+                Some(ShaderFillShape::of(ShaderFillGeometry::Mesh(drawn)))
             },
         );
+        true
+    }
+
+    /// Records `path`, a fill or a stroke, in the image or the program of `paint` as the tiles a
+    /// colour is drawn by (ADR-0555): the tiles say how much of a pixel it covers, and the shader
+    /// what it is there. `false` where the tiles refuse the path or `paint` has another shader,
+    /// and nothing was recorded.
+    pub(super) fn shade_tiles(
+        &mut self,
+        target: &mut RecordTarget<'_>,
+        state: &GpuStateStack,
+        path: &Path,
+        paint: &Paint,
+    ) -> bool {
+        let Some(
+            shader @ (Shader::Image(ImageShader { image: Some(_), .. }) | Shader::Fragment(_)),
+        ) = &paint.shader
+        else {
+            return false;
+        };
+        let transform = state.current_transform();
+        let (x, y) = (transform.x_axis, transform.y_axis);
+        let Some(scale) = TileScale::of([x.x, x.y, y.x, y.y].map(f64::from)) else {
+            return false;
+        };
+        let Some(tiles) = self.path_cache.tiles(path, paint, scale, state.max_scale()) else {
+            return false;
+        };
+        // The box of the contour, which `uv` spans: the box of the ink is the half pixel wider
+        // that a pixel's own reaches, so it changes with the scale of the tiles.
+        let [left, top, right, bottom] = tiles.contour();
+        let [across, down] = tiles.anchor;
+        let unit = scale.units().recip();
+        let bounds = Rect::from_ltrb(
+            across + left * unit,
+            down + top * unit,
+            across + right * unit,
+            down + bottom * unit,
+        );
+        let filled = match shader {
+            Shader::Fragment(program) => program_over(bounds, bounds, program),
+            Shader::Image(image) => ShaderFillPaint::Image(image.clone()),
+            _ => return false,
+        };
+        let placed = PlacedPath {
+            slot: tiles.slot,
+            generation: tiles.generation,
+            unit: unit as f32,
+            origin: [
+                (across - bounds.left()) as f32,
+                (down - bounds.top()) as f32,
+            ],
+        };
+        Self::push_shader_fill(target.segment, state, bounds, paint, filled, |_, _| {
+            Some(ShaderFillShape::of(ShaderFillGeometry::Tiles(placed)))
+        });
         true
     }
 
@@ -97,7 +155,7 @@ impl DrawBatcher {
                 ShaderGeometry::Mesh { positions, indices } => {
                     let unit = positions.iter().map(|&position| unit_in(bounds, position));
                     let drawn = segment.append_gradient_mesh(unit, indices)?;
-                    Some(ShaderFillShape::mesh(ShaderFillGeometry::Mesh(drawn)))
+                    Some(ShaderFillShape::of(ShaderFillGeometry::Mesh(drawn)))
                 }
             }
         });
@@ -236,8 +294,8 @@ impl ShaderFillShape {
         }
     }
 
-    /// The triangles of `geometry`, whose edges are the shape.
-    pub(super) const fn mesh(geometry: ShaderFillGeometry) -> Self {
+    /// The triangles or the tiles of `geometry`, whose edges are the shape.
+    pub(super) const fn of(geometry: ShaderFillGeometry) -> Self {
         Self {
             corner_radii: [0.0; 4],
             corner_radii_y: [0.0; 4],

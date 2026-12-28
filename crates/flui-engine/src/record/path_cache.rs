@@ -46,7 +46,7 @@ use mesh_pages::{MeshPages, MeshPlacement};
 
 use crate::record::gpu_pages::PageUploads;
 use crate::record::path_tiles::{
-    PathTiler, TileScale, contours,
+    MAX_HALF_BOX, PathTiler, TileScale, contours,
     pages::{PlacedTiles, TilePages, TilePlacement},
     stroke::{Stroke, StrokeOutliner},
 };
@@ -98,6 +98,15 @@ pub(crate) struct TileHit {
     /// Where the drawn path's first contour starts, in the path's own space:
     /// the origin of the tile space its instance places.
     pub(crate) anchor: [f64; 2],
+}
+
+impl TileHit {
+    /// The box of the path's contour, `[left, top, right, bottom]` in tile space.
+    pub(crate) fn contour(&self) -> [f64; 4] {
+        let grown = f64::from(MAX_HALF_BOX);
+        let [left, top, right, bottom] = self.bounds.map(f64::from);
+        [left + grown, top + grown, right - grown, bottom - grown]
+    }
 }
 
 /// Whether pages of `bytes` more may be made. What needs none has room in a

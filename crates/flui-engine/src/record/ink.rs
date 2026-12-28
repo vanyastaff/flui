@@ -5,6 +5,7 @@ use crate::record::command_ir::{
     DrawRun, DrawSegment, GradientRun, ResidentMeshBatch, ScissorRect, ShaderFill,
     ShaderFillGeometry, TessellatedBatch, spans_within,
 };
+use crate::record::path_tiles::MAX_HALF_BOX;
 
 /// Which box of a draw is asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -677,7 +678,7 @@ impl DrawSegment {
         Some(())
     }
 
-    /// [`Self::visit_boxes`] of `fill`: the box of its mesh where it draws one,
+    /// [`Self::visit_boxes`] of `fill`: the box of its mesh or of its tiles where it draws them,
     /// else of its quad.
     fn visit_shader_fill_box(
         &self,
@@ -692,6 +693,14 @@ impl DrawSegment {
                 let quad = [0.0, 0.0, width, height];
                 let boxes = sdf_box_bounds(quad, fill.transform, fill.translate, 0.0)?;
                 visit(reach.of(boxes), fill.scissor);
+                return Some(());
+            }
+            ShaderFillGeometry::Tiles(placed) => {
+                // A pixel is coloured whose box meets the contour.
+                let grown = MAX_HALF_BOX * placed.unit;
+                let local = [-grown, -grown, width + 2.0 * grown, height + 2.0 * grown];
+                let ink = transform_quad_aabb(local, fill.transform, fill.translate)?;
+                visit(ink, fill.scissor);
                 return Some(());
             }
             ShaderFillGeometry::Mesh(drawn) => points_aabb(

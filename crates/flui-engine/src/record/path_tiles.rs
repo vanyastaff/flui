@@ -161,8 +161,8 @@ impl TileVertex {
         self.count_and_winding.cast_signed() >> 16
     }
 
-    /// The vertex from the top left corner of its tile's reach, as the
-    /// vertex stage of `path_tiles.wgsl` works it out.
+    /// The vertex from the top left corner of its tile's reach, as
+    /// `pathCornerInReach` of `include/path_coverage.wgsl` works it out.
     #[cfg(test)]
     pub(crate) fn in_reach(self) -> [f32; 2] {
         let side = |bit: u32| {
@@ -671,7 +671,7 @@ impl TileBinner {
 ///
 /// `at` is the pixel's centre and `half` half its box, both as the segment
 /// is: in tile units, from the top left corner of the tile's reach.
-/// `segmentArea` of `path_tiles.wgsl` is this function, operation for
+/// `pathPieceArea` of `include/path_coverage.wgsl` is this function, operation for
 /// operation.
 #[cfg(test)]
 #[expect(
@@ -868,20 +868,20 @@ mod tests {
             }
             .expect("an unsigned number")
         };
-        assert_eq!(float("TILE"), TILE);
-        assert_eq!(float("REACH"), REACH);
-        assert_eq!(float("MAX_HALF_BOX"), f64::from(MAX_HALF_BOX));
-        assert_eq!(float("UPRIGHT") as f32, UPRIGHT);
-        assert_eq!(bits("FIRST_BITS"), FIRST_BITS);
-        assert_eq!(1 << bits("RIGHT_SHIFT"), RIGHT);
-        assert_eq!(1 << bits("BOTTOM_SHIFT"), BOTTOM);
-        assert_eq!(bits("EVEN_ODD"), EVEN_ODD);
+        assert_eq!(float("PATH_TILE"), TILE);
+        assert_eq!(float("PATH_REACH"), REACH);
+        assert_eq!(float("PATH_MAX_HALF_BOX"), f64::from(MAX_HALF_BOX));
+        assert_eq!(float("PATH_UPRIGHT") as f32, UPRIGHT);
+        assert_eq!(bits("PATH_FIRST_BITS"), FIRST_BITS);
+        assert_eq!(1 << bits("PATH_RIGHT_SHIFT"), RIGHT);
+        assert_eq!(1 << bits("PATH_BOTTOM_SHIFT"), BOTTOM);
+        assert_eq!(bits("PATH_EVEN_ODD"), EVEN_ODD);
         assert_eq!(
-            1 << bits("SHEET_WIDTH_SHIFT"),
+            1 << bits("PATH_SHEET_WIDTH_SHIFT"),
             crate::record::gpu_pages::SHEET_WIDTH
         );
         assert_eq!(
-            bits("SHEET_WIDTH_MASK"),
+            bits("PATH_SHEET_WIDTH_MASK"),
             crate::record::gpu_pages::SHEET_WIDTH - 1
         );
     }

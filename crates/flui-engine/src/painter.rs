@@ -15,6 +15,7 @@ use crate::{
     pipelines::registered::ProgramTable,
     record::batches::{
         DrawBatcher, FillRoute, GlyphCull, GlyphDraw, GlyphInk, RecordTarget, SegmentPool,
+        shades_tiles,
     },
     record::command_ir::{DrawItem, DrawSegment},
     record::compositor::LayerCompositor,
@@ -939,15 +940,18 @@ impl FramePainter {
             .path_cache
             .prepare_resident_meshes(&mut uploads);
         encoder.count_uploaded_bytes(resident_uploaded);
-        // The pages of the fills drawn as tiles (ADR-0512). The ledger may
+        // The pages of the paths drawn as tiles: the fills of a frame that keeps them
+        // (ADR-0512), and an image or a program over a path in any (ADR-0555 §4). The ledger may
         // refuse a new page, and with it the frame; a frame that draws no tiles
         // asks for none.
-        let tiles_uploaded = match fills {
-            FillRoute::Tiles => self.batcher.path_cache.prepare_tiles(
+        let draws_tiles = fills == FillRoute::Tiles || shades_tiles(items);
+        let tiles_uploaded = if draws_tiles {
+            self.batcher.path_cache.prepare_tiles(
                 &mut uploads,
                 self.pipelines.current().path_tile_sheet_layout(),
-            ),
-            FillRoute::Triangles => Ok(0),
+            )
+        } else {
+            Ok(0)
         };
         let result = tiles_uploaded.and_then(|uploaded| {
             encoder.count_uploaded_bytes(uploaded);

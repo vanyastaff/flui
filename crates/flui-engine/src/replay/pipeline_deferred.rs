@@ -331,6 +331,7 @@ impl DeferredPipeline {
         for (geometry, stroke_depth) in [
             (ShaderGeometryKind::Quad, StrokeDepth::Absent),
             (ShaderGeometryKind::Mesh, StrokeDepth::Absent),
+            (ShaderGeometryKind::Tiles, StrokeDepth::Absent),
             (ShaderGeometryKind::TexturedMesh, StrokeDepth::Absent),
             (ShaderGeometryKind::Mesh, StrokeDepth::Present),
         ] {

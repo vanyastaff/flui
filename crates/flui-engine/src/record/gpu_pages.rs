@@ -20,8 +20,8 @@ pub(crate) struct PageUploads<'a> {
     pub(crate) ledger: &'a mut MemoryLedger,
 }
 
-/// The width of a page's sheet of pieces, in texels: `SHEET_WIDTH_SHIFT` and
-/// `SHEET_WIDTH_MASK` of `path_tiles.wgsl` say the same.
+/// The width of a page's sheet of pieces, in texels: `PATH_SHEET_WIDTH_SHIFT` and
+/// `PATH_SHEET_WIDTH_MASK` of `include/path_coverage.wgsl` say the same.
 pub(crate) const SHEET_WIDTH: u32 = 1024;
 
 /// How often the pages of a shelf double before they stay at one size.

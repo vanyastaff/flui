@@ -1357,7 +1357,7 @@ fn a_registered_program_has_a_pipeline_a_format() {
         .expect("the program compiles");
     context.finish_warmup();
     for (slot, format) in [(rgba, FORMAT), (bgra, SECOND)] {
-        assert_eq!(context.programs.built(format).len(), 2, "{format:?}");
+        assert_eq!(context.programs.built(format).len(), 3, "{format:?}");
         let builds =
             |context: &mut GpuContext, program| builds_of(context, slot, &program_scene(program));
         assert_eq!(builds(&mut context, &registered), 0);

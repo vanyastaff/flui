@@ -2,10 +2,13 @@
 
 - **Status:** Accepted (2026-12-28)
 - **Date:** 2026-12-28
+- **Supersedes:** [ADR-0512](ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)
+  §4 only, and only for an image over a path among what it lists as drawn as before
 - **Supersedes:** [ADR-0522](ADR-0522-a-path-in-a-gradient-is-an-instance-that-names-the-gradients-header.md)
   §3 only, and only its rule that an image and a program over a path are drawn as before
-- **Related:** [ADR-0512](ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)
-  (the tiles), [ADR-0520](ADR-0520-a-paths-solid-stroke-is-the-tiles-of-its-outline.md) (those of a stroke),
+- **Related:** [ADR-0515](ADR-0515-the-fills-of-a-frame-are-tiles-while-their-pieces-cost-less-than-a-four-sample-pass.md)
+  (the bound on a frame's tiles, which does not count these: §4),
+  [ADR-0520](ADR-0520-a-paths-solid-stroke-is-the-tiles-of-its-outline.md) (the tiles of a stroke),
   [ADR-0524](ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md)
   (the fill, its pass and its bind groups),
   [ADR-0467](ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md)
@@ -56,10 +59,14 @@ Chosen option: 1.
 
 ### §1 The geometry
 
-`ShaderFillGeometry::Tiles` names an entry of the path cache by its slot and generation, as a batch of
-solid tiles does, and holds where tile space lies in the bounds of the fill. The entry is the one a
-colour or a gradient over the same path at the same scale uses: one cut serves every paint. The bounds of
-the fill are the box of the contour, which is what a program's `uv` spans.
+`ShaderFillGeometry::Tiles` holds a `PlacedPath`: an entry of the path cache by its slot and generation, as
+a batch of solid tiles names it, the size of a tile unit and where tile space lies in the bounds of the
+fill. The entry is the one a colour or a gradient over the same path at the same scale uses: one cut serves
+every paint.
+
+Two boxes are kept apart. The box of the contour is the bounds of the fill, which a program's `uv` spans; a
+stroke's is the box of its outline, its width included. The box the draw may ink is that one grown by the
+most a pixel reaches past a contour, and the frame's order and damage read it.
 
 `PathCache::tiles` decides what is drawn as tiles, as for a colour: a fill or a stroke that is
 anti-aliased and does not share its edges, under a transform whose axes are near a right angle. The rest
@@ -74,8 +81,9 @@ share.
 `include/path_coverage.wgsl` holds the sheet of a path's pieces (group 3) and the coverage of a pixel, for
 the solid tiles, those in a gradient and these. An image shader and a program are each their colour beside a
 piece that gives the shape: its vertex stage and `shapeCoverage`. A program has a module for each piece
-(`ProgramModule`), so a program that fills no path compiles none of this, and `FragmentProgram::try_new`
-refuses a program that declares a name of any of them.
+(`ProgramModule`), so a program that fills no path compiles none of this. `FragmentProgram::try_new`
+refuses a program that declares a name of any of them; the names of the tiles start with `path` or `PATH_`,
+so a program with a constant named `TILE` stands.
 
 The colour is evaluated before the coverage, whose loop is not uniform, so derivatives in a program stay
 valid.
@@ -85,11 +93,19 @@ A mode that must not fold its coverage draws colour and coverage apart as a box 
 
 ### §3 The pipelines
 
-`ProgramDraws::path` asks for the pipelines of a path ahead of the frames. `mesh` and `stroked_mesh` ask for
-those of a path without anti-aliasing. An image shader has a pipeline more for each output, built with
-those of its other geometries, after what a first frame is likely to draw.
+`ProgramDraws::mesh` and `ProgramDraws::stroked_mesh` ask for the pipeline of the tiles beside that of the
+triangles, since which of the two draws a path is known only when it is recorded. An image shader has a
+pipeline more for each output, built with those of its other geometries, after what a first frame is likely
+to draw.
 
-### §4 What a kept recording holds
+### §4 In a frame drawn from triangles
+
+ADR-0515 draws the solid and gradient fills of a frame from triangles where their tiles would cost more than
+the four-sample pass they save. A fill by an image or a program saves no such pass, and its triangles have no
+smoothed edge to fall back on, so it is tiles in every frame: its pieces are not counted, and the pages its
+tiles read are prepared whatever the route of the rest.
+
+### §5 What a kept recording holds
 
 A recording that holds such a fill names the entry, so it is replayed while the entry is placed at the
 generation it was recorded with, and recorded anew otherwise, as for solid tiles. A fill whose entry is
@@ -97,22 +113,28 @@ gone when the frame is drawn draws nothing.
 
 ### Consequences
 
-- Good, because an edge is the same in a colour, a gradient, an image and a program.
+- Good, because the coverage of an edge is computed by one function in a colour, a gradient, an image and a
+  program.
 - Good, because a path that moves, turns or is animated by a program costs the frame one draw.
 - Good, because a stroke by an image or a program no longer opens a pass with a depth attachment.
 - Bad, because a program drawn over boxes and paths compiles two modules.
 - Bad, because the fragment stage of such a fill reads the pieces of its tile after the image or the
-  program, as the solid tiles do.
+  program, as the solid tiles do, and no bound of the frame holds their sum: a path lists up to 262,144
+  pieces, at 10 to 15 nanoseconds each on a UHD 770 (ADR-0515 §1).
 - Neutral, because the triangles stay for a path that is not anti-aliased, that shares its edges, or that
   the tiles refuse.
 
 ### Confirmation
 
-- `src/tests/shader_path_readback.rs`: `a_path_has_one_edge_whatever_fills_it` compares fills and strokes of
-  turned, unevenly scaled and curved paths in an image and in a program with the same in a colour, pixel by
-  pixel, in a mode of each coverage class; `a_programs_uv_spans_the_box_of_the_contour`;
-  `a_path_without_anti_aliasing_keeps_whole_pixels`; `a_path_by_a_program_is_a_draw_of_the_pass_of_its_neighbours`
-  counts passes, masks and what a warm frame creates.
+- `src/tests/shader_tiles_readback.rs`: `a_path_in_an_image_is_its_solid_self_in_the_image` compares a fill
+  and a stroke, turned and unevenly scaled, with the same path in white, pixel by pixel, and finds no
+  four-sample pass; `a_program_reads_the_box_of_the_contour_at_every_scale` holds §1's boxes for a fill and a
+  stroke on both sides of an octave;
+  `a_shaded_path_blends_under_every_mode_by_the_coverage_of_its_tiles` holds every mode to the mode's formula
+  weighed by the coverage of the solid tiles, since a solid path is not tiles in all of them;
+  `a_path_without_anti_aliasing_keeps_whole_pixels_in_a_shader` holds what stays triangles.
+- `a_shaded_path_has_its_tiles_in_a_frame_of_triangles` holds §4, and
+  `a_kept_recording_of_a_shaded_path_is_recorded_again_once_its_tiles_are_gone` §5.
 - `a_program_declaring_any_host_name_is_refused_at_construction` reads the names of every module.
 - The warm-up tests draw each kind of fill and build no pipeline in a warmed frame.
 

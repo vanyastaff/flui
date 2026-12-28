@@ -318,6 +318,15 @@ fn for_each_segment(items: &mut [DrawItem], visit: &mut impl FnMut(&mut SealedSe
     }
 }
 
+/// Whether an image or a program is drawn over the tiles of a path in `items`.
+pub(crate) fn shades_tiles(items: &mut [DrawItem]) -> bool {
+    let mut found = false;
+    for_each_segment(items, &mut |segment| {
+        found |= segment.tiled_shader_fills().next().is_some();
+    });
+    found
+}
+
 /// Owns the tessellator and per-frame geometry caches used during draw recording.
 ///
 /// Separated from `FramePainter` so the record-side mutable state (`tessellator`,
