@@ -31,7 +31,6 @@ use std::rc::Rc;
 use flui_foundation::geometry::Offset;
 use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::SubtreeAnchor;
-use flui_platform::TargetPlatform;
 use flui_rendering::pipeline::PipelineCell;
 use flui_view::BoxedView;
 use flui_view::environment::PlatformConvention;
@@ -40,8 +39,7 @@ use flui_view::prelude::*;
 use crate::anchored_box::AnchoredBox;
 use crate::interaction::actions::EnclosingActions;
 use crate::interaction::{
-    GestureCommand, MenuCause, MenuEntry, MenuItem, MenuRequest, Shortcuts, SingleActivator,
-    menu_items,
+    GestureCommand, MenuCause, MenuEntry, MenuItem, MenuRequest, Shortcuts, UnboundKeys, menu_items,
 };
 use crate::localization::Directionality;
 use crate::navigator::NavigatorHandle;
@@ -246,7 +244,7 @@ impl StatefulView for MenuAnchor {
                 request: RefCell::new(None),
             }),
             owner: ctx.pipeline_owner(),
-            reported: RefCell::default(),
+            unbound: UnboundKeys::default(),
         }
     }
 }
@@ -256,9 +254,7 @@ pub struct MenuAnchorState {
     anchor: SubtreeAnchor,
     shared: Rc<AnchorShared>,
     owner: Option<PipelineCell>,
-    /// The keys the last build looked at, so that a rebuild reports only new
-    /// ones that do nothing.
-    reported: RefCell<Vec<SingleActivator>>,
+    unbound: UnboundKeys,
 }
 
 impl fmt::Debug for MenuAnchorState {
@@ -285,8 +281,11 @@ impl ViewState<MenuAnchor> for MenuAnchorState {
     fn build(&self, view: &MenuAnchor, ctx: &dyn BuildContext) -> impl IntoView {
         let chain = EnclosingActions::depend_on(ctx);
         let platform = PlatformConvention::of(ctx);
-        let items = menu_items(view.entries.iter(), chain.as_ref(), platform);
-        self.report_unbound_keys(view, &items, platform);
+        let items = menu_items(view.entries.iter(), chain.as_ref(), |command| {
+            command.keys(platform).collect()
+        });
+        let bound = items.iter().map(|item| item.keys().to_vec());
+        self.unbound.report(view.commands().zip(bound), platform);
         let presenter = Presenter {
             session: Rc::clone(&self.shared.session),
             navigator: NavigatorHandle::maybe_of(ctx),
@@ -311,30 +310,5 @@ impl ViewState<MenuAnchor> for MenuAnchorState {
                 keys.shared_shortcut(activator.clone(), item.shared_intent())
             })
         })
-    }
-}
-
-impl MenuAnchorState {
-    /// Report each key of a command that performs nothing: one the platform
-    /// reserves, and one an earlier command of the menu has. Once a key, not
-    /// at every build.
-    fn report_unbound_keys(&self, view: &MenuAnchor, items: &[MenuItem], platform: TargetPlatform) {
-        let already = self.reported.take();
-        let mut seen = Vec::new();
-        for (command, item) in view.commands().zip(items) {
-            command.warn_reserved_keys(platform, &already);
-            for key in command.keys(platform) {
-                if !item.keys().contains(&key) && !already.contains(&key) {
-                    tracing::warn!(
-                        target: "flui.a11y",
-                        command = command.label(),
-                        ?key,
-                        "a menu command's key is an earlier command's and does not perform it"
-                    );
-                }
-            }
-            seen.extend(command.resolved_keys(platform));
-        }
-        self.reported.replace(seen);
     }
 }

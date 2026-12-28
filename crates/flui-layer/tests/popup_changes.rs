@@ -3,10 +3,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use flui_foundation::geometry::{Matrix4, Rect, Size};
+use flui_foundation::geometry::{Corners, Edges, Matrix4, Rect, Size};
 use flui_foundation::{IdMint, PopupId, RenderId};
 use flui_layer::{
-    BoundaryContent, Chunk, ClipRRectLayer, ContentBuilder, CornerTrack, CubicBezier,
+    BoundaryContent, Chunk, ClipMotion, ClipRRectLayer, ClipTrack, ContentBuilder, CubicBezier,
     CubicBezierTrack, DamageRegion, Effect, FollowerLayer, LayerLink, LeaderLayer, MotionTrack,
     PopupLayer, SceneBackground, SceneNodeId, SceneOp, SceneOwner, SceneWriter, TrackTime,
     TransformLayer, TransformTrack,
@@ -306,7 +306,10 @@ pub(crate) fn a_page_follows_what_moves_it_from_the_window() {
         Matrix4::IDENTITY,
         TransformTrack::translation(slide(), slide()),
     ));
-    let corners = CornerTrack::new(AREA, slide());
+    let corners = ClipTrack::new(
+        AREA,
+        ClipMotion::new(Edges::all(slide()), Corners::all(slide())),
+    );
     let rounds = Effect::from(ClipRRectLayer::new(corners, Clip::AntiAlias));
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();

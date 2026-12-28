@@ -11,7 +11,7 @@
 //! imperatively push and pop it.
 
 use flui_foundation::geometry::{Matrix4, Point, RRect, RSuperellipse, Rect, Size};
-use flui_layer::{GroupComposite, LayerClip, Motion, MotionTrack, TrackTime};
+use flui_layer::{GroupComposite, LayerClip, Motion, MotionTrack, RoundedShape, TrackTime};
 use flui_painting::paint::{BlendMode, Clip, Path};
 
 use flui_interaction::pointer::{
@@ -351,7 +351,7 @@ pub enum PaintClip {
     /// Rounded-rectangle clip.
     RRect {
         /// The rounded clip rectangle, in the node's own coordinate
-        /// space: one that stands still, or one whose corners follow a motion track.
+        /// space: one that stands still, or one whose sides and corners follow motion tracks.
         rrect: LayerClip<RRect>,
         /// How to handle content outside the clip boundary.
         behavior: Clip,
@@ -429,13 +429,13 @@ impl PaintClip {
 
     /// A rectangle that holds the part of the shape inside a box of `size`, for a reader that
     /// asks what is certainly cut. It may be larger than the shape: the bounds of a path are the
-    /// box, since its own would take a walk over its curves.
+    /// box, since its own would take a walk over its curves. Of a shape that moves it is the one at rest.
     #[must_use]
     pub fn approximate_bounds(&self, size: Size) -> Rect {
         match self {
             Self::Rect { rect, .. } => *rect,
-            Self::RRect { rrect, .. } => rrect.bounds(),
-            Self::RSuperellipse { rsuperellipse, .. } => rsuperellipse.bounds(),
+            Self::RRect { rrect, .. } => rrect.at_rest().outer(),
+            Self::RSuperellipse { rsuperellipse, .. } => rsuperellipse.at_rest().outer(),
             Self::Path { .. } | Self::PathTarget { .. } => {
                 Rect::from_origin_size(Point::ZERO, size)
             }

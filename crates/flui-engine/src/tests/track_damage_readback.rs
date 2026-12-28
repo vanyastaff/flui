@@ -6,12 +6,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flui_foundation::RenderId;
-use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
+use flui_foundation::geometry::{
+    Corners, Edges, Matrix4, Offset, Point, RRect, RSuperellipse, Rect,
+};
 use flui_layer::{
-    BackdropFilterLayer, BlurTrack, BoundaryContent, Chunk, ClipRRectLayer, ClipSuperellipseLayer,
-    ContentBuilder, CornerTrack, CubicBezier, CubicBezierTrack, DamageRegion, Effect, FullReason,
-    ImageFilterLayer, MotionTrack, OpacityLayer, Scene, SceneNodeId, SceneOp, SceneOwner,
-    SceneWriter, Spring, SpringTrack, SurfaceKey, TrackTime, TransformLayer, TransformTrack,
+    BackdropFilterLayer, BlurTrack, BoundaryContent, Chunk, ClipMotion, ClipRRectLayer,
+    ClipSuperellipseLayer, ClipTrack, ContentBuilder, CubicBezier, CubicBezierTrack, DamageRegion,
+    Effect, FullReason, ImageFilterLayer, LayerClip, MotionTrack, OpacityLayer, RoundedShape,
+    Scene, SceneNodeId, SceneOp, SceneOwner, SceneWriter, Spring, SpringTrack, SurfaceKey,
+    TrackTime, TransformLayer, TransformTrack,
 };
 use flui_painting::paint::{BlendMode, Clip, FilterLength, ImageFilter, Paint, TileMode};
 use flui_painting::{Canvas, styling::Color};
@@ -409,44 +412,149 @@ fn a_tick_of_glass_draws_what_a_full_frame_does() {
     }
 }
 
+/// `card` with its sides `insets` inside it, from the top clockwise, and corners of `radii`, from the
+/// top left clockwise, each a pair of where the motion starts and where it rests.
+fn cut(card: Rect, insets: [(f64, f64); 4], radii: [(f64, f64); 4]) -> ClipTrack {
+    let [top, right, bottom, left] = insets.map(|(from, to)| curve(from, to));
+    let insets = Edges::new(top, right, bottom, left);
+    let [tl, tr, br, bl] = radii.map(|(from, to)| curve(from, to));
+    let radii = Corners::new(tl, tr, br, bl);
+    ClipTrack::new(card, ClipMotion::new(insets, radii))
+}
+
+/// Ticks `clip` under `map` to rest, cut by arcs and by a superellipse.
+fn tick_a_clip(places: usize, map: Matrix4, card: Rect, clip: &ClipTrack) {
+    let clip = LayerClip::from(clip.clone());
+    tick_clips(places, map, card, &[clip], Clip::AntiAlias);
+}
+
+/// Ticks `clips`, one inside the other, under `map` to rest, all cut by arcs and then all by a
+/// superellipse, their edges drawn as `behavior` says. They hold a sheet and a translucent group of
+/// two that overlap.
+fn tick_clips(places: usize, map: Matrix4, card: Rect, clips: &[LayerClip<RRect>], behavior: Clip) {
+    for arcs in [true, false] {
+        tick_to_rest(places, |content, writer| {
+            let above = Effect::from(TransformLayer::at_rest(map));
+            content.push_effect(above, RenderId::new(1), 0);
+            for (at, clip) in clips.iter().enumerate() {
+                let clip = if arcs {
+                    Effect::from(ClipRRectLayer::new(clip.clone(), behavior))
+                } else if let Some(track) = clip.track() {
+                    Effect::from(ClipSuperellipseLayer::new(track.clone(), behavior))
+                } else {
+                    let shape = RSuperellipse::like(clip.at_rest());
+                    Effect::from(ClipSuperellipseLayer::new(shape, behavior))
+                };
+                content.push_effect(clip, RenderId::new(20 + at), 0);
+            }
+            content.chunk(fill(11, writer, card.inflate(5.0, 5.0), Color::WHITE));
+            content.push_effect(Effect::from(OpacityLayer::new(0.6)), RenderId::new(30), 0);
+            let (left, right) = (
+                card.inflate(-3.0, -6.0),
+                card.translate_offset(Offset::new(30.0, 9.0)),
+            );
+            content.chunk(fill(31, writer, left, Color::RED));
+            content.chunk(fill(32, writer, right, Color::BLUE));
+            content.pop_effect();
+            for _ in clips {
+                content.pop_effect();
+            }
+            content.pop_effect();
+        });
+    }
+}
+
+/// A turn over a scale that draws one axis out.
+fn turned() -> Matrix4 {
+    Matrix4::translation(500.0, 500.0, 0.0)
+        * Matrix4::rotation_z(0.4)
+        * Matrix4::scaling(3.0, 1.0, 1.0)
+}
+
 /// Corners of a page that close, and corners that open, by arcs and by a superellipse: a tick draws
 /// the four corners again and nothing between them. So does the whole of a small card whose corners
 /// come under a pixel, and of one a map stretches as it turns, where the renderer changes how it
 /// cuts the clip on the way and every edge with it.
 ///
 /// Red-check: read the shape at rest where the dispatcher enters the layer, and nothing moves; take
-/// the smaller radius in `CornerTrack::between`, and the corner of the earlier tick stays; damage the
+/// the smaller radius in `difference`, and the corner of the earlier tick stays; damage the
 /// corners whatever the map, and the sides of the turned card stay.
 #[test]
 fn a_tick_of_corners_draws_what_a_full_frame_does() {
     let page = Rect::from_xywh(10.0, 10.0, 980.0, 980.0);
     let small = Rect::from_xywh(300.0, 200.0, 20.0, 20.0);
-    let turned = Matrix4::translation(500.0, 500.0, 0.0)
-        * Matrix4::rotation_z(0.4)
-        * Matrix4::scaling(3.0, 1.0, 1.0);
     // So wide that its corners alone would be a pass each.
     let wide = Rect::from_xywh(-100.2, -220.3, 200.0, 440.0);
-    for (map, card, (from, to), places) in [
+    for (map, card, radius, places) in [
         (Matrix4::IDENTITY, page, (120.0, 8.0), 4),
         (Matrix4::IDENTITY, page, (4.0, 90.0), 4),
         (Matrix4::IDENTITY, small, (4.0, 0.0), 1),
-        (turned, wide, (4.0, 0.5), 1),
+        (turned(), wide, (4.0, 0.5), 1),
     ] {
-        for arcs in [true, false] {
-            tick_to_rest(places, |content, writer| {
-                let above = Effect::from(TransformLayer::at_rest(map));
-                content.push_effect(above, RenderId::new(1), 0);
-                let corners = CornerTrack::new(card, curve(from, to));
-                let clip = if arcs {
-                    Effect::from(ClipRRectLayer::new(corners, Clip::AntiAlias))
-                } else {
-                    Effect::from(ClipSuperellipseLayer::new(corners, Clip::AntiAlias))
-                };
-                content.push_effect(clip, RenderId::new(2), 0);
-                content.chunk(fill(11, writer, card.inflate(5.0, 5.0), Color::WHITE));
-                content.pop_effect();
-                content.pop_effect();
-            });
-        }
+        tick_a_clip(places, map, card, &cut(card, [(0.0, 0.0); 4], [radius; 4]));
+    }
+}
+
+/// Sides of a page that move in on every side, whose strips meet at the corners and are drawn as
+/// four; a row that opens downwards; a square box under a map that turns it; one that comes out of
+/// nothing. Their edges stand between the pixels.
+///
+/// Red-check: leave the radius out of the depth of a strip in `difference`, and an arc of an earlier
+/// tick stays; let `beside` take a pixel more, and a line of the page stays between two strips.
+#[test]
+fn a_tick_of_sides_draws_what_a_full_frame_does() {
+    let page = Rect::from_xywh(10.3, 10.6, 980.2, 979.7);
+    let still = (0.0, 0.0);
+    let closes = [(0.0, 40.0), (0.0, 70.0), (0.0, 25.0), (0.0, 90.0)];
+    let opens = [still, still, (800.0, 300.0), still];
+    let appears = [(300.0, 300.0), still, (680.0, 300.0), still];
+    for (radius, places, insets) in [
+        ((24.0, 24.0), 4, closes),
+        ((60.0, 10.0), 4, closes),
+        ((0.0, 0.0), 4, closes),
+        ((24.0, 24.0), 1, opens),
+        ((0.0, 0.0), 1, appears),
+    ] {
+        let clip = cut(page, insets, [radius; 4]);
+        tick_a_clip(places, Matrix4::IDENTITY, page, &clip);
+    }
+    let card = Rect::from_xywh(-60.2, -90.3, 120.0, 180.0);
+    let clip = cut(card, [(0.0, 30.0), still, still, (20.0, 0.0)], [still; 4]);
+    tick_a_clip(1, turned(), card, &clip);
+}
+
+/// Sides that move with corners of four radii, by a hard edge, through a layer and on a screen of a
+/// fractional scale, where a side goes over the line between two pixels as it moves; a row that closes
+/// to a pill, whose corners fill the side that is left; and a row that opens into a card of its own
+/// shape, above it and below it.
+///
+/// Red-check: let radii that fill a side pass `cut_alike`, and the upper corners of the pill stay
+/// from the tick before; leave `hold_clip_links` out, and those of the card stay as a mask cut them.
+#[test]
+fn a_tick_of_sides_holds_the_corners_that_stand() {
+    let page = Rect::from_xywh(10.3, 10.6, 780.2, 779.7);
+    let scaled = Matrix4::scaling(1.25, 1.25, 1.0);
+    let still = (0.0, 0.0);
+    let differ = [(0.0, 0.0), (12.0, 12.0), (30.0, 30.0), (55.0, 20.0)];
+    let opens = [still, still, (500.0, 0.0), still];
+    for behavior in [
+        Clip::AntiAlias,
+        Clip::HardEdge,
+        Clip::AntiAliasWithSaveLayer,
+    ] {
+        let sides = [(0.0, 31.0), still, (400.0, 370.0), (0.0, 17.0)];
+        let clip = LayerClip::from(cut(page, sides, differ));
+        tick_clips(3, scaled, page, &[clip], behavior);
+    }
+
+    let row = Rect::from_xywh(10.0, 10.0, 600.0, 140.0);
+    let closes = [still, still, (0.0, 39.55), still];
+    let pill = LayerClip::from(cut(row, closes, [(50.2, 50.2); 4]));
+    tick_clips(1, Matrix4::IDENTITY, row, &[pill], Clip::AntiAlias);
+
+    let opens = LayerClip::from(cut(page, opens, [(16.0, 16.0); 4]));
+    let card = LayerClip::from(opens.at_rest());
+    for clips in [[card.clone(), opens.clone()], [opens, card]] {
+        tick_clips(1, Matrix4::IDENTITY, page, &clips, Clip::AntiAlias);
     }
 }

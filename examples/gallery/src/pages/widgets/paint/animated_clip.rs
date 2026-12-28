@@ -1,3 +1,4 @@
+use flui::geometry::{Corners, EdgeInsets};
 use flui::prelude::*;
 
 use crate::page::{Page, Story};
@@ -31,15 +32,51 @@ impl ViewState<Avatar> for Round {
     }
 }
 
+/// A row that a tap opens into the whole of its card, and another closes.
+#[derive(Clone, StatefulView)]
+struct Row;
+
+struct Open(Signal<bool>);
+
+impl StatefulView for Row {
+    type State = Open;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        Open(ctx.signal(false))
+    }
+}
+
+impl ViewState<Row> for Open {
+    fn build(&self, _view: &Row, ctx: &dyn BuildContext) -> impl IntoView {
+        let open = self.0;
+        let (hidden, below) = if open.get(ctx) {
+            (0.0, 24.0)
+        } else {
+            (112.0, 8.0)
+        };
+        let clip = AnimatedClipRRect::new(8.0)
+            .radii(Corners::new(8.0, 8.0, below, below))
+            .inset(EdgeInsets::new(0.0, 0.0, hidden, 0.0))
+            .child(stage::tile(Color::rgb(45, 125, 210), 240.0, 160.0));
+        GestureDetector::new()
+            .on_tap(move |ctx| open.update(ctx, |open| *open = !*open))
+            .child(clip)
+    }
+}
+
 pub(super) const PAGE: Page = Page {
     slug: "animated-clip",
     title: "AnimatedClip",
-    summary: "Rounds the corners of its child, and moves to a new radius through a transition.",
+    summary: "Cuts its child to a shape in its box, and moves to a new one through a transition.",
     shows: SHOWS,
     stories: &[
         Story {
             name: "A tap turns the circle into a square, and another back",
             build: || stage::left(Avatar),
+        },
+        Story {
+            name: "A tap opens the row into its card, and another closes it",
+            build: || stage::left(Row),
         },
         Story {
             name: "At rest at three radii, with corners that are arcs",
