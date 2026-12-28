@@ -14,10 +14,11 @@ use super::level::RouteValue;
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterShared};
 use super::run::{PageContent, RunKey, RunPath, ShellRoute, Shown, Slot};
-use crate::navigator::maybe_pop::tell_entry_left;
+use crate::navigator::NavigatorHandle;
+use crate::navigator::maybe_pop::{PopAnswer, PopRequest, tell, tell_entry_left};
 use crate::navigator::page_stack::PageStack;
+use crate::navigator::pop_scope::{PopEntryRegistry, PopOutcome};
 use crate::navigator::route::AnyResult;
-use crate::navigator::{NavigatorHandle, RouteId};
 
 impl<R: Routable> RouterShared<R> {
     /// Whether `Branches` shows `run`.
@@ -80,20 +81,58 @@ impl<R: Routable> RouterShared<R> {
     }
 
     /// Build the `Branches` that shows `run` again when it was built from
-    /// other slots than those of now.
+    /// other slots than those of now, and the entries of the pages in a slot
+    /// that is shown or hidden by it: what they answer for themselves changed.
     pub(super) fn sync_slots(&self, run: RunKey) {
         let slots = self.slots_in(run);
-        let moved = {
+        let (turned, parts, placement) = {
             let mut runs = self.runs.borrow_mut();
             let Some(record) = runs.get_mut(&run).filter(|record| record.slots != slots) else {
                 return;
             };
-            record.slots = slots;
-            record.outlet.clone()
+            let was_shown = |slot: &Slot| {
+                let before = record.slots.iter().find(|it| it.record == slot.record);
+                before.is_some_and(|before| before.shown)
+            };
+            let turned: Vec<RunKey> = slots
+                .iter()
+                .filter(|slot| slot.shown != was_shown(slot))
+                .map(|slot| slot.run)
+                .collect();
+            record.slots.clone_from(&slots);
+            (turned, record.parts.clone(), record.outlet.clone())
         };
-        if let Some(placement) = moved {
+        for (record, part) in parts {
+            if let Some(part) = part.upgrade() {
+                let slot = slots.iter().find(|slot| slot.record == record);
+                part.set_shown(slot.is_some_and(|slot| slot.shown));
+            }
+        }
+        for slot in turned {
+            for inside in self.runs_inside(slot) {
+                if let Some(navigator) = self.outlet_of(inside) {
+                    navigator.refresh_pages();
+                }
+            }
+        }
+        if let Some(placement) = placement {
             placement.rebuild();
         }
+    }
+
+    /// `run` and the runs inside it, on the stack and parked.
+    fn runs_inside(&self, run: RunKey) -> Vec<RunKey> {
+        let (stack, parked) = (self.stack.borrow(), self.parked.borrow());
+        let mut inside = vec![run];
+        for entry in stack.iter().chain(parked.iter().flat_map(|it| &it.entries)) {
+            let deeper = entry.runs.iter().skip_while(|held| **held != run).skip(1);
+            for &held in deeper {
+                if !inside.contains(&held) {
+                    inside.push(held);
+                }
+            }
+        }
+        inside
     }
 
     /// Whether what `shown` stands for is in a slot that is not shown: parked,
@@ -136,10 +175,39 @@ impl<R: Routable> RouterShared<R> {
         self.places_slots(last).then_some(shared)
     }
 
+    /// Ask the top entry, whose slot has another [below
+    /// it](Self::depth_of_slot_below) and whose pages let it leave, to go with
+    /// the value of `request`: the scopes in the slot's shell first, then a
+    /// blocker.
+    pub(super) fn ask_slot(&self, request: &mut PopRequest) -> PopAnswer {
+        let Some((depth, top)) = self.depth_of_slot_below().zip(self.top_key()) else {
+            return PopAnswer::Stayed;
+        };
+        let scopes = self.top_scopes(depth);
+        if scopes.iter().any(PopEntryRegistry::is_hearing) {
+            return PopAnswer::Busy;
+        }
+        if scopes.iter().any(PopEntryRegistry::any_vetoes) {
+            let value = request.value.as_ref();
+            tell(&scopes, PopOutcome::Refused, value, &mut request.failure);
+            request.failure.retire(scopes);
+            return PopAnswer::Refused { left: false };
+        }
+        // A blocker may navigate.
+        if self.blocks_navigator_pop()
+            || self.top_key() != Some(top)
+            || !self.pop_slot(&mut request.value)
+        {
+            return PopAnswer::Stayed;
+        }
+        PopAnswer::Popped
+    }
+
     /// Pop the top entry, whose slot has another [below
     /// it](Self::depth_of_slot_below), with the value taken out of `result`.
-    /// The scopes of the pages in the slot hear it, as they do of a pop a
-    /// navigator makes, once the stack and the navigators are without it.
+    /// The scopes of the pages in the slot and of its shell hear it, as they do
+    /// of a pop a navigator makes, once the stack and the navigators are without
+    /// it.
     pub(super) fn pop_slot(&self, result: &mut Option<AnyResult>) -> bool {
         // Told also when a callback, or the value's `Drop`, panics.
         let _told = self.announce_on_exit();
@@ -150,7 +218,7 @@ impl<R: Routable> RouterShared<R> {
             return false;
         };
         // Read while the entry stands: what it leaves behind forgets them.
-        let pages = self.top_pages(depth);
+        let scopes = self.top_scopes(depth);
         let awaited = self.claim(top.key);
         let mut failure = FirstPanic::new();
         let left = self.take_top();
@@ -159,21 +227,34 @@ impl<R: Routable> RouterShared<R> {
         }
         failure.retire(left);
         failure.retire(top);
-        tell_entry_left(shell, &pages, awaited, result.take(), &mut failure);
+        tell_entry_left(shell, scopes, awaited, result.take(), &mut failure);
         failure.resume();
         true
     }
 
-    /// The pages that show the top entry inside its `depth` outermost runs,
-    /// innermost first.
-    fn top_pages(&self, depth: usize) -> Vec<(NavigatorHandle, RouteId)> {
-        let page_of = |inner: NavigatorHandle| {
+    /// The scopes that hear a pop of the top entry inside its `depth` outermost
+    /// runs, innermost first: those of its pages, and those in the shell of the
+    /// slot it leaves with.
+    fn top_scopes(&self, depth: usize) -> Vec<PopEntryRegistry> {
+        let scopes_of = |inner: NavigatorHandle| {
             let page = inner.current().filter(|page| self.owns(*page))?;
-            Some((inner, page))
+            inner.route_scopes(page)
         };
-        self.placements_inside(depth)
-            .into_iter()
-            .filter_map(page_of)
+        let pages = self.placements_inside(depth).into_iter();
+        pages
+            .filter_map(scopes_of)
+            .chain(self.top_shell_scopes(depth))
             .collect()
+    }
+
+    /// The scopes in the shell of the top entry's slot, inside its `depth`
+    /// outermost runs.
+    fn top_shell_scopes(&self, depth: usize) -> Option<PopEntryRegistry> {
+        let top = self.top_entry()?;
+        let (within, run) = (top.runs.get(depth.checked_sub(1)?)?, top.runs.get(depth)?);
+        let runs = self.runs.borrow();
+        let slot = &runs.get(run)?.id;
+        let (_, part) = runs.get(within)?.parts.iter().find(|(of, _)| of == slot)?;
+        Some(part.upgrade()?.registry().clone())
     }
 }

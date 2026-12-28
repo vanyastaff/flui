@@ -32,6 +32,7 @@ use super::router::{RouterEntry, RouterScope};
 use super::stack_core::StackCore;
 use crate::navigator::lifecycle::Terminal;
 use crate::navigator::page_stack::PagesOf;
+use crate::navigator::pop_scope::PartScopes;
 use crate::navigator::{NavigatorHandle, NavigatorObserver, RouteTransitionsBuilder};
 
 /// The identity of one entry of a Router's stack: never a route value, so
@@ -146,6 +147,9 @@ pub(super) struct RunRecord {
     pub(super) awaiting: Option<Rc<RunScopeData>>,
     /// The slots the run's `Branches` was last built from, or is about to be.
     pub(super) slots: Vec<Slot>,
+    /// The scopes in the shell of each slot its `Branches` mounts, whose page is
+    /// the one around the `Branches`.
+    pub(super) parts: Vec<(RecordId, Weak<PartScopes>)>,
     pub(super) id: RecordId,
 }
 
@@ -159,6 +163,7 @@ impl RunRecord {
             follows: Follows::InStep,
             awaiting: None,
             slots: Vec::new(),
+            parts: Vec::new(),
             id: RecordId(Rc::new(())),
         }
     }
@@ -480,6 +485,10 @@ pub(super) trait RunLevel<C: Routable>: StackCore<C> {
 
     /// The shell of `run`, a run inside this one that `Branches` mounts.
     fn slot_content(&self, run: RunKey) -> Option<PageContent>;
+
+    /// Ask and tell the scopes of `parts`, the shells `Branches` mounts, with
+    /// the edits of their entries.
+    fn keep_parts(&self, parts: Vec<(RecordId, Weak<PartScopes>)>);
 }
 
 /// The run `run` of the `#[nest]` variant of `P` whose marker is `M`, `host`
@@ -694,6 +703,12 @@ impl<P: Nest<M>, M: 'static> RunLevel<P::Child> for NestLevel<P, M> {
 
     fn slot_content(&self, run: RunKey) -> Option<PageContent> {
         self.host.router().upgrade()?.slot_content(self.run, run)
+    }
+
+    fn keep_parts(&self, parts: Vec<(RecordId, Weak<PartScopes>)>) {
+        if let Some(router) = self.host.router().upgrade() {
+            router.keep_parts(self.run, parts);
+        }
     }
 }
 

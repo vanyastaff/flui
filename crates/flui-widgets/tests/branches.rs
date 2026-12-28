@@ -10,7 +10,7 @@
 //! with the shell, are asked about again as they come back and by a `recheck`,
 //! and are out of reach of their handles until then.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
@@ -21,13 +21,17 @@ use std::str::FromStr;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
+use flui_foundation::geometry::Offset;
 use flui_foundation::{Listenable, ValueListenable, ValueNotifier};
+use flui_interaction::events::{PointerKind, make_down_event, make_up_event};
+use flui_platform::PlatformInput;
 use flui_testing::host::{HeadlessHost, HeadlessWindow, HeadlessWindowId};
 use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    BlockerDecision, Branches, Guard, MaybePopped, NavigationBlocker, Nested, Outlet, PageHandle,
-    PopOutcome, PopScope, PopupRoute, Recheck, Restore, RouteResult, RouterError, SizedBox,
+    BlockerDecision, Branches, Guard, Listener, MaybePopped, NavigationBlocker, Nested, Outlet,
+    PageError, PageHandle, PopOutcome, PopScope, PopupRoute, Recheck, Restore, RouteResult,
+    RouterError, SizedBox, TickerMode,
 };
 
 #[path = "branches/kept.rs"]
@@ -159,10 +163,21 @@ struct Seen {
     fails: Cell<bool>,
     /// Whether it sends those to `/about` instead.
     redirects: Cell<bool>,
-    /// The pages that refuse to leave, by the name they are built under.
+    /// The pages that refuse to leave, by the name they are built under, and the
+    /// shells that do, by their branch.
     vetoes: RefCell<Vec<&'static str>>,
     /// What the scope of each page heard of its pops.
     told: RefCell<Vec<(String, PopOutcome, Option<u32>)>>,
+    /// What the scope in the shell of each branch heard.
+    shells_told: RefCell<Vec<(String, PopOutcome, Option<u32>)>>,
+    /// What each page answered for itself as it was last built.
+    answers: RefCell<BTreeMap<String, Answers>>,
+    /// The pages a pointer went down on.
+    pressed: RefCell<Vec<String>>,
+    /// How often a blocker of a page refused an edit.
+    blocked: Rc<Cell<u32>>,
+    /// Builds the tabs' shell again, with a new page function.
+    rebuild: OnceCell<Rc<ValueNotifier<u32>>>,
     /// Run by the next scope that hears its page left.
     leaves: RefCell<Option<Box<dyn FnOnce()>>>,
     /// Whether every page blocks each edit.
@@ -178,12 +193,27 @@ struct Seen {
     asked: RefCell<Vec<String>>,
 }
 
+impl Seen {
+    fn rebuild(&self) -> Rc<ValueNotifier<u32>> {
+        let rebuild = self.rebuild.get_or_init(|| Rc::new(ValueNotifier::new(0)));
+        Rc::clone(rebuild)
+    }
+}
+
 /// A page's content, whose state says while it is mounted.
 #[derive(Clone, StatefulView)]
 #[view(always_rebuild)]
 struct Mounted {
     name: String,
     seen: Rc<Seen>,
+}
+
+/// What a page reads of itself and of what is around it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Answers {
+    is_current: bool,
+    can_pop: bool,
+    ticks: bool,
 }
 
 struct MountedState {
@@ -207,8 +237,20 @@ impl StatefulView for Mounted {
 }
 
 impl ViewState<Mounted> for MountedState {
-    fn build(&self, _view: &Mounted, _ctx: &dyn BuildContext) -> impl IntoView {
-        SizedBox::new(10.0, 10.0)
+    fn build(&self, _view: &Mounted, ctx: &dyn BuildContext) -> impl IntoView {
+        let page = PageHandle::of(ctx).expect("a page of a Router");
+        let answers = Answers {
+            is_current: page.is_current(),
+            can_pop: page.can_pop(),
+            ticks: TickerMode::is_enabled(ctx),
+        };
+        let name = &self.name;
+        self.seen.answers.borrow_mut().insert(name.clone(), answers);
+        let (seen, name) = (Rc::clone(&self.seen), name.clone());
+        Listener::new()
+            .behavior(HitTestBehavior::Opaque)
+            .on_pointer_down(move |_, _| seen.pressed.borrow_mut().push(name.clone()))
+            .child(SizedBox::new(10.0, 10.0))
     }
 
     fn dispose(&mut self) {
@@ -218,8 +260,10 @@ impl ViewState<Mounted> for MountedState {
 
 fn pages(seen: &Rc<Seen>, branch: impl Into<String>) -> BoxedView {
     let branch = branch.into();
+    let vetoed = seen.vetoes.borrow().contains(&branch.as_str());
+    let (heard, told) = (branch.clone(), Rc::clone(seen));
     let seen = Rc::clone(seen);
-    Outlet::new(move |route: &PageRoute, ctx: &dyn BuildContext| {
+    let outlet = Outlet::new(move |route: &PageRoute, ctx: &dyn BuildContext| {
         let run = Router::<PageRoute>::of(ctx).expect("a run's handle");
         seen.runs.borrow_mut().insert(branch.clone(), run);
         let page = PageHandle::of(ctx).expect("a page of a Router");
@@ -231,11 +275,13 @@ fn pages(seen: &Rc<Seen>, branch: impl Into<String>) -> BoxedView {
             .push(page);
         let vetoed = seen.vetoes.borrow().contains(&name.as_str());
         let (told, blocks) = (Rc::clone(&seen), Rc::clone(&seen.blocks));
+        let blocked = Rc::clone(&seen.blocked);
         let heard = name.clone();
         let content = NavigationBlocker::<AppRoute>::new(Mounted {
             name,
             seen: Rc::clone(&seen),
         })
+        .on_blocked(move |_| blocked.set(blocked.get() + 1))
         .when_fn(move |_| {
             if blocks.get() {
                 BlockerDecision::Block
@@ -254,8 +300,14 @@ fn pages(seen: &Rc<Seen>, branch: impl Into<String>) -> BoxedView {
                 }
             })
             .boxed()
-    })
-    .boxed()
+    });
+    PopScope::<u32>::returning(outlet)
+        .can_pop(!vetoed)
+        .on_pop_invoked(move |_, pop| {
+            let heard = (heard.clone(), pop.outcome(), pop.result().copied());
+            told.shells_told.borrow_mut().push(heard);
+        })
+        .boxed()
 }
 
 /// What shows the branches of a run: `Branches`, or an `Outlet`.
@@ -332,7 +384,9 @@ impl App {
                 AppRoute::Tabs(_) => {
                     *built.outer.borrow_mut() = NavigatorHandle::maybe_of(ctx);
                     *built.shell.borrow_mut() = Some(route.to_path().to_string());
-                    tabs(&built)
+                    let seen = Rc::clone(&built);
+                    let rebuild = built.rebuild() as Rc<dyn ValueListenable<u32>>;
+                    ValueListenableBuilder::new(rebuild, move |_, _, _| tabs(&seen)).boxed()
                 }
             }
         })

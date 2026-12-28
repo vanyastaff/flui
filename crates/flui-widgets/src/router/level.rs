@@ -23,10 +23,11 @@ use super::handle::RouterError;
 use super::recheck::Recheck;
 use super::routable::Routable;
 use super::router::{Editing, RouterRetiredValues, RouterShared};
-use super::run::{EntryKey, PageContent, RunKey, RunPlacement, RunRecord, Slot};
+use super::run::{EntryKey, PageContent, RecordId, RunKey, RunPlacement, RunRecord, Slot};
 use super::stack_core::StackCore;
 use crate::navigator::awaited_result::AwaitedResult;
 use crate::navigator::page_stack::PageStack;
+use crate::navigator::pop_scope::PartScopes;
 use crate::navigator::route::AnyResult;
 use crate::navigator::{NavigatorObserver, PageHandle};
 
@@ -149,6 +150,9 @@ pub(super) trait RunRouter {
 
     /// See [`RouterShared::slot_content`].
     fn slot_content(&self, within: RunKey, run: RunKey) -> Option<PageContent>;
+
+    /// Keep the scopes of the shells the `Branches` that shows `run` mounts.
+    fn keep_parts(&self, run: RunKey, parts: Vec<(RecordId, Weak<PartScopes>)>);
 
     /// See [`RouterShared::release_placement`].
     fn release_placement(&self, placement: &dyn RunPlacement);
@@ -308,6 +312,12 @@ impl<R: Routable> RunRouter for RouterShared<R> {
 
     fn slot_content(&self, within: RunKey, run: RunKey) -> Option<PageContent> {
         Self::slot_content(self, within, run)
+    }
+
+    fn keep_parts(&self, run: RunKey, parts: Vec<(RecordId, Weak<PartScopes>)>) {
+        if let Some(record) = self.runs.borrow_mut().get_mut(&run) {
+            record.parts = parts;
+        }
     }
 
     fn release_placement(&self, placement: &dyn RunPlacement) {

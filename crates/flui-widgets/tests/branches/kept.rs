@@ -204,7 +204,8 @@ fn a_page_of_an_upper_shell_may_refuse_a_back() {
     assert_eq!(app.stack().len(), 3, "by staying");
 }
 
-/// The pages a `recheck` takes out of a branch that is not shown unmount.
+/// The pages a `recheck` takes out of a branch that is not shown unmount, and
+/// no blocker of the page shown is asked.
 #[test]
 fn a_recheck_takes_the_pages_of_a_parked_branch() {
     let mut app = App::keeping(&[]);
@@ -212,8 +213,11 @@ fn a_recheck_takes_the_pages_of_a_parked_branch() {
     let below = app.mount("feed/");
     app.go("/search");
     app.seen.refuses.borrow_mut().push("/item/1");
+    app.seen.blocks.set(true);
     assert_eq!(app.router().recheck(), Ok(Recheck::Cut));
     app.settle();
+    assert_eq!(app.seen.blocked.get(), 0);
+    app.seen.blocks.set(false);
     assert_eq!(app.mount("feed/item/1"), None);
     assert_eq!(app.mount("feed/"), below);
     app.go("/");
@@ -472,4 +476,174 @@ fn branches_moved_under_another_run_leave_their_pages() {
     rebuild.notify();
     settle();
     assert_eq!(*seen.mounted.borrow(), BTreeMap::new());
+}
+
+/// The scopes in a branch's shell are asked and told as those of a shell with a
+/// page of its own: with the branch they stand in.
+#[test]
+fn a_scope_of_a_shell_answers_for_its_own_branch() {
+    for keeps in [false, true] {
+        let _keeping = Keeping::set(keeps);
+        let mut app = App::open(&["/about"]);
+        app.seen.vetoes.borrow_mut().push("feed");
+        app.push("/");
+        assert!(app.back(), "{keeps}: handled");
+        assert_eq!(app.stack(), ["/about", "/"], "{keeps}: refused");
+        app.push("/search");
+        app.seen.shells_told.take();
+        assert!(app.back(), "{keeps}");
+        assert_eq!(app.stack(), ["/about"], "{keeps}: feed is out of sight");
+        let told = app.seen.shells_told.take();
+        let left = [("search".to_owned(), PopOutcome::Popped, None)];
+        assert_eq!(told, left, "{keeps}");
+
+        let mut app = App::open(&["/user/7"]);
+        app.seen.vetoes.borrow_mut().push("user/3");
+        let waits = app.push_for_result("/user/3");
+        assert!(app.back(), "{keeps}: handled");
+        assert_eq!(app.stack(), ["/user/7", "/user/3"], "{keeps}: refused");
+        let asked = app.page("user/3/").maybe_pop_with(5_u32);
+        assert!(matches!(asked, Ok(MaybePopped::Refused(_))), "{keeps}");
+        let refused = |value| ("user/3".to_owned(), PopOutcome::Refused, value);
+        let told = app.seen.shells_told.take();
+        assert_eq!(told, [refused(None), refused(Some(5))], "{keeps}");
+        assert_eq!(app.router().pop_with(4_u32), Ok(true), "{keeps}");
+        app.settle();
+        let told = app.seen.shells_told.take();
+        let left = [("user/3".to_owned(), PopOutcome::Popped, Some(4))];
+        assert_eq!(told, left, "{keeps}");
+        assert_eq!(resolved(waits), Poll::Ready(Some(4)), "{keeps}");
+        assert_eq!(app.stack(), ["/user/7"], "{keeps}");
+    }
+}
+
+/// Two edits before a build: the second is asked of the shell the first one
+/// showed, and of no other.
+#[test]
+fn a_back_right_after_a_switch_asks_the_branch_now_shown() {
+    let mut app = App::keeping(&["/about"]);
+    app.push("/search");
+    app.seen.vetoes.borrow_mut().push("feed");
+    app.push("/");
+    app.router().push(at("/search")).expect("an edit");
+    assert!(app.back());
+    assert_eq!(app.stack(), ["/about"], "the veto left with its branch");
+}
+
+/// A page kept in a branch out of sight leaves by its own handle for good, with
+/// the value it leaves with.
+#[test]
+fn a_page_out_of_sight_dismisses_itself() {
+    // Under an `Outlet`, or on the stack under another page, as well.
+    for keeps in [false, true] {
+        let _keeping = Keeping::set(keeps);
+        let mut app = App::open(&[]);
+        let waits = app.push_for_result("/item/1");
+        app.push("/item/2");
+        assert_eq!(app.page("feed/item/1").dismiss_with(9_u32), Ok(true));
+        app.settle();
+        assert_eq!(resolved(waits), Poll::Ready(Some(9)), "{keeps}");
+        assert_eq!(app.stack(), ["/", "/item/2"], "{keeps}");
+    }
+
+    let mut app = App::keeping(&[]);
+    let waits = app.push_for_result("/item/1");
+    app.go("/search");
+    let page = app.page("feed/item/1");
+    let refused = page.dismiss_with("text");
+    assert!(matches!(refused, Err(PageError::ResultType { .. })));
+    assert_eq!(page.dismiss_with(9_u32), Ok(true));
+    app.settle();
+    assert_eq!(resolved(waits), Poll::Ready(Some(9)));
+    assert_eq!(app.mount("feed/item/1"), None);
+    assert_eq!(app.all(), ["/search", "/"]);
+    assert_eq!(app.page("feed/").dismiss(), Ok(false), "a branch keeps one");
+    app.go("/");
+    assert_eq!(app.stack(), ["/"]);
+    assert_eq!(app.current(), ["feed/"]);
+}
+
+/// The bottom page of a branch that leaves from under another gives its shell
+/// the next one's value.
+#[test]
+fn a_shell_is_built_again_from_the_page_that_becomes_its_first() {
+    let mut app = App::keeping(&[]);
+    app.push("/item/1");
+    app.shells();
+    assert_eq!(app.page("feed/").dismiss(), Ok(true));
+    app.settle();
+    assert_eq!(app.stack(), ["/item/1"]);
+    assert_eq!(app.shells(), ["/item/1"]);
+}
+
+/// What a page reads of itself is that of the branch it is in, also when it
+/// was built out of sight.
+#[test]
+fn a_page_that_comes_into_sight_reads_its_answers_again() {
+    let mut app = App::keeping(&["/about", "/user/7", "/user/3"]);
+    let answers = |app: &App, name: &str| app.seen.answers.borrow()[name];
+    let shown = Answers {
+        is_current: true,
+        can_pop: true,
+        ticks: true,
+    };
+    let hidden = Answers {
+        is_current: false,
+        ticks: false,
+        ..shown
+    };
+    assert_eq!(answers(&app, "user/3/"), shown);
+    assert_eq!(answers(&app, "user/7/"), hidden);
+    assert!(app.back());
+    assert_eq!(answers(&app, "user/7/"), shown);
+    app.push("/search");
+    assert_eq!(answers(&app, "user/7/"), hidden);
+    assert!(
+        app.page("user/7/").can_pop(),
+        "over the page below the tabs"
+    );
+
+    let mut app = App::keeping(&[]);
+    app.push("/item/1");
+    app.go("/search");
+    assert!(app.page("feed/item/1").can_pop());
+    assert!(!app.page("feed/").can_pop());
+
+    // The shop's sections are branches inside a branch.
+    app.go("/shop/item/1");
+    app.go("/shop/sale");
+    app.go("/search");
+    assert!(app.page("new/item/1").can_pop());
+    assert!(!app.page("sale/").can_pop());
+}
+
+/// A pointer reaches the page of the branch shown, of the pages that lie at
+/// one place.
+#[test]
+fn a_pointer_reaches_the_branch_shown_alone() {
+    let mut app = App::keeping(&[]);
+    app.go("/search");
+    for (location, name) in [("/", "feed/"), ("/search", "search/")] {
+        app.go(location);
+        let at = Offset::new(5.0, 5.0);
+        let down = make_down_event(at, PointerKind::Touch).expect("a position");
+        let up = make_up_event(at, PointerKind::Touch).expect("a position");
+        app.host.dispatch(PlatformInput::Pointer(down));
+        app.host.dispatch(PlatformInput::Pointer(up));
+        assert_eq!(app.seen.pressed.take(), [name]);
+    }
+}
+
+/// A new page function builds the shell shown, and each other one when its
+/// branch comes back.
+#[test]
+fn branches_take_a_new_page_function_to_their_shells() {
+    let mut app = App::keeping(&[]);
+    app.go("/search");
+    app.shells();
+    app.seen.rebuild().notify();
+    app.settle();
+    assert_eq!(app.shells(), ["/search"]);
+    app.go("/");
+    assert_eq!(app.shells(), ["/"]);
 }

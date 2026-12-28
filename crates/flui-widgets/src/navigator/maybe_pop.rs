@@ -5,10 +5,9 @@
 use flui_foundation::panic::{CaughtPanic, FirstPanic};
 
 use super::awaited_result::{AwaitedResult, LeavingResult};
-use super::modal_route::ModalHandle;
-use super::navigator::{NavigatorHandle, complete};
+use super::navigator::complete;
 use super::page_stack::OfEntry;
-use super::pop_scope::PopOutcome;
+use super::pop_scope::{PopEntryRegistry, PopOutcome};
 use super::result::ResultType;
 use super::route::{AnyResult, RouteId};
 
@@ -145,21 +144,20 @@ impl PopRequest {
 /// Tell `outcome` to the scopes of `pages`, in order, with the value lent.
 /// Each runs though an earlier one panicked: `failure` holds the first panic.
 /// A pop one of them made of a page here is told once all have returned.
-pub(super) fn tell(
-    pages: &[ModalHandle],
+pub(crate) fn tell(
+    pages: &[PopEntryRegistry],
     outcome: PopOutcome,
     value: Option<&AnyResult>,
     failure: &mut FirstPanic,
 ) {
     {
-        let _hearing: Vec<_> = pages.iter().map(|page| page.scopes().hear()).collect();
+        let _hearing: Vec<_> = pages.iter().map(PopEntryRegistry::hear).collect();
         for page in pages {
-            page.scopes()
-                .notify_pop_invoked(outcome, value.map(AnyResult::as_any), failure);
+            page.notify_pop_invoked(outcome, value.map(AnyResult::as_any), failure);
         }
     }
     for page in pages {
-        while let Some(owed) = page.scopes().take_owed() {
+        while let Some(owed) = page.take_owed() {
             owed(failure);
         }
     }
@@ -170,18 +168,18 @@ pub(super) fn tell(
 /// one of them popped it from its own callback: then they hear it, and the
 /// result completes, after that callback's delivery ends.
 pub(super) fn tell_left(
-    pages: Vec<ModalHandle>,
+    pages: Vec<PopEntryRegistry>,
     left: LeavingResult,
     operation: &'static str,
     failure: &mut FirstPanic,
 ) -> Option<LeavingResult> {
-    let Some(busy) = pages.iter().find(|page| page.scopes().is_hearing()) else {
+    let Some(busy) = pages.iter().find(|page| page.is_hearing()) else {
         tell(&pages, PopOutcome::Popped, left.value.as_ref(), failure);
         failure.retire(pages);
         return Some(left);
     };
     let busy = busy.clone();
-    busy.scopes().owe(Box::new(move |failure| {
+    busy.owe(Box::new(move |failure| {
         if let Some(left) = tell_left(pages, left, operation, failure) {
             complete(operation, left, failure);
         }
@@ -195,7 +193,7 @@ pub(super) fn tell_left(
 /// next build.
 pub(crate) fn tell_entry_left(
     route: RouteId,
-    pages: &[(NavigatorHandle, RouteId)],
+    pages: Vec<PopEntryRegistry>,
     awaited: Option<Box<dyn AwaitedResult>>,
     value: Option<AnyResult>,
     failure: &mut FirstPanic,
@@ -206,10 +204,6 @@ pub(crate) fn tell_entry_left(
         awaited,
         value,
     };
-    let pages = pages
-        .iter()
-        .filter_map(|(navigator, page)| navigator.route_modal(*page))
-        .collect();
     if let Some(left) = tell_left(pages, left, "pop", failure) {
         complete("pop", left, failure);
     }

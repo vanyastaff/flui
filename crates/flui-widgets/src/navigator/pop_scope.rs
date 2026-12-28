@@ -17,7 +17,7 @@
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use flui_foundation::CreationSite;
 use flui_foundation::panic::FirstPanic;
@@ -102,7 +102,28 @@ struct PopEntry {
 #[derive(Clone, Default)]
 pub(crate) struct PopEntryRegistry {
     entries: Rc<super::lifecycle::TerminalVec<Rc<PopEntry>>>,
+    /// The parts of the page that are mounted beside one another.
+    parts: Rc<RefCell<Vec<Weak<PartScopes>>>>,
     hearing: Rc<Hearing>,
+}
+
+/// The scopes in one part of a page that shows one of several and keeps the
+/// others mounted: a shell in a Router's `Branches`. They are asked and told
+/// with the page's while their part is shown.
+pub(crate) struct PartScopes {
+    registry: PopEntryRegistry,
+    shown: Cell<bool>,
+}
+
+impl PartScopes {
+    /// The registry the scopes in the part find.
+    pub(crate) fn registry(&self) -> &PopEntryRegistry {
+        &self.registry
+    }
+
+    pub(crate) fn set_shown(&self, shown: bool) {
+        self.shown.set(shown);
+    }
 }
 
 /// Whether the scopes of a route are hearing of a pop, and what they hear once
@@ -131,6 +152,30 @@ impl PopEntryRegistry {
         Self::default()
     }
 
+    /// The scopes of a new part of the page, shown until told otherwise. The
+    /// page holds them while the caller does, and hears one pop at a time with
+    /// them.
+    pub(crate) fn part(&self) -> Rc<PartScopes> {
+        let part = Rc::new(PartScopes {
+            registry: Self {
+                hearing: Rc::clone(&self.hearing),
+                ..Self::default()
+            },
+            shown: Cell::new(true),
+        });
+        let mut parts = self.parts.borrow_mut();
+        parts.retain(|part| part.strong_count() > 0);
+        parts.push(Rc::downgrade(&part));
+        part
+    }
+
+    /// The parts shown now.
+    fn shown_parts(&self) -> Vec<Rc<PartScopes>> {
+        let parts = self.parts.borrow();
+        let parts = parts.iter().filter_map(Weak::upgrade);
+        parts.filter(|part| part.shown.get()).collect()
+    }
+
     fn register(&self, entry: Rc<PopEntry>) {
         self.entries.borrow_mut().push(entry);
     }
@@ -149,7 +194,7 @@ impl PopEntryRegistry {
     }
 
     /// Whether the scopes are hearing of a pop.
-    pub(super) fn is_hearing(&self) -> bool {
+    pub(crate) fn is_hearing(&self) -> bool {
         self.hearing.now.get()
     }
 
@@ -163,16 +208,22 @@ impl PopEntryRegistry {
         self.hearing.owed.borrow_mut().pop_front()
     }
 
-    /// The veto half of a pop: any entry with `can_pop = false`.
+    /// The veto half of a pop: any entry with `can_pop = false`, in the page or
+    /// in a part of it that is shown.
     pub(crate) fn any_vetoes(&self) -> bool {
         self.entries
             .borrow_mut()
             .iter()
             .any(|entry| !entry.can_pop.get())
+            || self
+                .shown_parts()
+                .iter()
+                .any(|part| part.registry.any_vetoes())
     }
 
-    /// Tell a pop attempt's outcome to every registered scope. Each runs though
-    /// an earlier one panicked: `failure` holds the first panic.
+    /// Tell a pop attempt's outcome to every registered scope, those of the
+    /// parts shown first. Each runs though an earlier one panicked: `failure`
+    /// holds the first panic.
     pub(crate) fn notify_pop_invoked(
         &self,
         outcome: PopOutcome,
@@ -181,6 +232,11 @@ impl PopEntryRegistry {
     ) {
         // Clone out so a callback may mount/unmount scopes without a second borrow.
         let entries = self.entries.borrow().clone();
+        let parts = self.shown_parts();
+        for part in &parts {
+            part.registry.notify_pop_invoked(outcome, result, failure);
+        }
+        failure.retire(parts);
         for entry in &entries {
             let callback = entry.on_pop_invoked.borrow().clone();
             if let Some(callback) = callback {
@@ -196,6 +252,7 @@ impl std::fmt::Debug for PopEntryRegistry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PopEntryRegistry")
             .field("entries", &self.entries.borrow().len())
+            .field("parts", &self.parts.borrow().len())
             .field("hearing", &self.is_hearing())
             .finish()
     }
@@ -232,6 +289,11 @@ impl PopEntryScope {
             registry: crate::navigator::lifecycle::Terminal::new(registry),
             child: crate::navigator::lifecycle::Terminal::new(BoxedView::new(child.into_view())),
         }
+    }
+
+    /// The registry of the enclosing page, or of the part of it.
+    pub(crate) fn registry(&self) -> PopEntryRegistry {
+        self.registry.clone()
     }
 }
 
@@ -443,7 +505,7 @@ impl<T: 'static> ViewState<PopScope<T>> for PopScopeState<T> {
     /// inert.
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
         self.install_callback();
-        if let Some(registry) = ctx.get::<PopEntryScope, _>(|scope| scope.registry.clone()) {
+        if let Some(registry) = ctx.get::<PopEntryScope, _>(PopEntryScope::registry) {
             registry.register(Rc::clone(&self.entry));
             self.registry = Some(registry);
             Self::report_type(ctx);

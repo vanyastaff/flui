@@ -862,7 +862,7 @@ impl<R: Routable> RouterShared<R> {
                 // whose animation would stand still until the branch is back.
                 if key.is_some_and(|run| self.is_parked(run)) {
                     for (id, _) in current[common..].iter().rev() {
-                        navigator.remove_route(*id);
+                        navigator.take_off(*id, None);
                     }
                     continue;
                 }

@@ -1443,16 +1443,31 @@ impl<R: Routable> RouterShared<R> {
         let Some(shown) = self.pages.borrow_mut().remove(&id) else {
             return;
         };
-        let retired = {
+        let (retired, within) = {
             let mut stack = self.stack.borrow_mut();
-            let (left, kept): (Vec<RouterEntry<R>>, Vec<RouterEntry<R>>) =
-                std::mem::take(&mut *stack)
-                    .into_iter()
-                    .partition(|entry| shown.stands_for(entry));
-            *stack = kept;
-            RouterRetiredValues(left)
+            let mut parked = self.parked.borrow_mut();
+            let mut left: Vec<RouterEntry<R>> = Vec::new();
+            for entries in std::iter::once(&mut *stack)
+                .chain(parked.iter_mut().map(|branch| &mut branch.entries))
+            {
+                left.extend(entries.extract_if(.., |entry| shown.stands_for(entry)));
+            }
+            parked.retain(|branch| !branch.entries.is_empty());
+            let mut within = RunPath::new();
+            for run in left.iter().flat_map(|entry| &entry.runs) {
+                if !within.contains(run) {
+                    within.push(*run);
+                }
+            }
+            (RouterRetiredValues(left), within)
         };
         let runs = self.prune();
+        // The shell of a slot is built from its bottom entry.
+        for run in within {
+            if self.places_slots(run) {
+                self.sync_slots(run);
+            }
+        }
         drop((runs, retired));
     }
 

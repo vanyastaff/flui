@@ -21,6 +21,7 @@ use crate::Stack;
 use crate::interaction::Visibility;
 use crate::layout::SizedBox;
 use crate::navigator::lifecycle::Terminal;
+use crate::navigator::pop_scope::{PartScopes, PopEntryRegistry, PopEntryScope};
 use crate::support::retirement::RetiredValues;
 
 /// Shows the branches of a `#[nest("/prefix", branches)]` run in place of an
@@ -40,6 +41,10 @@ use crate::support::retirement::RetiredValues;
 /// It has no transitions: a branch takes the place of another at once. Where
 /// a prefix has parameters, `/user/1` and `/user/2` are two shells of one
 /// branch; the upper one is shown and a pop goes back to the lower.
+///
+/// A [`PopScope`](crate::PopScope) in the shell of a branch, outside its
+/// `Outlet`, is asked and told of the pops of that branch alone, while it is
+/// shown.
 ///
 /// It is reported as an `Outlet` is when it is mounted under no shell or under
 /// a run of another child type, and takes its place among several for one run.
@@ -188,6 +193,9 @@ struct MountedSlot {
     /// Holds the scope the shell's `Outlet` finds its run through, so the
     /// shell keeps one scope for its life.
     content: PageContent,
+    /// The scopes in the shell, asked and told with those of the page around
+    /// while it is shown.
+    scopes: Rc<PartScopes>,
     shown: bool,
     built_from: BuiltFrom,
 }
@@ -207,8 +215,9 @@ impl BuiltFrom {
 }
 
 impl<C: Routable> BranchesState<C> {
-    /// Bring the mounted shells to the slots of `level`.
-    fn follow(&self, level: &dyn RunLevel<C>) {
+    /// Bring the mounted shells to the slots of `level`, in the page whose
+    /// scopes are `around`.
+    fn follow(&self, level: &dyn RunLevel<C>, around: &PopEntryRegistry) {
         let slots = level.slots();
         let mut mounted = RetiredValues(self.mounted.take());
         let mut left = RetiredValues(Vec::new());
@@ -228,18 +237,25 @@ impl<C: Routable> BranchesState<C> {
             };
             if let Some(held) = mounted.0.iter_mut().find(|held| held.record == record) {
                 held.shown = shown;
+                held.scopes.set_shown(shown);
                 if shown {
                     held.built_from = built_from;
                 }
             } else if let Some(content) = level.slot_content(run) {
+                let scopes = around.part();
+                scopes.set_shown(shown);
                 mounted.0.push(MountedSlot {
                     record,
                     content,
+                    scopes,
                     shown,
                     built_from,
                 });
             }
         }
+        let parts = mounted.0.iter();
+        let parts = parts.map(|held| (held.record.clone(), Rc::downgrade(&held.scopes)));
+        level.keep_parts(parts.collect());
         self.mounted.replace(std::mem::take(&mut mounted.0));
         drop(left);
     }
@@ -265,9 +281,10 @@ impl<C: Routable> ViewState<Branches<C>> for BranchesState<C> {
         }
     }
 
-    fn build(&self, _view: &Branches<C>, _ctx: &dyn BuildContext) -> impl IntoView {
+    fn build(&self, _view: &Branches<C>, ctx: &dyn BuildContext) -> impl IntoView {
         if let Some(level) = self.registration.held() {
-            self.follow(&**level);
+            let around = ctx.get::<PopEntryScope, _>(PopEntryScope::registry);
+            self.follow(&**level, &around.unwrap_or_default());
         }
         let mounted = self.mounted.borrow();
         if mounted.is_empty() {
@@ -282,10 +299,13 @@ impl<C: Routable> ViewState<Branches<C>> for BranchesState<C> {
                 };
                 BranchSlot {
                     key: slot.record.key(),
-                    child: Visibility::new(shell)
-                        .visible(slot.shown)
-                        .maintain_state(true)
-                        .boxed(),
+                    child: Visibility::new(PopEntryScope::new(
+                        slot.scopes.registry().clone(),
+                        shell,
+                    ))
+                    .visible(slot.shown)
+                    .maintain_state(true)
+                    .boxed(),
                 }
                 .boxed()
             })
