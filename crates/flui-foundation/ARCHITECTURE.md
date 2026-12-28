@@ -378,6 +378,28 @@ No `RwLock` in `flui-foundation`. No primitive listed here sits inside `perform_
 
 ---
 
+### Threads that take turns in a test
+
+With the `testing` feature the types of `sync` ask `sync::turns` before each operation whether the
+calling thread belongs to an explored run (`testing::schedules`), and if so pass the turn to the
+thread the run's seed picks. Without the feature `sync::no_turns` stands in its place, whose
+functions are empty, and `sync::atomic` is `std`'s.
+
+- **Invariant:** in a run one thread executes at a time, and it gives its turn away only inside an
+  operation of `sync`. So a held lock is found by `try_lock`, and a thread that waits is known to
+  the run: when none can go on, that is the failure.
+- **Not loom or shuttle.** Both replace the types when the crate is compiled, so the explored tests
+  would be a second build of the graph below `flui-engine` and a job of their own. shuttle (0.9.12)
+  also runs its threads as coroutines of one: `std::thread::panicking` and the thread-locals, which
+  `panic` and the engine's pulse read, would answer for all of them. loom explores every order, which
+  a turn of the raster executor, some hundred operations, puts out of reach. Here the threads are the
+  operating system's and the choice is made at run time, for a switch of threads at each step: a run
+  of the executor takes about half a millisecond.
+- **Three ways to choose,** by the seed: evenly; staying with the running thread for a while; and by
+  rank with rare demotions, as in probabilistic concurrency testing. One alone missed a wake-up left
+  out of `RasterSender::drain_outcomes`: an even choice rarely lets one thread do a hundred
+  operations while another does none.
+
 ## Friction log
 
 Notification state is owner-local. A round owns its snapshot while reentrant

@@ -6,7 +6,7 @@
 //! same contract the fragment paint model relies on.
 
 use flui_foundation::geometry::{EdgeInsets, Offset, Point, RRect, Radius, Rect, Size};
-use flui_painting::{BlurSigma, BorderBand, BoxShadowSide, BoxShape};
+use flui_painting::{BlurSigma, BorderBand, BoxShadowSide, BoxShape, EdgePlacement};
 use flui_painting::{Canvas, DrawOp, styling::DecorationPaintOptions};
 use flui_painting::{
     paint::PaintStyle,
@@ -679,7 +679,7 @@ pub(crate) fn inset_shadow_paints_inside_padding_box_below_border() {
         DrawOp::BoxShadow {
             silhouette,
             offset,
-            side: BoxShadowSide::Inset { spread },
+            side: BoxShadowSide::Inset { spread, .. },
             ..
         } => {
             let padding_rrect = cmds[2].payload(*silhouette);
@@ -711,7 +711,7 @@ pub(crate) fn an_inset_silhouette_drawn_by_itself_is_fitted_to_its_sides() {
     let mut canvas = Canvas::new();
     canvas.draw_box_shadow(
         silhouette,
-        BoxShadowSide::Inset { spread: 1.0 },
+        BoxShadowSide::inset(1.0),
         Offset::ZERO,
         flui_painting::BlurSigma::ZERO,
         Color::BLACK,
@@ -1287,7 +1287,7 @@ pub(crate) fn a_circle_border_of_sides_that_differ_is_one_band() {
             EdgeInsets::new(top, right, bottom, left),
             shown(widths, [Color::RED, Color::RED, Color::RED, last]),
         );
-        band.is_on_grid = false;
+        band.edges = EdgePlacement::AsRecorded;
         assert_eq!(bands_in(rect, &decoration), [band]);
         let casts: Vec<RRect> = cast_in(rect, &decoration)
             .iter()
@@ -1730,11 +1730,18 @@ pub(crate) fn each_side_of_a_border_has_its_own_alignment() {
         widths,
         colors,
     );
-    band.is_on_grid = false;
+    band.edges = EdgePlacement::AsRecorded;
     let round = BoxDecoration::new()
         .set_shape(BoxShape::Circle)
         .set_border(Some(mixed));
     assert_eq!(bands_in(rect, &round), [band]);
+    // A gradient fills a circle whose bounds are fitted, and the band ends where it does.
+    band.edges = EdgePlacement::DeviceGrid;
+    let filled = round.set_gradient(Some(Gradient::Linear(LinearGradient::horizontal([
+        Color::RED,
+        Color::BLUE,
+    ]))));
+    assert_eq!(bands_in(rect, &filled), [band]);
 }
 
 /// The image of a rounded box is drawn within the box's own silhouette, antialiased as its fill

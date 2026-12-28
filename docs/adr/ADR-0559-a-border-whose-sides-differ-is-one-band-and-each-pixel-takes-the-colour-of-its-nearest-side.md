@@ -59,7 +59,7 @@ pub struct BorderBand {
     pub outer: RRect,
     pub widths: EdgeInsets,
     pub colors: [Color; 4], // left, top, right, bottom
-    pub is_on_grid: bool,
+    pub edges: EdgePlacement,
 }
 ```
 
@@ -70,7 +70,7 @@ pub struct BorderBand {
 - **The colour.** A point has the colour of the side in which its depth, the distance from that side
   of `outer` over the side's width, is least. A joint is therefore the line through the corner of
   the box and the corner of the hole, where browsers draw it, and a side without a width takes no point.
-- **The grid.** `is_on_grid` is false for the band about a circle, whose fill is drawn where it stands
+- **The grid.** `edges` is `AsRecorded` for the band about a circle of one colour, whose fill is drawn where it stands
   (ADR-0425 §4). The edges of any other band are fitted as a ring's.
 - **When.** `BoxDecoration` and `TableBorder` record a band where two sides of different colours meet,
   where sides of different colours stand under a radius, and for a circle's sides that differ in

@@ -22,8 +22,9 @@ pub use flui_painting::{
 };
 pub use flui_painting::{
     BlurSigma, BorderBand, BoxShadowSide, Canvas, DisplayList, DrawCommand, DrawCommandBuf,
-    DrawCommands, DrawOp, ImagePlacement, ImageRegionPlacement, LiveValue, NestedRRects,
-    PaintField, PaintRecord, PaintSource, PaintValue, Payload, PayloadId, RecordField,
+    DrawCommands, DrawOp, EdgePlacement, ImagePlacement, ImageRegionPlacement, LiveValue,
+    NestedRRects, PaintField, PaintRecord, PaintSource, PaintValue, Payload, PayloadId,
+    RecordField,
 };
 pub use flui_painting::{
     Invalidation, ShapedParagraph, TextConstraints, TextLayoutError, TextMeasurement,

@@ -3,6 +3,7 @@
 
 use flui_foundation::geometry::{EdgeInsets, RRect, Radius, Rect};
 
+use super::box_shadow::EdgePlacement;
 use crate::styling::Color;
 
 /// The band of a border whose sides differ in width or colour (ADR-0559).
@@ -29,9 +30,9 @@ pub struct BorderBand {
     pub widths: EdgeInsets,
     /// The colours of the left, the top, the right and the bottom side.
     pub colors: [Color; 4],
-    /// Whether the edges are fitted to the device grid, as those of a box are. The band about a
-    /// circle is not: its fill is drawn where it stands (ADR-0425 §4).
-    pub is_on_grid: bool,
+    /// Where a renderer puts the edges: on the device grid for a box, as recorded about a circle of one colour,
+    /// whose fill is drawn where it stands (ADR-0425 §4).
+    pub edges: EdgePlacement,
 }
 
 impl BorderBand {
@@ -42,7 +43,7 @@ impl BorderBand {
             outer,
             widths,
             colors,
-            is_on_grid: true,
+            edges: EdgePlacement::DeviceGrid,
         }
     }
 

@@ -276,7 +276,7 @@ impl DrawOp {
                 offset_finite(offset)
                     && match side {
                         BoxShadowSide::Outer => true,
-                        BoxShadowSide::Inset { spread } => spread.is_finite(),
+                        BoxShadowSide::Inset { spread, .. } => spread.is_finite(),
                     }
             }
             DrawOp::Arc {

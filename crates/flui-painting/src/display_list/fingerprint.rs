@@ -22,7 +22,7 @@ use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Ra
 use rustc_hash::FxHasher;
 
 use super::border_band::BorderBand;
-use super::box_shadow::BoxShadowSide;
+use super::box_shadow::{BoxShadowSide, EdgePlacement};
 use super::command::{DrawCommand, DrawOp};
 use super::payload::{ImageRegionPlacement, NestedRRects, StoredPayload};
 use super::{DisplayList, GlyphFill, ShapedParagraph};
@@ -666,7 +666,7 @@ impl<S: Sink> Fingerprint<S> {
                 outer,
                 widths,
                 colors,
-                is_on_grid,
+                edges,
             }) => {
                 self.rrect(outer);
                 for width in [widths.left, widths.top, widths.right, widths.bottom] {
@@ -675,7 +675,7 @@ impl<S: Sink> Fingerprint<S> {
                 for color in colors {
                     self.color(*color);
                 }
-                self.bool(*is_on_grid);
+                self.bool(*edges == EdgePlacement::DeviceGrid);
             }
             StoredPayload::ImageRegion(ImageRegionPlacement {
                 src,
@@ -1068,9 +1068,10 @@ impl<S: Sink> Fingerprint<S> {
             } => {
                 match side {
                     BoxShadowSide::Outer => self.bool(false),
-                    BoxShadowSide::Inset { spread } => {
+                    BoxShadowSide::Inset { spread, cut } => {
                         self.bool(true);
                         self.f64(*spread);
+                        self.bool(*cut == EdgePlacement::DeviceGrid);
                     }
                 }
                 self.offset(*offset);

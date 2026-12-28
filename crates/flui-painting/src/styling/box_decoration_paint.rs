@@ -19,6 +19,7 @@ use super::box_shadow_paint::{
 };
 use super::resolved_border::ResolvedSide;
 use crate::canvas::Canvas;
+use crate::display_list::EdgePlacement;
 
 /// Whether the "`border_radius` ignored on `BoxShape::Circle`" warning was given
 /// (see `resolve_silhouette` below).
@@ -328,6 +329,13 @@ impl BoxDecoration {
             }
         }
 
+        // A renderer fits the bounds a shader fills, a circle's too, and leaves a circle of one
+        // colour where it stands (ADR-0425 §4). What ends where the fill does goes with it.
+        let edges = match &silhouette {
+            Silhouette::Circle(_) if decoration.gradient.is_none() => EdgePlacement::AsRecorded,
+            _ => EdgePlacement::DeviceGrid,
+        };
+
         // 3.5. Inset shadows (inside the padding edge, above background and image,
         //      below the border; CSS Backgrounds 3 §7.1.1).
         if let Some(shadows) = &decoration.box_shadow {
@@ -340,14 +348,14 @@ impl BoxDecoration {
                     continue;
                 }
                 let padding_box = silhouette.padding_box(rect, border.as_ref());
-                paint_inset_shadow(canvas, padding_box, shadow);
+                paint_inset_shadow(canvas, padding_box, edges, shadow);
             }
         }
 
         // 4. Border (on top).
         if let Some(border) = &border {
             match &silhouette {
-                Silhouette::Circle(circle) => paint_circle_border(canvas, *circle, border),
+                Silhouette::Circle(circle) => paint_circle_border(canvas, *circle, edges, border),
                 Silhouette::RRect(rrect) => paint_border(canvas, rect, Some(*rrect), border),
                 Silhouette::Rect => paint_border(canvas, rect, None, border),
             }
@@ -408,9 +416,13 @@ pub(super) fn fitted_rrect(rect: Rect<f64>, radius: BorderRadius) -> RRect {
 /// full disc in the border colour; a wider one would need a stroke centre of negative radius, and
 /// at zero it would paint a disc outside the fill, so it paints nothing.
 ///
-/// Sides that differ are one [`BorderBand`] that stays where the fill is, off the device grid
-/// (ADR-0425 §4).
-fn paint_circle_border(canvas: &mut Canvas, circle: Circle<f64>, border: &ResolvedBorder) {
+/// Sides that differ are one [`BorderBand`], whose edges are placed as the fill's, at `edges`.
+fn paint_circle_border(
+    canvas: &mut Canvas,
+    circle: Circle<f64>,
+    edges: EdgePlacement,
+    border: &ResolvedBorder,
+) {
     if border.non_finite {
         canvas.refuse_non_finite_draw();
         return;
@@ -432,7 +444,7 @@ fn paint_circle_border(canvas: &mut Canvas, circle: Circle<f64>, border: &Resolv
         return;
     }
     let mut band = border.band(&circle_rrect(circle));
-    band.is_on_grid = false;
+    band.edges = edges;
     canvas.draw_border(band);
 }
 

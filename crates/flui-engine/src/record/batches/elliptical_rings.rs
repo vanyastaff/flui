@@ -12,7 +12,7 @@
 //! `-w <= d <= 0` of the outer box.
 
 use flui_foundation::geometry::{EdgeInsets, RRect, Rect};
-use flui_painting::{BorderBand, paint::Paint, styling::Color};
+use flui_painting::{BorderBand, EdgePlacement, paint::Paint, styling::Color};
 
 use super::{
     super::{
@@ -255,7 +255,7 @@ impl DrawBatcher {
         let hole = hole_within(outer, widths);
         // A band without a hole is fitted as a fill, and its widths say where its colours meet.
         let placed = match hole {
-            _ if !band.is_on_grid => Err(NotSnapped::Shape),
+            _ if band.edges == EdgePlacement::AsRecorded => Err(NotSnapped::Shape),
             Some(hole) => state
                 .fit_ring(outer.rect, hole.rect)
                 .map(|(outer, hole)| (outer, Some(hole))),

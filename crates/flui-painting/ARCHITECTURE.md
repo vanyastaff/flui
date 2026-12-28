@@ -1827,7 +1827,9 @@ resolved width, which the engine fits like a rectangle; a stroked path is never 
 
 `BoxDecoration::paint` records each `BoxShadow` whose silhouette has an area as one op, a
 `DrawOp::BoxShadow` in every case but one: a silhouette, the side of it the shadow falls on
-(`BoxShadowSide::Outer`, or `Inset` with the spread its hole is drawn in by), the offset, a
+(`BoxShadowSide::Outer`, or `Inset` with the spread its hole is drawn in by and the
+`EdgePlacement` of the fill it is cut with: `AsRecorded` for a circle without a gradient,
+`DeviceGrid` for the rest), the offset, a
 `BlurSigma` and the colour. The one is the outer shadow of a `BoxShape::Circle` without a blur,
 which is a `DrawOp::Circle`: a sharp box shadow is a rounded fill, whose edges the engine fits to
 the device grid, and a circle is drawn where it stands (ADR-0425 §4), so the shadow and the circle

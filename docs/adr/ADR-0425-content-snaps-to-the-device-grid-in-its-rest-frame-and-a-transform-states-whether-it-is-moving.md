@@ -47,6 +47,10 @@
   pixels beside a corner; it named the scale alone. §4's clip rows say what cuts a rectangle off the
   grid since ADR-0489 has a scissor and a slot hold it, and a backdrop filter's bounds have a row of
   their own: they were covered with a layer's
+- **Revised:** 2026-12-28: §4 is built for a paragraph's top, an inset shadow, a dashed or bevelled
+  stroke of a rectangle and a layer's bounds, which have rows or clauses of their own. §3 says what
+  holds the row a paragraph moves by: the margin of its ink box, not a kernel, which a clip would
+  spend on its whole rectangle.
 
 ## Context and problem statement
 
@@ -498,11 +502,15 @@ drawn.
 
 **Footprints.** A fitted edge of a rectangle is the floor or the ceiling of the coordinate it
 came from, so a settled rectangle lies inside the outward-rounded footprint ADR-0304 §4
-computes from the unsnapped bounds. Two things land further and each widens the kernel, in
+computes from the unsnapped bounds. Two things land further. The second widens the kernel, in
 device pixels, where the scene maps a scope out:
 
 - A paragraph's row takes two roundings (§4) and can land one device pixel from its unsnapped
-  place: a content that holds a paragraph has a kernel of at least one.
+  place. The box its glyphs ink within has a margin of two logical pixels and a twentieth of an em
+  on every side (`GLYPH_INK_MARGIN`), which holds that pixel and the one a bitmap rounds out by
+  wherever a logical pixel is a device pixel or more. A kernel of one for each content that holds a
+  paragraph was weighed: a clip over a scope with a kernel damages the clip's whole rectangle, and
+  most text stands under a clip. Below that scale the margin is short (`docs/gaps.md`).
 - A moving translation adds a rounding to everything below it. The link the scene maps through
   borrows the layer, which states the motion (`Link::Matrix`, `scene/geometry/links.rs`), and the
   two functions that walk links, `Scope::through` (`scene/geometry/scope.rs`) and
@@ -585,8 +593,8 @@ snaps in the moving frame. Three rules hold on every row:
 | Rectangle fill | an instance (`shapes.rs:136-203`); for a blend other than `SrcOver`, four vertices to the supersampled tile or the tessellated batch (`:204-264`) | `fit_edges`; the instance and the vertices take its corners | |
 | Rounded rectangle and rounded superellipse fill | an instance (`:300`, `:455-509`) | `fit_edges` on the bounds; radii as recorded, clamped to the fitted size | the corner curves |
 | Ring of two concentric shapes (`DrawOp::DRRect`, how a uniform border is painted) | the tessellator (`draw_drrect`, `:991`) | `fit_ring` on the two shapes' bounds; the tessellator takes the fitted shapes | corner curves; a ring whose inner shape leaves its outer one |
-| Band of a border whose sides differ (`DrawOp::Border`, ADR-0559) | an `EllipticalRectInstance` (`record_border`, `elliptical_rings.rs`) | `fit_ring` on the outer edge and the hole; `fit_edges` on the outer edge of a band without a hole | corner curves; the band about a circle, which stands where the circle does |
-| Stroke of a rectangle or a rounded rectangle | the tessellator (`:266-290`) | `fit_ring` on the outer and inner bounds of the ink | the shape of a join; a stroke of any other path |
+| Band of a border whose sides differ (`DrawOp::Border`, ADR-0559) | an `EllipticalRectInstance` (`record_border`, `elliptical_rings.rs`) | `fit_ring` on the outer edge and the hole; `fit_edges` on the outer edge of a band without a hole | corner curves; the band about a circle of one colour, which stands where the circle does |
+| Stroke of a rectangle or a rounded rectangle | the tessellator (`:266-290`) | `fit_ring` on the outer and inner bounds of the ink; a dash or a bevel of a rectangle is stroked about the middle of the fitted ink, at its width | the shape of a join; a hairline stroke; a dash or a bevel whose sides fit to different widths or that leaves no hole, and one of a rounded rectangle; a stroke of any other path |
 | Line | undashed, solid and `SrcOver`: an oriented quad (`try_draw_sdf_line`, `paths.rs:46-51`, `:555`, built by `with_affine_transform` at `:693`); any other: the tessellator | parallel to an axis, with butt or square caps: the ink rectangle through `fit_edges`, drawn as a rectangle instance in the solid case. A hairline (width 0) is the one device row or column that holds its centre line | an oblique line; round caps |
 | Gradient or other shader fill | the fill's carrier | `fit_edges` on the geometry; shader coordinates keep the unfitted local mapping, so stops do not move when the box snaps | |
 | Image, image region, texture | a quad (`ImageQuad`, `images.rs:76-83`) | `fit_edges` on the destination; the source maps onto the fitted destination, so an image at one texel per pixel is sampled at texel centres | |
@@ -596,11 +604,12 @@ snaps in the moving frame. Three rules hold on every row:
 | Antialiased rectangle clip | a clip link | `fit_edges`; a rectangle on whole pixels is a scissor too, since its coverage is 0 or 1 | off `Direct`, or thinner than a pixel: the draw's slot, or a mask, holds the coverage inside `fit_cover` |
 | Rounded and superellipse clip | a clip link, and a per-draw slot where the slot is the shape | `fit_edges` on the shape's bounds; `fit_cover` for the scissor in front of it (`clip_rect_enclosing`, `:477-479`) | corner curves |
 | Bounds of a backdrop filter | a clip link of its composite | `fit_edges`, as the fill that tints the panel: the link is hard, so at a tie its first column would be one before the fill's | |
-| Path clip bounds, layer, blur and filter bounds, offscreen targets | a scissor or a target's rectangle | `fit_cover`. A site that already holds a device rectangle and has no stack keeps `geometry::cover`, the same floor and ceiling: `layers/compositor.rs:269`, `:280`; `replay.rs:864`; `replay/composite.rs:270`; `filters/advanced_blend.rs:121`; damage in `flui-layer` (`scene/geometry.rs:440`) | |
+| Bounds of a saved layer (`DrawOp::SaveLayer`) | a clip link of its composite and the region it composites over | `fit_edges` for both, as a backdrop's | |
+| Path clip bounds, blur and filter bounds, offscreen targets | a scissor or a target's rectangle | `fit_cover`. A site that already holds a device rectangle and has no stack keeps `geometry::cover`, the same floor and ceiling: `layers/compositor.rs:269`, `:280`; `replay.rs:864`; `replay/composite.rs:270`; `filters/advanced_blend.rs:121`; damage in `flui-layer` (`scene/geometry.rs:440`) | |
 | Outer shadow of a box without a blur (`DrawOp::BoxShadow`) | the rounded rectangle fill's carrier | as that fill, at the shadow's offset. A `BoxShape::Circle` records its sharp shadow as the circle it is, drawn where it stands as the circle over it is | the corner curves |
 | Shadow or blur with a sigma above zero | its bounds | `fit_cover` | the blurred shape |
-| Inset shadow | an instance clipped to the box's silhouette (`draw_box_shadow`, `paths.rs`) | `fit_edges` on the silhouette's bounds, so it is cut where the box's fill ends | the blurred shape |
-| Text and its shadow (`painter/draw.rs:300`) | glyph quads placed by `placed_glyphs` (`paragraph.rs:359`) under `Direct` with one scale on both axes; under any other grid, and under `Direct` with two scales, the affine placement (`text.rs:82-131`, `:305`) | the engine fits the paragraph's top, `whole + fit(scale × y + fraction)` in `f64`, and passes it as the whole part of the cross axis with a zero offset; `placed_glyphs` adds `round(baseline × scale)` per run and keeps its floor, of zero. The terms stay apart, so a recording and its replay at another whole pixel place glyphs from the same bits | the main axis, which keeps its quarter-pixel bins; all of it under the affine placement |
+| Inset shadow | an instance clipped to the box's silhouette (`draw_box_shadow`, `paths.rs`) | `fit_edges` on the silhouette's bounds, so it is cut where the box's fill ends | the blurred shape; the silhouette of a circle in one colour, which the command says (`EdgePlacement::AsRecorded`), as its fill is not fitted |
+| Text and its shadow (`painter/draw.rs:300`) | glyph quads placed by `placed_glyphs` (`paragraph.rs:359`) under `Direct` with one scale on both axes; under any other grid, and under `Direct` with two scales, the affine placement (`text.rs:82-131`, `:305`) | the engine fits the paragraph's top, `whole + fit(scale × y + fraction)` in `f64`, and passes it as the whole part of the cross axis with a zero offset; a run on the affine placement starts at the same row; `placed_glyphs` adds `round(baseline × scale)` per run and keeps its floor, of zero. The terms stay apart, so a recording and its replay at another whole pixel place glyphs from the same bits | the main axis, which keeps its quarter-pixel bins; under the affine placement the baselines within the paragraph, and all of it off the grid |
 | Oval, circle (with a circle's border of sides that differ, a band about its centre, and the clip of its image, a path), arc, path, points, vertices, atlas, a 3D scene | their instances and tessellations; a circle under a similarity is a box in device pixels whose edges are not fitted (`RectInstance::disc`) | | all of it |
 
 "Rounding to the device grid" of `crates/flui-engine/ARCHITECTURE.md` ("hard edges snap, bounds cover") becomes
@@ -803,7 +812,7 @@ Changed:
 | ADR-0098 §6 | "Layout snaps one thing: border and stroke widths" | Two: a viewport also reads its scroll offset on the device grid (§6) |
 | ADR-0098 §6 | "At paint, the inner edge is the snapped outer edge minus the resolved width." | Painting places the inner edge at the outer edge moved by the resolved width and the engine fits both edges. Under the ratio layer that is the clause's boundary, since a whole number of pixels moves a fit by itself; under a further scale each edge fits where it lies (§5) |
 | ADR-0098 §5 | "`pub fn snap_device_edges(rect: Rect<DeviceCoord>) -> Rect<DeviceCoord>;`" | Deleted with `snap_device_point`: content edges go through the engine's grid, and nothing else snapped a device rectangle (§1) |
-| ADR-0304 §4 | "Its kernel is how far, in device pixels, the filters in the subtree spread past those bounds once mapped" | Also one device pixel for a content that holds a paragraph, and one for each moving translation on the chain a scope is mapped through, added where the chain is walked (§3) |
+| ADR-0304 §4 | "Its kernel is how far, in device pixels, the filters in the subtree spread past those bounds once mapped" | Also one device pixel for each moving translation on the chain a scope is mapped through, added where the chain is walked (§3) |
 | ADR-0304 §4 | "A stored bound takes the chain above its node at a scale of 1 or more" | A stored bound is kept for both cases, and a chain that scales below 1 reads the one that keeps such a clip whole (§8) |
 | ADR-0304 §9 | "`RasterKey` is the canonical bits (ADR-0098 §4) of the linear part of the chunk's device transform and of the fractional part of its translation; the integer part is applied at replay" | Under `Direct` the bits are the rest frame's, with the grid's variant; the carried whole pixels are applied at replay with the integer part (§3) |
 | ADR-0490 §3 | "at a content's root it is a device pixel at the pipeline's pixel ratio" and "A scale the scene applies above the content is the one case the walk cannot see" | At a content's root it is the edge of the boundary's slot, from the factors the boundaries above it keep (§8) |
