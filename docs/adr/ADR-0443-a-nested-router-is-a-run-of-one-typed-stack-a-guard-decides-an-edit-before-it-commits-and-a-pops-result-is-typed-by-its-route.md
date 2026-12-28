@@ -409,7 +409,9 @@ impl<C: Routable> Outlet<C> {
   above the top entry, else the top entry's page at the innermost level, then each shell outward
   to the root's own page. A local Router registers with the `PageScope` it is built under, not with
   the slot, so the chain's pages list every local Router built in them, one in a shell's chrome
-  (outside its `Outlet`) included. Of those, the **candidates** are the shown ones: a Router below
+  (outside its `Outlet`) included. The `Outlet` is listed beside them, so a run's page that holds the
+  focus goes before a Router in the chrome, and a Router in the chrome that holds it goes before the
+  run. Of those, the **candidates** are the shown ones: a Router below
   a hidden scope (a `Visibility` that hides while it keeps its size, an `Offstage`, a
   parked `Branches` slot) is never entered. The descent tries the candidates in one order:
   1. the candidate whose subtree holds the primary focus;
@@ -454,7 +456,7 @@ impl<C: Routable> Outlet<C> {
   entries is a `go`. At the stack's first entry there is none to go back over ([gaps](../gaps.md#system-back-has-not-run-on-a-device-or-in-a-browser)).
 - **What a pop consults.** A pop consults the `PopScope`s of every page that would leave (the inner
   page and, at the run's last entry, the shell); one veto refuses it, and every scope consulted
-  hears `Refused`. An Outlet's navigator is never a Back root and registers nowhere.
+  hears `Refused`. An `Outlet`'s navigator is never a Back root: it registers with the shell's page.
 
 ### §4. Branches keep the runs of the tabs not shown
 

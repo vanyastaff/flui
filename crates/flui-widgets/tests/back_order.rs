@@ -264,7 +264,8 @@ const CASES: [Case; 8] = [
         stack: &["/", "/settings", "/settings/more"],
         then: |_| {},
         seen: || with_steps(1),
-        leaves: &["/ /settings /settings/more [1]", "/ /settings [1]", "/ [1]"],
+        // The pushed page of the run holds the focus.
+        leaves: &["/ /settings [2]", "/ /settings [1]", "/ [1]"],
     },
     Case {
         name: "two Routers with no focus",
@@ -305,20 +306,37 @@ fn back_pops_the_innermost_entry_first() {
     }
 }
 
-/// A Router in the shell beside the `Outlet` is asked before the run, on the
-/// run's last page too, and the window answers for it.
+/// A Router in the shell beside the `Outlet` is asked before the run while it
+/// holds the focus, and on the run's last page; the window answers for it.
 #[test]
 fn back_asks_a_local_router_in_the_shells_chrome() {
     let seen = Rc::new(with_steps(1));
-    let mut host = open(&application(&seen, &["/settings"]));
+    let mut host = open(&application(&seen, &["/settings", "/settings/more"]));
     let window = host.primary_window();
-    assert_eq!(seen.state(), "/settings [2]");
-    assert!(handles_back(&host));
-    assert!(host.simulate_system_back(window));
+    let step = seen.steps[0].borrow().clone().expect("the chrome's Router");
+    // The page it pushes takes the focus from the run's page.
+    step.push(StepRoute::Second).expect("a push");
     settle(&mut host);
-    assert_eq!(seen.state(), "/settings [1]");
+    assert_eq!(seen.state(), "/settings /settings/more [3]");
+    for leaves in [
+        "/settings /settings/more [2]",
+        "/settings /settings/more [1]",
+        "/settings [1]",
+    ] {
+        assert!(handles_back(&host));
+        assert!(host.simulate_system_back(window));
+        settle(&mut host);
+        assert_eq!(seen.state(), leaves);
+    }
     assert!(!handles_back(&host));
     assert!(!host.simulate_system_back(window), "nothing is left");
+
+    let seen = Rc::new(with_steps(1));
+    let mut host = open(&application(&seen, &["/settings"]));
+    assert!(handles_back(&host), "the run is on its last page");
+    assert!(host.simulate_system_back(host.primary_window()));
+    settle(&mut host);
+    assert_eq!(seen.state(), "/settings [1]");
 }
 
 /// The Router activated last has nothing to pop, and the one beside it has.
