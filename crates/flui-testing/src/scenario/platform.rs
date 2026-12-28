@@ -19,7 +19,7 @@ use flui_platform::{
 use flui_runtime::presentation::{PointerResampling, PointerResamplingError};
 use flui_semantics::platform::AccessibilityActionListener;
 use flui_view::CloseReason;
-use flui_view::navigation::{NavigationIntent, NavigationRefused};
+use flui_view::navigation::{NavigationIntent, NavigationRefused, OpenUrlRefused};
 
 use super::headless::Headless;
 use super::target::Target;
@@ -251,6 +251,20 @@ where
     pub fn navigate(&mut self, intent: NavigationIntent) -> Result<(), NavigationRefused> {
         self.query("platform.navigate", |host| {
             host.navigate(host.primary_window(), intent)
+        })
+    }
+
+    /// Open `url` in the running application, as a click on a link in another program does. The
+    /// next frame builds the page it leads to.
+    ///
+    /// # Errors
+    ///
+    /// [`OpenUrlRefused`]: the application does not [declare](super::TestWindow::opens) the URL,
+    /// or its Router refused the page.
+    #[track_caller]
+    pub fn open_url(&mut self, url: &str) -> Result<(), OpenUrlRefused> {
+        self.query("platform.open_url", |host| {
+            host.open_url(host.primary_window(), url)
         })
     }
 

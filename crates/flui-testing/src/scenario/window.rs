@@ -8,6 +8,7 @@ use flui_protocol::session::Placement;
 use flui_protocol::window::Environment;
 use flui_runtime::agent::wire_platform;
 use flui_runtime::owner_turn::CloseRequestHandler;
+use flui_view::navigation::OpenDeclarations;
 
 use crate::host::{AppRegistrations, HeadlessWindow};
 use flui_platform::testing::MemoryStorage;
@@ -214,6 +215,10 @@ pub struct TestWindow {
     pub(crate) storage: WindowStorage,
     pub(crate) registrations: AppRegistrations,
     pub(crate) close_request_handler: Option<CloseRequestHandler>,
+    /// What the application declares it opens ([`TestWindow::opens`]).
+    pub(crate) declarations: OpenDeclarations,
+    /// The URL the platform launched it with ([`TestWindow::launched_with`]).
+    pub(crate) launch_url: Option<String>,
 }
 
 impl std::fmt::Debug for TestWindow {
@@ -227,6 +232,8 @@ impl std::fmt::Debug for TestWindow {
             .field("overrides", &overrides)
             .field("plugins", &plugins)
             .field("close_request_handler", &self.close_request_handler)
+            .field("declarations", &self.declarations)
+            .field("launch_url", &self.launch_url)
             .finish()
     }
 }
@@ -254,6 +261,8 @@ impl TestWindow {
             storage: WindowStorage::Fresh,
             registrations: AppRegistrations::new(),
             close_request_handler: None,
+            declarations: OpenDeclarations::new(),
+            launch_url: None,
         }
     }
 
@@ -290,6 +299,26 @@ impl TestWindow {
     #[must_use]
     pub fn close_request_handler(mut self, handler: CloseRequestHandler) -> Self {
         self.close_request_handler = Some(handler);
+        self
+    }
+
+    /// Declare the URL schemes and the domains the application opens, as its package does: a URL
+    /// outside them is refused.
+    #[must_use]
+    pub fn opens(mut self, declarations: OpenDeclarations) -> Self {
+        self.declarations = declarations;
+        self
+    }
+
+    /// Launch the application with `url`, as a click on a link in another program does: its
+    /// `Router` opens on that URL's page in the first frame.
+    /// [`TestPlatform::open_url`](super::TestPlatform::open_url) opens one in an application that
+    /// runs.
+    ///
+    /// The mount panics when the application does not [declare](Self::opens) the URL.
+    #[must_use]
+    pub fn launched_with(mut self, url: impl Into<String>) -> Self {
+        self.launch_url = Some(url.into());
         self
     }
 

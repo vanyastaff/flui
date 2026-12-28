@@ -447,3 +447,59 @@ fn a_field_hears_the_systems_own_requests_and_events() {
     assert_eq!(controller.text(), "a日");
     t.finish();
 }
+
+/// The pages of an application that opens `myapp:` links.
+#[derive(flui_widgets::Routable, Debug, Clone, PartialEq)]
+enum Place {
+    #[route("/")]
+    Home,
+    #[route("/note/:id")]
+    Note { id: u32 },
+}
+
+/// A `Router` over [`Place`], and the pages it built, in order.
+fn places() -> (impl IntoView, Rc<RefCell<Vec<Place>>>) {
+    let built = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&built);
+    let router = flui_widgets::Router::new(Place::Home, move |place: &Place, _| {
+        seen.borrow_mut().push(place.clone());
+        SizedBox::new(10.0, 10.0).boxed()
+    });
+    (router, built)
+}
+
+/// A URL the application was launched with is its first page, one opened later is the next
+/// frame's, and one it does not declare is refused.
+#[test]
+fn a_url_opens_its_page_at_launch_and_in_a_running_application() {
+    use flui_view::navigation::{OpenDeclarations, OpenUrlRefused};
+
+    let window = || TestWindow::default().opens(OpenDeclarations::new().url_schemes(&["myapp"]));
+    let (router, built) = places();
+    let mut t = Tester::mount_in(router, window().launched_with("myapp:///note/3"));
+    assert!(built.borrow().contains(&Place::Note { id: 3 }), "{built:?}");
+    built.take();
+    assert_eq!(t.platform().open_url("myapp:///note/4"), Ok(()));
+    t.pump();
+    assert!(built.borrow().contains(&Place::Note { id: 4 }), "{built:?}");
+    let refused = t.platform().open_url("other:///note/5");
+    assert!(
+        matches!(refused, Err(ref refused) if !matches!(refused, OpenUrlRefused::Navigation(_))),
+        "{refused:?}"
+    );
+    t.finish();
+
+    let (router, built) = places();
+    Tester::mount_in(router, window()).finish();
+    assert!(!built.borrow().contains(&Place::Note { id: 3 }));
+}
+
+#[test]
+#[should_panic(expected = "launched with a URL it refuses")]
+fn a_launch_url_the_application_does_not_declare_fails_the_mount() {
+    let (router, _) = places();
+    let _t = Tester::mount_in(
+        router,
+        TestWindow::default().launched_with("myapp:///note/3"),
+    );
+}
