@@ -273,11 +273,26 @@ fn a_page_drawing_by_webgpu_keeps_its_device() {
         }
         return { frames, lost };
     }";
-    let Some((page, _lane, _, _served)) = opened("webgpu") else {
-        return;
-    };
-    let drawn = page.call(DRAW).expect("the page draws");
-    assert_eq!(drawn, json!({ "frames": 10, "lost": null }));
+    let mut said = Vec::new();
+    for start in 0..10 {
+        let Some((page, _lane, _, _served)) = opened("webgpu") else {
+            return;
+        };
+        said.push(format!("{start}: {:?}", page.call(DRAW)));
+    }
+    let dri: Vec<_> = std::fs::read_dir("/dev/dri")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    let icd: Vec<_> = std::fs::read_dir("/usr/share/vulkan/icd.d")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    panic!("DIAG {said:#?} {dri:?} {icd:?}");
 }
 
 /// A cluster of each length lands in the field as it is, and a composition left open leaves the text the
