@@ -211,6 +211,8 @@ struct InputWindow {
     /// no code, with the key each was pressed as, so its repeats and release
     /// carry that key.
     pressed_as: RefCell<crate::input::keys::PressedAs<(u16, bool)>>,
+    /// The presses of its keys, which no window system names.
+    key_presses: RefCell<crate::input::presses::Presses<()>>,
     /// Physical keys held down whose press an input method took
     /// (`VK_PROCESSKEY`): their release is no key either.
     keys_taken_by_input_method: RefCell<raw::HeldKeys>,
@@ -257,6 +259,7 @@ impl InputWindow {
             touchpad: direct_manipulation::TouchpadSlot::default(),
             pending_high_surrogate: Cell::new(None),
             pressed_as: RefCell::default(),
+            key_presses: RefCell::default(),
             keys_taken_by_input_method: RefCell::default(),
             popups: RefCell::default(),
             gone: Cell::new(false),
@@ -1114,7 +1117,7 @@ mod keystroke_queue {
 #[cfg(windows)]
 impl InputWindow {
     /// `input` of the key `(scan_code, extended)`, its key the key-down's when
-    /// its scancode names no code (`KeyEvent`'s contract).
+    /// its scancode names no code (`KeyEvent`'s contract), and with the press it is of.
     fn settle_pressed_as(
         &self,
         scan_code: u16,
@@ -1125,14 +1128,27 @@ impl InputWindow {
             // Scan code 0 names no key: the layout has the virtual key a
             // program sent on none (`VK_PACKET`).
             flui_platform::PlatformInput::Keyboard(event) => {
-                flui_platform::PlatformInput::Keyboard(
-                    self.pressed_as
-                        .borrow_mut()
-                        .settle((scan_code != 0).then_some((scan_code, extended)), event),
-                )
+                let key = (scan_code != 0).then_some((scan_code, extended));
+                let event = self.pressed_as.borrow_mut().settle(key, event);
+                flui_platform::PlatformInput::Keyboard(match key {
+                    Some(key) => self.press_of_key(key, event),
+                    None => event,
+                })
             }
             other => other,
         }
+    }
+
+    /// `event` of `key`, with the press it is of (`Presses::of_key`).
+    fn press_of_key(
+        &self,
+        (scan_code, extended): (u16, bool),
+        event: flui_platform::input::keyboard::KeyEvent,
+    ) -> flui_platform::input::keyboard::KeyEvent {
+        let key = u32::from(scan_code) | u32::from(extended) << 16;
+        // None is minted while a message is decoded around this one.
+        let minted = || self.registry.try_borrow_mut().ok()?.key_pressed();
+        (self.key_presses.borrow_mut()).of_key(key, event, (), |()| true, minted)
     }
 
     /// Record whether the mouse is over the window, raising the hover change

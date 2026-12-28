@@ -34,19 +34,25 @@ mod cases {
     use std::time::{Duration, Instant};
 
     use cursor_icon::CursorIcon;
-    use flui_foundation::{DragSessionId, UiRuntimeId};
+    use flui_foundation::geometry::{Rect, Size};
+    use flui_foundation::{DragSessionId, PopupId, UiRuntimeId};
     use flui_native::testing::keyboard_layout;
-    use flui_native::testing::wayland::{cursor_report, last_input_serial, present, run_for};
+    use flui_native::testing::wayland::{
+        cursor_report, last_input_serial, present, present_popup, run_for,
+    };
     use flui_native::{HostWindow, Platform as _, WaylandPlatform};
     use flui_platform::input::keyboard::{Code, Key, KeyPress, KeyState};
     use flui_platform::input::pointer::{PointerButton, PointerEvent, PointerKind, ScrollUnit};
+    use flui_platform::popup::{
+        PlacementSide, PopupCommand, PopupEvent, PopupPage, PopupPlacement, PopupShow,
+    };
     use flui_platform::transfer::data::{
         RepresentationDescriptor, TransferActions, TransferFormat, TransferPayload,
     };
     use flui_platform::transfer::drag::{
         DragSessionKey, OsDragEnd, OsDragRequest, OsDragTerms, ProcessNonce,
     };
-    use flui_platform::{Availability, PlatformInput, WindowOptions};
+    use flui_platform::{Availability, PlatformInput, WindowCommand, WindowExtent, WindowOptions};
     use flui_testing::window_commands::AdmitAndApply as _;
     use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
     use x11rb::connection::Connection as _;
@@ -89,6 +95,7 @@ mod cases {
             })
         };
         let trials = vec![
+            trial("a_menu_a_key_opened_stays", a_menu_a_key_opened_stays),
             trial(
                 "a_compositor_seat_reaches_the_window",
                 a_compositor_seat_reaches_the_window,
@@ -348,6 +355,71 @@ mod cases {
         hold_recording(recorder, &pointer);
         window.close_for_cleanup();
         run_for(&platform, Duration::from_millis(50)).expect("the loop turns");
+    }
+
+    /// Weston gives the seat to a menu for the serial of the newest event of a key alone: one opened
+    /// while the key is held and one as it was let go both stay.
+    ///
+    /// Red-check: grab with the serial of the key-down after its release.
+    fn a_menu_a_key_opened_stays(session: &Session) {
+        let platform = WaylandPlatform::try_new().expect("the harness's Weston answers");
+        let handler = RecordingWindowHandler::new();
+        let options = WindowOptions::default().title("a menu of the keyboard");
+        let window = (platform.open_window(options, Rc::clone(&handler) as _))
+            .expect("a Wayland window opens");
+        let turn = |what: &str, done: &dyn Fn(&[HandlerCall]) -> bool| {
+            turn_until(&platform, &window, &handler, what, done);
+        };
+        turn("the window on the output", &|_| {
+            window.state().visible && window.state().focus.is_focused()
+        });
+        let screen = session.screen();
+        let key = |kind: u8| {
+            (screen.connection)
+                .xtest_fake_input(kind, X_KEY_A, x11rb::CURRENT_TIME, screen.root, 0, 0, 0)
+                .expect("request");
+            screen.connection.flush().expect("flush");
+        };
+        let changes = [KEY_PRESS_EVENT, KEY_RELEASE_EVENT];
+        for (id, changes) in [
+            (1_u64, &changes[..1]),
+            (2, &changes[1..]),
+            (3, &changes[..]),
+        ] {
+            handler.take_calls();
+            for change in changes {
+                key(*change);
+            }
+            let of_the_key = |calls: &[HandlerCall]| {
+                let presses = calls.iter().filter_map(|call| match call {
+                    HandlerCall::Input(PlatformInput::Keyboard(key)) => key.press(),
+                    _ => None,
+                });
+                presses.collect::<Vec<_>>()
+            };
+            turn("the key", &|calls| of_the_key(calls).len() == changes.len());
+            let press = of_the_key(&handler.calls())[0];
+            let popup = PopupId::from_wire(NonZeroU64::new(id).expect("from one"));
+            let size = WindowExtent::try_new(Size::new(120.0, 80.0)).expect("an extent");
+            let anchor = Rect::from_ltrb(20.0, 30.0, 120.0, 54.0);
+            let page = PopupPage::new(size, anchor, PopupPlacement::new(PlacementSide::Below));
+            let show = PopupShow::new(popup, page).opened_by(press);
+            let command = |command| {
+                (window.admit_and_apply(WindowCommand::Popup(command))).expect("admitted");
+            };
+            command(PopupCommand::Show(Box::new(show)));
+            let placed = |call: &HandlerCall| matches!(call, HandlerCall::Popup(on, PopupEvent::Placed { .. }) if *on == popup);
+            turn("its place", &|calls| calls.iter().any(placed));
+            assert!(present_popup(window.as_ref(), popup));
+            run_for(&platform, Duration::from_millis(200)).expect("the loop turns");
+            let calls = handler.calls();
+            let gone = |call: &HandlerCall| {
+                matches!(call, HandlerCall::Popup(_, PopupEvent::Dismissed(_)))
+            };
+            assert!(!calls.iter().any(gone), "menu {id}: {calls:?}");
+            command(PopupCommand::Close(popup));
+            run_for(&platform, Duration::from_millis(50)).expect("the loop turns");
+        }
     }
 
     /// A window with the keyboard holds the pointer as it asks, once the

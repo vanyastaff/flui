@@ -301,6 +301,12 @@ impl WriterSource {
         self.write(f)
     }
 
+    /// Run `f` while [`answered_press`](Self::answered_press) names `press`, or as it was with none.
+    pub(crate) fn answer_press<R>(&self, press: Option<PressId>, f: impl FnOnce() -> R) -> R {
+        let _answering = press.map(|press| AnsweringPress::begin(&self.graph, press));
+        f()
+    }
+
     /// The press whose callback runs now, on this presentation; `None` outside one and in a
     /// callback no press led to.
     #[must_use]
