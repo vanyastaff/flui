@@ -190,7 +190,7 @@ An interface at rest draws nothing: the application samples what is there. The t
 transparent, so it stands over a scene as an overlay or on a surface inside it. A small change draws
 its damage alone. That needs a retained image, which only a window's slot has: an offscreen slot today
 draws every frame whole (`FramePlan::Direct`), so the slot of an embedded interface runs the window
-slot's retained plan with the lent texture as its target.
+slot's retained plan, and the retained image is itself what the painter lends, with no blit after it.
 
 `draw` submits on its own. Work the application submits after it sees the new pixels, and work
 submitted before does not, which is the order of the calls. A resized interface gets a new texture
@@ -225,6 +225,13 @@ classified on a borrowed device as ADR-0460 states, with no error scope.
   error on purpose and refuses with `NotWatched` when the watch did not hear it. The loss callback
   cannot be probed: an application that leaves it out sees a lost device as frames that change
   nothing, which the constructor's documentation states.
+- A feature the engine only prefers is no refusal: without it the engine draws another way, as it does
+  on an adapter that lacks it. The error and the documentation name the two lists apart.
+- Pipelines are warmed on the application's device, by threads the engine starts. `HostDevice` can
+  turn that off for an application that plans its own loading time; pipelines are then built at first
+  use.
+- The engine's memory limit (ADR-0461) counts its own bytes and cannot see the application's, so
+  the application sets it (`HostDevice::memory_budget`); unset, it is what the picture's size derives.
 - `composite` records into the application's encoder, so an error there surfaces at the application's
   `finish` or `submit` and `takes` answers `false`.
 - The context never rebuilds the device. After a loss `draw` answers `DeviceLost`; the application
