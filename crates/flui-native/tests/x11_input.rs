@@ -608,21 +608,21 @@ fn a_window_follows_its_focus_when_a_handler_panics_at_its_loss() {
 pub(crate) mod keycode {
     pub(crate) const ESCAPE: u8 = 9;
     pub(super) const CONTROL_L: u8 = 37;
-    pub(super) const A: u8 = 38;
+    pub(crate) const A: u8 = 38;
     pub(crate) const SHIFT_L: u8 = 50;
     pub(crate) const F10: u8 = 76;
     pub(crate) const MENU: u8 = 135;
 }
 
 /// One XTest request at a time, each followed by turns of the host's loop.
-struct Xtest<'a> {
+pub(crate) struct Xtest<'a> {
     fixture: &'a X11Fixture,
     /// The window's content origin on the root window.
     origin: (i16, i16),
 }
 
 impl<'a> Xtest<'a> {
-    fn new(fixture: &'a X11Fixture) -> Self {
+    pub(crate) fn new(fixture: &'a X11Fixture) -> Self {
         let origin = fixture
             .server
             .translate_coordinates(fixture.xid, fixture.root(), 0, 0)
@@ -635,7 +635,12 @@ impl<'a> Xtest<'a> {
         }
     }
 
-    fn send(&self, kind: u8, detail: u8, at: (i16, i16)) {
+    /// Where the window's content is on the root window.
+    pub(crate) fn origin(&self) -> (i16, i16) {
+        self.origin
+    }
+
+    pub(crate) fn send(&self, kind: u8, detail: u8, at: (i16, i16)) {
         self.fixture
             .server
             .xtest_fake_input(kind, detail, 0, self.fixture.root(), at.0, at.1, 0)
@@ -645,7 +650,7 @@ impl<'a> Xtest<'a> {
     }
 
     /// Move the pointer to `(x, y)` of the window's content.
-    fn move_to(&self, x: i16, y: i16) {
+    pub(crate) fn move_to(&self, x: i16, y: i16) {
         self.send(
             MOTION_NOTIFY_EVENT,
             0,
@@ -654,11 +659,11 @@ impl<'a> Xtest<'a> {
     }
 
     /// Move the pointer to `(x, y)` of the root window.
-    fn move_to_root(&self, x: i16, y: i16) {
+    pub(crate) fn move_to_root(&self, x: i16, y: i16) {
         self.send(MOTION_NOTIFY_EVENT, 0, (x, y));
     }
 
-    fn click(&self, button: u8) {
+    pub(crate) fn click(&self, button: u8) {
         self.send(BUTTON_PRESS_EVENT, button, (0, 0));
         self.send(BUTTON_RELEASE_EVENT, button, (0, 0));
     }
@@ -672,7 +677,7 @@ impl<'a> Xtest<'a> {
         self.send(kind, keycode, (0, 0));
     }
 
-    fn tap(&self, keycode: u8) {
+    pub(crate) fn tap(&self, keycode: u8) {
         self.key(keycode, true);
         self.key(keycode, false);
     }

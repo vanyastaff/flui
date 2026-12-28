@@ -22,6 +22,9 @@ fn main() {
 // The X11 host's input on the harness's server, through XTest.
 #[cfg(target_os = "linux")]
 mod x11_input;
+// The menus of the X11 host's windows past their edge, through XTest.
+#[cfg(target_os = "linux")]
+mod x11_popups;
 // The X11 host's window against the backend conformance table, through XTest.
 #[cfg(target_os = "linux")]
 mod x11_backend_conformance;
@@ -298,6 +301,7 @@ mod cases {
         let cases: Vec<(&str, fn())> = CASES
             .iter()
             .chain(crate::x11_input::CASES)
+            .chain(crate::x11_popups::CASES)
             .chain(crate::x11_backend_conformance::CASES)
             .chain(crate::x11_presented::CASES)
             .copied()

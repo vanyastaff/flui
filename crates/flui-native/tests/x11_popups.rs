@@ -1,0 +1,522 @@
+//! The X11 host's popups on the harness's X server (ADR-0536): where the server has a menu, what
+//! XTest's pointer and keys on it reach, and what takes it away.
+
+use std::num::NonZeroU64;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use flui_foundation::geometry::{Point, Rect, Size};
+use flui_foundation::{PopupId, PressId};
+use flui_native::testing::x11::run_for;
+use flui_platform::input::keyboard::KeyState;
+use flui_platform::input::pointer::PointerEvent;
+use flui_platform::popup::{
+    PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration, PopupPage,
+    PopupPlacement, PopupShow, PopupSurface, PopupSurfaceChange,
+};
+use flui_platform::{PlatformInput, WindowCommand, WindowExtent};
+use flui_testing::window_commands::AdmitAndApply as _;
+use flui_testing::window_conformance::WindowFixture as _;
+use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
+use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+use x11rb::connection::Connection as _;
+use x11rb::protocol::xproto::{
+    AtomEnum, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, CreateWindowAux,
+    EventMask, GrabMode, GrabStatus, MapState, WindowClass,
+};
+use x11rb::rust_connection::RustConnection;
+
+use crate::cases::{X11Fixture, atom};
+use crate::x11_input::{Xtest, keycode, park_pointer};
+
+pub(crate) const CASES: &[(&str, fn())] = &[
+    (
+        "the_x11_menu_grabs_and_is_dismissed_outside",
+        the_x11_menu_grabs_and_is_dismissed_outside,
+    ),
+    (
+        "an_x11_popup_no_press_opened_grabs_nothing",
+        an_x11_popup_no_press_opened_grabs_nothing,
+    ),
+    (
+        "an_x11_popup_stands_by_its_window",
+        an_x11_popup_stands_by_its_window,
+    ),
+    (
+        "an_x11_menu_refused_its_grab_is_dismissed",
+        an_x11_menu_refused_its_grab_is_dismissed,
+    ),
+    (
+        "a_newer_x11_menu_takes_the_grab_over",
+        a_newer_x11_menu_takes_the_grab_over,
+    ),
+    (
+        "an_x11_window_closes_its_popups_before_itself",
+        an_x11_window_closes_its_popups_before_itself,
+    ),
+    (
+        "a_press_on_the_shadow_of_an_x11_popup_falls_through",
+        a_press_on_the_shadow_of_an_x11_popup_falls_through,
+    ),
+];
+
+fn popup(raw: u64) -> PopupId {
+    PopupId::from_wire(NonZeroU64::new(raw).expect("counted from one"))
+}
+
+/// A page of `size` at `at` of the window's content.
+fn page(at: (f64, f64), size: (f64, f64)) -> PopupPage {
+    let size = WindowExtent::try_new(Size::new(size.0, size.1)).expect("an extent");
+    let anchor = Rect::from_ltrb(20.0, 30.0, 120.0, 54.0);
+    PopupPage::new(size, anchor, PopupPlacement::new(PlacementSide::Below))
+        .at(Point::new(at.0, at.1))
+}
+
+fn apply(fixture: &X11Fixture, command: PopupCommand) {
+    (fixture.window)
+        .admit_and_apply(WindowCommand::Popup(command))
+        .expect("admitted");
+    run_for(&fixture.platform, Duration::from_millis(40)).expect("the loop turns");
+}
+
+fn show(fixture: &X11Fixture, show: PopupShow) {
+    apply(fixture, PopupCommand::Show(Box::new(show)));
+}
+
+/// What the handler heard of popups, in order.
+fn of_popups(handler: &RecordingWindowHandler) -> Vec<HandlerCall> {
+    let of_popups = |call: &HandlerCall| {
+        matches!(
+            call,
+            HandlerCall::Popup(..) | HandlerCall::PopupSurfaceChanged(..) | HandlerCall::Closed
+        )
+    };
+    handler.calls().into_iter().filter(of_popups).collect()
+}
+
+fn dismissed(id: u64, why: PopupDismissal) -> HandlerCall {
+    HandlerCall::Popup(popup(id), PopupEvent::Dismissed(why))
+}
+
+fn released(id: u64) -> HandlerCall {
+    HandlerCall::PopupSurfaceChanged(popup(id), PopupSurfaceChange::Release)
+}
+
+/// The surface the handler was last given for popup `id`.
+fn surface(handler: &RecordingWindowHandler, id: u64) -> PopupSurface {
+    let shown = |call| match call {
+        HandlerCall::PopupSurfaceChanged(on, PopupSurfaceChange::Shown(surface))
+            if on == popup(id) =>
+        {
+            Some(surface)
+        }
+        _ => None,
+    };
+    (handler.calls().into_iter().filter_map(shown).last()).expect("the popup has a surface")
+}
+
+fn xid(surface: &PopupSurface) -> u32 {
+    let handle = surface
+        .target
+        .window_handle()
+        .expect("a popup on the screen");
+    match handle.as_raw() {
+        RawWindowHandle::Xcb(handle) => handle.window.get(),
+        other => panic!("an XCB handle, not {other:?}"),
+    }
+}
+
+/// The X window `xid`, from the corner of the window's content: left, top, width and height.
+fn place(fixture: &X11Fixture, xid: u32) -> (i16, i16, u16, u16) {
+    let server = &fixture.server;
+    let at = (server.translate_coordinates(xid, fixture.xid, 0, 0))
+        .expect("request")
+        .reply()
+        .expect("the popup's place");
+    let size = (server.get_geometry(xid).expect("request").reply()).expect("the popup's size");
+    (at.dst_x, at.dst_y, size.width, size.height)
+}
+
+fn viewable(server: &RustConnection, xid: u32) -> bool {
+    let attributes = server.get_window_attributes(xid).expect("request").reply();
+    attributes.is_ok_and(|it| it.map_state == MapState::VIEWABLE)
+}
+
+/// What the pointer did: the popup it was on, whether it pressed or released, and where.
+type Pointed = (Option<PopupId>, &'static str, Point<f64>);
+
+fn pressed(handler: &RecordingWindowHandler) -> Vec<Pointed> {
+    (handler.calls().into_iter())
+        .filter_map(|call| match call {
+            HandlerCall::Input(PlatformInput::Pointer(event)) => Some((None, event)),
+            HandlerCall::PopupInput(id, PlatformInput::Pointer(event)) => Some((Some(id), event)),
+            _ => None,
+        })
+        .filter_map(|(on, event)| match event {
+            PointerEvent::Down(down) => Some((on, "down", down.sample.position.get())),
+            PointerEvent::Up(up) => Some((on, "up", up.sample.position.get())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The keys the window's own input heard pressed.
+fn keys(handler: &RecordingWindowHandler) -> usize {
+    let down = |call: &HandlerCall| {
+        matches!(call, HandlerCall::Input(PlatformInput::Keyboard(key))
+            if matches!(key.state, KeyState::Down(_)))
+    };
+    handler.calls().iter().filter(|call| down(call)).count()
+}
+
+/// The window, 400 by 300 with the focus, and the pointer away from it.
+fn focused(title: &str) -> (X11Fixture, Rc<RecordingWindowHandler>) {
+    park_pointer();
+    let handler = RecordingWindowHandler::new();
+    let mut fixture = X11Fixture::open_with(title, Rc::clone(&handler));
+    (fixture.window)
+        .admit_and_apply(WindowCommand::Activate)
+        .expect("the window activates");
+    fixture.settle();
+    assert!(fixture.window.state().focus.is_focused());
+    (fixture, handler)
+}
+
+/// The press of a click at `(30, 40)` of the window.
+fn click(xtest: &Xtest<'_>, handler: &RecordingWindowHandler) -> PressId {
+    handler.take_calls();
+    xtest.move_to(30, 40);
+    xtest.click(1);
+    let press = |call| match call {
+        HandlerCall::Input(PlatformInput::Pointer(PointerEvent::Down(down))) => down.press(),
+        _ => None,
+    };
+    let press = handler.take_calls().into_iter().find_map(press);
+    press.expect("the press of the click")
+}
+
+/// A menu goes past its window's edge as an override-redirect window of the menu type, transient
+/// for the window. Opened by a click, it holds the pointer and the keyboard: what is pressed on it
+/// is its input, in the coordinates of its page, a key is its window's, a press on its window
+/// reaches that, and one past both takes the menu away with nothing else told, and lets go of the
+/// pointer.
+///
+/// Red-check: open it with no grab, or leave out the corner of the page.
+fn the_x11_menu_grabs_and_is_dismissed_outside() {
+    let (fixture, handler) = focused("with a menu");
+    let PopupArea::Screen(areas) = fixture.window.state().popup_area else {
+        panic!("a window that knows where it is places its popups itself");
+    };
+    assert_eq!(areas.areas().len(), 1);
+    let xtest = Xtest::new(&fixture);
+    let press = click(&xtest, &handler);
+    let menu = PopupShow::new(popup(7), page((300.0, 250.0), (180.0, 90.0))).opened_by(press);
+    show(&fixture, menu);
+    let on = surface(&handler, 7);
+    let (xid, corner) = (xid(&on), on.corner);
+    assert_eq!(
+        (on.size, corner),
+        (Size::new(180, 90), Point::new(0.0, 0.0))
+    );
+    assert_eq!(place(&fixture, xid), (300, 250, 180, 90));
+    let server = &fixture.server;
+    let attributes = (server.get_window_attributes(xid).expect("request").reply())
+        .expect("the menu's attributes");
+    assert!(attributes.override_redirect && attributes.map_state == MapState::VIEWABLE);
+    let property = |property: u32, kind: AtomEnum| -> Vec<u32> {
+        (server.get_property(false, xid, property, kind, 0, 4))
+            .expect("request")
+            .reply()
+            .expect("the property")
+            .value32()
+            .map_or_default(Iterator::collect)
+    };
+    assert_eq!(
+        property(atom(server, "_NET_WM_WINDOW_TYPE"), AtomEnum::ATOM),
+        [atom(server, "_NET_WM_WINDOW_TYPE_POPUP_MENU")]
+    );
+    assert_eq!(
+        property(AtomEnum::WM_TRANSIENT_FOR.into(), AtomEnum::WINDOW),
+        [fixture.xid]
+    );
+    assert!(fixture.pointer_grabbed_elsewhere(), "the menu holds it");
+
+    handler.take_calls();
+    // Past the window's edge, on the menu.
+    xtest.move_to(430, 320);
+    xtest.click(1);
+    xtest.tap(keycode::A);
+    // The wheel turns past both, and the menu stays.
+    xtest.move_to_root(1000, 900);
+    xtest.click(5);
+    xtest.move_to(50, 60);
+    xtest.click(1);
+    let on = Some(popup(7));
+    assert_eq!(
+        pressed(&handler),
+        [
+            (on, "down", Point::new(130.0, 70.0)),
+            (on, "up", Point::new(130.0, 70.0)),
+            (None, "down", Point::new(50.0, 60.0)),
+            (None, "up", Point::new(50.0, 60.0)),
+        ]
+    );
+    assert_eq!(keys(&handler), 1, "the window has the keys");
+    assert!(fixture.window.state().focus.is_focused());
+    assert_eq!(of_popups(&handler), []);
+
+    handler.take_calls();
+    xtest.move_to_root(1000, 900);
+    xtest.click(1);
+    assert_eq!(
+        of_popups(&handler),
+        [released(7), dismissed(7, PopupDismissal::PressOutside)]
+    );
+    assert_eq!(pressed(&handler), [], "the press is nobody's");
+    assert!(!viewable(server, xid));
+    assert!(!fixture.pointer_grabbed_elsewhere(), "let go of");
+    xtest.tap(keycode::A);
+    assert_eq!(keys(&handler), 1, "the window has the focus as before");
+}
+
+/// Red-check: grab at the server's time when no press is named.
+fn an_x11_popup_no_press_opened_grabs_nothing() {
+    let (fixture, handler) = focused("with a popup");
+    handler.take_calls();
+    show(
+        &fixture,
+        PopupShow::new(popup(1), page((420.0, 10.0), (100.0, 60.0))),
+    );
+    let xid = xid(&surface(&handler, 1));
+    assert!(viewable(&fixture.server, xid));
+    assert!(!fixture.pointer_grabbed_elsewhere());
+    let xtest = Xtest::new(&fixture);
+    xtest.move_to(425, 15);
+    xtest.click(1);
+    let on = Some(popup(1));
+    let at = Point::new(5.0, 5.0);
+    assert_eq!(pressed(&handler), [(on, "down", at), (on, "up", at)]);
+    xtest.move_to_root(1000, 900);
+    xtest.click(1);
+    assert!(viewable(&fixture.server, xid), "it heard of no press");
+    apply(&fixture, PopupCommand::Close(popup(1)));
+    assert!(!viewable(&fixture.server, xid));
+    assert_eq!(of_popups(&handler).last(), Some(&released(1)));
+}
+
+/// A popup goes with its window's content, takes another size where it is, and leaves the screen
+/// with its window, which reports it. One with no place, or past the server's numbers, is refused.
+///
+/// Red-check: place it at its opening alone, or let it outlive a hidden window.
+fn an_x11_popup_stands_by_its_window() {
+    let (mut fixture, handler) = focused("that moves");
+    let first = PopupShow::new(popup(1), page((420.0, 10.0), (100.0, 60.0)));
+    show(&fixture, first.clone());
+    let on = surface(&handler, 1);
+    let native = xid(&on);
+    assert_eq!(place(&fixture, native), (420, 10, 100, 60));
+
+    let origin = Xtest::new(&fixture).origin();
+    let state = fixture.window.state();
+    let at = state.outer.position().expect("a window on a display");
+    let moved = Point::new(at.at().x + 40.0, at.at().y + 25.0);
+    let to = flui_platform::WindowPosition::try_new(at.display(), moved).expect("a position");
+    (fixture.window)
+        .admit_and_apply(WindowCommand::SetPosition(to))
+        .expect("moved");
+    fixture.settle();
+    assert_ne!(Xtest::new(&fixture).origin(), origin, "it moved");
+    assert_eq!(place(&fixture, native), (420, 10, 100, 60), "with it");
+
+    let mut larger = first.generation(PopupGeneration::FIRST.next());
+    larger.page = page((410.0, 5.0), (150.0, 80.0));
+    show(&fixture, larger);
+    let resized = surface(&handler, 1);
+    assert_eq!((xid(&resized), resized.size), (native, Size::new(150, 80)));
+    assert_eq!(place(&fixture, native), (410, 5, 150, 80));
+
+    handler.take_calls();
+    show(
+        &fixture,
+        PopupShow::new(popup(2), page((1.0e9, 0.0), (10.0, 10.0))),
+    );
+    assert_eq!(of_popups(&handler), [dismissed(2, PopupDismissal::System)]);
+
+    handler.take_calls();
+    (fixture.window)
+        .admit_and_apply(WindowCommand::Hide)
+        .expect("hidden");
+    fixture.settle();
+    assert_eq!(
+        of_popups(&handler),
+        [released(1), dismissed(1, PopupDismissal::WindowChanged)]
+    );
+    assert!(!viewable(&fixture.server, native));
+    assert!(on.target.window_handle().is_err(), "it is gone");
+    drop((on, resized));
+    assert!(
+        (fixture.server.get_geometry(native).expect("request"))
+            .reply()
+            .is_err(),
+        "destroyed as its last holder let go"
+    );
+    // One asked for while the window is away is reported, and never shown.
+    handler.take_calls();
+    show(
+        &fixture,
+        PopupShow::new(popup(3), page((0.0, 0.0), (10.0, 10.0))),
+    );
+    assert_eq!(
+        of_popups(&handler),
+        [dismissed(3, PopupDismissal::WindowChanged)]
+    );
+}
+
+/// The pointer is another client's: the menu goes again rather than stand with nothing to take it
+/// away.
+///
+/// Red-check: keep a popup whose grab failed.
+fn an_x11_menu_refused_its_grab_is_dismissed() {
+    let (fixture, handler) = focused("beside a grab");
+    let xtest = Xtest::new(&fixture);
+    let press = click(&xtest, &handler);
+    let (other, _) = RustConnection::connect(None).expect("the X server answers");
+    let grabbed = other
+        .grab_pointer(
+            false,
+            fixture.root(),
+            EventMask::NO_EVENT,
+            GrabMode::ASYNC,
+            GrabMode::ASYNC,
+            x11rb::NONE,
+            x11rb::NONE,
+            x11rb::CURRENT_TIME,
+        )
+        .expect("request")
+        .reply()
+        .expect("the grab's answer");
+    assert_eq!(grabbed.status, GrabStatus::SUCCESS);
+    let menu = PopupShow::new(popup(1), page((300.0, 250.0), (180.0, 90.0))).opened_by(press);
+    show(&fixture, menu);
+    assert_eq!(of_popups(&handler), [dismissed(1, PopupDismissal::System)]);
+}
+
+/// Red-check: let go of the grab as any popup closes, or leave it with the older.
+fn a_newer_x11_menu_takes_the_grab_over() {
+    let (fixture, handler) = focused("with two menus");
+    let xtest = Xtest::new(&fixture);
+    let press = click(&xtest, &handler);
+    let menu =
+        |id, top| PopupShow::new(popup(id), page((420.0, top), (100.0, 60.0))).opened_by(press);
+    show(&fixture, menu(1, 0.0));
+    show(&fixture, menu(2, 100.0));
+    apply(&fixture, PopupCommand::Close(popup(1)));
+    assert!(fixture.pointer_grabbed_elsewhere(), "the newer holds it");
+    handler.take_calls();
+    xtest.move_to_root(1000, 900);
+    xtest.click(1);
+    assert_eq!(
+        of_popups(&handler),
+        [released(2), dismissed(2, PopupDismissal::PressOutside)]
+    );
+    assert!(!fixture.pointer_grabbed_elsewhere());
+}
+
+/// Red-check: let the popups go with the window's handler.
+fn an_x11_window_closes_its_popups_before_itself() {
+    let (mut fixture, handler) = focused("that closes");
+    for id in [1, 2] {
+        let at = (420.0, 100.0 * f64::from(u32::try_from(id).expect("small")));
+        show(&fixture, PopupShow::new(popup(id), page(at, (100.0, 60.0))));
+    }
+    let kept = surface(&handler, 1);
+    let native = xid(&kept);
+    handler.take_calls();
+    (fixture.window)
+        .admit_and_apply(WindowCommand::Close)
+        .expect("closed");
+    fixture.settle();
+    assert_eq!(
+        of_popups(&handler),
+        [released(2), released(1), HandlerCall::Closed]
+    );
+    // A renderer that did not let go in time presents on a window that is still there.
+    assert!(!viewable(&fixture.server, native));
+    let size = |xid| {
+        let geometry = fixture.server.get_geometry(xid).expect("request").reply();
+        geometry.map(|it| it.width)
+    };
+    assert_eq!(size(native).ok(), Some(100));
+    drop(Arc::clone(&kept.target));
+    drop(kept);
+    assert!(size(native).is_err());
+}
+
+/// Under a compositing manager a popup has room for its shadow, which is seen through and takes no
+/// press.
+///
+/// Red-check: leave out the input region, or the room for the shadow from its place.
+fn a_press_on_the_shadow_of_an_x11_popup_falls_through() {
+    let (server, _) = RustConnection::connect(None).expect("the X server answers");
+    let owner = server.generate_id().expect("an id");
+    server
+        .create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            owner,
+            server.setup().roots[0].root,
+            -10,
+            -10,
+            1,
+            1,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            x11rb::COPY_FROM_PARENT,
+            &CreateWindowAux::new(),
+        )
+        .expect("request");
+    let selection = atom(&server, "_NET_WM_CM_S0");
+    server
+        .set_selection_owner(owner, selection, x11rb::CURRENT_TIME)
+        .expect("request")
+        .check()
+        .expect("the selection is taken");
+    let (fixture, handler) = focused("under a compositing manager");
+    show(
+        &fixture,
+        PopupShow::new(popup(1), page((100.0, 100.0), (120.0, 80.0))),
+    );
+    let on = surface(&handler, 1);
+    assert_eq!(
+        (on.size, on.corner),
+        (Size::new(184, 144), Point::new(32.0, 32.0))
+    );
+    let native = xid(&on);
+    assert_eq!(place(&fixture, native), (68, 68, 184, 144));
+    let geometry = fixture
+        .server
+        .get_geometry(native)
+        .expect("request")
+        .reply();
+    assert_eq!(geometry.expect("the popup").depth, 32);
+    let xtest = Xtest::new(&fixture);
+    handler.take_calls();
+    xtest.move_to(90, 90);
+    xtest.click(1);
+    xtest.move_to(101, 102);
+    xtest.send(BUTTON_PRESS_EVENT, 1, (0, 0));
+    // A press on the page stays its own past the page.
+    xtest.move_to(90, 90);
+    xtest.send(BUTTON_RELEASE_EVENT, 1, (0, 0));
+    let on = Some(popup(1));
+    assert_eq!(
+        pressed(&handler),
+        [
+            (None, "down", Point::new(90.0, 90.0)),
+            (None, "up", Point::new(90.0, 90.0)),
+            (on, "down", Point::new(1.0, 2.0)),
+            (on, "up", Point::new(-10.0, -10.0)),
+        ]
+    );
+    assert_eq!(of_popups(&handler), []);
+}
