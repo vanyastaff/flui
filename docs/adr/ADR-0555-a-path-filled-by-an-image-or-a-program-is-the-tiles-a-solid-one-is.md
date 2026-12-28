@@ -13,7 +13,7 @@
   (the fill, its pass and its bind groups),
   [ADR-0467](ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md)
   §3 (the pipelines of a program),
-  [ADR-0461](ADR-0461-one-memory-ledger-bounds-what-the-engine-keeps-and-its-budget-is-a-policy.md) §3
+  [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md) §3
   (the entry a kept recording names)
 - **Sources:** `google/skia` branch `chrome/m153`, `flutter/flutter@493b58a7` (3.50.3), read on 2026-12-28
 
