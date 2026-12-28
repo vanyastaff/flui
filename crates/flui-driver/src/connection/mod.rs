@@ -23,7 +23,7 @@ use flui_protocol::act::{Effect, EffectKind};
 use flui_protocol::envelope::{Cancel, Greeting, Request, RequestId, ServerLine};
 use flui_protocol::error::{ErrorCode, HandleKind, Retry};
 use flui_protocol::events::Event;
-use flui_protocol::framing::Frame;
+use flui_protocol::framing::{Frame, MAX_LINE};
 use flui_protocol::method::Method;
 use flui_protocol::session::{ClientRole, Epoch, Hello, HelloReply};
 use flui_protocol::version::PROTOCOL_VERSION;
@@ -156,6 +156,7 @@ impl Requests {
     /// # Errors
     ///
     /// [`Error::Protocol`] before the hello, when no run is known to ask.
+    /// [`Error::InvalidArgument`] for a call longer than an app reads, which is not sent.
     pub(crate) fn line(&mut self, call: &Call) -> Result<(u64, Vec<u8>)> {
         let run = self.run.ok_or_else(|| Error::Protocol {
             message: "nothing is asked of an app before its hello".into(),
@@ -164,7 +165,16 @@ impl Requests {
         let id = RequestId::Number(self.sent);
         let mut request = Request::new(id, call.method, &call.params);
         request.epoch = Some(run);
-        Ok((self.sent, line(&request)?))
+        let line = line(&request)?;
+        // The app ends the conversation at a longer one, and with it all the session left there.
+        if line.len() > MAX_LINE + 1 {
+            return Err(Error::invalid_argument(format!(
+                "a call of {} is {} bytes, and an app reads {MAX_LINE} at most",
+                call.method,
+                line.len() - 1
+            )));
+        }
+        Ok((self.sent, line))
     }
 }
 

@@ -2681,6 +2681,7 @@ dependencies = [
  "dispatch2",
  "flui-foundation",
  "flui-platform",
+ "flui-protocol",
  "flui-sdk",
  "flui-testing",
  "flui-view",

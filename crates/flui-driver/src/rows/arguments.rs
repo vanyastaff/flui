@@ -83,6 +83,7 @@ impl Meant {
         let look = match self.kind {
             HandleKind::Window => "list the windows",
             HandleKind::TrailEntry => "read the trail",
+            HandleKind::Dialog => "read the dialog",
             HandleKind::InspectNode => "inspect the tree",
             _ => "read the window",
         };
@@ -197,7 +198,11 @@ impl Row {
 /// those of the elements it lists. What its message says stays the app's.
 pub fn qualify_refusal(refusal: &mut ErrorObject, run: RunMark) {
     if let Some(
-        HandleKind::Window | HandleKind::Element | HandleKind::TrailEntry | HandleKind::InspectNode,
+        HandleKind::Window
+        | HandleKind::Element
+        | HandleKind::TrailEntry
+        | HandleKind::InspectNode
+        | HandleKind::Dialog,
     ) = refusal.kind
         && let Some(handle) = &mut refusal.handle
     {

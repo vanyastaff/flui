@@ -529,6 +529,22 @@ impl AgentInput {
         (batch, expired)
     }
 
+    /// Take off the queue every injection of which nothing has started, each with its reply.
+    pub(super) fn take_unstarted(&mut self) -> Vec<ReplySender<ActOutcome>> {
+        let (unstarted, kept) = std::mem::take(&mut self.jobs)
+            .into_iter()
+            .partition(|job| matches!(job, Job::Inject(injection) if !injection.started()));
+        self.jobs = kept;
+        let unstarted: VecDeque<Job> = unstarted;
+        unstarted
+            .into_iter()
+            .filter_map(|job| match job {
+                Job::Inject(injection) => Some(injection.reply),
+                Job::Release { .. } => None,
+            })
+            .collect()
+    }
+
     /// The earliest instant an act's queued input is answered at if it has not played by then.
     fn next_deadline(&self) -> Option<Instant> {
         self.jobs
@@ -963,6 +979,10 @@ impl UiRuntime {
     fn play_window_input(&self, state: &PresentationState, now: Instant, boundary: u64) {
         let stamp = |instant: Instant| self.event_time_at(instant);
         loop {
+            // Input played before it, a wake or another window may have opened a dialog.
+            if let Some(dialog) = self.dialog_over(state) {
+                Self::refuse_unstarted_input(state, dialog).resume();
+            }
             // Taken with the window's input borrowed; no app code runs until it is let go.
             let turn = state.agent_input.borrow_mut().turn(boundary, now, &stamp);
             match turn {

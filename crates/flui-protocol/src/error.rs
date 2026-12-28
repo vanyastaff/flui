@@ -130,6 +130,8 @@ vocabulary! {
         Process => "process",
         /// An event subscription.
         Subscription => "subscription",
+        /// A dialog of a window (`window.dialog`).
+        Dialog => "dialog",
         /// A recording (`recording.start`).
         Recording => "recording",
     }
