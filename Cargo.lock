@@ -2138,7 +2138,6 @@ dependencies = [
  "flui-testing",
  "flui-view",
  "flui-widgets",
- "parking_lot",
  "raw-window-handle",
  "smallvec",
  "static_assertions",

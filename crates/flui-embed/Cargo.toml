@@ -40,8 +40,6 @@ flui-painting = { workspace = true }
 flui-interaction = { workspace = true }
 # `ClockSource`, through which the runtime reads the application's time.
 flui-scheduler = { workspace = true }
-# The lock over the settlements a render thread leaves (ADR-0408).
-parking_lot = { workspace = true }
 # The handles a window with no native surface refuses.
 raw-window-handle = { workspace = true }
 smallvec = { workspace = true }
