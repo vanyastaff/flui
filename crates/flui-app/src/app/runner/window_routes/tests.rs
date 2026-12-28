@@ -363,8 +363,9 @@ fn every_location_request_and_back_gesture_reaches_its_route() {
     let ct_loc = Rc::clone(&causal_trace);
     cross_routes
         .route_location_requested(move |loc| ct_loc.borrow_mut().push(format!("loc:{loc}")));
-    let ct_ges = Rc::clone(&causal_trace);
-    cross_routes.route_back_gesture(move |ev| ct_ges.borrow_mut().push(format!("gesture:{ev:?}")));
+    let ct_gesture = Rc::clone(&causal_trace);
+    cross_routes
+        .route_back_gesture(move |ev| ct_gesture.borrow_mut().push(format!("gesture:{ev:?}")));
     cross_routes.back_requested();
     assert_eq!(
         *causal_trace.borrow(),
