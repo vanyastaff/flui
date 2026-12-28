@@ -99,7 +99,7 @@ clones it. Inside the FLUI checkout, generate against the local source instead:
 | `flui perf views` | Name the views that build while you use an app started with `flui run --agent`, how often and why. See [What rebuilds, and why](#what-rebuilds-and-why). |
 | `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. `--pgo` has a desktop build [learn from the tests](#a-build-that-learns-from-the-tests). `flui build android --aab` also makes the app bundle Google Play takes, `flui build windows --msix` an MSIX package, and `flui build linux` an AppImage with `--appimage` and a Flatpak bundle with `--flatpak`. |
 | `flui upload ios` | Hands an `.ipa` to App Store Connect from any host and waits for its verdict. See [Uploading to App Store Connect](#uploading-to-app-store-connect). |
-| `flui test` | Runs each test in a process of its own, those that failed last time first: one that hangs is stopped alone, one that aborts is named. `--watch` runs what each save reaches, `--coverage` tells the lines no test ran. `--failed`, `--timeout`, `--retries`, `--shard`, `--fail-fast`, `-j`, `--unit`, `--integration`, `--release`, `--junit`, and harness args after `--`. See [Testing](#testing). |
+| `flui test` | Runs each test in a process of its own, those that failed last time first: one that hangs is stopped alone, one that aborts is named. `--watch` runs what each save reaches, `--coverage` tells the lines no test ran, `--bless` takes the golden pictures and `--goldens` requires them. `--failed`, `--timeout`, `--retries`, `--shard`, `--fail-fast`, `-j`, `--unit`, `--integration`, `--release`, `--junit`, and harness args after `--`. See [Testing](#testing). |
 | `flui analyze` | Lints the workspace's agent skills (`SKILL.md` under `.agents/skills`, `.claude/skills` and `skills` at the workspace root; a link to a directory is not followed, and a link target must stay inside its skill), then `cargo clippy --workspace --all-targets -D warnings` (`--pedantic`, `--fix`). `--skills <PATH>…` lints only the skills under those paths, and fails on a path that holds none. |
 | `flui skills sync` | Copies the agent skills the app's FLUI dependencies ship (`skills/<skill>/SKILL.md` beside a package's manifest; a FLUI package is one named `flui` or `flui-…`, or one depending on `flui` or `flui-sdk`) into `.agents/skills`, as `<package>-<skill>` where the skill is not named after its package, and removes the copies of packages the app no longer depends on. A copy holds a `.flui-dependency` file naming its package and version; a directory without one is the app's own and is never replaced. `flui analyze` fails on a copy that differs from what the app resolves now. |
 | `flui format` | `cargo fmt --all` (`--check` exits 4 when unformatted). |
@@ -690,6 +690,8 @@ flui test cart -- --nocapture   # what follows `--` goes to the test harness
 flui test --watch               # after each save, the tests it reaches; key a runs all, q ends
 flui test --junit report.xml    # the run as JUnit's XML too, for a CI service
 flui test --coverage            # which lines of the project no test ran
+flui test --bless               # take the golden pictures that are missing or differ
+flui test --goldens             # fail a golden this machine cannot verify, for CI
 ```
 
 - A test that hangs is stopped at its limit with the processes it started, and the rest go on. One
@@ -717,6 +719,24 @@ flui test --coverage            # which lines of the project no test ran
 - `--junit` writes the report of a run that failed too. One whose tests do not build, or that was
   stopped, holds an `<error>`, so that no CI service shows it as a pass. The report of an earlier run
   is removed at the start.
+
+### Golden pictures
+
+A test holds a frame against a picture in the repository by `t.settle().golden(&goldens!(), "card")`
+(`flui`'s feature `golden`). `flui test --bless` draws the pictures that are missing or differ into
+`tests/goldens/`, and the first one also writes `goldens.toml` there: the adapter it drew on, which
+is one that draws in software where the machine has one. Later runs draw on the adapter that file
+names, so a picture taken on one machine holds on another with the same drivers, exactly:
+
+```text
+●  Goldens: 1 matches, 1 differs
+│
+●    differs: tests/goldens/dark.png
+```
+
+The failure of the test names the frame, the picture and their difference as files. A machine
+without the named adapter verifies nothing and says so: the tests pass, or fail with `--goldens`.
+`--json` tells `test.goldens`.
 
 ### Lines no test runs
 

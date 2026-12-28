@@ -73,6 +73,13 @@ impl ViewState<Editor> for EditorState {
                 "Sheet",
                 [
                     GestureCommand::new("Add", Sheet::New).into(),
+                    MenuEntry::submenu(
+                        "Add from",
+                        [
+                            GestureCommand::new("A template", Sheet::New).into(),
+                            GestureCommand::new("A file", Sheet::New).into(),
+                        ],
+                    ),
                     MenuEntry::separator(),
                     GestureCommand::new("Show grid", Sheet::Grid)
                         .checked(shows_grid)

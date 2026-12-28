@@ -9,6 +9,8 @@ use flui::widgets::{FieldLines, SelectionStyle, TextEditingController};
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
+mod recipients;
+
 shows!(EditableText);
 
 /// What a story's state lends the field it builds: a controller holding the story's text, a
@@ -291,6 +293,10 @@ pub(super) const PAGE: Page = Page {
                     echoes: true,
                 })
             },
+        },
+        Story {
+            name: "Chips: people inserted, removed by their own button and undone",
+            build: || stage::left(recipients::Recipients),
         },
         Story {
             name: "Many lines whose Enter key sends",

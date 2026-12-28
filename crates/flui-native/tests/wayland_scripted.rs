@@ -261,6 +261,10 @@ mod cases {
                 popups::popup_done_reaches_the_route,
             ),
             (
+                "a_submenu_is_a_popup_of_its_menu",
+                popups::a_submenu_is_a_popup_of_its_menu,
+            ),
+            (
                 "a_window_closes_its_popups_before_itself",
                 popups::a_window_closes_its_popups_before_itself,
             ),

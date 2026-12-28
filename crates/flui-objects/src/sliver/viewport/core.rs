@@ -10,7 +10,7 @@
 //! what one pass accumulates is a [`PassRecord`] each of them defines.
 
 use flui_foundation::Variable;
-use flui_foundation::geometry::Axis;
+use flui_foundation::geometry::{Axis, DevicePixelRatio, snap_device};
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Unit};
 use flui_painting::paint::Clip;
@@ -206,6 +206,52 @@ pub(super) fn grow_along_axis(rect: Rect<f64>, axis: Axis, amount: f64) -> Rect<
     }
 }
 
+/// The ends of the scroll range a viewport published last. The end of the content is the one
+/// position laid out off the device grid.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct ScrollRange {
+    min: f64,
+    max: f64,
+}
+
+impl ScrollRange {
+    /// The range of a viewport that has published none: every position is within it.
+    pub(super) const UNKNOWN: Self = Self {
+        min: f64::NEG_INFINITY,
+        max: f64::INFINITY,
+    };
+
+    pub(super) const fn new(min: f64, max: f64) -> Self {
+        Self { min, max }
+    }
+
+    pub(super) const fn min(self) -> f64 {
+        self.min
+    }
+
+    pub(super) const fn max(self) -> f64 {
+        self.max
+    }
+
+    /// Where a viewport lays out its content for an offset of `pixels`: at the nearest whole
+    /// device pixel of `ratio`, so that content moves by whole device pixels while it scrolls
+    /// (ADR-0425 §6). An offset at an end stays there, so that the last row meets the viewport's
+    /// end, and no other crosses an end the snap would carry it over, from within or from past it.
+    pub(super) fn layout_pixels(self, pixels: f64, ratio: DevicePixelRatio) -> f64 {
+        if pixels == self.min || pixels == self.max {
+            return pixels;
+        }
+        let snapped = ratio.from_device_px(snap_device(ratio.to_device_px(pixels)));
+        if pixels < self.min {
+            snapped.min(self.min)
+        } else if pixels > self.max {
+            snapped.max(self.max)
+        } else {
+            snapped.max(self.min).min(self.max)
+        }
+    }
+}
+
 /// The state both viewports of slivers hold and the operations that read it the same way
 /// in each; `L` is the viewport's [`PassRecord`].
 #[derive(Debug)]
@@ -235,6 +281,8 @@ pub(super) struct ViewportCore<O, L> {
     /// descendant stand-in can move, so unlike the scroll dimensions they are
     /// written on every pass rather than only on an accepted one.
     committed_clips: CommittedClipGeometry,
+    /// The scroll range the last attempt published, which the next one is laid out within.
+    pub(super) range: ScrollRange,
 }
 
 impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
@@ -256,6 +304,7 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
             spare_layout: L::default(),
             clip_behavior: Clip::HardEdge,
             committed_clips: CommittedClipGeometry::default(),
+            range: ScrollRange::UNKNOWN,
         }
     }
 

@@ -475,16 +475,11 @@ fn a_border_is_drawn_once_around_and_between_the_rows() {
     );
 }
 
-/// `TableBorder::border_radius` rounds a border of one colour alone, whichever sides a row draws.
+/// `TableBorder::border_radius` rounds the first and the last row whatever the colours of the sides.
 #[test]
-fn a_border_of_two_colors_is_square_at_every_row() {
+fn a_border_of_two_colors_is_round_at_the_ends_of_the_table() {
     let red = BorderSide::new(Color::RED, 1.0, BorderStyle::Solid);
-    let hidden = BorderSide::new(Color::BLUE, 0.0, BorderStyle::Solid);
-    for (top, right, radius) in [
-        (red, line(1.0), 0.0),
-        (line(1.0), red, 0.0),
-        (line(1.0), hidden, 8.0),
-    ] {
+    for (top, right) in [(red, line(1.0)), (line(1.0), red)] {
         let border = TableBorder::new(top, right, line(1.0), line(1.0), red, red)
             .with_border_radius(BorderRadius::circular(8.0));
         let extent = RowExtent::fixed(40.0);
@@ -498,7 +493,7 @@ fn a_border_of_two_colors_is_square_at_every_row() {
             (radius.top_left.x, radius.bottom_right.x)
         });
         let radii: Vec<_> = radii.into_iter().map(|(_, radii)| radii).collect();
-        assert_eq!(radii, [(radius, 0.0), (0.0, radius)]);
+        assert_eq!(radii, [(8.0, 0.0), (0.0, 8.0)]);
         t.finish();
     }
 }

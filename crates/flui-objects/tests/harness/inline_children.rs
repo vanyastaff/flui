@@ -33,36 +33,37 @@ use super::paragraph_overflow::routes;
 use super::records_a_clip;
 
 /// The labels of the children a row mounts, in slot order.
-const CHILDREN: [&str; 3] = ["c0", "c1", "c2"];
+pub(super) const CHILDREN: [&str; 3] = ["c0", "c1", "c2"];
 
-/// What a layout asked of a [`Chip`].
+/// What a frame asked of a [`Chip`].
 #[derive(Debug, Default)]
-struct Asked {
-    layouts: Cell<usize>,
-    baselines: Cell<usize>,
+pub(super) struct Asked {
+    pub(super) layouts: Cell<usize>,
+    pub(super) baselines: Cell<usize>,
+    pub(super) paints: Cell<usize>,
     /// The constraints of the last layout.
-    under: Cell<Option<BoxConstraints>>,
+    pub(super) under: Cell<Option<BoxConstraints>>,
 }
 
 /// A box in a line of text: `size` where it may take it, and no narrower than `least` said of its
 /// intrinsic width.
 #[derive(Debug, Clone)]
-struct Chip {
-    size: Size,
-    least: f64,
+pub(super) struct Chip {
+    pub(super) size: Size,
+    pub(super) least: f64,
     /// From its top to its baseline.
-    baseline: Option<f64>,
+    pub(super) baseline: Option<f64>,
     /// It has no dry layout.
-    refuses_dry: bool,
+    pub(super) refuses_dry: bool,
     /// Its layout panics.
-    panics: Rc<Cell<bool>>,
-    asked: Rc<Asked>,
-    color: Color,
-    label: &'static str,
+    pub(super) panics: Rc<Cell<bool>>,
+    pub(super) asked: Rc<Asked>,
+    pub(super) color: Color,
+    pub(super) label: &'static str,
 }
 
 impl Chip {
-    fn new(width: f64, height: f64) -> Self {
+    pub(super) fn new(width: f64, height: f64) -> Self {
         Self {
             size: Size::new(width, height),
             least: width,
@@ -75,12 +76,12 @@ impl Chip {
         }
     }
 
-    fn with_baseline(mut self, baseline: f64) -> Self {
+    pub(super) fn with_baseline(mut self, baseline: f64) -> Self {
         self.baseline = Some(baseline);
         self
     }
 
-    fn asked(&self) -> Rc<Asked> {
+    pub(super) fn asked(&self) -> Rc<Asked> {
         Rc::clone(&self.asked)
     }
 }
@@ -152,6 +153,7 @@ impl RenderBox for Chip {
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Leaf>) {
+        self.asked.paints.set(self.asked.paints.get() + 1);
         let own = Rect::from_origin_size(Point::ZERO, ctx.size());
         ctx.canvas().draw_rect(own, &Paint::fill(self.color));
     }
@@ -241,7 +243,7 @@ fn character(run: &impl Probe, placeholder: usize) -> Rect {
 }
 
 /// Whether two lengths are one, but for how an `f32` line rounds.
-fn near(a: f64, b: f64) -> bool {
+pub(super) fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 0.01
 }
 

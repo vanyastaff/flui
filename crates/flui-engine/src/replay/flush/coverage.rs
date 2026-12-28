@@ -12,7 +12,7 @@ use crate::{
         RenderTarget,
         domain::PreparedCost,
         encoder::{CountedPass, FrameEncoder},
-        samples::{PassDepth, Samples, SingleCoverage},
+        samples::{PassDepth, Samples, SingleCoverage, StrokeDepth},
     },
     error::Result,
     pipelines::effects::GradientKind,
@@ -21,8 +21,10 @@ use crate::{
     pixel_space::{AttachmentOrigin, TexelRect},
     record::command_ir::{
         CachedImageDraw, DrawRun, DrawSegment, FillPass, GradientRun, RecordedRun, ScissorRect,
+        TessEdges,
     },
     replay::pipeline_set::PipelineSet,
+    replay::sample_pass::{TessellatedEdges, serves_four_samples},
     replay::{ReplayContext, portable_coverage::PreparedCoverage, quad},
     resources::GpuResources,
 };
@@ -36,10 +38,10 @@ pub(super) fn run_needs_portable(
 ) -> bool {
     match &run.kind {
         DrawRun::CachedImage(range) => {
-            run.is_cut_smoothly()
-                && segment.cached_images[range.clone()]
-                    .iter()
-                    .any(|draw| needs_portable(device, draw.mode))
+            let is_cut = run.is_cut_smoothly();
+            segment.cached_images[range.clone()].iter().any(|draw| {
+                (is_cut || draw.instance.has_smooth_sides()) && needs_portable(device, draw.mode)
+            })
         }
         DrawRun::Tess(range) => {
             run.is_cut_smoothly()
@@ -158,78 +160,142 @@ fn mapping_binding(
     })
 }
 
+/// The attachments a tessellated shape is isolated on, at the sample count that is served: four
+/// for edges that need them, resolved into the scratch, or one onto the scratch itself.
+struct IsolationAttachments {
+    /// The four-sample colour and coverage; `None` for a pass at one sample.
+    multisampled: Option<[wgpu::TextureView; 2]>,
+    /// The depth of a stroke that covers a sample once, where the ledger has room for it.
+    depth: Option<wgpu::TextureView>,
+}
+
+impl IsolationAttachments {
+    /// What the pass over `region` draws on. Where the format or the memory ledger's hard limit
+    /// refuses four samples, `edges` are drawn at one and the downgrade is counted (ADR-0454 §4).
+    fn take(
+        encoder: &mut FrameEncoder,
+        (device, resources): (&wgpu::Device, &mut GpuResources),
+        format: wgpu::TextureFormat,
+        region: TexelRect,
+        edges: TessellatedEdges,
+        single_coverage: SingleCoverage,
+    ) -> Self {
+        const COVERAGE: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+        const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth16Unorm;
+        let (width, height) = (region.width(), region.height());
+        let is_stepped = single_coverage == SingleCoverage::Required;
+        if edges == TessellatedEdges::Present {
+            let four = Samples::Four;
+            let refused = if serves_four_samples(format, device.features()) {
+                let taken = if is_stepped {
+                    resources
+                        .take_pass_attachments(width, height, [format, COVERAGE, DEPTH], four)
+                        .map(|[source, coverage, depth]| ([source, coverage], Some(depth)))
+                } else {
+                    resources
+                        .take_pass_attachments(width, height, [format, COVERAGE], four)
+                        .map(|colors| (colors, None))
+                };
+                match taken {
+                    Ok((colors, depth)) => {
+                        return Self {
+                            multisampled: Some(colors),
+                            depth,
+                        };
+                    }
+                    Err(refused) => Some((refused.requested, refused.limit)),
+                }
+            } else {
+                None
+            };
+            encoder.count_sample_downgrade();
+            tracing::debug!(
+                ?format,
+                width,
+                height,
+                bytes_requested_and_limit = ?refused,
+                "an isolated shape draws its edges at one sample"
+            );
+        }
+        let depth = is_stepped
+            .then(|| resources.take_pass_attachments(width, height, [DEPTH], Samples::One));
+        Self {
+            multisampled: None,
+            depth: match depth {
+                Some(Ok([view])) => Some(view),
+                Some(Err(refused)) => {
+                    tracing::debug!(
+                        requested = refused.requested,
+                        limit = refused.limit,
+                        "the memory ledger's hard limit refused an isolation stroke depth attachment"
+                    );
+                    None
+                }
+                None => None,
+            },
+        }
+    }
+}
+
+/// Opens the pass that draws a shape into `scratch`, its colour and its coverage apart.
 pub(super) fn isolation_pass<'a>(
     encoder: &'a mut FrameEncoder,
-    resources: &mut GpuResources,
+    (device, resources): (&wgpu::Device, &mut GpuResources),
     scratch: &'a PreparedCoverage<'a>,
     crop: &CoverageCrop,
+    edges: TessellatedEdges,
     single_coverage: SingleCoverage,
 ) -> CountedPass<'a> {
-    let depth_view = if single_coverage == SingleCoverage::Required {
-        match resources.take_pass_attachments(
-            crop.region.width(),
-            crop.region.height(),
-            [wgpu::TextureFormat::Depth16Unorm],
-            Samples::One,
-        ) {
-            Ok([view]) => Some(view),
-            Err(refused) => {
-                tracing::debug!(
-                    requested = refused.requested,
-                    limit = refused.limit,
-                    "the memory ledger's hard limit refused an isolation stroke depth attachment"
-                );
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let color_attachments = [
+    let views = [scratch.source_view(), scratch.coverage_view()];
+    let attachments = IsolationAttachments::take(
+        encoder,
+        (device, resources),
+        scratch.format(),
+        crop.region,
+        edges,
+        single_coverage,
+    );
+    let color_attachments = [0, 1].map(|index| {
+        let multisampled = attachments.multisampled.as_ref().map(|views| &views[index]);
         Some(wgpu::RenderPassColorAttachment {
-            view: scratch.source_view(),
-            resolve_target: None,
+            view: multisampled.unwrap_or(views[index]),
+            resolve_target: multisampled.map(|_| views[index]),
             depth_slice: None,
             ops: wgpu::Operations {
                 load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                store: wgpu::StoreOp::Store,
+                store: if multisampled.is_some() {
+                    wgpu::StoreOp::Discard
+                } else {
+                    wgpu::StoreOp::Store
+                },
             },
-        }),
-        Some(wgpu::RenderPassColorAttachment {
-            view: scratch.coverage_view(),
-            resolve_target: None,
-            depth_slice: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                store: wgpu::StoreOp::Store,
-            },
-        }),
-    ];
-    let mut pass = if let Some(view) = &depth_view {
-        encoder.begin_stroke_depth_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Isolate paint and geometric coverage"),
-            color_attachments: &color_attachments,
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+        })
+    });
+    let descriptor = wgpu::RenderPassDescriptor {
+        label: Some("Isolate paint and geometric coverage"),
+        color_attachments: &color_attachments,
+        depth_stencil_attachment: attachments.depth.as_ref().map(|view| {
+            wgpu::RenderPassDepthStencilAttachment {
                 view,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(0.0),
                     store: wgpu::StoreOp::Discard,
                 }),
                 stencil_ops: None,
-            }),
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        })
+            }
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    };
+    let stroke_depth = StrokeDepth::from_present(attachments.depth.is_some());
+    let mut pass = if attachments.multisampled.is_some() {
+        // Each caller draws in the pass, so it never resolves without a draw.
+        encoder.begin_multisample_pass(&descriptor, None, stroke_depth)
+    } else if stroke_depth == StrokeDepth::Present {
+        encoder.begin_stroke_depth_pass(&descriptor)
     } else {
-        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Isolate paint and geometric coverage"),
-            color_attachments: &color_attachments,
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        })
+        encoder.begin_render_pass(&descriptor)
     };
     pass.step_single_coverage(
         PassDepth::single_coverage(pass.stroke_depth()),
@@ -257,13 +323,21 @@ fn draw_apart(
     target: RenderTarget<'_>,
     crop: &CoverageCrop,
     mode: BlendMode,
+    edges: TessellatedEdges,
     single_coverage: SingleCoverage,
     draw: impl FnOnce(&wgpu::Device, &mut PipelineSet, &mut CountedPass<'_>),
 ) -> Result<()> {
     let scratch =
         PreparedCoverage::prepare(ctx.device, ctx.resources, target, crop.region, ctx.encoder)?;
     {
-        let mut pass = isolation_pass(ctx.encoder, ctx.resources, &scratch, crop, single_coverage);
+        let mut pass = isolation_pass(
+            ctx.encoder,
+            (ctx.device, ctx.resources),
+            &scratch,
+            crop,
+            edges,
+            single_coverage,
+        );
         draw(ctx.device, ctx.pipelines, &mut pass);
     }
     scratch.composite(
@@ -406,6 +480,7 @@ impl GpuReplay {
             target,
             &crop,
             *mode,
+            TessellatedEdges::Absent,
             SingleCoverage::NotNeeded,
             |device, pipelines, pass| {
                 let (_, pipeline) = pipelines.image_isolation(device, *route, filtered);
@@ -449,10 +524,16 @@ impl GpuReplay {
             target,
             &crop,
             batch.pipeline_key.blend_mode(),
+            TessellatedEdges::from_present(batch.edges == TessEdges::Free),
             batch.single_coverage,
             |device, pipelines, pass| {
-                let depth = pass.stroke_depth();
-                pass.set_pipeline(pipelines.shape_isolation(device, ShapeGeometry::Baked, depth));
+                let (samples, depth) = (pass.samples(), pass.stroke_depth());
+                pass.set_pipeline(pipelines.shape_isolation(
+                    device,
+                    ShapeGeometry::Baked,
+                    samples,
+                    depth,
+                ));
                 pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                 tess.clips.bind(index, pass);
                 pass.set_bind_group(2, &mapping, &[]);
@@ -495,14 +576,15 @@ impl GpuReplay {
             target,
             &crop,
             batch.pipeline_key.blend_mode(),
+            TessellatedEdges::Present,
             batch.single_coverage,
             |device, pipelines, pass| {
                 let drawn = match geometry {
                     ResidentGeometry::Mesh { .. } => ShapeGeometry::Resident,
                     ResidentGeometry::Baked { .. } => ShapeGeometry::Baked,
                 };
-                let depth = pass.stroke_depth();
-                pass.set_pipeline(pipelines.shape_isolation(device, drawn, depth));
+                let (samples, depth) = (pass.samples(), pass.stroke_depth());
+                pass.set_pipeline(pipelines.shape_isolation(device, drawn, samples, depth));
                 pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                 resident.clips.bind(index, pass);
                 pass.set_bind_group(2, &mapping, &[]);
@@ -571,10 +653,13 @@ impl GpuReplay {
                     target,
                     &crop,
                     run.blend,
+                    TessellatedEdges::from_present(run.mesh.is_some()),
                     run.single_coverage,
                     |device, pipelines, pass| {
-                        let depth = pass.stroke_depth();
-                        pass.set_pipeline(pipelines.gradient_isolation(device, kind, depth));
+                        let (samples, depth) = (pass.samples(), pass.stroke_depth());
+                        pass.set_pipeline(
+                            pipelines.gradient_isolation(device, kind, samples, depth),
+                        );
                         pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                         pass.set_bind_group(1, stops, &[]);
                         pass.set_bind_group(2, &mapping, &[]);

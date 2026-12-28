@@ -1891,9 +1891,8 @@ fn a_rounded_clip_cuts_a_shadow_as_its_mask_does() {
                     for card in CARDS {
                         painter.save();
                         if masked {
-                            // A second rounded link that cuts nothing: no slot holds both.
-                            let whole = RRect::from_rect_circular(card.expand(1.5), 2.0);
-                            painter.clip_rrect(whole, Clip::AntiAlias);
+                            // A path that cuts nothing: no slot holds it.
+                            painter.clip_path(&crate::tests::support::path_around());
                         }
                         painter.clip_rrect(RRect::from_rect_circular(card, 14.0), Clip::AntiAlias);
                         shadow(painter, card);
@@ -1906,7 +1905,7 @@ fn a_rounded_clip_cuts_a_shadow_as_its_mask_does() {
         let (slots, masks) = (frame(false), frame(true));
         assert!(
             masks.work.clip_masks > 0,
-            "{what}: precondition: two rounded links take a mask"
+            "{what}: precondition: a path takes a mask"
         );
         let work = slots.work;
         // One pipeline for the ground and one for the four shadows.

@@ -19,8 +19,10 @@ use flui_painting::{
     styling::Color,
 };
 
+mod quad;
 mod tiling;
 
+use quad::{DrawnQuad, ImageQuad, SmoothSides};
 use tiling::ImageTiling;
 
 /// A sprite's quad: each sprite carries a transform of its own beside the stack's, which the
@@ -32,144 +34,6 @@ pub(crate) struct ExternalTexturePlacement {
     pub dst: Rect<f64>,
     pub src: Option<Rect<f64>>,
     pub opacity: f32,
-}
-
-struct ImageQuad {
-    origin: [f32; 2],
-    x: [f32; 2],
-    y: [f32; 2],
-    bounds: Rect<f64>,
-}
-impl ImageQuad {
-    /// The quad of `dst` under `matrix`. `placed` is `dst` through the grid: a fitted
-    /// destination is drawn at its device rectangle, so the source maps onto whole pixels and
-    /// an image at one texel per pixel is sampled at texel centres; a destination that is not
-    /// snapped keeps its true corners (ADR-0425 §4).
-    fn try_new(
-        matrix: Matrix4,
-        dst: Rect<f64>,
-        placed: Result<Fitted, NotSnapped>,
-    ) -> Option<Self> {
-        if !valid_affine(matrix) || !valid_rect(dst) {
-            return None;
-        }
-        let corners = match placed {
-            Ok(fitted) => {
-                let device = fitted.device();
-                [
-                    [device.left(), device.top()],
-                    [device.right(), device.top()],
-                    [device.right(), device.bottom()],
-                    [device.left(), device.bottom()],
-                ]
-            }
-            Err(_between_pixels) => {
-                let map = |x, y| <[f64; 2]>::from(matrix.transform_point(x, y));
-                [
-                    map(dst.left(), dst.top()),
-                    map(dst.right(), dst.top()),
-                    map(dst.right(), dst.bottom()),
-                    map(dst.left(), dst.bottom()),
-                ]
-            }
-        };
-        let origin = corners[0];
-        let x = [corners[1][0] - origin[0], corners[1][1] - origin[1]];
-        let y = [corners[3][0] - origin[0], corners[3][1] - origin[1]];
-        if !corners
-            .into_iter()
-            .flatten()
-            .chain(x)
-            .chain(y)
-            .all(|v| v.is_finite() && v.abs() <= f64::from(f32::MAX))
-        {
-            return None;
-        }
-        let origin = origin.map(|v| v as f32);
-        let x = x.map(|v| v as f32);
-        let y = y.map(|v| v as f32);
-        if f64::from(x[0]) * f64::from(y[1]) - f64::from(x[1]) * f64::from(y[0]) == 0.0 {
-            return None;
-        }
-        // The replay crop follows the narrowed quad sent to the GPU.
-        let narrowed = [
-            origin,
-            [origin[0] + x[0], origin[1] + x[1]],
-            [origin[0] + x[0] + y[0], origin[1] + x[1] + y[1]],
-            [origin[0] + y[0], origin[1] + y[1]],
-        ];
-        if !narrowed.into_iter().flatten().all(f32::is_finite) {
-            return None;
-        }
-        let mut bounds = [
-            f64::INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::NEG_INFINITY,
-        ];
-        for [x, y] in narrowed {
-            let x = f64::from(x);
-            let y = f64::from(y);
-            bounds[0] = bounds[0].min(x);
-            bounds[1] = bounds[1].min(y);
-            bounds[2] = bounds[2].max(x);
-            bounds[3] = bounds[3].max(y);
-        }
-        Some(Self {
-            origin,
-            x,
-            y,
-            bounds: Rect::from_ltrb(bounds[0], bounds[1], bounds[2], bounds[3]),
-        })
-    }
-    /// The part of this quad between the fractions `[x0, y0, x1, y1]` of its two edges:
-    /// the parts of one quad cut at the same fractions share their edges.
-    fn part(&self, fractions: [f64; 4]) -> Option<Self> {
-        let [fx0, fy0, fx1, fy1] = fractions;
-        let at = |fx: f64, fy: f64| {
-            [
-                f64::from(self.origin[0]) + fx * f64::from(self.x[0]) + fy * f64::from(self.y[0]),
-                f64::from(self.origin[1]) + fx * f64::from(self.x[1]) + fy * f64::from(self.y[1]),
-            ]
-        };
-        let corners = [at(fx0, fy0), at(fx1, fy0), at(fx1, fy1), at(fx0, fy1)];
-        if !corners.into_iter().flatten().all(f64::is_finite) {
-            return None;
-        }
-        let mut bounds = [
-            f64::INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::NEG_INFINITY,
-        ];
-        for [x, y] in corners {
-            bounds[0] = bounds[0].min(x);
-            bounds[1] = bounds[1].min(y);
-            bounds[2] = bounds[2].max(x);
-            bounds[3] = bounds[3].max(y);
-        }
-        let origin = corners[0];
-        Some(Self {
-            origin: origin.map(|v| v as f32),
-            x: [
-                (corners[1][0] - origin[0]) as f32,
-                (corners[1][1] - origin[1]) as f32,
-            ],
-            y: [
-                (corners[3][0] - origin[0]) as f32,
-                (corners[3][1] - origin[1]) as f32,
-            ],
-            bounds: Rect::from_ltrb(bounds[0], bounds[1], bounds[2], bounds[3]),
-        })
-    }
-    fn instance(&self, uv: [f32; 4], read: TexelRead, ink: ImageInk<'_>) -> TextureInstance {
-        let [red, green, blue, alpha] = ink.tint.to_rgba_f32_array();
-        let tint = [red * alpha, green * alpha, blue * alpha, alpha];
-        TextureInstance::new(self.bounds, uv, tint)
-            .with_quad(self.origin, self.x, self.y)
-            .with_read(read.blended(ink.mode))
-            .with_clip_id(ink.clip_id)
-    }
 }
 
 /// A loaded image draw: the texture's key and the placement it was loaded at, its size, the
@@ -202,6 +66,34 @@ struct ImageInk<'a> {
     state: &'a GpuStateStack,
     mode: BlendMode,
     filter: Option<crate::record::image_source::ImageSourceFilter>,
+}
+
+impl ImageInk<'_> {
+    /// `quad` showing the part `uv` of its texture, whose texels are read as `read` says.
+    fn instance(&self, quad: &ImageQuad, uv: [f32; 4], read: TexelRead) -> TextureInstance {
+        let [red, green, blue, alpha] = self.tint.to_rgba_f32_array();
+        let tint = [red * alpha, green * alpha, blue * alpha, alpha];
+        placed_instance(quad, uv, tint, read.blended(self.mode)).with_clip_id(self.clip_id)
+    }
+}
+
+/// `quad` as it is drawn, showing the part `uv` of its texture times the premultiplied `tint`.
+fn placed_instance(
+    quad: &ImageQuad,
+    uv: [f32; 4],
+    tint: [f32; 4],
+    read: TexelRead,
+) -> TextureInstance {
+    let DrawnQuad {
+        origin,
+        x,
+        y,
+        uv,
+        smooth,
+    } = quad.drawn(uv);
+    TextureInstance::new(quad.bounds, uv, tint)
+        .with_quad(origin, x, y)
+        .with_read(read.within_sides(smooth.bits()))
 }
 
 impl LoadedImage {
@@ -272,7 +164,7 @@ impl LoadedImage {
                 segment,
                 (self.key.clone(), self.generation),
                 self.route,
-                quad.instance(uv, self.read(footprint, window), ink),
+                ink.instance(quad, uv, self.read(footprint, window)),
                 ink,
             );
         };
@@ -332,7 +224,7 @@ impl LoadedImage {
                         self.generation,
                     ),
                     self.route,
-                    piece.instance(uv, self.read(footprint, window), ink),
+                    ink.instance(&piece, uv, self.read(footprint, window)),
                     ink,
                 ) {
                     return false;
@@ -602,6 +494,7 @@ impl DrawBatcher {
             dst,
             tile,
             repeat,
+            smooth: SmoothSides::of(paint),
         };
         if target.blends.draws_in_place(mode) {
             // Opened by the first quad, in the segment they all go to: the quads of an image are
@@ -641,7 +534,7 @@ impl DrawBatcher {
             };
             let mut bounds = None;
             tiling.try_each(|quad, source| {
-                union(&mut bounds, quad.bounds);
+                union(&mut bounds, quad.reach());
                 loaded.append(content, image, quad, source, ink)
             })?;
             bounds
@@ -749,6 +642,7 @@ impl DrawBatcher {
             return;
         }
         let mode = paint.map_or(BlendMode::SrcOver, |p| p.blend_mode);
+        let smooth = SmoothSides::of(paint);
         let tint = paint.map_or(Color::WHITE, |p| p.color);
         // The corners show a texel a unit, and the centre fewer where it is stretched.
         let stretched = |own: f64, side: u32, drawn: f64| {
@@ -804,6 +698,7 @@ impl DrawBatcher {
                     state.current_transform_matrix(),
                     tile,
                     state.fit_edges(tile),
+                    smooth.and(SmoothSides::on_outline(tile, dst)),
                 ) else {
                     return;
                 };
@@ -846,7 +741,7 @@ impl DrawBatcher {
                 if !loaded.append(content, image, quad, *src, ink) {
                     return None;
                 }
-                union(&mut bounds, quad.bounds);
+                union(&mut bounds, quad.reach());
             }
             bounds
         });
@@ -911,6 +806,7 @@ impl DrawBatcher {
                 matrix,
                 Rect::from_xywh(0.0, 0.0, src.width(), src.height()),
                 SPRITE,
+                SmoothSides::NONE,
             )
             .is_none()
                 || source_uv(*src, image, atlas).is_none()
@@ -962,6 +858,7 @@ impl DrawBatcher {
                     matrix,
                     Rect::from_xywh(0.0, 0.0, src.width(), src.height()),
                     SPRITE,
+                    SmoothSides::NONE,
                 ) else {
                     return;
                 };
@@ -986,6 +883,7 @@ impl DrawBatcher {
                     matrix,
                     Rect::from_xywh(0.0, 0.0, src.width(), src.height()),
                     SPRITE,
+                    SmoothSides::NONE,
                 )?;
                 let ink = ImageInk {
                     mode: BlendMode::SrcOver,
@@ -994,7 +892,7 @@ impl DrawBatcher {
                 if !loaded.append(content, image, &quad, *src, ink) {
                     return None;
                 }
-                union(&mut bounds, quad.bounds);
+                union(&mut bounds, quad.reach());
             }
             bounds
         });
@@ -1023,9 +921,12 @@ impl DrawBatcher {
             src.right() / columns,
             src.bottom() / rows,
         ];
-        let Some(quad) =
-            ImageQuad::try_new(state.current_transform_matrix(), dst, state.fit_edges(dst))
-        else {
+        let Some(quad) = ImageQuad::try_new(
+            state.current_transform_matrix(),
+            dst,
+            state.fit_edges(dst),
+            SmoothSides::ALL,
+        ) else {
             target
                 .segment
                 .record_external_error(crate::error::ExternalTextureError::InvalidDestination);
@@ -1049,14 +950,8 @@ impl DrawBatcher {
             _ => read,
         };
         let clip_id = Self::intern_state_clip(target, state);
-        let instance = crate::record::instancing::TextureInstance::new(
-            quad.bounds,
-            src_uv.map(|v| v as f32),
-            [opacity; 4],
-        )
-        .with_quad(quad.origin, quad.x, quad.y)
-        .with_read(read)
-        .with_clip_id(clip_id);
+        let instance = placed_instance(&quad, src_uv.map(|v| v as f32), [opacity; 4], read)
+            .with_clip_id(clip_id);
         target.segment.external_images.push(
             &mut target.segment.budget,
             (lease, instance, state.current_scissor(), sampling),

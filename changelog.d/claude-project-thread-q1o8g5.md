@@ -33,6 +33,8 @@
   with the motion track that may draw it alone. All the ticks before a frame cost one read of the
   animation, and a changed value marks what `#[affects(..)]` of the field names. `layout::Sampled` is a
   value that can be read so and `layout::Track` a track; `RenderObject::sample_animations` reads them.
+- **`flui-rendering`**: the hook `offstage`, for a wrapper that takes itself and its child out of the
+  picture and keeps the child laid out.
 - **`flui-rendering`**: a field of a configuration can be a configuration itself: `#[affects(part)]`
   updates it, marks what its own fields say and listens to its sources, and
   `#[affects(part = semantics)]` holds one in an `Option` and names what its arrival and departure mark.
@@ -113,6 +115,8 @@
 - **`flui-objects`**: `RenderAnimatedBlur` and `RenderAnimatedBackdropBlur` are configurations too:
   `new` takes the `Rc<dyn Animation<f64>>`, and `with_track` and `with_group` stand in
   place of the setters.
+- **`flui-objects`**: `RenderOffstage` is a configuration and serves a sliver tree as well, where it is
+  inspected under this name.
 - **`flui-widgets`**: `FadeTransition` and `SliverFadeTransition` are views of their render object, with
   no state.
 - **`flui-widgets`**: `ClipOval::clipper` takes the `Rect` the ellipse is inscribed in, in place of an
@@ -184,6 +188,8 @@
 - **`flui-objects`**: the setters of `RenderListener` and of `RenderMouseRegion`, the switch
   `valid_for_mouse_tracker`, which nothing turned off, and the type `MouseRegionCallback`, which
   nothing took.
+- **`flui-objects`**: `RenderSliverOffstage`, in place of which `RenderOffstage` serves both trees, and
+  `set_offstage`, `Clone` and `Default` of the latter.
 - **`flui-objects`**: `RenderSliverAnimatedOpacity`, in place of which `RenderAnimatedOpacity` serves
   both trees, and the setter `set_always_include_semantics` of the latter.
 - **`flui-widgets`**: `FadeTransitionState` and `SliverFadeTransitionState`.
