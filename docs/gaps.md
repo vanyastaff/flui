@@ -1276,19 +1276,20 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 A solid anti-aliased fill of a path is drawn as tiles of its contour at one sample
 ([ADR-0512](adr/ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)),
 and a stroke as the tiles of its outline ([ADR-0520](adr/ADR-0520-a-paths-solid-stroke-is-the-tiles-of-its-outline.md)),
-in a colour or a gradient ([ADR-0522](adr/ADR-0522-a-path-in-a-gradient-is-an-instance-that-names-the-gradients-header.md)).
+in a colour or a gradient ([ADR-0522](adr/ADR-0522-a-path-in-a-gradient-is-an-instance-that-names-the-gradients-header.md)),
+an image or a fragment program ([ADR-0555](adr/ADR-0555-a-path-filled-by-an-image-or-a-program-is-the-tiles-a-solid-one-is.md)).
 What still draws from `lyon`'s triangles, and what the tiles cost:
 
-- a path filled or stroked with an image or a fragment program, whose edge is not smoothed at all: its
-  pipelines draw at one sample ([ADR-0524](adr/ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md) §2).
-  The tiles of the path would give it the coverage of a solid one;
+- a path that shares its edges, or that the tiles refuse, filled with an image or a fragment program: its triangles
+  are drawn at one sample, so its edge is not smoothed at all
+  ([ADR-0524](adr/ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md) §2);
 - in a four-sample pass, a path in a gradient in a mode other than `SrcOver`, a path's shadow, a masked path
   and an aliased one, whose edge the four samples soften all the same, as the shader of an instanced sector
   (`arc_instanced.wgsl`) softens it. `lyon` leaves the engine when these and those of the point above are tiles;
 - a fill or a stroke in a mode outside `PipelineKey::for_tiles`: `Plus`, the modes mixed with a copy of what is
   under them, and on a device with one blend source the `Replacing` and `Masking` modes. The coverage of a tile is
   in its colour, and those modes need it apart;
-- every fill of a frame whose tiles list more than a piece for each twenty pixels of the
+- every fill in a colour or a gradient of a frame whose tiles list more than a piece for each twenty pixels of the
   four-sample pass they would open (`DrawBatcher::settle_fills`, [ADR-0515](adr/ADR-0515-the-fills-of-a-frame-are-tiles-while-their-pieces-cost-less-than-a-four-sample-pass.md)):
   letters drawn as paths in their hundreds. The bound is set for an integrated GPU, so a fast one
   draws such a frame up to 0.3 ms slower than it could. A mask cut on the CPU into an atlas (ADR-0512,
