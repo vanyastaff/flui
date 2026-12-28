@@ -2937,7 +2937,7 @@ fn mask_filter_and_miter_limit_affect_fingerprint_and_finiteness() {
 }
 
 /// Each draw whose paint's mask filter no engine route draws (an image of
-/// every kind, an atlas, a vertex mesh, an arc, a double rounded rectangle)
+/// every kind, an atlas, a vertex mesh)
 /// is kept whole and counted once under `RefusedOps::dropped_mask_filters`,
 /// refused nowhere; the same draw without a mask filter, and a shape that
 /// blurs, add nothing there. A draw refused for its transform counts under
@@ -3031,12 +3031,12 @@ fn a_mask_filter_no_route_blurs_is_counted_once_and_its_draw_kept() {
             1,
         ),
         (
-            "arc",
+            "arc, which blurs",
             Box::new(move |c, paint| c.draw_arc(dst, 0.0, 1.0, true, paint)),
-            1,
+            0,
         ),
         (
-            "double rounded rectangle",
+            "double rounded rectangle, which blurs",
             Box::new(move |c, paint| {
                 c.draw_drrect(
                     RRect::from_rect_circular(dst, 2.0),
@@ -3044,7 +3044,7 @@ fn a_mask_filter_no_route_blurs_is_counted_once_and_its_draw_kept() {
                     paint,
                 );
             }),
-            1,
+            0,
         ),
         (
             "rectangle, which blurs",

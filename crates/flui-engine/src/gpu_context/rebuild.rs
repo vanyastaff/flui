@@ -10,7 +10,10 @@ use crate::{
     error::{DeviceRequestRefusal, Error, Result},
     executor::SlotId,
     frame::painter_reports::PainterReports,
-    gpu_context::{GpuContext, offscreen_texture, slot_device, slots::ContextSlot},
+    gpu_context::{
+        GpuContext, offscreen_texture, pipeline_warmup::WarmUpExtent, slot_device,
+        slots::ContextSlot,
+    },
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -215,6 +218,7 @@ impl GpuContext {
         }
         self.programs = self.programs.on_a_new_device();
         self.can_mipmap_wide = crate::resources::mipmap::can_mipmap_wide_images(&adapter);
+        self.warm_up_extent = WarmUpExtent::of(&adapter.get_info());
         self.adapter = adapter;
         self.domain = DeviceDomain::new(Arc::new(device), Arc::new(queue));
         install_device_diagnostics(&self.domain, self.loss_wake.clone());
