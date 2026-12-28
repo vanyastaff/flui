@@ -628,6 +628,12 @@ pub(crate) fn corners_damage_their_boxes_alone() {
     let opens = show(None, linear(0.0, 40.0), Clip::AntiAlias);
     assert_eq!(tick(&opens, after(50), after(100)), region(&boxes(40.0)));
     let uncut = show(None, closes(), Clip::None);
+    assert_eq!(
+        uncut.current().tracks_settle_at(),
+        None,
+        "no tick to ask for"
+    );
+    assert_eq!(plain.current().tracks_settle_at(), Some(after(100)));
     assert_eq!(tick(&uncut, START, after(50)), DamageRegion::Unchanged);
     let round = show(None, linear(300.0, 100.0), Clip::AntiAlias);
     assert_eq!(tick(&round, START, after(50)), DamageRegion::Unchanged);

@@ -161,7 +161,7 @@ impl Layer {
     }
 
     /// The first time from which the track this layer states rests, or `None` for a layer that
-    /// states none. The one list of the layers that move on a track: what asks when a scene
+    /// states none and for a clip that does not cut. The one list of the layers that move on a track: what asks when a scene
     /// rests and what tells a render object that its motion did both read it.
     #[must_use]
     pub fn track_settles_at(&self) -> Option<TrackTime> {
@@ -170,9 +170,15 @@ impl Layer {
             Layer::Opacity(layer) => layer.track().map(MotionTrack::settles_at),
             Layer::ImageFilter(layer) => layer.track().map(BlurTrack::settles_at),
             Layer::BackdropFilter(layer) => layer.track().map(BlurTrack::settles_at),
-            Layer::ClipRRect(layer) => layer.track().map(ClipTrack::settles_at),
-            Layer::ClipSuperellipse(layer) => layer.track().map(ClipTrack::settles_at),
-            Layer::Picture(_)
+            Layer::ClipRRect(layer) if layer.is_clipping() => {
+                layer.track().map(ClipTrack::settles_at)
+            }
+            Layer::ClipSuperellipse(layer) if layer.is_clipping() => {
+                layer.track().map(ClipTrack::settles_at)
+            }
+            Layer::ClipRRect(_)
+            | Layer::ClipSuperellipse(_)
+            | Layer::Picture(_)
             | Layer::Offset(_)
             | Layer::ClipRect(_)
             | Layer::ClipPath(_)

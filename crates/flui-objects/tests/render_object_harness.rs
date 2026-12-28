@@ -5318,7 +5318,12 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
             "the settled track stated again"
         );
 
-        assert_eq!(change(&mut run, state(&moved(5.0, 12.0))), layer);
+        let elsewhere = change(&mut run, state(&moved(5.0, 12.0)));
+        assert_eq!(elsewhere, layer | Impact::SEMANTICS);
+        assert!(
+            !run.hit(20.0, 20.0).contains(&child),
+            "a hit meets the side at rest"
+        );
         assert_eq!(
             change::<S>(&mut run, |node| settled_at(node, TrackTime::REST)),
             Impact::NONE,
@@ -5339,7 +5344,8 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
             Some(Rect::from_xywh(0.0, 0.0, 40.0, 18.0)),
             "semantics hide what the shape at rest cuts off"
         );
-        assert_eq!(change(&mut run, state(&None)), layer);
+        assert_eq!(change(&mut run, state(&None)), layer | Impact::SEMANTICS);
+        assert!(run.hit(20.0, 20.0).contains(&child));
         assert_eq!(shapes(&run, TrackTime::REST), [card(5.0)]);
 
         for (lower, radius, impact) in [(5.0, 9.0, layer), (8.0, 9.0, layer | Impact::SEMANTICS)] {
