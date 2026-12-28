@@ -31,8 +31,7 @@ fn a_runtime_is_refused_as_render_owners_when_its_table_has_no_seal() {
     let held = hold_every_free_seal(&TABLE);
     let fonts = flui_painting::FontCollection::new();
     let refused = UiRuntime::try_new(test_window(), 1.0, host_on(&TABLE, &fonts))
-        .err()
-        .expect("no seal is free");
+        .expect_err("no seal is free");
     assert_eq!(
         refused,
         UiRuntimeError::RenderOwners(SealRefused::AllLeased)
@@ -63,8 +62,7 @@ fn a_presentation_is_refused_with_its_window_and_the_reason_when_its_table_has_n
             Rc::clone(&window),
             None,
         ))
-        .err()
-        .expect("no seal is left for a second owner");
+        .expect_err("no seal is left for a second owner");
     assert_eq!(
         reason,
         AssemblyRefusal::RenderOwners(SealRefused::AllLeased)

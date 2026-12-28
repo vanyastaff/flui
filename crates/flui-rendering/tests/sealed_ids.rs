@@ -48,6 +48,10 @@ fn hold_every_free_seal(table: &'static SealPool<Render>) -> Vec<SealLease<Rende
 /// Puts `foreign` to every public method of the owner that takes an id, on `cell`, whose tree
 /// is `root` over `[a, b, c]` and owes nothing: each refuses it and leaves the receiver as it
 /// was. `foreign` is no id of this tree.
+#[expect(
+    clippy::many_single_char_names,
+    reason = "the row's leaves, in their order"
+)]
 fn refused_in_every_row(
     cell: &PipelineCell,
     root: RenderId,
@@ -515,10 +519,7 @@ fn a_fixture_id_that_names_an_occupant_panics_in_a_testing_build() {
         owner.render_tree().get(fixture).is_some()
     }));
     let message = panicked.expect_err("a fixture that names an occupant panics");
-    let message = message
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .unwrap_or_default();
+    let message = message.downcast_ref::<String>().map_or("", String::as_str);
     assert!(
         message.contains("the tree minted"),
         "the panic names the fix: {message}"
@@ -547,10 +548,7 @@ fn the_testing_constructor_names_the_owner_bound_when_no_seal_is_free() {
     let panicked =
         std::panic::catch_unwind(|| PipelineOwner::new_in(TextContextHandle::standalone(), &TABLE));
     let message = panicked.expect_err("no seal is free");
-    let message = message
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .unwrap_or_default();
+    let message = message.downcast_ref::<String>().map_or("", String::as_str);
     for part in [
         "4095",
         "BatchSize::NumIterations",

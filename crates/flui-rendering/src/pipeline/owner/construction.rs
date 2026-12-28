@@ -90,9 +90,9 @@ impl PipelineOwner {
     #[must_use]
     #[track_caller]
     pub fn new_with_capacity(dirty_channel_capacity: usize, text: TextContextHandle) -> Self {
-        RenderTree::try_new()
-            .map(|tree| Self::on_tree(dirty_channel_capacity, text, tree))
-            .unwrap_or_else(|refusal| crate::pipeline::owner_bound_refused(refusal))
+        let tree = RenderTree::try_new()
+            .unwrap_or_else(|refusal| crate::pipeline::owner_bound_refused(refusal));
+        Self::on_tree(dirty_channel_capacity, text, tree)
     }
 
     /// [`Self::try_new_in`] for a test, panicking with the message [`Self::new`] gives.

@@ -30,6 +30,13 @@ impl RenderOwners {
     /// # Errors
     ///
     /// [`SealRefused`] when the table has no seal to lease.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::unused_self,
+            reason = "a shipped build has one table to lease from"
+        )
+    )]
     pub(crate) fn build(self, text: TextContextHandle) -> Result<PipelineOwner, SealRefused> {
         #[cfg(test)]
         if let Some(seals) = self.seals {

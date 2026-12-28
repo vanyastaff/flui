@@ -115,6 +115,10 @@ impl RenderTree {
     /// [`PipelineOwner::new`](crate::pipeline::PipelineOwner::new).
     #[must_use]
     #[track_caller]
+    #[expect(
+        clippy::new_without_default,
+        reason = "a tree leases a seal, which can be refused, so no `Default` builds one (ADR-0548 §3)"
+    )]
     pub fn new() -> Self {
         Self::try_new().unwrap_or_else(|refusal| crate::pipeline::owner_bound_refused(refusal))
     }

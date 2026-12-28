@@ -220,7 +220,7 @@ fn two_sealed_ledgers_never_mint_one_key() {
     static TABLE: SealPool<Render> = SealPool::new();
     let mut a = ledger_on(&TABLE);
     let mut b = ledger_on(&TABLE);
-    let mut minted = std::collections::HashSet::new();
+    let mut minted = std::collections::BTreeSet::new();
     for ledger in [&mut a, &mut b] {
         for _ in 0..8 {
             let id = ledger.mint_fresh().expect("a ledger has slots");
@@ -332,7 +332,7 @@ fn a_seal_returned_at_its_spent_floor_is_never_leased_again() {
         count(SPENT_FLOOR),
         "a seal returned below its spent floor is leased again, at the floor"
     );
-    let spent_seal = next.id_at(0).and_then(|id| id.seal());
+    let spent_seal = next.id_at(0).and_then(RenderId::seal);
     let held = hold_every_free_seal(&TABLE);
     drop(next);
     assert_eq!(
@@ -417,14 +417,15 @@ fn the_lowest_floor_is_leased_first_then_the_lowest_seal() {
     b.seed_count(0, count(3));
     c.seed_count(0, count(3));
     d.seed_count(0, count(1));
-    let seals = [&a, &b, &c, &d].map(|ledger| ledger.id_at(0).and_then(|id| id.seal()));
+    let seals = [&a, &b, &c, &d].map(|ledger| ledger.id_at(0).and_then(RenderId::seal));
     let held = hold_every_free_seal(&TABLE);
     drop((a, b, c, d));
+    let mut kept = Vec::new();
     let order: Vec<_> = (0..4)
         .map(|_| {
             let mut ledger = ledger_on(&TABLE);
             let id = ledger.mint_fresh().expect("a fresh slot");
-            std::mem::forget(ledger);
+            kept.push(ledger);
             (id.seal(), id.name().count())
         })
         .collect();
@@ -439,6 +440,7 @@ fn the_lowest_floor_is_leased_first_then_the_lowest_seal() {
         ],
         "floor 1, then the two at floor 3 by seal, then floor 5"
     );
+    assert_eq!(kept.len(), 4, "the four ledgers stay leased until the end");
 }
 
 #[test]
@@ -483,6 +485,10 @@ fn a_leaked_ledger_keeps_its_seal_leased() {
     static TABLE: SealPool<Render> = SealPool::new();
     let mut leaked = ledger_on(&TABLE);
     let leaked_seal = leaked.mint_fresh().expect("a fresh slot").seal();
+    #[expect(
+        clippy::mem_forget,
+        reason = "the test leaks a ledger on purpose (ADR-0548 §7)"
+    )]
     std::mem::forget(leaked);
     let held = hold_every_free_seal(&TABLE);
     assert_eq!(
@@ -499,7 +505,12 @@ fn a_leaked_ledger_keeps_its_seal_leased() {
 #[test]
 fn leases_taken_on_many_threads_are_distinct() {
     static TABLE: SealPool<Render> = SealPool::new();
+    let mut held_on = Vec::new();
     let leases: Vec<Vec<SealLease<Render>>> = std::thread::scope(|scope| {
+        #[expect(
+            clippy::needless_collect,
+            reason = "every thread is spawned before the first join"
+        )]
         let threads: Vec<_> = (0..8)
             .map(|_| {
                 scope.spawn(|| {
@@ -514,19 +525,23 @@ fn leases_taken_on_many_threads_are_distinct() {
             .map(|thread| thread.join().expect("a leasing thread does not panic"))
             .collect()
     });
-    let seals: Vec<_> = leases
-        .into_iter()
-        .flatten()
-        .map(|lease| {
-            let mut ledger = Ledger::on(lease);
-            let seal = ledger.mint_fresh().expect("a fresh slot").seal();
-            std::mem::forget(ledger);
-            seal
-        })
-        .collect();
-    let distinct: std::collections::HashSet<_> = seals.iter().copied().collect();
+    let ledgers: Vec<Ledger> = leases.into_iter().flatten().map(Ledger::on).collect();
+    let mut seals = Vec::with_capacity(ledgers.len());
+    for mut ledger in ledgers {
+        seals.push(ledger.mint_fresh().expect("a fresh slot").seal());
+        // Kept leased, so no later lease of this test takes the seal again.
+        held_on.push(ledger);
+    }
     assert_eq!(seals.len(), 4000);
-    assert_eq!(distinct.len(), 4000, "no seal was leased twice");
+    for (index, seal) in seals.iter().enumerate() {
+        assert!(seal.is_some(), "a leased seal is not 0");
+        assert!(!seals[..index].contains(seal), "{seal:?} was leased twice");
+    }
+    assert_eq!(
+        held_on.len(),
+        4000,
+        "every ledger stays leased until the end"
+    );
 }
 
 #[test]
