@@ -70,7 +70,7 @@ left to a record of its own: "Scope" below gives the reason and what this record
 | A refusal with no stack to keep | a cold link, a restored stack or a `recheck` whose bottom entry the guard refuses, the page at `/` under another entry of a link or a restore apart, opens the floor (§5), which is `Router::new`'s value; 0 pages of a refused entry are built | `a_refused_cold_link_opens_the_floor`, `a_refused_restored_bottom_opens_the_floor` (restores `[Admin, Users]` over the floor `Home` and asserts `[Home]`), `recheck_of_a_refused_bottom_opens_the_floor` |
 | A refused or looping floor | the floor opens at most once per mount or `recheck`: a guard that admits no entry of the floor's stack from its bottom, `/` apart, or whose chain from it loops (`Home` redirected to `Home`: one guard call) or ends refused, leaves the Router with no entry: `stack()` is empty, `location()` is `None`, `can_pop` is `false` on its blank page, one report names the floor and the chain, `recheck` answers `Recheck::Vacant`, and the next admitted push, replace or `go` replaces the blank page as the stack's bottom; a floor that is a nest variant raises no "run without an `Outlet`" report | `a_refused_floor_leaves_no_entry_and_is_reported`, `a_floor_whose_guard_loops_leaves_the_router_vacant`, `recheck_of_a_looping_floor_answers_vacant`, `an_admitted_push_replaces_the_blank_page`, `a_refused_nest_floor_reports_no_missing_outlet` |
 | `recheck` after a sign-out | 0 entries the guard refuses or redirects stay on the stack, whether the redirect's target is admitted, refused or loops | `recheck_cuts_the_stack_below_the_first_refused_entry`, `recheck_drops_a_redirected_entry_whose_target_is_refused`, `recheck_drops_a_redirected_entry_whose_target_loops` |
-| Back order | one Back removes exactly one entry, the innermost first, in every row: two levels, a branch, a popup open, a vetoing scope on the shell, a local Router in the top page, a local Router in the shell's chrome, two sibling local Routers with no focus, a hidden one; the Back key, a system Back and a `NavigationOp::Pop` give the same row | `back_pops_the_innermost_entry_first` (a table, `crates/flui-widgets/tests/back_order.rs`) |
+| Back order | one Back takes one thing, the innermost first (a popup, else an entry), and nothing where a scope refuses, in every row: two levels, a branch, a popup open, a vetoing scope on the shell, a local Router in the top page, a local Router in the shell's chrome, two sibling local Routers with no focus, a hidden one; the Back key, a system Back and a `NavigationOp::Pop` give the same row | `back_pops_the_innermost_entry_first` (a table, `crates/flui-widgets/tests/back_order.rs`) |
 | Back and the back button agree | on every page of a run, `PageHandle::can_pop` is `true` exactly when a Back would pop an entry, and the page's `pop` pops the entry a Back pops | `the_runs_bottom_page_can_pop_when_back_would_pop_the_shell` |
 | A nested handle edits its run | `push`, `replace` and `pop` on a `RouterHandle<C>` move entries of its own run only; while another entry is above the run or the run is parked, 0 entries move and the edit answers `RouterError::NotCurrent` | `a_nested_handle_edits_its_own_run`, `a_nested_handle_under_another_entry_is_not_current`, `a_parked_runs_handle_is_not_current` |
 | Browser Back on the web | a browser Back reaches the same descent as the Back key: the innermost entry of a run first, a local Router's page before its page | `web_browser_back_pops_the_innermost_entry_of_a_run`, `web_browser_back_pops_a_local_routers_page_first` (`crates/flui-native/tests/wasm32/history_back.rs`) |
@@ -937,14 +937,17 @@ pub enum PopOutcome { Popped, Refused }
   scope on the shell, a local Router in the top page, a local Router in the shell's chrome, two
   sibling local Routers with no focus, a hidden one; each row driven by the Back key, by
   `UiRuntime::handle_system_back` on `Headless` and by `NavigationOp::Pop`),
+  `back_asks_a_local_router_in_the_shells_chrome`,
+  `handles_back_while_a_sibling_local_router_can_pop` and
+  `a_router_moved_out_of_a_page_takes_no_back_until_it_returns`
+  (`crates/flui-widgets/tests/back_order.rs`);
   `back_enters_the_focused_local_router_of_two`,
   `back_without_focus_enters_the_last_activated_local_router`,
   `back_before_any_activation_enters_the_last_mounted_local_router`,
   `back_never_enters_a_local_router_kept_offstage`,
   `back_never_enters_a_local_router_visibility_hides`,
   `back_never_enters_a_local_router_in_an_unselected_tab`,
-  `selecting_a_tab_activates_its_local_router`, `back_asks_a_local_router_in_the_shells_chrome`,
-  `handles_back_while_a_sibling_local_router_can_pop`,
+  `selecting_a_tab_activates_its_local_router`,
   `a_home_app_takes_back_through_its_root_navigator`,
   `a_home_navigator_moved_by_the_app_builder_stays_the_back_root`,
   `a_second_back_root_waits_until_the_first_leaves` (`crates/flui-widgets/tests/back_root.rs`); in

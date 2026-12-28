@@ -14,11 +14,13 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+use flui_foundation::geometry::Offset;
 use flui_foundation::{ChangeNotifier, IdMint, Listenable, PressId};
 use flui_interaction::testing::input::KeyEventBuilder;
 use flui_platform::PlatformInput;
 use flui_platform::input::keyboard::{Code, Key, KeyPress, KeyState, NamedKey};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
+use flui_testing::replay::PointerScript;
 use flui_view::navigation::{NavigationIntent, NavigationOp};
 use flui_widgets::prelude::*;
 use flui_widgets::{
@@ -267,7 +269,7 @@ const CASES: [Case; 8] = [
         stack: &["/", "/settings", "/settings/more"],
         then: |_| {},
         seen: || with_steps(1),
-        // The pushed page of the run holds the focus.
+        // Nothing holds the focus, and the `Outlet` is mounted after the chrome.
         leaves: &["/ /settings [2]", "/ /settings [1]", "/ [1]"],
     },
     Case {
@@ -317,7 +319,7 @@ fn back_asks_a_local_router_in_the_shells_chrome() {
     let mut host = open(&application(&seen, &["/settings", "/settings/more"]));
     let window = host.primary_window();
     let step = seen.steps[0].borrow().clone().expect("the chrome's Router");
-    // The page it pushes takes the focus from the run's page.
+    // The page it pushes takes the focus.
     step.push(StepRoute::Second).expect("a push");
     settle(&mut host);
     assert_eq!(seen.state(), "/settings /settings/more [3]");
@@ -340,6 +342,19 @@ fn back_asks_a_local_router_in_the_shells_chrome() {
     assert!(host.simulate_system_back(host.primary_window()));
     settle(&mut host);
     assert_eq!(seen.state(), "/settings [1]");
+
+    // The focus goes before the latest activation: a tap in the chrome moves
+    // no focus out of the run's page.
+    let seen = Rc::new(with_steps(1));
+    let mut host = open(&application(&seen, &["/settings"]));
+    let router = seen.router.borrow().clone().expect("the router");
+    router.push(at("/settings/more")).expect("a push");
+    settle(&mut host);
+    host.run_script(&PointerScript::tap(Offset::new(50.0, 200.0)));
+    settle(&mut host);
+    assert!(host.simulate_system_back(host.primary_window()));
+    settle(&mut host);
+    assert_eq!(seen.state(), "/settings [2]");
 }
 
 /// The Router activated last has nothing to pop, and the one beside it has.
@@ -406,6 +421,7 @@ fn a_router_moved_out_of_a_page_takes_no_back_until_it_returns() {
     let mut host = open(&app);
     let window = host.primary_window();
     assert!(handles_back(&host));
+    let router = captured.borrow().clone().expect("the Router");
 
     outside.set(true);
     toggle.notify_listeners();
@@ -420,5 +436,6 @@ fn a_router_moved_out_of_a_page_takes_no_back_until_it_returns() {
     assert!(handles_back(&host));
     assert!(host.simulate_system_back(window));
     settle(&mut host);
-    assert_eq!(depth(&captured), 1);
+    // The Router mounted first, not one built anew in its place.
+    assert_eq!(router.stack().len(), 1);
 }
