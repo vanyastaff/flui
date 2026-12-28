@@ -443,14 +443,20 @@ fn branches_moved_under_another_run_leave_their_pages() {
         let key = flui_view::GlobalKey::<()>::new();
         let router = move |second: bool, location: &str| {
             let (seen, on_second, key) = (Rc::clone(&seen), Rc::clone(&on_second), key.clone());
-            Router::new(at(location), move |_: &AppRoute, _: &dyn BuildContext| {
-                if on_second.get() == second {
-                    let (key, seen) = (key.clone(), Rc::clone(&seen));
-                    Keyed { key, seen }.boxed()
-                } else {
-                    SizedBox::new(10.0, 10.0).boxed()
-                }
-            })
+            Router::new(
+                at(location),
+                move |route: &AppRoute, _: &dyn BuildContext| {
+                    // The second router has the tabs' page under the settings: a
+                    // global key is in one place at a time.
+                    let settings = matches!(route, AppRoute::Settings(_));
+                    if on_second.get() == second && settings == second {
+                        let (key, seen) = (key.clone(), Rc::clone(&seen));
+                        Keyed { key, seen }.boxed()
+                    } else {
+                        SizedBox::new(10.0, 10.0).boxed()
+                    }
+                },
+            )
         };
         ValueListenableBuilder::new(
             Rc::clone(&rebuild) as Rc<dyn ValueListenable<u32>>,
