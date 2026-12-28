@@ -11,6 +11,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use flui_foundation::Listenable;
+use flui_foundation::testing::goals::Goals;
 use flui_objects::RenderSizedBox;
 use flui_platform::StorageName;
 use flui_platform::testing::MemoryStorage;
@@ -498,7 +499,8 @@ fn a_load_reports_each_stored_state() {
 /// Stored bytes another program, an older build or a damaged disk could
 /// leave: raw bytes, and headers whose every field is steered toward the
 /// edges (another magic, another name, a version or revision that is
-/// negative, past `u64`, or not a number, odd separators).
+/// negative, past `u64`, or not a number, odd separators), and, as often as both, whole headers of
+/// this and of a later version over any body: fields steered apart hardly ever make one.
 #[cfg(not(target_arch = "wasm32"))]
 fn foreign_document() -> impl Strategy<Value = Vec<u8>> {
     let field = || {
@@ -532,29 +534,50 @@ fn foreign_document() -> impl Strategy<Value = Vec<u8>> {
             bytes.extend(body);
             bytes
         });
-    prop_oneof![proptest::collection::vec(any::<u8>(), 0..80), header]
+    let body = prop_oneof![
+        "[ -~]{0,24}".prop_map(String::into_bytes),
+        proptest::collection::vec(any::<u8>(), 1..24),
+        Just(b"panic".to_vec()),
+    ];
+    let whole =
+        (1..=Note::VERSION + 1, any::<u64>(), body).prop_map(|(version, revision, body)| {
+            let mut bytes = format!("flui-document notes {version} {revision}\n").into_bytes();
+            bytes.extend(body);
+            bytes
+        });
+    prop_oneof![
+        1 => proptest::collection::vec(any::<u8>(), 0..128),
+        1 => header,
+        2 => whole,
+    ]
 }
 
+/// Whatever bytes are stored, a load ends in the document or a typed
+/// error, never a panic; it writes nothing, and its status follows its
+/// outcome.
 #[cfg(not(target_arch = "wasm32"))]
-proptest! {
-    #![proptest_config(ProptestConfig {
-        cases: ProptestConfig::default().cases / 4,
-        ..ProptestConfig::default()
-    })]
-
-    /// Whatever bytes are stored, a load ends in the document or a typed
-    /// error, never a panic; it writes nothing, and its status follows its
-    /// outcome.
-    #[test]
-    fn any_stored_bytes_load_or_fail_typed(bytes in foreign_document()) {
+#[test]
+fn any_stored_bytes_load_or_fail_typed() {
+    let goals = Goals::new();
+    let loads = goals.must("a document loaded");
+    let newer = goals.must("a document of a newer version was refused");
+    let too_large = goals.must("a document past the limit was refused");
+    let corrupt = goals.must("bytes that are no document were refused");
+    let undecoded = goals.must("a document the codec refuses was refused");
+    let panicked = goals.must("the codec panicked");
+    proptest!(|(bytes in foreign_document())| {
         let storage = MemoryStorage::new();
         storage.put(&Note::NAME, bytes.clone());
         let (mut laid, notes) = mount(&storage);
         let loaded = drive(&mut laid, notes.load()).map(|note| note.0.clone());
         let status = notes.status();
         match &loaded {
-            Ok(_) => prop_assert_eq!(status, SaveStatus::Clean),
+            Ok(_) => {
+                loads.reach();
+                prop_assert_eq!(status, SaveStatus::Clean);
+            }
             Err(PersistError::NewerVersion { found, supported }) => {
+                newer.reach();
                 prop_assert!(found > supported);
                 prop_assert_eq!(
                     status,
@@ -565,19 +588,23 @@ proptest! {
                 );
             }
             Err(PersistError::Storage(StorageError::TooLarge { len, limit })) => {
+                too_large.reach();
                 prop_assert!(len > limit);
                 prop_assert_eq!(*limit, Note::MAX_BYTES);
             }
-            Err(PersistError::Corrupt { .. } | PersistError::Decode(_)) => {
+            Err(refused @ (PersistError::Corrupt { .. } | PersistError::Decode(_))) => {
+                corrupt.reach_if(matches!(refused, PersistError::Corrupt { .. }));
+                undecoded.reach_if(matches!(refused, PersistError::Decode(_)));
                 prop_assert_eq!(status, SaveStatus::NotLoaded(loaded.clone().err()));
             }
             Err(PersistError::Panicked { during: CodecStep::Decode, .. }) => {
+                panicked.reach();
                 prop_assert!(bytes.ends_with(b"\npanic"), "only the test codec's own panic");
             }
             Err(other) => prop_assert!(false, "an unexpected error: {other:?}"),
         }
         prop_assert_eq!(storage.contents(&Note::NAME), Some(bytes), "a load writes nothing");
-    }
+    });
 }
 
 /// Of several loads in flight, only the latest is applied, whichever
