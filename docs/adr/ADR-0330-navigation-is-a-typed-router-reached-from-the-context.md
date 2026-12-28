@@ -184,8 +184,8 @@ link rebuilds. There is no other place the current page is recorded.
   URL, in `RouterHandle::stack` or in what restoration saves. The barrier, the focus scope, the
   back and dismiss keys and the typed result are the route's, so a dialog needs no second
   mechanism for any of them.
-- **Restoration** of the stack is ADR-0262 §6: `Router::restore` and `RouterHandle::stack`
-  carry the whole typed stack, `Restore::park` and `RouterHandle::parked` those of the branches
+- **Restoration** of the stack is ADR-0262 §6: `Router::restore` takes what
+  `RouterHandle::save` reads: the whole typed stack, where its runs start and the stacks of the branches
   not shown (ADR-0443 §4), and the application stores them as paths in its own document.
 
 ### §3. A widget reaches the Router and its page from the build context
