@@ -236,8 +236,9 @@ which is not backpressure.
   it completes.
 
 **External textures.** The scene names a `TextureId`; each slot keeps its own table, or draws that of the
-slot it was attached to draw for (`SlotConfig::textures_of`), which a turn serves first. The images are
-uploaded only when a slot draws, and the table is lent to the painter for its frame. A registration is checked before a view exists, and a
+slot it was attached to draw for (`SlotConfig::textures_of`), whose waiting frame gives its images up to a
+draw of the other. The images are uploaded only when a slot draws, and the table is lent to the painter for its
+frame. A registration is checked before a view exists, and a
 refused replacement keeps the old entry. A producer's surface is imported as textures of the slot's
 device, and the producer hears that its access ended when the last lease drops, after every submission
 that sampled it ([ADR-0444]).

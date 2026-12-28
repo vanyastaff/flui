@@ -870,10 +870,10 @@ impl X11Input {
     fn focus_out(&self, window: xproto::Window) -> Vec<(Rc<WindowDelivery>, Delivery)> {
         let time = EventTime::from_nanos(event_timestamp_ns());
         self.with_state(|state| {
+            state.presses.keyboard_left(|_| true);
             let Some(target) = state.windows.get(&window) else {
                 return Vec::new();
             };
-            state.presses.keyboard_left(|_| true);
             let delivery = Rc::clone(&target.delivery);
             let mut inputs = state.pointers.cancel_surface(
                 surface_of(target.window),

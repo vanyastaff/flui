@@ -515,7 +515,10 @@ impl RasterHost {
                 popup.sent = None;
                 popup.pace = RestorePace::at_once(now);
             }
-            if matches!(failure, Some(SlotFailure::Panicked(_))) && !shown {
+            // The panic may be of a frame before the last, of the same page: that one is shown.
+            if shown {
+                popup.panicked = None;
+            } else if matches!(failure, Some(SlotFailure::Panicked(_))) {
                 popup.panicked = drawn;
             }
             let phase = sender.slot_status(slot).map(|record| record.phase);

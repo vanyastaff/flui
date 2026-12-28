@@ -922,11 +922,11 @@ fn each_slot_draws_its_own_textures_under_the_same_id_across_a_rebuild() {
 }
 
 /// A slot attached to draw the textures of another, as a popup's is, draws the images sent to that
-/// one: in the turn that brings them, though its index is the lower, and on a rebuilt
+/// one, also while the frame that brings them waits for its place in the turn, and on a rebuilt
 /// device. Its detach leaves them where they are, and the other's
 /// takes them.
 ///
-/// Red-check: serve the slots in the order of their indices and the first draw finds no image; keep
+/// Red-check: leave `apply_lent_textures` out of a turn and the first draw finds no image; keep
 /// `SlotTable::texture_owner` out of `lend_textures` and no draw does.
 #[test]
 fn a_slot_draws_the_textures_of_another() {

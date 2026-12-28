@@ -188,9 +188,8 @@ struct ExecutorSlot {
     /// Whether the slot presents to a window's surface, which only its owner
     /// can replace.
     window: bool,
-    /// Whether it draws the external textures of another slot ([`SlotConfig::textures_of`]), whose
-    /// frame in the same turn comes first.
-    borrows_textures: bool,
+    /// The slot whose external textures it draws, where not its own ([`SlotConfig::textures_of`]).
+    textures_of: Option<SlotId>,
     /// The frame the slot draws again at each tick while its tracks move (ADR-0439 §3).
     tracked: Option<tracks::TrackedScene>,
     /// What the window shows of a moving scene; `None` for one at rest or with no track, and
@@ -545,17 +544,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         self.shared.clear_late_answers();
         self.shared
             .ask_backend(&mut first, || self.backend.begin_turn());
-        // A slot that draws the textures of another comes after them all: in one turn the other
-        // may hold the frame that brings an image, whichever has the lower index.
-        let count = self.slots.len();
-        let order = [false, true]
-            .into_iter()
-            .flat_map(|borrows| (0..count).map(move |index| (borrows, index)));
-        for (borrows, index) in order {
-            let slot = self.slots[index].as_ref();
-            if slot.is_some_and(|slot| slot.borrows_textures) != borrows {
-                continue;
-            }
+        for index in 0..self.slots.len() {
             // An executor that died while a render held a slot renders nothing
             // more once that render returns: the owner gave its windows up, and
             // the stop that follows settles or drops what the inboxes hold
@@ -755,7 +744,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 full_redraw: Some(FullReason::FirstFrame),
                 warned_size: None,
                 window,
-                borrows_textures: config.textures_of.is_some(),
+                textures_of: config.textures_of,
                 tracked: None,
                 tracks_seen: None,
                 rest_told: None,
