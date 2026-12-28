@@ -360,8 +360,8 @@ fn a_narrow_blur_of_a_path_softens_its_exact_coverage() {
 /// The styles that mix the blur with the silhouette mix it with the exact coverage: an edge they
 /// keep sharp does not show the pixel grid either.
 ///
-/// Red-check: refuse every path in `DrawBatcher::tiled_silhouette`, and each style is over fifty
-/// levels off.
+/// Red-check: refuse every path in `DrawBatcher::tiled_silhouette`, and the solid style is over a
+/// hundred levels off.
 #[test]
 fn a_blur_style_mixes_with_the_exact_coverage() {
     if crate::tests::support::renderer_or_skip().is_none() {
