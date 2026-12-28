@@ -542,6 +542,7 @@ impl Dispatch<WlKeyboard, KeyboardData> for WaylandState {
                 }
                 Wire::Key {
                     seat,
+                    serial,
                     time: arrival(Some(time)),
                     code: key,
                     pressed,

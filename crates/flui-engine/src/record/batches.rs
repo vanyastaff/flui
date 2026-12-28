@@ -70,8 +70,10 @@ mod paths;
 #[cfg(test)]
 mod pixel_edges;
 mod rings;
+pub(crate) use rings::stroked_or_blurred_ring;
 mod shader_fills;
 mod shapes;
+pub(crate) use shapes::{arc_draws, arc_path};
 mod text;
 mod vertices;
 

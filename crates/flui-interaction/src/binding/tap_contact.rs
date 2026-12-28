@@ -11,7 +11,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use flui_foundation::geometry::Offset;
+use flui_foundation::{PressId, geometry::Offset};
 use smallvec::SmallVec;
 
 use crate::{
@@ -64,6 +64,7 @@ pub(super) struct TapContact {
     contact: TapContactId,
     buttons: PointerButtons,
     kind: PointerKind,
+    press: Option<PressId>,
     down_at: Offset<f64>,
     settings: GestureSettings,
     /// The live members, newest registration first, each with its side.
@@ -96,7 +97,7 @@ impl TapContact {
     pub(super) fn build(
         registry: &TapRegionRegistry,
         hit: (&HitTestResult, &[(RenderId, HitMetadata)], bool),
-        down: (PointerKind, PointerButtons, Offset<f64>),
+        down: (PointerKind, PointerButtons, Offset<f64>, Option<PressId>),
         settings: impl FnOnce() -> GestureSettings,
         first: &mut FirstPanic,
     ) -> Option<Rc<Self>> {
@@ -131,11 +132,12 @@ impl TapContact {
             tracing::warn!("tap region contact identities are exhausted; no region hears it");
             return None;
         };
-        let (kind, buttons, down_at) = down;
+        let (kind, buttons, down_at, press) = down;
         Some(Rc::new(Self {
             contact,
             buttons,
             kind,
+            press,
             down_at,
             settings: settings(),
             members,
@@ -242,12 +244,15 @@ impl TapContact {
     }
 
     fn event(&self, phase: TapPhase) -> TapRegionEvent {
-        TapRegionEvent::new(
-            phase,
-            self.contact,
-            self.buttons,
-            TapOrigin::Pointer(self.kind),
-        )
+        TapRegionEvent {
+            press: self.press,
+            ..TapRegionEvent::new(
+                phase,
+                self.contact,
+                self.buttons,
+                TapOrigin::Pointer(self.kind),
+            )
+        }
     }
 
     /// Tells the members the `Down`, one at a time, each only while the record is open and
@@ -467,6 +472,7 @@ mod tests {
                 PointerKind::Mouse,
                 PointerButtons::only(PointerButton::PRIMARY),
                 Offset::new(5.0, 5.0),
+                None,
             ),
             GestureSettings::default,
             &mut first,

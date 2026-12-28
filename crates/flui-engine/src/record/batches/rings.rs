@@ -2,7 +2,7 @@
 //! that no single instance covers (`bands.rs`, `elliptical_rings.rs`).
 
 use flui_foundation::geometry::{Point, RRect, Radius, Rect};
-use flui_painting::paint::{Path, PathCommand, PathOp};
+use flui_painting::paint::{PaintStyle, Path, PathCommand, PathOp};
 
 use crate::record::state_stack::{Fitted, NotSnapped};
 
@@ -21,7 +21,6 @@ pub(super) fn ring_path(
     placed: Result<(Fitted, Fitted), NotSnapped>,
 ) -> Option<Path> {
     let (outer, inner) = fitted_ring(outer, inner, &placed);
-    let has_area = |rrect: &RRect| rrect.width() > 0.0 && rrect.height() > 0.0;
     if !has_area(&outer) {
         return None;
     }
@@ -44,21 +43,58 @@ pub(super) fn ring_path(
         inner.bottom_left,
         inner.bottom_right,
     ));
-    let back = |at: Point<f64>| Point::new(-at.x, at.y);
-    for command in mirrored.commands() {
+    add_contours(&mut ring, &mirrored, |at| Point::new(-at.x, at.y));
+    Some(ring)
+}
+
+/// The contours of `outer` and of `inner` in one path, which a stroke follows both of, each
+/// where it was recorded and with the corners a ring of the two has. An inner box without area
+/// has no contour. `None` where the outer one has no area, or a value is not finite.
+fn ring_outline(outer: &RRect, inner: &RRect) -> Option<Path> {
+    let (outer, inner) = fitted_ring(outer, inner, &Err(NotSnapped::Grid));
+    if !has_area(&outer) {
+        return None;
+    }
+    let mut outline = Path::from_rrect(outer);
+    if has_area(&inner) {
+        add_contours(&mut outline, &hole_path(&inner)?, |at| at);
+    }
+    Some(outline)
+}
+
+/// The path of a ring that `paint` strokes or blurs, the two shapes where they were recorded:
+/// both contours under a stroke, the area between them under a mask filter. `None` where nothing
+/// is left of the ring, or its edge is not finite.
+pub(crate) fn stroked_or_blurred_ring(
+    outer: &RRect,
+    inner: &RRect,
+    style: PaintStyle,
+) -> Option<Path> {
+    match style {
+        PaintStyle::Stroke => ring_outline(outer, inner),
+        PaintStyle::Fill => ring_path(outer, inner, Err(NotSnapped::Grid)),
+    }
+}
+
+fn has_area(rrect: &RRect) -> bool {
+    rrect.width() > 0.0 && rrect.height() > 0.0
+}
+
+/// Adds the contours of `added` to `path`, each point where `place` puts it.
+fn add_contours(path: &mut Path, added: &Path, place: impl Fn(Point<f64>) -> Point<f64>) {
+    for command in added.commands() {
         match command {
-            PathCommand::MoveTo(at) => ring.move_to(back(at)),
-            PathCommand::LineTo(to) => ring.line_to(back(to)),
+            PathCommand::MoveTo(at) => path.move_to(place(at)),
+            PathCommand::LineTo(to) => path.line_to(place(to)),
             PathCommand::QuadraticTo(control, to) => {
-                ring.quadratic_bezier_to(back(control), back(to));
+                path.quadratic_bezier_to(place(control), place(to));
             }
             PathCommand::CubicTo(first, second, to) => {
-                ring.cubic_to(back(first), back(second), back(to));
+                path.cubic_to(place(first), place(second), place(to));
             }
-            PathCommand::Close => ring.close(),
+            PathCommand::Close => path.close(),
         }
     }
-    Some(ring)
 }
 
 /// `rrect` with the corners it is drawn with ([`RRect::normalized`]). One with a value that is not
