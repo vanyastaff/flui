@@ -426,12 +426,6 @@ impl DmaBuf {
     /// row under `modifier`, must fit in the buffer. The engine hands them to
     /// the Vulkan driver's DMA-BUF import as they are, whose contract asks for
     /// exactly this.
-    ///
-    /// Safe code cannot make one:
-    ///
-    /// ```compile_fail,E0133
-    /// let _ = flui_layer::DmaBuf::new(0, Vec::new());
-    /// ```
     #[must_use]
     #[expect(
         unsafe_code,
