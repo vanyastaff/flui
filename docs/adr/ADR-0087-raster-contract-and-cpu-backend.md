@@ -247,7 +247,7 @@ platform-contract and frame-transaction changes (ADR-0082, ADR-0083); ordering i
   `fill_style_lines_and_points_reach_their_stroke_width`, `atlas_extent_covers_the_sprite_destination`; `flui-app`'s raster-lane tests
   `a_changed_boundary_reaches_the_backend_as_a_dirty_rect`, `an_identical_scene_does_not_present`,
   `damage_off_sends_every_frame_full_and_retains_nothing`, `the_damage_variable_selects_the_mode`.
-- §4: `flui-engine`'s `src/tests/damage_readback.rs`
+- §4: `flui-engine`'s `src/tests/damage_readback.rs` and the modules under it
   (`a_moved_box_repaints_its_old_and_new_positions_only`,
   `the_partial_clear_runs_before_content`, `an_invalid_target_promotes_to_full`,
   `partial_equals_full_inside_damage`, `a_removed_shadow_leaves_no_penumbra`,
