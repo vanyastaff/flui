@@ -359,6 +359,7 @@ pub mod painting {
     pub use flui_painting::BoxShadowSide;
     pub use flui_painting::Canvas;
     pub use flui_painting::DrawOp;
+    pub use flui_painting::EdgePlacement;
     pub use flui_painting::LiveValue;
     pub use flui_painting::PaintField;
     pub use flui_painting::PaintRecord;

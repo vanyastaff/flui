@@ -46,6 +46,11 @@ application does and survives the application restarting.
    with: a timer, a task, startup.
 6. `wait_until` holds until an element appears, goes, matches or an event comes. Use it for what
    happens later instead of reading in a loop.
+   Where the application asks to open or save a file or shows a system message, the dialog is the system's and
+   its elements are not in the tree. Call `dialog_set_answerer` with `client` before the act that opens it:
+   `window_dialog` then reads the question, `dialog_answer` answers it by a button, by files you write in
+   the call or by a name to save as, and `wait_until` `{"dialog": true}` holds until one is open. Under an
+   open dialog an act is refused `not_actionable`: answer it first.
 7. `window_screenshot` shows what the window looks like, for a check of layout or colour. A pixel of
    it is a point of the window, the unit a tool's point and rectangle are in; where its `scale` is
    not 1, divide by it, and one of a `region` starts at the corner of the `region` it answers with.

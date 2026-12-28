@@ -105,12 +105,12 @@ impl DrawBatcher {
         {
             return;
         }
-        // On the device grid, the paragraph's top-left is the frame's whole
-        // pixels plus the rest: the rest frame's fraction plus the scaled
-        // `position`. Neither adds the whole pixels first, so a chunk
-        // recorded at one whole pixel and replayed at another, and a carried
-        // translation in every frame of its motion, place glyphs from the
-        // same bits (ADR-0304 §9, ADR-0425 §3).
+        // On the device grid, the paragraph starts at the frame's whole pixels
+        // plus the rest: along the lines the rest frame's fraction plus the
+        // scaled `position`, across them the boundary that sum fits to. Neither
+        // adds the whole pixels first, so a chunk recorded at one whole pixel
+        // and replayed at another, and a carried translation in every frame of
+        // its motion, place glyphs from the same bits (ADR-0304 §9, ADR-0425 §3).
         let route = ParagraphRoute::of(state, position);
 
         let mut clip_id = Self::intern_state_clip(target, state);

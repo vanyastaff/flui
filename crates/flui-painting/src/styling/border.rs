@@ -48,8 +48,8 @@ impl BorderStyle {
 /// // Simple solid border
 /// let side = BorderSide::new(Color::BLACK, 2.0, BorderStyle::Solid);
 ///
-/// // With custom stroke alignment (centered on border)
-/// let side = BorderSide::with_stroke_align(Color::RED, 1.0, BorderStyle::Solid, 0.5);
+/// // A ring around the box that covers nothing of it
+/// let side = BorderSide::new(Color::RED, 2.0, BorderStyle::Solid).with_stroke_align(1.0);
 /// ```
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -64,10 +64,14 @@ pub struct BorderSide<T: CoordinateSpace = f64> {
     /// The style of this side of the border.
     pub style: BorderStyle,
 
-    /// The relative position of the stroke on a border side.
+    /// The share of the width that lies outside the box: 0 for a side inside it, 0.5 for one
+    /// centred on its edge, 1 for one around it. A number past either end is taken as that end.
     ///
-    /// Values typically range from 0.0 (inside) to 1.0 (outside).
-    /// 0.5 represents the stroke centered on the border.
+    /// The part inside is a whole number of device pixels, and so is the part outside; of an odd
+    /// width centred on the edge the extra pixel is inside. A child is inset by the part inside.
+    ///
+    /// The painters of a [`Border`](super::Border) and a [`TableBorder`](super::TableBorder) place
+    /// each side so; a painter that draws a ring from one side by itself places it itself.
     pub stroke_align: f64,
 }
 
@@ -86,22 +90,6 @@ impl<T: CoordinateSpace> BorderSide<T> {
             width,
             style,
             stroke_align: 0.0, // inside by default
-        }
-    }
-
-    /// Creates a border side with custom stroke alignment.
-    #[inline]
-    pub const fn with_stroke_align(
-        color: Color,
-        width: T,
-        style: BorderStyle,
-        stroke_align: f64,
-    ) -> Self {
-        Self {
-            color,
-            width,
-            style,
-            stroke_align,
         }
     }
 
@@ -138,10 +126,10 @@ impl<T: CoordinateSpace> BorderSide<T> {
         Self { style, ..self }
     }
 
-    /// Creates a copy of this border side with the given stroke alignment.
+    /// Creates a copy of this border side with [`Self::stroke_align`] set.
     #[inline]
     #[must_use]
-    pub const fn with_stroke_alignment(self, stroke_align: f64) -> Self {
+    pub const fn with_stroke_align(self, stroke_align: f64) -> Self {
         Self {
             stroke_align,
             ..self
@@ -201,7 +189,16 @@ where
         if width < T::zero() {
             return Self::none();
         }
-        let stroke_align = a.stroke_align + (b.stroke_align - a.stroke_align) * t;
+        // A side without a width stands nowhere, and one that grows from it or shrinks to it stays
+        // on its own side of the edge.
+        let (from, to) = if a.width == T::zero() {
+            (b.stroke_align, b.stroke_align)
+        } else if b.width == T::zero() {
+            (a.stroke_align, a.stroke_align)
+        } else {
+            (a.stroke_align, b.stroke_align)
+        };
+        let stroke_align = from + (to - from) * t;
         #[expect(
             clippy::float_cmp,
             reason = "exact-equality shortcut for identical styles"

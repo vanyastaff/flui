@@ -1859,7 +1859,7 @@ fn a_rounded_clip_cuts_a_shadow_as_its_mask_does() {
             cast(painter, card.inset(8.0), BoxShadowSide::Outer);
         }),
         ("a shadow inside a box", |painter, card| {
-            cast(painter, card, BoxShadowSide::Inset { spread: 2.0 });
+            cast(painter, card, BoxShadowSide::inset(2.0));
         }),
         ("a card's elevation", |painter, card| {
             let card = Path::from_rrect(RRect::from_rect_circular(card.inset(6.0), 5.0));

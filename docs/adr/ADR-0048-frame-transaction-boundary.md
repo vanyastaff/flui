@@ -298,7 +298,8 @@ configuration, as the first window does.
   not on `Idle`. `FrameCommitState` becomes committed only when a `Painted`
   revision receives `Presented` or `NoPresent`; both verdicts acknowledge every
   revision through the current one. A deferred painted frame, `Errored`,
-  `SurfaceStale`, `DeviceLost`, `Failed`, `Refused` and `NotShown` (ADR-0335) remain uncommitted.
+  `SurfaceStale`, `DeviceLost`, `Failed`, `Refused`, `NotShown` (ADR-0335) and `Skipped` remain
+  uncommitted.
   `Idle` neither
   advances nor acknowledges a revision.
 - Submit verdicts have distinct retry effects. `SurfaceStale` retains input telemetry, arms a
@@ -307,7 +308,8 @@ configuration, as the first window does.
   telemetry and paints the tree again after that backoff, unless a pending frame shows the tree
   or the device was given up; `Refused` drains telemetry and waits for the window's next change
   (ADR-0334). `NotShown` publishes the withheld version again (ADR-0304 §7) at the display rate
-  for its budget and after that backoff past it (ADR-0335). `Presented` drains telemetry and commits; `NoPresent` commits without draining
+  for its budget and after that backoff past it (ADR-0335). `Skipped`, a frame its host dropped
+  undrawn, publishes its version again at once and is never paced. `Presented` drains telemetry and commits; `NoPresent` commits without draining
   pending input epochs because no backend present occurred. A segment failure waits out the
   dropped-frame backoff (a text failure that waits for input arms nothing) and repaints only by
   the exact Tail/Scene rule above.

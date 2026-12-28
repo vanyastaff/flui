@@ -12,7 +12,7 @@ use flui_painting::styling::{Color, Shadow};
 use flui_painting::typography::{TextSpan, TextStyle};
 use flui_painting::{
     BlurSigma, BoxShadowSide, Canvas, DamageExtent, DisplayList, DrawCommand, DrawOp,
-    MeasuringCanvas, PayloadId, RecordingCanvas, RefusedOps, paint::Paint,
+    EdgePlacement, MeasuringCanvas, PayloadId, RecordingCanvas, RefusedOps, paint::Paint,
 };
 
 pub(crate) fn save_restore_tracks_the_save_count() {
@@ -671,7 +671,7 @@ fn non_finite_rows() -> Vec<(&'static str, Record, Refusal)> {
             Box::new(move |c| {
                 c.draw_box_shadow(
                     RRect::from_rect_circular(rect, 4.0),
-                    BoxShadowSide::Inset { spread: 1.0 },
+                    BoxShadowSide::inset(1.0),
                     Offset::new(NAN, 2.0),
                     BlurSigma::ZERO,
                     Color::BLACK,
@@ -2237,7 +2237,7 @@ pub(crate) fn a_list_draws_as_another_that_holds_the_same_values() {
             );
         })
     };
-    let (outer, inset) = (BoxShadowSide::Outer, BoxShadowSide::Inset { spread: 0.0 });
+    let (outer, inset) = (BoxShadowSide::Outer, BoxShadowSide::inset(0.0));
     let base = shadow(inset, 4.0, 1.0, 3.0, Color::BLACK);
     assert!(
         same(&base, &shadow(inset, 4.0, 1.0, 3.0, Color::BLACK)),
@@ -2247,8 +2247,15 @@ pub(crate) fn a_list_draws_as_another_that_holds_the_same_values() {
         ("side", shadow(outer, 4.0, 1.0, 3.0, Color::BLACK)),
         (
             "spread",
+            shadow(BoxShadowSide::inset(2.0), 4.0, 1.0, 3.0, Color::BLACK),
+        ),
+        (
+            "cut",
             shadow(
-                BoxShadowSide::Inset { spread: 2.0 },
+                BoxShadowSide::Inset {
+                    spread: 0.0,
+                    cut: EdgePlacement::AsRecorded,
+                },
                 4.0,
                 1.0,
                 3.0,

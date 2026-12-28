@@ -9,7 +9,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{
-    paint::{Paint, Path, Shader},
+    paint::{Clip, ClipOp, Paint, Path, Shader},
     styling::{BorderRadius, BoxDecoration, Color, Gradient, ResolvedBorder},
 };
 use flui_foundation::geometry::{Circle, DevicePixelRatio, Offset, Point, RRect, Rect};
@@ -20,6 +20,7 @@ use super::box_shadow_paint::{
 use super::circle_ring::circle_ring;
 use super::resolved_border::ResolvedSide;
 use crate::canvas::Canvas;
+use crate::display_list::EdgePlacement;
 
 /// Whether the "`border_radius` ignored on `BoxShape::Circle`" warning was given
 /// (see `resolve_silhouette` below).
@@ -47,14 +48,8 @@ fn first_to_warn(given: &AtomicBool) -> bool {
 }
 
 /// The decoration's resolved silhouette: the one shape used for the
-/// background fill, the shadow cast, the border, hit testing, and — on a
-/// circle — the image clip.
-///
-/// **The image is the partial case.** A circular decoration clips its image
-/// to the circle; a rounded-rect one still paints its image to the full rect
-/// rather than clipping it. That difference is deliberate and named
-/// at the image step of `BoxDecoration::paint`, not an oversight of this
-/// type.
+/// background fill, the shadow cast, the border, hit testing and, for a round
+/// one, the clip of the image.
 ///
 /// Resolved once per paint/hit-test call (`resolve_silhouette`) rather
 /// than re-derived at each paint site. Resolving once is what keeps
@@ -173,9 +168,10 @@ impl DecorationPaintOptions {
     }
 }
 impl BoxDecoration {
-    /// The rect [`Self::paint`] stays in when it paints into `rect` at `ratio`, or `None` where
-    /// the decoration may reach outside it: an outer shadow, a border side wider than the box, or
-    /// any image, one that stays in the box too.
+    /// The rect [`Self::paint`] stays in when it paints into `rect` at `ratio`: `rect`, moved out by
+    /// what of its border lies outside. `None` where the decoration may reach further: an outer
+    /// shadow, a border side that reaches in past the opposite edge, or any image, one that stays in
+    /// the box too.
     #[must_use]
     pub fn ink_bounds(&self, rect: Rect<f64>, ratio: DevicePixelRatio) -> Option<Rect<f64>> {
         let mut shadows = self.box_shadow.iter().flatten();
@@ -183,12 +179,14 @@ impl BoxDecoration {
             return None;
         }
         if let Some(border) = &self.border {
-            let [left, top, right, bottom] = border.resolve(ratio).sides();
-            let across = left.logical() <= rect.width() && right.logical() <= rect.width();
-            let down = top.logical() <= rect.height() && bottom.logical() <= rect.height();
+            let border = border.resolve(ratio);
+            let [left, top, right, bottom] = border.sides();
+            let across = left.inside() <= rect.width() && right.inside() <= rect.width();
+            let down = top.inside() <= rect.height() && bottom.inside() <= rect.height();
             if !(across && down) {
                 return None;
             }
+            return Some(border.outer_edge(&RRect::from_rect(rect)).rect);
         }
         Some(rect)
     }
@@ -319,18 +317,22 @@ impl BoxDecoration {
             match &silhouette {
                 Silhouette::Circle(circle) => {
                     canvas.save();
-                    canvas.clip_path(&Path::circle(circle.center, circle.radius));
+                    canvas.clip_path_with(
+                        &Path::circle(circle.center, circle.radius),
+                        ClipOp::Intersect,
+                        Clip::AntiAlias,
+                    );
                     paint_image_layers(canvas, rect, layers);
                     canvas.restore();
                 }
-                // A rounded-rect decoration still paints its image to the full
-                // rect. Clipping that case too would use the same
-                // mechanism as above, but it changes what existing rounded
-                // decorations render, and no readback oracle covers a clipped
-                // image yet — so it is named here rather than changed blind.
-                Silhouette::RRect(_) | Silhouette::Rect => {
+                // The clip is fitted to the device grid with the fill of the same shape.
+                Silhouette::RRect(rrect) => {
+                    canvas.save();
+                    canvas.clip_rrect_with(*rrect, ClipOp::Intersect, Clip::AntiAlias);
                     paint_image_layers(canvas, rect, layers);
+                    canvas.restore();
                 }
+                Silhouette::Rect => paint_image_layers(canvas, rect, layers),
             }
         }
 
@@ -346,7 +348,15 @@ impl BoxDecoration {
                     continue;
                 }
                 let padding_box = silhouette.padding_box(rect, border.as_ref());
-                paint_inset_shadow(canvas, padding_box, shadow);
+                // A renderer fits the bounds a shader fills, a circle's too, and leaves a circle
+                // of one colour where it stands (ADR-0425 §4).
+                let cut = match &silhouette {
+                    Silhouette::Circle(_) if decoration.gradient.is_none() => {
+                        EdgePlacement::AsRecorded
+                    }
+                    _ => EdgePlacement::DeviceGrid,
+                };
+                paint_inset_shadow(canvas, padding_box, cut, shadow);
             }
         }
 
@@ -407,12 +417,12 @@ pub(super) fn fitted_rrect(rect: Rect<f64>, radius: BorderRadius) -> RRect {
     }
 }
 
-/// Paints the border of a circle, inside its fill.
+/// Paints the border of a circle, inside its fill but for what of it is aligned outside.
 ///
-/// A uniform border is a circle stroked at `radius - width / 2`, so its outer edge lands on the
-/// fill radius. A width exactly at the diameter is a full disc in the border colour; a wider one
-/// would need a stroke centre of negative radius, and at zero it would paint a disc outside the
-/// fill, so it paints nothing.
+/// A uniform border is a circle stroked half its width inside its outer edge, which is the fill's
+/// moved out by what of the width lies outside. A width that takes that line to the centre is a
+/// full disc in the border colour; a wider one would need a stroke centre of negative radius, and
+/// at zero it would paint a disc outside the fill, so it paints nothing.
 ///
 /// Sides of one colour and different widths are one ring, its hole the circle's box inset by
 /// each side's width with each corner's radii shrunk by the sides beside it: a path about the
@@ -432,12 +442,13 @@ fn paint_circle_border(canvas: &mut Canvas, circle: Circle<f64>, border: &Resolv
     }
     if let Some(side) = border.uniform_side() {
         let width = side.logical();
-        if width > circle.radius * 2.0 {
+        let outer = circle.radius + side.outside();
+        if width > outer * 2.0 {
             return;
         }
         canvas.draw_circle(
             circle.center,
-            circle.radius - width / 2.0,
+            outer - width / 2.0,
             &Paint::stroke(side.color, width),
         );
         return;
@@ -451,8 +462,9 @@ fn paint_circle_border(canvas: &mut Canvas, circle: Circle<f64>, border: &Resolv
         }
         return;
     };
-    let widths = border.sides().map(ResolvedSide::logical);
-    canvas.draw_path(&circle_ring(circle, widths), &Paint::fill(color));
+    let outside = border.sides().map(ResolvedSide::outside);
+    let inside = border.sides().map(ResolvedSide::inside);
+    canvas.draw_path(&circle_ring(circle, outside, inside), &Paint::fill(color));
 }
 
 /// Resolves an alignment-relative [`Gradient`] into a pixel-space
@@ -563,12 +575,14 @@ fn paint_decoration_image(
 
 /// The border, on top of everything, at the widths `border` resolved (ADR-0425 §5).
 ///
-/// Each band lies INSIDE the shape's edge: its inner edge is the outer edge moved by the
-/// resolved width, a whole number of device pixels, so the engine fits the two edges of every
-/// band that many pixels apart. A uniform border, and one under a radius whose painted sides
-/// share one colour, is one ring (`draw_drrect`) whose hole is
-/// [`ResolvedBorder::inner_edge`]. Any other border is four filled edge rectangles, and the
-/// radius is ignored on that path. `rrect`'s radii are already fitted ([`fitted_rrect`]).
+/// Each band lies inside the shape's edge but for what of its width is aligned outside
+/// ([`BorderSide::stroke_align`](crate::styling::BorderSide::stroke_align)): its inner edge is the
+/// outer edge moved by the resolved width, a whole number of device pixels, so the engine fits
+/// the two edges of every band that many pixels apart. A uniform border, and one under a radius
+/// whose painted sides share one colour, is one ring (`draw_drrect`) between
+/// [`ResolvedBorder::outer_edge`] and [`ResolvedBorder::inner_edge`]. Any other border is
+/// four filled edge rectangles, and the radius is ignored on that path. `rrect`'s radii are already
+/// fitted ([`fitted_rrect`]).
 ///
 /// `pub(crate)`: also reused by `TableBorder::paint` for `TableBorder`'s outer edge, so the
 /// split is written once.
@@ -584,8 +598,12 @@ pub(crate) fn paint_border(
     }
     let one_ring = rrect.is_some() || border.uniform_side().is_some();
     if one_ring && let Some(color) = border.shared_color() {
-        let outer = rrect.unwrap_or_else(|| RRect::from_rect(rect));
-        canvas.draw_drrect(outer, border.inner_edge(&outer), &Paint::fill(color));
+        let shape = rrect.unwrap_or_else(|| RRect::from_rect(rect));
+        canvas.draw_drrect(
+            border.outer_edge(&shape),
+            border.inner_edge(&shape),
+            &Paint::fill(color),
+        );
         return;
     }
     let [left, top, right, bottom] = border.sides();
@@ -595,6 +613,7 @@ pub(crate) fn paint_border(
         right.logical(),
         bottom.logical(),
     );
+    let rect = border.outer_edge(&RRect::from_rect(rect)).rect;
     let (x0, y0, x1, y1) = (rect.min.x, rect.min.y, rect.max.x, rect.max.y);
     if top.paints() {
         canvas.draw_rect(Rect::from_ltrb(x0, y0, x1, y0 + t), &Paint::fill(top.color));

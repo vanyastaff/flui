@@ -8,8 +8,7 @@ use std::{cell::RefCell, ops::Range, rc::Rc};
 use flui_foundation::{TextDirection, ValueKey};
 use flui_interaction::focus::FocusNode;
 use flui_interaction::pointer::PressProbe;
-use flui_layer::LayerLink;
-use flui_objects::{FieldLines, RenderEditable};
+use flui_objects::{AnchoredText, FieldLines, RenderEditable, TextLeader};
 use flui_painting::{
     styling::Color,
     typography::{TextAlign, TextPosition, TextStyle},
@@ -18,6 +17,7 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::view::ScrollPosition;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, RenderView, impl_render_view};
+use smallvec::SmallVec;
 
 use super::FieldHandles;
 use super::field_semantics::{FieldSemantics, FieldSemanticsActions};
@@ -27,6 +27,7 @@ use crate::semantics::Semantics;
 use crate::text::SelectionContainer;
 use crate::text::controller::TextEditingController;
 use crate::text::editing_text::{EditingSnapshot, EditingText, PlaceholderId, TakesEdits};
+use crate::text::selection_area::{HandleEnds, handle_leaders};
 use crate::text::selection_style::SelectionStyle;
 use crate::{AbsorbPointer, ExcludeFocus};
 
@@ -64,7 +65,7 @@ pub(super) struct EditableTextRenderView {
     pub(super) text_align: TextAlign,
     /// The links shown touch handles follow the start (or the caret) and
     /// the end under.
-    pub(super) handle_links: (Option<LayerLink>, Option<LayerLink>),
+    pub(super) handle_links: HandleEnds,
     /// Where the field's store finds the probe of the window's pointer
     /// targets: set from the render-object context on every build and
     /// update, so it follows the UI runtime the field is mounted in.
@@ -104,9 +105,21 @@ impl EditableTextRenderView {
             .with_selection(self.selection.clone())
             .with_selection_color(self.selection_color)
             .with_composing_range(self.composing_range.clone());
-        let (start, end) = self.handle_links;
-        let _ = editable.set_selection_handles(start, end);
+        let _ = editable.set_leaders(&self.handle_leaders());
         editable
+    }
+
+    /// The caret under the start's link while the selection is collapsed, else both its ends.
+    fn handle_leaders(&self) -> SmallVec<[TextLeader; 2]> {
+        match &self.selection {
+            Some(range) if !range.is_empty() => handle_leaders(range, self.handle_links),
+            _ => self
+                .handle_links
+                .0
+                .map(|link| TextLeader::new(link, AnchoredText::Caret(self.caret)))
+                .into_iter()
+                .collect(),
+        }
     }
 }
 
@@ -143,8 +156,7 @@ impl RenderView for EditableTextRenderView {
         impact |= render_object.set_selection(self.selection.clone());
         impact |= render_object.set_selection_color(self.selection_color);
         impact |= render_object.set_composing_range(self.composing_range.clone());
-        let (start, end) = self.handle_links;
-        impact |= render_object.set_selection_handles(start, end);
+        impact |= render_object.set_leaders(&self.handle_leaders());
         impact
     }
 
