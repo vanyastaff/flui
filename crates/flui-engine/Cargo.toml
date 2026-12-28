@@ -228,7 +228,7 @@ log = "0.4"
 # exactly like flui-foundation / flui-app: 0.3.77 pairs with the locked
 # wasm-bindgen 0.2.127; an unpinned `"0.3"` would bump the workspace lock.
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
-wasm-bindgen-test = "=0.3.77"
+wasm-bindgen-test = "=0.3.81"
 
 [[test]]
 name = "module_hierarchy"

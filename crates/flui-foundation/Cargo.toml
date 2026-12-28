@@ -81,7 +81,7 @@ flui-foundation = { path = ".", features = ["testing"] }
 # three together there; a local CLI the bump left behind shows up as a runner
 # error that reads like a toolchain fault.
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
-wasm-bindgen-test = "=0.3.77"
+wasm-bindgen-test = "=0.3.81"
 
 # Property tests run natively only; the wasm32 runner executes `tests/wasm32.rs`.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
