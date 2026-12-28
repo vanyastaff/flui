@@ -17,9 +17,9 @@ use flui_semantics::{
 
 /// The render object that owns fixture node `index`, at generation `generation`.
 pub fn render_id(index: u32, generation: u32) -> RenderId {
-    RenderId::new_gen(
+    RenderId::fixture(
         index,
-        flui_foundation::generation::Generation::try_from(
+        flui_foundation::generation::Count::try_from(
             NonZeroU32::new(generation).expect("a fixture generation is non-zero"),
         )
         .expect("a fixture generation leaves the reserved bit clear"),

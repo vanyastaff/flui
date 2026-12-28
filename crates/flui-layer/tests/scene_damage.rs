@@ -2097,7 +2097,7 @@ impl Oracle {
                             .entry(chunk.version())
                             .or_insert_with(ContentToken::mint)
                             .clone();
-                        let key = (id, 1, chunk.owner().as_u64() as usize);
+                        let key = (id, 1, chunk.owner().name().as_u64() as usize);
                         let stamp = self.id(key);
                         tree.push_child(
                             parent,

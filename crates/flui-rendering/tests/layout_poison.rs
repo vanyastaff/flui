@@ -216,7 +216,7 @@ pub(crate) fn fresh_invalidation_lifts_poison_and_layout_recovers() {
     for id in [leaf, root] {
         assert!(run.owner().layout_failed_within(id), "{id:?}");
     }
-    let another = RenderId::new_gen(99, flui_foundation::generation::Generation::FIRST);
+    let another = RenderId::fixture(99, flui_foundation::generation::Count::FIRST);
     assert!(!run.owner().layout_failed_within(another));
 
     // Prove the node is poisoned: re-dirtying the parent does not

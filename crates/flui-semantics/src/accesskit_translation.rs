@@ -1521,9 +1521,9 @@ mod tests {
     /// A render identity whose packed value is deliberately unequal to any
     /// plausible arena position, so a test cannot pass by coincidence.
     fn render_id(index: u32) -> flui_foundation::RenderId {
-        flui_foundation::RenderId::new_gen(
+        flui_foundation::RenderId::fixture(
             index,
-            flui_foundation::generation::Generation::try_from(
+            flui_foundation::generation::Count::try_from(
                 core::num::NonZeroU32::new(7).expect("fixture generation is non-zero"),
             )
             .expect("a fixture generation leaves the reserved bit clear"),
@@ -2144,16 +2144,16 @@ mod tests {
         );
 
         // A recycled slot (same index, next generation) is a distinct identity.
-        let recycled = flui_foundation::RenderId::new_gen(
+        let recycled = flui_foundation::RenderId::fixture(
             7,
-            flui_foundation::generation::Generation::try_from(
+            flui_foundation::generation::Count::try_from(
                 core::num::NonZeroU32::new(4).expect("fixture generation is non-zero"),
             )
             .expect("a fixture generation leaves the reserved bit clear"),
         );
-        let first = flui_foundation::RenderId::new_gen(
+        let first = flui_foundation::RenderId::fixture(
             7,
-            flui_foundation::generation::Generation::try_from(
+            flui_foundation::generation::Count::try_from(
                 core::num::NonZeroU32::new(3).expect("fixture generation is non-zero"),
             )
             .expect("a fixture generation leaves the reserved bit clear"),

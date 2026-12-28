@@ -1597,8 +1597,7 @@ pub(crate) fn describing_marked_subtrees_again_refuses_like_the_whole_tree() {
 
     let whole_tree = tree(|| Some(invalid()))
         .try_run_frame()
-        .expect_err("the whole-tree assembly must refuse a non-finite reading order")
-        .to_string();
+        .expect_err("the whole-tree assembly must refuse a non-finite reading order");
 
     let mut run = tree(|| None).run_frame();
     let root = run.id("root");
@@ -1619,11 +1618,23 @@ pub(crate) fn describing_marked_subtrees_again_refuses_like_the_whole_tree() {
     }
     let marked = run
         .try_pump()
-        .expect_err("describing the marked subtrees again must refuse a non-finite reading order")
-        .to_string();
+        .expect_err("describing the marked subtrees again must refuse a non-finite reading order");
 
+    // The two errors come from two owners, whose seals differ (ADR-0548): each prints its host's
+    // id with its own owner's seal, so the texts are compared with the seal left out.
+    let without_seal = |text: String| {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find(", seal=") {
+            out.push_str(&rest[..at]);
+            rest = rest[at + ", seal=".len()..].trim_start_matches(|c: char| c.is_ascii_digit());
+        }
+        out.push_str(rest);
+        out
+    };
     assert_eq!(
-        marked, whole_tree,
+        without_seal(marked.to_string()),
+        without_seal(whole_tree.to_string()),
         "the walk to the marks must name the host the whole-tree assembly names",
     );
 }

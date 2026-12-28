@@ -27,9 +27,9 @@
 //!
 //! # Ids
 //!
-//! A `RenderId` is a generational key: its index names a slab slot and its
-//! generation the occupant, so an id kept past `remove` misses instead of
-//! naming the node inserted into the same slot later.
+//! A `RenderId` is a sealed generational key: its index names a slab slot, its seal the arena
+//! and its count the occupant (ADR-0548), so an id kept past `remove`, or one of another owner,
+//! misses instead of naming the node inserted into the same slot later or another owner's node.
 //!
 //! # Why a separate tree
 //!
@@ -46,7 +46,7 @@
 //!
 //! // The `PipelineOwner` owns the tree and edits it, marking what each edit
 //! // invalidates; code outside this crate only reads it.
-//! let tree = RenderTree::new();
+//! let tree = RenderTree::try_new().expect("a seal is free");
 //! assert!(tree.is_empty());
 //! ```
 

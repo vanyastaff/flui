@@ -29,9 +29,9 @@ use std::cell::{Cell, RefCell};
 /// render id, and it is what makes a node publishable at all. Generation 7
 /// keeps the stable id space visibly distinct from arena positions.
 fn node(index: u32, label: &str) -> SemanticsNode {
-    let mut node = SemanticsNode::new().with_source_render_id(RenderId::new_gen(
+    let mut node = SemanticsNode::new().with_source_render_id(RenderId::fixture(
         index,
-        flui_foundation::generation::Generation::try_from(
+        flui_foundation::generation::Count::try_from(
             core::num::NonZeroU32::new(7).expect("fixture generation is non-zero"),
         )
         .expect("a fixture generation leaves the reserved bit clear"),
@@ -1104,9 +1104,9 @@ fn relations_resolve_through_anchors_across_publication() {
     use flui_semantics::{SemanticsAnchor, SemanticsRelation};
 
     let render = |index: u32| {
-        RenderId::new_gen(
+        RenderId::fixture(
             index,
-            flui_foundation::generation::Generation::try_from(
+            flui_foundation::generation::Count::try_from(
                 core::num::NonZeroU32::new(7).expect("fixture generation is non-zero"),
             )
             .expect("a fixture generation leaves the reserved bit clear"),
@@ -1185,9 +1185,9 @@ fn every_relation_resolves_to_its_accesskit_property() {
     use flui_semantics::{SemanticsAnchor, SemanticsRelation};
 
     let render = |index: u32| {
-        RenderId::new_gen(
+        RenderId::fixture(
             index,
-            flui_foundation::generation::Generation::try_from(
+            flui_foundation::generation::Count::try_from(
                 core::num::NonZeroU32::new(7).expect("fixture generation is non-zero"),
             )
             .expect("a fixture generation leaves the reserved bit clear"),
@@ -1504,9 +1504,9 @@ fn an_unattached_relation_source_stays_unpublished() {
     owner.flush();
 
     let orphan_id = accesskit::NodeId(
-        flui_semantics::AccessibilityNodeId::from(RenderId::new_gen(
+        flui_semantics::AccessibilityNodeId::from(RenderId::fixture(
             9,
-            flui_foundation::generation::Generation::try_from(
+            flui_foundation::generation::Count::try_from(
                 core::num::NonZeroU32::new(7).expect("fixture generation is non-zero"),
             )
             .expect("a fixture generation leaves the reserved bit clear"),
@@ -1605,9 +1605,9 @@ fn an_unattached_focus_claim_does_not_steal_focus() {
     owner.flush();
 
     let field_id = accesskit::NodeId(
-        flui_semantics::AccessibilityNodeId::from(RenderId::new_gen(
+        flui_semantics::AccessibilityNodeId::from(RenderId::fixture(
             1,
-            flui_foundation::generation::Generation::try_from(
+            flui_foundation::generation::Count::try_from(
                 core::num::NonZeroU32::new(7).expect("fixture generation is non-zero"),
             )
             .expect("a fixture generation leaves the reserved bit clear"),
@@ -1710,9 +1710,9 @@ fn a_labelled_by_target_names_its_source_through_the_consumer() {
     // A target's value names nothing: a password field labelling a paragraph
     // does not hand it the password.
     let (_, received, _) = labelled_by_caption(SemanticsRole::Paragraph, |anchor| {
-        let mut password = SemanticsNode::new().with_source_render_id(RenderId::new_gen(
+        let mut password = SemanticsNode::new().with_source_render_id(RenderId::fixture(
             1,
-            flui_foundation::generation::Generation::try_from(
+            flui_foundation::generation::Count::try_from(
                 core::num::NonZeroU32::new(7).expect("fixture generation is non-zero"),
             )
             .expect("a fixture generation leaves the reserved bit clear"),
@@ -1777,9 +1777,9 @@ fn labelled_by_caption(
     let root = owner.insert(node(0, "root"));
     let anchor = SemanticsAnchor::new();
     let label = owner.insert(caption(&anchor));
-    let mut field = SemanticsNode::new().with_source_render_id(RenderId::new_gen(
+    let mut field = SemanticsNode::new().with_source_render_id(RenderId::fixture(
         2,
-        flui_foundation::generation::Generation::try_from(
+        flui_foundation::generation::Count::try_from(
             core::num::NonZeroU32::new(7).expect("fixture generation is non-zero"),
         )
         .expect("a fixture generation leaves the reserved bit clear"),

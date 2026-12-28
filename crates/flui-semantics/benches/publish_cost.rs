@@ -41,9 +41,9 @@ use flui_semantics::{
 /// A render-backed node — production assembly always attaches one, and it is
 /// what makes a node publishable at all.
 fn node(index: u32) -> SemanticsNode {
-    let mut node = SemanticsNode::new().with_source_render_id(RenderId::new_gen(
+    let mut node = SemanticsNode::new().with_source_render_id(RenderId::fixture(
         index,
-        flui_foundation::generation::Generation::FIRST,
+        flui_foundation::generation::Count::FIRST,
     ));
     node.config_mut().set_label(format!("node {index}"));
     if index.is_multiple_of(3) {

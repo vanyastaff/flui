@@ -166,7 +166,7 @@ fn a_frame_that_paints_nothing_has_an_empty_draw_list() {
 /// colour or leaves out the one painted so.
 #[test]
 fn a_draw_list_counts_clips_and_reads_the_colour_of_a_fill() {
-    use flui_foundation::generation::Generation;
+    use flui_foundation::generation::Count;
     use flui_layer::{Layer, LayerNode, LayerTree, OffsetLayer, PictureLayer, SceneVersion};
     use flui_painting::Canvas;
     use flui_painting::paint::{BlendMode, Paint};
@@ -184,7 +184,7 @@ fn a_draw_list_counts_clips_and_reads_the_colour_of_a_fill() {
     tree.push_child(
         root,
         LayerNode::new(Layer::Picture(PictureLayer::new(canvas.finish())))
-            .with_render(flui_foundation::RenderId::new_gen(1, Generation::FIRST)),
+            .with_render(flui_foundation::RenderId::fixture(1, Count::FIRST)),
     );
     let version = SceneVersion::from_tree(&tree);
     let list = flui_rendering::testing::frame::scene_commands(&version, version.root(), |_| true)

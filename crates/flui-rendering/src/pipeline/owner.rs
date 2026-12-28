@@ -1501,7 +1501,7 @@ mod tests {
             "an error that names no node has no path"
         );
         let gone = owner.in_tree(crate::error::RenderError::NodeNotFound(
-            flui_foundation::RenderId::new_gen(999, flui_foundation::generation::Generation::FIRST),
+            flui_foundation::RenderId::fixture(999, flui_foundation::generation::Count::FIRST),
         ));
         assert!(
             gone.context().is_empty(),

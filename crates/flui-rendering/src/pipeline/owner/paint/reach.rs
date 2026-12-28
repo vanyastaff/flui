@@ -633,7 +633,7 @@ fn reach_at(rect: [f32; 4], origin: Offset) -> Reach {
 
 #[cfg(test)]
 mod tests {
-    use flui_foundation::generation::Generation;
+    use flui_foundation::generation::Count;
 
     use super::*;
 
@@ -671,7 +671,7 @@ mod tests {
 
     #[test]
     fn a_child_that_drew_nothing_is_kept_as_nothing() {
-        let child = RenderId::new_gen(2, Generation::FIRST);
+        let child = RenderId::fixture(2, Count::FIRST);
         let mut cache = ReachCache::default();
         let origin = Offset::new(5.0, 7.0);
         assert_eq!(
@@ -687,7 +687,7 @@ mod tests {
 
     #[test]
     fn what_was_learned_holds_while_nothing_is_owed_and_through_the_pass_that_learned_it() {
-        let child = RenderId::new_gen(2, Generation::FIRST);
+        let child = RenderId::fixture(2, Count::FIRST);
         let mut cache = ReachCache::default();
         cache.begin_pass();
         cache.keep_reach(child, Offset::ZERO, Reach::Nothing);
@@ -704,7 +704,7 @@ mod tests {
 
     #[test]
     fn a_kept_reach_answers_as_the_walk_that_learned_it() {
-        let child = RenderId::new_gen(2, Generation::FIRST);
+        let child = RenderId::fixture(2, Count::FIRST);
         let mut cache = ReachCache::default();
         let near = clip(rect(0.0, 0.0, 10.0, 10.0));
         let far = clip(rect(50.0, 50.0, 60.0, 60.0));
@@ -765,7 +765,7 @@ mod tests {
 
     #[test]
     fn a_kept_reach_is_hidden_only_by_a_clip_farther_than_the_edge() {
-        let child = RenderId::new_gen(3, Generation::FIRST);
+        let child = RenderId::fixture(3, Count::FIRST);
         let mut cache = ReachCache::default();
         let origin = Offset::new(0.0, 100.0);
         cache.keep_reach(child, origin, Reach::Within(rect(0.0, 100.0, 50.0, 120.0)));
@@ -778,7 +778,7 @@ mod tests {
         let moved = Offset::new(0.0, 0.0);
         assert!(cache.hidden(child, moved, above).is_none());
         // The node that took the slot of a removed one has no reach yet.
-        let successor = RenderId::new_gen(3, Generation::LAST);
+        let successor = RenderId::fixture(3, Count::LAST);
         assert!(cache.hidden(successor, origin, above).is_none());
         cache.forget(child);
         assert!(cache.hidden(child, origin, above).is_none());
@@ -786,7 +786,7 @@ mod tests {
 
     #[test]
     fn a_reach_the_cache_cannot_hold_is_not_kept() {
-        let child = RenderId::new_gen(0, Generation::FIRST);
+        let child = RenderId::fixture(0, Count::FIRST);
         let far = clip(rect(-10.0, -10.0, -5.0, -5.0));
         for reach in [
             Reach::Unbounded,
@@ -1177,7 +1177,7 @@ mod tests {
 
     #[test]
     fn a_reach_is_kept_up_to_the_limit_and_nothing_is_kept_as_nothing() {
-        let child = RenderId::new_gen(1, Generation::FIRST);
+        let child = RenderId::fixture(1, Count::FIRST);
         let far = clip(rect(-10.0, -10.0, -5.0, -5.0));
         let mut cache = ReachCache::default();
         let at_limit = Reach::Within(rect(0.0, 0.0, 10.0, KEPT_LIMIT));
