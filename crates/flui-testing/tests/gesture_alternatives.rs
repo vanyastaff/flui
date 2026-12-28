@@ -17,15 +17,15 @@ use flui_semantics::SemanticsAnchor;
 use flui_testing::gesture_alternatives::{
     AlternativesSubject, GestureAlternativesCheck, assert_gesture_alternatives,
 };
-use flui_testing::replay::PointerScript;
+use flui_testing::replay::{MouseScript, PointerScript};
 use flui_testing::widgets::tight;
 use flui_view::environment::{GestureArenaScope, VsyncScope};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
     Actions, Alternative, CallbackAction, ColoredBox, Column, CompanionLink, CompanionRegistration,
-    CompanionSpec, ControlSpec, Dismissible, GestureAlternatives, GestureCommand, Intent, Listener,
-    MenuSpec, RawButton, Semantics, SizedBox,
+    CompanionSpec, ContextMenuArea, ControlSpec, Dismissible, GestureAlternatives, GestureCommand,
+    Intent, Listener, MenuEntry, MenuSpec, RawButton, Semantics, SizedBox, WidgetsApp,
 };
 
 /// Count one removal.
@@ -43,6 +43,7 @@ enum Subject {
     Unbound,
     /// The menu opens but shows nothing assistive technology can reach.
     SilentMenu,
+
     /// Removal waits for an animation that plays under reduced motion too.
     IgnoresReducedMotion,
     /// The alternatives rely on a companion, and none is registered.
@@ -229,6 +230,7 @@ fn mount(subject: Subject) -> AlternativesSubject<u32> {
         Subject::SilentMenu | Subject::SmallRevealedControl | Subject::ShortRowRevealedControl => {
             Alternative::ContextMenu(MenuSpec::new(command, |_ctx, _request| {}))
         }
+
         Subject::NoCompanion
         | Subject::Companioned
         | Subject::CompanionIgnoresPointers
@@ -335,6 +337,53 @@ fn failure(subject: Subject) -> String {
         .downcast_ref::<String>()
         .cloned()
         .unwrap_or_default()
+}
+
+/// Removes as many rows as it says.
+#[derive(Clone, Copy, Debug)]
+struct RemoveRows(u32);
+impl Intent for RemoveRows {}
+
+/// A row pressed to remove it, whose menu, the submenu of it and the submenu of
+/// that one each have a command of the same name that does something else.
+fn mount_submenus() -> AlternativesSubject<u32> {
+    let removed = Rc::new(Cell::new(0));
+    let command = |rows| GestureCommand::new("Remove row", RemoveRows(rows));
+    let entries = || {
+        let deeper = MenuEntry::submenu("Forever", [command(100).into()]);
+        [MenuEntry::submenu("More", [command(10).into(), deeper])]
+    };
+    let menu = (entries().into_iter()).fold(MenuSpec::new(command(1), |_, _| {}), MenuSpec::item);
+    let alternatives =
+        GestureAlternatives::try_new(Alternative::ContextMenu(menu)).expect("each has its place");
+    let pressed = Rc::clone(&removed);
+    let row = RawButton::new(SizedBox::new(300.0, 50.0))
+        .on_pressed(move |_ctx| pressed.set(pressed.get() + 1));
+    let area = ContextMenuArea::try_new(command(1), entries())
+        .expect("each has its place")
+        .child(row);
+    let count = Rc::clone(&removed);
+    let view = Actions::new(WidgetsApp::new(area)).action(CallbackAction::new(
+        move |_ctx, remove: &RemoveRows| {
+            count.set(count.get() + remove.0);
+        },
+    ));
+    AlternativesSubject::new(view, &alternatives, move || removed.get())
+}
+
+/// A command in a submenu is found by its full name and reached by opening the
+/// submenus on the way, not taken for one of that name in the menus over it.
+#[test]
+fn the_check_opens_the_submenus_a_command_is_in() {
+    let press = MouseScript::new("press")
+        .click(Offset::new(200.0, 150.0))
+        .build();
+    assert_gesture_alternatives(&GestureAlternativesCheck::new(
+        "row",
+        tight(400.0, 300.0),
+        press.expect("a whole click"),
+        mount_submenus,
+    ));
 }
 
 #[test]
