@@ -174,6 +174,9 @@ impl RenderEditable {
     /// [`Self::set_text`] does.
     #[must_use]
     pub fn with_placeholders(mut self, placeholders: &[usize]) -> Self {
+        if placeholders == self.text.placeholders() {
+            return self;
+        }
         let (text, style) = (self.text.text().to_owned(), self.text.style().clone());
         let _ = self.text.set(&text, placeholders, &style);
         self

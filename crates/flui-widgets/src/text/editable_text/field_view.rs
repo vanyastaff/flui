@@ -271,18 +271,9 @@ pub(super) fn build_field_view(
     let selection = (!selection.is_empty() && !platform_draws).then_some(selection);
     let show_caret =
         focused && !appearance.read_only && !controller.caret_hidden_by_ime() && !platform_draws;
-    // Composing-region underline gated on the same `focused` check
-    // as `show_caret`: an unfocused field must not keep painting a
-    // stale composing underline for text it no longer owns input
-    // for.
-    // Suppressed entirely while obscured: the obscured branch builds a
-    // plain span and never applies the
-    // composing decoration. Two reasons, and the second is the one
-    // that matters — the underline's extent would report how many
-    // characters the in-progress IME composition holds, which is a
-    // leak the mask exists to prevent; and the range is in SOURCE
-    // byte space, so painting it against masked text would underline
-    // the wrong run.
+    // An unfocused field keeps no underline for text it no longer owns input for. An obscured one
+    // has none at all: its extent would say how many characters are being composed, and the range
+    // counts the source's bytes, not the mask's.
     let composing_range = (focused && !appearance.obscure_text)
         .then(|| controller.composing_range())
         .flatten();
