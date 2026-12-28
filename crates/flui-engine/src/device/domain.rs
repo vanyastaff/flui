@@ -8,6 +8,7 @@
 
 use crate::device::frame_errors::{CapturedFault, ErrorWindow, FrameErrors};
 use crate::device::pipeline_table::PipelineTable;
+use crate::device::watch::{DeviceWatch, EngineCall, EngineCaller};
 use crate::error::Error;
 
 use flui_foundation::{
@@ -549,6 +550,9 @@ pub(crate) struct DeviceDomain {
     /// window is open (ADR-0460 §1). The device's handler holds it, not the
     /// domain, so the handler forms no cycle with the domain.
     errors: Arc<FrameErrors>,
+    /// What the errors and the loss of an application's device come through;
+    /// `None` where the device's handlers are the engine's.
+    watch: Option<DeviceWatch>,
     /// The layouts, shader modules and pipelines created on this device, for its warm-up and every
     /// painter alike.
     pipeline_table: PipelineTable,
@@ -572,7 +576,25 @@ impl DeviceDomain {
         limits: PreparedIrLimits,
     ) -> Arc<Self> {
         let errors = FrameErrors::install(&device);
-        Self::with_errors(device, queue, limits, errors)
+        Self::with_errors(device, queue, limits, errors, None)
+    }
+
+    /// The domain of a device an application lent: its errors and its loss
+    /// come through `watch`, and no handler of the device is touched
+    /// (ADR-0554 §6).
+    pub(crate) fn on_host_device(
+        device: Arc<wgpu::Device>,
+        queue: Arc<wgpu::Queue>,
+        watch: DeviceWatch,
+    ) -> Arc<Self> {
+        let errors = FrameErrors::unattached(&device);
+        Self::with_errors(
+            device,
+            queue,
+            PreparedIrLimits::default(),
+            errors,
+            Some(watch),
+        )
     }
 
     /// Another domain on `domain`'s device and queue, with a ledger of its
@@ -586,6 +608,7 @@ impl DeviceDomain {
             Arc::clone(&domain.queue),
             limits,
             Arc::clone(&domain.errors),
+            None,
         )
     }
 
@@ -594,6 +617,7 @@ impl DeviceDomain {
         queue: Arc<wgpu::Queue>,
         limits: PreparedIrLimits,
         errors: Arc<FrameErrors>,
+        watch: Option<DeviceWatch>,
     ) -> Arc<Self> {
         let uses_error_scopes = device.adapter_info().backend == wgpu::Backend::BrowserWebGpu;
         Arc::new(Self {
@@ -605,11 +629,50 @@ impl DeviceDomain {
             ledger: Ledger::new(limits),
             submit_gate: CrossThreadMutex::new(Vec::new()),
             errors,
+            watch,
             pipeline_table: PipelineTable::default(),
             uses_error_scopes,
             #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
             force_error_scopes: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// What this domain hears an application's device through; `None` for a
+    /// device of the engine's own.
+    pub(crate) fn watch(&self) -> Option<&DeviceWatch> {
+        self.watch.as_ref()
+    }
+
+    /// The call of the engine that starts on this thread: until the answer
+    /// drops, an error raised here on an application's device is the engine's
+    /// ([`DeviceWatch::takes`]). Every entry of a context that creates,
+    /// writes or submits on the device holds one.
+    pub(crate) fn enter(&self) -> EngineCall {
+        self.watch
+            .as_ref()
+            .map_or_else(EngineCall::unmarked, |watch| {
+                EngineCaller::new(watch.clone(), Arc::clone(&self.errors)).enter()
+            })
+    }
+
+    /// Whether another handler took the place of the one that hears this
+    /// domain's errors.
+    fn hears_nothing(&self) -> bool {
+        self.errors.displaced() || self.watch.as_ref().is_some_and(DeviceWatch::is_displaced)
+    }
+
+    /// Learns why the device of an application did not take a submission,
+    /// with no word of either of its handlers (ADR-0554 §6). A lost device
+    /// refuses an empty submission too; one that takes it found the work
+    /// invalid, which is the open frame's fault.
+    fn explain_refusal(&self, watch: &DeviceWatch) -> Result<(), DomainError> {
+        if self.queue.submit(std::iter::empty()).is_some() {
+            self.errors.note_refused_submission();
+            return Ok(());
+        }
+        watch.lost();
+        self.mark_lost();
+        Err(DomainError::Lost)
     }
 
     /// Whether managed slot frames on this domain push the three WebGPU error
@@ -662,7 +725,7 @@ impl DeviceDomain {
     /// opens no frame ([`DomainError::ErrorHandlerReplaced`]): its window
     /// would see none of the frame's errors.
     pub(crate) fn begin_frame_scope(&self) -> Result<FrameSubmissionScope, DomainError> {
-        if self.errors.displaced() {
+        if self.hears_nothing() {
             return Err(DomainError::ErrorHandlerReplaced);
         }
         self.poll();
@@ -753,7 +816,7 @@ impl DeviceDomain {
             .ledger
             .reserve(PreparedCost::objects(1))
             .map(Arc::new)?;
-        submit_and_track(
+        let index = submit_and_track(
             &self.ledger,
             &self.submit_gate,
             prepared.permits,
@@ -761,7 +824,14 @@ impl DeviceDomain {
             prepared.external_leases,
             || self.queue.submit(prepared.buffers),
             |hold| self.queue.on_submitted_work_done(move || hold.complete()),
-        )
+        )?;
+        if index.is_none()
+            && !self.uses_error_scopes
+            && let Some(watch) = &self.watch
+        {
+            self.explain_refusal(watch)?;
+        }
+        Ok(index)
     }
 
     /// Native nonblocking progress: runs the callbacks of finished work. On

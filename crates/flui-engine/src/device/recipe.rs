@@ -12,7 +12,7 @@ use crate::{
         backend::Attempt,
         report::DeviceReport,
     },
-    error::{Error, Result},
+    error::{DeviceRequestRefusal, Error, Result},
 };
 
 /// How a context's device was requested, so a rebuild asks for the same kind
@@ -25,15 +25,24 @@ pub(crate) enum DeviceRecipe {
     /// wgpu's default device plus whichever of these features the adapter
     /// offers: offscreen contexts.
     Offscreen(wgpu::Features),
+    /// None: an application made the device and makes the next one
+    /// ([`HostDevice`](crate::device::HostDevice)).
+    HostDevice,
 }
 
 impl DeviceRecipe {
     /// The report of a device this recipe asked `adapter` for: `None` for an
-    /// offscreen device, which no backend attempt chose.
+    /// offscreen device or an application's, which no backend attempt chose.
     pub(crate) fn report(self, adapter: &wgpu::Adapter) -> Option<DeviceReport> {
         match self {
             Self::Probed(attempt) => Some(DeviceReport::from_adapter(attempt, adapter)),
-            Self::Offscreen(_) => None,
+            Self::Offscreen(_) | Self::HostDevice => None,
+        }
+    }
+
+    const fn not_the_engines() -> Error {
+        Error::DeviceRequestRefused {
+            cause: DeviceRequestRefusal::HostDevice,
         }
     }
 
@@ -68,6 +77,7 @@ impl DeviceRecipe {
                 ))
                 .await
                 .map_err(Error::adapter_request),
+            Self::HostDevice => Err(Self::not_the_engines()),
         }
     }
 
@@ -82,6 +92,7 @@ impl DeviceRecipe {
                 .await
                 .map(|(_, device, queue)| (device, queue)),
             Self::Offscreen(wanted_features) => offscreen_device(adapter, wanted_features).await,
+            Self::HostDevice => Err(Self::not_the_engines()),
         }
     }
 }

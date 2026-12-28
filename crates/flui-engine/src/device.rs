@@ -17,6 +17,7 @@ pub(crate) mod encode_worker;
 pub(crate) mod encoder;
 pub(crate) mod error_scopes;
 pub(crate) mod frame_errors;
+pub(crate) mod host_device;
 pub(crate) mod phases;
 pub(crate) mod pipeline_descriptor;
 pub(crate) mod pipeline_device;
@@ -32,6 +33,7 @@ pub(crate) mod slot;
 pub(crate) mod timestamps;
 #[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]
 pub(crate) mod tracy;
+pub(crate) mod watch;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod worker;
 
@@ -40,6 +42,8 @@ pub(crate) use render_target::RenderTarget;
 pub use crate::gpu_context::GpuInit;
 pub use crate::gpu_context::probe::DeviceProbe;
 pub use backend::{BackendFailure, BackendRefusal, GpuBackend};
+pub use host_device::HostDevice;
 pub use recipe::GpuDevice;
 pub use report::{AdapterKind, DeviceReport, LimitReduction};
 pub use request::{DeviceHealth, DeviceRequestId, DeviceRetryStats, DeviceSnapshot, DeviceWaker};
+pub use watch::DeviceWatch;

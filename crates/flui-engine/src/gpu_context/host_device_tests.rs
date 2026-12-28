@@ -1,0 +1,548 @@
+//! A context on a device an application made (ADR-0554 §6): whose an error
+//! is, how a loss is found, and that the device's handlers stay the
+//! application's.
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
+use flui_foundation::{GpuFault, geometry::Rect};
+use flui_layer::{Scene, SceneBuilder};
+use flui_painting::{Canvas, paint::Paint, styling::Color};
+
+use super::GpuContext;
+use crate::{
+    device::{DeviceWatch, HostDevice},
+    error::{DeviceRequestRefusal, Error, Result},
+    executor::{RasterBackend, SlotId, SlotMint},
+    tests::support::refused_allocation,
+};
+
+const SIDE: u32 = 16;
+
+fn filled(color: Color) -> Scene {
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE)),
+        &Paint::fill(color),
+    );
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    builder.build()
+}
+
+/// A device of the application's own, on no hardware: wgpu checks and
+/// refuses calls on it as on any other.
+#[derive(Clone)]
+struct Made {
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+}
+
+impl Made {
+    fn new() -> Self {
+        Self::with_limits(wgpu::Limits::default())
+    }
+
+    fn with_limits(required_limits: wgpu::Limits) -> Self {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::NOOP,
+            backend_options: wgpu::BackendOptions {
+                noop: wgpu::NoopBackendOptions::enabled(),
+                ..Default::default()
+            },
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+                .expect("the no-op adapter");
+        Self::on(instance, adapter, required_limits)
+    }
+
+    fn on(instance: wgpu::Instance, adapter: wgpu::Adapter, required_limits: wgpu::Limits) -> Self {
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_limits,
+            ..Default::default()
+        }))
+        .expect("the application's device");
+        Self {
+            instance,
+            adapter,
+            device,
+            queue,
+        }
+    }
+
+    fn lent(&self, watch: &DeviceWatch) -> HostDevice {
+        HostDevice::new(
+            self.instance.clone(),
+            self.adapter.clone(),
+            self.device.clone(),
+            self.queue.clone(),
+            watch.clone(),
+        )
+    }
+
+    /// The device's loss, told to its callback from inside the poll.
+    fn lose(&self) {
+        self.device.destroy();
+        let _polled = self.device.poll(wgpu::PollType::Poll);
+    }
+}
+
+/// What the application's own handlers heard.
+#[derive(Clone, Default)]
+struct Application {
+    errors: Arc<AtomicUsize>,
+    losses: Arc<AtomicUsize>,
+}
+
+impl Application {
+    /// Its handlers, installed through a watch.
+    fn installs(&self, device: &wgpu::Device) -> DeviceWatch {
+        let (errors, losses) = (Arc::clone(&self.errors), Arc::clone(&self.losses));
+        DeviceWatch::install(
+            device,
+            move |_error| {
+                errors.fetch_add(1, Ordering::SeqCst);
+            },
+            move |_reason, _message| {
+                losses.fetch_add(1, Ordering::SeqCst);
+            },
+        )
+    }
+
+    /// A handler that hears every error of `device` and tells the engine
+    /// nothing.
+    fn keeps_to_itself(&self, device: &wgpu::Device) {
+        let errors = Arc::clone(&self.errors);
+        device.on_uncaptured_error(Arc::new(move |_error: wgpu::Error| {
+            errors.fetch_add(1, Ordering::SeqCst);
+        }));
+    }
+
+    fn errors(&self) -> usize {
+        self.errors.load(Ordering::SeqCst)
+    }
+
+    fn losses(&self) -> usize {
+        self.losses.load(Ordering::SeqCst)
+    }
+}
+
+/// A context on `host` with one slot, and the slot.
+fn drawn_on(host: HostDevice) -> (GpuContext, SlotId) {
+    let mut context = GpuContext::try_on_host_device(host).expect("the engine can draw on it");
+    let slot = SlotMint::default().mint().expect("a slot");
+    context
+        .attach_offscreen(slot, (SIDE, SIDE), wgpu::TextureFormat::Rgba8Unorm)
+        .expect("attached");
+    (context, slot)
+}
+
+fn draw(context: &mut GpuContext, slot: SlotId) -> Result<()> {
+    context.render_slot(slot, &filled(Color::GREEN))
+}
+
+fn fault_of(drawn: &Result<()>) -> Option<GpuFault> {
+    match drawn {
+        Err(Error::Gpu { fault, .. }) => Some(*fault),
+        _ => None,
+    }
+}
+
+/// An error the application raises between two frames is its own: its
+/// handler hears it, and the frames around it are drawn.
+///
+/// Red-check: answer `true` from `DeviceWatch::takes` for a thread that
+/// carries no mark, and the application hears nothing; leave the mark of
+/// `EngineCall` in place on drop, and it hears the first error alone.
+#[test]
+fn an_error_of_the_application_is_not_a_frames_fault() {
+    let made = Made::new();
+    let application = Application::default();
+    let watch = application.installs(&made.device);
+
+    refused_allocation(&made.device);
+    assert_eq!(application.errors(), 1, "before the engine is there");
+
+    let (mut context, slot) = drawn_on(made.lent(&watch));
+    refused_allocation(&made.device);
+    draw(&mut context, slot).expect("the frame is not at fault");
+    refused_allocation(&made.device);
+    assert_eq!(application.errors(), 3);
+    draw(&mut context, slot).expect("nor is the next");
+}
+
+/// An error the application raises on another thread while a frame is
+/// recorded is not the frame's either: no thread of the engine carries it.
+///
+/// Red-check: keep the engine's mark in a static in place of a thread local.
+#[test]
+fn an_error_raised_on_the_applications_thread_during_a_frame_is_its_own() {
+    let made = Made::new();
+    let application = Application::default();
+    let watch = application.installs(&made.device);
+    let (context, _slot) = drawn_on(made.lent(&watch));
+
+    let _engine = context.domain().enter();
+    let device = made.device.clone();
+    std::thread::spawn(move || refused_allocation(&device))
+        .join()
+        .expect("the application's thread ran");
+    assert_eq!(application.errors(), 1);
+
+    refused_allocation(&made.device);
+    assert_eq!(application.errors(), 1, "this one is the engine's");
+}
+
+/// An error the engine's own work raised fails its frame, which is drawn
+/// again, and never reaches the application's handler.
+///
+/// Red-check: leave `EngineCall` out of `GpuContext::draw_slot` and the frame
+/// is drawn over an object wgpu refused, whose error the application hears.
+#[test]
+fn an_error_of_a_frame_is_its_fault_and_not_the_applications() {
+    let made = Made::new();
+    let application = Application::default();
+    let watch = application.installs(&made.device);
+    let (mut context, slot) = drawn_on(made.lent(&watch));
+
+    context.refuse_in_next_setup();
+    let drawn = draw(&mut context, slot);
+    assert_eq!(fault_of(&drawn), Some(GpuFault::Validation), "{drawn:?}");
+    assert_eq!(application.errors(), 0);
+    draw(&mut context, slot).expect("the next frame draws");
+}
+
+/// A pipeline the device refused is not kept: the next frame builds it again
+/// (`device/built_once.rs` learns of the refusal through the watch).
+///
+/// Red-check: write the error to no record in `DeviceWatch::takes`, and the
+/// refused pipeline stays in the device's table.
+#[test]
+fn a_pipeline_refused_once_is_built_again() {
+    const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+    let made = Made::new();
+    let application = Application::default();
+    let watch = application.installs(&made.device);
+    let (mut context, slot) = drawn_on(made.lent(&watch));
+    draw(&mut context, slot).expect("the frame that builds what it draws with");
+    let table = context.domain().pipeline_table().clone();
+    let label = table
+        .watch
+        .begun()
+        .first()
+        .cloned()
+        .expect("the frame built a pipeline")
+        .leak();
+    let built = || {
+        let begun = table.watch.begun();
+        begun.iter().filter(|begun| *begun == label).count()
+    };
+
+    table.forget();
+    context.painter = None;
+    table.watch.refuse(label);
+    let before = built();
+    let drawn = draw(&mut context, slot);
+    assert_eq!(fault_of(&drawn), Some(GpuFault::Validation), "{label}");
+    assert_eq!(application.errors(), 0);
+    draw(&mut context, slot).expect("the pipeline is built again");
+    assert_eq!(built(), before + 2, "{label} in {FORMAT:?}");
+}
+
+/// What a warm-up thread is refused is the engine's too.
+///
+/// Red-check: leave `EngineCall` out of `Shared::work` and the application
+/// hears of a pipeline it never asked for.
+#[test]
+fn a_refusal_on_a_warm_up_thread_is_the_engines() {
+    let made = Made::new();
+    let application = Application::default();
+    let watch = application.installs(&made.device);
+    let (mut context, _slot) = drawn_on(made.lent(&watch));
+    let table = context.domain().pipeline_table().clone();
+    table.watch.refuse("Intermediate Blit Pipeline");
+    context.order([super::pipeline_warmup::Order::Presentation(
+        wgpu::TextureFormat::Rgba8Unorm,
+    )]);
+    context.finish_warmup();
+    assert!(
+        table
+            .watch
+            .begun()
+            .iter()
+            .any(|label| *label == "Intermediate Blit Pipeline"),
+        "the warm-up asked for it"
+    );
+    assert_eq!(application.errors(), 0);
+}
+
+/// An application that plans its own loading time starts no warm-up.
+#[test]
+fn a_host_device_that_turns_the_warm_up_off_starts_none() {
+    let made = Made::new();
+    let watch = Application::default().installs(&made.device);
+    for warms in [true, false] {
+        let (mut context, _slot) = drawn_on(made.lent(&watch).warm_pipelines(warms));
+        context.order([super::pipeline_warmup::Order::Presentation(
+            wgpu::TextureFormat::Rgba8Unorm,
+        )]);
+        assert_eq!(context.warmup.is_some(), warms);
+    }
+}
+
+/// A loss the application's callback told no one of is found by the next
+/// frame: the device refuses its submission, and an empty one after it.
+/// Every context on the device learns of it from the one that asked.
+///
+/// Red-check: take a refused submission for a fault without the empty one in
+/// `DeviceDomain::explain_refusal`; or mark the asking domain alone.
+#[test]
+fn a_loss_no_callback_passed_on_is_answered_by_the_next_draw() {
+    let made = Made::new();
+    Application::default().keeps_to_itself(&made.device);
+    let watch = DeviceWatch::forwarded();
+    let (mut asks, slot) = drawn_on(made.lent(&watch));
+    let (rests, _) = drawn_on(made.lent(&watch));
+    draw(&mut asks, slot).expect("a frame before the loss");
+
+    made.lose();
+    assert!(!asks.is_device_lost(), "nobody told the engine");
+    let drawn = draw(&mut asks, slot);
+    assert!(matches!(drawn, Err(Error::DeviceLost)), "{drawn:?}");
+    assert!(asks.is_device_lost());
+    assert!(rests.is_device_lost(), "the other context on the device");
+}
+
+/// A loss the watch heard marks every context lost before any wake runs,
+/// wakes each once, and reaches the application's own callback as well.
+#[test]
+fn a_loss_reaches_every_context_and_the_application() {
+    let made = Made::new();
+    let application = Application::default();
+    let watch = application.installs(&made.device);
+    let woken = Arc::new(AtomicUsize::new(0));
+    let mut contexts: Vec<_> = (0..2).map(|_| drawn_on(made.lent(&watch)).0).collect();
+    let domains: Vec<_> = contexts
+        .iter()
+        .map(|context| Arc::downgrade(context.domain()))
+        .collect();
+    for context in &mut contexts {
+        let (woken, domains) = (Arc::clone(&woken), domains.clone());
+        context.on_device_lost(Arc::new(move || {
+            let every_one_is_lost = domains
+                .iter()
+                .all(|domain| domain.upgrade().is_some_and(|domain| domain.is_lost()));
+            woken.fetch_add(usize::from(every_one_is_lost), Ordering::SeqCst);
+        }));
+    }
+
+    made.lose();
+    assert!(contexts.iter().all(RasterBackend::is_device_lost));
+    assert_eq!(woken.load(Ordering::SeqCst), 2);
+    assert_eq!(application.losses(), 1);
+    watch.lost();
+    assert_eq!(woken.load(Ordering::SeqCst), 2, "told once");
+
+    let refused = GpuContext::try_on_host_device(made.lent(&watch));
+    assert!(matches!(refused, Err(Error::DeviceLost)), "{refused:?}");
+}
+
+/// A submission the device refuses is a fault of its frame though no handler
+/// passed the error on, and the device is not lost.
+///
+/// Red-check: mark the domain lost whenever `Queue::submit` answers `None`;
+/// or leave `note_refused_submission` out and the frame reads clean.
+#[test]
+fn an_invalid_submission_is_a_fault_and_not_a_loss() {
+    let made = Made::new();
+    let application = Application::default();
+    application.keeps_to_itself(&made.device);
+    let (mut context, slot) = drawn_on(made.lent(&DeviceWatch::forwarded()));
+    let domain = Arc::clone(context.domain());
+    let buffer = |usage| {
+        made.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("destroyed before its submission"),
+            size: 16,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+    let (from, to) = (
+        buffer(wgpu::BufferUsages::COPY_SRC),
+        buffer(wgpu::BufferUsages::COPY_DST),
+    );
+
+    let mut frame = domain.begin_frame_scope().expect("a frame opens");
+    let mut encoder = made
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    encoder.copy_buffer_to_buffer(&from, 0, &to, 0, 16);
+    let commands = encoder.finish();
+    from.destroy();
+    let prepared = domain
+        .prepare(
+            crate::device::domain::SubmissionBuffers::from_iter([commands]),
+            Vec::new(),
+        )
+        .expect("prepared");
+    let submitted = domain.submit(prepared).expect("the device is there");
+    assert!(submitted.is_none(), "wgpu refused the work");
+    let fault = frame.fault().expect("the frame's fault");
+    assert_eq!(fault.fault, GpuFault::Validation);
+    drop(frame);
+
+    assert_eq!(application.errors(), 1, "its handler kept the error");
+    assert!(!domain.is_lost());
+    draw(&mut context, slot).expect("the next frame draws");
+}
+
+/// Two interfaces draw on one device from two threads at once: a fault of
+/// one is not the other's, and the application hears neither.
+///
+/// Red-check: give both contexts one `FrameErrors` in
+/// `DeviceDomain::on_host_device`.
+#[test]
+fn two_painters_share_one_device_and_its_watch() {
+    let made = Made::new();
+    let application = Application::default();
+    let watch = application.installs(&made.device);
+    let (healthy, faulted) = (drawn_on(made.lent(&watch)), drawn_on(made.lent(&watch)));
+    let together = std::sync::Barrier::new(2);
+    std::thread::scope(|threads| {
+        let together = &together;
+        threads.spawn(move || {
+            let (mut context, slot) = healthy;
+            for _ in 0..20 {
+                together.wait();
+                draw(&mut context, slot).expect("no fault of its own");
+            }
+        });
+        threads.spawn(move || {
+            let (mut context, slot) = faulted;
+            for _ in 0..20 {
+                context.painter = None;
+                context.refuse_in_next_setup();
+                together.wait();
+                let drawn = draw(&mut context, slot);
+                assert_eq!(fault_of(&drawn), Some(GpuFault::Validation), "{drawn:?}");
+            }
+        });
+    });
+    assert_eq!(application.errors(), 0);
+}
+
+/// A handler set after the watch's own takes the errors from it: a frame
+/// could no longer be told from one the device refused, so none is opened,
+/// and no context is made with that watch.
+///
+/// Red-check: read `FrameErrors::displaced` alone in
+/// `DeviceDomain::hears_nothing`.
+#[test]
+fn a_displaced_watch_draws_no_frame() {
+    let made = Made::new();
+    let first = Application::default().installs(&made.device);
+    let (mut context, slot) = drawn_on(made.lent(&first));
+    draw(&mut context, slot).expect("a frame");
+
+    let second = Application::default().installs(&made.device);
+    let drawn = draw(&mut context, slot);
+    assert!(
+        matches!(drawn, Err(Error::GpuErrorHandlerReplaced)),
+        "{drawn:?}"
+    );
+    let refused = GpuContext::try_on_host_device(made.lent(&first));
+    assert!(
+        matches!(refused, Err(Error::GpuErrorHandlerReplaced)),
+        "{refused:?}"
+    );
+    let (mut context, slot) = drawn_on(made.lent(&second));
+    draw(&mut context, slot).expect("the watch that hears");
+}
+
+/// A lost device stays lost, since it is the application's to replace: no
+/// request for another starts, and the next one it lends draws.
+#[test]
+fn a_lost_host_device_is_replaced_by_the_application_alone() {
+    let made = Made::new();
+    let application = Application::default();
+    let watch = application.installs(&made.device);
+    let (mut context, slot) = drawn_on(made.lent(&watch));
+    draw(&mut context, slot).expect("a frame");
+    made.lose();
+
+    assert!(!context.can_request_devices());
+    let refused = context.request_device(
+        crate::device::DeviceRequestId::new(std::num::NonZeroU64::MIN),
+        crate::device::DeviceWaker::new(Arc::new(|| {})),
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(Error::DeviceRequestRefused {
+                cause: DeviceRequestRefusal::HostDevice
+            })
+        ),
+        "{refused:?}"
+    );
+    let same = context.replace_host_device(made.lent(&watch));
+    assert!(matches!(same, Err(Error::DeviceLost)), "{same:?}");
+
+    let next = Made::new();
+    let watch = application.installs(&next.device);
+    let refused = context
+        .replace_host_device(next.lent(&watch).memory_budget(1 << 24))
+        .expect("the next device");
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!(context.memory_budget, Some(1 << 24));
+    draw(&mut context, slot).expect("a frame on the next device");
+
+    context.refuse_in_next_setup();
+    context.painter = None;
+    let drawn = draw(&mut context, slot);
+    assert_eq!(fault_of(&drawn), Some(GpuFault::Validation), "{drawn:?}");
+    assert_eq!(application.errors(), 0, "its errors are the engine's still");
+}
+
+/// A device that lacks what the engine draws with is refused by name.
+#[test]
+fn a_device_below_the_engines_limits_is_refused_by_name() {
+    let made = Made::with_limits(wgpu::Limits {
+        max_bind_groups: 1,
+        ..wgpu::Limits::default()
+    });
+    let refused = GpuContext::try_on_host_device(made.lent(&DeviceWatch::forwarded()));
+    let Err(Error::HostDeviceLimits { missing }) = refused else {
+        panic!("a device of one bind group is refused: {refused:?}");
+    };
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].limit, "max_bind_groups");
+    assert_eq!(missing[0].granted, 1);
+}
+
+/// The engine's own device asks for no mark: its handler hears the errors of
+/// every thread, as before a device could be lent.
+#[test]
+fn the_engines_own_device_hears_every_thread_with_no_mark() {
+    let made = Made::new();
+    let context = GpuContext::from_device(
+        made.instance.clone(),
+        made.adapter.clone(),
+        made.device.clone(),
+        made.queue.clone(),
+        crate::device::recipe::DeviceRecipe::Offscreen(wgpu::Features::empty()),
+    );
+    let _engine = context.domain().enter();
+    assert!(crate::device::watch::EngineCaller::current().is_none());
+    let device = made.device.clone();
+    std::thread::spawn(move || refused_allocation(&device))
+        .join()
+        .expect("the other thread ran");
+    refused_allocation(&made.device);
+    assert_eq!(context.domain().frame_errors().take_log().len(), 2);
+}

@@ -235,7 +235,7 @@ handlers itself gives them to the watch, which cannot then be forgotten:
 
 ```rust
 let watch = DeviceWatch::install(&device, my_error, my_loss);
-let host_device = HostDevice { instance, adapter, device, queue, watch };
+let host_device = HostDevice::new(instance, adapter, device, queue, watch);
 ```
 
 `my_error` hears every error that is not the engine's, `my_loss` every loss. Where another part of the
@@ -250,10 +250,11 @@ watch.lost();
 ```
 
 `takes` answers whether the error is the engine's: raised by a call the engine makes, inside a frame, a
-constructor or `replace_device`, or on a thread it started (pipeline warm-up, the encode worker). Today's
-record (`FrameErrors`) knows one open frame on one thread of a device. It becomes a mark each such thread
-carries, so a frame's faults are found and classified on a borrowed device as ADR-0460 states, with no
-error scope. Two cases are the documentation's to state:
+constructor or `replace_device`, or on a thread it started (pipeline warm-up, the encode worker). Each
+such thread carries a mark, which names the device's watch and the record (`FrameErrors`) of the painter
+that is calling, so a frame's faults are found and classified on a borrowed device as ADR-0460 states,
+with no error scope, and two painters that draw from two threads read neither the other's. Two cases are
+the documentation's to state:
 
 - wgpu runs the callbacks of finished work inside `Queue::submit`. An error that an application's
   `map_async` or `on_submitted_work_done` callback raises there, while the engine submits, is counted as
@@ -286,7 +287,7 @@ from error scopes there, as it does on its own device (ADR-0460), and `takes` an
 Submissions always answer `None` there and are not asked. A loss is a promise any number may wait on, so
 the engine waits on it beside the application and needs no callback passed on.
 
-- `try_new` checks the features and limits the engine needs and refuses with a typed error naming
+- `try_new` checks the limits the engine needs (WebGL2's, and no feature) and refuses with a typed error naming
   each one missing. It asks for no device of its own as a fallback.
 - A feature the engine only prefers is no refusal: without it the engine draws another way, as it does
   on an adapter that lacks it. The error and the documentation name the two lists apart.

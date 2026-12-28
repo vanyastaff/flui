@@ -97,13 +97,19 @@ impl GpuContext {
     }
 
     /// Queues `orders` for the warm-up, which the device's first order makes
-    /// (ADR-0513 §4); nothing while the device is lost or being replaced.
+    /// (ADR-0513 §4); nothing while the device is lost or being replaced, or for an application
+    /// that turned the warm-up off.
     pub(super) fn order(&mut self, orders: impl IntoIterator<Item = Order>) {
+        let _engine = self.domain.enter();
         // A warm-up keeps the code it was made with (`KeptCode`), which may be
         // loaded after a program is registered: with nothing to order there
         // is none yet.
         let mut orders = orders.into_iter().peekable();
-        if orders.peek().is_none() || self.rebuilding || self.domain.is_lost() {
+        if orders.peek().is_none()
+            || !self.warms_pipelines
+            || self.rebuilding
+            || self.domain.is_lost()
+        {
             return;
         }
         if self.warmup.is_none() {
@@ -362,6 +368,7 @@ impl GpuContext {
     /// when the context keeps [`crate::MAX_REGISTERED_PROGRAMS`] other
     /// programs; nothing is registered then.
     pub fn register_fragment_program(&mut self, draws: ProgramDraws) -> Result<()> {
+        let _engine = self.domain.enter();
         let program = draws.program();
         crate::pipelines::fragment_program::validate_program(program)?;
         self.programs.register(draws)?;
@@ -395,6 +402,7 @@ impl GpuContext {
     ///
     /// On wasm32 the executor's turn that drew calls it with a 2 ms budget.
     pub fn step_warmup(&mut self, budget: web_time::Duration) -> bool {
+        let _engine = self.domain.enter();
         if self.rebuilding || self.domain.is_lost() {
             return false;
         }

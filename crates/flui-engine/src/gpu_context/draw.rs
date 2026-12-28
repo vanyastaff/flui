@@ -76,6 +76,7 @@ impl GpuContext {
         scene: &Scene,
         draw: SlotDraw,
     ) -> Result<PresentOutcome> {
+        let _engine = self.domain.enter();
         if let SlotDraw::Frame { .. } = draw
             && let Some(record) = self.slots.get_mut(slot)
         {

@@ -130,6 +130,10 @@ pub enum DeviceRequestRefusal {
     /// An answer was asked for under a ticket no request in flight carries.
     #[error("no device request is waiting under this ticket")]
     NoRequestWaiting,
+    /// The device is the application's ([`HostDevice`](crate::device::HostDevice)): it makes the next one
+    /// and hands it over.
+    #[error("the device is the application's to replace")]
+    HostDevice,
 }
 
 /// Geometry rejected before recording or GPU packing.
@@ -394,6 +398,13 @@ pub enum Error {
     DeviceRequestRefused {
         /// Why the request did not start or did not finish.
         cause: DeviceRequestRefusal,
+    },
+    /// The device an application lent has less of these limits than the engine
+    /// draws with ([`HostDevice`](crate::device::HostDevice) names them all).
+    #[error("the application's GPU device lacks what the engine draws with: {}", missing.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "))]
+    HostDeviceLimits {
+        /// Each limit the device has less of, with what the engine needs.
+        missing: Vec<crate::device::LimitReduction>,
     },
     /// The caller tried to open another frame before finishing the active one.
     #[error("a frame is already active on this device domain")]

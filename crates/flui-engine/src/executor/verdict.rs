@@ -53,6 +53,7 @@ pub(super) fn status_of(error: &Error) -> (FrameStatus, SurfaceLoss) {
         | Error::PreparedResourceOverflow
         | Error::GpuFaultPersists { .. }
         | Error::GpuErrorHandlerReplaced
+        | Error::HostDeviceLimits { .. }
         | Error::DeviceDomainMismatch
         | Error::FrameAlreadyActive
         | Error::UnsupportedSurfaceColorConfiguration { .. }
@@ -276,6 +277,13 @@ mod tests {
                 Kept,
             ),
             (Error::GpuErrorHandlerReplaced, Failed, Kept),
+            (
+                Error::HostDeviceLimits {
+                    missing: Vec::new(),
+                },
+                Failed,
+                Kept,
+            ),
             (Error::DeviceDomainMismatch, Failed, Kept),
             (Error::FrameAlreadyActive, Failed, Kept),
             (
