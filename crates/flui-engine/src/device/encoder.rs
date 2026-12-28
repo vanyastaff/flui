@@ -339,11 +339,11 @@ impl FrameEncoder {
     }
 
     /// Begins a render pass at four samples, which `RenderTarget::begin_pass`
-    /// and the isolation of a shape
-    /// open (ADR-0454 §3 & §4): tallied as a render pass and as a
+    /// and the isolation of a shape open (ADR-0454 §3, §4): tallied as a render pass and as a
     /// multisample pass. `empty_draw` is the pipeline of a draw that writes
     /// no fragment, which the pass issues at its end when it drew nothing
-    /// else, so that it never resolves without a draw (gfx-rs/wgpu#11415).
+    /// else, so that it never resolves without a draw (gfx-rs/wgpu#11415);
+    /// `None` is for a caller that always draws.
     pub(crate) fn begin_multisample_pass<'e>(
         &'e mut self,
         desc: &wgpu::RenderPassDescriptor<'_>,

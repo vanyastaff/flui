@@ -186,30 +186,34 @@ impl IsolationAttachments {
         let is_stepped = single_coverage == SingleCoverage::Required;
         if edges == TessellatedEdges::Present {
             let four = Samples::Four;
-            let taken = if !serves_four_samples(format, device.features()) {
+            let refused = if !serves_four_samples(format, device.features()) {
                 None
-            } else if is_stepped {
-                resources
-                    .take_pass_attachments(width, height, [format, COVERAGE, DEPTH], four)
-                    .map(|[source, coverage, depth]| ([source, coverage], Some(depth)))
-                    .ok()
             } else {
-                resources
-                    .take_pass_attachments(width, height, [format, COVERAGE], four)
-                    .map(|colors| (colors, None))
-                    .ok()
-            };
-            if let Some((colors, depth)) = taken {
-                return Self {
-                    multisampled: Some(colors),
-                    depth,
+                let taken = if is_stepped {
+                    resources
+                        .take_pass_attachments(width, height, [format, COVERAGE, DEPTH], four)
+                        .map(|[source, coverage, depth]| ([source, coverage], Some(depth)))
+                } else {
+                    resources
+                        .take_pass_attachments(width, height, [format, COVERAGE], four)
+                        .map(|colors| (colors, None))
                 };
-            }
+                match taken {
+                    Ok((colors, depth)) => {
+                        return Self {
+                            multisampled: Some(colors),
+                            depth,
+                        };
+                    }
+                    Err(refused) => Some((refused.requested, refused.limit)),
+                }
+            };
             encoder.count_sample_downgrade();
             tracing::debug!(
                 ?format,
                 width,
                 height,
+                bytes_requested_and_limit = ?refused,
                 "an isolated shape draws its edges at one sample"
             );
         }

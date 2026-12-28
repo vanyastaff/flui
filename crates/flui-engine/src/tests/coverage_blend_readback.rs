@@ -875,41 +875,54 @@ fn an_isolated_edge_is_as_smooth_as_one_in_a_shared_pass(
     const SIZE: u32 = 48;
     // The mask lets everything left of here through, and cuts the shape further right.
     const INSIDE: usize = 24;
-    let render = |renderer: &HeadlessRenderer, paint: &Paint, is_masked: bool| -> Vec<u8> {
-        let mut canvas = Canvas::new();
-        off_the_grid(&mut canvas);
-        canvas.draw_rect(
-            Rect::from_xywh(0.0, 0.0, f64::from(SIZE), f64::from(SIZE)),
-            &Paint::fill(Color::rgba(200, 120, 60, 200)).with_anti_alias(false),
-        );
-        if is_masked {
-            // Two rounded clips are past what one slot holds.
-            for (inset, radius) in [(0.0, 4.0), (-0.5, 3.0)] {
-                let cut = Rect::from_xywh(2.0, 2.0, 32.5, 44.0).inflate(inset, inset);
-                canvas.clip_rrect_with(
-                    RRect::from_rect_circular(cut, radius),
-                    ClipOp::Intersect,
-                    Clip::AntiAlias,
-                );
+    let render =
+        |renderer: &HeadlessRenderer, path: &Path, paint: &Paint, is_masked: bool| -> Vec<u8> {
+            let mut canvas = Canvas::new();
+            off_the_grid(&mut canvas);
+            canvas.draw_rect(
+                Rect::from_xywh(0.0, 0.0, f64::from(SIZE), f64::from(SIZE)),
+                &Paint::fill(Color::rgba(200, 120, 60, 200)).with_anti_alias(false),
+            );
+            if is_masked {
+                // Two rounded clips are past what one slot holds.
+                for (inset, radius) in [(0.0, 4.0), (-0.5, 3.0)] {
+                    let cut = Rect::from_xywh(2.0, 2.0, 32.5, 44.0).inflate(inset, inset);
+                    canvas.clip_rrect_with(
+                        RRect::from_rect_circular(cut, radius),
+                        ClipOp::Intersect,
+                        Clip::AntiAlias,
+                    );
+                }
             }
+            canvas.draw_path(path, paint);
+            let mut builder = SceneBuilder::new();
+            builder.add_picture(canvas.finish());
+            let pixels = renderer
+                .render_scene(&builder.build(), (SIZE, SIZE))
+                .expect("the slope renders");
+            let (rows, _) = pixels.as_chunks::<{ SIZE as usize * 4 }>();
+            rows.iter()
+                .flat_map(|row| row[4 * 4..INSIDE * 4].to_vec())
+                .collect()
+        };
+    let mut slope = Path::new();
+    slope.move_to(Point::new(8.3, 10.2));
+    slope.line_to(Point::new(44.0, 14.6));
+    slope.line_to(Point::new(44.0, 38.0));
+    slope.line_to(Point::new(12.7, 34.4));
+    slope.close();
+    // Corners enough for a mesh that stays on the GPU.
+    let mut disc = Path::new();
+    for corner in 0..300_u32 {
+        let (sin, cos) = (f64::from(corner) * std::f64::consts::TAU / 300.0).sin_cos();
+        let point = Point::new(26.4 + 18.0 * cos, 24.2 + 14.0 * sin);
+        if corner == 0 {
+            disc.move_to(point);
+        } else {
+            disc.line_to(point);
         }
-        let mut path = Path::new();
-        path.move_to(Point::new(8.3, 10.2));
-        path.line_to(Point::new(44.0, 14.6));
-        path.line_to(Point::new(44.0, 38.0));
-        path.line_to(Point::new(12.7, 34.4));
-        path.close();
-        canvas.draw_path(&path, paint);
-        let mut builder = SceneBuilder::new();
-        builder.add_picture(canvas.finish());
-        let pixels = renderer
-            .render_scene(&builder.build(), (SIZE, SIZE))
-            .expect("the slope renders");
-        let (rows, _) = pixels.as_chunks::<{ SIZE as usize * 4 }>();
-        rows.iter()
-            .flat_map(|row| row[4 * 4..INSIDE * 4].to_vec())
-            .collect()
-    };
+    }
+    disc.close();
     // Every stop is the colour, so a gradient draws what the colour draws.
     let shader = Shader::LinearGradient {
         from: Offset::ZERO,
@@ -924,24 +937,26 @@ fn an_isolated_edge_is_as_smooth_as_one_in_a_shared_pass(
         BlendMode::SrcOut,
         BlendMode::Plus,
     ] {
-        for (shape, color) in [
-            ("fill", Paint::fill(SOURCE)),
-            ("stroke", Paint::stroke(SOURCE, 3.0)),
+        for (shape, path, color) in [
+            ("fill", &slope, Paint::fill(SOURCE)),
+            ("stroke", &slope, Paint::stroke(SOURCE, 3.0)),
+            ("resident mesh", &disc, Paint::fill(SOURCE)),
         ] {
             // The mark keeps a path on triangles where its mode has tiles.
             let color = color.with_blend_mode(mode).with_shared_edges(true);
             let mut gradient = color.clone().with_shader(shader.clone());
             gradient.color = Color::WHITE;
             for (device, renderer) in [("two sources", native), ("one source", portable)] {
-                let expected = render(renderer, &color, false);
+                let expected = render(renderer, path, &color, false);
                 for (ink, paint, is_masked) in [
                     ("colour", &color, true),
                     ("gradient", &gradient, false),
                     ("gradient", &gradient, true),
                 ] {
-                    let furthest = std::iter::zip(&expected, &render(renderer, paint, is_masked))
-                        .map(|(expected, actual)| expected.abs_diff(*actual))
-                        .max();
+                    let furthest =
+                        std::iter::zip(&expected, &render(renderer, path, paint, is_masked))
+                            .map(|(expected, actual)| expected.abs_diff(*actual))
+                            .max();
                     if furthest > Some(2) {
                         failures.push((mode, shape, ink, is_masked, device, furthest));
                     }
