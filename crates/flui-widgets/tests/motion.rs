@@ -69,7 +69,7 @@ fn mount(view: impl IntoView) -> Tester {
 /// The fade stages in the frame, in tree order, with their opacity.
 fn fades(t: &mut Tester) -> Vec<(RenderGeometry, f64)> {
     t.frame()
-        .read_all::<RenderAnimatedOpacity, f64>(RenderAnimatedOpacity::opacity)
+        .read_all::<Mounted<RenderAnimatedOpacity>, f64>(|fade| fade.configuration().opacity())
 }
 
 /// The single animated opacity in the tree.

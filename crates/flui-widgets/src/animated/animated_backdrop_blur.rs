@@ -2,13 +2,15 @@
 
 use std::rc::Rc;
 
-use flui_animation::{MotionSpec, ProxyAnimation};
+use flui_animation::{Animation, MotionSpec};
 use flui_foundation::CreationSite;
 use flui_layer::{BackdropGroupKey, MotionTrack};
 use flui_objects::{RenderAnimatedBackdropBlur, ValueTrack};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
-use flui_view::{Child, IntoView, RenderObjectContext, RenderView, ViewState, impl_render_view};
+use flui_view::{
+    Child, ConfiguredView, IntoView, RenderObjectContext, ViewState, impl_render_view,
+};
 
 use crate::BackdropGroup;
 use crate::animated::implicitly_animated::MotionBuilder;
@@ -98,7 +100,7 @@ impl std::fmt::Debug for AnimatedBackdropBlur {
 #[derive(Debug)]
 pub struct AnimatedBackdropBlurState {
     motion: TrackedMotion<f64>,
-    proxy: ProxyAnimation<f64>,
+    source: Rc<dyn Animation<f64>>,
     child: Child,
 }
 
@@ -107,10 +109,10 @@ impl StatefulView for AnimatedBackdropBlur {
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         let motion = TrackedMotion::new("AnimatedBackdropBlur", self.sigma, 0.0, &self.motion, ctx);
-        let proxy = ProxyAnimation::new(Rc::new(motion.stream()));
+        let source = Rc::new(motion.stream());
         AnimatedBackdropBlurState {
             motion,
-            proxy,
+            source,
             child: self.child.clone(),
         }
     }
@@ -127,7 +129,7 @@ impl ViewState<AnimatedBackdropBlur> for AnimatedBackdropBlurState {
 
     fn build(&self, view: &AnimatedBackdropBlur, ctx: &dyn BuildContext) -> impl IntoView {
         AnimatedBackdropBlurRenderView {
-            proxy: self.proxy.clone(),
+            source: Rc::clone(&self.source),
             track: self.motion.track(),
             group: view.grouped.then(|| BackdropGroup::maybe_of(ctx)).flatten(),
             child: self.child.clone(),
@@ -151,7 +153,7 @@ impl ViewState<AnimatedBackdropBlur> for AnimatedBackdropBlurState {
 /// The persistent render object over the state's value stream.
 #[derive(Clone)]
 struct AnimatedBackdropBlurRenderView {
-    proxy: ProxyAnimation<f64>,
+    source: Rc<dyn Animation<f64>>,
     track: Option<ValueTrack>,
     group: Option<BackdropGroupKey>,
     child: Child,
@@ -173,23 +175,18 @@ impl AnimatedBackdropBlurRenderView {
     }
 }
 
-impl RenderView for AnimatedBackdropBlurRenderView {
+impl ConfiguredView for AnimatedBackdropBlurRenderView {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderAnimatedBackdropBlur;
+    type Render = RenderAnimatedBackdropBlur;
 
-    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        let mut blur = RenderAnimatedBackdropBlur::new(self.proxy.clone());
-        let _ = blur.set_track(self.sigma());
-        let _ = blur.set_group(self.group.clone());
-        blur
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
         _ctx: &RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_track(self.sigma()) | render_object.set_group(self.group.clone())
+        _shown: Option<&RenderAnimatedBackdropBlur>,
+    ) -> RenderAnimatedBackdropBlur {
+        RenderAnimatedBackdropBlur::new(Rc::clone(&self.source))
+            .with_track(self.sigma())
+            .with_group(self.group.clone())
     }
 
     flui_view::single_child_view_children!();

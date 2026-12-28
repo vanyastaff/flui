@@ -7,7 +7,7 @@
 
 ### Added
 
-- **`flui-objects`**: `RenderAnimatedOpacity::set_track` states the whole motion of the alpha.
+- **`flui-objects`**: `RenderAnimatedOpacity::with_track` states the whole motion of the alpha.
 - **`flui-rendering`**: `PaintEffects::fade`, an alpha that follows a motion track.
 - **`flui-testing`**: `Frame::opacities`, the alpha of each opacity layer as the window shows it.
 

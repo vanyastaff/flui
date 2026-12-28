@@ -1,4 +1,4 @@
-//! [`MenuEntry`]: what a menu is written from (ADR-0555 §1), and the items a
+//! [`MenuEntry`]: what a menu is written from (ADR-0557 §1), and the items a
 //! presenter shows for it.
 
 use std::fmt;
