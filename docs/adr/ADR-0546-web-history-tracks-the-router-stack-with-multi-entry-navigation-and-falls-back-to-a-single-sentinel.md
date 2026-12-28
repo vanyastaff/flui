@@ -1,6 +1,6 @@
 # ADR-0546: Web history tracks the Router stack with multi-entry navigation and falls back to a single sentinel
 
-- **Status:** Accepted (2026-12-27)
+- **Status:** Implemented (2026-12-28)
 - **Date:** 2026-12-27
 - **Supersedes:** [ADR-0255](ADR-0255-mobile-and-web-hosts.md) decision 19 where a `Router` publishes a non-empty stack (single-entry sentinel remains for apps without a `Router`)
 - **Related:** [ADR-0330](ADR-0330-navigation-is-a-typed-router-reached-from-the-context.md) (the typed `Router` and `UrlOwner` seam), [ADR-0443](ADR-0443-a-nested-router-is-a-run-of-one-typed-stack-a-guard-decides-an-edit-before-it-commits-and-a-pops-result-is-typed-by-its-route.md) (deferred multi-entry web history to its own record, option S2), [ADR-0254](ADR-0254-window-contract.md) §4 (`WindowHandler` requires every method with no default body)
@@ -13,7 +13,7 @@ ADR-0330 §5 and ADR-0443 kept the web backend on a single-entry sentinel in `wi
 2. Applications hosted under a subpath (`<base href="/app/">`) or on static hosts without SPA rewrites (hash URLs `#/path`) have no URL strategy layer (`Dioxus#1564`, `flutter#107996`).
 3. Browser-initiated Forward or multi-step history jumps have no path back into `WindowHandler` and `UiRuntime` to apply `NavigationOp::Go` and notify `RouterHandle` listeners (`Dioxus#1657`).
 
-Scope: `flui-view` (`UrlOwner`, `UrlOwnerSlot`), `flui-platform` (`SystemNavigationState`, `WindowHandler`), `flui-runtime` (`SystemNavigationCoalescer`, `UiRuntime::handle_system_location`), `flui-app` (`RuntimeEvent::SystemLocation`), `flui-native` (`window::web_history`, `window::web::history`, `owner::web`, `WindowDelivery`), and `flui-widgets` (`RouterUrlOwner`).
+Scope: `flui-view` (`UrlOwner`, `UrlOwnerSlot`), `flui-platform` (`SystemNavigationState`, `WindowHandler`), `flui-runtime` (`SystemNavigationCoalescer`, `UiRuntime::handle_system_location`), `flui-app` (`RuntimeEvent::SystemLocation`), `flui-native` (`owner::web_url`, `owner::web`, `window::web_history`, `window::web::history`, `WindowDelivery`), and `flui-widgets` (`RouterUrlOwner`).
 
 How should FLUI track a `Router`'s stack in browser history while keeping single-entry sentinel compatibility for home apps without a `Router`, respecting `PopScope` vetoes and `Router::guard` refusals, and avoiding browser scroll-restoration regressions?
 
@@ -45,34 +45,34 @@ Chosen option: 2, because it delivers real browser Back, Forward, history-list j
 ### §2. Pure-Rust multi-entry state machine and URL strategies
 
 - `MultiEntryHistory` (`crates/flui-native/src/window/web_history.rs`) tracks a monotonic per-session integer `index` and `session_id` stored in history entry state (`{ "__flui_entry": "multi", "__flui_session": S, "__flui_index": N, "__flui_path": "/..." }`) so entries written before a reload never collide with the new session's indices.
-- When `state.stack` is empty, `MultiEntryHistory` delegates to `SingleEntryHistory` (preserving root `PopScope` / popup interception for non-Router apps).
+- When `state.stack` is empty, `MultiEntryHistory` reconciles cleanly with `SingleEntryHistory` (retreating off any armed single-entry sentinel before seeding multi-entry slots, and resetting back to `SingleEntryHistory` if a `Router` becomes vacant or unmounts).
+- When `state.stack` has a single root entry and `handles_back` is `true` (for example, an open dialog or `PopScope(can_pop: false)` on the root route), `MultiEntryHistory` arms a sentinel above slot 0 so browser Back fires `RequestBack` instead of leaving the site.
 - When `state.stack` is non-empty:
   - A push (`stack.len()` grew over a shared prefix) emits `PushMulti { session, index, path, url }`.
   - A replace or in-place query update (`stack.len()` unchanged, top URL changed) emits `ReplaceMulti { session, index, path, url }`.
-  - A programmatic pop matching the preceding history entry emits `Go(-delta)` so the browser's Forward stack remains intact.
-  - A browser traversal with `index + 1 == cursor` asks `PopStateOutcome::RequestBack` (`WindowHandler::back_requested`): if allowed, no push overwrites the Forward stack; if vetoed by `PopScope`, `set_state` sees the unchanged stack (checked before path equality so duplicate consecutive URLs still roll back) and emits `Go(+1)` to restore the browser position.
-  - A browser traversal with `index > cursor`, `index + 1 < cursor`, or a foreign session ID asks `PopStateOutcome::NavigateTo { path }` (`WindowHandler::location_requested`): if refused by `Router::guard` within the current session, `set_state` sees the unchanged stack and emits `Go(-delta)` to roll back the browser position.
-- `WebUrlStrategy` supports `Path { base_path }` (parsed from `<base href>`, matching on segment boundaries so `/app` never strips `/application`) and `Hash` (`#/path`, read from `<meta name="flui-url-strategy" content="hash">`).
+  - A programmatic pop matching the preceding history entry emits `Go(-delta)` (tracked by a `(session_id, target_cursor)` ticket) so the browser's Forward stack remains intact.
+  - A browser traversal with `index + 1 == cursor` asks `PopStateOutcome::RequestBack` (`WindowHandler::back_requested`): if allowed, no push overwrites the Forward stack; if vetoed by `PopScope` or `NavigationBlocker`, `set_state` sees the unchanged stack (checked before path equality so duplicate consecutive URLs still roll back) and emits `Go(+1)` to restore the browser position.
+  - A browser traversal with `index > cursor` or `index + 1 < cursor` within the current session asks `PopStateOutcome::NavigateTo { path }` (`WindowHandler::location_requested`): if refused, `set_state` emits `Go(delta)` back to `from_cursor`; if `index >= entries.len()`, or if the entry came from a foreign session ID (before a reload), `set_state` rotates `session_id` and re-seeds all `stack` entries from the current browser slot.
+- `WebUrlStrategy` (`crates/flui-native/src/owner/web_url.rs`) supports `Path { base_path }` (parsed from same-origin `<base href>` directories per RFC 3986 §5.2.3, ignoring cross-origin CDN bases, stripping file segments, and matching on segment boundaries so `/app` never strips `/application`) and `Hash` (`#/path`, read from `<meta name="flui-url-strategy" content="hash">`).
 
 ### §3. Web DOM adapter
 
-- `WebSystemNavigation` (`crates/flui-native/src/window/web/history.rs`) reads `window` `popstate` events, writes `window.history` state objects, and prefers `window.navigation.traverseTo` for programmatic `Go(delta)` commands when available (attaching rejection handlers to its promises), falling back directly to `window.history.go(delta)` where absent.
-- On cold start, `WebLoop` (`crates/flui-native/src/owner/web.rs`) resolves the initial URL through `WebUrlStrategy::parse_location` so `<base href>` subpaths and `#/route` hash URLs open on the intended route.
+- `WebSystemNavigation` (`crates/flui-native/src/window/web/history.rs`) bounds untrusted JS strings before copying into Wasm linear memory, formats same-origin URLs for `pushState`/`replaceState`, and prefers `window.navigation.traverseTo` for programmatic `Go(delta)` commands when available (recovering via `on_traverse_rejected` if `committed` rejects), falling back to `window.history.go(delta)` where absent.
+- On cold start, `WebLoop` (`crates/flui-native/src/owner/web.rs`) reads bounded `location.href` through `owner::web_url::initial_page_address()`, keeping `location.href` verbatim under default root path routing (ADR-0330 §5) and rewriting `<base href>` subpaths or `#/route` hash URLs when active.
 - The adapter never mutates `history.scrollRestoration`.
 
 ### Consequences
 
-- Good, because browser Back, Forward, and history dropdown entries work naturally for `Router` apps, and `PopScope` / `Router::guard` vetoes roll the browser position back consistently.
-- Good, because `<base href>` subpath hosting and static-host hash URLs work on cold start and navigation through one pure-Rust URL codec.
-- Good, because home apps without a `Router` keep single-entry sentinel behavior unchanged.
+- Good, because browser Back, Forward, and history dropdown entries work naturally for `Router` apps, and `PopScope`, `NavigationBlocker`, and `Router::guard` refusals roll the browser position back consistently.
+- Good, because `<base href>` subpath hosting and static-host hash URLs work on cold start and navigation through one pure-Rust URL codec without cross-origin `<base href>` `SecurityError` failures.
+- Good, because home apps without a `Router` and 1-entry root `Router` stacks with open popups or `PopScope`s still intercept browser Back.
 - Bad, because browser Forward across a hard page reload cannot restore in-memory `Router` state without `Router::restore`; a reload starts a fresh session ID at the current URL.
-- Neutral, because live browser runs across Chrome, Safari, and Firefox remain tracked in `crates/flui-native/platform-parity.toml` and `docs/gaps.md`.
 
 ### Confirmation
 
-- Pure-Rust host tests in `crates/flui-native/src/window/web_history.rs`: `multi_entry_push_back_forward_and_veto_rollback`, `multi_entry_dropdown_jump_and_guard_refusal_rollback`, `multi_entry_hardens_overflow_replace_all_forward_duplicate_veto_and_concurrent_push`, `web_url_strategy_base_href_segment_boundary_and_hash_mode`, and existing `single_entry_history_*` tests.
+- Pure-Rust host tests in `crates/flui-native/src/window/web_history.rs`: `multi_entry_push_back_forward_and_veto_rollback`, `multi_entry_dropdown_jump_and_guard_refusal_rollback`, `multi_entry_foreign_session_and_out_of_bounds_reseed_all_slots_with_rotated_session`, `multi_entry_ticketed_self_go_traverse_rejection_and_guard_redirects`, `multi_entry_reconciles_single_to_multi_and_multi_to_single_and_root_sentinel`, `web_url_strategy_base_href_origin_file_segments_and_cold_start_rewrite`, and `single_entry_history_guards_popstate_and_releases_at_root`.
 - Runtime and widget integration tests in `crates/flui-widgets/tests/url_owner.rs`: `system_location_request_applies_go_notifies_listeners_and_resyncs_on_guard_refusal`.
-- Wasm32 single-entry probe in `crates/flui-native/tests/wasm32/history_back.rs` (multi-entry browser lane tests remain owed in `docs/gaps.md`).
+- Wasm32 probes in `crates/flui-native/tests/wasm32/page_address.rs` and `crates/flui-native/tests/wasm32/history_back.rs`.
 
 ## Pros and cons of the options
 

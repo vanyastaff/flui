@@ -2,6 +2,7 @@
 //! `Outlet`'s (ADR-0443 §2): what a page's back button, its `pop` and a swipe
 //! back act on.
 
+use flui_foundation::panic::FirstPanic;
 use smallvec::SmallVec;
 
 use super::handle::RouterError;
@@ -29,7 +30,7 @@ impl<R: Routable> RouterShared<R> {
 
     /// The bottom and the top entry `route` stands for, on the stack or, for
     /// a page `Branches` keeps in a branch it does not show, parked.
-    fn ends_of(&self, route: RouteId) -> Option<(RouterEntry<R>, RouterEntry<R>)> {
+    pub(super) fn ends_of(&self, route: RouteId) -> Option<(RouterEntry<R>, RouterEntry<R>)> {
         let shown = *self.pages.borrow().get(&route)?;
         let ends = |entries: &[RouterEntry<R>]| {
             let mut held = entries.iter().filter(|entry| shown.stands_for(entry));
@@ -124,8 +125,8 @@ impl<R: Routable> RouterShared<R> {
             return Ok(covered.ask_to_pop(request));
         }
         if self.top_is_unplaced() {
-            if self.blocks_navigator_pop() {
-                return Ok(PopAnswer::Stayed);
+            if self.blocks_navigator_pop_into(None, &mut request.failure) {
+                return Ok(PopAnswer::Refused { left: false });
             }
             if self.pop_unplaced(&mut request.value) {
                 return Ok(PopAnswer::Popped);
@@ -160,6 +161,61 @@ impl<R: Routable> RouterShared<R> {
             answer => answer,
         })
     }
+
+    /// Resolve the actual `(NavigatorHandle, RouteId)` to remove when `route`
+    /// on `navigator` is dismissed: if removing `route`'s entries empties one
+    /// or more enclosing `#[nest]` runs placed as a `Shown::Shell` page on an
+    /// outer navigator, escalate to the outermost emptied shell page so no
+    /// empty shell remains and `Outlet`'s `Addressing::is_last_page` does not
+    /// falsely refuse removal when another entry exists outside the run.
+    fn dismiss_target(
+        &self,
+        navigator: &NavigatorHandle,
+        route: RouteId,
+    ) -> (NavigatorHandle, RouteId) {
+        let fallback = || (navigator.clone(), route);
+        let Some(places) = self.places_of(route) else {
+            return fallback();
+        };
+        let (first, last) = (*places.start(), *places.end());
+        let escalated = {
+            let stack = self.stack.borrow();
+            let Some(entry) = stack.get(first) else {
+                return fallback();
+            };
+            let mut found = None;
+            for (idx, &run) in entry.runs.iter().enumerate() {
+                let has_before = first > 0 && stack[first - 1].runs.contains(&run);
+                let has_after = last + 1 < stack.len() && stack[last + 1].runs.contains(&run);
+                if !has_before && !has_after {
+                    let host_level = if idx == 0 {
+                        None
+                    } else {
+                        Some(entry.runs[idx - 1])
+                    };
+                    found = Some((host_level, run));
+                    break;
+                }
+            }
+            found
+        };
+        let Some((host_level, emptied_run)) = escalated else {
+            return fallback();
+        };
+        let host_nav = match host_level {
+            None => self.navigator().ok(),
+            Some(parent_run) => self.outlet_of(parent_run),
+        };
+        let shell_route = self
+            .pages
+            .borrow()
+            .iter()
+            .find_map(|(&id, &shown)| (shown == Shown::Shell(emptied_run)).then_some(id));
+        match (host_nav, shell_route) {
+            (Some(nav), Some(shell)) => (nav, shell),
+            _ => fallback(),
+        }
+    }
 }
 
 impl<R: Routable> PageStack for RouterShared<R> {
@@ -173,10 +229,7 @@ impl<R: Routable> PageStack for RouterShared<R> {
     }
 
     fn swipes(&self, route: RouteId) -> bool {
-        let Some(places) = self.places_of(route) else {
-            return false;
-        };
-        if places.start() != places.end() || Some(*places.end()) != self.top_place() {
+        if !self.stands_for_single_top_entry(route) {
             return false;
         }
         // The page of the entry, and each shell between it and this one.
@@ -185,6 +238,13 @@ impl<R: Routable> PageStack for RouterShared<R> {
                 .current()
                 .is_none_or(|page| self.owns(page) && inner.lets_leave(page))
         })
+    }
+
+    fn stands_for_single_top_entry(&self, route: RouteId) -> bool {
+        let Some(places) = self.places_of(route) else {
+            return false;
+        };
+        places.start() == places.end() && Some(*places.end()) == self.top_place()
     }
 
     fn is_top_page(&self, route: RouteId) -> bool {
@@ -233,13 +293,75 @@ impl<R: Routable> PageStack for RouterShared<R> {
     }
 
     fn result_type(&self, route: RouteId) -> Option<ResultType> {
-        let (bottom, _) = self.ends_of(route)?;
-        Some(bottom.route.result_type())
+        let (bottom, top) = self.ends_of(route)?;
+        let route_val = std::rc::Rc::clone(&bottom.route);
+        drop(super::router::RouterRetiredValues(vec![bottom, top]));
+        let declared = route_val.result_type();
+        drop(super::router::RouterRetiredValues(vec![route_val]));
+        Some(declared)
     }
 
     fn claim_result(&self, route: RouteId) -> Option<Box<dyn AwaitedResult>> {
-        let (bottom, _) = self.ends_of(route)?;
-        self.claim(bottom.key)
+        let (bottom, top) = self.ends_of(route)?;
+        let claimed = self.claim(bottom.key);
+        drop(super::router::RouterRetiredValues(vec![bottom, top]));
+        claimed
+    }
+
+    fn dismiss(
+        &self,
+        navigator: &NavigatorHandle,
+        route: RouteId,
+        result: &mut Option<AnyResult>,
+    ) -> Result<bool, ResultType> {
+        let Ok(_editing) = self.editable() else {
+            return Ok(false);
+        };
+        if !self.owns(route) {
+            return Ok(false);
+        }
+        let (_, check_route) = self.dismiss_target(navigator, route);
+        if let Some(asked) = result.as_ref().map(AnyResult::result_type)
+            && let Some(declared) = self.result_type(check_route)
+        {
+            if !self.owns(route) {
+                return Ok(false);
+            }
+            if asked != declared {
+                return Err(declared);
+            }
+        }
+        let mut first = FirstPanic::new();
+        let blocked = self.blocks_navigator_pop_into(Some(check_route), &mut first);
+        if blocked || first.is_held() {
+            first.retire(result.take());
+            first.resume();
+            return Ok(false);
+        }
+        if !self.owns(route) {
+            first.retire(result.take());
+            first.resume();
+            return Ok(false);
+        }
+        let (target_nav, target_route) = self.dismiss_target(navigator, route);
+        let _suppress = self.suppress_nav_blockers();
+        let _told = self.announce_on_exit();
+        let inside = self.pages_inside(target_route);
+        let removed = first
+            .contain(|| target_nav.take_off(target_route, result.take()))
+            .unwrap_or_default();
+        if removed || !self.owns(target_route) {
+            for (inner, page) in inside {
+                first.contain(|| {
+                    let _ = inner.take_off(page, None);
+                });
+                if self.owns(page) {
+                    first.contain(|| self.forget(page));
+                }
+            }
+        }
+        first.resume();
+        Ok(removed)
     }
 
     fn pages_inside(&self, route: RouteId) -> Vec<(NavigatorHandle, RouteId)> {
@@ -285,7 +407,11 @@ impl<R: Routable> PageStack for RouterShared<R> {
         self.navigator().ok()
     }
 
-    fn blocks_pop(&self) -> bool {
-        self.blocks_navigator_pop()
+    fn would_block_pop(&self, route: Option<RouteId>) -> bool {
+        self.would_block_navigator_pop(route)
+    }
+
+    fn blocks_pop_into(&self, route: Option<RouteId>, failure: &mut FirstPanic) -> bool {
+        self.blocks_navigator_pop_into(route, failure)
     }
 }
