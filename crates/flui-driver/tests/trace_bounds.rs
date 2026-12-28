@@ -492,7 +492,7 @@ mod scripted {
 
     #[test]
     fn events_lost_mid_trace_mark_every_stream_and_the_callers_count() {
-        const TRACE_ROOM: u64 = 65_536;
+        const TRACE_ROOM: u64 = 16_384;
         const CALLERS_ROOM: u64 = 1024;
         let lost = 6;
         let mut listed = 0;
@@ -602,18 +602,21 @@ mod scripted {
             .expect("the stand-in ends");
     }
 
-    /// The connection keeps the newest 65536 events for a trace. A session that waits for its next command while
+    /// The connection keeps the newest 16384 events for a trace. A session that waits for its next command while
     /// somebody uses the app hands them to its trace each time it looks whether the app is there.
     #[test]
     fn a_trace_takes_what_comes_while_its_session_only_looks_at_the_app() {
-        const BURST: usize = 40_000;
-        let burst = || -> Vec<Value> {
+        // A look takes the few rows the connection's thread had ready, so the rows that only looks take
+        // are few, and those of one answer fill the room: untaken, the first would be lost.
+        const LOOKED: usize = 1000;
+        const ANSWERED: usize = 16_384;
+        let rows = |count| -> Vec<Value> {
             let row = json!({ "gap": { "rows": 1 } });
             let event = json!({
                 "event": "recording.row",
                 "params": { "recording": 1, "window": "w1", "row": row },
             });
-            vec![event; BURST]
+            vec![event; count]
         };
         let mut listed = 0;
         let agent = ScriptedAgent::start_with(
@@ -623,14 +626,18 @@ mod scripted {
                     listed += 1;
                     Reply::LinesThenResult {
                         // The first is the trace's own read of the main window.
-                        lines: if listed == 2 { burst() } else { Vec::new() },
+                        lines: if listed == 2 {
+                            rows(ANSWERED)
+                        } else {
+                            Vec::new()
+                        },
                         result: json!({ "windows": ["w1"] }),
                     }
                 }
                 "window.placement" => Reply::Result(placement()),
                 "recording.start" => Reply::ResultThenLines {
                     result: recording(),
-                    lines: burst(),
+                    lines: rows(LOOKED),
                     then: AfterLines::Serve,
                 },
                 "recording.stop" => {
@@ -651,15 +658,15 @@ mod scripted {
             input.lines().count() - 1
         };
         let until = Instant::now() + Duration::from_secs(20);
-        while taken() < BURST {
+        while taken() < LOOKED {
             assert!(Instant::now() < until, "{} rows taken by looks", taken());
             assert!(driver.is_connected());
             std::thread::sleep(Duration::from_millis(5));
         }
-        driver.windows().expect("as many again before an answer");
+        driver.windows().expect("the rows before an answer");
         let summary = driver.finish_trace(&mut Report::new()).expect("finished");
         assert_eq!(summary.gaps, 0);
-        assert_eq!(taken(), 2 * BURST);
+        assert_eq!(taken(), LOOKED + ANSWERED);
         drop(driver);
         agent
             .join(Duration::from_secs(5))
