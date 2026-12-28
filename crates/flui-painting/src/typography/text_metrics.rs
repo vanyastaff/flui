@@ -196,7 +196,7 @@ impl Default for TextRange {
 ///
 /// Represents the rectangular bounds of text with directional information
 /// for handling bidirectional text layout.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TextBox {
     /// Bounding rectangle.

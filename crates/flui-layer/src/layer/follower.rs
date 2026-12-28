@@ -1,9 +1,11 @@
 //! `FollowerLayer` — content positioned relative to a
 //! [`LeaderLayer`](super::LeaderLayer) elsewhere in the tree.
 
+use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Size};
 use flui_painting::Alignment;
 
+use super::leader::{LeaderLayer, LeaderPart};
 use crate::LayerLink;
 
 /// What a follower does while its leader's anchor point is outside a clip
@@ -44,6 +46,7 @@ pub struct FollowerLayer {
     link: LayerLink,
     target_offset: Offset<f64>,
     show_when_unlinked: bool,
+    leader_part: LeaderPart,
     leader_anchor: Alignment,
     follower_anchor: Alignment,
     size: Size<f64>,
@@ -60,6 +63,7 @@ impl FollowerLayer {
             link,
             target_offset: Offset::ZERO,
             show_when_unlinked: true,
+            leader_part: LeaderPart::Whole,
             leader_anchor: Alignment::TOP_LEFT,
             follower_anchor: Alignment::TOP_LEFT,
             size: Size::ZERO,
@@ -84,7 +88,22 @@ impl FollowerLayer {
         self
     }
 
-    /// The point on the leader's rectangle the follower anchors to.
+    /// The part of the leader the follower aligns within.
+    ///
+    /// [`LeaderPart::Start`] and [`LeaderPart::End`] are carets of a leader
+    /// with [parts](LeaderLayer::parts). There both anchors and the target
+    /// offset are stated for left-to-right text, and a caret in right-to-left
+    /// text mirrors them, so one setting puts a marker past the last word in
+    /// either script. On a leader without parts each part is the whole
+    /// rectangle, and nothing is mirrored.
+    #[inline]
+    #[must_use]
+    pub fn with_leader_part(mut self, part: LeaderPart) -> Self {
+        self.leader_part = part;
+        self
+    }
+
+    /// The point on that part of the leader the follower anchors to.
     #[inline]
     #[must_use]
     pub fn with_leader_anchor(mut self, anchor: Alignment) -> Self {
@@ -137,6 +156,13 @@ impl FollowerLayer {
         self.show_when_unlinked
     }
 
+    /// See [`Self::with_leader_part`].
+    #[inline]
+    #[must_use]
+    pub fn leader_part(&self) -> LeaderPart {
+        self.leader_part
+    }
+
     /// See [`Self::with_leader_anchor`].
     #[inline]
     #[must_use]
@@ -165,14 +191,45 @@ impl FollowerLayer {
         self.leader_clip
     }
 
+    /// The point of `leader` this follower hangs from, in the leader's own
+    /// coordinates: its leader anchor within the part it aligns within. It is
+    /// the point [`LeaderClip::Hide`] tests.
+    #[must_use]
+    pub fn anchor_point(&self, leader: &LeaderLayer) -> Offset<f64> {
+        match leader.caret(self.leader_part) {
+            Some(caret) => {
+                let anchor = toward(caret.direction, self.leader_anchor);
+                Offset::new(caret.rect.left(), caret.rect.top())
+                    + anchor.along_size(caret.rect.size())
+            }
+            None => self.leader_anchor.along_size(leader.size()),
+        }
+    }
+
     /// Where this follower's origin sits in its leader's own coordinates.
     ///
-    /// `leader_anchor` within `leader_size`, plus `target_offset`, minus
-    /// `follower_anchor` within this layer's own `size`. The resolver maps
-    /// that space onto the follower's, scale and rotation included.
+    /// [`Self::anchor_point`], plus `target_offset`, minus `follower_anchor`
+    /// within this layer's own `size`; the last two mirrored too at an end in
+    /// right-to-left text. The resolver maps that space onto the follower's,
+    /// scale and rotation included.
     #[must_use]
-    pub fn linked_offset(&self, leader_size: Size<f64>) -> Offset<f64> {
-        self.leader_anchor.along_size(leader_size) + self.target_offset
-            - self.follower_anchor.along_size(self.size)
+    pub fn linked_offset(&self, leader: &LeaderLayer) -> Offset<f64> {
+        let (gap, own) = match leader.caret(self.leader_part) {
+            Some(caret) if !caret.direction.is_ltr() => (
+                Offset::new(-self.target_offset.dx, self.target_offset.dy),
+                toward(caret.direction, self.follower_anchor),
+            ),
+            _ => (self.target_offset, self.follower_anchor),
+        };
+        self.anchor_point(leader) + gap - own.along_size(self.size)
+    }
+}
+
+/// `anchor`, stated for left-to-right text, in text that runs in `direction`.
+fn toward(direction: TextDirection, anchor: Alignment) -> Alignment {
+    if direction.is_ltr() {
+        anchor
+    } else {
+        Alignment::new(-anchor.x, anchor.y)
     }
 }

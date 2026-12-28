@@ -105,11 +105,11 @@ boxes, and the rectangle covers glyphs that are not in the range. So the leader 
 /// In the leader's own space.
 pub struct LeaderParts {
     /// The caret before the first grapheme of the range in reading order.
-    pub start: TextEdge, // a caret's rectangle and the `TextDirection` of its run
+    pub start: TextBox, // a caret's rectangle and the `TextDirection` of its run
     /// The caret after its last one.
-    pub end: TextEdge,
+    pub end: TextBox,
     /// One box per stretch of one direction on one line, in visual order line by line.
-    pub fragments: Box<[TextFragment]>, // a rectangle and its `TextDirection`
+    pub fragments: Box<[TextBox]>,
 }
 ```
 
@@ -134,7 +134,7 @@ nothing.
 
 This extends ADR-0276 §1 and §2, whose formulas take the leader's size: one function gives the
 anchor point of a follower for its part, and the resolution, the `Hide` test and the hand-built
-tree's oracle all call it. ADR-0276 is edited in the change that adds the part.
+tree's oracle all call it. ADR-0276 §1 states the part.
 
 A menu or a list that must stay on the screen is not a `TextFollower`, which has no fallback side
 and turns with the text. It is a popup (ADR-0536) opened from an event, whose placement takes the

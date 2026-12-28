@@ -14,8 +14,8 @@
 
 use flui_foundation::inspect::{Fields, Inspect, Level, Shared, Unit, Untyped, Value};
 
-use crate::Layer;
 use crate::track::TrackTime;
+use crate::{Layer, LeaderPart};
 
 impl Inspect for Layer {
     fn kind(&self) -> &'static str {
@@ -107,6 +107,8 @@ impl Inspect for Layer {
                 out.field("target_offset", &layer.target_offset())
                     .unit(Unit::LogicalPx);
                 out.field("show_when_unlinked", &layer.show_when_unlinked());
+                out.field("leader_part", &layer.leader_part())
+                    .default(&LeaderPart::Whole);
                 out.field("leader_anchor", &layer.leader_anchor())
                     .unit(Unit::Fraction);
                 out.field("follower_anchor", &layer.follower_anchor())
