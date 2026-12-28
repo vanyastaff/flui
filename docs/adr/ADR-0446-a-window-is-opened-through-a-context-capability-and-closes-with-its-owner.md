@@ -1,8 +1,8 @@
 # ADR-0446: A window is opened through a context capability and closes with its owner
 
-- **Status:** Proposed (2026-12-14)
+- **Status:** Implemented (2026-12-28)
 - **Date:** 2026-12-14
-- **Supersedes (when accepted):** [ADR-0237](ADR-0237-window-state-and-host-notices.md) §4's last
+- **Supersedes:** [ADR-0237](ADR-0237-window-state-and-host-notices.md) §4's last
   three sentences for a window opened through `Windows`, whose guard hands out its handle (a
   shown main window's address still becomes a handle through `flui_app::window_handle`);
   [ADR-0211](ADR-0211-unified-drag-and-drop.md) §4's `WindowPolicy::Shared` sentence;

@@ -610,7 +610,7 @@ checks initial clipping and transitions through the mounted pipeline.
 ### A physical surface reads a live colour or elevation at paint
 
 `RenderPhysicalModel` and `RenderPhysicalShape` take a `PaintValue` for the fill, the shadow
-colour and the elevation: ADR-0423 §3, which is Proposed; this object and the M3 buttons that
+colour and the elevation: ADR-0423 §3; this object and the M3 buttons that
 write its source are the ADR's first step. A `Live` value reads one field of its owner's
 `PaintSource` through flui-painting's own reader, so no application code runs at paint.
 The object's `PaintSubscriptions` (`paint_subscriptions.rs`) holds its self-dirty handle and,

@@ -1,6 +1,6 @@
 # ADR-0445: A window's native journal records each key it delivered, at the delivery seam
 
-- **Status:** Proposed (2026-12-14)
+- **Status:** Implemented (2026-12-28)
 - **Date:** 2026-12-14
 - **Related:** [ADR-0215](ADR-0215-input-recording-and-backend-conformance.md) §4 (the native
   recordings this adds a row to) and §5 (the redaction it follows),
