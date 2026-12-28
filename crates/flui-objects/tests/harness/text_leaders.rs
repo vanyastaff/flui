@@ -10,7 +10,10 @@ use flui_foundation::testing::heap::HeapCounts;
 use flui_layer::{Layer, LayerLink, LeaderLayer, LeaderParts};
 use flui_objects::{AnchoredText, FieldLines, RenderEditable, RenderParagraph, TextLeader};
 use flui_painting::styling::Color;
-use flui_painting::typography::{TextBox, TextOverflow, TextPosition, TextSpan, TextStyle};
+use flui_painting::typography::{
+    InlineSpan, PlaceholderAlignment, PlaceholderSpan, TextBox, TextOverflow, TextPosition,
+    TextSpan, TextStyle,
+};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::testing::{
@@ -370,6 +373,76 @@ pub(super) fn harness_paragraph_publishes_what_its_box_shows_of_a_range() {
     assert_eq!(widths(&run)[2], None, "past the last line kept");
 }
 
+/// What stands around a place does not decide it: another place that is nowhere, an ellipsis
+/// before it or on the line above, the other direction beside its end, a child in the text.
+///
+/// Fails where a place that is nowhere ends the walk, an ellipsis beside a range counts as in it,
+/// or a paragraph that clips a text with a child publishes nothing.
+pub(super) fn harness_paragraph_places_a_range_whatever_stands_beside_it() {
+    let link = LayerLink::new();
+    let mut two = paragraph("alpha beta");
+    let _ = two.set_leaders(&[
+        TextLeader::new(LayerLink::new(), AnchoredText::Range(3..3)),
+        TextLeader::new(link, AnchoredText::Range(6..10)),
+    ]);
+    let run = framed(box_node(two), ROOMY);
+    let beta = leader(&run, link).expect("beta, after a place that is nowhere");
+    assert_near(beta.bounds(), glyphs(&run, 6..10)[0].rect, "beta");
+
+    let blank = AnchoredText::Range(5..6);
+    let (run, link) = with_place(paragraph("alpha beta"), blank, ROOMY);
+    let blank = leader(&run, link).expect("a blank is drawn as wide as it is");
+    assert_near(blank.bounds(), glyphs(&run, 5..6)[0].rect, "the blank");
+
+    let text = "alpha beta gamma";
+    let cut = || {
+        paragraph(text)
+            .with_wrap(false)
+            .with_max_lines(Some(1))
+            .with_overflow(TextOverflow::StartEllipsis)
+    };
+    let most = Size::new(width("…ta gamma") + 0.5, 200.0);
+    let hidden = of_paragraph(&framed(box_node(cut()), most), |text| {
+        text.painter().hidden_text().next()
+    });
+    let hidden = hidden.expect("the line starts with an ellipsis");
+    assert!((1..11).contains(&hidden.end), "{hidden:?}");
+    for start in [hidden.end, 11] {
+        let (run, link) = with_place(cut(), AnchoredText::Range(start..16), most);
+        let rest = leader(&run, link).expect("the end of the line is shown");
+        assert_near(rest.bounds(), glyphs(&run, start..16)[0].rect, "the rest");
+    }
+
+    let lines = paragraph("aaaa bbbb\ncccc dddd")
+        .with_wrap(false)
+        .with_overflow(TextOverflow::Ellipsis);
+    let most = Size::new(width("aaaa"), 200.0);
+    let (run, link) = with_place(lines, AnchoredText::Range(15..19), most);
+    let hidden = of_paragraph(&run, |text| text.painter().hidden_text().count());
+    assert_eq!(hidden, 2, "premise: each line ends in an ellipsis");
+    assert!(leader(&run, link).is_none(), "dddd is behind the second");
+
+    let (run, link) = with_place(paragraph("abcשלום"), AnchoredText::Range(0..3), ROOMY);
+    let abc = leader(&run, link).expect("abc");
+    assert_eq!(parts(&abc).end.direction, LTR, "no blank between the runs");
+
+    let of_child = PlaceholderSpan::measured(PlaceholderAlignment::Baseline);
+    let spans: Vec<InlineSpan> = vec![
+        TextSpan::new("alpha ").into(),
+        of_child.into(),
+        TextSpan::new(" and more than the box has room for").into(),
+    ];
+    let mut around = RenderParagraph::new(TextSpan::with_children(spans), LTR)
+        .with_wrap(false)
+        .with_overflow(TextOverflow::Clip);
+    let link = LayerLink::new();
+    let _ = around.set_leaders(&[TextLeader::new(link, AnchoredText::Range(0..5))]);
+    let node = box_node(around).child(box_node(paragraph("x")));
+    let run = framed(node, Size::new(width("alpha beta"), 200.0));
+    let alpha = leader(&run, link).expect("a paragraph clips a text with a child in it");
+    assert_near(alpha.bounds(), glyphs(&run, 0..5)[0].rect, "alpha");
+}
+
 /// A layout that leaves a place where it was, and a frame that lays out nothing, publish the same
 /// parts; a place that moves in the text gets new ones, and one no longer asked for goes.
 ///
@@ -421,6 +494,11 @@ pub(super) fn harness_paragraph_keeps_the_parts_a_layout_leaves_equal() {
         glyphs(&run, 0..2)[0].rect,
         "a shorter text",
     );
+    let end = placed(&shorter, &parts(&shorter).end).left();
+    assert!(
+        (end - shorter.bounds().right()).abs() < 0.01,
+        "the parts are of the new layout: {end}"
+    );
     update::<RenderParagraph>(&mut run, |text| text.set_text(TextSpan::new("")));
     assert!(leader(&run, link).is_none(), "nothing of it is left");
     update::<RenderParagraph>(&mut run, |text| text.set_leaders(&[]));
@@ -439,10 +517,16 @@ pub(super) fn harness_editable_moves_its_places_with_its_scroll() {
         .with_lines(FieldLines::many(2..=2), Some(position));
     let links = [LayerLink::new(), LayerLink::new()];
     let caret = TextPosition::downstream(4);
-    let _ = field.set_leaders(&[
+    let places = [
         TextLeader::new(links[0], AnchoredText::Range(4..7)),
         TextLeader::new(links[1], AnchoredText::Caret(caret)),
-    ]);
+    ];
+    let _ = field.set_leaders(&places);
+    assert_eq!(
+        field.set_leaders(&places),
+        RenderUpdateImpact::NONE,
+        "the same places again"
+    );
     let mut run = framed(box_node(field), Size::new(400.0, 400.0));
     let drawn = |run: &FrameRun| {
         let field = run.owner().render_object::<RenderEditable>(run.id("text"));

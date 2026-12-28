@@ -20628,6 +20628,10 @@ fn family_text_leaders() {
                 text_leaders::harness_paragraph_publishes_what_its_box_shows_of_a_range,
             ),
             (
+                "paragraph_places_a_range_whatever_stands_beside_it",
+                text_leaders::harness_paragraph_places_a_range_whatever_stands_beside_it,
+            ),
+            (
                 "paragraph_keeps_the_parts_a_layout_leaves_equal",
                 text_leaders::harness_paragraph_keeps_the_parts_a_layout_leaves_equal,
             ),
