@@ -121,9 +121,8 @@ fn rect_stroke_ink(rect: Rect<f64>, paint: &Paint) -> Result<(RRect, RRect), Not
         return Err(NotSnapped::Thin);
     }
     if paint.dash_pattern.is_some()
-        || paint.stroke_join == flui_painting::paint::StrokeJoin::Bevel
-        || (paint.stroke_join == flui_painting::paint::StrokeJoin::Miter
-            && paint.stroke_miter_limit < std::f64::consts::SQRT_2)
+        || !(paint.stroke_join == flui_painting::paint::StrokeJoin::Round
+            || super::bands::miters_square_corners(paint))
         || !(rect.width() > width && rect.height() > width)
     {
         return Err(NotSnapped::Shape);

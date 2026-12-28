@@ -12,7 +12,8 @@
   (a band's edges go through `fit_ring` like any ring),
   [ADR-0488](ADR-0488-a-sealed-segment-draws-each-run-with-the-last-of-its-kind-when-it-meets-no-draw-between-them.md)
   (how the runs of a segment are joined)
-- **Revised:** 2026-12-26 (§1: how a circle and an oval reach the instance)
+- **Revised:** 2026-12-28 (§1: how a circle and an oval reach the instance, and which square corners
+  of a stroke are a band)
 - **Sources:** `google/skia@main src/gpu/graphite/geom/BoundsManager.h` and
   `src/gpu/graphite/render/AnalyticRRectRenderStep.cpp`; `zed-industries/zed@gpui-0.2.0
   crates/gpui/src/scene.rs` (`BoundsTree`, `Quad`)
@@ -89,15 +90,17 @@ outer shape and the outer shape deflated by `w`. The recorder routes there:
   shape is the outer one deflated by one width on every side (a uniform `BoxDecoration` border);
   on the grid both shapes go through `fit_ring` and the band is taken only when the four fitted
   insets are equal in local units;
-- a stroked `draw_rrect` with a solid `SrcOver` paint, no dash, circular corners that are all
-  rounded or a round join: the outer shape is the rounded box inflated by half the width.
+- a stroked `draw_rrect` with a solid `SrcOver` paint, no dash and circular corners, whose square
+  corners, if it has any, meet in a round join or in a miter join whose limit admits a right
+  angle (`√2`): the outer shape is the rounded box moved out by half the width, a mitred corner
+  staying square. A bevelled square corner is a path.
 
 A box whose corners are not all circular draws through `EllipticalRectInstance`, the light
 variant beside `RectInstance` (`rect_elliptical.wgsl`), so a circular box keeps its one-radius
 field. It carries four independent `(rx, ry)` corners and draws three forms:
 
 - the fill of a solid `SrcOver` `draw_rrect`;
-- a stroked `draw_rrect` whose paint a band would take (solid `SrcOver`, no dash, corners all
+- a stroked `draw_rrect` with a solid `SrcOver` paint and no dash (corners all
   rounded or a round join): its ink is every point within half the width of the contour,
   `|d| <= w/2`. The offset of an ellipse is not an ellipse, so no deflated box bounds it, and
   the field is the Euclidean distance on both sides of the contour: Chatfield's trig-free
@@ -157,7 +160,8 @@ unclipped ones, so the common case pays no clip arithmetic.
 
 `Paint::stroke_miter_limit` (default 4.0, the Flutter and SVG default) reaches Lyon with SVG's
 meaning, as ADR-0455 §3 states: a limit of 1 or less bevels every join and a non-finite limit
-fails the stroke.
+fails the stroke. A box drawn as an instance (§1) reads the limit against the `√2` of its right
+angles alone, so an infinite one miters them and NaN sends the stroke to its path.
 
 ### Consequences
 
@@ -190,6 +194,11 @@ fails the stroke.
 - `concentric_borders_match_the_area_oracle` (`crates/flui-engine/src/tests/aa_oracle.rs`)
   compares concentric bands, circular corners, under a rotation and a non-uniform scale, against
   the 8x8 supersampled oracle.
+- `a_mitred_stroke_of_circular_and_square_corners_keeps_its_vertices`
+  (`crates/flui-engine/src/tests/elliptical_stroke_readback.rs`) reads back a mitred stroke of a box
+  with one square corner against its exact ink, and
+  `a_stroke_with_a_square_corner_is_one_instance_unless_its_join_cuts_the_corner` holds which joins
+  and limits are the band.
 - `crates/flui-engine/src/tests/elliptical_stroke_readback.rs` reads back a stroke
   (`an_elliptical_stroke_covers_the_points_within_half_its_width_of_the_contour`), a border
   (`an_elliptical_border_is_the_outer_box_less_the_inner_one`) and a ring with unequal sides and

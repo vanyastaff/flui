@@ -76,6 +76,30 @@ pub(super) fn solid_source_over(paint: &Paint) -> bool {
         && !DrawBatcher::shades_with_gradient_pipeline(paint)
 }
 
+/// Whether `paint` strokes a square corner of a box to a point: a miter join
+/// whose limit admits the miter of a right angle, `√2` half-widths long. A
+/// lower limit bevels it, as a bevel join does.
+pub(super) fn miters_square_corners(paint: &Paint) -> bool {
+    paint.stroke_join == StrokeJoin::Miter && paint.stroke_miter_limit >= std::f64::consts::SQRT_2
+}
+
+/// The width of a stroke that a distance field may draw: a solid
+/// `SrcOver` stroke, not dashed, of a positive width. `None` for any other
+/// stroke.
+fn solid_stroke_width(paint: &Paint) -> Option<f64> {
+    let width = paint.stroke_width;
+    (paint.style == PaintStyle::Stroke
+        && solid_source_over(paint)
+        && paint.dash_pattern.is_none()
+        && width.is_finite()
+        && width > 0.0)
+        .then_some(width)
+}
+
+fn is_rounded(radius: Radius<f64>) -> bool {
+    radius.x > 0.0 && radius.y > 0.0
+}
+
 /// The width of a stroke of `rrect` whose ink is every point within half the
 /// width of its contour, which a distance field draws exactly: a solid
 /// `SrcOver` stroke, not dashed, of a positive width, on corners that are all
@@ -83,30 +107,43 @@ pub(super) fn solid_source_over(paint: &Paint) -> bool {
 /// miter or bevel join has ink the distance does not reach. `None` for any
 /// other stroke.
 pub(super) fn contour_stroke_width(rrect: &RRect, paint: &Paint) -> Option<f64> {
-    let rrect = rrect.normalized();
-    let width = paint.stroke_width;
-    if paint.style != PaintStyle::Stroke
-        || !solid_source_over(paint)
-        || paint.dash_pattern.is_some()
-        || !(width.is_finite() && width > 0.0)
-    {
-        return None;
-    }
-    let rounded = corners(&rrect)
-        .into_iter()
-        .all(|radius| radius.x > 0.0 && radius.y > 0.0);
-    (rounded || paint.stroke_join == StrokeJoin::Round).then_some(width)
+    let rounded = corners(&rrect.normalized()).into_iter().all(is_rounded);
+    solid_stroke_width(paint).filter(|_| rounded || paint.stroke_join == StrokeJoin::Round)
 }
 
 /// The outer box of a stroke of `rrect` whose ink is a concentric band of
-/// the stroke's width: a [`contour_stroke_width`] stroke on circular corners,
-/// so the stroke's outer edge is the box inflated by half the width with
-/// each radius `r + w/2`. `None` for any other stroke.
+/// the stroke's width: a solid `SrcOver` stroke, not dashed, on circular
+/// corners, so its outer edge is the box moved out by half the width with
+/// each radius `r + w/2`. A square corner stays square where the join miters
+/// it ([`miters_square_corners`]) and takes the radius `w/2` under a round
+/// join. `None` for any other stroke, a bevelled square corner among them.
 pub(super) fn stroke_band_outer(rrect: &RRect, paint: &Paint) -> Option<RRect> {
     let rrect = rrect.normalized();
-    let width = contour_stroke_width(&rrect, paint)?;
-    crate::record::instancing::is_direct_circular_box(rrect.rect, corners(&rrect))
-        .then(|| rrect.inflate(width * 0.5))
+    let width = solid_stroke_width(paint)?;
+    if !crate::record::instancing::is_direct_circular_box(rrect.rect, corners(&rrect)) {
+        return None;
+    }
+    let half = width * 0.5;
+    let round_join = paint.stroke_join == StrokeJoin::Round;
+    if !(round_join || miters_square_corners(paint) || corners(&rrect).into_iter().all(is_rounded))
+    {
+        return None;
+    }
+    let grown = rrect.inflate(half);
+    let outer = |inner: Radius<f64>, grown: Radius<f64>| {
+        if round_join || is_rounded(inner) {
+            grown
+        } else {
+            Radius::ZERO
+        }
+    };
+    Some(RRect::from_rect_and_corners(
+        grown.rect,
+        outer(rrect.top_left, grown.top_left),
+        outer(rrect.top_right, grown.top_right),
+        outer(rrect.bottom_right, grown.bottom_right),
+        outer(rrect.bottom_left, grown.bottom_left),
+    ))
 }
 
 /// The device scale on each axis of the grid a [`GpuStateStack::fit_ring`]

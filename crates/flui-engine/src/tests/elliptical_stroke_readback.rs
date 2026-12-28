@@ -314,6 +314,10 @@ enum Ink {
     Fill { shape: RoundedBox },
     /// Every point within half `width` of the contour.
     Stroke { shape: RoundedBox, width: f64 },
+    /// The stroke of `width` of a box whose square corners a miter join draws to
+    /// their vertices and whose others are circular: the box moved out by half
+    /// the width less the box moved in by as much.
+    Mitred { shape: RoundedBox, width: f64 },
     /// `outer` less `inner`.
     Ring {
         outer: RoundedBox,
@@ -363,6 +367,30 @@ enum Under {
 /// The first device column `Under::Scissor` keeps.
 const SCISSOR_LEFT: u32 = 72;
 
+/// The ring a mitred stroke of `shape` covers ([`Ink::Mitred`]): each circular
+/// corner half the width wider outside and narrower inside, each square one
+/// square on both sides.
+fn mitred_ring(shape: &RoundedBox, width: f64) -> Ink {
+    let half = width * 0.5;
+    let moved = |by: f64| {
+        shape.inset(
+            [-by; 4],
+            shape.corners().map(|arc| {
+                let radius = if arc.rx > 0.0 {
+                    (arc.rx + by).max(0.0)
+                } else {
+                    0.0
+                };
+                corner(radius, radius)
+            }),
+        )
+    };
+    Ink::Ring {
+        outer: moved(half),
+        inner: moved(-half),
+    }
+}
+
 impl Ink {
     /// Whether the local point `p` is ink, given the contour distance where
     /// a stroke needs it.
@@ -370,6 +398,7 @@ impl Ink {
         match self {
             Self::Fill { shape } => shape.contains(p),
             Self::Stroke { shape, width } => shape.contour_distance(p) <= width * 0.5,
+            Self::Mitred { shape, width } => mitred_ring(shape, *width).covers(p),
             Self::Ring { outer, inner } => outer.contains(p) && !inner.contains(p),
         }
     }
@@ -389,6 +418,7 @@ impl Ink {
                     None
                 }
             }
+            Self::Mitred { shape, width } => mitred_ring(shape, *width).firm(p, reach),
             // No contour within reach: every sample is on the side `p` is.
             Self::Ring { outer, inner } => (outer.contour_distance(p) > reach
                 && inner.contour_distance(p) > reach)
@@ -414,6 +444,7 @@ impl Ink {
                 .chain(shape.tight_ends())
                 .flat_map(|(vertex, sign)| [vertex, vertex - sign * (width * 0.5)])
                 .collect(),
+            Self::Mitred { shape, width } => mitred_ring(shape, *width).sharp_vertices(),
             Self::Ring { outer, inner } => outer
                 .square_vertices()
                 .chain(inner.square_vertices())
@@ -445,7 +476,10 @@ impl Ink {
                 painter.draw_rect(Rect::from_ltrb(-400.0, -400.0, 400.0, 400.0), &solid(true));
                 painter.restore();
             }
-            (Self::Stroke { shape, width }, Brush::Solid { join, anti_alias }) => {
+            (
+                Self::Stroke { shape, width } | Self::Mitred { shape, width },
+                Brush::Solid { join, anti_alias },
+            ) => {
                 let mut paint = Paint::stroke(Color::WHITE, width).with_anti_alias(anti_alias);
                 paint.stroke_join = join;
                 painter.draw_rrect(shape.rrect(), &paint);
@@ -488,6 +522,7 @@ impl Ink {
                     width: fitted_width,
                 }
             }
+            Self::Mitred { shape, width } => mitred_ring(&shape, width).fitted(placement),
             Self::Ring { outer, inner } => match placement.fit_ring(outer.edges, inner.edges) {
                 Some((outer_edges, inner_edges)) => Self::Ring {
                     outer: outer.with_edges(outer_edges),
@@ -838,11 +873,12 @@ fn assert_matches_the_contour(label: &str, case: &Case, frames: &[Frame]) {
                 scale,
             };
             let (alpha, counts) = render(case, placement, &gpu);
+            let circular = matches!(case.ink, Ink::Mitred { .. });
             if let Brush::Solid { .. } = case.brush {
                 assert_eq!(
                     counts,
-                    (0, 1, 0),
-                    "{label}, {frame}, phase {phase:?}: the draw is not one elliptical instance"
+                    if circular { (1, 0, 0) } else { (0, 1, 0) },
+                    "{label}, {frame}, phase {phase:?}: the draw is not one instance"
                 );
             }
             let pixels = expected(case, placement);
@@ -940,6 +976,34 @@ fn an_elliptical_stroke_covers_the_points_within_half_its_width_of_the_contour()
         },
         &FRAMES,
     );
+}
+
+/// The stroke of a box with circular corners and square ones under a miter
+/// join, 12 and 4 wide, is one `RectInstance`: a square corner comes to its
+/// vertex, a corner of radius 5 is square on the inner side of the wider
+/// stroke, and the arc of a wide corner keeps the stroke's width.
+#[test]
+fn a_mitred_stroke_of_circular_and_square_corners_keeps_its_vertices() {
+    let shape = RoundedBox {
+        corners: [
+            corner(20.0, 20.0),
+            corner(5.0, 5.0),
+            corner(0.0, 0.0),
+            corner(11.0, 11.0),
+        ],
+        ..SHAPE
+    };
+    for width in [12.0, 4.0] {
+        assert_matches_the_contour(
+            "mitred stroke",
+            &Case {
+                ink: Ink::Mitred { shape, width },
+                brush: MITER,
+                under: Under::Nothing,
+            },
+            &FRAMES,
+        );
+    }
 }
 
 /// A border as `BoxDecoration` paints it with elliptical radii: a ring whose
@@ -1280,6 +1344,34 @@ fn elliptical_strokes_and_nested_rings_draw_as_one_instance() {
     );
     assert!(vertices > 0, "a thin stroke whose sides meet is not drawn");
     assert_eq!(turned_stroke(4.0), (0, 1, 0));
+}
+
+/// A square corner beside circular ones is one instance where the join draws
+/// it to a point or rounds it. A bevel join cuts it, and so does a miter join
+/// whose limit is below the `√2` of a right angle: both are paths. Where every
+/// corner is rounded the join changes nothing.
+#[test]
+fn a_stroke_with_a_square_corner_is_one_instance_unless_its_join_cuts_the_corner() {
+    let (round, square) = (corner(12.0, 12.0), corner(0.0, 0.0));
+    let tab = [round, round, square, square];
+    let limit = std::f64::consts::SQRT_2;
+    for (label, corners, join, limit, instances) in [
+        ("miter", tab, StrokeJoin::Miter, 4.0, 1),
+        ("miter at its limit", tab, StrokeJoin::Miter, limit, 1),
+        ("miter over its limit", tab, StrokeJoin::Miter, 1.4, 0),
+        ("round", tab, StrokeJoin::Round, 1.0, 1),
+        ("bevel", tab, StrokeJoin::Bevel, 4.0, 0),
+        ("bevel, all rounded", [round; 4], StrokeJoin::Bevel, 4.0, 1),
+        ("miter, all square", [square; 4], StrokeJoin::Miter, 4.0, 1),
+    ] {
+        let shape = RoundedBox { corners, ..SHAPE };
+        let mut paint = Paint::stroke(Color::WHITE, 6.0).with_stroke_miter_limit(limit);
+        paint.stroke_join = join;
+        let (rects, elliptical, vertices) =
+            recorded(|painter| painter.draw_rrect(shape.rrect(), &paint));
+        assert_eq!((rects, elliptical), (instances, 0), "{label}");
+        assert_eq!(vertices > 0, instances == 0, "{label}: {vertices} vertices");
+    }
 }
 
 /// The strokes and rings one instance cannot draw keep their routes: a
