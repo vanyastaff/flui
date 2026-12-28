@@ -10,20 +10,24 @@
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use flui_engine::{
-    ExecutorHandle, RasterExecutor, RasterSender,
+    Error, ExecutorHandle, PendingSurface, RasterExecutor, RasterSender,
+    device::DeviceHealth,
     executor::{
-        ExecutorFailure, ExecutorHealth, FrameOutcome, FrameStatus, RasterSendError, SendOutcome,
-        SlotFailure, SlotId, SlotPhase,
+        ExecutorFailure, ExecutorHealth, FrameOutcome, FrameStatus, RasterCommand, RasterSendError,
+        SendOutcome, SlotChange, SlotConfig, SlotFailure, SlotId, SlotPhase, SlotTarget,
     },
     surface::SurfaceState,
-    testing::{ScriptedAnswer, ScriptedSlots, SlotCall},
+    testing::{
+        FakeDisplay, FakeWindow, ScriptedAnswer, ScriptedSlots, SlotCall, noop_surface_factory,
+    },
 };
 use flui_foundation::{
     FrameEpoch, ManualClock, PresentationAddress, PresentationId, UiRuntimeId,
-    sync::{CrossThreadCondvar, CrossThreadMutex},
+    geometry::DeviceSize,
+    sync::{CrossThreadCondvar, CrossThreadMutex, spin, thread},
     testing::schedules::{Explored, Schedules},
 };
-use flui_platform::OwnerWait;
+use flui_platform::{DisplayConnection, OwnerWait};
 
 use super::raster_thread::{Attached, attach_command, epoch, frame};
 
@@ -127,6 +131,38 @@ impl Owner {
         }
     }
 
+    /// Attach a window that shows its frames on `surface`, sized.
+    fn open_window(&self, surface: PendingSurface) -> Window {
+        let slot = self.sender.mint_slot().expect("a slot id is left");
+        let address = PresentationAddress {
+            ui_runtime_id: UiRuntimeId::new(1),
+            presentation_id: PresentationId::new(1),
+        };
+        let attached = self.sender.send(RasterCommand::Attach {
+            slot,
+            address,
+            target: SlotTarget::Window(surface),
+            config: SlotConfig::new(),
+        });
+        assert!(matches!(attached, Ok(SendOutcome::Unconfigured)));
+        let sized = self.sender.send(RasterCommand::Configure {
+            slot,
+            change: SlotChange::Size(DeviceSize::new(8, 8)),
+        });
+        let Ok(SendOutcome::Configured(generation)) = sized else {
+            panic!("a positive size configures the window: {sized:?}");
+        };
+        Window {
+            at: Attached {
+                slot,
+                address,
+                generation,
+            },
+            owed: VecDeque::new(),
+            settled: Vec::new(),
+        }
+    }
+
     /// Send `window`'s frame `n`, and note whose settlement it takes over.
     fn draw(&self, window: &mut Window, n: u64) {
         let receipt = self
@@ -174,6 +210,7 @@ impl Owner {
             SlotCall::Attach(id, _)
             | SlotCall::Render(id, _)
             | SlotCall::Release(id)
+            | SlotCall::Restore(id)
             | SlotCall::Detach(id) => id == slot,
             _ => false,
         };
@@ -204,8 +241,7 @@ fn is_varied(explored: Explored) {
 /// whichever wait its platform has. Nothing is drawn after the detach.
 ///
 /// Red-check: with `SharedState::ring` left out of the drain that frees a
-/// ring's place, or the wake called before the settlement is written, a run
-/// cannot go on.
+/// ring's place, neither thread can go on.
 #[test]
 fn every_frame_settles_in_order_and_the_last_is_shown() {
     for through_the_platform in [false, true] {
@@ -244,8 +280,8 @@ fn every_frame_settles_in_order_and_the_last_is_shown() {
 /// A stop that comes while frames are on their way answers each of them, and
 /// takes each window down once.
 ///
-/// Red-check: with the stop draining the queue before the sends under way are
-/// in it, an attach and its frame are lost.
+/// Red-check: with the frame of an attach still queued not settled by the
+/// executor's stop, it is never answered.
 #[test]
 fn a_stop_answers_every_frame_it_overtakes() {
     is_varied(Schedules::new(ORDERS).run(|| {
@@ -300,8 +336,8 @@ fn a_surface_is_handed_back_once_the_thread_let_go_of_it() {
 /// A frame that panics is answered as one, its panic reaches the owner, and
 /// the thread draws the next.
 ///
-/// Red-check: with the failure held after the settlement's wake, an owner
-/// woken by it finds none.
+/// Red-check: with the settlement not taking the mark of the held panic, the
+/// owner cannot tell which frame it came with.
 #[test]
 fn a_panicking_frame_is_answered_and_its_panic_is_there_to_take() {
     is_varied(Schedules::new(ORDERS).run(|| {
@@ -386,5 +422,128 @@ fn an_executor_given_up_still_answers_the_other_windows_frames() {
                 assert_eq!(owner.sender.take_executor_failure(), Some(failure));
             }
         }
+    }));
+}
+
+/// A resize between two frames leaves none drawn at the size it was not laid
+/// out for: one stamped before the size settles stale once the size applied,
+/// and the frame stamped after it is shown.
+///
+/// Red-check: with a frame drawn whatever generation it is stamped with, one
+/// laid out for the old size is drawn at the new one.
+#[test]
+fn a_frame_is_drawn_at_the_size_it_was_laid_out_for() {
+    is_varied(Schedules::new(ORDERS).run(|| {
+        let mut owner = Owner::start(None);
+        let mut window = owner.open(1);
+        let slot = window.at.slot;
+        let size = DeviceSize::new(16, 16);
+        owner.draw(&mut window, 1);
+        owner.draw(&mut window, 2);
+        let receipt = owner
+            .sender
+            .send(RasterCommand::Configure {
+                slot,
+                change: SlotChange::Size(size),
+            })
+            .expect("the size is accepted");
+        let SendOutcome::Configured(resized) = receipt else {
+            panic!("a positive size configures the slot: {receipt:?}");
+        };
+        window.at.generation = resized;
+        owner.draw(&mut window, 3);
+        owner.settle(&mut window);
+        let last = window.settled.last().expect("a frame settled");
+        assert_eq!(
+            (last.epoch, last.status),
+            (epoch(3), FrameStatus::Presented)
+        );
+        assert_eq!(owner.handle.shutdown(NEVER_UP), Ok(()));
+
+        let calls = owner.backend.calls();
+        let sized = (calls.iter())
+            .position(|call| *call == SlotCall::Resize(slot, size))
+            .expect("the size reached the backend");
+        let drawn = (calls.iter())
+            .enumerate()
+            .filter(|(_, call)| matches!(call, SlotCall::Render(..)));
+        let (before, after): (Vec<_>, Vec<_>) = drawn.partition(|(at, _)| *at < sized);
+        let shown = (window.settled.iter())
+            .filter(|frame| frame.status == FrameStatus::Presented)
+            .count();
+        assert_eq!(after.len(), 1, "{calls:?}");
+        assert_eq!(before.len() + 1, shown, "{:?}", window.settled);
+    }));
+}
+
+/// A window whose device is lost under it shows a frame again: its owner,
+/// woken by the executor alone, gives it the surface it asks for and draws,
+/// while a worker answers the request for another device at any moment.
+///
+/// Red-check: with no wake for a device whose health moved, the owner waits
+/// for ever for the rebuilt device.
+#[test]
+fn a_window_draws_again_once_its_lost_device_is_rebuilt() {
+    is_varied(Schedules::new(ORDERS).run(|| {
+        let mut owner = Owner::start(None);
+        owner.backend.hold_device_requests();
+        owner.backend.lose_device_in_next_render();
+        let display: Arc<dyn DisplayConnection> = Arc::new(FakeDisplay);
+        let factory = noop_surface_factory(display);
+        let surface = || {
+            factory
+                .create(Arc::new(FakeWindow::new(7)))
+                .expect("the no-op backend makes a surface for any window")
+        };
+        let backend = owner.backend.clone();
+        let worker = thread::start("worker", move || {
+            while !backend.answer_device_request() {
+                spin();
+            }
+        })
+        .expect("a thread starts");
+
+        let mut window = owner.open_window(surface());
+        let slot = window.at.slot;
+        (owner.backend).refuse_on_rebuild(slot, Error::IncompatibleSurface);
+        let mut drawn = 0;
+        loop {
+            owner.drain(&mut window);
+            let record = owner.sender.slot_status(slot).expect("the slot is held");
+            if record.surface.state == SurfaceState::NeedsRestore {
+                let receipt = owner
+                    .sender
+                    .send(RasterCommand::Restore {
+                        slot,
+                        surface: surface(),
+                    })
+                    .expect("the surface is accepted");
+                let SendOutcome::Configured(restored) = receipt else {
+                    panic!("a restore of a sized window configures it: {receipt:?}");
+                };
+                assert_ne!(restored, window.at.generation);
+                continue;
+            }
+            let is_shown =
+                (window.settled.last()).is_some_and(|frame| frame.status == FrameStatus::Presented);
+            if is_shown {
+                break;
+            }
+            let is_healthy = owner.sender.device().health == DeviceHealth::Healthy;
+            if window.owed.is_empty() && is_healthy {
+                drawn += 1;
+                window.at.generation = record.required_generation;
+                assert!(drawn < 50, "the window never shows: {:?}", window.settled);
+                owner.draw(&mut window, drawn);
+            } else {
+                owner.woken.take();
+            }
+        }
+        let restores = (owner.calls(slot).iter())
+            .filter(|call| matches!(call, SlotCall::Restore(_)))
+            .count();
+        assert_eq!(restores, 1, "the rebuilt device wants one surface");
+        worker.join().expect("the worker does not panic");
+        assert_eq!(owner.handle.shutdown(NEVER_UP), Ok(()));
     }));
 }
