@@ -30,7 +30,8 @@ pub(crate) fn renderer_or_skip() -> Option<HeadlessRenderer> {
                 std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
                 "the run requires a GPU, and no renderer could be made: {error}"
             );
-            match run().without_renderer("the engine's goldens", &error.to_string()) {
+            match run().without_renderer(STORE.as_ref(), "the engine's goldens", &error.to_string())
+            {
                 Ok(held) => eprintln!("skipping: {held:?}"),
                 Err(failure) => panic!("{failure}"),
             }

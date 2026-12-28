@@ -25,6 +25,10 @@ pub(crate) enum DeviceRecipe {
     /// wgpu's default device plus whichever of these features the adapter
     /// offers: offscreen contexts.
     Offscreen(wgpu::Features),
+    /// As `Offscreen`, on the adapter that draws in software (lavapipe, WARP), whose frames do
+    /// not depend on the machine's graphics card: goldens.
+    #[cfg(feature = "testing")]
+    OffscreenInSoftware(wgpu::Features),
 }
 
 impl DeviceRecipe {
@@ -33,7 +37,7 @@ impl DeviceRecipe {
     pub(crate) fn report(self, adapter: &wgpu::Adapter) -> Option<DeviceReport> {
         match self {
             Self::Probed(attempt) => Some(DeviceReport::from_adapter(attempt, adapter)),
-            Self::Offscreen(_) => None,
+            Self::Offscreen(_) | Self::OffscreenInSoftware(_) => None,
         }
     }
 
@@ -61,11 +65,14 @@ impl DeviceRecipe {
             Self::Probed(attempt) => {
                 crate::device::adapter::adapter_for(instance, attempt, surface).await
             }
-            Self::Offscreen(_) => instance
-                .request_adapter(&crate::device::adapter::trusted_adapter_options(
-                    wgpu::PowerPreference::HighPerformance,
-                    surface,
-                ))
+            Self::Offscreen(_) | Self::OffscreenInSoftware(_) => instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    force_fallback_adapter: matches!(self, Self::OffscreenInSoftware(_)),
+                    ..crate::device::adapter::trusted_adapter_options(
+                        wgpu::PowerPreference::HighPerformance,
+                        surface,
+                    )
+                })
                 .await
                 .map_err(Error::adapter_request),
         }
@@ -81,7 +88,9 @@ impl DeviceRecipe {
             Self::Probed(_) => crate::device::adapter::device_on(adapter)
                 .await
                 .map(|(_, device, queue)| (device, queue)),
-            Self::Offscreen(wanted_features) => offscreen_device(adapter, wanted_features).await,
+            Self::Offscreen(wanted_features) | Self::OffscreenInSoftware(wanted_features) => {
+                offscreen_device(adapter, wanted_features).await
+            }
         }
     }
 }

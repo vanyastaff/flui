@@ -17,11 +17,13 @@
 //! never a match: a software rasteriser's name carries its compiler's version
 //! and vector width, and its driver info the driver's version, so a moved
 //! rasteriser is told apart from a moved frame. [`GoldenStore::bless`]
-//! refuses such a frame too, so the adapter changes only by an edit of
-//! `goldens.toml` followed by a bless of every image.
+//! refuses such a frame too, so the adapter changes only when somebody takes its
+//! `goldens.toml` away or edits it, and blesses every image. The first bless writes
+//! that file ([`GoldenStore::open_or_begin`]).
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde::Deserialize;
 
@@ -29,6 +31,18 @@ use super::diff::{PixelDiff, try_compare_rgba8};
 
 /// The file beside the images that names their adapter and tolerance.
 const RECORD_FILE: &str = "goldens.toml";
+
+/// What a record begun by a bless holds before its adapter and after it.
+const RECORD_HEAD: &str = "\
+# The adapter the images in this directory were drawn on. A frame drawn on any
+# other one cannot be verified. To move to another adapter, delete this file and
+# run `flui test --bless`.
+[adapter]
+";
+const RECORD_TAIL: &str = "
+[tolerance]
+max_channel_diff = 0
+";
 
 /// The largest side a reference image may have; a decode of a larger one is
 /// refused before it allocates.
@@ -387,8 +401,13 @@ impl GoldenStore {
             path: path.clone(),
             reason,
         };
-        let text =
-            std::fs::read_to_string(&path).map_err(|error| record_error(error.to_string()))?;
+        let text = std::fs::read_to_string(&path).map_err(|error| {
+            record_error(if error.kind() == ErrorKind::NotFound {
+                "there is none; `flui test --bless` takes the first goldens and writes it".to_owned()
+            } else {
+                error.to_string()
+            })
+        })?;
         let record =
             toml::from_str::<Record>(&text).map_err(|error| record_error(error.to_string()))?;
         Ok(Self {
@@ -396,6 +415,37 @@ impl GoldenStore {
             adapter: record.adapter,
             max_channel_diff: record.tolerance.max_channel_diff,
         })
+    }
+
+    /// Opens the store in `dir` as [`Self::open`] does, first writing a `goldens.toml` that
+    /// names `adapter`, with no tolerance, when there is none: the references of a crate that
+    /// had none are drawn on the adapter of the run that blesses the first.
+    ///
+    /// The tests of one run may do so at once: each writes the same record, whole.
+    ///
+    /// # Errors
+    /// [`GoldenError::Write`] when the record cannot be written; otherwise as [`Self::open`].
+    pub fn open_or_begin(
+        dir: impl Into<PathBuf>,
+        adapter: &AdapterIdentity,
+    ) -> Result<Self, GoldenError> {
+        let dir = dir.into();
+        let path = dir.join(RECORD_FILE);
+        if !path.exists() {
+            let write_error = |error: std::io::Error| GoldenError::Write {
+                path: path.clone(),
+                reason: error.to_string(),
+            };
+            std::fs::create_dir_all(&dir).map_err(write_error)?;
+            // Named for this writer alone, the threads of one test program included.
+            static WRITERS: AtomicU32 = AtomicU32::new(0);
+            let writer = WRITERS.fetch_add(1, Ordering::Relaxed);
+            let staged = dir.join(format!("{RECORD_FILE}.{}.{writer}", std::process::id()));
+            std::fs::write(&staged, format!("{RECORD_HEAD}{adapter}\n{RECORD_TAIL}"))
+                .and_then(|()| std::fs::rename(&staged, &path))
+                .map_err(write_error)?;
+        }
+        Self::open(dir)
     }
 
     /// The adapter the references were drawn on.

@@ -12,12 +12,17 @@
 //! - `FLUI_READBACK_DUMP_DIR`: where a frame that differs writes its actual,
 //!   expected and diff images, and a frame that cannot be verified its
 //!   actual;
+//! - `FLUI_GOLDENS_LOG`: a file each hold adds a line to, what it came to and
+//!   its reference, from which `flui test` says what changed;
 //! - `LP_NUM_THREADS`: the rasteriser thread count, part of the adapter's
 //!   identity (lavapipe draws the same bytes only with one thread).
+//!
+//! `flui test --goldens` and `flui test --bless` set them.
 
-use std::path::PathBuf;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 
-use super::golden::{AdapterIdentity, GoldenFrame, GoldenOutcome, GoldenStore};
+use super::golden::{AdapterIdentity, GoldenError, GoldenFrame, GoldenOutcome, GoldenStore};
 
 /// The variable that makes a run bless.
 const BLESS: &str = "FLUI_BLESS";
@@ -25,6 +30,8 @@ const BLESS: &str = "FLUI_BLESS";
 const REQUIRE: &str = "FLUI_REQUIRE_GOLDENS";
 /// The variable naming where a failure's images go.
 const DUMP_DIR: &str = "FLUI_READBACK_DUMP_DIR";
+/// The variable naming the file each hold adds a line to.
+const LOG: &str = "FLUI_GOLDENS_LOG";
 /// The variable that fixes lavapipe's rasteriser thread count.
 const RASTERIZER_THREADS: &str = "LP_NUM_THREADS";
 
@@ -56,6 +63,7 @@ pub struct GoldenRun {
     bless: bool,
     require: bool,
     failures: PathBuf,
+    log: Option<PathBuf>,
     rasterizer_threads: Option<u32>,
 }
 
@@ -76,6 +84,7 @@ impl GoldenRun {
             bless: var(BLESS).is_some(),
             require: var(REQUIRE).is_some(),
             failures: var(DUMP_DIR).map_or_else(|| default_failures.into(), PathBuf::from),
+            log: var(LOG).map(PathBuf::from),
             rasterizer_threads: var(RASTERIZER_THREADS)
                 .and_then(|value| value.to_str()?.parse::<u32>().ok()),
         }
@@ -88,13 +97,38 @@ impl GoldenRun {
         AdapterIdentity::new(name, driver_info, backend).rasterizer_threads(self.rasterizer_threads)
     }
 
-    /// What a run with no renderer does with a frame it was to hold: skip,
-    /// or fail when it requires goldens or blesses.
+    /// The references in `dir`, to hold frames `adapter` drew against: a run
+    /// that blesses begins a store where there is none.
+    ///
+    /// # Errors
+    ///
+    /// As [`GoldenStore::open`], and [`GoldenStore::open_or_begin`] when the
+    /// run blesses.
+    pub fn store(
+        &self,
+        dir: impl Into<PathBuf>,
+        adapter: &AdapterIdentity,
+    ) -> Result<GoldenStore, GoldenError> {
+        if self.bless {
+            GoldenStore::open_or_begin(dir, adapter)
+        } else {
+            GoldenStore::open(dir)
+        }
+    }
+
+    /// What a run with no renderer does with a frame it was to hold against
+    /// `name` in `dir`: skip, or fail when it requires goldens or blesses.
     ///
     /// # Errors
     ///
     /// When the run requires goldens or blesses.
-    pub fn without_renderer(&self, name: &str, reason: &str) -> Result<Held, HoldFailure> {
+    pub fn without_renderer(
+        &self,
+        dir: &Path,
+        name: &str,
+        reason: &str,
+    ) -> Result<Held, HoldFailure> {
+        self.log(Outcome::Unverified, &dir.join(format!("{name}.png")));
         let report = format!("{name}: no renderer draws the frame: {reason}");
         if self.require || self.bless {
             return Err(HoldFailure(format!(
@@ -125,6 +159,7 @@ impl GoldenRun {
             store.compare(adapter, frame)
         }
         .map_err(|error| HoldFailure(format!("{name}: {error}")))?;
+        self.log(Outcome::of(&outcome), &store.reference_path(name));
         match outcome {
             GoldenOutcome::Matches { .. } => Ok(Held::Matches),
             GoldenOutcome::Unchanged => Ok(Held::Unchanged),
@@ -135,7 +170,7 @@ impl GoldenRun {
                     .map_or_else(|error| error.to_string(), |paths| format!("{paths:#?}"));
                 Err(HoldFailure(format!(
                     "{mismatch}\nimages: {written}\nIf the new frame is right, bless it on the \
-                     named adapter with {BLESS}=1 (docs/testing.md, \"Engine goldens\")."
+                     named adapter: `flui test --bless`, or {BLESS}=1."
                 )))
             }
             GoldenOutcome::CannotVerify { named, run } => {
@@ -157,6 +192,55 @@ impl GoldenRun {
                 }
                 Ok(Held::Skipped(report))
             }
+        }
+    }
+}
+
+/// The word a line of the log opens with.
+#[derive(Debug, Clone, Copy)]
+enum Outcome {
+    Matches,
+    Unchanged,
+    Blessed,
+    Differs,
+    Unverified,
+}
+
+impl Outcome {
+    fn of(outcome: &GoldenOutcome) -> Self {
+        match outcome {
+            GoldenOutcome::Matches { .. } => Self::Matches,
+            GoldenOutcome::Unchanged => Self::Unchanged,
+            GoldenOutcome::Blessed { .. } => Self::Blessed,
+            GoldenOutcome::Differs(_) => Self::Differs,
+            GoldenOutcome::CannotVerify { .. } => Self::Unverified,
+        }
+    }
+
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Matches => "matches",
+            Self::Unchanged => "unchanged",
+            Self::Blessed => "blessed",
+            Self::Differs => "differs",
+            Self::Unverified => "unverified",
+        }
+    }
+}
+
+impl GoldenRun {
+    /// Adds the line of one hold to the run's log, in one write, as the tests of a run hold
+    /// their frames at once. A log that cannot be written costs the run its summary, not a test.
+    fn log(&self, outcome: Outcome, reference: &Path) {
+        let Some(log) = &self.log else { return };
+        let line = format!("{}\t{}\n", outcome.word(), reference.display());
+        let added = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+            .and_then(|mut log| log.write_all(line.as_bytes()));
+        if let Err(error) = added {
+            tracing::debug!(log = %log.display(), %error, "the golden log was not written");
         }
     }
 }
@@ -304,7 +388,7 @@ mod tests {
     #[test]
     fn a_run_without_a_renderer_skips_unless_it_requires_or_blesses() {
         let dir = Path::new("/scratch");
-        let skipped = run(&[], dir).without_renderer("dot", "no adapter");
+        let skipped = run(&[], dir).without_renderer(dir, "dot", "no adapter");
         assert!(
             matches!(&skipped, Ok(Held::Skipped(report))
                 if report.starts_with("dot:") && report.contains("no adapter")),
@@ -312,12 +396,12 @@ mod tests {
         );
         assert!(
             run(&[REQUIRE], dir)
-                .without_renderer("dot", "no adapter")
+                .without_renderer(dir, "dot", "no adapter")
                 .is_err()
         );
         assert!(
             run(&[BLESS], dir)
-                .without_renderer("dot", "no adapter")
+                .without_renderer(dir, "dot", "no adapter")
                 .is_err()
         );
     }
