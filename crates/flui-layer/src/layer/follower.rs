@@ -1,5 +1,5 @@
 //! `FollowerLayer` — content positioned relative to a
-//! [`LeaderLayer`](super::LeaderLayer) elsewhere in the tree.
+//! [`LeaderLayer`] elsewhere in the tree.
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Size};
