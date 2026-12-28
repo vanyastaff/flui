@@ -339,34 +339,40 @@ fn failure(subject: Subject) -> String {
         .unwrap_or_default()
 }
 
-/// A row pressed to remove it, whose menu has the same command in the menu, in
-/// a submenu and in a submenu of that one.
+/// Removes as many rows as it says.
+#[derive(Clone, Copy, Debug)]
+struct RemoveRows(u32);
+impl Intent for RemoveRows {}
+
+/// A row pressed to remove it, whose menu, the submenu of it and the submenu of
+/// that one each have a command of the same name that does something else.
 fn mount_submenus() -> AlternativesSubject<u32> {
     let removed = Rc::new(Cell::new(0));
-    let command = || GestureCommand::new("Remove row", Remove);
+    let command = |rows| GestureCommand::new("Remove row", RemoveRows(rows));
     let entries = || {
-        let deeper = MenuEntry::submenu("Forever", [command().into()]);
-        [MenuEntry::submenu("More", [command().into(), deeper])]
+        let deeper = MenuEntry::submenu("Forever", [command(100).into()]);
+        [MenuEntry::submenu("More", [command(10).into(), deeper])]
     };
-    let menu = (entries().into_iter()).fold(MenuSpec::new(command(), |_, _| {}), MenuSpec::item);
+    let menu = (entries().into_iter()).fold(MenuSpec::new(command(1), |_, _| {}), MenuSpec::item);
     let alternatives =
         GestureAlternatives::try_new(Alternative::ContextMenu(menu)).expect("each has its place");
     let pressed = Rc::clone(&removed);
     let row = RawButton::new(SizedBox::new(300.0, 50.0))
         .on_pressed(move |_ctx| pressed.set(pressed.get() + 1));
-    let area = ContextMenuArea::try_new(command(), entries())
+    let area = ContextMenuArea::try_new(command(1), entries())
         .expect("each has its place")
         .child(row);
     let count = Rc::clone(&removed);
-    let view =
-        Actions::new(WidgetsApp::new(area)).action(CallbackAction::new(move |_ctx, _: &Remove| {
-            count.set(count.get() + 1);
-        }));
+    let view = Actions::new(WidgetsApp::new(area)).action(CallbackAction::new(
+        move |_ctx, remove: &RemoveRows| {
+            count.set(count.get() + remove.0);
+        },
+    ));
     AlternativesSubject::new(view, &alternatives, move || removed.get())
 }
 
 /// A command in a submenu is found by its full name and reached by opening the
-/// submenus on the way.
+/// submenus on the way, not taken for one of that name in the menus over it.
 #[test]
 fn the_check_opens_the_submenus_a_command_is_in() {
     let press = MouseScript::new("press")

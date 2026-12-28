@@ -1061,6 +1061,45 @@ fn a_popup_of_a_popup_stands_by_its_page() {
     drop(menu);
     drop(submenu);
     assert_eq!(popup_commands(&submitted), [(two, None), (one, None)]);
+
+    // One the window places says no place of its own, and counts from its menu too.
+    let (menu, submenu) = (open("menu"), open("submenu"));
+    let submenu = submenu.child_of(menu.id());
+    menu.follow_layout(laid_out());
+    submenu.follow_layout(page());
+    let one = menu.id();
+    source.show_laid_out(|popup| {
+        let (x, y) = if popup == one {
+            (10.0, 30.0)
+        } else {
+            (130.0, 50.0)
+        };
+        Some(Point::new(x, y))
+    });
+    let shown = submitted.borrow().last().cloned();
+    let Some(WindowCommand::Popup(PopupCommand::Show(shown))) = shown else {
+        panic!("the submenu was shown last");
+    };
+    assert_eq!(shown.page.anchor, Rect::from_ltrb(0.0, -20.0, 50.0, 0.0));
+}
+
+/// A popup stands on one opened before it, so none stands on itself, whatever
+/// is between.
+#[test]
+fn a_popup_stands_on_an_older_one() {
+    let (source, handle) = mount(Some(StubControl::default()));
+    let (_source, handle) = (source.expect("source"), handle.expect("window"));
+    let open = || handle.open_popup(|_| {}).expect("the window shows popups");
+    let refused = |popup: WindowPopup, parent| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| popup.child_of(parent))).is_err()
+    };
+    let (older, newer) = (open(), open());
+    let itself = older.id();
+    assert!(refused(older, newer.id()));
+    let older = open();
+    assert_ne!(older.id(), itself);
+    let own = older.id();
+    assert!(refused(older, own));
 }
 
 /// The press a popup was opened by is named for as long as that popup stands. One shown again after

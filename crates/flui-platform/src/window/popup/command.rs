@@ -88,8 +88,16 @@ impl PopupShow {
 
     /// As a popup of the popup `parent`: the page's anchor counts from the corner of the parent's
     /// page.
+    ///
+    /// # Panics
+    /// If `parent` was not opened before this popup, as its id tells: a popup stands on an older
+    /// one, so that no chain of them comes back to itself.
     #[must_use]
     pub const fn child_of(mut self, parent: PopupId) -> Self {
+        assert!(
+            parent.get() < self.id.get(),
+            "a popup stands on one opened before it"
+        );
         self.parent = Some(parent);
         self
     }

@@ -271,6 +271,32 @@ fn the_pointer_goes_to_a_submenu_across_other_lines() {
     on_export.insert(3, "PDF");
     assert_eq!(menu.lines(), on_export);
     menu.t.finish();
+
+    // It stops on Export on its way, which Share outlives by a moment.
+    let mut menu = open(TextDirection::Ltr);
+    // Two rows down and one menu aside: on Export, and short of the edge.
+    let part = 0.4;
+    let on_its_way = |menu: &mut Menu| {
+        menu.point_at("Share");
+        menu.rest();
+        for step in [0.1, 0.2, 0.3, part] {
+            menu.move_to(way(step));
+        }
+        menu.settle();
+        assert_eq!(menu.lines(), SHARE, "it may go on");
+    };
+    on_its_way(&mut menu);
+    menu.rest();
+    menu.rest();
+    assert_eq!(menu.lines(), on_export, "it stopped");
+
+    // It turns down inside Export, and Share does not wait.
+    on_its_way(&mut menu);
+    let turned = way(part);
+    menu.move_to(LogicalPoint::new(turned.x, turned.y + 6.0));
+    menu.settle();
+    assert_eq!(menu.lines(), ROOT, "it turned");
+    menu.t.finish();
 }
 
 /// The menu of a bar has submenus: the arrows go into one, and from a line

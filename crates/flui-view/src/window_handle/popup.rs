@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use flui_foundation::geometry::{Point, Rect, Size};
+use flui_foundation::geometry::{Point, Rect, Size, Vec2};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{IdMint, PopupId, PressId};
 use flui_platform::popup::{
@@ -67,7 +67,15 @@ impl WindowPopup {
     /// leaves the screen before it, however the parent goes. One that goes because its parent was
     /// taken away tells its owner so; dropping the parent takes it away with no word, since whoever
     /// drops a menu drops its submenus.
+    ///
+    /// # Panics
+    /// If `parent` was not opened before this popup: a popup stands on an older one, so that no
+    /// chain of them comes back to itself.
     pub fn child_of(self, parent: PopupId) -> Self {
+        assert!(
+            parent < self.entry.id,
+            "a popup stands on one opened before it"
+        );
         self.entry.parent.set(Some(parent));
         self
     }
@@ -330,7 +338,7 @@ impl Popups {
         let open = self.open.borrow();
         let mut standing = vec![id];
         let mut children = Vec::new();
-        // A popup opens after the one it stands on.
+        // They stand in the order they were opened in, a popup after the one it stands on.
         for entry in open.iter() {
             if entry.parent.get().is_some_and(|on| standing.contains(&on)) {
                 standing.push(entry.id);
@@ -483,11 +491,8 @@ impl Shared {
             let wanted = place.wanted(size, first, output.get());
             page.size = WindowExtent::try_new(wanted).unwrap_or(page.size);
         }
-        if let Some(at) = page.at {
-            page.anchor = page
-                .anchor
-                .translate((corner - at) + (Point::ZERO - parent));
-        }
+        let moved = page.at.map_or(Vec2::ZERO, |at| corner - at);
+        page.anchor = page.anchor.translate(moved + (Point::ZERO - parent));
         // Where the window system places the popup, the place it chose is no part of the request.
         page.at = matches!(state.popup_area, PopupArea::Screen(_)).then_some(corner);
         if entry.followed.borrow().as_ref() == Some(&page) {

@@ -61,7 +61,7 @@ use flui_widgets::{
     SingleActivator,
 };
 
-use crate::a11y::{A11yNode, A11yTree, Action, ActionData, ActionRequest, Role, TreeId};
+use crate::a11y::{A11yNode, A11yTree, Action, ActionData, ActionRequest, NodeId, Role, TreeId};
 use crate::replay::{MouseScript, PointerScript, TouchScript, VirtualScript};
 use crate::widgets::{LaidOut, lay_out};
 
@@ -610,8 +610,7 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
             let path = format!("its menu, opened by {name}, item chosen by assistive technology");
             if let Some(outcome) = self.path(label, &path, |run, mounted| {
                 run.open_menu(mounted, label, opener)?;
-                let label = open_submenus(mounted, label)?;
-                let target = menu_item(mounted, label)?;
+                let target = open_submenus(mounted, label)?;
                 mounted
                     .laid
                     .invoke_semantics_action(request(Action::Click, target, None))
@@ -626,12 +625,10 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
                 format!("its menu, opened by a secondary press, item pressed with {device:?}");
             if let Some(outcome) = self.path(label, &path, |run, mounted| {
                 run.open_menu(mounted, label, &Opener::SecondaryClick(device))?;
-                let label = open_submenus(mounted, label)?;
+                let target = open_submenus(mounted, label)?;
                 let center = {
                     let tree = tree(mounted)?;
-                    let node = tree
-                        .nodes()
-                        .find(|node| is_menu_item(node.role()) && node.label() == Some(label))?;
+                    let node = tree.nodes().find(|node| node.id() == target)?;
                     center_of(tree.window_bounds(&node)?)
                 };
                 mounted.laid.replay(&device.tap(center));
@@ -916,40 +913,42 @@ fn buttons<M>(mounted: &Mounted<M>) -> Vec<String> {
     })
 }
 
-fn menu_item<M>(mounted: &Mounted<M>, label: &str) -> Option<crate::a11y::NodeId> {
-    let tree = tree(mounted)?;
-    tree.nodes()
-        .find(|node| {
-            is_menu_item(node.role())
-                && node.label() == Some(label)
-                && node.supports_action(Action::Click)
-        })
-        .map(|node| node.id())
-}
-
 /// Open the submenus on the way to the command named `name` from the open menu,
-/// as assistive technology does, and answer the label it has in the last one:
-/// "Export, CSV" is "CSV" in the submenu "Export".
-fn open_submenus<'a, M>(mounted: &mut Mounted<M>, name: &'a str) -> Option<&'a str> {
+/// as assistive technology does, and answer its line: "Export, CSV" is "CSV" in
+/// the submenu "Export". Each part of the name is looked for in the menu the
+/// one before it opened, since the menus over it may have a line of that name.
+fn open_submenus<M>(mounted: &mut Mounted<M>, name: &str) -> Option<NodeId> {
     let mut label = name;
-    while menu_item(mounted, label).is_none() {
-        let (submenu, rest) = {
+    let mut behind: Vec<NodeId> = Vec::new();
+    loop {
+        let submenu = {
             let tree = tree(mounted)?;
-            tree.nodes().find_map(|node| {
+            let lines = || {
+                let lines = tree.nodes().filter(|node| is_menu_item(node.role()));
+                lines.filter(|node| !behind.contains(&node.id()))
+            };
+            let named = |node: &A11yNode<'_>| {
+                node.label() == Some(label) && node.supports_action(Action::Click)
+            };
+            if let Some(line) = lines().find(named) {
+                return Some(line.id());
+            }
+            let (submenu, rest) = lines().find_map(|node| {
                 let is_closed = node.raw().is_expanded() == Some(false);
-                let opens = is_closed && node.role() == Role::MenuItem;
                 let rest = label.strip_prefix(node.label()?)?.strip_prefix(", ")?;
-                opens.then(|| (node.id(), rest))
-            })?
+                is_closed.then(|| (node.id(), rest))
+            })?;
+            label = rest;
+            let passed: Vec<NodeId> = lines().map(|node| node.id()).collect();
+            behind.extend(passed);
+            submenu
         };
         (mounted.laid)
             .invoke_semantics_action(request(Action::Click, submenu, None))
             .ok()?;
         mounted.laid.pump_for(Duration::from_millis(16));
         mounted.laid.pump();
-        label = rest;
     }
-    Some(label)
 }
 
 fn center_of(rect: crate::a11y::A11yRect) -> Offset<f64> {

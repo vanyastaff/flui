@@ -222,7 +222,12 @@ impl Submenus {
         opener.schedule();
         match entered {
             // Its lines take the focus once they are built.
-            Some(panel) => self.after_frame(move |_: &Self| panel.enter()),
+            Some(panel) => self.after_frame(move |submenus: &Self| {
+                let stands = (submenus.open.borrow().iter()).any(|level| level.key == key);
+                if stands {
+                    panel.enter();
+                }
+            }),
             None => {
                 let _ = opener.node.request_focus();
             }

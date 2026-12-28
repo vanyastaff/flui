@@ -220,7 +220,6 @@ impl OnPopup {
             Some(parent) => popup.child_of(parent),
             None => popup,
         };
-        anchor.popup.0.id.set(Some(popup.id()));
         let known = Rc::downgrade(&area);
         // A window off the screen is asked for nothing, so the page asks for a
         // frame as the window comes back.
@@ -239,6 +238,8 @@ impl OnPopup {
                 }
             })
             .ok()?;
+        // Named to its submenus only now that the page does stand on it.
+        anchor.popup.0.id.set(Some(popup.id()));
         Some(Self {
             popup: Rc::new(popup),
             area,
