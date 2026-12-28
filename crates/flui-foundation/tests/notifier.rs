@@ -1238,3 +1238,15 @@ fn a_joined_subscription_owns_both_registrations() {
         "the other half was withdrawn after the failure"
     );
 }
+
+/// A clone is the same notifier; another is not, listened to or not.
+#[test]
+fn a_notifier_is_the_same_as_itself_and_its_clones() {
+    let [one, other] = std::array::from_fn(|_| ChangeNotifier::new());
+    assert!(one.is_same(&one) && !one.is_same(&other));
+    let clone = one.clone();
+    assert!(one.is_same(&clone) && clone.is_same(&one));
+    assert!(!clone.is_same(&other) && !other.is_same(&clone));
+    let another = other.clone();
+    assert!(!clone.is_same(&another) && another.is_same(&other));
+}

@@ -7,8 +7,6 @@ use flui_rendering::{
     traits::{PaintEffects, PaintOpacity},
 };
 
-use crate::opacity_sample::OpacitySample;
-
 /// A render object that paints its child at an alpha.
 ///
 /// The opacity ranges from 0.0 (fully transparent) to 1.0 (fully opaque). It changes neither the
@@ -48,7 +46,8 @@ impl Fade {
 
     /// Whether the child is painted into an opacity layer.
     fn is_layered(self) -> bool {
-        OpacitySample::is_layered(self.opacity)
+        let composite = self.opacity.composite();
+        !composite.is_identity() && !composite.is_hidden()
     }
 
     fn includes_semantics(self) -> bool {
