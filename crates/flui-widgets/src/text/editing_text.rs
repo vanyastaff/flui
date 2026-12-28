@@ -61,7 +61,11 @@ static NEXT_PLACEHOLDER: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
 /// # Ok::<(), flui_widgets::InsertPlaceholderError>(())
 /// ```
 pub trait PlaceholderContent: Any {
-    /// The child that stands at `placeholder`.
+    /// The child that stands at `placeholder` in a field that shows it.
+    ///
+    /// It is asked for each time the field builds, with the controller free: what it edits there is
+    /// an edit of the application's. The child is kept under the placeholder's id, so its state is
+    /// its view's own and outlives the edits around it; an obscured field asks for none.
     fn build(&self, placeholder: PlaceholderHandle) -> BoxedView;
 }
 

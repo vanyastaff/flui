@@ -1677,12 +1677,16 @@ application's content lives in the value and in the steps of the history that ca
 nothing of the application's is keyed by the id. Its `Drop` is application code: what a write lets go
 of is kept in `Orphans` and dropped once no borrow of the controller or of the store is held.
 
-**Limit:** the field draws a placeholder as the font draws a U+FFFC and builds no child from its
-content (ADR-0452 §11, `docs/gaps.md`).
+**What a mounted field shows:** `build_field_view` (`text/editable_text/field_view.rs`) reads all it
+needs of the controller first, then asks each placeholder's content for its child with no borrow
+held, since `build` is application code and may edit the controller, which builds the field again.
+The child is keyed by the placeholder's id, is a node under the field's, and joins no selection area.
+An obscured field shows its mask, a text with no placeholder, and asks no content. A chip's own tap
+waits for the field's double tap to be ruled out, as any tap under a double tap does.
 
 **Tests:** `text/editing_text/tests.rs` holds the rule, the allocations and the equality of the value
 alone; `tests/editing_value.rs` each writer of a mounted field, the life of a content and what the
-clipboard gets.
+clipboard gets; `tests/field_chips.rs` what a field shows for them.
 
 **Rejected:** one id per U+FFFC of the text, a table of contents the application keys by id, and a
 `replace` that removes every placeholder of its range (ADR-0452, options 7, 18 and 11).

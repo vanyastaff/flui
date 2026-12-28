@@ -15,6 +15,9 @@
 //! move. Either way layout scrolls by the least that shows a caret that moved,
 //! and every query answers in the box's own coordinates, less the scroll.
 //!
+//! A child stands at each placeholder of the text (ADR-0452 §5): laid out with the lines, scrolled
+//! and clipped with them, and one position to the caret, the selection and a deletion.
+//!
 //! The *gesture* policy that produces a selection (tap, shift-click, drag)
 //! lives above this object, and so does a caret hidden while an input method
 //! composes: the owning widget suppresses this object's ordinary `show_caret`

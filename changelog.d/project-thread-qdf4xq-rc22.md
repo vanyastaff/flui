@@ -7,10 +7,18 @@
   placeholder out. A placeholder stays through an edit, a composition or a whole new text that hands its character
   back, an undo brings a deleted one back with its id and content, and copied text leaves placeholders out
   ([ADR-0452](/docs/adr/ADR-0452-a-paragraph-lays-out-the-boxes-its-spans-embed-and-an-editing-value-holds-its-placeholders.md)).
-  A field draws a placeholder as the font draws U+FFFC: the children the contents build are not shown yet.
+- **`flui-widgets`**: a text field shows a widget at each placeholder of its value, built by
+  `PlaceholderContent::build` with a `PlaceholderHandle` that takes the placeholder out. The widget keeps its state
+  through the edits around it, is read by assistive technology as a node under the field's, and scrolls with the
+  text. An obscured field masks it and builds none.
+- **`flui-objects`**: `RenderEditable` takes children: `set_text` and `with_placeholders` name the byte offsets they
+  stand at.
+- **`flui-painting`**: `LongTextPainter::placeholders` and `placeholder_rects`.
 - **`flui-widgets`**: `EditingText`, the value itself, which `replace` and `insert_placeholder` change.
 
 ### Changed
 
 - **`flui-widgets`**: a value set by assistive technology is one step of a field's undo history, and keeps the steps
   before it. It began a new history.
+- **`flui-objects`**: `RenderEditable::set_text` takes the offsets of the text's placeholders between the text and its
+  style; a text without any passes `&[]`.

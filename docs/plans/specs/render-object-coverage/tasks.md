@@ -95,7 +95,7 @@
 | RC19 | ADR: a paragraph lays out the boxes its spans embed, and an editing value holds its placeholders | R13, R14 | `docs/adr`, `docs/gaps.md` | none | with RC20 | done; ADR-0452 accepted |
 | RC20 | Span children are `InlineSpan`s; a measured placeholder is tied to its child by its ordinal and shapes as an inline box | R13 | `flui-painting` and moved call sites | RC19 | yes | done |
 | RC21 | `RenderParagraph` inline children, the span builder, `Text::rich` and `RichText` | R13 | `flui-objects`, `flui-view`, `flui-widgets`, `flui-semantics`, `flui-rendering` | RC20, RC43 | yes | done |
-| RC22 | `RenderEditable` inline children; the editing value holds its placeholders with their ids and contents and is edited by range in the controller and the input session; the field builds its spans and children from it; the obscured field | R14 | `flui-objects`, `flui-widgets` | RC21 | | in progress: the value (ADR-0452 §9, §10) is built |
+| RC22 | `RenderEditable` inline children; the editing value holds its placeholders with their ids and contents and is edited by range in the controller and the input session; the field builds its spans and children from it; the obscured field | R14 | `flui-objects`, `flui-widgets` | RC21 | | yes | done |
 | RC23 | ADR: lazy children are requested by a typed key | R16 | `docs/adr`, `docs/gaps.md` | none | with RC24 | done; ADR-0453 accepted |
 | RC24 | The request strategy, its element, retain set and pinned set take a key type | R16 | `flui-rendering`, `flui-view`, `flui-objects`, `flui-widgets`, `flui-testing`, `flui-foundation` | RC23 | yes | done |
 | RC25 | `RenderTwoAxisViewport`, the uniform-cell layout, `TwoAxisScrollView`, one contact on two owners | R16 | `flui-objects`, `flui-view`, `flui-widgets` | RC24, RC43, RC45 | | not started |
@@ -770,23 +770,17 @@ cannot print without `rust-src`.
 
 ### RC22
 
-Built: ADR-0452 §9 and §10, the rules of §11 for copy, cut and the primary selection, and the
-value set by assistive technology of §6. `EditingText` and its handle `EditingSnapshot` are in
-`crates/flui-widgets/src/text/editing_text.rs`, what one lock wrote in
-`text/text_store/replaced.rs`. Tests, by the names of ADR-0452's "Confirmation":
+Built: ADR-0452 §5 for `RenderEditable`, the field's part of §6, and §9 to §11, which is all of
+ADR-0452. `EditingText` and its handle `EditingSnapshot` are in
+`crates/flui-widgets/src/text/editing_text.rs`, what one lock wrote in `text/text_store/replaced.rs`,
+and what a paragraph and a field share of their children in
+`crates/flui-objects/src/text/inline_children.rs`. Tests, by the names of ADR-0452's "Confirmation":
 
-- beside the type and the store: `text/editing_text/tests.rs` and `text_store/replaced.rs`;
-- through the controller and a mounted field: `crates/flui-widgets/tests/editing_value.rs`.
+- the render object: `crates/flui-objects/tests/harness/editable_inline_children.rs` and the shared
+  row of `harness/shown.rs`;
+- beside the value's type and the store: `text/editing_text/tests.rs` and `text_store/replaced.rs`;
+- through the controller and the store of a mounted field: `crates/flui-widgets/tests/editing_value.rs`;
+- what a mounted field shows: `crates/flui-widgets/tests/field_chips.rs`.
 
-Not built, in `docs/gaps.md`: §5 for `RenderEditable`, the chip's node of §6, and §11's children.
-The field shows each placeholder as the U+FFFC its font draws and calls no
-`PlaceholderContent::build`. The tests that wait for it are R14's harness rows,
-`a_field_builds_one_inline_child_per_placeholder_in_its_value`,
-`a_chip_removes_itself_through_its_handle`, `a_chip_with_a_remove_button_does_not_keep_its_controller`,
-`a_chip_set_into_another_field_removes_itself_from_that_field`,
-`deleting_the_first_of_two_chips_keeps_the_seconds_state`,
-`a_chip_in_a_field_is_a_node_under_the_fields_node`,
-`an_obscured_field_masks_a_placeholder_and_builds_no_child`, the child's state in
-`undoing_a_deleted_chip_restores_its_id` and the `build` row of
-`a_placeholders_content_runs_with_the_controller_released`. The gallery story and the rows owed on
-devices come with it.
+The gallery's EditableText page has the story. Owed on devices: the rows "A field with widgets in its
+text" and "Widgets among the words of a text or a field" of `docs/platform-parity.md`.

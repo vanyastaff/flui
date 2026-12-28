@@ -1,6 +1,6 @@
 # ADR-0452: A paragraph lays out the boxes its spans embed, and an editing value holds its placeholders
 
-- **Status:** Accepted (2026-12-25)
+- **Status:** Implemented (2026-12-28)
 - **Date:** 2026-12-25
 - **Supersedes:** [ADR-0223](ADR-0223-authored-semantics-regions.md) for two clauses only,
   "`RenderBox` and `RenderSliver` expose before-child and after-child contributions" and the
@@ -58,6 +58,10 @@
   commits its state before it runs code it does not own, a destructor included),
   [ADR-0409](ADR-0409-every-catalog-widget-has-a-gallery-page-held-by-the-gallerys-own-test.md) (every catalog export is shown
   or classified)
+- **Revised:** 2026-12-28: a child of the editable keeps its place in the text as its offset, and
+  its readers take the scroll off (§5, step 4); the field hands its text with the placeholders'
+  offsets and builds no spans, and what a chip's child keeps through an undo is stated by frame
+  (§11)
 - **Sources:** `flutter/flutter@fd84ba6d` (3.50.4; `paragraph.dart`, `editable.dart`, `text.dart`,
   `text_painter.dart`, `widget_span.dart` and `editable_text.dart` are under
   `packages/flutter/lib/src/` in `rendering/`, `painting/` and `widgets/`),
@@ -661,10 +665,11 @@ layout:
    Its height is unbounded.
 2. Its baseline is read only when its placeholder aligns by `Baseline`.
 3. The text is laid out with those dimensions (§4).
-4. Each child whose ordinal has a rectangle is placed at it. The editable subtracts its scroll
-   offset, along the line in a field of one line and down the lines in a field of many
-   (`scroll`, `editable.rs:806`), which this same pass has settled by then: `scroll_x` is
-   written in `perform_layout` and nowhere else (`editable.rs:997` to `:1001`).
+4. Each child whose ordinal has a rectangle is placed at it. A child of the editable is so placed
+   in the text and not in the box, and what reads the place takes the field's scroll off it: paint,
+   the hit test and `apply_paint_transform`. A field of many lines is scrolled between two layouts
+   by the position a scrollable shares with it (ADR-0485), which paints it again and lays nothing
+   out, so an offset less the scroll of the last layout would leave the child behind its line.
 
 A child whose placeholder has no rectangle is laid out and absent: not painted, not hit, not
 published. There is no nullable offset in parent data and no loop that stops at the first child
@@ -709,7 +714,7 @@ It keeps which children are shown and no rectangle: a child's place is its paren
 the same pass writes. It is under the module's contract: one writer, `perform_layout`, on every
 exit; no answer from a stand-in size (`shown.rs:27`); readers that delegate. Paint, hit
 testing and `visits_child_for_semantics` (ADR-0224) read `shows`. The transform to a child is its
-parent data's offset, as for the other shown records, and `apply_paint_transform` answers no
+parent data's offset, less the scroll in an editable, and `apply_paint_transform` answers no
 absence: what a hidden child holds there is no place, so a reader of one asks first whether the
 child is shown (`PipelineOwner::presents_to_semantics`, §6).
 `InlineParts` joins `RECORD_TYPES` (`crates/flui-objects/tests/harness/shown.rs:3791`), so
@@ -746,10 +751,11 @@ What both forms decide alike:
   block that holds the child where the field has many lines (§4). Whether the relayout goes
   further up is the ordinary rule of the object's own constraints.
 - **A field's text and its placeholders.** The editable is given its text and the byte offset
-  of each placeholder in it, in one call, and builds what its painter takes: a span tree of
-  one style for a field of one line, where `FieldText::new` builds one span today
-  (`field_text.rs:42`), and the text with its offsets for a field of many (§4). A field so has
-  one path for each kind of line, with a placeholder or without.
+  of each placeholder in it, in one call (`RenderEditable::set_text`), and builds what its painter
+  takes: a span tree of one style for a field of one line, and the text with its offsets for a field
+  of many (§4). A field so has one path for each kind of line, with a placeholder or without.
+  Offsets that are out of order, or of which one is at no U+FFFC, place none, and the count of the
+  children refuses the layout.
 
 ### §6 Children are read where they stand
 
@@ -1591,12 +1597,14 @@ platform's own text model gives an embedded object: TSF's `TS_CHAR_EMBEDDED` is 
 
 ### §11 The field builds its spans and its children from the value
 
-The field takes `value()`, then walks its `segments`: a text segment becomes a span, and
-for a placeholder it asks the placeholder's content for its child (`PlaceholderContent::build`),
-with a handle over its own controller (§9), and keys the child by the id, so a chip keeps its
-state when another is deleted before it and
-when an undo puts it back. `EditableText` gains no method for it: a field that is handed a
-value with placeholders shows them, in every catalog that wraps the field.
+The field takes `value()` and hands the render object its text with the offsets of its
+placeholders; the text has one style, so there are no spans to build. For each placeholder it asks
+the placeholder's content for its child (`PlaceholderContent::build`),
+with a handle over its own controller (§9), and keys the child by the id. A chip so keeps its
+state when another is deleted before it or inserted before it, and when an undo puts it back before
+the frame that would have unmounted it. One put back later is a new child of the same content: what
+has to outlive the child is the content's. `EditableText` gains no method for it: a field that is
+handed a value with placeholders shows them, in every catalog that wraps the field.
 
 - The application supplies no second text and no second list, so a span tree whose text
   differs from the value cannot be made, and a placeholder with no child to show cannot be.
@@ -1609,6 +1617,10 @@ value with placeholders shows them, in every catalog that wraps the field.
   field shown plain.
 - The caret stands before or after a placeholder and never inside it; beside one it takes the
   line's height, and it can stand after one that ends the text. Backspace removes one whole.
+- A press on a chip is a press on the field too: the caret goes to the side of the chip it is
+  nearer to. The field waits for the second tap of a double tap, which selects a word, so a tap a
+  chip's own button takes is delivered once that wait is over (`GestureDetector` around
+  `Listener`, `editable_text/pointer.rs`), and a screen reader's press at once.
 - **Copy** writes `selected_text()`, which holds no placeholder's character (§10). A selection
   that holds only placeholders has no text to write, and a copy of it is not performed, as a
   copy of an empty selection is not on `main` (`clipboard.rs:114`).
@@ -1987,8 +1999,11 @@ Each change carries its `changelog.d` fragment (§8).
   `harness_editable_offsets_agree_beside_a_multi_unit_character`,
   `harness_editable_moves_and_clips_an_inline_child_with_its_scroll` (paint, hit test and the
   semantics clip of a child scrolled out, along the line and down the lines),
-  `harness_editable_places_an_inline_child_in_a_field_of_many_lines` and
-  `harness_editable_bounds_an_expanding_child_by_the_fields_width`.
+  `harness_editable_places_an_inline_child_in_a_field_of_many_lines`,
+  `harness_editable_bounds_an_expanding_child_by_the_fields_width`,
+  `harness_editable_measures_itself_with_its_inline_children`,
+  `harness_editable_refuses_children_that_differ_from_its_placeholders` and
+  `harness_editable_shows_no_child_whose_layout_failed`.
 - **§6**, in `flui-rendering`'s tests: `regions_among_children_are_read_between_them` (a
   region before a child that is not visited; entries out of slot order; a slot past the last
   child; a host whose paint is poisoned and a host that excludes its subtree, each of which
@@ -2048,8 +2063,8 @@ Each change carries its `changelog.d` fragment (§8).
   `a_text_two_chips_deep_is_selected_in_its_place`,
   `the_keys_step_between_two_texts_in_one_chip`,
   `a_text_in_a_fields_chip_joins_no_selection_area` (a field with a chip between two texts of
-  an area: the copy holds the two texts, and a pointer over the chip starts no selection of
-  the area); in `flui-semantics`' tests,
+  an area: the copy holds the two texts, and a pointer over the chip selects nothing of it); in
+  `flui-semantics`' tests,
   `a_document_lists_a_text_nested_in_a_text_after_it`; and
   `a_chip_in_a_field_is_a_node_under_the_fields_node` and
   `a_value_set_by_assistive_technology_removes_only_the_chips_it_leaves_out` (the old value
@@ -2115,9 +2130,10 @@ Each change carries its `changelog.d` fragment (§8).
   `an_id_only_change_reaches_on_changed_and_not_the_platform` (the store's observer hears no
   `text_changed`, and the next report diffs against the new document),
   `composing_beside_a_chip_keeps_the_chip` (a composition started, updated and committed
-  through the input session), `deleting_the_first_of_two_chips_keeps_the_seconds_state`,
+  through the input session), `deleting_the_first_of_two_chips_keeps_the_seconds_state` (the
+  first comes back from an undo in a later frame with a new state),
   `undoing_a_deleted_chip_restores_its_id` (a backspace, a cut and a typed replacement, each
-  undone and redone; the child's state is the one it had),
+  undone and redone, the content with the id),
   `a_deleted_chip_is_a_step_of_its_own` (each undo brings back one of the chips deleted one
   after another),
   `a_set_text_begins_a_new_history_and_its_chips_do_not_return` (`set_text` and `set_value`
@@ -2129,10 +2145,16 @@ Each change carries its `changelog.d` fragment (§8).
   `a_cut_removes_the_chips_of_its_selection` (text and chips; chips alone, which writes
   nothing; a chip swapped for another while the clipboard's answer is awaited, which deletes
   nothing), `a_selection_of_chips_alone_claims_no_primary_selection`,
-  `a_placeholders_content_runs_with_the_controller_released` (a `build` that edits the
-  controller; a content whose `Drop` edits it, dropped by `set_value`, by a step that leaves
+  `a_placeholders_content_runs_with_the_controller_released` (a content whose `Drop` edits the
+  controller, dropped by `set_value`, by a step that leaves
   the history and by a session's write-back; a `Drop` that panics, after which the value is
-  the new one and the next edit works) and
+  the new one and the next edit works),
+  `a_content_that_edits_the_controller_as_it_builds_shows_the_edit`,
+  `a_content_whose_build_panics_leaves_the_value_and_the_next_build`,
+  `a_chip_removed_while_the_field_is_in_use_leaves_the_field_at_work` (under a drag across it, under
+  a press on its own button and under a composition beside it),
+  `a_break_an_input_method_writes_beside_a_chip_leaves_the_chip` (in a field of one line, which
+  drops the break, and of many) and
   `an_obscured_field_masks_a_placeholder_and_builds_no_child`. The scenario
   `perf_scaling_a_key_in_a_long_field_costs_what_it_does_in_a_short_one` keeps its baselines.
   Beside the store, `the_writes_of_one_lock_that_touch_are_one_replace` (the writes of a

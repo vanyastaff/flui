@@ -168,6 +168,25 @@ clips the text, so `set_overflow` asks for semantics again when there are any
 
 **Tests:** `harness/inline_children.rs`, and in `flui-widgets` `inline_content.rs`.
 
+### A field shows a child at each of its placeholders and scrolls it with the text
+
+`RenderEditable` is given its text with the byte offset of each placeholder's U+FFFC in it
+(`set_text`), and the n-th child stands at the n-th (ADR-0452 §5). It measures, places and records its
+children by the functions a paragraph does (`text/inline_children.rs`, `InlineParts`), each aligned to
+the baseline of the words, and no wider than its lines or, on the one line that does not break, than
+the field. A caret, a selection and a deletion count a child as the one character it stands for.
+
+A child's offset is its place in the laid-out text. The position of a field of many lines is moved
+between two layouts by the scrollable that shares it, which repaints and lays nothing out, so paint,
+the hit test and `apply_paint_transform` take the scroll off when they read the place. The field
+answers its own box as the clip of each child, so one scrolled out of it is neither hit nor read. The
+highlight of a selected child is painted over it, as in a paragraph.
+
+Offsets that name no placeholder's character place no child, and the layout then fails by the count.
+
+**Tests:** `harness/editable_inline_children.rs`, the shared row of `harness/shown.rs`, and in
+`flui-widgets` `field_chips.rs`.
+
 ### A paragraph's links are parts of its hit and nodes of their own
 
 A paragraph keeps its links and its selection in one `Interaction`, made by the first setter
