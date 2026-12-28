@@ -338,6 +338,21 @@ fn a_composition_the_presentation_commits_for_the_platform_is_counted() {
     }
 }
 
+/// A platform that puts the end of its composition off holds the store it was served until then. What a close
+/// commits in its stead is counted, also where the field gave the input up meanwhile.
+#[test]
+fn a_composition_the_platform_had_put_off_is_counted_as_the_window_closes() {
+    let (written, platform, owner, store) = composed(Ok(CompositionEnd::Deferred));
+    let _owed = platform.focused.borrow().clone();
+    let _next = owner
+        .handle()
+        .attach(TextInputClient::new(InMemoryTextStore::new("")))
+        .expect("the owner is open");
+    assert_eq!(written.so_far(), 0, "the platform still owes it");
+    owner.close();
+    assert_eq!((store.composition(), written.so_far()), (None, 2));
+}
+
 /// The presentation finds nothing to commit of a composition the application ended before it.
 #[test]
 fn a_composition_the_application_ended_is_not_counted_as_the_presentation_completes_it() {

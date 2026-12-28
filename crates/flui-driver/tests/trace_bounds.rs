@@ -650,11 +650,12 @@ mod scripted {
             let input = std::fs::read_to_string(dir.join("input.jsonl")).expect("it reads");
             input.lines().count() - 1
         };
-        let until = Instant::now() + Duration::from_secs(20);
+        // Each count reads the file the trace writes: seldom, so that the looks are what takes the time.
+        let until = Instant::now() + Duration::from_secs(90);
         while taken() < BURST {
             assert!(Instant::now() < until, "{} rows taken by looks", taken());
             assert!(driver.is_connected());
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(100));
         }
         driver.windows().expect("as many again before an answer");
         let summary = driver.finish_trace(&mut Report::new()).expect("finished");

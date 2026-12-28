@@ -22,7 +22,7 @@ use flui_platform::{ImeEvent, PlatformTextInput, Unsupported, UnsupportedReason}
 type Log = Rc<RefCell<Vec<&'static str>>>;
 
 /// A host that logs every call, answers completions as told, and can run a
-/// callback inside its first focus call, as a text service reaching
+/// callback inside its first focus call or completion, as a text service reaching
 /// application code does.
 struct Host {
     log: Log,
@@ -33,6 +33,7 @@ struct Host {
     nested: Cell<bool>,
     answer: Cell<Result<CompositionEnd, TextStoreHostError>>,
     inside_focus: RefCell<Option<Box<dyn FnOnce()>>>,
+    inside_complete: RefCell<Option<Box<dyn FnOnce()>>>,
     /// Whether it commits in place what a field still composes as it stops serving it, as the hosts do that keep a
     /// copy of the text.
     commits_as_it_leaves: Cell<bool>,
@@ -53,6 +54,7 @@ impl Host {
             nested: Cell::new(false),
             answer: Cell::new(Ok(CompositionEnd::Committed)),
             inside_focus: RefCell::new(None),
+            inside_complete: RefCell::new(None),
             commits_as_it_leaves: Cell::new(false),
             commits_by_grant: Cell::new(false),
             panics: RefCell::new(Vec::new()),
@@ -137,6 +139,10 @@ impl TextStoreHost for Host {
             return Err(TextStoreHostError::NotFocused);
         }
         self.completed.borrow_mut().push(Rc::clone(store));
+        let inside = self.inside_complete.borrow_mut().take();
+        if let Some(inside) = inside {
+            inside();
+        }
         self.panic_if_told("complete");
         if self.commits_by_grant.get() {
             let committed = commit_composition_in_place(&**store, |refused| panic!("{refused}"));
@@ -585,6 +591,136 @@ fn a_close_does_not_wait_for_a_host_that_puts_a_completion_off() {
     assert_eq!(left.composition(), None);
 }
 
+/// The host puts the end of a composition off, and the window closes before the platform's call returns: the close
+/// commits it, now or, where a grant runs on the store, right behind that grant. A store gone by then is passed over.
+fn a_completion_put_off_before_a_close_is_committed_by_it() {
+    let (owner, host, log) = pull_owner();
+    host.answer.set(Ok(CompositionEnd::Deferred));
+    let gone = focused(&owner);
+    owner.complete_composition();
+    let left = focused(&owner);
+    host.completed.borrow_mut().clear();
+    let held = Rc::downgrade(&gone);
+    drop(gone);
+    assert!(held.upgrade().is_none(), "nobody holds the first field");
+    owner.complete_composition();
+    owner.complete_composition();
+    assert!(left.composition().is_some(), "the host still owes it");
+    let closing = Rc::clone(&owner);
+    let read = Rc::downgrade(&left);
+    let grant = LockGrant::read(move |_| {
+        closing.close();
+        let left = read.upgrade().expect("the test keeps the store");
+        assert!(left.composition().is_some(), "a grant is running");
+    });
+    let granted = left.request_lock(grant, LockTiming::Sync);
+    assert_eq!(granted, Ok(LockOutcome::Granted));
+    assert_eq!(left.composition(), None);
+    assert_eq!(calls(&log).last(), Some(&"unfocus"));
+}
+
+/// The owner closes from inside the host's call, which answers after that that it puts the completion off.
+fn a_completion_put_off_as_the_owner_closes_is_committed() {
+    let (owner, host, _log) = pull_owner();
+    host.answer.set(Ok(CompositionEnd::Deferred));
+    let left = focused(&owner);
+    let closing = Rc::clone(&owner);
+    *host.inside_complete.borrow_mut() = Some(Box::new(move || closing.close()));
+    owner.complete_composition();
+    assert_eq!(left.composition(), None);
+}
+
+/// Application code that fails takes no word put off with it, be it a grant ahead in the same store or the completion of
+/// another field, asked for later.
+fn a_failure_at_a_close_takes_no_word_the_host_had_put_off() {
+    let fails_ahead = |owner: &TextInputOwner, _: &Host, left: &InMemoryTextStore| {
+        owner.set_transaction_open(true);
+        failing_grant(left, "ahead");
+    };
+    let fails_after = |owner: &Rc<TextInputOwner>, host: &Host| {
+        let _next = focused(owner);
+        owner.set_transaction_open(true);
+        owner.complete_composition();
+        host.panics.borrow_mut().push("complete");
+    };
+    for ahead in [true, false] {
+        let (owner, host, _log) = pull_owner();
+        host.answer.set(Ok(CompositionEnd::Deferred));
+        let left = focused(&owner);
+        owner.complete_composition();
+        if ahead {
+            fails_ahead(&owner, &host, &left);
+        } else {
+            fails_after(&owner, &host);
+        }
+        expect_panic(if ahead { "ahead" } else { "complete" }, || owner.close());
+        assert_eq!(left.composition(), None, "the grant ahead: {ahead}");
+    }
+}
+
+/// The completion is put off from inside a grant that fails, with another that fails behind it: the close runs what
+/// the store owes, and then commits.
+fn a_word_put_off_inside_a_grant_that_fails_is_committed_by_the_close() {
+    let (owner, host, _log) = pull_owner();
+    host.answer.set(Ok(CompositionEnd::Deferred));
+    let left = focused(&owner);
+    let (asks, inside) = (Rc::clone(&owner), Rc::downgrade(&left));
+    let grant = LockGrant::read(move |_| {
+        failing_grant(&inside.upgrade().expect("the test keeps it"), "behind");
+        asks.complete_composition();
+        panic!("the grant");
+    });
+    expect_panic("the grant", || {
+        let _ = left.request_lock(grant, LockTiming::Sync);
+    });
+    assert!(left.composition().is_some(), "nobody ended it yet");
+    expect_panic("behind", || owner.close());
+    assert_eq!(left.composition(), None);
+}
+
+/// Anchors pass between the host's answer and the close, one of them from inside a grant on the store, where nobody
+/// can ask it whether it still composes: the word is still owed.
+fn a_word_put_off_is_owed_past_an_anchor() {
+    let (owner, host, _log) = pull_owner();
+    host.answer.set(Ok(CompositionEnd::Deferred));
+    let left = focused(&owner);
+    owner.complete_composition();
+    let _ = owner.run_deferred_grants();
+    let anchor = Rc::clone(&owner);
+    let grant = LockGrant::read(move |_| {
+        let _ = anchor.run_deferred_grants();
+    });
+    let granted = left.request_lock(grant, LockTiming::Sync);
+    assert_eq!(granted, Ok(LockOutcome::Granted));
+    assert!(left.composition().is_some());
+    owner.close();
+    assert_eq!(left.composition(), None);
+}
+
+/// Once the host ended what it had put off, which an anchor finds or a later completion says, the close owes the
+/// field nothing: an edit of the platform that waits in it is dropped, as in any other field.
+fn a_completion_the_host_made_good_is_forgotten() {
+    for at_an_anchor in [true, false] {
+        let (owner, host, _log) = pull_owner();
+        host.answer.set(Ok(CompositionEnd::Deferred));
+        let field = focused(&owner);
+        owner.complete_composition();
+        let ended = commit_composition_in_place(&*field, |refused| panic!("{refused}"));
+        assert!(ended.is_ok(), "the host ends it: {ended:?}");
+        if at_an_anchor {
+            let _ = owner.run_deferred_grants();
+        } else {
+            host.answer.set(Ok(CompositionEnd::Committed));
+            owner.complete_composition();
+        }
+        let ran = Rc::new(Cell::new(false));
+        let runs = Rc::clone(&ran);
+        queue_ahead(&owner, &field, move || runs.set(true));
+        owner.close();
+        assert!(!ran.get(), "at an anchor: {at_an_anchor}");
+    }
+}
+
 /// A field gives the input up from inside a grant of its own, which then fails, and the host commits in place what
 /// the field still composes: that commit waits in the store, and the owner runs it at its next anchor. A field
 /// another one replaces is completed first, and is left composing where the host fails at that.
@@ -965,6 +1101,30 @@ fn the_owner_drives_its_text_store_host() {
         (
             "a close and a completion put off",
             a_close_does_not_wait_for_a_host_that_puts_a_completion_off,
+        ),
+        (
+            "a completion put off before a close",
+            a_completion_put_off_before_a_close_is_committed_by_it,
+        ),
+        (
+            "a completion put off as the owner closes",
+            a_completion_put_off_as_the_owner_closes_is_committed,
+        ),
+        (
+            "a failure beside a completion put off",
+            a_failure_at_a_close_takes_no_word_the_host_had_put_off,
+        ),
+        (
+            "a completion the host made good",
+            a_completion_the_host_made_good_is_forgotten,
+        ),
+        (
+            "a word put off inside a grant that fails",
+            a_word_put_off_inside_a_grant_that_fails_is_committed_by_the_close,
+        ),
+        (
+            "a word put off past an anchor",
+            a_word_put_off_is_owed_past_an_anchor,
         ),
         (
             "a failing host owes no commit",
