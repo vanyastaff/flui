@@ -3,7 +3,7 @@
 use flui_foundation::{PresentationAddress, UiRuntimeId};
 use flui_scheduler::SchedulerPhase;
 
-use super::{DispatchError, OwnerHost, Residence, RuntimeEntry};
+use super::{DeliveryClaim, DispatchError, OwnerHost, Residence, RuntimeEntry};
 use crate::ui_runtime::UiRuntime;
 
 /// Current scheduling state of one published UI runtime.
@@ -23,22 +23,9 @@ pub struct RuntimeStatus {
     /// running, so none of its callbacks (subscribers, close handlers) can
     /// run until the lease returns.
     pub checked_out: bool,
-    /// Whether its trees hold something to destroy
-    /// ([`UiRuntime::has_retired`]); of a leased runtime, whether they did as
-    /// the lease began.
-    pub retired: bool,
 }
 
 impl RuntimeEntry {
-    /// Whether its trees hold something to destroy, or did as its lease began.
-    pub(super) fn retired(&self) -> bool {
-        match &self.residence {
-            Residence::Resident(runtime) => runtime.has_retired(),
-            Residence::CheckedOut { retired } => *retired,
-            Residence::RetiringCheckedOut => false,
-        }
-    }
-
     fn status(&self) -> RuntimeStatus {
         let scheduler = self
             .scheduler
@@ -56,7 +43,6 @@ impl RuntimeEntry {
             frames_enabled: scheduler.frames_enabled(),
             frames_run: scheduler.frames_run(),
             checked_out: !matches!(self.residence, Residence::Resident(_)),
-            retired: self.retired(),
         }
     }
 }
@@ -73,6 +59,17 @@ impl OwnerHost {
             .try_borrow()
             .map(|state| state.active_runtime.is_some())
             .map_err(|_| DispatchError::Busy)
+    }
+
+    /// Whether an operation delivered now runs in that call. One delivered while another runs or
+    /// settles, behind work a turn carried over, or outside a callback of the host is queued.
+    #[must_use]
+    pub fn drives_now(&self) -> bool {
+        self.core.state.try_borrow().is_ok_and(|state| {
+            state.claim == DeliveryClaim::Idle
+                && state.queue.is_empty()
+                && state.callback_remaining != 0
+        })
     }
 
     /// Snapshot runtime identities in installation order. Closed hosts return none.
@@ -131,9 +128,7 @@ impl OwnerHost {
             .map_err(DispatchError::from)?;
         match &state.runtimes[index].residence {
             Residence::Resident(runtime) => Ok(runtime.frame_interval(address.presentation_id)),
-            Residence::CheckedOut { .. } | Residence::RetiringCheckedOut => {
-                Err(DispatchError::Busy)
-            }
+            Residence::CheckedOut | Residence::RetiringCheckedOut => Err(DispatchError::Busy),
         }
     }
 
@@ -212,9 +207,7 @@ impl OwnerHost {
         let index = state.runtime_index(id).map_err(DispatchError::from)?;
         match &state.runtimes[index].residence {
             Residence::Resident(runtime) => Ok(runtime.frame_due_for(at)),
-            Residence::CheckedOut { .. } | Residence::RetiringCheckedOut => {
-                Err(DispatchError::Busy)
-            }
+            Residence::CheckedOut | Residence::RetiringCheckedOut => Err(DispatchError::Busy),
         }
     }
 
@@ -270,8 +263,8 @@ impl OwnerHost {
     /// ([`UiRuntime::has_retired`](crate::ui_runtime::UiRuntime::has_retired)), in installation
     /// order. While there are any, the host gives each a
     /// [`RuntimeOperation::FreeRetired`](super::RuntimeOperation::FreeRetired) in a turn of its
-    /// loop behind the input that waits (ADR-0541 §3). Empty for a closed host; a runtime leased now is left
-    /// out.
+    /// loop behind the input that waits (ADR-0541 §3). Empty for a closed host; a runtime leased
+    /// now is left out.
     ///
     /// # Errors
     /// A pure publication currently holds the registry.

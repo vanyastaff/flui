@@ -165,8 +165,10 @@ impl OwnerHost { pub fn runtimes_to_free(&self) -> Result<Vec<UiRuntimeId>, Disp
   runtime `runtimes_to_free` names, and plans the turn after it: while values wait, the turn deadline of the loop
   (ADR-0343 §1) is one instant right after the last portion, which stands however often the loop asks. An answer
   of "now" would never be due for a loop that reads its clock before it asks, as those of Android and the modal
-  loops of Win32 do. Values of a runtime whose own code runs the loop (a modal loop of the system) wait for that
-  code to return, and the turn is planned 16 ms later instead.
+  loops of Win32 do. A turn that finds another operation under way (the code of a runtime runs the loop, in a
+  modal loop of the system) or work carried over frees nothing and plans the next one 16 ms later, whether or not
+  it sees values waiting: a portion queued there would run ahead of the input behind it, and what a runtime in use
+  holds is not known until its code returns.
   So the loop of each backend orders the portions by the rule it already has for that deadline: Win32 asks
   for it once the message queue is empty, X11, Wayland and Android before they wait and serve it after the events
   they read, AppKit, UIKit and the web through a timer, which runs behind the input that waits. The operation
@@ -237,8 +239,8 @@ The change that builds this writes these tests through the public API:
   paint, and its view's `Drop` after it; a hook whose token the state holds still runs;
 - on a visible window, with a budget of one value, a removal of several takes several freeing turns, and none
   asks for a frame;
-- while values wait the turn deadline of the loop is one instant later than the last turn, the same at every
-  question, and none once they are freed; for a runtime whose own code runs the loop it is a pace later;
+- while a turn of the owner leaves values, the turn deadline of the loop is one instant after it, the same at every
+  question, and none once they are freed; a turn in the middle of another operation plans one a pace later;
 - a removal in a frame that paints nothing, and one by a detach, are freed too;
 - one inline subtree with a `GlobalKey` in its middle is freed with no value destroying more
   than its own;

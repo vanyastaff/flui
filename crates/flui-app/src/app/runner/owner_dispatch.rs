@@ -1088,32 +1088,36 @@ pub(super) fn serve_unseen_runtimes() {
 ///
 /// The turn then plans the next one (`FreeingTurn`), which the loop reads as its turn deadline
 /// (`AppRuntime::turn_deadline`): every loop serves that behind the input that waits.
+///
+/// A turn that finds another operation under way (a runtime's own code runs the loop, in a modal
+/// loop of the system) or work carried over frees nothing: a portion queued there would run
+/// later, before the input that came meanwhile, and one more would be queued by each turn.
 pub(super) fn serve_freeing() {
-    with_owner_callback(|carried| {
+    with_owner_callback(|_| {
         let host = APP_RUNTIME.with(|slot| slot.borrow().installed_host.clone());
+        let logical = host.logical();
         let to_free = || {
-            (host.logical().runtimes_to_free())
+            (logical.runtimes_to_free())
                 .expect("BUG: an owner's turn runs outside pure publication")
         };
+        let owner_thread = std::thread::current().id();
         let mut first = flui_foundation::panic::FirstPanic::new();
-        // Carried work is shortened first; the next turn frees.
-        if !carried {
-            let owner_thread = std::thread::current().id();
-            for id in to_free() {
+        for id in to_free() {
+            if logical.drives_now() {
                 // A runtime a destructor of the one before it retired is refused.
                 let _freed =
                     first.contain(|| RuntimeDispatcher { owner_thread, id }.free_retired());
             }
         }
-        let left = if !to_free().is_empty() {
-            super::LeftToFree::Values
-        } else if a_runtime_is_checked_out(|status| status.retired) {
-            super::LeftToFree::OnTheStack
+        let next = if !logical.drives_now() {
+            super::NextFreeing::Paced
+        } else if to_free().is_empty() {
+            super::NextFreeing::Never
         } else {
-            super::LeftToFree::Nothing
+            super::NextFreeing::BehindInput
         };
         let now = crate::app::runner::run_now();
-        APP_RUNTIME.with(|slot| slot.borrow().freeing_turn.plan(now, left));
+        APP_RUNTIME.with(|slot| slot.borrow().freeing_turn.plan(now, next));
         first.resume();
     });
 }

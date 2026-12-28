@@ -474,43 +474,81 @@ fn background_owner_pump_drains_before_polling_without_a_frame() {
 }
 
 /// A turn of the loop that a runtime's own code runs, in a modal loop of the system, frees
-/// nothing of that runtime: it plans a turn a pace later, and once the code returned each turn
-/// frees a portion and plans the next, at an instant that stands however often the loop asks.
-/// Red-check: count only the runtimes that can be served now, or answer the time of the question.
-fn what_a_runtime_on_the_stack_left_is_freed_once_it_returns() {
+/// nothing and queues nothing, of that runtime or of another: it plans a turn a pace later,
+/// whether or not values are seen to wait. Once the code returned each turn frees a portion and
+/// plans the next, at an instant that stands however often the loop asks.
+/// Red-check: free where the delivery is only queued, and the other runtime's portion runs with
+/// the operation; look only at the runtimes that can be served now, and nothing is planned; answer
+/// the time of the question, and the answers differ.
+fn what_waits_while_a_runtime_is_on_the_stack_is_freed_once_it_returns() {
     let _clear = OwnerHostClearGuard::arm();
-    let ui_runtime = crate::app::ui_runtime::UiRuntime::for_test();
-    ui_runtime
-        .attach_root_widget(&flui_widgets::SizedBox::new(10.0, 10.0))
-        .expect("mount the root");
-    ui_runtime.set_free_budget(flui_runtime::ui_runtime::FreeBudget::Values(
-        std::num::NonZeroUsize::MIN,
-    ));
-    let dispatcher = install_platform_ui_runtime(ui_runtime, &test_window());
-    let run = |run: fn(&crate::app::ui_runtime::UiRuntime)| {
+    let of_a_value_a_turn = || {
+        let ui_runtime = crate::app::ui_runtime::UiRuntime::for_test();
+        ui_runtime.set_free_budget(flui_runtime::ui_runtime::FreeBudget::Values(
+            std::num::NonZeroUsize::MIN,
+        ));
+        ui_runtime
+    };
+    let on_the_stack = install_platform_ui_runtime(of_a_value_a_turn(), &test_window());
+    let other = install_ui_runtime_alongside(of_a_value_a_turn(), &test_window())
+        .expect("a second runtime");
+    let run = |dispatcher, run: fn(&crate::app::ui_runtime::UiRuntime)| {
         let task = RuntimeTask::TestCallback(Box::new(run));
         dispatch_platform_ui_runtime(dispatcher, task).expect("the runtime is there");
     };
     let planned = || APP_RUNTIME.with(|slot| slot.borrow().freeing_turn.next());
+    let waiting = Rc::new(Cell::new(0));
+    let count = || {
+        let waiting = Rc::clone(&waiting);
+        let count = move |ui_runtime: &crate::app::ui_runtime::UiRuntime| {
+            waiting.set(ui_runtime.widgets().retired_count().expect("not borrowed"));
+        };
+        dispatch_platform_ui_runtime(other, RuntimeTask::TestCallback(Box::new(count)))
+            .expect("the runtime is there");
+    };
+    let pace = std::time::Duration::from_millis(16);
 
-    run(|ui_runtime| ui_runtime.widgets().detach_root_widget());
-    assert_eq!(planned(), None);
     let before = web_time::Instant::now();
-    run(|_| super::serve_freeing());
-    let paced = planned().expect("values wait");
-    assert!(paced >= before + std::time::Duration::from_millis(16));
+    run(on_the_stack, |_| super::serve_freeing());
+    assert!(planned().expect("the leased runtime cannot be asked") >= before + pace);
+    super::serve_freeing();
+    assert_eq!(planned(), None, "nothing waited");
+
+    let removes_three_roots = |ui_runtime: &crate::app::ui_runtime::UiRuntime| {
+        for _ in 0..3 {
+            ui_runtime
+                .attach_root_widget(&flui_widgets::SizedBox::new(10.0, 10.0))
+                .expect("mount the root");
+            ui_runtime.widgets().detach_root_widget();
+        }
+    };
+    run(on_the_stack, removes_three_roots);
+    run(other, removes_three_roots);
+    count();
+    let held = waiting.get();
+    assert_eq!(held, 3, "the element of each root");
+    let before = web_time::Instant::now();
+    run(on_the_stack, |_| super::serve_freeing());
+    assert!(planned().expect("values wait") >= before + pace);
+    count();
+    assert_eq!(waiting.get(), held, "none was queued");
 
     let mut turns = 0;
     while planned().is_some() {
         let before = web_time::Instant::now();
         super::serve_freeing();
         let next = planned();
-        assert!(next.is_none_or(|next| next > before && next <= web_time::Instant::now()));
+        assert!(next.is_none_or(|next| next > before && next < web_time::Instant::now() + pace));
         assert_eq!(planned(), next, "the same answer to each question");
         turns += 1;
         assert!(turns < 40);
     }
-    assert!(turns > 1, "a value a turn");
+    assert_eq!(
+        turns, 6,
+        "three elements and three render objects, one a turn"
+    );
+    count();
+    assert_eq!(waiting.get(), 0);
     teardown_platform_ui_runtime();
 }
 
@@ -3287,8 +3325,8 @@ fn owner_dispatch_matrix() {
                 a_runtime_on_the_stack_is_owed_the_owners_turn as fn(),
             ),
             (
-                "what_a_runtime_on_the_stack_left_is_freed_once_it_returns",
-                what_a_runtime_on_the_stack_left_is_freed_once_it_returns as fn(),
+                "what_waits_while_a_runtime_is_on_the_stack_is_freed_once_it_returns",
+                what_waits_while_a_runtime_is_on_the_stack_is_freed_once_it_returns as fn(),
             ),
             #[cfg(not(target_os = "ios"))]
             (

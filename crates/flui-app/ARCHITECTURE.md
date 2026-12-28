@@ -644,8 +644,8 @@ run with nothing borrowed.
   over asks for a turn (`PlacementShared::ask_turn`).
   What left the trees is freed behind the input (ADR-0541 §3): `serve_freeing`
   frees a portion and plans the next turn at one instant after it
-  (`FreeingTurn`), a pace later where a runtime whose own code runs the loop
-  holds the values.
+  (`FreeingTurn`), a pace later where another operation is under way (a modal
+  loop of the system inside a runtime's own code) and nothing can be freed.
   Placement adds nothing to the frame deadline. A change made outside an owner
   turn (a window's report, a close, a display change, a window queued for its
   read) that moves the deadline asks for a turn

@@ -319,7 +319,7 @@ impl OwnerHost {
                 }));
                 match entry.residence {
                     Residence::Resident(_) => retired.push(RetiredRuntime::Entry(entry)),
-                    Residence::CheckedOut { .. } | Residence::RetiringCheckedOut => {
+                    Residence::CheckedOut | Residence::RetiringCheckedOut => {
                         entry.residence = Residence::RetiringCheckedOut;
                         state.runtimes.push(entry);
                     }
@@ -384,9 +384,7 @@ impl RuntimeLease {
             let mut state = core.state.borrow_mut();
             let index = validate(&state)?;
             let entry = &mut state.runtimes[index];
-            let retired = entry.retired();
-            let previous =
-                std::mem::replace(&mut entry.residence, Residence::CheckedOut { retired });
+            let previous = std::mem::replace(&mut entry.residence, Residence::CheckedOut);
             let Residence::Resident(runtime) = previous else {
                 entry.residence = previous;
                 return Err(DispatchError::Busy);
@@ -443,12 +441,7 @@ impl Drop for RuntimeLease {
                 state.active_runtime = None;
             }
             match state.runtimes.iter().position(|entry| entry.id == self.id) {
-                Some(index)
-                    if matches!(
-                        state.runtimes[index].residence,
-                        Residence::CheckedOut { .. }
-                    ) =>
-                {
+                Some(index) if matches!(state.runtimes[index].residence, Residence::CheckedOut) => {
                     state.runtimes[index].residence = Residence::Resident(runtime);
                     None
                 }

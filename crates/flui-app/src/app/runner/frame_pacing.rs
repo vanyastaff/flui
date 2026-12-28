@@ -337,30 +337,31 @@ pub(in crate::app) struct FreeingTurn {
     next: std::cell::Cell<Option<web_time::Instant>>,
 }
 
-/// What a turn of the owner left to destroy.
+/// When the owner frees again after a turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum LeftToFree {
-    Nothing,
-    /// Another turn frees a portion of it.
-    Values,
-    /// Values of a runtime whose own code runs the loop now, which no turn
-    /// reaches before that code returns.
-    OnTheStack,
+pub(in crate::app) enum NextFreeing {
+    /// Nothing waits.
+    Never,
+    /// Values wait: right after this turn, once the input that waits was heard.
+    BehindInput,
+    /// The turn could free nothing, nor see what a runtime in use holds: a
+    /// pace later, so the loop does not spin until it can.
+    Paced,
 }
 
 impl FreeingTurn {
-    /// Plans the turn after one that ended at `now` and left `left`.
+    /// Plans the turn after one that ended at `now`.
     ///
     /// It is later than `now`, since a loop serves no deadline at or before
     /// its last turn, on a clock that stood still during that turn too.
-    pub(in crate::app) fn plan(&self, now: web_time::Instant, left: LeftToFree) {
-        let wait = match left {
-            LeftToFree::Nothing => {
+    pub(in crate::app) fn plan(&self, now: web_time::Instant, next: NextFreeing) {
+        let wait = match next {
+            NextFreeing::Never => {
                 self.next.set(None);
                 return;
             }
-            LeftToFree::Values => std::time::Duration::from_nanos(1),
-            LeftToFree::OnTheStack => BACKGROUND_TURN_PACE,
+            NextFreeing::BehindInput => std::time::Duration::from_nanos(1),
+            NextFreeing::Paced => BACKGROUND_TURN_PACE,
         };
         self.next.set(now.checked_add(wait));
     }
