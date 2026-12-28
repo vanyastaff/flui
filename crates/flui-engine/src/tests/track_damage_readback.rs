@@ -433,8 +433,8 @@ fn inked(writer: &mut SceneWriter<'_>, color: Color, word: bool) -> Arc<Chunk> {
     ))
 }
 
-/// A colour that moves, over a ground and to nothing: each tick is the frame that draws the same ink
-/// in the colour of that time, to the pixel, so taking a track off at its end changes none.
+/// A colour that moves, over a ground and to nothing, in ink that takes no target of its own: each tick
+/// is the frame that draws the same ink in the colour of that time, to the pixel.
 ///
 /// Red-check: read `color_filter()` in place of `color_filter_at` where the dispatcher enters the
 /// layer, and nothing moves; leave the ink its own colour in `try_elide_opacity_segment`, and it

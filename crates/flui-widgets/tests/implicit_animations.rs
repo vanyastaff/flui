@@ -490,6 +490,11 @@ fn assert_refused_container_motion_preserves_the_admitted_run(accepted_slopes: u
                 .width(size)
                 .height(size)
                 .transform(Matrix4::scaling(scale, scale, 1.0))
+                .color(if scale == 3.0 {
+                    Color::RED
+                } else {
+                    Color::BLUE
+                })
                 .duration(RUN)
                 .curve(curve),
         )
@@ -553,6 +558,11 @@ pub(crate) fn container_refused_transform_motion_preserves_the_admitted_matrix()
     assert_refused_container_motion_preserves_the_admitted_run(0);
     // Both numeric segments prepare before matrix progress refuses its slope.
     assert_refused_container_motion_preserves_the_admitted_run(4);
+}
+
+/// The colour is prepared last, after both sizes and the progress of the matrix.
+pub(crate) fn container_refused_colour_motion_preserves_the_admitted_goals() {
+    assert_refused_container_motion_preserves_the_admitted_run(6);
 }
 
 pub(crate) fn an_absent_container_transform_owns_no_frame_registration() {

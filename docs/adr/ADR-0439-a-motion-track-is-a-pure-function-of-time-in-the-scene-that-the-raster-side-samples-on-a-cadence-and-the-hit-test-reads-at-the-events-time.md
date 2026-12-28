@@ -157,7 +157,8 @@ of a colour filter layer is a `ColorTrack`, a `MotionTrack` for each component o
 colour is animated in: `ColorFilterLayer::tint(track)` gives all it draws the colour of the time in place of its own
 (`BlendMode::SrcIn`), so ink recorded once in opaque white, a fill, letters or an icon, changes its colour with no paint. The
 engine puts the colour into the instances of boxes and letters it draws, with no target of its own where their ink does not touch
-or the colour is opaque (`try_elide_opacity_segment`), so a tick is the ordinary draw in another colour, to the pixel. There is no
+or the colour is opaque (`try_elide_opacity_segment`), so a tick is then the ordinary draw in another colour, to the pixel. Other ink
+takes a target and the filter's pass, its letters weighed by the contrast of the colour they are to get. There is no
 side table of animations keyed by node: the track is content of the scene version, published and
 retired with it, and a patch that replaces the layer replaces the track.
 

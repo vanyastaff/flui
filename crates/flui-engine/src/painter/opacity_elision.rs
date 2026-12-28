@@ -66,6 +66,25 @@ fn tint_of(filters: &LayerFilterChain) -> Option<[f32; 4]> {
     }
 }
 
+/// Draws the letters of `segment`, and of the segments among `items`, in the colour a tint is to give
+/// them. A letter is weighed by the contrast of its own colour, so in a target it has the weight it
+/// has without one, and the tint then changes nothing of its colour.
+pub(super) fn weigh_letters_by_tint(
+    segment: &mut DrawSegment,
+    items: &mut [DrawItem],
+    filters: &LayerFilterChain,
+) {
+    let Some([r, g, b, _]) = tint_of(filters) else {
+        return;
+    };
+    segment.colour_letters([r, g, b]);
+    for item in items {
+        if let DrawItem::Segment(segment) = item {
+            segment.colour_letters([r, g, b]);
+        }
+    }
+}
+
 /// Attempts to elide an opacity offscreen layer.
 ///
 /// Zero-alpha layers whose blend mode preserves the destination under a
@@ -385,6 +404,14 @@ mod tests {
             painter.restore_layer();
             let layered =
                 (painter.draw_order.iter()).any(|item| matches!(item, DrawItem::OpacityLayer(_)));
+            for item in &painter.draw_order {
+                if let DrawItem::OpacityLayer(layer) = item
+                    && (mode, page) == (BlendMode::SrcIn, GlyphPageKind::Mask)
+                {
+                    let letter = &layer.final_segment.glyph_batch.instances[0];
+                    assert_eq!(letter.color, [0.25, 0.5, 0.75, 0.8], "weighed as drawn");
+                }
+            }
             (!layered).then(|| {
                 let segment = (painter.draw_order.iter())
                     .find_map(|item| match item {

@@ -1,5 +1,6 @@
 //! [`AnimatedContainer`] — animates several [`Container`] properties at once.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use flui_animation::{Animation, MotionSpec, MotionUpdate, MotionValue, Vsync, VsyncUpdate};
@@ -15,7 +16,7 @@ use flui_view::{Child, IntoView, ViewState};
 use crate::animated::implicitly_animated::{ImplicitMotion, MotionBuilder, TransformTween};
 use crate::animated::logical_length::LogicalLength;
 use crate::animated::property_motion::{PropertyMotion, relay_to};
-use crate::animated::tracked_motion::{TrackedMotion, clock_of};
+use crate::animated::tracked_motion::{StagedRun, TrackedMotion, clock_of};
 use crate::{AnimatedBuilder, Container};
 use flui_view::environment::VsyncScope;
 
@@ -179,6 +180,15 @@ impl MovingColor {
             _relay: relay,
         }
     }
+}
+
+/// What takes the place of the colour's motion once the update of all the properties is admitted.
+enum StagedColor<'owners> {
+    Run(StagedRun<'owners, Color>),
+    Owner {
+        slot: &'owners mut Option<MovingColor>,
+        next: Option<MovingColor>,
+    },
 }
 
 /// State for [`AnimatedContainer`] — owns independent property trajectories.
@@ -357,6 +367,7 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                 .expect("BUG: an existing matrix has a progress owner")
                 .value()
         });
+        let color = Cell::new(None);
         let result = MotionUpdate::run_with(
             |update| {
                 self.alignment.stage(
@@ -395,8 +406,12 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                     self.vsync.as_ref(),
                 )?;
                 if restart {
-                    self.transform_progress
-                        .stage_restart(update, 0.0, 1.0, new_view.motion.clone())
+                    self.transform_progress.stage_restart(
+                        update,
+                        0.0,
+                        1.0,
+                        new_view.motion.clone(),
+                    )?;
                 } else {
                     self.transform_progress.stage(
                         update,
@@ -404,34 +419,44 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                         new_view.motion.clone(),
                         &self.notifications,
                         self.vsync.as_ref(),
-                    )
+                    )?;
+                }
+                color.set(match (&mut self.color, new_view.color) {
+                    (Some(color), Some(target)) => color
+                        .motion
+                        .stage(update, target, &new_view.motion)?
+                        .map(StagedColor::Run),
+                    // An appearing colour has no value to come from.
+                    (slot, target) => Some(StagedColor::Owner {
+                        slot,
+                        next: target.map(|color| {
+                            MovingColor::at(
+                                color,
+                                &new_view.motion,
+                                self.clock.clone(),
+                                self.vsync.clone(),
+                                &self.notifications,
+                            )
+                        }),
+                    }),
+                });
+                Ok(())
+            },
+            || {
+                self.transform.retarget(new_view.transform, restart_at);
+                match color.take() {
+                    Some(StagedColor::Run(run)) => run.commit(),
+                    Some(StagedColor::Owner { slot, next }) => {
+                        if let Some(mut gone) = std::mem::replace(slot, next) {
+                            gone.motion.dispose();
+                        }
+                    }
+                    None => {}
                 }
             },
-            || self.transform.retarget(new_view.transform, restart_at),
         );
         if let Err(error) = result {
             tracing::warn!(%error, "container motion refused; retaining its admitted properties");
-            return;
-        }
-        match (&mut self.color, new_view.color) {
-            (Some(color), Some(target)) => {
-                color.motion.retarget(target, &new_view.motion);
-            }
-            // An appearing colour has no value to come from.
-            (color @ None, Some(target)) => {
-                *color = Some(MovingColor::at(
-                    target,
-                    &new_view.motion,
-                    self.clock.clone(),
-                    self.vsync.clone(),
-                    &self.notifications,
-                ));
-            }
-            (color, None) => {
-                if let Some(mut gone) = color.take() {
-                    gone.motion.dispose();
-                }
-            }
         }
     }
 

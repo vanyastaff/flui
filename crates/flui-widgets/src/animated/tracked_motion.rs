@@ -1,12 +1,13 @@
 //! The motion of an implicit widget whose value the raster side can draw by itself: stated once
 //! as a motion track (ADR-0439 §2) where it can be, run on the UI thread where it cannot.
 
+use std::cell::Cell;
 use std::time::Duration;
 
-use flui_animation::__runtime::{Reversal, Turn, Underway};
+use flui_animation::__runtime::{Reversal, Turn, Underway, stage_turn};
 use flui_animation::{
-    AnimatedValueView, AnimationVector, MotionSpec, MotionValue, SharedCurve, SpringDescription,
-    Vsync,
+    AnimatedValueView, AnimationError, AnimationVector, MotionSpec, MotionUpdate, MotionValue,
+    SharedCurve, SpringDescription, Vsync,
 };
 use flui_foundation::geometry::{Corners, Edges};
 use flui_layer::{
@@ -136,6 +137,20 @@ struct TrackedRun<T: TrackedValue> {
     reversal: Reversal<T::Vector>,
 }
 
+/// What takes the place of a run, a track or none where the animation runs, once the update that
+/// stages it is admitted.
+#[must_use = "the run stays as it was until this is committed"]
+pub(crate) struct StagedRun<'owners, T: TrackedValue> {
+    slot: &'owners mut Option<TrackedRun<T>>,
+    next: Option<TrackedRun<T>>,
+}
+
+impl<T: TrackedValue> StagedRun<'_, T> {
+    pub(crate) fn commit(self) {
+        *self.slot = self.next;
+    }
+}
+
 impl<T: TrackedValue> TrackedRun<T> {
     fn settles_at(&self) -> TrackTime {
         let mut rests = TrackTime::ZERO;
@@ -233,26 +248,51 @@ impl<T: TrackedValue> TrackedMotion<T> {
     /// the animation or the animation from a track ([`Underway::turn`]); the second shows the
     /// value it starts from for one frame more, since an idle animation starts with the next.
     pub(crate) fn retarget(&mut self, target: T, motion: &MotionSpec) -> bool {
+        let label = self.animation.label();
+        let staged = Cell::new(None);
+        let result = MotionUpdate::run_with(
+            |update| {
+                staged.set(self.stage(update, target, motion)?);
+                Ok(())
+            },
+            || {
+                if let Some(staged) = staged.take() {
+                    staged.commit();
+                }
+            },
+        );
+        if let Err(error) = &result {
+            tracing::warn!(%error, label, "implicit motion refused; retaining the published run");
+        }
+        result.is_ok()
+    }
+
+    /// Stages what [`retarget`](Self::retarget) does in an `update` of several values, which
+    /// commits what is answered once it is admitted; `None` where the run stays as it is.
+    ///
+    /// # Errors
+    /// Where the animation refuses the motion, and with it the update.
+    pub(crate) fn stage<'owners>(
+        &'owners mut self,
+        update: &mut MotionUpdate<'owners>,
+        target: T,
+        motion: &MotionSpec,
+    ) -> Result<Option<StagedRun<'owners, T>>, AnimationError> {
         let now = self.now();
         let goal = target.to_vector();
-        let Some(turn) = self.underway(now).turn(goal, motion) else {
-            return self.run.is_some() || self.animation.retarget(target, motion);
-        };
-        if let Some(run) = self.lay(turn, goal, motion, now) {
-            if !self.animation.snap(target) {
-                return false;
-            }
-            self.run = Some(run);
-            return true;
+        let turn = self.underway(now).turn(goal, motion);
+        let next = turn.and_then(|turn| self.lay(turn, goal, motion, now));
+        let owner = self.animation.owner_mut();
+        match (turn, &self.run) {
+            (None, Some(_)) => return Ok(None),
+            _ if next.is_some() => update.snap_to(owner, target)?,
+            (Some(turn), Some(_)) => stage_turn(update, owner, turn, target, motion.clone())?,
+            (_, None) => update.retarget(owner, target, motion.clone())?,
         }
-        if self.run.is_none() {
-            return self.animation.retarget(target, motion);
-        }
-        let admitted = self.animation.take_turn(turn, target, motion);
-        if admitted {
-            self.run = None;
-        }
-        admitted
+        Ok(Some(StagedRun {
+            slot: &mut self.run,
+            next,
+        }))
     }
 
     pub(crate) fn dispose(&mut self) {

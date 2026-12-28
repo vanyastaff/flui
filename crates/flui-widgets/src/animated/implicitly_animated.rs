@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use flui_animation::__runtime::{Turn, Underway, take_turn, underway};
+use flui_animation::__runtime::{Underway, underway};
 use flui_animation::Curve;
 use flui_animation::{
     Animatable, AnimatedValue, AnimatedValueView, MotionSpec, MotionValue, SpringDescription,
@@ -188,41 +188,13 @@ impl<T: MotionValue + 'static> ImplicitMotion<T> {
         underway(&self.owner)
     }
 
-    /// Move to `target` from `turn`, where a run the raster side drew leaves off; returns
-    /// whether the motion admitted it.
-    pub(crate) fn take_turn(
-        &mut self,
-        turn: Turn<T::Vector>,
-        target: T,
-        motion: &MotionSpec,
-    ) -> bool {
-        match take_turn(&mut self.owner, turn, target, motion.clone()) {
-            Ok(_run) => true,
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    label = self.label,
-                    "implicit motion refused; retaining the published run"
-                );
-                false
-            }
-        }
+    pub(crate) fn label(&self) -> &'static str {
+        self.label
     }
 
-    /// Hold `value` at once, ending the run: for a widget whose motion the raster side
-    /// draws from a track over the held value. Returns whether the value was admitted.
-    pub(crate) fn snap(&mut self, value: T) -> bool {
-        match self.owner.snap_to(value) {
-            Ok(()) => true,
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    label = self.label,
-                    "implicit snap refused; retaining the published run"
-                );
-                false
-            }
-        }
+    /// The owner of the value, for an update that stages several.
+    pub(crate) fn owner_mut(&mut self) -> &mut AnimatedValue<T> {
+        &mut self.owner
     }
 
     /// The target the current run moves toward.

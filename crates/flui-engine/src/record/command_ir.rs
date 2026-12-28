@@ -658,6 +658,11 @@ impl SealedSegment {
         order.share_scissors(&mut self.0);
     }
 
+    /// [`DrawSegment::colour_letters`].
+    pub(crate) fn colour_letters(&mut self, rgb: [f32; 3]) {
+        self.0.colour_letters(rgb);
+    }
+
     /// [`DrawSegment::settle_text`], once nothing is recorded into the segment any more.
     pub(crate) fn settle_text(
         &mut self,

@@ -204,7 +204,31 @@ impl<'owners> MotionUpdate<'owners> {
         target: T,
         motion: MotionSpec,
     ) -> Result<(), AnimationError> {
-        self.stage(owner, target, motion, None)
+        self.stage(owner, target, motion, |_| Change::Animate, None)
+    }
+
+    /// Stage an exact value taken at once, ending the run, as [`AnimatedValue::snap_to`] does.
+    ///
+    /// # Errors
+    /// Refuses non-finite components.
+    pub fn snap_to<T: MotionValue + 'static>(
+        &mut self,
+        owner: &'owners mut AnimatedValue<T>,
+        value: T,
+    ) -> Result<(), AnimationError> {
+        let motion = owner.motion.get().clone();
+        self.stage(owner, value, motion, |_| Change::Snap, None)
+    }
+
+    /// See [`stage_turn`](crate::__runtime::stage_turn).
+    pub(crate) fn take_turn<T: MotionValue + 'static>(
+        &mut self,
+        owner: &'owners mut AnimatedValue<T>,
+        turn: Turn<T::Vector>,
+        target: T,
+        motion: MotionSpec,
+    ) -> Result<(), AnimationError> {
+        self.stage(owner, target, motion, |_| Change::Continue(turn), None)
     }
 
     /// Stage a replacement from an explicit resting origin. This is for
@@ -220,7 +244,11 @@ impl<'owners> MotionUpdate<'owners> {
         target: T,
         motion: MotionSpec,
     ) -> Result<(), AnimationError> {
-        self.stage(owner, target, motion, Some(origin))
+        let rest = |origin: Option<&T>| {
+            let origin = origin.expect("BUG: a restart is staged with its origin");
+            Change::Continue(Turn::resting(origin.to_vector()))
+        };
+        self.stage(owner, target, motion, rest, Some(origin))
     }
 
     /// Stage appearance or disappearance of an optional property owner.
@@ -252,6 +280,7 @@ impl<'owners> MotionUpdate<'owners> {
         owner: &'owners mut AnimatedValue<T>,
         target: T,
         motion: MotionSpec,
+        change: impl FnOnce(Option<&T>) -> Change<T::Vector>,
         origin: Option<T>,
     ) -> Result<(), AnimationError> {
         let target = Terminal::new(Rc::new(target));
@@ -262,9 +291,7 @@ impl<'owners> MotionUpdate<'owners> {
         }
         self.refusal = Some(AnimationError::AdmissionAborted);
         // The conversion is user code: a caught panic of it leaves the update refused.
-        let change = origin.get().as_ref().map_or(Change::Animate, |origin| {
-            Change::Continue(Turn::resting(origin.to_vector()))
-        });
+        let change = change(origin.get().as_deref());
         let prepared = match owner.prepare(&target, &motion, change, origin.get().as_ref()) {
             Ok(prepared) => prepared,
             Err(error) => {
