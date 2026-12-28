@@ -1359,6 +1359,13 @@ fn a_stroke_with_a_square_corner_is_one_instance_unless_its_join_cuts_the_corner
         ("miter", tab, StrokeJoin::Miter, 4.0, 1),
         ("miter at its limit", tab, StrokeJoin::Miter, limit, 1),
         ("miter over its limit", tab, StrokeJoin::Miter, 1.4, 0),
+        (
+            "miter without a limit",
+            tab,
+            StrokeJoin::Miter,
+            f64::INFINITY,
+            1,
+        ),
         ("round", tab, StrokeJoin::Round, 1.0, 1),
         ("bevel", tab, StrokeJoin::Bevel, 4.0, 0),
         ("bevel, all rounded", [round; 4], StrokeJoin::Bevel, 4.0, 1),
