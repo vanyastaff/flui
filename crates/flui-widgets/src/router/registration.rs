@@ -41,6 +41,11 @@ impl<C: Routable> Registration<C> {
         self.level.is_some()
     }
 
+    /// The run, held or waited for.
+    pub(super) fn level(&self) -> Option<&Rc<dyn RunLevel<C>>> {
+        self.level.as_ref()
+    }
+
     /// The run, while the widget holds it.
     pub(super) fn held(&self) -> Option<&Rc<dyn RunLevel<C>>> {
         self.level.as_ref().filter(|run| run.holds(&self.parts))

@@ -121,8 +121,14 @@ impl WindowChromeState {
 /// [`WindowMovePassThrough`] to have it move the window instead. Marks nothing while the
 /// system draws the window's title bar.
 ///
-/// ```ignore
-/// WindowTitleBar::new().child(Row::new().children([title, search_field, buttons]))
+/// ```no_run
+/// # use flui_view::{BoxedView, IntoView, ViewExt};
+/// # use flui_widgets::prelude::*;
+/// # use flui_widgets::{Row, WindowTitleBar};
+/// # let (title, search_field, buttons) = (Text::new("Notes").boxed(), SizedBox::new(200.0, 28.0).boxed(), SizedBox::new(90.0, 28.0).boxed());
+/// # let _ = {
+/// WindowTitleBar::new().child(Row::new((title, search_field, buttons)))
+/// # };
 /// ```
 #[derive(Clone, Debug, StatefulView)]
 pub struct WindowTitleBar {

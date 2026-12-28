@@ -201,6 +201,11 @@ impl RenderSliverList {
 
     /// Replaces the estimate the list starts from. It counts only while no child is
     /// measured: from then on the layout estimates from its own measurements.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `estimate` is not finite and positive, as [`new`](Self::new)
+    /// does.
     pub fn set_default_extent_estimate(
         &mut self,
         estimate: f64,

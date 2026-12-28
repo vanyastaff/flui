@@ -461,8 +461,7 @@ fn a_popup_closed_as_another_gets_its_surface_is_given_none() {
 }
 
 /// Input of a popup is heard as the popup's, behind the window's own that runs, until the popup is
-/// taken away. A key is answered as a key of the window is: not taken while it waits, and its
-/// follow-up is not heard again.
+/// taken away. A key is answered as a key of the window is: not taken while it waits.
 ///
 /// Red-check: hand it to the handler's `input`, call the handler past the window's FIFO, or ask
 /// nothing of the popup in `inject_popup_event`.
@@ -502,8 +501,6 @@ fn a_popup_reports_its_input_while_it_is_shown() {
     mock(&window).inject_event(window_input());
     assert_eq!(answer.get(), Some(DispatchEventResult::DEFERRED_UNHANDLED));
     assert_eq!(inputs(), [HandlerCall::Input(window_input()), on_popup()]);
-    mock(&window).inject_popup_event(id, key());
-    assert_eq!(inputs(), [], "the follow-up of the key that waited");
     mock(&window).inject_popup_event(id, key());
     assert_eq!(inputs(), [on_popup()], "another key");
 

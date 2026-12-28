@@ -1186,8 +1186,11 @@ impl Path {
         PathMeasure::new(self)
     }
 
-    /// Combine `self` and `other` with boolean set operation `op`, returning `None` if either
-    /// path contains non-finite coordinates.
+    /// Combine `self` and `other` with boolean set operation `op`.
+    ///
+    /// Returns `None` if either path has a non-finite coordinate or one beyond
+    /// ±1e9, or if the two paths flatten to more than 8192 line segments
+    /// together (a very large curve, or many small contours).
     #[must_use]
     pub fn op(&self, other: &Self, op: PathOp) -> Option<Self> {
         ops::compute_path_op(self, other, op)

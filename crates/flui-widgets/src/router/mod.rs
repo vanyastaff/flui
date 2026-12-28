@@ -22,11 +22,13 @@
 //! This module sits above `navigator` and below `app`: it drives the
 //! navigator, and the app builds on it.
 
+mod blocker;
 mod branches;
 mod edit;
 mod guard;
 mod handle;
 mod level;
+mod link;
 mod nested;
 mod outlet;
 mod page_stack;
@@ -42,6 +44,7 @@ mod routable;
 )]
 mod router;
 mod run;
+mod scene;
 mod slots;
 mod stack_core;
 
@@ -51,6 +54,9 @@ mod stack_core;
 #[doc(hidden)]
 pub mod __derive;
 
+pub use blocker::{
+    BlockerCause, BlockerContext, BlockerDecision, NavigationBlocker, NavigationBlockerState,
+};
 pub use branches::{Branches, BranchesState};
 /// `#[derive(Routable)]`: `to_path` and `from_path` from one
 /// `#[route("…")]` pattern or one `#[nest("…")]` prefix per variant
@@ -58,9 +64,13 @@ pub use branches::{Branches, BranchesState};
 pub use flui_macros::Routable;
 pub use guard::{Guard, Navigation, NavigationCause};
 pub use handle::{RouterError, RouterHandle};
+pub use link::{LinkMode, RouteLink};
 pub use nested::Nested;
 pub use outlet::{Outlet, OutletState};
 pub use recheck::Recheck;
 pub use restore::Restore;
 pub use routable::Routable;
 pub use router::{Router, RouterState};
+pub use scene::{
+    AdaptiveRouterScene, ListDetailStrategy, Scene, SceneStrategy, SinglePaneStrategy,
+};

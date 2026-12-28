@@ -2,16 +2,38 @@
 
 use super::*;
 
+/// While it lives, [`App::open`] shows the branches with `Branches`. The next
+/// test of this thread has them back as they were.
+struct Keeping(bool);
+
+impl Keeping {
+    fn set(keeps: bool) -> Self {
+        Self(KEEPS.replace(keeps))
+    }
+}
+
+impl Drop for Keeping {
+    fn drop(&mut self) {
+        KEEPS.set(self.0);
+    }
+}
+
 impl App {
     /// [`App::open`] with `Branches` in place of the branches' `Outlet`s.
     fn keeping(stack: &[&str]) -> Self {
-        KEEPS.set(true);
+        let _keeping = Keeping::set(true);
         Self::open(stack)
     }
 
     /// Which mount of its state the page `name` has; `None` while it has none.
     fn mount(&self, name: &str) -> Option<u32> {
         self.seen.mounted.borrow().get(name).copied()
+    }
+
+    /// The page last built under `name`.
+    fn page(&self, name: &str) -> PageHandle {
+        let pages = self.seen.pages.borrow();
+        pages[name].last().cloned().expect("the page")
     }
 
     /// The shells built since the last call.
@@ -25,7 +47,7 @@ macro_rules! hold_with_branches {
     ($($scenario:ident,)*) => {
         #[test]
         fn the_scenarios_of_an_outlet_hold_with_branches() {
-            KEEPS.set(true);
+            let _keeping = Keeping::set(true);
             $(
                 println!("{}", stringify!($scenario));
                 super::$scenario();
@@ -45,6 +67,7 @@ hold_with_branches! {
     a_recheck_cuts_what_is_parked,
     a_returning_branch_is_guarded_entry_by_entry,
     a_branch_with_a_prefix_parameter_comes_back_for_its_own_value,
+    a_branched_run_is_taken_over_by_its_own_value_alone,
     a_router_opens_on_one_branch,
     a_switch_dismisses_the_popups_of_the_page_it_leaves,
     a_branch_that_returns_at_once_shows_its_top_page,
@@ -144,12 +167,18 @@ fn back_never_reaches_a_parked_run() {
 fn a_pop_goes_back_to_the_shell_below_in_the_branch() {
     let mut app = App::keeping(&["/about", "/user/7"]);
     let outer = app.outer();
+    let below = app.mount("user/7/");
+    assert!(below.is_some());
     app.push("/user/3");
-    let below = app.mount("user/");
     assert!(app.back());
     assert_eq!(app.stack(), ["/about", "/user/7"]);
     assert_eq!(app.outer(), outer, "the tabs' shell stays");
-    assert!(app.current() == ["user/"] && below.is_some());
+    assert_eq!(app.current(), ["user/7/"]);
+    assert_eq!(
+        app.mount("user/7/"),
+        below,
+        "the shell below stayed mounted"
+    );
 
     let waits = app.push_for_result("/user/3");
     assert_eq!(app.router().pop_with(4_u32), Ok(true));
@@ -169,7 +198,7 @@ fn a_pop_goes_back_to_the_shell_below_in_the_branch() {
 fn a_page_of_an_upper_shell_may_refuse_a_back() {
     let mut app = App::keeping(&["/user/7"]);
     app.push("/user/7/item/1");
-    app.seen.vetoes.borrow_mut().push("user/item/1");
+    app.seen.vetoes.borrow_mut().push("user/3/item/1");
     app.push("/user/3/item/1");
     assert!(app.back(), "handled");
     assert_eq!(app.stack().len(), 3, "by staying");
@@ -209,7 +238,7 @@ fn an_edit_builds_no_shell_of_a_branch_not_shown() {
 #[test]
 fn branched_runs_parked_side_by_side_keep_apart() {
     for keeps in [false, true] {
-        KEEPS.set(keeps);
+        let _keeping = Keeping::set(keeps);
         let mut app = App::open(&["/shop"]);
         app.push("/shop/item/1");
         app.go("/shop/sale/item/2");
@@ -251,4 +280,196 @@ fn a_branch_with_no_outlet_is_reported_once() {
         1,
         "{log}"
     );
+}
+
+/// A pop that takes the shell of a branch off tells the scopes of its page, as
+/// a pop an `Outlet`'s navigator makes does, with the value it carries.
+#[test]
+fn a_page_whose_shell_leaves_its_branch_hears_the_pop() {
+    type Pop = fn(&mut App);
+    let pops: [(Pop, Option<u32>); 4] = [
+        (|app| assert!(app.back()), None),
+        (
+            |app| assert_eq!(app.router().pop_with(4_u32), Ok(true)),
+            Some(4),
+        ),
+        (
+            |app| assert_eq!(app.page("user/3/").pop_with(5_u32), Ok(true)),
+            Some(5),
+        ),
+        (
+            |app| {
+                let asked = app.page("user/3/").maybe_pop_with(6_u32);
+                assert!(matches!(asked, Ok(MaybePopped::Popped)));
+            },
+            Some(6),
+        ),
+    ];
+    for keeps in [false, true] {
+        let _keeping = Keeping::set(keeps);
+        for (pop, value) in pops {
+            let mut app = App::open(&["/user/7"]);
+            let waits = app.push_for_result("/user/3");
+            pop(&mut app);
+            app.settle();
+            let row = format!("{keeps}, {value:?}");
+            assert_eq!(
+                app.seen.told.take(),
+                [("user/3/".to_owned(), PopOutcome::Popped, value)],
+                "{row}"
+            );
+            assert_eq!(resolved(waits), Poll::Ready(value), "{row}");
+            assert_eq!(app.stack(), ["/user/7"], "{row}");
+        }
+    }
+}
+
+/// A scope that navigates as it hears that its shell left finds the stack
+/// without it, and its edit stands.
+#[test]
+fn a_page_whose_shell_leaves_its_branch_may_navigate() {
+    let mut app = App::keeping(&["/user/7"]);
+    app.push("/user/3");
+    let router = app.router();
+    let stack: Rc<RefCell<Vec<String>>> = Rc::default();
+    *app.seen.leaves.borrow_mut() = Some(Box::new({
+        let stack = Rc::clone(&stack);
+        move || {
+            let left = router.stack();
+            *stack.borrow_mut() = left.iter().map(|it| it.to_path().to_string()).collect();
+            router.go("/search").expect("an edit");
+        }
+    }));
+    assert!(app.back());
+    assert_eq!(*stack.borrow(), ["/user/7"]);
+    assert_eq!(app.stack(), ["/search"]);
+    assert_eq!(app.current(), ["search/"]);
+}
+
+/// A scope that panics as it hears that its shell left keeps neither the entry
+/// nor the value from leaving.
+#[test]
+fn a_panic_of_a_page_whose_shell_leaves_its_branch_is_told_last() {
+    let mut app = App::keeping(&["/user/7"]);
+    let waits = app.push_for_result("/user/3");
+    *app.seen.leaves.borrow_mut() = Some(Box::new(|| panic!("the scope fails")));
+    let router = app.router();
+    let popped = catch_unwind(AssertUnwindSafe(|| router.pop_with(4_u32)));
+    assert!(popped.is_err());
+    app.settle();
+    assert_eq!(resolved(waits), Poll::Ready(Some(4)));
+    assert_eq!(app.stack(), ["/user/7"]);
+    assert_eq!(app.current(), ["user/7/"]);
+}
+
+/// A `NavigationBlocker` of the page shown holds a pop of its shell, and one of
+/// a page in a branch not shown holds nothing.
+#[test]
+fn a_blocker_holds_the_shell_of_the_branch_shown() {
+    for keeps in [false, true] {
+        let _keeping = Keeping::set(keeps);
+        let mut app = App::open(&["/user/7"]);
+        app.push("/user/3");
+        app.seen.blocks.set(true);
+        assert!(app.back(), "{keeps}: handled");
+        assert_eq!(app.stack(), ["/user/7", "/user/3"], "{keeps}: by staying");
+        assert_eq!(app.router().pop(), Err(RouterError::Blocked), "{keeps}");
+        assert_eq!(app.seen.told.take(), [], "{keeps}");
+        app.seen.blocks.set(false);
+        assert!(app.back(), "{keeps}");
+        assert_eq!(app.stack(), ["/user/7"], "{keeps}");
+    }
+
+    let mut app = App::keeping(&[]);
+    app.go("/about");
+    app.push("/user/3");
+    app.push("/search");
+    app.seen.blocks.set(true);
+    let search = app.page("search/");
+    assert!(search.is_current());
+    assert_eq!(app.router().push(at("/")), Err(RouterError::Blocked));
+    app.seen.blocks.set(false);
+    app.push("/library/detail");
+    app.seen.blocks.set(true);
+    app.push("/shop/item/1");
+    assert_eq!(
+        app.stack().last().map(String::as_str),
+        Some("/shop/item/1"),
+        "only pages out of sight block"
+    );
+}
+
+/// An edit that changes only the `#[query]` of the bottom entry of a branch
+/// builds its shell from the new one.
+#[test]
+fn a_query_edit_reaches_the_shell_of_the_branch_shown() {
+    let mut app = App::keeping(&[]);
+    app.go("/find?text=a");
+    app.shells();
+    app.go("/find?text=b");
+    assert_eq!(app.stack(), ["/find?text=b"]);
+    assert_eq!(app.shells(), ["/find?text=b"]);
+}
+
+/// Under a global key, in the shell of the tabs or in that of the settings.
+#[derive(Clone, StatelessView)]
+#[view(always_rebuild)]
+struct Keyed {
+    #[view(key)]
+    key: flui_view::GlobalKey<()>,
+    seen: Rc<Seen>,
+}
+
+impl StatelessView for Keyed {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        tabs(&self.seen)
+    }
+}
+
+/// A `Branches` moved under a shell of another run keeps nothing of the
+/// branches it showed.
+#[test]
+fn branches_moved_under_another_run_leave_their_pages() {
+    let seen = Rc::new(Seen::default());
+    seen.keeps.set(true);
+    let on_second = Rc::new(Cell::new(false));
+    let rebuild = Rc::new(ValueNotifier::new(0_u32));
+    let app = {
+        let (seen, on_second) = (Rc::clone(&seen), Rc::clone(&on_second));
+        let key = flui_view::GlobalKey::<()>::new();
+        let router = move |second: bool, location: &str| {
+            let (seen, on_second, key) = (Rc::clone(&seen), Rc::clone(&on_second), key.clone());
+            Router::new(at(location), move |_: &AppRoute, _: &dyn BuildContext| {
+                if on_second.get() == second {
+                    let (key, seen) = (key.clone(), Rc::clone(&seen));
+                    Keyed { key, seen }.boxed()
+                } else {
+                    SizedBox::new(10.0, 10.0).boxed()
+                }
+            })
+        };
+        ValueListenableBuilder::new(
+            Rc::clone(&rebuild) as Rc<dyn ValueListenable<u32>>,
+            move |_, _, _| {
+                Column::new(vec![
+                    Expanded::new(router(false, "/search")).boxed(),
+                    Expanded::new(router(true, "/settings")).boxed(),
+                ])
+                .boxed()
+            },
+        )
+    };
+    let mut host = HeadlessHost::new(HeadlessWindow::new(200, 200));
+    host.attach(&app).expect("a fresh window");
+    let mut settle = || {
+        for _ in 0..10 {
+            let _ = host.pump(FRAME);
+        }
+    };
+    settle();
+    assert!(seen.mounted.borrow().contains_key("search/"));
+    on_second.set(true);
+    rebuild.notify();
+    settle();
+    assert_eq!(*seen.mounted.borrow(), BTreeMap::new());
 }

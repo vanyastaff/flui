@@ -33,10 +33,16 @@ use crate::support::generic_render_view_element;
 ///
 /// # Example
 ///
-/// ```rust,ignore
+/// ```no_run
+/// # use flui_view::{BoxedView, IntoView, ViewExt};
+/// # use flui_widgets::prelude::*;
+/// # use flui_objects::OverflowBarAlignment;
+/// # use flui_widgets::OverflowBar;
+/// # let _ = {
 /// OverflowBar::new((Text::new("Cancel"), Text::new("Discard draft")))
 ///     .spacing(8.0)
 ///     .overflow_alignment(OverflowBarAlignment::End)
+/// # };
 /// ```
 #[derive(Clone)]
 pub struct OverflowBar<C = Vec<BoxedView>> {

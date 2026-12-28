@@ -16,8 +16,14 @@ use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_rende
 /// the scale or the display changed. Where the OS honours no such region the widget has
 /// no effect (`InputCapabilities::input_region` reports which).
 ///
-/// ```ignore
+/// ```no_run
+/// # use flui_view::{BoxedView, IntoView, ViewExt};
+/// # use flui_widgets::prelude::*;
+/// # use flui_widgets::SystemGestureExclusion;
+/// # let drawer_edge_handle = SizedBox::new(16.0, 200.0);
+/// # let _ = {
 /// SystemGestureExclusion::new().child(drawer_edge_handle)
+/// # };
 /// ```
 #[derive(Clone, Debug)]
 pub struct SystemGestureExclusion {

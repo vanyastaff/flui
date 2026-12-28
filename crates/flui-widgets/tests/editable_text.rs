@@ -1778,6 +1778,82 @@ pub(crate) fn a_double_tap_selects_the_word_under_it() {
     t.finish();
 }
 
+/// A double tap in an obscured field selects all of it, as a long press does: the mask is one
+/// word, whose parts would show where the words of a password begin.
+pub(crate) fn a_double_tap_in_an_obscured_field_selects_all_of_it() {
+    let controller = TextEditingController::with_text("hello world");
+    let mut t = Tester::mount_in(
+        named_field(
+            EditableText::new(
+                controller.clone(),
+                FocusNode::with_debug_label("double-tapped password"),
+            )
+            .obscure_text(true),
+        ),
+        TestWindow::new(WindowSpec::new(200, 40)),
+    );
+    let mouse = HeldPointer::mouse();
+    let at = field_point(&mut t, 1.0, 5.0);
+    mouse.press(&mut t, at);
+    mouse.release(&mut t);
+    t.pump_for(Duration::from_millis(40));
+    mouse.press(&mut t, at);
+    assert_eq!(controller.selection(), 0..11);
+    mouse.release(&mut t);
+    t.finish();
+}
+
+/// The line breaks an input method writes go in as a paste's do: none in a field of one line,
+/// each a line feed in a field of many. The caret stays after what came before it, and the
+/// owner hears the text the field holds. A break the application set is the field's own.
+pub(crate) fn an_input_method_brings_only_the_breaks_the_field_takes() {
+    use flui_platform::ImeEvent;
+    use flui_widgets::FieldLines;
+
+    let commit = |text: &str| ImeEvent::Commit(text.to_owned());
+    let preedit = |text: &str, caret: usize| ImeEvent::Preedit {
+        text: text.to_owned(),
+        cursor: Some((caret, caret)),
+    };
+    for (lines, set, event, text, caret) in [
+        (FieldLines::ONE, "", commit("one\r\ntwo"), "onetwo", 6),
+        (FieldLines::ONE, "", commit("\n"), "", 0),
+        (FieldLines::ONE, "a\nb", commit("c\nd"), "a\nbcd", 5),
+        (FieldLines::ONE, "", preedit("one\ntwo", 5), "onetwo", 4),
+        (FieldLines::many(..), "", commit("a\r\nb\rc"), "a\nb\nc", 5),
+        (FieldLines::many(..), "x\n", commit("\n"), "x\n\n", 3),
+    ] {
+        let controller = TextEditingController::with_text(set);
+        let node = FocusNode::with_debug_label("field written by an input method");
+        let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let hears = Rc::clone(&heard);
+        let mut harness = crate::common::harness::mount_with_ime(
+            EditableText::new(controller.clone(), Rc::clone(&node))
+                .lines(lines)
+                .on_changed(move |_ctx, text| hears.borrow_mut().push(text.to_owned())),
+        );
+        let _ = node.request_focus();
+        harness.tick();
+        harness.dispatch_ime(&event);
+        let case = format!("{event:?} into {set:?}");
+        assert_eq!(controller.text(), text, "{case}");
+        assert_eq!(controller.caret_byte_offset(), caret, "{case}");
+        let committed = controller.committed_text();
+        if committed == set {
+            assert!(heard.borrow().is_empty(), "{case}: {:?}", heard.borrow());
+        } else {
+            assert_eq!(*heard.borrow(), [committed], "{case}");
+        }
+        harness.dispatch_ime(&commit("!"));
+        assert!(controller.composing_range().is_none(), "{case}");
+        assert_eq!(
+            controller.caret_byte_offset(),
+            controller.text_len(),
+            "{case}"
+        );
+    }
+}
+
 /// How the clusters the painter lays `text` out in differ from [`graphemes`], with each U+FFFC of
 /// it a box and with none.
 fn differing_clusters(text: &str) -> Option<String> {
@@ -3758,6 +3834,124 @@ pub(crate) fn a_field_lays_its_line_out_in_the_ambient_direction() {
     t.finish();
 }
 
+/// A field lays its line out at the alignment it is given, and a rebuild with
+/// another moves the caret of the same field: an empty field's caret stands
+/// where its line would start, at the right edge for `End`, in the middle for
+/// `Center` and at the left edge for `Start`, left to right.
+///
+/// Red-check: leave the alignment out of the render view's update, and the
+/// caret stays at the right edge after the rebuild.
+pub(crate) fn a_field_lays_its_line_out_at_the_alignment_it_is_given() {
+    use flui_painting::typography::TextAlign;
+
+    let controller = TextEditingController::new();
+    let focus = FocusNode::with_debug_label("aligned field");
+    let field = |align| {
+        named_field(EditableText::new(controller.clone(), Rc::clone(&focus)).text_align(align))
+    };
+    let caret_x = |t: &mut Tester| {
+        let (_, (render, x)) = t
+            .frame()
+            .read_all::<RenderEditable, (TextAlign, f64)>(|editable| {
+                (editable.text_align(), editable.caret_offset().dx)
+            })
+            .into_iter()
+            .next()
+            .expect("a mounted EditableText always has a RenderEditable");
+        (render, x)
+    };
+
+    let mut t = Tester::mount(field(TextAlign::End));
+    let (align, x) = caret_x(&mut t);
+    assert_eq!(align, TextAlign::End);
+    assert!(
+        x > 700.0,
+        "an end-aligned empty line starts at the right edge, the caret at {x}"
+    );
+
+    t.replace_root(field(TextAlign::Center));
+    let (align, x) = caret_x(&mut t);
+    assert_eq!(align, TextAlign::Center, "the rebuild reaches the field");
+    assert!(
+        (300.0..500.0).contains(&x),
+        "a centred empty line starts in the middle, the caret at {x}"
+    );
+
+    t.replace_root(field(TextAlign::Start));
+    let (_, x) = caret_x(&mut t);
+    assert!(
+        x < 10.0,
+        "a start-aligned empty line starts at the left edge, the caret at {x}"
+    );
+    t.finish();
+}
+
+/// A `RawTextField` and a `RawTextFormField` hand their alignment to the field inside them:
+/// end-aligned, an empty field's caret stands at its right edge.
+///
+/// Red-check: leave the forwarding out of either, and its caret stays at the left.
+pub(crate) fn the_raw_fields_pass_their_alignment_on() {
+    use flui_painting::typography::TextAlign;
+    use flui_view::ViewExt;
+    use flui_widgets::{RawTextField, RawTextFormField};
+
+    let fields = [
+        RawTextField::new(TextEditingController::new())
+            .text_align(TextAlign::End)
+            .boxed(),
+        RawTextFormField::new(TextEditingController::new())
+            .text_align(TextAlign::End)
+            .boxed(),
+    ];
+    for field in fields {
+        let mut t = Tester::mount(Semantics::new().label("Field").child(field));
+        let (_, x) = t
+            .frame()
+            .read_all::<RenderEditable, f64>(|editable| editable.caret_offset().dx)
+            .into_iter()
+            .next()
+            .expect("a mounted field always has a RenderEditable");
+        assert!(x > 700.0, "the caret stands at the right edge, at {x}");
+        t.finish();
+    }
+}
+
+/// A read-only field tells assistive technology that it is read-only and gives it no way
+/// to set its value or replace its selected text, while an editable one offers both; both
+/// can be focused.
+pub(crate) fn a_read_only_field_offers_no_value_to_assistive_technology() {
+    use flui_testing::a11y::{Action, Role};
+
+    for read_only in [false, true] {
+        let field = EditableText::new(
+            TextEditingController::with_text("abc"),
+            FocusNode::with_debug_label("field"),
+        )
+        .read_only(read_only);
+        let mut harness = crate::common::harness::mount(field);
+        harness.enable_semantics();
+        harness.tick();
+        let tree = harness.a11y_tree().expect("semantics are on");
+        let node = tree.find(Role::TextInput).expect("the field");
+        assert_eq!(
+            node.raw().is_read_only(),
+            read_only,
+            "read-only {read_only}"
+        );
+        for edit in [Action::SetValue, Action::ReplaceSelectedText] {
+            assert_eq!(
+                node.supports_action(edit),
+                !read_only,
+                "{edit:?}, read-only {read_only}"
+            );
+        }
+        assert!(
+            node.supports_action(Action::Focus),
+            "read-only {read_only}: the field can still be focused"
+        );
+    }
+}
+
 /// Left and Right step the caret toward the side of the line they name: in a
 /// left-to-right field Left steps toward the text's start, in a right-to-left
 /// field, whose start is on the right, toward its end, by character or, with
@@ -3837,6 +4031,47 @@ pub(crate) fn arrow_keys_step_toward_the_side_of_the_line_they_name() {
                     );
                 }
             }
+        }
+    }
+}
+
+/// `RawTextField` and `RawTextFormField` pass `read_only` on to their field: the field is
+/// marked read-only for assistive technology and offers no way to set its value.
+pub(crate) fn the_raw_fields_pass_read_only_on() {
+    use flui_testing::a11y::{Action, Role};
+    use flui_view::ViewExt;
+    use flui_widgets::{RawTextField, RawTextFormField};
+
+    let named = [
+        format!(
+            "{:?}",
+            RawTextField::new(TextEditingController::new()).read_only(true)
+        ),
+        format!(
+            "{:?}",
+            RawTextFormField::new(TextEditingController::new()).read_only(true)
+        ),
+    ];
+    for debug in named {
+        assert!(debug.contains("read_only: true"), "{debug}");
+    }
+    for read_only in [false, true] {
+        let fields = [
+            RawTextField::new(TextEditingController::with_text("abc"))
+                .read_only(read_only)
+                .boxed(),
+            RawTextFormField::new(TextEditingController::with_text("abc"))
+                .read_only(read_only)
+                .boxed(),
+        ];
+        for field in fields {
+            let mut harness = crate::common::harness::mount(field);
+            harness.enable_semantics();
+            harness.tick();
+            let tree = harness.a11y_tree().expect("semantics are on");
+            let node = tree.find(Role::TextInput).expect("the field");
+            assert_eq!(node.raw().is_read_only(), read_only);
+            assert_eq!(node.supports_action(Action::SetValue), !read_only);
         }
     }
 }

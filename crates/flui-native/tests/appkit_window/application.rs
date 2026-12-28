@@ -189,6 +189,45 @@ impl Patience {
     }
 }
 
+/// The host installs the standard menus as the loop starts and takes them away as
+/// it ends (ADR-0535 §1), and Quit asks the application.
+pub(super) fn the_standard_menus_are_there_while_the_loop_runs() {
+    let main = MainThreadMarker::new().expect("the cases run on the main thread");
+    let app = NSApplication::sharedApplication(main);
+    let platform = MacOSPlatform::try_new().expect("the AppKit platform");
+    let log = AppLog::new();
+    let patience = Patience::default();
+    let started = patience.clone();
+    log.bootstrap(move |_| {
+        DispatchQueue::main().exec_async(|| {
+            let main = MainThreadMarker::new().expect("the main queue");
+            let bar = NSApplication::sharedApplication(main).mainMenu();
+            let bar = bar.expect("the host installs a menu bar");
+            assert_eq!(bar.numberOfItems(), 6);
+            let own = bar.itemAtIndex(0).and_then(|item| item.submenu());
+            let own = own.expect("the application's own menu");
+            let last = own.numberOfItems() - 1;
+            let quit = own.itemAtIndex(last).expect("the menu's last entry");
+            assert_eq!(quit.keyEquivalent().to_string(), "q");
+            own.performActionForItemAtIndex(last);
+        });
+        started.start();
+        Ok(())
+    });
+    let asked = patience.clone();
+    log.answer_quit_with(move || {
+        asked.heard();
+        QuitAnswer::Quit
+    });
+
+    Box::new(platform)
+        .run(Rc::clone(&log) as Rc<dyn AppHandler>)
+        .expect("the loop ran");
+
+    assert!(!patience.ran_out(), "Quit reached no one: {log:?}");
+    assert!(app.mainMenu().is_none(), "the bar goes with the loop");
+}
+
 /// The Dock's Quit asks the application and does not end it: an application
 /// that keeps running (a window holds unsaved work) goes on, and hears the
 /// next one, whose consent ends the loop.

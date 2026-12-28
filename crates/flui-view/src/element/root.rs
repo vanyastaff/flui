@@ -59,16 +59,13 @@ pub trait RootElement: crate::view::ElementBase {
 
     /// Mount this root element.
     ///
-    /// This is the root-specific mount that:
-    /// - Asserts no parent exists (root elements have no parent)
-    /// - Asserts an owner has been assigned
-    /// - Initializes the element tree from this point
+    /// This is the root-specific mount: a root takes no parent, and it
+    /// initializes the element tree from this point.
     ///
     /// # Panics
     ///
-    /// Panics if:
-    /// - A parent is provided (root elements must have no parent)
-    /// - No owner has been assigned via `assign_owner()`
+    /// In debug builds, panics if no owner has been assigned via
+    /// `assign_owner()`.
     fn mount_root(&mut self) {
         debug_assert!(
             self.owner().is_some(),

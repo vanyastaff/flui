@@ -149,8 +149,8 @@ mod wrap;
 // Application composition and the `InheritedTheme` trait a theme widget
 // (e.g. `flui_material::Theme`) implements.
 pub use app::{
-    AppBuilder, InheritedTheme, KeepScreenOn, KeepScreenOnState, SafeArea, WidgetsApp,
-    WidgetsAppState, app_root,
+    AppBuilder, CapturedThemes, InheritedTheme, InheritedThemeCapture, KeepScreenOn,
+    KeepScreenOnState, SafeArea, WidgetsApp, WidgetsAppState, app_root,
 };
 pub use magnifier::{
     InvalidMagnifierScale, MagnifierDecoration, MagnifierScale, MagnifierShape, RawMagnifier,
@@ -282,8 +282,10 @@ pub use reorderable::{
     ReorderableGridState, ReorderableItem, ReorderableList, ReorderableListState,
 };
 pub use router::{
-    Branches, BranchesState, Guard, Navigation, NavigationCause, Nested, Outlet, OutletState,
-    Recheck, Restore, Routable, Router, RouterError, RouterHandle, RouterState,
+    AdaptiveRouterScene, BlockerCause, BlockerContext, BlockerDecision, Branches, BranchesState,
+    Guard, LinkMode, ListDetailStrategy, Navigation, NavigationBlocker, NavigationBlockerState,
+    NavigationCause, Nested, Outlet, OutletState, Recheck, Restore, Routable, RouteLink, Router,
+    RouterError, RouterHandle, RouterState, Scene, SceneStrategy, SinglePaneStrategy,
 };
 // What `#[derive(Routable)]` expands to calls of, and the types the hidden
 // `Routable` methods name: no semver guarantee.

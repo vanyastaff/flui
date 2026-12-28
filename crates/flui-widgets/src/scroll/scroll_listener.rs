@@ -67,8 +67,16 @@ pub struct ScrollNotification {
 /// passed by value, and allocates nothing
 /// (`a_scroll_listener_adds_nothing_to_what_a_scroll_asks_of_the_heap`).
 ///
-/// ```rust,ignore
-/// ScrollListener::new(ListView::builder(rows, |_, index| row(index)))
+/// ```no_run
+/// # use flui_view::{BoxedView, IntoView, ViewExt};
+/// # use flui_widgets::prelude::*;
+/// # use flui_view::SignalError;
+/// # use flui_view::Signal;
+/// # use flui_widgets::{ListView, ScrollListener};
+/// # fn row(index: usize) -> BoxedView { Text::new(index.to_string()).boxed() }
+/// # fn example(rows: usize, load_more: Signal<bool>) {
+/// # let _ = {
+/// ScrollListener::new(ListView::builder(rows, 48.0, |index| Some(row(index))))
 ///     .on_scroll(move |ctx, notification| {
 ///         let metrics = notification.metrics;
 ///         if metrics.max_scroll_extent - metrics.pixels < 200.0 {
@@ -76,6 +84,8 @@ pub struct ScrollNotification {
 ///         }
 ///         Ok::<_, SignalError>(())
 ///     })
+/// # };
+/// # }
 /// ```
 ///
 /// # Depth

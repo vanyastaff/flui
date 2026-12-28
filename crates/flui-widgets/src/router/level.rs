@@ -9,13 +9,15 @@
 //! level in one, and each level builds the host of the next from its own.
 
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use flui_foundation::{ListenerCallback, ListenerObserver, Subscription};
+use flui_view::BuildContext;
 use flui_view::navigation::RoutePath;
 use rustc_hash::FxHashMap;
 
+use super::blocker::{BlockerCallback, BlockerId, BlockerPredicate};
 use super::guard::{NavigationCause, Redirects};
 use super::handle::RouterError;
 use super::recheck::Recheck;
@@ -23,10 +25,10 @@ use super::routable::Routable;
 use super::router::{Editing, RouterRetiredValues, RouterShared};
 use super::run::{EntryKey, PageContent, RunKey, RunPlacement, RunRecord, Slot};
 use super::stack_core::StackCore;
-use crate::navigator::NavigatorObserver;
 use crate::navigator::awaited_result::AwaitedResult;
 use crate::navigator::page_stack::PageStack;
 use crate::navigator::route::AnyResult;
+use crate::navigator::{NavigatorObserver, PageHandle};
 
 /// The route value of an entry, of the Router's own type `R`, erased: an
 /// `Rc<R>`.
@@ -74,8 +76,13 @@ pub(super) trait RunRouter {
     /// The route of the bottom entry of `run`, a parked one included.
     fn bottom_of(&self, run: RunKey) -> Option<RouteValue>;
 
+    /// A cloned route value for `key` if its revision differs from `seen_rev`,
+    /// so in-place `#[query]` updates refresh the page without aliasing
+    /// `RouterEntry::route`'s `Rc` (ADR-0281).
+    fn updated_entry_route(&self, key: EntryKey, seen_rev: u64) -> Option<(u64, RouteValue)>;
+
     /// The key of each entry of `run`, bottom to top, parked ones included.
-    fn keys_in(&self, run: RunKey) -> Vec<EntryKey>;
+    fn keys_in(&self, run: RunKey) -> Vec<(EntryKey, u64)>;
 
     /// See [`RouterShared::editable`].
     fn begin_edit(&self) -> Result<Editing<'_>, RouterError>;
@@ -111,6 +118,18 @@ pub(super) trait RunRouter {
     fn listen(&self, listener: ListenerCallback) -> Subscription;
 
     fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription;
+
+    fn watch(&self, ctx: &dyn BuildContext);
+
+    fn register_blocker(
+        &self,
+        predicate: Rc<RefCell<BlockerPredicate>>,
+        on_blocked: Rc<RefCell<Option<BlockerCallback>>>,
+        page: Rc<RefCell<Option<PageHandle>>>,
+        hidden: Rc<Cell<bool>>,
+    ) -> BlockerId;
+
+    fn unregister_blocker(&self, id: BlockerId);
 
     /// See [`RouterShared::observer`].
     fn observer(&self) -> Rc<dyn NavigatorObserver>;
@@ -162,9 +181,30 @@ impl<R: Routable> RunRouter for RouterShared<R> {
         Some(bottom? as RouteValue)
     }
 
-    fn keys_in(&self, run: RunKey) -> Vec<EntryKey> {
+    fn updated_entry_route(&self, key: EntryKey, seen_rev: u64) -> Option<(u64, RouteValue)> {
+        let found = self
+            .stack
+            .borrow()
+            .iter()
+            .find(|entry| entry.key == key)
+            .filter(|entry| entry.revision != seen_rev)
+            .map(|entry| (entry.revision, Rc::clone(&entry.route)))
+            .or_else(|| {
+                self.parked
+                    .borrow()
+                    .iter()
+                    .flat_map(|run| &run.entries)
+                    .find(|entry| entry.key == key)
+                    .filter(|entry| entry.revision != seen_rev)
+                    .map(|entry| (entry.revision, Rc::clone(&entry.route)))
+            });
+        let (rev, route) = found?;
+        Some((rev, Rc::new((*route).clone()) as RouteValue))
+    }
+
+    fn keys_in(&self, run: RunKey) -> Vec<(EntryKey, u64)> {
         let held = self.entries_in(run).into_iter();
-        held.map(|entry| entry.key).collect()
+        held.map(|entry| (entry.key, entry.revision)).collect()
     }
 
     fn begin_edit(&self) -> Result<Editing<'_>, RouterError> {
@@ -222,6 +262,24 @@ impl<R: Routable> RunRouter for RouterShared<R> {
 
     fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription {
         StackCore::listen_with_recovery(self, relay)
+    }
+
+    fn watch(&self, ctx: &dyn BuildContext) {
+        StackCore::watch(self, ctx);
+    }
+
+    fn register_blocker(
+        &self,
+        predicate: Rc<RefCell<BlockerPredicate>>,
+        on_blocked: Rc<RefCell<Option<BlockerCallback>>>,
+        page: Rc<RefCell<Option<PageHandle>>>,
+        hidden: Rc<Cell<bool>>,
+    ) -> BlockerId {
+        RouterShared::register_blocker(self, predicate, on_blocked, page, hidden)
+    }
+
+    fn unregister_blocker(&self, id: BlockerId) {
+        RouterShared::unregister_blocker(self, id);
     }
 
     fn observer(&self) -> Rc<dyn NavigatorObserver> {
@@ -300,6 +358,6 @@ impl<T: Routable> NestedValue for T {
     }
 
     fn is_root(&self) -> bool {
-        self.to_path() == RoutePath::root()
+        self.__is_root_route() || self.to_path() == RoutePath::root()
     }
 }

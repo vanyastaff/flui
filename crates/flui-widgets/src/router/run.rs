@@ -95,8 +95,8 @@ impl PartialEq for RecordId {
 pub(super) struct Slot {
     pub(super) run: RunKey,
     pub(super) record: RecordId,
-    /// The entry the shell is built from.
-    pub(super) bottom: EntryKey,
+    /// The entry the shell is built from, and its revision.
+    pub(super) bottom: (EntryKey, u64),
     pub(super) shown: bool,
 }
 
@@ -211,6 +211,45 @@ impl ShellRoute {
     }
 }
 
+/// The live route one entry page builds from, refreshed by [`EntryKey`] when
+/// an entry's revision advances on an in-place `#[query]` update. Owns its own
+/// `RouteValue` copy rather than aliasing `RouterEntry::route` so retiring a
+/// replaced entry destroys its route value immediately (ADR-0281).
+pub(super) struct EntryRoute {
+    router: Weak<dyn RunRouter>,
+    key: EntryKey,
+    shown_rev: Cell<u64>,
+    shown: Terminal<RefCell<RouteValue>>,
+}
+
+impl EntryRoute {
+    pub(super) fn new(router: Weak<dyn RunRouter>, key: EntryKey, route: RouteValue) -> Self {
+        Self {
+            router,
+            key,
+            shown_rev: Cell::new(0),
+            shown: Terminal::new(RefCell::new(route)),
+        }
+    }
+
+    pub(super) fn route(&self) -> RouteValue {
+        if let Some((rev, fresh)) = self
+            .router
+            .upgrade()
+            .and_then(|router| router.updated_entry_route(self.key, self.shown_rev.get()))
+        {
+            self.shown_rev.set(rev);
+            let replaced = self.shown.replace(fresh);
+            drop(replaced);
+        }
+        Rc::clone(&self.shown.borrow())
+    }
+
+    pub(super) fn show(&self) -> RouteValue {
+        self.route()
+    }
+}
+
 /// The content of a shell page: the Router's page function, run below the
 /// scopes of the shell's run, so its context finds the run's handle.
 #[derive(Clone)]
@@ -257,9 +296,9 @@ pub(super) trait RunPlacement {
     /// `Outlet`'s page function of that moment.
     fn page(&self) -> LevelPage;
 
-    /// The label assistive technology announces for `route`'s page: that of
-    /// its value at this level.
-    fn label(&self, route: &dyn Any) -> Option<String>;
+    /// The label assistive technology announces for `entry`'s page: that of
+    /// its value at this level, read at each build.
+    fn entry_label(&self, entry: &Rc<EntryRoute>) -> Box<dyn Fn() -> Option<String>>;
 
     /// The label announced for the page of `shell`, the shell of a run inside
     /// this one: that of the entry it is built from, read at each build.
@@ -361,8 +400,13 @@ impl<P: Nest<M>, M: 'static> RunPlacement for OutletBinding<P, M> {
         })
     }
 
-    fn label(&self, route: &dyn Any) -> Option<String> {
-        self.level.value(route).and_then(Routable::semantics_label)
+    fn entry_label(&self, entry: &Rc<EntryRoute>) -> Box<dyn Fn() -> Option<String>> {
+        let (level, entry) = (Rc::clone(&self.level), Rc::clone(entry));
+        Box::new(move || {
+            level
+                .value(&*entry.route())
+                .and_then(Routable::semantics_label)
+        })
     }
 
     fn shell_label(&self, shell: &Rc<ShellRoute>) -> Box<dyn Fn() -> Option<String>> {

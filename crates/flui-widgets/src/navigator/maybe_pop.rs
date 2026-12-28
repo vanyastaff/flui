@@ -4,11 +4,13 @@
 
 use flui_foundation::panic::{CaughtPanic, FirstPanic};
 
-use super::awaited_result::LeavingResult;
+use super::awaited_result::{AwaitedResult, LeavingResult};
 use super::modal_route::ModalHandle;
-use super::navigator::complete;
+use super::navigator::{NavigatorHandle, complete};
+use super::page_stack::OfEntry;
 use super::pop_scope::PopOutcome;
-use super::route::AnyResult;
+use super::result::ResultType;
+use super::route::{AnyResult, RouteId};
 
 /// What [`PageHandle::maybe_pop_with`](super::PageHandle::maybe_pop_with) did.
 /// Every answer but [`Popped`](Self::Popped) hands the value back.
@@ -185,4 +187,30 @@ pub(super) fn tell_left(
         }
     }));
     None
+}
+
+/// Tell the scopes of `pages`, innermost first, that the entry of a Router they
+/// showed left with `value`, and complete `awaited`, its result. For an entry no
+/// navigator popped, inside the shell `route`: its pages are mounted until the
+/// next build.
+pub(crate) fn tell_entry_left(
+    route: RouteId,
+    pages: &[(NavigatorHandle, RouteId)],
+    awaited: Option<Box<dyn AwaitedResult>>,
+    value: Option<AnyResult>,
+    failure: &mut FirstPanic,
+) {
+    let left = LeavingResult {
+        route,
+        expected: ResultType::of::<OfEntry>(),
+        awaited,
+        value,
+    };
+    let pages = pages
+        .iter()
+        .filter_map(|(navigator, page)| navigator.route_modal(*page))
+        .collect();
+    if let Some(left) = tell_left(pages, left, "pop", failure) {
+        complete("pop", left, failure);
+    }
 }

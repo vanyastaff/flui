@@ -26,7 +26,12 @@ use super::proxy_slot::ProxySlot;
 /// corner radius, shadows and gradient together; a field set on one end only
 /// fades in or out.
 ///
-/// ```rust,ignore
+/// ```no_run
+/// # use std::{rc::Rc, time::Duration};
+/// # use flui_animation::{Animatable, AnimationController, Tween};
+/// # use flui_painting::styling::Color;
+/// # use flui_painting::styling::{BorderRadius, BorderRadiusExt, BoxDecoration};
+/// # use flui_widgets::{DecoratedBoxTransition, Text};
 /// let controller = AnimationController::builder(Duration::from_millis(300)).build();
 /// let tween = Tween::new(
 ///     BoxDecoration::with_color(Color::WHITE),

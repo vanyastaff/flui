@@ -149,9 +149,16 @@ impl Default for Knobs {
 ///
 /// # Example
 ///
-/// ```rust,ignore
-/// Scrollbar::new(ListView::builder(rows, |_, index| row(index)))
+/// ```no_run
+/// # use flui_view::{BoxedView, IntoView, ViewExt};
+/// # use flui_widgets::prelude::*;
+/// # use flui_widgets::{ListView, Scrollbar};
+/// # fn row(index: usize) -> BoxedView { Text::new(index.to_string()).boxed() }
+/// # let rows = 100;
+/// # let _ = {
+/// Scrollbar::new(ListView::builder(rows, 48.0, |index| Some(row(index))))
 ///     .thumb_visibility(true)
+/// # };
 /// ```
 #[derive(Clone, StatefulView)]
 pub struct Scrollbar {

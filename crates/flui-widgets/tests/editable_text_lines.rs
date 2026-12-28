@@ -277,6 +277,98 @@ pub(crate) fn enter_breaks_the_line_and_the_field_grows_to_its_most_lines() {
     scene.t.finish();
 }
 
+/// A word key in an obscured field takes the whole text for one word, on each
+/// platform: a stop between two words would show where they part. The same
+/// keys go by the words of a field that shows its text.
+pub(crate) fn word_keys_show_no_word_of_an_obscured_field() {
+    let text = "correct horse battery";
+    let end = text.len();
+    for (platform, word) in [
+        (TargetPlatform::Linux, "Control"),
+        (TargetPlatform::Windows, "Control"),
+        (TargetPlatform::MacOS, "Alt"),
+    ] {
+        for (caret, key, left, selection) in [
+            (end, "Backspace", "", 0..0),
+            (10, "Backspace", &text[10..], 0..0),
+            (0, "Delete", "", 0..0),
+            (10, "Delete", &text[..10], 10..10),
+            (10, "ArrowLeft", text, 0..0),
+            (10, "ArrowRight", text, end..end),
+            (10, "Shift+ArrowLeft", text, 0..10),
+            (10, "Shift+ArrowRight", text, 10..end),
+        ] {
+            let mut scene = Scene::with(
+                text,
+                Some(platform),
+                |field| field.obscure_text(true),
+                ViewExt::boxed,
+            )
+            .focused()
+            .caret_at(caret);
+            scene.t.press_keys(&[format!("{word}+{key}").as_str()]);
+            assert_eq!(
+                (
+                    scene.controller.text().as_str(),
+                    scene.controller.selection()
+                ),
+                (left, selection),
+                "{word}+{key} at {caret} on {platform:?}"
+            );
+            scene.t.finish();
+        }
+
+        let mut scene = Scene::on(platform, text, FieldLines::ONE)
+            .focused()
+            .caret_at(end);
+        scene.t.press_keys(&[format!("{word}+Backspace").as_str()]);
+        assert_eq!(scene.controller.text(), "correct horse ", "{platform:?}");
+        scene.t.finish();
+    }
+
+    // A selection the arrow does not extend: the platform's own word arrow decides.
+    for (platform, key, caret) in [
+        (TargetPlatform::Linux, "Control+ArrowLeft", 3),
+        (TargetPlatform::Linux, "Control+ArrowRight", 10),
+        (TargetPlatform::MacOS, "Alt+ArrowLeft", 0),
+        (TargetPlatform::MacOS, "Alt+ArrowRight", end),
+    ] {
+        let mut scene = Scene::with(
+            text,
+            Some(platform),
+            |field| field.obscure_text(true),
+            ViewExt::boxed,
+        )
+        .focused();
+        scene.controller.set_selection(3, 10);
+        scene.t.pump();
+        scene.t.press_keys(&[key]);
+        assert_eq!(
+            scene.controller.selection(),
+            caret..caret,
+            "{key} on {platform:?}"
+        );
+        scene.t.finish();
+    }
+}
+
+/// A double click on an empty line leaves the line above alone: a letter typed
+/// then goes on the empty line.
+pub(crate) fn a_double_click_on_an_empty_line_selects_no_line_break() {
+    let mut scene = Scene::new("a\n\nb", FieldLines::many(..)).focused();
+    let at = scene.before(2);
+    let mouse = HeldPointer::mouse();
+    mouse.press(&mut scene.t, at);
+    mouse.release(&mut scene.t);
+    scene.t.pump_for(Duration::from_millis(40));
+    mouse.press(&mut scene.t, at);
+    mouse.release(&mut scene.t);
+    assert_eq!(scene.controller.selection(), 2..2);
+    scene.t.press_keys(&["x"]);
+    assert_eq!(scene.controller.text(), "a\nx\nb");
+    scene.t.finish();
+}
+
 /// A field whose Enter key has a meaning of its own submits with it and
 /// breaks the line with Shift; a field of one line takes no break either way.
 pub(crate) fn an_enter_key_with_an_action_submits_and_shift_enter_breaks() {

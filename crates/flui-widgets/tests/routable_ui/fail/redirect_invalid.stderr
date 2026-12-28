@@ -1,0 +1,17 @@
+error: redirect catch-all `:..rest` requires `#[route]` to bind `rest` as catch-all `:..rest` too
+  --> tests/routable_ui/fail/redirect_invalid.rs:12:16
+   |
+12 |     #[redirect("/files/:..rest")]
+   |                ^^^^^^^^^^^^^^^^
+
+error: redirect parameter `:path` must be catch-all `:..path` to match `#[route]`
+  --> tests/routable_ui/fail/redirect_invalid.rs:15:16
+   |
+15 |     #[redirect("/legacy/:path")]
+   |                ^^^^^^^^^^^^^^^
+
+error: `#[redirect]` applies only to `#[route]` variants, not `#[nest]` variants
+  --> tests/routable_ui/fail/redirect_invalid.rs:18:5
+   |
+18 |     #[redirect("/old-sub")]
+   |     ^^^^^^^^^^^^^^^^^^^^^^^

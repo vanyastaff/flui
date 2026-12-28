@@ -428,7 +428,9 @@ impl FrameClock {
     /// not a thing a caller does, and a test harness that tries almost
     /// certainly has a wiring bug (an id installed with the wrong source, or
     /// never installed at all) that must fail loudly rather than silently
-    /// do nothing.
+    /// do nothing. Under [`ClockSource::Manual`] it panics as
+    /// [`ManualClock::advance`](flui_foundation::ManualClock::advance)
+    /// does, when the elapsed time overflows.
     pub fn advance(&self, dt: Duration) {
         match &self.source {
             ClockSource::Platform => {

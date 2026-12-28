@@ -15,6 +15,8 @@ pub(super) struct AttachedPopup {
     pub(super) id: PopupId,
     pub(super) key: NativeSurface,
     surface: WlSurface,
+    /// It took the pointer and the keyboard.
+    pub(super) grabs: bool,
 }
 
 /// The surface a pointer, a touch or a pen is on.
@@ -73,6 +75,7 @@ impl Shared {
             id: popup.id,
             key,
             surface: popup.surface,
+            grabs: popup.grabs,
         });
         drop(windows);
         let mut delivering = self.delivering.borrow_mut();

@@ -1721,12 +1721,23 @@ the two intent types and an ancestor mapping never replaces them.
 
 ### Text from outside keeps the line breaks the field takes
 
-**Choice:** a paste and assistive technology's text pass one function
-(`admitted`, `editable_text/line_keys.rs`): a field of one line drops `\r` and
+**Choice:** a paste, assistive technology's text and what an input method writes pass one
+function (`admitted`, `editable_text/line_keys.rs`): a field of one line drops `\r` and
 `\n`, and a field of many lines stores each `\r\n` and `\r` as `\n`, so one
-Backspace removes a break whatever system the text came from. **Tests:**
+Backspace removes a break whatever system the text came from. An input method's session keeps
+its own offsets to its end: the store admits the breaks as it writes the session back, and the
+platform then hears of the text the field holds. **Tests:**
+`an_input_method_brings_only_the_breaks_the_field_takes`,
 `a_paste_keeps_its_breaks_in_a_field_of_many_lines`,
 `a_screen_reader_reads_and_writes_a_field_of_many_lines`.
+
+### An obscured field is one word
+
+A word key, a double tap and a long press in an obscured field take its whole text for one word:
+a stop or a selection inside it would show where the words of a password begin and end.
+**Tests:** `word_keys_show_no_word_of_an_obscured_field`,
+`a_double_tap_in_an_obscured_field_selects_all_of_it`,
+`a_long_press_in_an_obscured_field_selects_all_of_it`.
 
 ### An obscured field copies nothing
 
@@ -2139,7 +2150,9 @@ before the focused one would move the focused node to another element. **Tests:*
 moments that would schedule a build: `did_change` (a user edit),
 `init_state` (mount), `did_update_view` (reconfiguration), a field joining an
 `Always` form, the field's focus wrapper losing focus, and the form's
-`validate()`/`reset()`. A field whose shown error changed schedules its own
+`validate()`/`reset()`. A parent's rebuild updates the form before its fields, so the
+form's pass still asks the old validators, and each field asks again under the form's
+mode once it holds its new configuration. A field whose shown error changed schedules its own
 rebuild through the `RebuildHandle` it took in `init_state`. A form `reset()`
 defers the form-level autovalidation to the end of its loop, so it runs once
 after `reset`. A field is always wrapped in its unfocus
@@ -2151,7 +2164,8 @@ this.
 
 **Tests** (`tests/form.rs`): `validate_shows_the_validator_error_and_revalidating_a_valid_value_clears_it`,
 `reset_restores_initial_values_and_clears_errors_and_interaction` (an edit
-after a reset validates again under `OnUserInteraction`). Frames are driven with
+after a reset validates again under `OnUserInteraction`),
+`a_reconfigured_field_is_validated_by_its_forms_mode`. Most frames are driven with
 `tick`, which does not dirty the root, so a field that stored its error
 without scheduling a rebuild fails the first one. The remaining autovalidate
 modes — `OnUserInteraction` validating only after the first edit, the same

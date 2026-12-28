@@ -8,11 +8,16 @@
 
 use std::rc::Rc;
 
+use flui_foundation::panic::FirstPanic;
+
 use super::level::RouteValue;
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterShared};
 use super::run::{PageContent, RunKey, RunPath, ShellRoute, Shown, Slot};
+use crate::navigator::maybe_pop::tell_entry_left;
+use crate::navigator::page_stack::PageStack;
 use crate::navigator::route::AnyResult;
+use crate::navigator::{NavigatorHandle, RouteId};
 
 impl<R: Routable> RouterShared<R> {
     /// Whether `Branches` shows `run`.
@@ -43,7 +48,7 @@ impl<R: Routable> RouterShared<R> {
                 slots.push(Slot {
                     run,
                     record: record.id.clone(),
-                    bottom: entry.key,
+                    bottom: (entry.key, entry.revision),
                     shown: Some(run) == shown,
                 });
             }
@@ -133,20 +138,42 @@ impl<R: Routable> RouterShared<R> {
 
     /// Pop the top entry, whose slot has another [below
     /// it](Self::depth_of_slot_below), with the value taken out of `result`.
+    /// The scopes of the pages in the slot hear it, as they do of a pop a
+    /// navigator makes, once the stack and the navigators are without it.
     pub(super) fn pop_slot(&self, result: &mut Option<AnyResult>) -> bool {
-        // Told also when a result the entry held ends in a panic.
+        // Told also when a callback, or the value's `Drop`, panics.
         let _told = self.announce_on_exit();
-        let Some(top) = self.top_entry() else {
+        let Some((depth, top)) = self.depth_of_slot_below().zip(self.top_entry()) else {
             return false;
         };
-        *result = result.take().and_then(|value| self.give(top.key, value));
+        let Some(shell) = self.navigator().ok().and_then(|outer| outer.current()) else {
+            return false;
+        };
+        // Read while the entry stands: what it leaves behind forgets them.
+        let pages = self.top_pages(depth);
+        let awaited = self.claim(top.key);
+        let mut failure = FirstPanic::new();
         let left = self.take_top();
         for &run in &top.runs {
-            self.sync_run(run);
+            failure.contain(|| self.sync_run(run));
         }
-        drop(left);
-        // What nobody waits for drops with the entry off the stack.
-        drop(result.take());
+        failure.retire(left);
+        failure.retire(top);
+        tell_entry_left(shell, &pages, awaited, result.take(), &mut failure);
+        failure.resume();
         true
+    }
+
+    /// The pages that show the top entry inside its `depth` outermost runs,
+    /// innermost first.
+    fn top_pages(&self, depth: usize) -> Vec<(NavigatorHandle, RouteId)> {
+        let page_of = |inner: NavigatorHandle| {
+            let page = inner.current().filter(|page| self.owns(*page))?;
+            Some((inner, page))
+        };
+        self.placements_inside(depth)
+            .into_iter()
+            .filter_map(page_of)
+            .collect()
     }
 }

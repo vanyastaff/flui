@@ -85,8 +85,13 @@ impl<R: Routable> RouterShared<R> {
         if let Some(covered) = self.covering_popup() {
             return Ok(covered.ask_to_pop(request));
         }
-        if self.pop_unplaced(&mut request.value) {
-            return Ok(PopAnswer::Popped);
+        if self.top_is_unplaced() {
+            if self.blocks_navigator_pop() {
+                return Ok(PopAnswer::Stayed);
+            }
+            if self.pop_unplaced(&mut request.value) {
+                return Ok(PopAnswer::Popped);
+            }
         }
         let top = self.top_key();
         // A page `Branches` shows in a slot above another leaves without the
@@ -100,10 +105,16 @@ impl<R: Routable> RouterShared<R> {
         let answer = match answer {
             Some(answer) => answer,
             None if slot.is_none() => outer.ask_to_pop(request),
-            // What was asked may have navigated.
+            // What was asked may have navigated, as a blocker may.
             None if self.top_key() == top => {
-                self.pop_slot(&mut request.value);
-                PopAnswer::Popped
+                if self.blocks_navigator_pop()
+                    || self.top_key() != top
+                    || !self.pop_slot(&mut request.value)
+                {
+                    PopAnswer::Stayed
+                } else {
+                    PopAnswer::Popped
+                }
             }
             None => PopAnswer::Stayed,
         };
@@ -201,9 +212,7 @@ impl<R: Routable> PageStack for RouterShared<R> {
     fn claim_result(&self, route: RouteId) -> Option<Box<dyn AwaitedResult>> {
         let places = self.places_of(route)?;
         let entry = self.stack.borrow().get(*places.end())?.key;
-        let mut results = self.results.borrow_mut();
-        let place = results.iter().position(|(key, _)| *key == entry)?;
-        Some(results.remove(place).1)
+        self.claim(entry)
     }
 
     fn pages_inside(&self, route: RouteId) -> Vec<(NavigatorHandle, RouteId)> {
@@ -247,5 +256,9 @@ impl<R: Routable> PageStack for RouterShared<R> {
 
     fn popup_host(&self) -> Option<NavigatorHandle> {
         self.navigator().ok()
+    }
+
+    fn blocks_pop(&self) -> bool {
+        self.blocks_navigator_pop()
     }
 }

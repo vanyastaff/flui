@@ -33,7 +33,8 @@ use crate::support::retirement::RetiredValues;
 /// `Outlet` that shell places shows the branch's pages. Each branch is mounted
 /// when it is first visited and leaves with the run. A branch that is not
 /// shown is laid out but not painted, takes no pointer, focus or Back, and its
-/// animations stand still. Its shell is not built again until it is shown,
+/// tickers stand still; a motion track already on its way runs to its end (see
+/// `docs/gaps.md`). Its shell is not built again until it is shown,
 /// with the `page` of that moment.
 ///
 /// It has no transitions: a branch takes the place of another at once. Where
@@ -196,7 +197,7 @@ struct MountedSlot {
 #[derive(Clone)]
 struct BuiltFrom {
     generation: Rc<()>,
-    bottom: EntryKey,
+    bottom: (EntryKey, u64),
 }
 
 impl BuiltFrom {
@@ -249,9 +250,19 @@ impl<C: Routable> ViewState<Branches<C>> for BranchesState<C> {
         self.registration.attach(ctx);
     }
 
-    /// Follow the scope if the widget moved under another shell.
+    /// Follow the scope if the widget moved under another shell, without the
+    /// branches of the run it showed under the one before.
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
+        let before = self.registration.level().cloned();
         self.registration.attach(ctx);
+        let after = self.registration.level();
+        let stays = before
+            .as_ref()
+            .zip(after)
+            .is_some_and(|(a, b)| Rc::ptr_eq(a, b));
+        if !stays {
+            drop(RetiredValues(std::mem::take(self.mounted.get_mut())));
+        }
     }
 
     fn build(&self, _view: &Branches<C>, _ctx: &dyn BuildContext) -> impl IntoView {

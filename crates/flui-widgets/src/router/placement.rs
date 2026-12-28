@@ -27,8 +27,8 @@ use super::parked::Parked;
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterRetiredValues, RouterShared, blank_route};
 use super::run::{
-    EntryKey, LevelPage, PageContent, RunKey, RunPath, RunPlacement, RunRecord, RunScopeData,
-    ShellContent, ShellRoute, Shown,
+    EntryKey, EntryRoute, LevelPage, PageContent, RunKey, RunPath, RunPlacement, RunRecord,
+    RunScopeData, ShellContent, ShellRoute, Shown,
 };
 use crate::navigator::awaited_result::AwaitedResult;
 use crate::navigator::lifecycle::Terminal;
@@ -210,21 +210,70 @@ impl<R: Routable> RouterShared<R> {
     ) -> EntryPage {
         match (placement, shown) {
             (_, Shown::Shell(run)) => self.shell_page(placement, run, route),
-            (None, Shown::Entry(_)) => self.page(route),
+            (None, Shown::Entry(key)) => self.page(key, route),
             (_, Shown::Blank) => unreachable!("BUG: no entry is shown by the blank page"),
-            (Some(placement), Shown::Entry(_)) => {
+            (Some(placement), Shown::Entry(key)) => {
                 let page = Terminal::new(placement.page());
-                let label = placement.label(&**route);
-                let shown = Rc::clone(route);
+                let entry_route = Rc::new(EntryRoute::new(
+                    self.this.clone(),
+                    key,
+                    Rc::new((**route).clone()) as RouteValue,
+                ));
+                let label = placement.entry_label(&entry_route);
                 entry_page(
-                    move |ctx| page(&*shown, ctx),
+                    move |ctx| page(&*entry_route.show(), ctx),
                     route.to_path().as_str(),
-                    move || label.clone(),
+                    label,
                     &placement.transitions(),
                     placement.transition_duration(),
                 )
             }
         }
+    }
+
+    /// Update the route value of kept entries in place (for example when only
+    /// `#[query]` fields changed), bumping their revisions and scheduling page
+    /// rebuilds on the navigators that show them without remounting.
+    pub(super) fn update_in_place(&self, updates: Vec<(usize, Rc<R>)>) {
+        if updates.is_empty() {
+            return;
+        }
+        let mut levels: SmallVec<[Option<RunKey>; 2]> = SmallVec::new();
+        let mut within: SmallVec<[RunKey; 4]> = SmallVec::new();
+        let retired = {
+            let mut stack = self.stack.borrow_mut();
+            let mut retired = Vec::with_capacity(updates.len());
+            for (index, next_route) in updates {
+                if let Some(entry) = stack.get_mut(index) {
+                    let prev = std::mem::replace(&mut entry.route, next_route);
+                    entry.revision = entry.revision.wrapping_add(1);
+                    let level = entry.runs.last().copied();
+                    if !levels.contains(&level) {
+                        levels.push(level);
+                    }
+                    retired.push(prev);
+                    for &run in &entry.runs {
+                        if !within.contains(&run) {
+                            within.push(run);
+                        }
+                    }
+                }
+            }
+            RouterRetiredValues(retired)
+        };
+        for level in levels {
+            let shows = level.map_or_else(|| self.navigator().ok(), |run| self.outlet_of(run));
+            if let Some(navigator) = shows {
+                navigator.rebuild_pages();
+            }
+        }
+        // A shell `Branches` keeps is built from its run's bottom entry.
+        for run in within {
+            if self.places_slots(run) {
+                self.sync_slots(run);
+            }
+        }
+        drop(retired);
     }
 
     /// The shell of `run`, whose bottom entry is `route`, on the navigator
@@ -975,6 +1024,14 @@ impl<R: Routable> RouterShared<R> {
             Some((_, result)) => result.give(value),
             None => Some(value),
         }
+    }
+
+    /// Take the result of the entry `key` out of the stack's keeping, for
+    /// whoever tells the entry's pages that it left.
+    pub(super) fn claim(&self, key: EntryKey) -> Option<Box<dyn AwaitedResult>> {
+        let mut results = self.results.borrow_mut();
+        let place = results.iter().position(|(entry, _)| *entry == key)?;
+        Some(results.remove(place).1)
     }
 
     /// Stop observing `placement`'s navigator and forget its pages: its

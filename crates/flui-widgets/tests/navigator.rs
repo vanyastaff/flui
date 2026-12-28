@@ -95,9 +95,11 @@ fn navigator_with(built: &Built) -> (NavigatorHandle, Harness) {
 fn layers(harness: &mut Harness) -> Vec<ElementId> {
     let root = harness.root();
     // `Navigator::build` wraps its `Overlay` in a `HeroControllerScope`
-    // (a `.none`), so the overlay is now one level below the navigator's element.
+    // (a `.none`) and a `CapturedThemes` boundary, so the overlay sits two
+    // levels below the navigator's element.
     let scope = harness.only_child(root);
-    let overlay = harness.only_child(scope);
+    let boundary = harness.only_child(scope);
+    let overlay = harness.only_child(boundary);
     let anchor = harness.only_child(overlay);
     let stack = harness.only_child(anchor);
     harness.children_of(stack)

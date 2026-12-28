@@ -100,7 +100,11 @@ impl PanZoomSequences {
         surface: InputSurface,
         event: &PanZoomEvent,
         mint: &IdMint<InputSequenceId>,
-    ) -> (PanZoomAdmission, Vec<StagedTicket>) {
+    ) -> (
+        PanZoomAdmission,
+        Vec<StagedTicket>,
+        Option<Rc<PanZoomSequence>>,
+    ) {
         let pointer = *event.pointer();
         let key = (surface, SignalSource::from(pointer));
         let mut sequences = self.sessions.borrow_mut();
@@ -108,12 +112,13 @@ impl PanZoomSequences {
             && sequence.pointer != pointer.id
             && !matches!(event.phase, PanZoomPhase::Start)
         {
-            return (PanZoomAdmission::Refused, Vec::new());
+            return (PanZoomAdmission::Refused, Vec::new(), None);
         }
         if matches!(event.phase, PanZoomPhase::End | PanZoomPhase::Cancelled) {
             return (
                 PanZoomAdmission::Terminal(sequences.remove(&key)),
                 Vec::new(),
+                None,
             );
         }
         let prior = if matches!(event.phase, PanZoomPhase::Start) {
@@ -121,18 +126,27 @@ impl PanZoomSequences {
             // admitted consumer receives retirement and the new staged pair.
             sequences.remove(&key)
         } else if let Some(sequence) = sequences.get(&key) {
-            return (PanZoomAdmission::Active(Rc::clone(sequence)), Vec::new());
+            return (
+                PanZoomAdmission::Active(Rc::clone(sequence)),
+                Vec::new(),
+                None,
+            );
         } else {
             None
         };
         if sequences.len() >= MAX_SIMULTANEOUS_POINTERS {
-            return (PanZoomAdmission::Refused, Vec::new());
+            debug_assert!(
+                prior.is_none(),
+                "removing an existing key leaves length below MAX_SIMULTANEOUS_POINTERS"
+            );
+            return (PanZoomAdmission::Refused, Vec::new(), None);
         }
         let Ok(id) = mint.next() else {
-            // An exhausted binding refuses new sessions permanently; a
-            // replaced Start's prior session still owes its retirements.
-            let retired = prior.map_or_default(|prior| prior.take_staged());
-            return (PanZoomAdmission::Refused, retired);
+            // Drop the map borrow before returning `prior` so the caller retires
+            // staged tickets and `prior`'s cached `HitMetadata` under containment.
+            drop(sequences);
+            let retired = prior.as_ref().map_or_default(|prior| prior.take_staged());
+            return (PanZoomAdmission::Refused, retired, prior);
         };
         let sequence = Rc::new(PanZoomSequence {
             id,
@@ -149,7 +163,7 @@ impl PanZoomSequences {
         sequences.insert(key, Rc::clone(&sequence));
         drop(sequences);
         let mut retired = Vec::new();
-        if let Some(prior) = prior {
+        if let Some(prior) = &prior {
             let tickets = prior.take_staged();
             let winner = sequence.route.borrow().clone();
             let kept;
@@ -160,7 +174,7 @@ impl PanZoomSequences {
             });
             *sequence.staged.borrow_mut() = kept;
         }
-        (PanZoomAdmission::Active(sequence), retired)
+        (PanZoomAdmission::Active(sequence), retired, prior)
     }
 
     pub(super) fn is_current(
@@ -306,13 +320,4 @@ pub(super) fn retire_tickets_capturing_panic(
             );
         }
     }
-}
-
-/// Retire whatever `sequences` still stage.
-pub(super) fn retire_sequences(sequences: Vec<Rc<PanZoomSequence>>, first: &mut FirstPanic) {
-    let tickets = sequences
-        .into_iter()
-        .flat_map(|sequence| sequence.take_staged())
-        .collect();
-    retire_tickets_capturing_panic(tickets, first, false);
 }

@@ -1772,6 +1772,10 @@ const ROWS: &[(&str, fn())] = &[
         editable_update_obscuring_and_to_a_node_attached_elsewhere,
     ),
     (
+        "focus: a node hosted twice is a usage error",
+        a_node_hosted_twice_is_a_usage_error,
+    ),
+    (
         "attach: a store parking a failure while taking the gate, then panicking",
         attach_with_a_store_parking_then_failing_to_take_the_gate,
     ),
@@ -4039,6 +4043,72 @@ fn editable_update_obscuring_and_to_a_node_attached_elsewhere() {
         !second.is_attached(),
         "the second field's handle still owned its node, so its dispose detached it"
     );
+}
+
+/// A caller's node handed to a second widget while another hosts it is the
+/// caller's mistake, and the panic says so, naming the widget and the rule,
+/// with no `BUG:`: two fields mounted on one node, two `Focus`es, two
+/// `FocusScope`s on one scope, and a field rebuilt onto its neighbour's node.
+fn a_node_hosted_twice_is_a_usage_error() {
+    use flui_interaction::focus::FocusScopeNode;
+    use flui_widgets::{Column, Focus, FocusScope, SizedBox};
+
+    let usage_error = |widget: &str, message: Option<String>| {
+        let message = message.unwrap_or_else(|| panic!("{widget}: nothing was raised"));
+        assert!(
+            message.starts_with(&format!("{widget} could not host its focus node: ")),
+            "{widget}: {message}"
+        );
+        assert!(
+            message.contains("hosted by one widget at a time"),
+            "{widget}: {message}"
+        );
+    };
+    let contained_while = |run: &mut dyn FnMut()| {
+        let contained = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
+        tracing::subscriber::with_default(ContainedPanics(Arc::clone(&contained)), run);
+        let first = contained.lock().first().cloned();
+        first.map(|message| message.trim_matches('"').to_owned())
+    };
+
+    let controllers = (TextEditingController::new(), TextEditingController::new());
+    let node = FocusNode::with_debug_label("shared");
+    let mut harness = None;
+    let raised = contained_while(&mut || {
+        harness = Some(mount_with_ime(two_fields(&controllers, &node, &node)));
+    });
+    usage_error("EditableText", raised);
+    drop(harness.take());
+
+    let node = FocusNode::with_debug_label("shared");
+    let raised = contained_while(&mut || {
+        harness = Some(mount_with_ime(Column::new((
+            Focus::new(SizedBox::new(1.0, 1.0)).focus_node(Rc::clone(&node)),
+            Focus::new(SizedBox::new(1.0, 1.0)).focus_node(Rc::clone(&node)),
+        ))));
+    });
+    usage_error("Focus", raised);
+    drop(harness.take());
+
+    let scope = FocusScopeNode::with_debug_label("shared");
+    let raised = contained_while(&mut || {
+        harness = Some(mount_with_ime(Column::new((
+            FocusScope::with_external_node(Rc::clone(&scope), SizedBox::new(1.0, 1.0)),
+            FocusScope::with_external_node(Rc::clone(&scope), SizedBox::new(1.0, 1.0)),
+        ))));
+    });
+    usage_error("FocusScope", raised);
+    drop(harness.take());
+
+    let (first, second) = (
+        FocusNode::with_debug_label("first field"),
+        FocusNode::with_debug_label("second field"),
+    );
+    let mut harness = focused(two_fields(&controllers, &first, &second), &first);
+    let raised = contained_while(&mut || {
+        harness.swap_root(two_fields(&controllers, &second, &second));
+    });
+    usage_error("EditableText", raised);
 }
 
 // ----------------------------------------------------------------------------

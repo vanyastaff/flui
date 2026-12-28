@@ -21,13 +21,13 @@ use std::str::FromStr;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use flui_foundation::Listenable;
+use flui_foundation::{Listenable, ValueListenable, ValueNotifier};
 use flui_testing::host::{HeadlessHost, HeadlessWindow, HeadlessWindowId};
 use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    Branches, Guard, Nested, Outlet, PageHandle, PopScope, PopupRoute, Recheck, Restore,
-    RouteResult, RouterError, SizedBox,
+    BlockerDecision, Branches, Guard, MaybePopped, NavigationBlocker, Nested, Outlet, PageHandle,
+    PopOutcome, PopScope, PopupRoute, Recheck, Restore, RouteResult, RouterError, SizedBox,
 };
 
 #[path = "branches/kept.rs"]
@@ -58,8 +58,25 @@ enum TabRoute {
     },
     #[nest("/shop", branches)]
     Shop(Nested<SectionRoute>),
+    #[nest("/find")]
+    Find(Nested<FindRoute>),
     #[nest("/library")]
     Library(Nested<LibraryRoute>),
+    #[nest("/team/:team", branches)]
+    Team {
+        team: u32,
+        route: Nested<SectionRoute>,
+    },
+}
+
+/// A front page that a query edits in place.
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum FindRoute {
+    #[route("/")]
+    Index {
+        #[query]
+        text: String,
+    },
 }
 
 /// A branch with a page beside a branched nest.
@@ -129,7 +146,7 @@ struct Seen {
     app: RefCell<Option<RouterHandle<AppRoute>>>,
     tabs: RefCell<Option<RouterHandle<TabRoute>>>,
     /// The handle of the run each page is in, by the prefix of its branch.
-    runs: RefCell<BTreeMap<&'static str, RouterHandle<PageRoute>>>,
+    runs: RefCell<BTreeMap<String, RouterHandle<PageRoute>>>,
     /// Each page built, by its branch and its own location.
     pages: RefCell<BTreeMap<String, Vec<PageHandle>>>,
     /// The navigator the tabs' shell is on.
@@ -144,6 +161,12 @@ struct Seen {
     redirects: Cell<bool>,
     /// The pages that refuse to leave, by the name they are built under.
     vetoes: RefCell<Vec<&'static str>>,
+    /// What the scope of each page heard of its pops.
+    told: RefCell<Vec<(String, PopOutcome, Option<u32>)>>,
+    /// Run by the next scope that hears its page left.
+    leaves: RefCell<Option<Box<dyn FnOnce()>>>,
+    /// Whether every page blocks each edit.
+    blocks: Rc<Cell<bool>>,
     /// The state of each page mounted now, by name: which mount of it this is.
     mounted: RefCell<BTreeMap<String, u32>>,
     mounts: Cell<u32>,
@@ -193,11 +216,12 @@ impl ViewState<Mounted> for MountedState {
     }
 }
 
-fn pages(seen: &Rc<Seen>, branch: &'static str) -> BoxedView {
+fn pages(seen: &Rc<Seen>, branch: impl Into<String>) -> BoxedView {
+    let branch = branch.into();
     let seen = Rc::clone(seen);
     Outlet::new(move |route: &PageRoute, ctx: &dyn BuildContext| {
         let run = Router::<PageRoute>::of(ctx).expect("a run's handle");
-        seen.runs.borrow_mut().insert(branch, run);
+        seen.runs.borrow_mut().insert(branch.clone(), run);
         let page = PageHandle::of(ctx).expect("a page of a Router");
         let name = format!("{branch}{}", route.to_path());
         seen.pages
@@ -206,12 +230,30 @@ fn pages(seen: &Rc<Seen>, branch: &'static str) -> BoxedView {
             .or_default()
             .push(page);
         let vetoed = seen.vetoes.borrow().contains(&name.as_str());
-        PopScope::<()>::new(Mounted {
+        let (told, blocks) = (Rc::clone(&seen), Rc::clone(&seen.blocks));
+        let heard = name.clone();
+        let content = NavigationBlocker::<AppRoute>::new(Mounted {
             name,
             seen: Rc::clone(&seen),
         })
-        .can_pop(!vetoed)
-        .boxed()
+        .when_fn(move |_| {
+            if blocks.get() {
+                BlockerDecision::Block
+            } else {
+                BlockerDecision::Allow
+            }
+        });
+        PopScope::<u32>::returning(content)
+            .can_pop(!vetoed)
+            .on_pop_invoked(move |_, pop| {
+                let heard = (heard.clone(), pop.outcome(), pop.result().copied());
+                told.told.borrow_mut().push(heard);
+                let leaves = told.leaves.take();
+                if let Some(leaves) = leaves {
+                    leaves();
+                }
+            })
+            .boxed()
     })
     .boxed()
 }
@@ -228,13 +270,14 @@ fn branches<C: flui_widgets::__derive::Branched>(
     }
 }
 
-fn sections(seen: &Rc<Seen>) -> BoxedView {
+fn sections(seen: &Rc<Seen>, under: &str) -> BoxedView {
+    let under = under.to_owned();
     let inner = Rc::clone(seen);
     branches(
         seen,
         move |route: &SectionRoute, _: &dyn BuildContext| match route {
-            SectionRoute::New(_) => pages(&inner, "new"),
-            SectionRoute::Sale(_) => pages(&inner, "sale"),
+            SectionRoute::New(_) => pages(&inner, format!("{under}new")),
+            SectionRoute::Sale(_) => pages(&inner, format!("{under}sale")),
         },
     )
 }
@@ -249,14 +292,18 @@ fn tabs(seen: &Rc<Seen>) -> BoxedView {
         match route {
             TabRoute::Feed(_) => pages(seen, "feed"),
             TabRoute::Search(_) => pages(seen, "search"),
-            TabRoute::User { .. } => pages(seen, "user"),
-            TabRoute::Shop(_) => sections(seen),
+            TabRoute::User { user, .. } => pages(seen, format!("user/{}", user.0)),
+            TabRoute::Team { team, .. } => sections(seen, &format!("team/{team}/")),
+            TabRoute::Shop(_) => sections(seen, ""),
+            TabRoute::Find(_) => {
+                Outlet::new(|_: &FindRoute, _| SizedBox::new(10.0, 10.0).boxed()).boxed()
+            }
             TabRoute::Library(_) => {
                 let seen = Rc::clone(seen);
                 Outlet::new(
                     move |route: &LibraryRoute, _: &dyn BuildContext| match route {
                         LibraryRoute::Detail => SizedBox::new(10.0, 10.0).boxed(),
-                        LibraryRoute::Shelves(_) => sections(&seen),
+                        LibraryRoute::Shelves(_) => sections(&seen, ""),
                     },
                 )
                 .boxed()
@@ -682,6 +729,26 @@ fn a_branch_with_a_prefix_parameter_comes_back_for_its_own_value() {
     assert_eq!(app.stack(), ["/user/7", "/user/3"]);
 }
 
+/// A branched run is of one printed prefix: an edit to another value of it
+/// starts a run of its own, and does not bring back what the first parked.
+#[test]
+fn a_branched_run_is_taken_over_by_its_own_value_alone() {
+    let mut app = App::open(&["/team/7"]);
+    app.push("/team/7/item/1");
+    app.go("/team/7/sale");
+    app.go("/team/3");
+    assert_eq!(app.stack(), ["/team/3"]);
+    app.go("/team/3/sale");
+    app.go("/team/3");
+    assert_eq!(app.stack(), ["/team/3"], "its own branch");
+
+    let mut app = App::open(&["/team/7"]);
+    app.push("/team/7/item/1");
+    app.go("/team/7/sale");
+    app.go("/team/7");
+    assert_eq!(app.stack(), ["/team/7", "/team/7/item/1"]);
+}
+
 /// A stack to open on shows one branch of a branched run, its top one.
 #[test]
 fn a_router_opens_on_one_branch() {
@@ -1048,7 +1115,7 @@ fn a_branch_left_before_its_first_frame_shows_no_error() {
     assert_eq!(log.count_containing("no routes"), 0, "{log}");
     assert_eq!(app.current(), ["search/"]);
     app.go("/user/7");
-    assert_eq!(app.current(), ["user/"]);
+    assert_eq!(app.current(), ["user/7/"]);
 }
 
 #[test]

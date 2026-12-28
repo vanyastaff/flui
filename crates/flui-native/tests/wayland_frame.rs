@@ -275,6 +275,17 @@ mod cases {
         }
     }
 
+    /// Turn the loop until the window has asked the compositor for `request`
+    /// (a move or a resize) with the press's `serial`.
+    fn asked(opened: &Opened, request: &'static str, serial: u32) {
+        opened.turn_until(request, |opened| {
+            client_frame_report(opened.window.as_ref())
+                .expect("a Wayland window")
+                .requests
+                .contains(&(request, serial))
+        });
+    }
+
     /// Turn the loop, reading where Weston shows a title bar, until `done`
     /// holds of it or 10 s pass; where it shows one then, or none.
     fn watch_bar(
@@ -436,6 +447,17 @@ mod cases {
         mouse.press(1);
         opened.turn(Duration::from_millis(100));
         let pressed = last_input_serial(&opened.platform).expect("the press is input");
+        // Weston moves the window only once it has the move request, so a
+        // first step waits for the bar to follow it: on a slow run the
+        // pointer would otherwise go ahead of a grab that has not begun.
+        asked(&opened, "move", pressed);
+        mouse.move_to((grab.0 + 1, grab.1));
+        let started = watch_bar(&opened, &screen, |found| found == Some((left + 1, top)));
+        assert_eq!(
+            started,
+            Some((left + 1, top)),
+            "the grab takes the first step"
+        );
         for step in 1..=10 {
             mouse.move_to((grab.0 + 8 * step, grab.1 + 5 * step));
             opened.turn(Duration::from_millis(30));
@@ -467,6 +489,13 @@ mod cases {
         mouse.press(1);
         opened.turn(Duration::from_millis(100));
         let pressed = last_input_serial(&opened.platform).expect("the press is input");
+        // As for the move: a first step waits for the size to follow it.
+        asked(&opened, "resize", pressed);
+        mouse.move_to((corner.0 + 1, corner.1));
+        opened.turn_until("the resize to take its first step", |opened| {
+            let size = opened.window.state().content_size.get();
+            (size.width - (CONTENT.0 + 1.0)).abs() <= 0.5
+        });
         for step in 1..=10 {
             mouse.move_to((corner.0 + 6 * step, corner.1 + 4 * step));
             opened.turn(Duration::from_millis(30));

@@ -30,11 +30,16 @@ use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_rende
 ///
 /// # Example
 ///
-/// ```ignore
+/// ```no_run
+/// # use flui_view::{BoxedView, IntoView, ViewExt};
+/// # use flui_widgets::prelude::*;
+/// # use flui_widgets::Metadata;
 /// #[derive(Debug)]
 /// struct Slot(usize);
 ///
+/// # let _ = {
 /// Metadata::new(Slot(3)).child(Text::new("drop here"))
+/// # };
 /// ```
 #[derive(Clone)]
 #[doc(alias = "MetaData")]
