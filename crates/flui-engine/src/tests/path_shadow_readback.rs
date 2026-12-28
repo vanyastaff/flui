@@ -251,7 +251,9 @@ fn blurred(points: &[(f64, f64)], place: Place, sigma: f64, anti_alias: bool) ->
     renderer
         .render_scene(&builder.build(), (SIDE, SIDE))
         .expect("render the blurred star")
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|pixel| pixel[0])
         .collect()
 }
