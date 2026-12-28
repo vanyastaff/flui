@@ -665,11 +665,15 @@ pub struct HapticsHost {
 
 impl fmt::Debug for HapticsHost {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let queued = self.state.queue.borrow().len();
+        let mailbox = self.state.mailbox.borrow().len();
+        let observers = self.state.observers.borrow().len();
+        let closed = self.state.closed.get();
         f.debug_struct("HapticsHost")
-            .field("queued", &self.state.queue.borrow().len())
-            .field("mailbox", &self.state.mailbox.borrow().len())
-            .field("observers", &self.state.observers.borrow().len())
-            .field("closed", &self.state.closed.get())
+            .field("queued", &queued)
+            .field("mailbox", &mailbox)
+            .field("observers", &observers)
+            .field("closed", &closed)
             .finish_non_exhaustive()
     }
 }
@@ -855,16 +859,16 @@ impl HapticsHost {
         if state.delivery_due() {
             return Some(state.clock.now());
         }
-        state
+        let earliest = state
             .queue
             .borrow()
             .iter()
             .map(|entry| entry.deadline)
-            .min()
-            .and_then(|deadline| {
-                let after = EventTime::from_nanos(deadline.as_nanos().saturating_add(1));
-                crate::events::instant_at(state.clock.as_ref(), after)
-            })
+            .min();
+        earliest.and_then(|deadline| {
+            let after = EventTime::from_nanos(deadline.as_nanos().saturating_add(1));
+            crate::events::instant_at(state.clock.as_ref(), after)
+        })
     }
 
     /// Whether a delivery pass is due now.
