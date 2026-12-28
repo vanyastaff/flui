@@ -1455,7 +1455,7 @@ impl InputWindow {
         }
     }
 
-    /// End every open pointer sequence of the window itself (a popup's ends with its popup) and its
+    /// End every key press and every open pointer sequence of the window itself (a popup's ends with its popup) and its
     /// touchpad manipulation as
     /// `FocusLost`: the window lost focus or was minimised, so the releases
     /// may never reach it. What still arrives for an ended contact is an
@@ -1466,6 +1466,7 @@ impl InputWindow {
 
         // The touchpad first: its manipulation ends through the registry.
         self.cancel_touchpad(hwnd);
+        self.key_presses.borrow_mut().keyboard_left(|()| true);
         let time = EventTime::from_nanos(self.message_clock.message_time());
         let cancels =
             self.registry

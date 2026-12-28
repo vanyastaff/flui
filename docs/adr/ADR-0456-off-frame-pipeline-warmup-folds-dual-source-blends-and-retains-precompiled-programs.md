@@ -541,7 +541,7 @@ Failure paths:
 - `crates/flui-engine/src/pipelines/variants.rs`:
   `the_keyed_modes_are_every_mode_with_a_fixed_function_state`.
 - The warm-up, its queue and the table: ADR-0513's Confirmation.
-- `crates/flui-engine/src/gpu_context/tests.rs`:
+- `crates/flui-engine/src/gpu_context/tests/pipelines.rs`:
   `a_device_rebuild_ends_the_warm_up_and_orders_the_new_devices_pipelines`,
   `a_saved_pipeline_cache_seeds_the_next_context`,
   `a_device_rebuild_reseeds_the_pipeline_cache_for_the_same_adapter`,

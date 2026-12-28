@@ -358,7 +358,8 @@ mod cases {
     }
 
     /// Weston gives the seat to a menu for the serial of the newest event of a key alone: one opened
-    /// while the key is held and one as it was let go both stay.
+    /// while the key is held and one as it was let go both stay. The first takes the focus from the
+    /// window, so the release of its key, which comes after it went, is of no press.
     ///
     /// Red-check: grab with the serial of the key-down after its release.
     fn a_menu_a_key_opened_stays(session: &Session) {
@@ -381,11 +382,7 @@ mod cases {
             screen.connection.flush().expect("flush");
         };
         let changes = [KEY_PRESS_EVENT, KEY_RELEASE_EVENT];
-        for (id, changes) in [
-            (1_u64, &changes[..1]),
-            (2, &changes[1..]),
-            (3, &changes[..]),
-        ] {
+        for (id, changes) in [(1_u64, &changes[..1]), (2, &changes[..])] {
             handler.take_calls();
             for change in changes {
                 key(*change);
@@ -419,6 +416,13 @@ mod cases {
             assert!(!calls.iter().any(gone), "menu {id}: {calls:?}");
             command(PopupCommand::Close(popup));
             run_for(&platform, Duration::from_millis(50)).expect("the loop turns");
+            if id == 1 {
+                handler.take_calls();
+                key(KEY_RELEASE_EVENT);
+                let up = |call: &HandlerCall| matches!(call, HandlerCall::Input(PlatformInput::Keyboard(key)) if key.state == KeyState::Up);
+                turn("the release", &|calls| calls.iter().any(up));
+                assert_eq!(of_the_key(&handler.calls()), []);
+            }
         }
     }
 
