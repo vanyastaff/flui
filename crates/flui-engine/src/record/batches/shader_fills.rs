@@ -1,7 +1,7 @@
 //! Recording the fills of image shaders and fragment programs.
 
 use flui_foundation::geometry::Rect;
-use flui_painting::paint::{FragmentShader, ImageShader, Paint, Path, Shader};
+use flui_painting::paint::{FragmentShader, Paint, Path, Shader};
 
 use super::{DrawBatcher, RecordTarget, ShaderGeometry};
 use crate::record::{
@@ -73,12 +73,30 @@ impl DrawBatcher {
         path: &Path,
         paint: &Paint,
     ) -> bool {
-        let Some(
-            shader @ (Shader::Image(ImageShader { image: Some(_), .. }) | Shader::Fragment(_)),
-        ) = &paint.shader
-        else {
-            return false;
-        };
+        match &paint.shader {
+            Some(Shader::Image(image)) if image.image.is_some() => {
+                self.fill_tiles(target, state, path, paint, |_| {
+                    ShaderFillPaint::Image(image.clone())
+                })
+            }
+            Some(Shader::Fragment(program)) => {
+                self.fill_tiles(target, state, path, paint, |bounds| {
+                    program_over(bounds, bounds, program)
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// [`Self::shade_tiles`] in what `shaded` gives for the box of the contour.
+    fn fill_tiles(
+        &mut self,
+        target: &mut RecordTarget<'_>,
+        state: &GpuStateStack,
+        path: &Path,
+        paint: &Paint,
+        shaded: impl FnOnce(Rect<f64>) -> ShaderFillPaint,
+    ) -> bool {
         let transform = state.current_transform();
         let (x, y) = (transform.x_axis, transform.y_axis);
         let Some(scale) = TileScale::of([x.x, x.y, y.x, y.y].map(f64::from)) else {
@@ -98,11 +116,6 @@ impl DrawBatcher {
             across + right * unit,
             down + bottom * unit,
         );
-        let filled = match shader {
-            Shader::Fragment(program) => program_over(bounds, bounds, program),
-            Shader::Image(image) => ShaderFillPaint::Image(image.clone()),
-            _ => return false,
-        };
         let placed = PlacedPath {
             slot: tiles.slot,
             generation: tiles.generation,
@@ -112,9 +125,14 @@ impl DrawBatcher {
                 (down - bounds.top()) as f32,
             ],
         };
-        Self::push_shader_fill(target.segment, state, bounds, paint, filled, |_, _| {
-            Some(ShaderFillShape::of(ShaderFillGeometry::Tiles(placed)))
-        });
+        Self::push_shader_fill(
+            target.segment,
+            state,
+            bounds,
+            paint,
+            shaded(bounds),
+            |_, _| Some(ShaderFillShape::of(ShaderFillGeometry::Tiles(placed))),
+        );
         true
     }
 

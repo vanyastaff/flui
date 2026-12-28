@@ -297,6 +297,79 @@ fn a_shaded_path_has_its_tiles_in_a_frame_of_triangles() {
     }
 }
 
+/// A frame that draws its solid fills from triangles uploads the tiles of its shaded path and
+/// leaves those of the others where they wait: beside a dense star it costs what the two cost
+/// apart.
+///
+/// Red-check: prepare every staged tile under `FillRoute::Triangles` (`FramePainter`).
+#[test]
+fn a_frame_of_triangles_uploads_the_tiles_of_its_shaded_paths_alone() {
+    let points: Vec<(f64, f64)> = (0..400)
+        .map(|corner| {
+            let angle = f64::from(corner) * std::f64::consts::TAU / 400.0;
+            let radius = if corner % 2 == 0 { 12.0 } else { 7.0 };
+            (14.0 + radius * angle.cos(), 14.0 + radius * angle.sin())
+        })
+        .collect();
+    let dense = polygon(&points, PathFillType::NonZero);
+    let uploaded = |solid: bool, shaded: bool, route: FillRoute| {
+        let mut bench = Bench::new("tiles a frame of triangles uploads")?;
+        let (work, _) = bench.frame(|painter| {
+            painter.follow_fills(Some(route));
+            if solid {
+                painter.draw_path(&dense, &Paint::fill(Color::rgb(30, 30, 30)));
+            }
+            if shaded {
+                let paint = Paint::fill(Color::WHITE).with_shader(uv_program());
+                painter.draw_path(&star(70.0, 70.0), &paint);
+            }
+        });
+        Some(work.uploaded_bytes)
+    };
+    let of = |solid, shaded| uploaded(solid, shaded, FillRoute::Triangles);
+    let (Some(solid), Some(shaded), Some(both)) =
+        (of(true, false), of(false, true), of(true, true))
+    else {
+        return;
+    };
+    let tiles = uploaded(true, false, FillRoute::Tiles).expect("a device is there");
+    assert!(tiles > 2 * solid, "the star is dense: {tiles} and {solid}");
+    assert!(both <= solid + shaded, "{both} of {solid} and {shaded}");
+}
+
+/// The pixels a shaded path may change are those its solid self may, under a turn with an uneven
+/// scale too: the damage of a frame and the order of its draws are read from this box.
+///
+/// Red-check: grow the box of `ShaderFillGeometry::Tiles` by nothing in
+/// `DrawSegment::visit_shader_fill_box`.
+#[test]
+fn the_ink_of_a_shaded_path_is_that_of_its_solid_self() {
+    let Some(mut bench) = Bench::new("ink of shader tiles") else {
+        return;
+    };
+    let mut ink = |paint: &Paint| {
+        let painter = &mut bench.painter;
+        painter.begin_frame().expect("the frame begins");
+        painter.save();
+        painter.translate(Offset::new(70.8, 59.1));
+        painter.rotate(0.7);
+        painter.scale(1.2, 0.8);
+        painter.draw_path(&star(0.0, 0.0), paint);
+        painter.restore();
+        let boxes = painter.drawn_ink();
+        painter.finish_frame();
+        boxes
+    };
+    for paint in [Paint::fill(Color::WHITE), stroke(7.0)] {
+        let solid = ink(&paint);
+        let shaded = ink(&paint.clone().with_shader(waves()));
+        assert_eq!((solid.len(), shaded.len()), (1, 1), "{:?}", paint.style);
+        for (solid, shaded) in solid[0].into_iter().zip(shaded[0]) {
+            assert!((solid - shaded).abs() < 0.01, "{solid} and {shaded}");
+        }
+    }
+}
+
 /// A recording kept between frames names the tiles of its shaded path: once the path cache let
 /// them go it is recorded again, and draws what it drew.
 ///

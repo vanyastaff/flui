@@ -9,7 +9,7 @@
 //! is nothing. A tile a contour passes carries the pieces of the contours in
 //! its *reach*, the tile grown by [`REACH`] on every side, and the winding of
 //! its reach's top left corner. The fragment stage adds up, for a pixel, the
-//! area each piece leaves to its right (`segment_area` in the shader): the share of the
+//! area each piece leaves to its right (`pathPieceArea` in the shader): the share of the
 //! pixel's box the fill covers, at one sample. The box lies along the path's
 //! axes: it is the pixel but under a turn or a lean (ADR-0512 §2).
 //!

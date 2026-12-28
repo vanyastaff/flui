@@ -943,8 +943,9 @@ fn host_module_source(program: &FragmentProgram, module: ProgramModule) -> Strin
 /// refuses what no frame could draw. wasm32 checks nothing: its frames
 /// compile without `naga`'s validator.
 ///
-/// The module of a vertex mesh is not checked beside it: a program sees the same names in both, and
-/// can declare none of either (`FragmentProgram::try_new`).
+/// The modules of a path's tiles and of a vertex mesh are not checked beside it: a program sees the
+/// same names in all three, and
+/// can declare none of any (`FragmentProgram::try_new`).
 ///
 /// # Errors
 /// [`crate::Error::InvalidFragmentShader`] when `naga` rejects the program.

@@ -923,6 +923,26 @@ impl<S: BuildHasher> PathCache<S> {
         self.tile_pages.prepare(uploads, sheet_layout)
     }
 
+    /// [`Self::prepare_tiles`] of the tiles at `(slot, generation)` alone, for a frame that draws
+    /// its other paths from triangles. Nothing where the slot holds another generation.
+    pub(crate) fn prepare_tiles_at(
+        &mut self,
+        slot: EntryId,
+        generation: Generation,
+        uploads: &mut PageUploads<'_>,
+        sheet_layout: &wgpu::BindGroupLayout,
+    ) -> crate::error::Result<u64> {
+        let placement = match self.recency.peek(slot) {
+            Some(entry) if entry.generation == Some(generation) => match &entry.tiles {
+                Some(TileFill::Placed { placement, .. }) => placement,
+                _ => return Ok(0),
+            },
+            _ => return Ok(0),
+        };
+        self.tile_pages
+            .prepare_placed(placement, uploads, sheet_layout)
+    }
+
     /// What a draw of the tiles at `(slot, generation)` binds, if the slot
     /// still holds that generation and its pages are on the GPU.
     pub(crate) fn placed_tiles(

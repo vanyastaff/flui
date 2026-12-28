@@ -85,8 +85,8 @@ piece that gives the shape: its vertex stage and `shapeCoverage`. A program has 
 refuses a program that declares a name of any of them; the names of the tiles start with `path` or `PATH_`,
 so a program with a constant named `TILE` stands.
 
-The colour is evaluated before the coverage, whose loop is not uniform, so derivatives in a program stay
-valid.
+The loop of the coverage is not uniform, so a program runs before it and its derivatives stay valid; the image
+shader takes its derivatives before it and reads its image after, at levels it names.
 
 A mode that must not fold its coverage draws colour and coverage apart as a box does
 (`FillOutput::Isolated`), so a path takes every mode, `Src` and `Plus` too.
@@ -102,8 +102,8 @@ to draw.
 
 ADR-0515 draws the solid and gradient fills of a frame from triangles where their tiles would cost more than
 the four-sample pass they save. A fill by an image or a program saves no such pass, and its triangles have no
-smoothed edge to fall back on, so it is tiles in every frame: its pieces are not counted, and the pages its
-tiles read are prepared whatever the route of the rest.
+smoothed edge to fall back on, so it is tiles in every frame: its pieces are not counted. A frame of triangles
+uploads the tiles of these paths and of no other (`PathCache::prepare_tiles_at`).
 
 ### §5 What a kept recording holds
 
@@ -133,7 +133,9 @@ gone when the frame is drawn draws nothing.
   `a_shaded_path_blends_under_every_mode_by_the_coverage_of_its_tiles` holds every mode to the mode's formula
   weighed by the coverage of the solid tiles, since a solid path is not tiles in all of them;
   `a_path_without_anti_aliasing_keeps_whole_pixels_in_a_shader` holds what stays triangles.
-- `a_shaded_path_has_its_tiles_in_a_frame_of_triangles` holds §4, and
+- `a_shaded_path_has_its_tiles_in_a_frame_of_triangles` and
+  `a_frame_of_triangles_uploads_the_tiles_of_its_shaded_paths_alone` hold §4,
+  `the_ink_of_a_shaded_path_is_that_of_its_solid_self` the box of the ink, and
   `a_kept_recording_of_a_shaded_path_is_recorded_again_once_its_tiles_are_gone` §5.
 - `a_program_declaring_any_host_name_is_refused_at_construction` reads the names of every module.
 - The warm-up tests draw each kind of fill and build no pipeline in a warmed frame.

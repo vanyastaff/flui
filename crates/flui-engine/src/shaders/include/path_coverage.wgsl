@@ -8,7 +8,7 @@
 // `a_tile_adds_up_to_what_every_edge_of_the_path_does` holds it against the
 // whole path.
 //
-// Every name here begins with `path`, since a fragment program may declare none of them.
+// Every name here begins with `path` or `PATH_`, since a fragment program may declare none of them.
 
 // One texel a piece: `from` in `xy`, `to` in `zw`, in tile units from the top
 // left corner of its tile's reach. Piece `i` of a page is the texel

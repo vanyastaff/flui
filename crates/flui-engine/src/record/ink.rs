@@ -698,9 +698,11 @@ impl DrawSegment {
             ShaderFillGeometry::Tiles(placed) => {
                 // A pixel is coloured whose box meets the contour.
                 let grown = MAX_HALF_BOX * placed.unit;
-                let local = [-grown, -grown, width + 2.0 * grown, height + 2.0 * grown];
-                let ink = transform_quad_aabb(local, fill.transform, fill.translate)?;
-                visit(ink, fill.scissor);
+                let around = |by: f32| {
+                    let local = [-by, -by, width + 2.0 * by, height + 2.0 * by];
+                    transform_quad_aabb(local, fill.transform, fill.translate)
+                };
+                visit(reach.of((around(0.0)?, around(grown)?)), fill.scissor);
                 return Some(());
             }
             ShaderFillGeometry::Mesh(drawn) => points_aabb(

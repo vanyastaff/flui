@@ -240,7 +240,7 @@ struct RegisteredPrograms {
     /// Every pipeline `list` asks for.
     wanted: Arc<FxHashSet<ProgramPipelineKey>>,
     pipelines: FxHashMap<(wgpu::TextureFormat, ProgramPipelineKey), PipelinePlace>,
-    /// By the program's id and its module: one shader serves every pipeline of the two.
+    /// By the program's id and the module: one shader serves every pipeline of that module.
     shaders: FxHashMap<(u64, ProgramModule), Shader>,
 }
 

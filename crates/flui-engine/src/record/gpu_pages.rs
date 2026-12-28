@@ -174,6 +174,19 @@ pub(crate) enum PageGpu {
     Buffer(wgpu::Buffer),
 }
 
+impl PageGpu {
+    /// Writes `bytes`, elements of `held`, into the page from element `start` on.
+    fn write(&self, held: Held, queue: &wgpu::Queue, start: u32, bytes: &[u8]) {
+        match self {
+            Self::Sheet { texture, .. } => write_texels(queue, texture, start, bytes),
+            Self::Buffer(buffer) => {
+                let at = u64::from(start) * u64::from(held.each());
+                queue.write_buffer(buffer, at, bytes);
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Page {
     spans: Spans,
@@ -189,6 +202,24 @@ struct Page {
 impl Page {
     fn bytes(&self, held: Held) -> u64 {
         u64::from(self.spans.capacity) * u64::from(held.each())
+    }
+
+    /// Makes the page by `make` from its capacity, unless it is there, and answers the bytes
+    /// that took.
+    fn make(
+        &mut self,
+        held: Held,
+        uploads: &mut PageUploads<'_>,
+        resource: &'static str,
+        make: impl Fn(&wgpu::Device, u32) -> PageGpu,
+    ) -> crate::error::Result<u64> {
+        if self.gpu.is_some() {
+            return Ok(0);
+        }
+        let bytes = self.bytes(held);
+        uploads.ledger.admit(resource, bytes)?;
+        self.gpu = Some(make(uploads.device, self.spans.capacity));
+        Ok(bytes)
     }
 }
 
@@ -330,34 +361,48 @@ impl Shelf {
         resource: &'static str,
         make: impl Fn(&wgpu::Device, u32) -> PageGpu,
     ) -> crate::error::Result<u64> {
-        let held = self.held;
         let mut uploaded = 0_u64;
         for page in self.pages.iter_mut().flatten() {
             if page.staged.is_empty() {
                 continue;
             }
-            if page.gpu.is_none() {
-                let bytes = page.bytes(held);
-                uploads.ledger.admit(resource, bytes)?;
-                page.gpu = Some(make(uploads.device, page.spans.capacity));
-                self.on_gpu += bytes;
-            }
+            self.on_gpu += page.make(self.held, uploads, resource, &make)?;
+            let Some(gpu) = page.gpu.as_ref() else {
+                continue;
+            };
             for (start, bytes) in page.staged.drain() {
                 uploaded += bytes.len() as u64;
                 self.staged -= bytes.len() as u64;
-                match page.gpu.as_ref() {
-                    Some(PageGpu::Sheet { texture, .. }) => {
-                        write_texels(uploads.queue, texture, start, &bytes);
-                    }
-                    Some(PageGpu::Buffer(buffer)) => {
-                        let at = u64::from(start) * u64::from(held.each());
-                        uploads.queue.write_buffer(buffer, at, &bytes);
-                    }
-                    None => {}
-                }
+                gpu.write(self.held, uploads.queue, start, &bytes);
             }
         }
         Ok(uploaded)
+    }
+
+    /// [`Self::prepare`] of what was placed at `span` alone: what else waits in its page stays
+    /// staged.
+    pub(crate) fn prepare_span(
+        &mut self,
+        span: Span,
+        uploads: &mut PageUploads<'_>,
+        resource: &'static str,
+        make: impl Fn(&wgpu::Device, u32) -> PageGpu,
+    ) -> crate::error::Result<u64> {
+        let Some(page) = self
+            .pages
+            .get_mut(usize::from(span.page))
+            .and_then(Option::as_mut)
+            .filter(|page| page.staged.contains_key(&span.start))
+        else {
+            return Ok(0);
+        };
+        self.on_gpu += page.make(self.held, uploads, resource, make)?;
+        let (Some(gpu), Some(bytes)) = (page.gpu.as_ref(), page.staged.remove(&span.start)) else {
+            return Ok(0);
+        };
+        self.staged -= bytes.len() as u64;
+        gpu.write(self.held, uploads.queue, span.start, &bytes);
+        Ok(bytes.len() as u64)
     }
 
     /// The page `span` lies in; `None` until [`Self::prepare`] has made it.
