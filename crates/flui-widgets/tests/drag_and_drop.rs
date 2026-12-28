@@ -1670,6 +1670,6 @@ fn a_draggable_at_the_root_reaches_a_target() {
     laid.dispatch_pointer_up(200.0, 200.0);
     assert_eq!(
         *shared.log.borrow(),
-        ["dropped", "Dropped { action: MOVE }"]
+        ["dropped", "Dropped { action: TransferActions(MOVE) }"]
     );
 }
