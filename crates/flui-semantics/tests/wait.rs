@@ -17,6 +17,7 @@ const IDLE: WaitFacts = WaitFacts {
     settled: false,
     events: EventSet::EMPTY,
     input: InputCounts::NONE,
+    dialog: false,
 };
 
 /// `IDLE` after the window emitted an event of each of `kinds`.

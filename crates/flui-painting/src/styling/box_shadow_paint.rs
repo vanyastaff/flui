@@ -6,7 +6,7 @@
 use flui_foundation::geometry::{Circle, RRect, Radius, Rect};
 
 use crate::canvas::Canvas;
-use crate::display_list::{BlurSigma, BoxShadowSide};
+use crate::display_list::{BlurSigma, BoxShadowSide, EdgePlacement};
 use crate::paint::Paint;
 use crate::styling::BoxShadow;
 
@@ -39,9 +39,17 @@ pub(super) fn paint_outer_shadow(canvas: &mut Canvas, shape: CastShape, shadow: 
 
 /// Records the shadow cast inside `padding_box`, the box's shape inside its border
 /// (CSS Backgrounds 3 §7.1.1).
-pub(super) fn paint_inset_shadow(canvas: &mut Canvas, padding_box: RRect, shadow: &BoxShadow) {
+///
+/// `cut` is where the fill of the box has its edge, so that the shadow ends with it.
+pub(super) fn paint_inset_shadow(
+    canvas: &mut Canvas,
+    padding_box: RRect,
+    cut: EdgePlacement,
+    shadow: &BoxShadow,
+) {
     let side = BoxShadowSide::Inset {
         spread: shadow.spread_radius,
+        cut,
     };
     cast(canvas, CastShape::RRect(padding_box), side, shadow);
 }

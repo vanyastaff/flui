@@ -76,7 +76,7 @@ fn segment_bounds(segment: &DrawSegment, reach: Reach) -> ContentBounds {
     ContentBounds::Bounded(rect_of([held.left, held.top, held.right, held.bottom]))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "testing"))]
 impl super::FramePainter {
     /// The pixels each draw of the open segment may change, `[left, top, right, bottom]`.
     pub(crate) fn drawn_ink(&self) -> Vec<[f32; 4]> {

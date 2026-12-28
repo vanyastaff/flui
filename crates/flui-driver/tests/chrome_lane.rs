@@ -1107,7 +1107,7 @@ fn a_browser_that_stops_reading_is_heard_of_and_left() {
         .expect("the driver attaches to the page");
     driver.windows().expect("the last command it takes");
     // More than a pipe holds, so its write goes on for as long as nobody reads.
-    let long = Target::Locator(Locator::named("x".repeat(4 << 20)));
+    let long = Target::Locator(Locator::named("x".repeat(1_000_000)));
     let tapped = driver.call::<method::ElementTap>(TapParams::new(long));
     assert!(
         matches!(&tapped, Err(error) if error.may_have_run()),

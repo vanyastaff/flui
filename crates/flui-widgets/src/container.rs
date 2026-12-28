@@ -63,8 +63,9 @@ use flui_view::{Child, IntoView, RenderView, impl_render_view};
 ///
 /// # A border insets the child
 ///
-/// A [`BoxDecoration`] border's widths are folded into the padding, as Flutter's
-/// `Container` does: the child sits inside the band the border paints. Layout resolves
+/// What a [`BoxDecoration`] border has inside the box (`BorderSide::stroke_align`: all of its
+/// widths by default, none of a border around it) is folded into the padding, as Flutter's
+/// `Container` does: the child starts where the band the border paints ends. Layout resolves
 /// each width to whole device pixels at the presentation's ratio (ADR-0425 §5), so a
 /// border of one logical pixel is one device pixel wide at 1.25, 1.5 and 1.75, and the
 /// child meets its inner edge.

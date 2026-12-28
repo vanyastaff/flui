@@ -64,28 +64,32 @@ whether it can, and hold them where the user works.
 3. **Where the system has a bar the entries go there, and elsewhere a strip stands above the content.**
    `PlatformWindow::menu_bar()` answers a `PlatformMenuBar` where the window has the system's (macOS), and the widget then adds
    nothing to the window. The strip's look is a design package's (`MenuBarStyle`). Its menus are popup routes like any other,
-   of a navigator the bar has for them alone: it stands around the content, whose own navigator stays the nearest one to
-   everything in it, and it brings the surface, the barrier, the focus scope and the single dismissal of ADR-0536 §9. The
+   of a navigator the bar has for them: it stands around the content, whose own navigator stays the nearest one to
+   everything in it, and it brings the surface, the barrier, the focus scope and the single dismissal of ADR-0536 §9.
+   `PageHandle::of` in the content gives the page the bar is on, or none, so a dialog and a pop go where they went without
+   the bar, and a router in the content of a window's bar owns the window's address. The
    strip stands above that navigator, so its titles hear the pointer while a menu is open.
 4. **An entry of the bar acts where the user works; an entry of an anchored menu acts where that menu is mounted.** A
    context menu on a row deletes that row, whatever has the focus. The bar's entry is resolved from the node that had
    the primary focus before the bar took it, then upwards, and the nearest binding of the intent counts, a disabled one too
    (ADR-0023). Where that chain binds the intent nowhere, the page's mark is asked (§5), and then the bar's own place. That
-   the focus is somewhere says nothing by itself: a page without a field leaves it on its route's scope, above its actions.
+   the focus is somewhere says nothing by itself: a page without a field leaves it on its route's scope, above its actions, so from a scope a mark inside it comes first.
    A node that went away while the menu was open performs nothing, which is traced: the entry was enabled for that node,
    and another would be a guess.
 5. **A page says which of its actions are the page's** (`Actions::of_page`), so Save works in a window nobody has clicked into.
    A key of the bar and an entry of it find the same ones. A mark belongs to the route it is mounted in, and counts while
-   that route is its navigator's current one and is on the screen, the innermost navigator first: a page under a dialog and
+   that route is its navigator's current one and is not hidden, the innermost navigator first: a page under a dialog and
    the hidden page of another tab do not count, and what is bound above the navigator goes on. Of two marks for one intent
-   on one page the one that had the focus last counts, and before either had it neither does, which is traced.
+   on one page the one that had the focus last counts, the inner one where one is in the other, and before either had it
+   neither does, which is traced. A mark that went away while the menu was open performs nothing, as a node does (§4).
 6. **A key belongs to the widget, not to the system.** `MenuBar` binds the keys of its entries at its own place, on each
    platform, and claims the keys nobody has the focus for (`FocusManager::claim_unfocused_keys`). So the focused field, then
    the widgets above it, hear a key before the menu. An entry may have keys a row's command may not: closing a window or a
    tab, quitting, and the editing chords. An editing chord has a meaning of its own, bound above the bar
    (`DefaultFocusTraversal`), so the bar first offers that intent at the focused node and performs its entry only where
-   nothing there answers: Ctrl+Z undoes the text while the user types, and the stroke otherwise. Tab, Enter, Space, Escape
-   and a key that types stay reserved. An entry shows the first of its keys that is free on the platform.
+   nothing there is bound to it: Ctrl+Z undoes the text while the user types, and the stroke otherwise. A field with nothing
+   left to undo keeps the chord. Tab, Enter, Space, Escape and a key that types stay reserved. An entry shows the first of
+   its keys that is free on the platform.
 7. **The system's bar shows a key and never acts on it for us.** The content heard a key the bar binds already
    (ADR-0535 §3): asked again, the bar would run a command twice. AppKit asks a menu's delegate for the entry of a key once for
    the whole menu (`menuHasKeyEquivalent:forEvent:target:action:`), and does not search the entries after it, so the
@@ -95,7 +99,8 @@ whether it can, and hold them where the user works.
 8. **Enabled is asked, not told.** A menu asks each entry as it opens; no rebuild and no message goes to the system because an
    action changed. An open menu inside the window follows the action's own signal, and asks an action that gives none again
    as its item, off until then, is chosen: the answer from before the menu took the focus stands, because a text field asked
-   while the focus is in the menu answers for a field without it. The system asks inside its call, through
+   while the focus is in the menu answers for a field without it. The strip asks for every menu before it takes the focus,
+   because the next title opens with the focus in the strip. The system asks inside its call, through
    `MenuBarClient::is_enabled(id)`; while the application runs a handler the answer is off, which AppKit asks again at the
    next opening. The action is asked once more as the entry is performed, and that answer counts.
 9. **A choice is delivered like input.** It goes into the window's queue, bound to the window whose bar was on the screen, and

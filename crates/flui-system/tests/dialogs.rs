@@ -95,9 +95,12 @@ fn an_open_dialog_is_modal_to_the_widgets_window_and_answers_its_picks() {
 
 /// A button that opens a file dialog and shows how many files it answered.
 #[derive(Clone, flui_sdk::view::StatefulView)]
-struct Picker;
+pub(crate) struct Picker {
+    /// What it asks for.
+    pub(crate) asks: OpenRequest,
+}
 
-struct PickerState {
+pub(crate) struct PickerState {
     dialogs: FileDialogs,
     shown: Rc<RefCell<String>>,
     rebuild: flui_sdk::view::RebuildHandle,
@@ -122,12 +125,13 @@ impl flui_sdk::view::StatefulView for Picker {
 impl flui_sdk::view::ViewState<Picker> for PickerState {
     fn build(
         &self,
-        _view: &Picker,
+        view: &Picker,
         _ctx: &dyn flui_sdk::view::BuildContext,
     ) -> impl flui_sdk::view::IntoView {
         use flui_sdk::widgets::{Column, RawButton, Text};
 
         let dialogs = self.dialogs.clone();
+        let asks = view.asks.clone();
         let shown = Rc::clone(&self.shown);
         let rebuild = self.rebuild.clone();
         Column::new((
@@ -135,17 +139,15 @@ impl flui_sdk::view::ViewState<Picker> for PickerState {
             RawButton::new(Text::new("Open")).on_pressed(move |_| {
                 let shown = Rc::clone(&shown);
                 let rebuild = rebuild.clone();
-                dialogs
-                    .open(OpenRequest::files())
-                    .on_complete(move |outcome| {
-                        *shown.borrow_mut() = match outcome {
-                            Ok(Ok(Some(picks))) => format!("picked {}", picks.len()),
-                            Ok(Ok(None)) => "cancelled".to_owned(),
-                            Ok(Err(error)) => format!("{error:?}"),
-                            Err(abandoned) => format!("{abandoned:?}"),
-                        };
-                        rebuild.schedule(flui_sdk::view::RebuildReason::StateChange);
-                    });
+                dialogs.open(asks.clone()).on_complete(move |outcome| {
+                    *shown.borrow_mut() = match outcome {
+                        Ok(Ok(Some(picks))) => format!("picked {}", picks.len()),
+                        Ok(Ok(None)) => "cancelled".to_owned(),
+                        Ok(Err(error)) => format!("{error:?}"),
+                        Err(abandoned) => format!("{abandoned:?}"),
+                    };
+                    rebuild.schedule(flui_sdk::view::RebuildReason::StateChange);
+                });
             }),
         ))
     }
@@ -161,7 +163,12 @@ fn a_dialog_a_tap_through_the_agent_opens_is_answered_by_the_script() {
 
     let (dialogs, plugin) = scripted();
     dialogs.answer_next_open(Ok(Some(picks(&["a.png"]))));
-    let mut t = Tester::mount_in(Picker, TestWindow::default().plugin(plugin));
+    let mut t = Tester::mount_in(
+        Picker {
+            asks: OpenRequest::files(),
+        },
+        TestWindow::default().plugin(plugin),
+    );
     t.expect(&find::text("nothing picked"), exists());
 
     t.tap(&find::button("Open"));

@@ -16,21 +16,23 @@
 #[cfg(any(test, target_arch = "wasm32", target_os = "android", target_os = "ios"))]
 pub(crate) mod handed_over;
 mod message;
+mod question;
 mod request;
+mod table;
 #[cfg(not(target_arch = "wasm32"))]
 mod write;
 
 #[cfg(target_arch = "wasm32")]
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::{any::Any, cell::Cell, cell::RefCell, fmt, future::Future, rc::Rc, rc::Weak};
+use std::{any::Any, cell::Cell, fmt, future::Future, rc::Rc, rc::Weak};
 
+#[cfg(target_arch = "wasm32")]
+use flui_platform::capability::CompletionSource;
 use flui_platform::capability::{
-    Abandoned, Capability, Completion, CompletionSource, ProviderContext, Resolver,
-    WindowCloseWatch, WindowRef,
+    Abandoned, Capability, Completion, ProviderContext, Resolver, WindowRef,
 };
-use flui_platform::{SystemFailure, Unsupported, UnsupportedReason, WindowId};
-use rustc_hash::FxHashMap;
+use flui_platform::{SystemFailure, Unsupported, UnsupportedReason};
 
 #[cfg(any(not(target_arch = "wasm32"), test))]
 use crate::off_owner::NotRun;
@@ -43,6 +45,7 @@ pub use request::{
     FileFilter, FolderFile, FolderPath, MAX_TEXT_LEN, MalformedRequest, OpenRequest, PickedFile,
     PickedForm, Picks, SaveLocation, SaveRequest,
 };
+use table::{Asking, DialogScope, Ending, OpenDialogs, Shown};
 #[cfg(not(target_arch = "wasm32"))]
 use write::write_file;
 // The web provider lists a folder before it reads a byte, by the type a
@@ -181,14 +184,45 @@ pub type SaveResult = Result<Option<SaveLocation>, DialogError>;
 /// has answered does nothing. The handle drops it on the owner thread, with
 /// none of its own state borrowed.
 #[must_use = "dropping the hold dismisses the dialog it holds"]
-pub struct DialogHold(#[expect(dead_code, reason = "held for its drop")] Box<dyn Any>);
+pub struct DialogHold {
+    #[expect(dead_code, reason = "held for its drop")]
+    keep: Box<dyn Any>,
+    /// Whether only the person answers the dialog from now on.
+    persons: Rc<Cell<bool>>,
+}
 
 impl DialogHold {
     /// A hold whose drop drops `keep`: the value whose `Drop` dismisses the
-    /// system's dialog. `()` holds nothing, for a backend whose dialogs
-    /// cannot be dismissed or that answered already.
+    /// system's dialog. `()` holds nothing, for a backend that answered already.
+    /// One whose dialog cannot be dismissed returns [`standing`](Self::standing).
     pub fn new(keep: impl Any) -> Self {
-        Self(Box::new(keep))
+        Self {
+            keep: Box::new(keep),
+            persons: Rc::default(),
+        }
+    }
+
+    /// A hold of a dialog that stays on screen after it, holding `keep`: a page cannot close
+    /// the browser's file picker. Only the person answers such a dialog: a development client
+    /// that answered in their place would leave it over the window (ADR-0558 §1).
+    pub fn standing(keep: impl Any) -> Self {
+        Self {
+            keep: Box::new(keep),
+            persons: Rc::new(Cell::new(true)),
+        }
+    }
+
+    /// The same hold, of a dialog the person answers alone once `answered` is set: they have
+    /// answered it, and what they chose is being done (Android writes a save to the place
+    /// they picked). An answer a development client gave then would be a second one.
+    pub fn answered_once(mut self, answered: Rc<Cell<bool>>) -> Self {
+        self.persons = answered;
+        self
+    }
+
+    /// Set while only the person answers the dialog.
+    pub(crate) fn persons(&self) -> Rc<Cell<bool>> {
+        Rc::clone(&self.persons)
     }
 }
 
@@ -220,205 +254,12 @@ pub trait FileDialogBackend: 'static {
         request: SaveRequest,
         answer: Resolver<SaveResult>,
     ) -> DialogHold;
-}
 
-/// Answers a dialog's caller with an error, once.
-type Refusal = Box<dyn FnOnce(DialogError)>;
-
-/// One dialog a window shows: what ends it and how its caller hears.
-struct Shown {
-    window: WindowId,
-    /// What keeps the backend's dialog up; `None` until the backend returns.
-    hold: Cell<Option<DialogHold>>,
-    /// Answers the caller with an error; taken by whichever end comes first.
-    refuse: Cell<Option<Refusal>>,
-    /// Ends the dialog when its window closes.
-    watch: Cell<Option<WindowCloseWatch>>,
-}
-
-/// How a dialog ended, when the table ends it.
-#[derive(Clone, Copy)]
-enum Ending {
-    /// The backend answered; the caller hears the answer.
-    Answered,
-    /// Nobody waits for the answer any more.
-    Dismissed,
-    /// The window closed; the caller hears [`DialogError::WindowClosed`].
-    WindowClosed,
-}
-
-/// The dialogs a UI runtime's windows show, one per window, so every handle
-/// in one window (file dialogs and message boxes alike) shares the
-/// one-dialog rule.
-#[derive(Default)]
-struct OpenDialogs(RefCell<FxHashMap<WindowId, Rc<Shown>>>);
-
-impl OpenDialogs {
-    /// End `shown` if it is still its window's dialog, as `ending` says.
-    /// Returns whether it was.
-    ///
-    /// What it ends runs provider and caller code (the hold's drop, the
-    /// refusal, the watch's drop), each after the table's borrow ends.
-    fn end(&self, shown: &Rc<Shown>, ending: Ending) -> bool {
-        let current = {
-            let mut table = self.0.borrow_mut();
-            match table.get(&shown.window) {
-                Some(entry) if Rc::ptr_eq(entry, shown) => table.remove(&shown.window),
-                _ => None,
-            }
-        };
-        let Some(current) = current else {
-            return false;
-        };
-        let refuse = current.refuse.take();
-        let watch = current.watch.take();
-        let hold = current.hold.take();
-        match (ending, refuse) {
-            (Ending::WindowClosed, Some(refuse)) => refuse(DialogError::WindowClosed),
-            // The answer reaches the caller through its own path, or nobody
-            // waits for one.
-            (Ending::Answered | Ending::Dismissed | Ending::WindowClosed, refuse) => drop(refuse),
-        }
-        drop(watch);
-        drop(hold);
-        true
-    }
-
-    /// Show a dialog modal to `window` through `ask` when the request
-    /// `checked` well formed, the window is open and shows no dialog; answer
-    /// the error at once otherwise. The backend's answer reaches the caller
-    /// through `check`, which refuses an answer the request cannot have.
-    ///
-    /// The window is marked busy until the dialog ends: the backend's answer
-    /// settles (a backend that drops its resolver unanswered ends it too,
-    /// and the caller's completion ends as `ProviderDropped`), the backend
-    /// panics while it shows the dialog, the caller drops its [`Dialog`], or
-    /// the window closes.
-    fn show<T: 'static>(
-        self: &Rc<Self>,
-        completions: &CompletionSource,
-        window: &WindowRef,
-        checked: Result<(), MalformedRequest>,
-        ask: impl FnOnce(&WindowRef, Resolver<Result<T, DialogError>>) -> DialogHold,
-        check: impl FnOnce(Result<T, DialogError>) -> Result<T, DialogError> + 'static,
-    ) -> Dialog<Result<T, DialogError>> {
-        let (completion, answer) = completions.pending();
-        let id = window.id();
-        let refusal = if let Err(malformed) = checked {
-            Some(DialogError::InvalidRequest(malformed))
-        } else if window.lifetime().is_closed() {
-            Some(DialogError::WindowClosed)
-        } else if self.0.borrow().contains_key(&id) {
-            Some(DialogError::Busy)
-        } else {
-            None
-        };
-        if let Some(error) = refusal {
-            // The owner retiring first leaves nothing waiting for the answer.
-            let _ = answer.resolve(Err(error));
-            return Dialog {
-                completion,
-                guard: DialogGuard::default(),
-            };
-        }
-
-        // The caller's resolver, taken by whichever end answers it.
-        let answer = Rc::new(Cell::new(Some(answer)));
-        let refused = Rc::clone(&answer);
-        let shown = Rc::new(Shown {
-            window: id,
-            hold: Cell::new(None),
-            refuse: Cell::new(Some(Box::new(move |error| {
-                if let Some(answer) = refused.take() {
-                    let _ = answer.resolve(Err(error));
-                }
-            }))),
-            watch: Cell::new(None),
-        });
-        self.0.borrow_mut().insert(id, Rc::clone(&shown));
-        let open = Rc::downgrade(self);
-        let closing = Rc::downgrade(&shown);
-        shown.watch.set(Some(window.lifetime().on_close(move || {
-            if let (Some(open), Some(shown)) = (open.upgrade(), closing.upgrade()) {
-                open.end(&shown, Ending::WindowClosed);
-            }
-        })));
-
-        let (backend_answered, backend_answer) = completions.pending();
-        let open = Rc::downgrade(self);
-        let answered = Rc::clone(&shown);
-        let mut check = Some(check);
-        backend_answered.on_complete(move |outcome| {
-            // Runs once. A dialog that ended first (dismissed, its window
-            // closed, the runtime retiring) drops the answer: its caller has
-            // heard already or waits no more.
-            let ended_here = open
-                .upgrade()
-                .is_some_and(|open| open.end(&answered, Ending::Answered));
-            let caller = answer.take();
-            if let (true, Ok(result), Some(caller), Some(check)) =
-                (ended_here, outcome, caller, check.take())
-            {
-                let _ = caller.resolve(check(result));
-            }
-            // An abandoned outcome drops the caller's resolver unanswered, so
-            // the caller's completion ends as the backend's did.
-        });
-
-        // Built before the backend runs: a backend that panics while it shows
-        // the dialog leaves no handle, so the guard ends the dialog on the way
-        // out and the window is not left busy.
-        let guard = DialogGuard {
-            open: Rc::downgrade(self),
-            shown: Rc::downgrade(&shown),
-        };
-        let hold = ask(window, backend_answer);
-        if self
-            .0
-            .borrow()
-            .get(&id)
-            .is_some_and(|entry| Rc::ptr_eq(entry, &shown))
-        {
-            shown.hold.set(Some(hold));
-        } else {
-            // The dialog ended while the backend showed it.
-            drop(hold);
-        }
-        Dialog { completion, guard }
-    }
-}
-
-/// The window a dialog handle is bound to, and where its dialogs are kept:
-/// what every dialog handle of the crate is made of.
-#[derive(Clone)]
-struct DialogScope {
-    completions: CompletionSource,
-    window: WindowRef,
-    open: Rc<OpenDialogs>,
-}
-
-impl DialogScope {
-    /// The scope of the acquisition `ctx`, refused for a widget in no window
-    /// as `C`: a dialog is modal to one.
-    fn try_new<C: Capability>(ctx: &ProviderContext<'_>) -> Result<Self, Unsupported> {
-        let window = ctx
-            .window()
-            .ok_or(Unsupported::of::<C>(UnsupportedReason::NoWindow))?;
-        Ok(Self {
-            completions: ctx.completions().clone(),
-            window,
-            open: ctx.runtime_local::<OpenDialogs>(),
-        })
-    }
-
-    fn show<T: 'static>(
-        &self,
-        checked: Result<(), MalformedRequest>,
-        ask: impl FnOnce(&WindowRef, Resolver<Result<T, DialogError>>) -> DialogHold,
-        check: impl FnOnce(Result<T, DialogError>) -> Result<T, DialogError> + 'static,
-    ) -> Dialog<Result<T, DialogError>> {
-        self.open
-            .show(&self.completions, &self.window, checked, ask, check)
+    /// Whether the system shows a dialog only while it handles a gesture of the person, as a
+    /// browser does. A question kept from such a system for a development client is not shown
+    /// once the client goes: it ends as unavailable.
+    fn needs_gesture(&self) -> bool {
+        false
     }
 }
 
@@ -554,16 +395,20 @@ impl FileDialogs {
     /// [`max_bytes`](OpenRequest::max_bytes) together are
     /// [`DialogError::TooLarge`].
     pub fn open(&self, request: OpenRequest) -> Dialog<OpenResult> {
-        let checked = request.check();
-        let rule = OpenAnswerRule::of(&request);
-        self.scope.show(
-            checked,
-            |window, answer| self.backend.open(window, request, answer),
-            move |result| match result {
+        let asked = request.check().map(|()| question::open(&request));
+        let rule = Rc::new(OpenAnswerRule::of(&request));
+        let read = Rc::clone(&rule);
+        let backend = Rc::clone(&self.backend);
+        self.scope.show(Asking {
+            asked,
+            needs_gesture: self.backend.needs_gesture(),
+            ask: Box::new(move |window, answer| backend.open(window, request, answer)),
+            check: Box::new(move |result| match result {
                 Ok(Some(picks)) => rule.admit(&picks).map(|()| Some(picks)),
                 result => result,
-            },
-        )
+            }),
+            read: Box::new(move |reply| question::read_open(&read, reply)),
+        })
     }
 
     /// Show a save dialog.
@@ -588,13 +433,16 @@ impl FileDialogs {
     /// write itself cannot be called back, so dropping the [`Dialog`] while
     /// it runs drops only the answer.
     pub fn save(&self, request: SaveRequest) -> Dialog<SaveResult> {
-        let checked = request.check();
+        let asked = request.check().map(|()| question::save(&request));
         let filters = request.filters.len();
         let contents = request.contents.clone();
-        let chosen = self.scope.show(
-            checked,
-            |window, answer| self.backend.save(window, request, answer),
-            move |result| match result {
+        let written = contents.clone();
+        let backend = Rc::clone(&self.backend);
+        let chosen = self.scope.show(Asking {
+            asked,
+            needs_gesture: self.backend.needs_gesture(),
+            ask: Box::new(move |window, answer| backend.save(window, request, answer)),
+            check: Box::new(move |result| match result {
                 Ok(Some(location))
                     if location.filter().is_some_and(|index| index >= filters)
                         || matches!(location.file().form(), PickedForm::Folder { .. }) =>
@@ -602,8 +450,9 @@ impl FileDialogs {
                     Err(SystemFailure::MalformedAnswer.into())
                 }
                 result => result,
-            },
-        );
+            }),
+            read: Box::new(move |reply| question::read_save(filters, written.as_ref(), reply)),
+        });
         match contents {
             Some(contents) => self.write_where_chosen(chosen, contents),
             None => chosen,
