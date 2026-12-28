@@ -7,15 +7,19 @@
 
 use std::cell::{Cell, RefCell};
 
+use flui_foundation::PopupId;
+use flui_foundation::geometry::Point;
 use flui_platform::PlatformInput;
 use flui_platform::input::regions::InputRegion;
 use objc2_app_kit::{NSEvent, NSEventType};
 
 use crate::input::apple::title_bar::{self, DoubleClick, Press};
+use crate::input::assembly::NativeSurface;
 use crate::input::regions::ProjectedInputRegions;
-use crate::owner::apple::macos::content_view::{ContentView, ViewInput};
+use crate::owner::apple::macos::content_view::{ContentView, ViewInput, is_press};
+use crate::owner::apple::macos::popup_view::OnPopup;
 use crate::owner::apple::standard_menus::EditEntry;
-use events::MacInputState;
+use events::{MacInputState, ReadIn};
 
 /// The input of one content view: its pointer contacts, its trackpad
 /// gesture session and its scrolling, the window's chrome regions a
@@ -38,16 +42,6 @@ pub(crate) struct ViewInputs {
 struct ChromeRegions {
     projected: ProjectedInputRegions,
     scale: flui_foundation::geometry::DevicePixelRatio,
-}
-
-/// Whether `event` is a button press, of any button: the events
-/// `acceptsFirstMouse:` is asked about, and the only ones whose
-/// `eventNumber` AppKit defines.
-fn is_press(event: &NSEvent) -> bool {
-    let kind = event.r#type();
-    kind == NSEventType::LeftMouseDown
-        || kind == NSEventType::RightMouseDown
-        || kind == NSEventType::OtherMouseDown
 }
 
 /// Which press `event` is; `None` for any other event, whose
@@ -96,8 +90,12 @@ impl ViewInput for ViewInputs {
         // tracking loop of its own, and the window's callbacks may re-enter.
         match self.title_bar_press(view, event) {
             Press::App => {}
-            Press::Drag => return view.drag_window(event),
+            Press::Drag => {
+                view.pressed_title_bar();
+                return view.drag_window(event);
+            }
             Press::DoubleClick => {
+                view.pressed_title_bar();
                 let (action, minimize) = ContentView::title_bar_double_click_setting();
                 match title_bar::double_click(action.as_deref(), minimize) {
                     DoubleClick::Zoom => view.zoom_window(),
@@ -107,19 +105,43 @@ impl ViewInput for ViewInputs {
                 return;
             }
         }
-        let height = view.height();
+        let content = ReadIn {
+            surface: NativeSurface::default(),
+            corner: Point::ZERO,
+            view_height: view.height(),
+        };
         // Converted before anything is dispatched, with the borrow
         // released: a callback may re-enter the view.
         let inputs = self
             .state
             .borrow_mut()
-            .convert(event, height, self.locked.get());
+            .convert(event, content, self.locked.get());
         for input in inputs {
             view.dispatch_input(if first_click {
                 marked_first_click(input)
             } else {
                 input
             });
+        }
+    }
+
+    fn popup_event(&self, view: &ContentView<'_>, popup: OnPopup, event: &NSEvent) {
+        let page = ReadIn {
+            surface: surface_of(popup.id),
+            corner: popup.corner,
+            view_height: popup.view_height,
+        };
+        // No window holds the pointer locked while a menu is open.
+        let inputs = self.state.borrow_mut().convert(event, page, false);
+        for input in inputs {
+            view.dispatch_popup_input(popup.id, input);
+        }
+    }
+
+    fn popup_closed(&self, view: &ContentView<'_>, id: PopupId) {
+        let ended = self.state.borrow_mut().cancel_surface(surface_of(id));
+        for input in ended {
+            view.dispatch_popup_input(id, input);
         }
     }
 
@@ -167,6 +189,11 @@ impl ViewInput for ViewInputs {
     fn set_pointer_locked(&self, locked: bool) {
         self.locked.set(locked);
     }
+}
+
+/// The surface of a popup beside the window's own, which is zero.
+fn surface_of(popup: PopupId) -> NativeSurface {
+    NativeSurface(popup.get())
 }
 
 /// `input` with its press marked as the click that brought the window

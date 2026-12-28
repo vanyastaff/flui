@@ -14,12 +14,11 @@ use flui_foundation::PopupId;
 use flui_foundation::geometry::{Bounds, DevicePixelRatio, Point, Size, device_extent, snap};
 use flui_foundation::panic::FirstPanic;
 use flui_platform::popup::{
-    PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupPage, PopupShow, PopupSurface,
+    PopupCommand, PopupDismissal, PopupEvent, PopupPage, PopupShow, PopupSurface,
     PopupSurfaceChange, ShownPopups,
 };
-use flui_platform::{DisplaySnapshot, MAX_SURFACE_EXTENT, SurfaceTarget};
+use flui_platform::{MAX_SURFACE_EXTENT, SurfaceTarget};
 
-use super::work_areas::work_areas;
 use crate::owner::window_delivery::WindowDelivery;
 
 /// The room around a page on its surface for the shadow it casts, in logical pixels: what one at
@@ -32,7 +31,7 @@ pub(crate) struct Popups<N> {
     asked: RefCell<ShownPopups>,
     /// Those the user pressed outside of, which go at the owner's turn: a popup asked for and not
     /// on the screen yet is one of them.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pressed_outside: RefCell<Vec<PopupId>>,
     /// In the order they opened.
     shown: RefCell<Vec<Shown<N>>>,
@@ -42,7 +41,7 @@ impl<N> Default for Popups<N> {
     fn default() -> Self {
         Self {
             asked: RefCell::default(),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             pressed_outside: RefCell::default(),
             shown: RefCell::default(),
         }
@@ -75,7 +74,7 @@ impl<N: Clone> Popups<N> {
     }
 
     /// The user pressed outside every popup asked for. `false` where none is.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn press_outside(&self) -> bool {
         let asked = self.asked.borrow();
         let mut pressed_outside = self.pressed_outside.borrow_mut();
@@ -85,7 +84,7 @@ impl<N: Clone> Popups<N> {
     }
 
     /// What the window system has.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn natives(&self) -> Vec<N> {
         let shown = self.shown.borrow();
         shown.iter().map(|shown| shown.native.clone()).collect()
@@ -184,23 +183,11 @@ pub(crate) trait PopupHost {
     fn release_popup(&self, popup: Self::Native);
 }
 
-/// Where a popup of a window may go, whose content starts at the desktop's `content`.
-pub(crate) fn popup_area(
-    displays: Option<&DisplaySnapshot>,
-    content: Point<i32>,
-    scale: DevicePixelRatio,
-) -> PopupArea {
-    let content = Point::new(f64::from(content.x), f64::from(content.y));
-    displays
-        .and_then(|displays| work_areas(displays, content, scale))
-        .map_or(PopupArea::Inside, PopupArea::Screen)
-}
-
 /// Take a command about a popup of `host`. The window system hears of it at the owner's turn: the
 /// window's handler, which may be what runs this, could not let go of a surface meanwhile.
 pub(crate) fn ask(host: &impl PopupHost, command: PopupCommand) {
     // One closed and asked for again is another, which no press was outside of.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if let PopupCommand::Close(id) = &command {
         let mut pressed_outside = host.popups().pressed_outside.borrow_mut();
         pressed_outside.retain(|pressed| pressed != id);
@@ -218,7 +205,7 @@ pub(crate) fn settle(host: &impl PopupHost, failure: &mut FirstPanic) {
     } else {
         leave(host, failure);
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     dismiss_pressed_outside(host, failure);
     dismiss_taken_away(host, failure);
     // Only now is the state published that says why.
@@ -287,7 +274,7 @@ fn shadow(host: &impl PopupHost, scale: DevicePixelRatio) -> Option<i32> {
 }
 
 /// Each popup the user pressed outside of goes, on the screen or not yet, the one on top first.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn dismiss_pressed_outside(host: &impl PopupHost, failure: &mut FirstPanic) {
     let pressed_outside = std::mem::take(&mut *host.popups().pressed_outside.borrow_mut());
     for popup in pressed_outside.into_iter().rev() {

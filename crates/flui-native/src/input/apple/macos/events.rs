@@ -60,7 +60,10 @@ impl ReadIn {
     /// The point of the surface `event` is at. AppKit counts from the bottom left.
     fn point_of(&self, event: &NSEvent) -> (f64, f64) {
         let at = event.locationInWindow();
-        (at.x - self.corner.x, self.view_height - at.y - self.corner.y)
+        (
+            at.x - self.corner.x,
+            self.view_height - at.y - self.corner.y,
+        )
     }
 }
 
@@ -359,7 +362,14 @@ impl MacInputState {
                 event.phase()
             };
             return self
-                .gesture(component, phase, delta, (surface, x, y), reading_time, modifiers)
+                .gesture(
+                    component,
+                    phase,
+                    delta,
+                    (surface, x, y),
+                    reading_time,
+                    modifiers,
+                )
                 .into_iter()
                 .map(|event| PlatformInput::Pointer(PointerEvent::PanZoom(event)))
                 .collect();
