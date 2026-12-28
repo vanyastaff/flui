@@ -137,16 +137,49 @@ impl PresentationState {
             presented_revision <= tree_revision,
             "BUG: presented tree revision exceeds terminal tree revision"
         );
-        if presented_revision == tree_revision
-            && !self.text_preparation.borrow().holds_document_barrier()
-            && self.text_preparation.borrow().segment.is_none()
-        {
+        if presented_revision == tree_revision && !self.layout_waits_for_text() {
             FrameCommitState::Committed
         } else {
             FrameCommitState::Uncommitted {
                 since: presented_revision.next(),
             }
         }
+    }
+
+    /// Notes that input is held for a commit. `first` says that none was held before it: that input
+    /// and what is held behind it wait for the tree as it stands now, the one whose picture the
+    /// user is about to see.
+    pub(crate) fn hold_input(&self, first: bool) {
+        if first || self.input_waits_for.get().is_none() {
+            self.input_waits_for.set(Some(self.tree_revision.get()));
+        }
+    }
+
+    /// Whether the input held for a commit has had it, and can be hit-tested.
+    ///
+    /// It waits for the tree its first event was held at and for no later one: a host whose loop
+    /// always has a frame in flight commits every tree one frame late, and is never
+    /// [`Committed`](FrameCommitState::Committed) while it animates. A tree with no whole layout, as
+    /// one that waits for text sizes, answers no hit test, so the input waits that out.
+    pub(crate) fn held_input_is_due(&self) -> bool {
+        let shown = self
+            .input_waits_for
+            .get()
+            .is_some_and(|tree| tree <= self.presented_revision.get());
+        let hit_tests = || self.pipeline.try_with_layout(|_| ()).is_some();
+        self.frame_commit_state() == FrameCommitState::Committed
+            || (shown && !self.layout_waits_for_text() && hit_tests())
+    }
+
+    /// Notes that no input is held any more. What a panic left held keeps the tree it waited for,
+    /// and replays at the next commit.
+    pub(crate) fn release_input_commit(&self) {
+        self.input_waits_for.set(None);
+    }
+
+    fn layout_waits_for_text(&self) -> bool {
+        let text = self.text_preparation.borrow();
+        text.holds_document_barrier() || text.segment.is_some()
     }
 
     /// Install (or clear) the segment fault-injection probe. See

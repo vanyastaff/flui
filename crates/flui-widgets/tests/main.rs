@@ -73,6 +73,7 @@ mod animated_rest;
 mod animated_size;
 #[path = "back_gesture.rs"]
 mod back_gesture;
+mod back_order;
 #[path = "back_root.rs"]
 mod back_root;
 #[expect(
@@ -143,8 +144,12 @@ mod editable_text_lines;
 )]
 #[path = "editable_text_platform_selection.rs"]
 mod editable_text_platform_selection;
+#[path = "editing_value.rs"]
+mod editing_value;
 #[path = "equal_views.rs"]
 mod equal_views;
+#[path = "field_chips.rs"]
+mod field_chips;
 #[path = "filtered.rs"]
 mod filtered;
 #[path = "first_click.rs"]
@@ -364,6 +369,8 @@ mod stack_positioned;
 mod sticky_rows;
 #[path = "stream_builder.rs"]
 mod stream_builder;
+#[path = "submenus.rs"]
+mod submenus;
 mod swipe_actions;
 #[expect(
     deprecated,

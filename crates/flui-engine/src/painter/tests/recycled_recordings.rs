@@ -8,7 +8,7 @@ use flui_foundation::geometry::{Matrix4, Offset, Point};
 use flui_layer::MeshSurfaceLayer;
 use flui_painting::{
     Canvas, SpatialPlacement,
-    paint::{BlendMode, Clip, Paint, Path, Shader, TileMode},
+    paint::{BlendMode, BlurStyle, Clip, MaskFilter, Paint, Path, Shader, TileMode},
     scene3d::{Card3d, CardScene3d, MeshSurfaceId},
     styling::Color,
 };
@@ -57,7 +57,16 @@ fn fill(painter: &mut FramePainter, rect: Rect<f64>) {
     painter.draw_rect(rect, &Paint::fill(Color::RED).with_anti_alias(false));
 }
 
-/// A triangle, whose shadow is a draw of its own.
+/// The paint of a blurred path cut from triangles, whose buffers are the pool's: one without
+/// anti-aliasing.
+fn softened() -> Paint {
+    let blur = MaskFilter::blur(BlurStyle::Normal, 4.0).expect("a blur");
+    Paint::fill(Color::BLACK)
+        .with_mask_filter(blur)
+        .with_anti_alias(false)
+}
+
+/// A triangle, which drawn in [`softened`] is a draw of its own.
 fn triangle([ax, ay, bx, by, cx, cy]: [f64; 6]) -> Path {
     let mut path = Path::new();
     path.move_to(Point::new(ax, ay));
@@ -69,7 +78,7 @@ fn triangle([ax, ay, bx, by, cx, cy]: [f64; 6]) -> Path {
 
 fn shadow(painter: &mut FramePainter) {
     let silhouette = triangle([48.0, 30.0, 70.0, 66.0, 28.0, 60.0]);
-    painter.draw_shadow(&silhouette, Color::BLACK, 4.0);
+    painter.draw_path(&silhouette, &softened());
 }
 
 fn blurred(painter: &mut FramePainter, draw: fn(&mut FramePainter)) {
@@ -129,7 +138,7 @@ fn picture_on_a_card(painter: &mut FramePainter) {
         |painter, _| {
             fill(painter, Rect::from_xywh(0.0, 0.0, 16.0, 16.0));
             let silhouette = triangle([16.0, 8.0, 24.0, 22.0, 8.0, 20.0]);
-            painter.draw_shadow(&silhouette, Color::BLACK, 4.0);
+            painter.draw_path(&silhouette, &softened());
         },
     );
 }

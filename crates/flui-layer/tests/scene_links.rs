@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_foundation::inspect::SnapshotQuery;
+use flui_foundation::testing::goals::Goals;
 use flui_foundation::{RenderId, TextDirection};
 use flui_layer::Effect;
 use flui_layer::testing::inspect::structure;
@@ -178,6 +179,12 @@ fn chunk(owner: usize, version: ContentVersion) -> Arc<Chunk> {
 /// The first case whose version and flattened tree disagree on a
 /// follower's transform or a leader's origin.
 fn first_disagreement(cases: u64) -> Option<String> {
+    let goals = Goals::new();
+    let led_from = goals.must_times(100, "a leader stands somewhere");
+    let follows = goals.must_times(100, "a follower stands by its leader");
+    let hides = goals.must_times(100, "a follower has nowhere to stand");
+    let annotated = goals.must_times(100, "a point is on an annotation");
+    let bare = goals.must_times(100, "a point is on no annotation");
     for case in 0..cases {
         let mut rng = Rng(0x2545_F491_4F6C_DD1D ^ (case + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let links: Vec<LayerLink> = (0..LINKS).map(|_| LayerLink::new()).collect();
@@ -253,6 +260,7 @@ fn first_disagreement(cases: u64) -> Option<String> {
         for &link in &links {
             let from_tree = leader_origin(&tree, link);
             let from_version = version.leader_origin(link);
+            led_from.reach_if(from_tree.is_some());
             if !points_agree(from_tree, from_version) {
                 return Some(format!(
                     "case {case}: leader origin {from_version:?} against the tree's {from_tree:?}"
@@ -282,6 +290,8 @@ fn first_disagreement(cases: u64) -> Option<String> {
                 .map(|(id, _)| id);
             let from_tree = layer.and_then(|id| resolve_follower_transform(&tree, id));
             let from_version = version.follower_transform(at);
+            follows.reach_if(from_tree.is_some());
+            hides.reach_if(from_tree.is_none());
             if !matrices_agree(from_tree, from_version) {
                 return Some(format!(
                     "case {case}: follower transform {from_version:?} against the tree's \
@@ -293,6 +303,8 @@ fn first_disagreement(cases: u64) -> Option<String> {
             let point = Point::new(rng.signed(150.0), rng.signed(150.0));
             let from_tree = tree.find_annotation::<u32>(point).map(|value| *value);
             let from_version = version.find_annotation::<u32>(point).map(|value| *value);
+            annotated.reach_if(from_tree.is_some());
+            bare.reach_if(from_tree.is_none());
             if from_tree != from_version {
                 return Some(format!(
                     "case {case}: annotation at {point:?} {from_version:?} against the tree's \

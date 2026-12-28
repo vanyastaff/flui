@@ -79,6 +79,16 @@ impl ShownPopups {
         self.left.clear();
     }
 
+    /// The popup last opened of those that belong to popup `parent`
+    /// ([`PopupShow::parent`]): a host that takes the parent away takes these
+    /// away before it, and reports each.
+    #[must_use]
+    pub fn last_on(&self, parent: PopupId) -> Option<PopupId> {
+        let mut on_top = self.popups.iter().rev();
+        let last = on_top.find(|shown| shown.parent == Some(parent));
+        last.map(|shown| shown.id)
+    }
+
     /// The popups on the screen, in the order they opened, each as it was last
     /// shown.
     #[must_use]

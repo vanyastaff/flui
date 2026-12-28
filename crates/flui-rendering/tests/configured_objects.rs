@@ -15,14 +15,15 @@ use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::{HitMetadata, HitTestBehavior};
 use flui_layer::{CubicBezier, CubicBezierTrack, Layer, TrackTime};
 use flui_objects::{
-    RenderColoredBox, RenderParagraph, RenderSliverToBoxAdapter, RenderStack, RenderViewport,
+    RenderColoredBox, RenderInputRegion, RenderParagraph, RenderSliverToBoxAdapter, RenderStack,
+    RenderViewport,
 };
 use flui_painting::paint::{BlendMode, ColorFilter, Paint};
 use flui_painting::styling::Color;
 use flui_painting::typography::TextSpan;
 use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::constraints::{AxisDirection, BoxConstraints, SliverGeometry};
-use flui_rendering::input_regions::InputRegionKind;
+use flui_rendering::input_regions::{InputRegion, InputRegionKind};
 use flui_rendering::layout::{
     Boundary, Hit, Hooks, Line, Mounted, Render, RenderConfig, Source, SubtreeAnchor, Targets,
     Through, Watched,
@@ -365,6 +366,125 @@ fn a_node_that_fills_takes_all_the_room_until_it_has_a_child() {
         assert_eq!(run.box_geometry(surface), size);
         assert_eq!(run.dry_layout(surface, constraints), size);
     }
+}
+
+/// An area by itself that takes every hit in it and around it, unless it is `away`.
+#[derive(Debug, RenderConfig, Inspect)]
+struct Stall {
+    #[affects(paint)]
+    away: bool,
+}
+
+impl Render for Stall {
+    type Children = Through;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
+        .offstage(|stall| stall.away)
+        .adds_regions(|shown, regions| {
+            let own = Rect::from_origin_size(Point::ZERO, shown.size);
+            regions.add(InputRegionKind::SystemGestureExclusion, own);
+        })
+        .claims_presses(|_| true)
+        .effects(|_| PaintEffects::NONE.with_opacity(PaintOpacity::new(0.5)))
+        .fills_without_child()
+        .hit(|_| Hit::ABSORB)
+        .hit_area(|shown, _| {
+            Some(Rect::from_origin_size(Point::ZERO, shown.size).inflate(9.0, 9.0))
+        });
+}
+
+/// Offstage, a box lays its child out as it would be shown, and takes the least room itself: in a
+/// layout, in a dry one and in its intrinsic sizes, with a child and without. It has no line of
+/// text, and no hook of a hit test brings it back.
+#[test]
+fn an_offstage_box_is_out_of_the_picture_with_its_child_laid_out() {
+    let constraints = BoxConstraints::new(10.0, 200.0, 5.0, 100.0);
+    let least = Size::new(10.0, 5.0);
+    let stall = |away| box_node(Mounted::new(Stall { away })).label("stall");
+    let line = || {
+        let text = RenderParagraph::new(TextSpan::new("line"), TextDirection::Ltr);
+        box_node(text).label("line")
+    };
+    let mut shown = RenderTester::mount(stall(false).child(line()))
+        .with_constraints(constraints)
+        .run_layout();
+    let of_line = shown.box_geometry(shown.id("line"));
+    let id = shown.id("stall");
+    assert_eq!(shown.box_geometry(id), of_line);
+    assert!(shown.max_intrinsic_width(id, 90.0) > 0.0);
+    assert!(
+        shown
+            .dry_baseline(id, constraints, TextBaseline::Alphabetic)
+            .is_some()
+    );
+    assert_eq!(shown.hit(2.0, 2.0), [id]);
+
+    for (tree, child) in [
+        (stall(true).child(line()), Some(of_line)),
+        (stall(true), None),
+    ] {
+        let mut run = RenderTester::mount(tree)
+            .with_constraints(constraints)
+            .run_layout();
+        let id = run.id("stall");
+        assert_eq!(run.box_geometry(id), least);
+        if let Some(size) = child {
+            assert_eq!(run.box_geometry(run.id("line")), size);
+        }
+        assert_eq!(run.dry_layout(id, constraints), least);
+        assert_eq!(
+            [
+                run.min_intrinsic_width(id, 90.0),
+                run.max_intrinsic_width(id, 90.0),
+                run.min_intrinsic_height(id, 90.0),
+                run.max_intrinsic_height(id, 90.0),
+            ],
+            [0.0; 4]
+        );
+        assert_eq!(
+            run.dry_baseline(id, constraints, TextBaseline::Alphabetic),
+            None
+        );
+        assert_eq!(run.hit(2.0, 2.0), []);
+    }
+
+    let answers = |away| {
+        let node = Mounted::new(Stall { away });
+        let node: &dyn RenderObject<BoxProtocol> = &node;
+        (
+            node.hit_slop_area(least, PointerKind::Touch).is_some(),
+            node.blocks_hit_slop(),
+            node.forwards_baseline_to_only_child(),
+            node.paint_effects(least).opacity.map(PaintOpacity::alpha),
+            node.excludes_semantics_subtree(),
+        )
+    };
+    assert_eq!(answers(false), (true, true, true, Some(0.5), false));
+    assert_eq!(answers(true), (false, false, false, None, true));
+}
+
+/// Offstage, a box adds no input region of its own and takes no press out of the area it stands
+/// in, also where its constraints leave it its whole size.
+#[test]
+fn an_offstage_box_says_nothing_of_the_window() {
+    let kinds = |away| {
+        let bar = RenderInputRegion::new(InputRegionKind::WindowMove);
+        let run = RenderTester::mount(
+            box_node(Mounted::new(bar)).child(box_node(Mounted::new(Stall { away }))),
+        )
+        .with_size(Size::new(40.0, 20.0))
+        .run_frame();
+        let regions = run.owner().input_regions();
+        regions.iter().map(InputRegion::kind).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        kinds(false),
+        [
+            InputRegionKind::WindowMove,
+            InputRegionKind::SystemGestureExclusion,
+            InputRegionKind::WindowContent,
+        ]
+    );
+    assert_eq!(kinds(true), [InputRegionKind::WindowMove]);
 }
 
 /// In a sliver tree the node reports its child's geometry and is hit where the child is.
@@ -1308,4 +1428,95 @@ fn a_withdrawal_that_fails_leaves_no_other_source_listened_to() {
     let detached = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| object.detach()));
     assert!(detached.is_err());
     assert_eq!([failing.heard(), next.heard(), own.heard()], [(1, 1); 3]);
+}
+
+/// A configuration made of others: one that is always there and one that may be absent.
+#[derive(RenderConfig)]
+struct Whole {
+    #[affects(part)]
+    always: Listening,
+    #[affects(part = layout)]
+    perhaps: Option<Box<Listening>>,
+}
+
+impl Inspect for Whole {
+    fn kind(&self) -> &'static str {
+        "Whole"
+    }
+
+    fn inspect(&self, _out: &mut Fields<'_>) {}
+}
+
+impl Render for Whole {
+    type Children = Through;
+}
+
+/// A part marks what its own fields say of a change, a source of it is listened to for the node of
+/// the whole, and one that arrives or leaves marks what the whole says.
+#[test]
+fn a_part_marks_and_listens_as_a_configuration_of_its_own() {
+    let [painted, described, late] = std::array::from_fn(|_| Bell::new());
+    let whole = |many: &[&Bell], perhaps: Option<&Bell>| Whole {
+        always: listening(many, None),
+        perhaps: perhaps.map(|bell| Box::new(listening(&[], Some(bell)))),
+    };
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let node = owner.insert::<BoxProtocol>(Box::new(Mounted::new(whole(&[&painted], None))));
+    let mut update = |mut next: Whole| {
+        owner
+            .update_render_object::<Mounted<Whole>>(node, |shown| shown.update(&mut next))
+            .expect("the node is mounted")
+    };
+
+    assert_eq!(update(whole(&[&painted], None)), Impact::NONE);
+    assert_eq!(
+        update(whole(&[&painted, &late], None)),
+        Impact::PAINT,
+        "its own field"
+    );
+    assert_eq!(
+        update(whole(&[&painted], Some(&described))),
+        Impact::PAINT | Impact::LAYOUT,
+        "arrived"
+    );
+    assert_eq!(update(whole(&[&painted], Some(&described))), Impact::NONE);
+    assert_eq!(
+        update(whole(&[&painted], Some(&late))),
+        Impact::SEMANTICS,
+        "a part that stays"
+    );
+    assert_eq!([painted.heard(), described.heard()], [(1, 0), (1, 1)]);
+    assert_eq!(late.heard(), (2, 1), "left the one part, came to the other");
+    assert_eq!(update(whole(&[&painted], None)), Impact::LAYOUT, "left");
+    assert_eq!(late.heard(), (2, 2));
+
+    assert_eq!(update(whole(&[&painted], Some(&described))), Impact::LAYOUT);
+    owner.remove_render_object(node);
+    assert_eq!([painted.heard(), described.heard()], [(1, 1), (2, 2)]);
+}
+
+/// A change that a source of a part tells of marks the node of the whole with no update.
+#[test]
+fn a_source_of_a_part_marks_the_node_of_the_whole() {
+    let (painted, described) = (Bell::new(), Bell::new());
+    let mut run = RenderTester::mount(
+        box_node(Mounted::new(Whole {
+            always: listening(&[&painted], None),
+            perhaps: Some(Box::new(listening(&[], Some(&described)))),
+        }))
+        .label("node"),
+    )
+    .with_semantics_enabled()
+    .run_frame();
+    let node = run.id("node");
+    run.pump();
+    let owner = run.owner_mut();
+    painted.ring();
+    owner.drain_pending_dirty();
+    assert_eq!(owner.queued_for_paint(), [node]);
+    assert_eq!(owner.queued_for_semantics(), []);
+    described.ring();
+    owner.drain_pending_dirty();
+    assert_eq!(owner.queued_for_semantics(), [node]);
+    assert_eq!(owner.queued_for_layout(), []);
 }

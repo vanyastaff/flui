@@ -11,10 +11,9 @@ use crate::error::{CliError, CliResult, ResultExt};
 use crate::runner::CargoCommand;
 use crate::ui;
 
-/// Takes each frame as its reference (`flui_painting::pixels::GoldenRun`).
-const BLESS: &str = "FLUI_BLESS";
-/// Fails a frame that cannot be verified.
-const REQUIRE: &str = "FLUI_REQUIRE_GOLDENS";
+/// Names the policy to `flui_painting::pixels::GoldenRun`, before the variables a shell may have
+/// left set for `cargo test`.
+const POLICY: &str = "FLUI_GOLDENS";
 /// The file each hold adds a line to.
 const LOG: &str = "FLUI_GOLDENS_LOG";
 
@@ -75,8 +74,8 @@ impl Goldens {
             .env(LOG, self.log.path());
         match self.policy {
             GoldenPolicy::Verified => cargo,
-            GoldenPolicy::Required => cargo.env(REQUIRE, "1"),
-            GoldenPolicy::Blessed => cargo.env(BLESS, "1"),
+            GoldenPolicy::Required => cargo.env(POLICY, "required"),
+            GoldenPolicy::Blessed => cargo.env(POLICY, "blessed"),
         }
     }
 

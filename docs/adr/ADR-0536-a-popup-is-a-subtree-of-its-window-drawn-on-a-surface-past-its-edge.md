@@ -174,7 +174,8 @@ hands placement to the system.
    (the host takes the shadow's
    inset off). So the hit test walks from the boundary (`PipelineOwner::hit_test_from`), a point past the
    window's edge is hit, the ancestors do not govern it, and hover, capture and latch are the popup
-   surface's own, as §5 keys them. The keyboard moving to a
+   surface's own, as §5 keys them. A drag is the window's: its host reports it at a point of the window's content,
+   and the newest page shown over that point hides what is under it (`PipelineOwner::hit_test_with_popups`). The keyboard moving to a
    grabbing popup on Wayland, or to a grabbed X11 popup, is not the window losing focus: keys go to the
    window's focus tree, where the page's focus is. Semantics: `RenderPopup` is a semantics boundary whose
    nodes no ancestor's bounds cull, in the window's tree, with bounds past the window where the page is;
@@ -254,8 +255,8 @@ hands placement to the system.
     a child window at `NSPopUpMenuWindowLevel`; X11, an override-redirect window of type
     `_NET_WM_WINDOW_TYPE_POPUP_MENU`, `WM_TRANSIENT_FOR`, and a pointer and keyboard grab at the press's
     time, with room for a shadow, which its input region leaves out, only while a compositing manager
-    runs; headless, a surface at the rectangle the frame placed, which a scenario reads. A nested menu (a
-    submenu) is not in FLUI yet; its popup's parent is a later record.
+    runs; headless, a surface at the rectangle the frame placed, which a scenario reads. The popup of a
+    submenu names the popup of its menu as its parent (ADR-0557 §14).
 
 ### Consequences
 
@@ -315,7 +316,8 @@ hands placement to the system.
   `a_popup_shown_again_names_no_press` and
   `a_window_that_changed_under_its_popup_takes_it_away`, a row for each change of item 9 and for a
   position measured on another display, which dismisses nothing.
-- `flui-runtime`: `a_queued_page_takes_input_once_its_frame_settles` and
+- `flui-runtime`: `a_queued_page_takes_input_once_its_frame_settles`,
+  `an_os_drag_over_a_popup_finds_the_target_on_its_page`, `a_drag_begun_on_a_popup_drops_where_the_pointer_is` and
   `a_press_outside_the_field_commits_the_composition_before_its_handlers`.
 - `flui-app`: `a_press_in_a_window_dismisses_the_popups_of_the_others`,
   `a_press_elsewhere_closes_a_popup_before_the_input_that_follows`,
@@ -407,4 +409,4 @@ hands placement to the system.
   <https://learn.microsoft.com/windows/win32/winmsg/extended-window-styles>.
 
 Revisit if a phone or the web gains a surface a canvas application can put a page on outside its window,
-if Wayland gains a way to report where the screen is, or when nested menus arrive.
+or if Wayland gains a way to report where the screen is.

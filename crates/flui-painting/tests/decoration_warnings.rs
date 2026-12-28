@@ -1,5 +1,5 @@
-//! The warnings a decoration gives once in a process, in a process of their own: a test beside
-//! this one could have had them said already.
+//! The warning a decoration gives once in a process, in a process of its own: a test beside
+//! this one could have had it said already.
 
 #![allow(
     clippy::disallowed_methods,
@@ -8,8 +8,7 @@
 
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Rect};
 use flui_painting::styling::{
-    Border, BorderRadius, BorderRadiusExt, BorderSide, BorderStyle, BoxDecoration, Color,
-    DecorationPaintOptions,
+    BorderRadius, BorderRadiusExt, BoxDecoration, Color, DecorationPaintOptions,
 };
 use flui_painting::{BoxShape, Canvas};
 
@@ -29,7 +28,7 @@ fn painted(rect: Rect<f64>, decoration: &BoxDecoration) -> usize {
 /// paint or hit test alone: the next one of the same decoration works, and
 /// the warning is not said again.
 ///
-/// Red-check: raise either warning inside a `std::sync::Once` and every later
+/// Red-check: raise the warning inside a `std::sync::Once` and every later
 /// call panics on the poisoned gate.
 #[test]
 fn a_panicking_subscriber_does_not_end_a_decoration() {
@@ -51,36 +50,23 @@ fn a_panicking_subscriber_does_not_end_a_decoration() {
     }
 
     let rect = Rect::from_xywh(0.0, 0.0, 100.0, 100.0);
-    let circle = || BoxDecoration::with_color(Color::RED).set_shape(BoxShape::Circle);
-    let radius = circle().set_border_radius(Some(BorderRadius::circular(4.0)));
-    let side = |color| Some(BorderSide::new(color, 2.0, BorderStyle::Solid));
-    let colors = circle().set_border(Some(Border {
-        top: side(Color::RED),
-        right: side(Color::BLUE),
-        bottom: side(Color::RED),
-        left: side(Color::RED),
-    }));
+    let radius = BoxDecoration::with_color(Color::RED)
+        .set_shape(BoxShape::Circle)
+        .set_border_radius(Some(BorderRadius::circular(4.0)));
     let hit_and_painted = || {
         assert!(radius.hit_test(rect, Offset::new(50.0, 50.0)));
         assert_eq!(painted(rect, &radius), 1);
     };
-    let fill_painted = || assert_eq!(painted(rect, &colors), 1);
-    let uses: [(&str, &dyn Fn()); 2] = [
-        ("a circle's border radius", &hit_and_painted),
-        ("a circle's border of two colours", &fill_painted),
-    ];
-    for (warning, run) in uses {
-        let heard = || {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                tracing::subscriber::with_default(PanicsOnWarnings, run);
-            }))
-        };
-        assert!(heard().is_err(), "{warning}: the subscriber heard it");
-        for _ in 0..2 {
-            assert!(
-                heard().is_ok(),
-                "{warning}: the call after the failed one works and warns no more"
-            );
-        }
+    let heard = || {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            tracing::subscriber::with_default(PanicsOnWarnings, hit_and_painted);
+        }))
+    };
+    assert!(heard().is_err(), "the subscriber heard the warning");
+    for _ in 0..2 {
+        assert!(
+            heard().is_ok(),
+            "the call after the failed one works and warns no more"
+        );
     }
 }

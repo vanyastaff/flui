@@ -37,7 +37,8 @@ pub struct RenderAnimatedBackdropBlur {
 }
 
 impl RenderAnimatedBackdropBlur {
-    /// Blurs by the value of `sigma`; one that is not finite at the start is zero.
+    /// Blurs by the value of `sigma`; zero until the node is mounted, and while no finite one
+    /// was read.
     #[must_use]
     pub fn new(sigma: Rc<dyn Animation<f64>>) -> Self {
         Self {

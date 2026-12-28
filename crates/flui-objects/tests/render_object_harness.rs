@@ -25,7 +25,7 @@
 //! | `RenderContainer` | `harness_container_*` | yes | yes | yes | yes | yes |
 //! | `RenderLayoutBuilder` | `harness_layout_builder_*` | yes | — | — | yes | dry |
 //! | `RenderLimitedBox` | `harness_limited_box_*` | yes | — | — | yes | — |
-//! | `RenderOffstage` | `harness_offstage_*` | yes | yes | — | yes | — |
+//! | `RenderOffstage` | `harness_offstage_*`, `harness_sliver_offstage_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | no | yes | box and sliver, dropped correction |
 //! | `RenderOpacity` | `harness_opacity_*`, `harness_sliver_opacity_*`, `harness_static_opacity_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | box and sliver, queries, compositing, pass-through |
 //! | `RenderVisibility` | `harness_visibility_*` | yes | — | yes | yes | queries |
 //! | `RenderAnimatedOpacity` | `harness_animated_opacity_*`, `harness_sliver_animated_opacity_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | tick dirty-marking, track, both trees |
@@ -111,7 +111,6 @@
 //! | `RenderTreeSliver` | `harness_tree_sliver_*`, `harness_lazy_slivers_*`, `harness_a_lazy_sliver_*` | yes | yes | yes | yes | authored extents, reveals, roster edits, shown record |
 //! | `RenderSliverMainAxisGroup` | `harness_sliver_main_axis_group_*` | yes | — | — | yes | — |
 //! | `RenderSliverCrossAxisGroup` | `harness_sliver_cross_axis_group_*` | yes | yes | yes | — | axes, tracks |
-//! | `RenderSliverOffstage` | `harness_sliver_offstage_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | — | yes | pass-through, dropped correction |
 //! | `RenderSliverLayoutBuilder` | `harness_sliver_layout_builder_*`, `harness_sliver_constraints_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | no | yes | published constraints, pass-through |
 //! | `RenderSliverFractionalPadding` | `harness_sliver_fractional_padding_*` | yes | yes | no | yes | viewport fraction, refused fraction |
 //! | `RenderViewport` | `harness_viewport_*` | yes | — | — | yes | — |
@@ -180,6 +179,8 @@ mod child_sized_header;
 mod column_content;
 #[path = "harness/configuration.rs"]
 mod configuration;
+#[path = "harness/editable_inline_children.rs"]
+mod editable_inline_children;
 #[path = "harness/editable_lines.rs"]
 mod editable_lines;
 #[path = "harness/filters.rs"]
@@ -431,7 +432,6 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderSliverList",
     "RenderSliverVariedExtentList",
     "RenderTreeSliver",
-    "RenderSliverOffstage",
     "RenderSliverLayoutBuilder",
     "RenderSliverFractionalPadding",
     "RenderViewport",
@@ -1539,6 +1539,11 @@ fn harness_listener_passes_layout_through_and_attaches_handler() {
     );
 }
 
+/// A control hit all over its box, with its pointer part alone.
+fn interactive() -> RenderInteractive {
+    RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque))
+}
+
 /// One hit entry of a `RenderInteractive` answers both dispatch paths: the
 /// pointer target for contacts and the mouse target for tracking.
 fn harness_interactive_carries_its_pointer_and_mouse_targets_on_one_entry() {
@@ -1564,12 +1569,9 @@ fn harness_interactive_carries_its_pointer_and_mouse_targets_on_one_entry() {
     });
 
     let mouse = RenderMouseRegion::new().with_target(Some(mouse_target));
-    let mut interactive = RenderInteractive::new(
-        RenderListener::new(HitTestBehavior::Opaque)
-            .with_targets(Targets::NONE.with_pointer(Some(pointer_target.clone()))),
-    );
-    interactive.set_mouse(Some(mouse));
-
+    let pointer = RenderListener::new(HitTestBehavior::Opaque)
+        .with_targets(Targets::NONE.with_pointer(Some(pointer_target.clone())));
+    let interactive = Mounted::new(RenderInteractive::new(pointer).with_mouse(Some(mouse)));
     // The child fills a quarter of the box; an opaque control is hit over
     // all of it.
     let run = RenderTester::mount(
@@ -1630,8 +1632,10 @@ fn harness_interactive_behavior_decides_the_hit_outside_its_child() {
             box_node(RenderStack::new())
                 .child(box_node(RenderColoredBox::red(80.0, 80.0)).label("behind"))
                 .child(
-                    box_node(RenderInteractive::new(RenderListener::new(behavior)))
-                        .label("interactive"),
+                    box_node(Mounted::new(RenderInteractive::new(RenderListener::new(
+                        behavior,
+                    ))))
+                    .label("interactive"),
                 ),
         )
         .with_constraints(loose(200.0))
@@ -1657,24 +1661,25 @@ fn harness_interactive_describes_one_semantics_configuration() {
     configuration.set_role(SemanticsRole::Button);
     configuration.set_enabled(Some(true));
 
-    let mut interactive = RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque));
-    let mut named = |container| {
-        interactive.set_semantics(Some(
+    let named = |container| {
+        RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque)).with_semantics(Some(
             RenderSemanticsAnnotations::from_configuration(configuration.clone())
                 .with_container(container),
         ))
     };
-    assert_eq!(named(true), flui_rendering::RenderUpdateImpact::SEMANTICS);
+    let mut control = Mounted::new(interactive());
+    let mut update = |container| control.update(&mut named(container));
+    assert_eq!(update(true), flui_rendering::RenderUpdateImpact::SEMANTICS);
     assert_eq!(
-        named(false),
+        update(false),
         flui_rendering::RenderUpdateImpact::SEMANTICS,
         "the part is configured as the object it is",
     );
-    assert_eq!(named(false), flui_rendering::RenderUpdateImpact::NONE);
-    assert_eq!(named(true), flui_rendering::RenderUpdateImpact::SEMANTICS);
+    assert_eq!(update(false), flui_rendering::RenderUpdateImpact::NONE);
+    assert_eq!(update(true), flui_rendering::RenderUpdateImpact::SEMANTICS);
 
     let run = RenderTester::mount(
-        box_node(interactive)
+        box_node(control)
             .label("interactive")
             .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0)))),
     )
@@ -1697,12 +1702,8 @@ fn harness_interactive_describes_one_semantics_configuration() {
         .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0))))
     };
     let trees = [
-        box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
-            box_node(RenderInteractive::new(RenderListener::new(
-                HitTestBehavior::Opaque,
-            )))
-            .child(labelled_child()),
-        ),
+        box_node(RenderAlign::new(Alignment::TOP_LEFT))
+            .child(box_node(Mounted::new(interactive())).child(labelled_child())),
         box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(labelled_child()),
     ]
     .map(|tree| {
@@ -1724,19 +1725,17 @@ fn harness_interactive_describes_one_semantics_configuration() {
 fn harness_interactive_listens_for_the_part_it_has() {
     let changed = ChangeNotifier::new();
     let mut run = RenderTester::mount(
-        box_node(RenderInteractive::new(RenderListener::new(
-            HitTestBehavior::Opaque,
-        )))
-        .label("interactive")
-        .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0)))),
+        box_node(Mounted::new(interactive()))
+            .label("interactive")
+            .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0)))),
     )
     .with_constraints(loose(200.0))
     .with_semantics_enabled()
     .run_frame();
     let node = run.id("interactive");
     let mut marks_with = |part: Option<RenderSemanticsAnnotations>| {
-        update_render_object::<RenderInteractive>(run.owner_mut(), node, |interactive| {
-            interactive.set_semantics(part)
+        update_render_object::<Mounted<RenderInteractive>>(run.owner_mut(), node, |shown| {
+            shown.update(&mut interactive().with_semantics(part))
         });
         run.pump();
         assert!(!run.owner().has_dirty_nodes(), "at rest");
@@ -1758,8 +1757,7 @@ fn harness_interactive_listens_for_the_part_it_has() {
 /// The ring is the last thing painted, inside the box, and only while shown.
 fn harness_interactive_paints_the_focus_ring_over_its_child() {
     let commands = |ring: Option<FocusRingStyle>| {
-        let mut interactive = RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque));
-        let _ = interactive.set_focus_ring(ring);
+        let interactive = Mounted::new(interactive().with_focus_ring(ring));
         let run = RenderTester::mount(
             box_node(interactive).child(box_node(RenderColoredBox::blue(40.0, 40.0))),
         )
@@ -1775,15 +1773,11 @@ fn harness_interactive_paints_the_focus_ring_over_its_child() {
         "the child paints first, then the inner band and the outer band over its outer part"
     );
 
-    let mut interactive = RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque));
-    assert_eq!(
-        interactive.set_focus_ring(Some(FocusRingStyle::BUILT_IN)),
-        flui_rendering::RenderUpdateImpact::PAINT,
-    );
-    assert_eq!(
-        interactive.set_focus_ring(Some(FocusRingStyle::BUILT_IN)),
-        flui_rendering::RenderUpdateImpact::NONE,
-    );
+    let mut shown = Mounted::new(interactive());
+    let mut ringed =
+        || shown.update(&mut interactive().with_focus_ring(Some(FocusRingStyle::BUILT_IN)));
+    assert_eq!(ringed(), flui_rendering::RenderUpdateImpact::PAINT);
+    assert_eq!(ringed(), flui_rendering::RenderUpdateImpact::NONE);
 }
 
 /// A control that takes presses is cut out of a window's move area while it is shown: not under a
@@ -1803,7 +1797,7 @@ fn harness_interactive_claims_presses_for_the_input_regions() {
                     .child(
                         box_node(Mounted::new(follower))
                             .child(
-                                box_node(RenderInteractive::new(listener))
+                                box_node(Mounted::new(RenderInteractive::new(listener)))
                                     .child(box_node(RenderColoredBox::green(20.0, 20.0))),
                             )
                             .with_stack_parent_data(
@@ -1842,14 +1836,12 @@ fn harness_interactive_preserves_child_baselines() {
                 .with_text_baseline(TextBaseline::Alphabetic),
         )
         .child(
-            box_node(RenderInteractive::new(RenderListener::new(
-                HitTestBehavior::Opaque,
-            )))
-            .label("interactive")
-            .child(box_node(SizedBaselineProbe {
-                box_size: Size::new(100.0, 50.0),
-                alphabetic_offset: Some(40.0),
-            })),
+            box_node(Mounted::new(interactive()))
+                .label("interactive")
+                .child(box_node(SizedBaselineProbe {
+                    box_size: Size::new(100.0, 50.0),
+                    alphabetic_offset: Some(40.0),
+                })),
         )
         .child(
             box_node(SizedBaselineProbe {
@@ -1872,7 +1864,9 @@ fn harness_interactive_preserves_child_baselines() {
 /// `set_anchor` gives it: from its mount on, no longer in an anchor another one
 /// replaced, and in none once it is removed.
 #[track_caller]
-fn publishes_its_identity_while_mounted<T: RenderBox>(
+fn publishes_its_identity_while_mounted<
+    T: flui_rendering::RenderObject<flui_rendering::protocol::BoxProtocol>,
+>(
     mut object: T,
     set_anchor: fn(&mut T, Option<SubtreeAnchor>),
 ) {
@@ -1906,10 +1900,10 @@ fn publishes_its_identity_while_mounted<T: RenderBox>(
 
 /// The control's owner measures it through its anchor.
 fn harness_interactive_publishes_its_identity_into_its_anchor() {
-    publishes_its_identity_while_mounted(
-        RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque)),
-        RenderInteractive::set_anchor,
-    );
+    publishes_its_identity_while_mounted(Mounted::new(interactive()), |shown, anchor| {
+        let impact = shown.update(&mut interactive().with_anchor(anchor));
+        assert_eq!(impact, flui_rendering::RenderUpdateImpact::NONE);
+    });
 }
 
 /// A selection area and a text's links read the glyphs through the paragraph's
@@ -4718,7 +4712,7 @@ fn harness_limited_box_caps_unbounded_width_in_row() {
 
 fn harness_offstage_hidden_collapses_and_misses_hits() {
     let run = RenderTester::mount(
-        box_node(RenderOffstage::hidden())
+        box_node(Mounted::new(RenderOffstage::hidden()))
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
     )
     .with_constraints(loose(200.0))
@@ -4734,7 +4728,7 @@ fn harness_offstage_hidden_collapses_and_misses_hits() {
 /// An offstage subtree is dropped from the semantics walk. The
 /// node's own config is still built; only its descendants vanish.
 ///
-/// Red-check: delete `RenderOffstage::excludes_semantics_subtree`; the child's
+/// Red-check: leave the `offstage` hook out of `excludes_semantics_subtree`; the child's
 /// labelled semantics node reappears in the tree.
 fn harness_offstage_hidden_drops_its_semantics_subtree() {
     let annotated = || {
@@ -4744,10 +4738,11 @@ fn harness_offstage_hidden_drops_its_semantics_subtree() {
         .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0))))
     };
 
-    let hidden = RenderTester::mount(box_node(RenderOffstage::hidden()).child(annotated()))
-        .with_constraints(loose(200.0))
-        .with_semantics_enabled()
-        .run_to_semantics();
+    let hidden =
+        RenderTester::mount(box_node(Mounted::new(RenderOffstage::hidden())).child(annotated()))
+            .with_constraints(loose(200.0))
+            .with_semantics_enabled()
+            .run_to_semantics();
 
     let owner = hidden.semantics_owner().expect("semantics enabled");
     assert!(
@@ -4760,10 +4755,11 @@ fn harness_offstage_hidden_drops_its_semantics_subtree() {
 
     // Control: visible, the same child is announced — so the assertion above is
     // not vacuous.
-    let visible = RenderTester::mount(box_node(RenderOffstage::visible()).child(annotated()))
-        .with_constraints(loose(200.0))
-        .with_semantics_enabled()
-        .run_to_semantics();
+    let visible =
+        RenderTester::mount(box_node(Mounted::new(RenderOffstage::visible())).child(annotated()))
+            .with_constraints(loose(200.0))
+            .with_semantics_enabled()
+            .run_to_semantics();
 
     let owner = visible.semantics_owner().expect("semantics enabled");
     assert!(
@@ -4832,8 +4828,7 @@ fn ticking_controller(ms: u64, value: f64) -> AnimationController {
     controller
 }
 
-/// Wraps `controller` in a [`ProxyAnimation<f64>`] — the composed-animation
-/// shape the animated render objects take. `controller` is an
+/// `controller` behind a [`ProxyAnimation<f64>`], whose parent a test can replace. `controller` is an
 /// `Arc`-backed shared handle, so the caller's own clone keeps driving the
 /// SAME underlying state the proxy wraps (`controller.set_value` after this
 /// call is still observed).
@@ -5095,10 +5090,15 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
         "a refused value keeps the last"
     );
     sigma.set_parent(Rc::new(controller));
-    assert_eq!(
-        RenderAnimatedBlur::new(Rc::new(held(f64::NAN))).sigma(),
-        0.0
-    );
+    let unread = RenderTester::mount(
+        box_node(Mounted::new(RenderAnimatedBlur::new(Rc::new(held(
+            f64::NAN,
+        )))))
+        .child(box_node(RenderColoredBox::red(40.0, 30.0))),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    assert_eq!(filters(&unread, start), [blur(0.0)], "none was usable yet");
     let child = run.id("child");
     assert!(run.hit(39.0, 29.0).contains(&child));
     assert!(!run.hit(41.0, 29.0).contains(&child), "the halo is not hit");
@@ -5716,7 +5716,7 @@ fn harness_sliver_offstage_removes_hidden_semantics_and_stale_actions() {
     config.set_role(SemanticsRole::Button);
     config.add_action(SemanticsAction::Click, SemanticsActionHandler::new(|_| {}));
     let mut run = RenderTester::mount(viewport(
-        sliver_node(RenderSliverOffstage::hidden())
+        sliver_node(Mounted::new(RenderOffstage::hidden()))
             .label("offstage")
             .child(
                 sliver_node(RenderSliverToBoxAdapter::new()).child(
@@ -5735,11 +5735,7 @@ fn harness_sliver_offstage_removes_hidden_semantics_and_stale_actions() {
     let mut failures = Vec::new();
     for offstage in [true, false, true, false, true] {
         let id = run.id("offstage");
-        flui_rendering::testing::update_render_object::<RenderSliverOffstage>(
-            run.owner_mut(),
-            id,
-            |object| object.set_offstage(offstage),
-        );
+        configure(&mut run, id, RenderOffstage::new(offstage));
         run.pump();
         let owner = run.owner().semantics_owner().unwrap();
         let included = owner
@@ -7329,10 +7325,12 @@ fn harness_aligning_boxes_saturate_an_overflowing_dry_baseline() {
 
 fn harness_animated_decorated_box_tick_repaints_without_layout() {
     let controller = ticking_controller(100, 0.0);
-    let mut run = RenderTester::mount(box_node(RenderAnimatedDecoratedBox::new(tweened(
-        &controller,
-        BoxDecoration::with_color(Color::RED),
-        BoxDecoration::with_color(Color::BLUE),
+    let mut run = RenderTester::mount(box_node(Mounted::new(RenderAnimatedDecoratedBox::new(
+        Rc::new(tweened(
+            &controller,
+            BoxDecoration::with_color(Color::RED),
+            BoxDecoration::with_color(Color::BLUE),
+        )),
     ))))
     .with_size(Size::new(40.0, 40.0))
     .run_frame();
@@ -7375,9 +7373,11 @@ fn harness_animated_decorated_box_releases_proxy_after_tree_drop() {
         ),
         parent,
     )) as std::rc::Rc<dyn Animation<BoxDecoration>>);
-    let run = RenderTester::mount(box_node(RenderAnimatedDecoratedBox::new(decoration)))
-        .with_size(Size::new(40.0, 40.0))
-        .run_frame();
+    let run = RenderTester::mount(box_node(Mounted::new(RenderAnimatedDecoratedBox::new(
+        Rc::new(decoration),
+    ))))
+    .with_size(Size::new(40.0, 40.0))
+    .run_frame();
     assert!(
         weak.upgrade().is_some(),
         "the mounted node keeps its animation"
@@ -7608,7 +7608,7 @@ fn harness_shimmer_mask_masks_only_mid_sweep() {
     };
     let masked = |proxy| {
         RenderTester::mount(
-            box_node(RenderShimmerMask::new(proxy))
+            box_node(Mounted::new(RenderShimmerMask::new(Rc::new(proxy))))
                 .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
         )
         .with_constraints(loose(200.0))
@@ -11431,6 +11431,43 @@ fn harness_input_regions() {
     assert_eq!(run.owner().input_regions(), Vec::new());
 }
 
+/// A child kept offstage reports no input region, in either tree: a hidden caption button must not
+/// take the press of what is shown in its place.
+fn harness_offstage_reports_no_input_region() {
+    use flui_rendering::input_regions::{CaptionButton, InputRegion, InputRegionKind};
+    let close = InputRegionKind::CaptionButton(CaptionButton::Close);
+    let button = || {
+        box_node(Mounted::new(RenderInputRegion::new(close)))
+            .child(box_node(RenderColoredBox::red(100.0, 40.0)))
+    };
+    let regions = |root: TreeNode| {
+        RenderTester::mount(root)
+            .with_size(Size::new(100.0, 200.0))
+            .run_frame()
+            .owner()
+            .input_regions()
+    };
+    for (offstage, expected) in [
+        (true, vec![]),
+        (
+            false,
+            vec![InputRegion::new(
+                close,
+                Rect::from_ltrb(0.0, 0.0, 100.0, 40.0),
+            )],
+        ),
+    ] {
+        let in_boxes = box_node(RenderAlign::new(Alignment::TOP_LEFT))
+            .child(box_node(Mounted::new(RenderOffstage::new(offstage))).child(button()));
+        let in_slivers = viewport(
+            sliver_node(Mounted::new(RenderOffstage::new(offstage)))
+                .child(sliver_node(RenderSliverToBoxAdapter::new()).child(button())),
+        );
+        assert_eq!(regions(in_boxes), expected, "box, offstage={offstage}");
+        assert_eq!(regions(in_slivers), expected, "sliver, offstage={offstage}");
+    }
+}
+
 /// A viewport whose first sliver is on top paints its slivers last to first, and its
 /// regions come out in that order, so a region painted over another follows it; when the
 /// viewport turns to painting first to last, the regions turn with it.
@@ -12758,7 +12795,7 @@ fn harness_sliver_list_placement_displace_slides_an_item_home() {
 
 fn harness_sliver_offstage_hidden_reports_zero_geometry() {
     let run = RenderTester::mount(viewport(
-        sliver_node(RenderSliverOffstage::hidden())
+        sliver_node(Mounted::new(RenderOffstage::hidden()))
             .label("off")
             .child(fixed_extent_list(
                 30.0,
@@ -12769,11 +12806,7 @@ fn harness_sliver_offstage_hidden_reports_zero_geometry() {
     .run_layout();
 
     assert_eq!(run.sliver_geometry(run.id("off")).scroll_extent, 0.0);
-    assert_descendant_properties(
-        &run.render_snapshot(),
-        "RenderSliverOffstage",
-        &["offstage"],
-    );
+    assert_descendant_properties(&run.render_snapshot(), "RenderOffstage", &["offstage"]);
 }
 
 // An alpha=0 sliver must not emit an Opacity layer: alpha 0 → no layer
@@ -13897,7 +13930,7 @@ fn harness_theater_baselines_follow_only_onstage_children() {
 
 fn harness_offstage_and_layout_builder_forward_live_baselines() {
     for candidate in [
-        box_node(RenderOffstage::visible()),
+        box_node(Mounted::new(RenderOffstage::visible())),
         box_node(RenderLayoutBuilder::new(Rc::new(
             LayoutConstraintsCell::new(),
         ))),
@@ -15894,6 +15927,100 @@ fn harness_viewport_subscribes_while_it_is_bound() {
     }
 }
 
+/// A viewport lays out at a whole device pixel of its offset, so that content moves by whole
+/// device pixels at every ratio while the offset keeps its exact position. The end of the
+/// content is the one exception, where the last row meets the viewport's end: content that
+/// grew there is on the grid in the same layout (ADR-0425 §6).
+fn harness_viewport_lays_out_at_a_whole_device_pixel_of_its_offset() {
+    use flui_rendering::view::OffsetWriteCause;
+
+    const VIEW: f64 = 300.0;
+    const CONTENT: f64 = 2_000.3;
+    let (axis, cross) = (AxisDirection::TopToBottom, AxisDirection::LeftToRight);
+    for kind in ViewportKind::ALL {
+        for ratio in [1.0, 1.25, 1.5, 2.625] {
+            let (position, writer) = ScrollPosition::with_writer(0.0);
+            let content = box_node(RenderSizedBox::fixed(100.0, CONTENT)).label("content");
+            let sliver = |content| {
+                sliver_node(RenderSliverToBoxAdapter::new())
+                    .label("sliver")
+                    .child(content)
+            };
+            let offset = position.clone();
+            let tree = match kind {
+                ViewportKind::Filling => box_node(RenderViewport::with_offset(axis, cross, offset))
+                    .child(sliver(content)),
+                ViewportKind::ShrinkWrapping => box_node(
+                    RenderShrinkWrappingViewport::with_offset(axis, cross, offset),
+                )
+                .child(sliver(content)),
+                ViewportKind::SingleChild => {
+                    box_node(RenderSingleChildViewport::with_offset(axis, offset)).child(content)
+                }
+            };
+            let mut run = RenderTester::mount(tree)
+                .with_size(Size::new(100.0, VIEW))
+                .run_frame();
+            run.owner_mut()
+                .set_device_pixel_ratio(device_pixel_ratio(ratio));
+            let scrolled = |run: &FrameRun| {
+                let sliver = match kind {
+                    ViewportKind::SingleChild => 0.0,
+                    _ => run.offset(run.id("sliver")).dy,
+                };
+                -(sliver + run.offset(run.id("content")).dy)
+            };
+            let on_the_grid = |scrolled: f64| {
+                let device = scrolled * ratio;
+                (device - device.round()).abs() < 1e-6
+            };
+
+            for step in 0..16 {
+                let pixels = 100.0 + f64::from(step) * 7.37;
+                writer.set_pixels(pixels, OffsetWriteCause::Ballistic);
+                run.pump();
+                let at = scrolled(&run);
+                assert!(
+                    on_the_grid(at) && ((at - pixels) * ratio).abs() <= 0.5 + 1e-6,
+                    "{kind:?}, ratio {ratio}: {pixels} is laid out at {at}"
+                );
+                assert_eq!(
+                    position.pixels(),
+                    pixels,
+                    "{kind:?}, ratio {ratio}: the position stays exact"
+                );
+            }
+
+            let end = CONTENT - VIEW;
+            writer.set_pixels(end, OffsetWriteCause::Ballistic);
+            run.pump();
+            assert!(
+                (scrolled(&run) - end).abs() < 1e-9,
+                "{kind:?}, ratio {ratio}: the last row meets the end, at {} of {end}",
+                scrolled(&run)
+            );
+            writer.set_pixels(end + 0.1, OffsetWriteCause::Ballistic);
+            run.pump();
+            assert!(
+                scrolled(&run) >= end - 1e-9,
+                "{kind:?}, ratio {ratio}: past the end is not laid out before it, at {}",
+                scrolled(&run)
+            );
+            writer.set_pixels(end, OffsetWriteCause::Ballistic);
+            let content = run.id("content");
+            run.update::<RenderSizedBox>(content, |content| {
+                let _ = content.set_size(Some(100.0), Some(CONTENT + 90.0));
+            });
+            run.pump();
+            assert!(
+                on_the_grid(scrolled(&run)),
+                "{kind:?}, ratio {ratio}: over content that grew, at {}",
+                scrolled(&run)
+            );
+        }
+    }
+}
+
 /// What the offset's own code raises while a viewport subscribes, unsubscribes or lets the offset
 /// go reaches the caller, and leaves neither a layout lost nor a callback that wakes the viewport.
 fn harness_viewport_reports_what_its_offset_raises() {
@@ -16736,6 +16863,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     child_sized_header,
     column_content,
     configuration,
+    editable_inline_children,
     editable_lines,
     filters,
     first_that_fits,
@@ -19179,6 +19307,10 @@ fn family_visibility() {
                 harness_offstage_hidden_collapses_and_misses_hits,
             ),
             (
+                "offstage_reports_no_input_region",
+                harness_offstage_reports_no_input_region,
+            ),
+            (
                 "visibility_keeps_child_geometry_while_hidden",
                 harness_visibility_keeps_child_geometry_while_hidden,
             ),
@@ -19720,6 +19852,10 @@ fn family_shown() {
             (
                 "paragraph_hits_and_publishes_a_child_only_where_it_paints",
                 shown::harness_paragraph_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
+                "editable_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_editable_hits_and_publishes_a_child_only_where_it_paints,
             ),
             (
                 "first_that_fits_hits_and_publishes_a_child_only_where_it_paints",
@@ -20558,6 +20694,75 @@ fn family_tree_sliver() {
 }
 
 #[test]
+fn family_editable_inline_children() {
+    run_family(
+        "editable_inline_children",
+        &[
+            (
+                "editable_steps_the_caret_over_an_inline_child",
+                editable_inline_children::harness_editable_steps_the_caret_over_an_inline_child,
+            ),
+            (
+                "editable_caret_beside_an_inline_child_has_the_line_height",
+                editable_inline_children::harness_editable_caret_beside_an_inline_child_has_the_line_height,
+            ),
+            (
+                "editable_caret_reaches_the_end_after_a_trailing_inline_child",
+                editable_inline_children::harness_editable_caret_reaches_the_end_after_a_trailing_inline_child,
+            ),
+            (
+                "editable_steps_over_two_leading_inline_children",
+                editable_inline_children::harness_editable_steps_over_two_leading_inline_children,
+            ),
+            (
+                "editable_selection_shows_over_an_inline_child_with_a_background",
+                editable_inline_children::harness_editable_selection_shows_over_an_inline_child_with_a_background,
+            ),
+            (
+                "editable_backspace_removes_an_inline_child_whole",
+                editable_inline_children::harness_editable_backspace_removes_an_inline_child_whole,
+            ),
+            (
+                "editable_offsets_agree_beside_a_multi_unit_character",
+                editable_inline_children::harness_editable_offsets_agree_beside_a_multi_unit_character,
+            ),
+            (
+                "editable_child_scrolled_out_takes_no_press_it_reaches_for",
+                editable_inline_children::harness_editable_child_scrolled_out_takes_no_press_it_reaches_for,
+            ),
+            (
+                "editable_moves_and_clips_an_inline_child_with_its_scroll",
+                editable_inline_children::harness_editable_moves_and_clips_an_inline_child_with_its_scroll,
+            ),
+            (
+                "editable_of_one_line_scrolls_through_a_position_it_shares",
+                editable_inline_children::harness_editable_of_one_line_scrolls_through_a_position_it_shares,
+            ),
+            (
+                "editable_places_an_inline_child_in_a_field_of_many_lines",
+                editable_inline_children::harness_editable_places_an_inline_child_in_a_field_of_many_lines,
+            ),
+            (
+                "editable_bounds_an_expanding_child_by_the_fields_width",
+                editable_inline_children::harness_editable_bounds_an_expanding_child_by_the_fields_width,
+            ),
+            (
+                "editable_measures_itself_with_its_inline_children",
+                editable_inline_children::harness_editable_measures_itself_with_its_inline_children,
+            ),
+            (
+                "editable_refuses_children_that_differ_from_its_placeholders",
+                editable_inline_children::harness_editable_refuses_children_that_differ_from_its_placeholders,
+            ),
+            (
+                "editable_shows_no_child_whose_layout_failed",
+                editable_inline_children::harness_editable_shows_no_child_whose_layout_failed,
+            ),
+        ],
+    );
+}
+
+#[test]
 fn family_inline_children() {
     run_family(
         "inline_children",
@@ -20990,6 +21195,10 @@ fn family_viewport() {
             (
                 "viewport_owner_release_cancels_offset_callbacks",
                 harness_viewport_owner_release_cancels_offset_callbacks,
+            ),
+            (
+                "viewport_lays_out_at_a_whole_device_pixel_of_its_offset",
+                harness_viewport_lays_out_at_a_whole_device_pixel_of_its_offset,
             ),
             (
                 "viewport_subscribes_while_it_is_bound",

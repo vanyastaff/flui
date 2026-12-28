@@ -471,6 +471,8 @@ fdeflate = "0.3.7"
 # flui-foundation (geometry: `Matrix4` over `DMat4`). The workspace entry carries the common
 # floating-point types with std math; each crate adds its own integrations.
 glam = { version = "0.34", default-features = false, features = ["std", "f64"] }
+# half: the `f16` of a colour packed for flui-engine's shaders; naga already brings it.
+half = { version = "2.7", default-features = false }
 # kurbo: the curve model behind flui-painting's `Path` (ADR-0098 §7): arcs and ovals as
 # curves, exact winding and tight bounds. Crate-internal; no kurbo type is public.
 kurbo = "0.13"

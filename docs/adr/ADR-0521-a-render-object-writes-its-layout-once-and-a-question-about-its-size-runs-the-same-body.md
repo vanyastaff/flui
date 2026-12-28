@@ -286,7 +286,8 @@ swaps in each field that differs and joins what the fields say. Each field has
 `fn(&Old, &New) -> RenderUpdateImpact` where both values decide. A field without the attribute does not
 compile. The replaced values stay in `next`, which the element drops after it returned the borrow of
 the tree and applied the impact. A `by` field is swapped whatever the function answers, since two
-delegates cannot be compared. Only the derive implements the trait: its method is `#[doc(hidden)]`.
+delegates cannot be compared. Only the derive implements the trait, and a `Box` of a configuration
+forwards it: its method is `#[doc(hidden)]`.
 
 - **`Watched<T>`** is a listened object without a value, alone in a field, in an `Option` or in a `Vec`.
   It holds its subscription while the node is mounted, and an update keeps that of a source that stays.
@@ -297,7 +298,8 @@ delegates cannot be compared. Only the derive implements the trait: its method i
   frame. It is also read when the animation is first listened to, and never as the field is made. So a
   rebuild that brings the same animation keeps the subscription and the value and runs none of its code,
   and a listener that a source kept after its subscription ended finds nothing changed. A value that is
-  not usable (`Sampled::is_usable`) leaves the last one, of another animation too; so does a read that
+  not usable (`Sampled::is_usable`) leaves the last one, of another animation too, while the `None` of an
+  `Option` is a value to show; so does a read that
   panics, and the panic goes on. The read is user code inside the frame, as a layout or a paint is: it may
   not ask the pipeline. What a change marks is asked about a `Reading` before and one after, the value with
   the track drawn in its place: the same rule answers an update, a tick and a track that has settled. The
@@ -305,6 +307,11 @@ delegates cannot be compared. Only the derive implements the trait: its method i
   not drawn again. A value that affects layout is to be read only by a drain before a layout, so that a body
   that runs twice in a pass reads one value: until that drain is told apart `#[affects(layout)]` is refused
   on such a field, and a `by` function that answers a layout panics.
+- **A part** is a field that is a configuration itself, `#[affects(part)]`: an update goes into it, and its
+  fields say what they mark and what they listen to, for the node of the whole. One that may be absent
+  stands in an `Option` and names what its arrival and its departure mark, `#[affects(part = semantics)]`.
+  The hooks of the whole say what of a part they use. So the one node of a control (ADR-0322) holds the
+  configurations of the wrappers it stands for, and restates none of their rules.
 - **`Hooks<T>`** is a constant built from `NONE`. A hook that is not set costs no call: the table is a
   constant of the type.
 
@@ -314,6 +321,7 @@ delegates cannot be compared. Only the derive implements the trait: its method i
 | `fills_without_child` | the size `perform_layout` and `compute_dry_layout` give a `Through` box without a child: the largest of its constraints, in place of the least |
 | `answers` | none: the size for a room without running the body, or a refusal |
 | `paint`, `skip_paint` | the same; `paint` stands in place of painting the child, which it paints itself, and answers `RenderObject::draws_itself` |
+| `offstage` | none: the node paints and shows nothing, is not hit and leaves its descendants out of the semantics; its child is laid out as it would be shown, and the node takes the least room, whatever scroll correction the child asked for |
 | `hit` | `hit_test`, `hit_test_children`, `hit_test_self`, `joins_hits_below`; `blocks_hit_slop` follows from it: the child is not asked and the node blocks |
 | `hit_shape`, `hit_self`, `hit_area` | the part of the box `hit_test` accepts; `hit_test_self` where the node is hit in a part of what its child is asked in; `hit_slop_area`. Of a box alone: a type with one of them does not compile in a sliver tree |
 | `asks_child_outside_size` | the child of a box is asked at a position outside its size, where the child is shown elsewhere, and the node itself is not hit there. Of a box alone too |

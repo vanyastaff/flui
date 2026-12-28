@@ -9,15 +9,14 @@ use flui_animation::Animation;
 use flui_foundation::Subscription;
 use flui_foundation::panic::FirstPanic;
 use flui_layer::{BlurTrack, MotionTrack, TrackTime};
+use flui_painting::styling::BoxDecoration;
 
 use super::Watches;
 use crate::RenderUpdateImpact;
 use crate::pipeline::LocalRenderInvalidationHandle;
 
 /// A value a render object may read off an animation.
-///
-/// Its [`Default`] stands in while an animation has given no usable value yet.
-pub trait Sampled: Clone + PartialEq + Default + 'static {
+pub trait Sampled: Clone + PartialEq + 'static {
     /// Whether the render object can show this value. One that is not usable is passed over, and
     /// the last usable one stays.
     fn is_usable(&self) -> bool;
@@ -26,6 +25,19 @@ pub trait Sampled: Clone + PartialEq + Default + 'static {
 impl Sampled for f64 {
     fn is_usable(&self) -> bool {
         self.is_finite()
+    }
+}
+
+impl Sampled for BoxDecoration {
+    fn is_usable(&self) -> bool {
+        true
+    }
+}
+
+/// `None` is a value to show: that there is nothing.
+impl<V: Sampled> Sampled for Option<V> {
+    fn is_usable(&self) -> bool {
+        self.as_ref().is_none_or(V::is_usable)
     }
 }
 
@@ -111,9 +123,12 @@ pub struct Tracked<V: Sampled, T = Infallible> {
 
 impl<V: Sampled, T: Track<V>> Tracked<V, T> {
     /// `source`, to be read and listened to from the mount of its configuration on. Until then its
-    /// value is the [`Default`].
+    /// value is the [`Default`], and it stays that where the animation gives no usable one.
     #[must_use]
-    pub fn new(source: Rc<dyn Animation<V>>) -> Self {
+    pub fn new(source: Rc<dyn Animation<V>>) -> Self
+    where
+        V: Default,
+    {
         Self {
             source,
             value: V::default(),
@@ -228,23 +243,28 @@ where
     /// value stays the one shown, until another animation is listened to and read. What was
     /// replaced is left in `next`.
     pub fn update(&mut self, next: &mut Tracked<V, T>) -> RenderUpdateImpact {
+        // A track drawn to its end is not drawn again, under another animation either.
+        let another_track = self.field.track != next.track;
+        // Asked before anything is taken over: the function is the render object's own.
+        let impact = if another_track {
+            self.judge(
+                self.field.reading(),
+                Reading {
+                    value: &self.field.value,
+                    track: next.track(),
+                },
+            )
+        } else {
+            RenderUpdateImpact::NONE
+        };
         if !Rc::ptr_eq(&self.field.source, &next.source) {
             std::mem::swap(&mut self.field.source, &mut next.source);
             std::mem::swap(&mut self.field.subscription, &mut next.subscription);
         }
-        // A track drawn to its end is not drawn again, under another animation either.
-        if self.field.track == next.track {
-            return RenderUpdateImpact::NONE;
+        if another_track {
+            std::mem::swap(&mut self.field.track, &mut next.track);
+            std::mem::swap(&mut self.field.settled, &mut next.settled);
         }
-        let impact = self.judge(
-            self.field.reading(),
-            Reading {
-                value: &self.field.value,
-                track: next.track(),
-            },
-        );
-        std::mem::swap(&mut self.field.track, &mut next.track);
-        std::mem::swap(&mut self.field.settled, &mut next.settled);
         impact
     }
 }

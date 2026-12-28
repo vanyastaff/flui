@@ -1659,17 +1659,72 @@ Disabled fields cannot retain focus. The `text_editing` family pins this with
 `select_all_without_a_focused_text_field_leaves_the_key_unconsumed`, and
 `select_all_defers_to_an_active_composition_and_recovers_after_commit`.
 
+### A field's value is its text and its placeholders, each with its content
+
+**Choice:** `TextEditingController` holds an `EditingText` (`text/editing_text.rs`, ADR-0452 §9 and
+§10): the text, with one U+FFFC where each placeholder stands, and a list of offset, id and content.
+`replace` and `insert_placeholder` are its only public writers, so every edit, a key's, a paste's, an
+input session's, assistive technology's and `set_text`, decides by one rule which placeholders stay:
+the write is narrowed to the stretch it changes, and a placeholder of that stretch stays where the
+new text holds as many U+FFFC as the old. A deletion the text shows at more than one place takes the
+placeholders of each. A U+FFFC that came with text is a character, so what is a placeholder is read
+from the value and never by a scan of the text.
+
+Every holder, the controller, the history, the value a session of the text store opened with and the
+change owed to `on_changed`, holds one `Rc` of it (`EditingSnapshot`): a clone
+copies nothing, and an edit copies the text and the list once when another holder keeps the older
+value. An application's content lives in the value and in the steps of the history that can bring it
+back, so nothing of the application's is keyed by the id. Its `Drop` is application code: what a write lets go
+of is kept in `Orphans` and dropped once no borrow of the controller or of the store is held. What the
+store told the platform (`Told`, `text/text_store.rs`) is text alone: a field that is not focused
+reports nothing, and a value kept there would keep the contents of placeholders the field let go. The
+view the field hands its element (`EditableTextRenderView`) is text and offsets for the same reason:
+an element drops its last view inside its own update.
+
+**What a mounted field shows:** `build_field_view` (`text/editable_text/field_view.rs`) reads all it
+needs of the controller first, then asks each placeholder's content for its child with no borrow
+held, since `build` is application code and may edit the controller, which builds the field again.
+The child is keyed by the placeholder's id, is a merge boundary, so a node of its own under the
+field's, and joins no selection area.
+An obscured field shows its mask, a text with no placeholder, and asks no content.
+
+**The focus on a chip:** each child stands in a `FocusRevealScope` whose target is the field's own
+(`ScrollReveal::of_control`, `scroll/scrollable.rs`), so a chip that takes the focus from the keyboard
+is scrolled into the field, of one line or of many, before the scrollables around the field are handed
+what it shows.
+
+**A chip and what the field allows:** in a disabled field the child takes no pointer, no focus and no
+action of assistive technology (`PlaceholderChild`), and keeps its state. The handle it is built with
+(`PlaceholderHandle`) reads from the field whether it takes edits, and refuses to remove the
+placeholder while it does not; a build with another answer hands a handle that is not equal to the
+last, so a view that compares its handle follows.
+
+**A press on a chip:** the field asks the recognizers under a primary press, below its editable alone,
+whether one takes it (`PlaceholderPress`, `text/placeholder_press.rs`). It is the admission of the
+field's own tap, double tap and long press, and what the text store tells UIKit's gestures
+(`press_target`), so a chip's button hears each tap when its press ends. The raw listener under them
+sees every press and places the caret.
+
+**Tests:** `text/editing_text/tests.rs` holds the rule, the allocations and the equality of the value
+alone; `tests/editing_value.rs` each writer of a mounted field, the life of a content and what the
+clipboard gets; `tests/field_chips.rs` what a field shows for them.
+
+**Rejected:** one id per U+FFFC of the text, a table of contents the application keys by id, and a
+`replace` that removes every placeholder of its range (ADR-0452, options 7, 18 and 11).
+
 ### The controller keeps the undo history
 
 `TextEditingController` records each change where it is stored: the two functions that write the
-text, one for edits and one for a platform session, tell `EditHistory` (`text/edit_history.rs`) of
-the committed text and the selection before and after. A key, a paste, an input method and assistive
+value, one for edits and one for a platform session, tell `EditHistory` (`text/edit_history.rs`) of
+the committed value and the selection before and after. A key, a paste, an input method and assistive
 technology are undone alike, and none of them records anything. A composition is told of only when
 it ends, so it is one step, and nothing is undone while one is active. A step keeps what stood at one
 place and what replaced it, found around the selections, so of two equal letters the typed one is
-taken back. Letters typed up to the next word join into one step, as do characters deleted one after
-another. A thousand steps are kept, and about a mebibyte of their text. `set_text` and `clear` put
-another text in the field and begin another history.
+taken back. The placeholders of the two are in the step with their ids and contents, so an undo puts
+back the one that was there, and a step that holds one joins no other. Letters typed up to the next
+word join into one step, as do characters deleted one after another. A thousand steps are kept, and
+about a mebibyte of their text. `set_text`, `set_value` and `clear` put another value in the field
+and begin another history.
 
 `DefaultFocusTraversal` binds `TextHistoryIntent` as it binds select all, and the field answers it as
 a user edit, which `on_changed` hears. The `undo_and_redo` family (`tests/editable_text_history.rs`)
@@ -1691,7 +1746,8 @@ one or the end of the next (`flui_painting::text_boundaries::previous_lettered_w
 of the next word. The keys that move or delete are answered by the field's key handler; the
 Control chords are bound by `DefaultFocusTraversal` (`editable_text/apple_keys.rs`), so a
 `Shortcuts` nearer the field keeps a chord an application binds. What Ctrl+K takes out is kept
-by the field, not by the system's shared kill buffer, and a protected field keeps nothing. The
+by the field, not by the system's shared kill buffer, without the placeholders in it, and a
+protected field keeps nothing. The
 `apple_text_keys` family (`tests/editable_text_apple_keys.rs`) pins each key.
 
 **Limit:** in a field of one line Up and Down are the field's before they are its ancestors', so that
@@ -1730,6 +1786,16 @@ platform then hears of the text the field holds. **Tests:**
 `an_input_method_brings_only_the_breaks_the_field_takes`,
 `a_paste_keeps_its_breaks_in_a_field_of_many_lines`,
 `a_screen_reader_reads_and_writes_a_field_of_many_lines`.
+
+### A placeholder has no form on the clipboard
+
+**Choice:** copy, cut and the primary selection write `TextEditingController::selected_text`, which
+leaves placeholders out. A selection of placeholders alone has no text: a copy of it is not
+performed, it claims no primary selection, and a cut deletes it at once without asking the clipboard
+(ADR-0452 §11). A cut that waits for the clipboard compares the value, ids included, so it deletes no
+placeholder it did not cut. **Tests:** `copying_across_a_chip_leaves_it_out`,
+`a_cut_removes_the_chips_of_its_selection`, `a_selection_of_chips_alone_claims_no_primary_selection`
+(`tests/editing_value.rs`).
 
 ### An obscured field is one word
 
@@ -1789,7 +1855,7 @@ caret, the word before it past punctuation, never one past a line break, and is 
 in an obscured field. The `text_editing` family pins this with
 `a_field_leaves_its_selection_ui_to_a_platform_that_draws_it`,
 `the_fields_own_handles_go_when_the_platform_takes_the_selection_ui`,
-`a_control_over_the_field_keeps_its_press`,
+`a_control_over_the_field_keeps_its_press`, `a_button_of_a_chip_in_the_field_keeps_its_press`,
 `a_scroll_view_around_the_field_leaves_the_handles_their_reach`,
 `a_control_an_ancestor_draws_beside_the_field_keeps_its_press`,
 `only_a_recognizer_that_would_take_the_press_keeps_it`,
@@ -1821,7 +1887,11 @@ offsets and edits under a lock; a push `ImeEvent` is projected onto the same
 store. A read-write session is written back to the controller once, at the
 end of the grant: one listener notification and at most one `on_changed`,
 however many edits the session made (a TSF conversion replaces, re-marks and
-moves the caret in one session). Both run in the arbiter's `settle`, after the
+moves the caret in one session). The session's working copy is text; the
+placeholders are settled at the write-back, where the edits that touch are one
+`replace` of the value (`text/text_store/replaced.rs`), so an input method that
+deletes a placeholder's character and writes it back under one lock keeps the
+placeholder. Both run in the arbiter's `settle`, after the
 lock is released, so `on_changed` may request a lock: `on_changed` first, then
 the listeners. The write-back records what it owes, with the committed text
 it produced, and `settle` takes every obligation before any owner code runs,
@@ -1829,7 +1899,8 @@ so a session that code opens settles its own after the owner heard of this
 one, in commit order with each session's own text
 (`a_listener_session_inside_settle_is_its_own_on_changed`). `on_changed` receives the
 committed text (`TextEditingController::committed_text`, the composition left
-out) and runs only when that changed, so a session that only composes is no
+out) and runs only when the committed value changed, a placeholder in another's
+place included, so a session that only composes is no
 owner change; a text form field reads its value the same way. Every call into
 owner code, and every snapshot of it, goes through `OwnerCalls`
 (`owner_code_is_contained_at_every_point`). The write-back
@@ -3745,10 +3816,11 @@ page gives the focus back to the element that opened it
 
 ### The `Router` is derived from the route type, and reached from the build context
 
-**Choice:** `Router<R>` (`src/router/`, ADR-0330) needs only `R: Routable`
-(`to_path`, `from_path`, a provided `back_stack`, and the hidden `__from_ref`, a
-location read in place for a parent's `#[nest]`, and `__nest_site`, which the derive
-writes and a hand-written impl leaves at their defaults) and keeps its stack
+**Choice:** `Router<R>` (`src/router/`, ADR-0330, ADR-0548) needs only `R: Routable`
+(`to_path`, `from_path`, a provided `back_stack`, and the hidden `__from_ref`,
+`__nest_site`, `__is_root_route`, `__same_page`, `__back_stack_canonical` and
+`__is_catch_all`, which the derive writes and a hand-written impl leaves at
+their defaults) and keeps its stack
 of `R` itself; the parser and delegate are the route type. The page per value
 in no run (below) is a `PageRoute<()>` named with the value's path, on a
 `Navigator` the router builds, so transitions, heroes and `PopScope` are
@@ -3802,7 +3874,7 @@ page is current, popups aside,
 and in no hidden subtree, before the guard and before a page is built; an edit it
 blocks answers `RouterError::Blocked` and moves nothing. The predicates and
 `on_blocked` run with nothing borrowed, so the edit reads the stack again after
-them. A pop a navigator makes asks it through `PageStack::blocks_pop`, after the
+them. A pop a navigator makes asks it through `PageStack::blocks_pop_into`, after the
 scopes of the page: a `PopScope` that refuses ends the Back first. A
 `PopScope` speaks for its page and hears its pops; it holds no edit of a
 `RouterHandle`.
@@ -4059,8 +4131,12 @@ sits below the handle's and popping would not take a Router's last page.
 on an `Outlet`'s navigator, on the Router's outer one, above the shell: the
 barrier covers what the shell draws beside the `Outlet`, and the rules that a
 popup covers the page, goes first and leaves with an edit are those of any
-popup over an outer page. The popup is built there, so what the shell provides
-(a theme, the run's `Router::<C>::of`) does not reach it. Popup and context menus stay on the nearest
+popup over an outer page. The popup is built there, so the run's `Router::<C>::of` does not reach it;
+local `InheritedTheme` overrides active where `PageHandle::of` was called
+(including themes wrapped around the shell page) are captured into
+`CapturedThemes` (`navigator/inherited_theme.rs`) and replayed around the
+popup, while themes mounted above the popup-hosting navigator remain live across
+`CapturedThemes::boundary` (ADR-0548 §4). Popup and context menus stay on the nearest
 navigator, whose overlay they are placed in, as Flutter's `showMenu` does by
 default. While the UI runtime builds, once the route has left its
 navigator, and once its run has left the stack though its shell still runs its
@@ -4152,19 +4228,36 @@ navigator: a bare `Navigator` in a page, which no application builds
 `a_home_navigator_moved_by_the_app_builder_stays_the_back_root` and
 `a_second_back_root_waits_until_the_first_leaves` (`tests/back_root.rs`).
 
-### `go` reconciles by common prefix
+### `go` reconciles by common prefix and updates `__same_page` queries in place
 
 **Choice:** `RouterHandle::go(location)` derives the new stack with
-`Routable::back_stack` — every prefix of the path that parses, the full path
-required — and keeps the longest common prefix with the current stack
-(compared with `PartialEq`). A new stack that is a prefix of the current one
-pops back to it with exit transitions; otherwise the pages above the common
-prefix are removed and the new pages are placed in one flush, the ones
-beneath the new top entering quietly (`RouteLifecycle::Add`) and only the new
-top running its entrance. The pages that stay keep their state; a page above
-the divergence point is rebuilt. When the full path does not match, `go` and
-`Router::from_location` report `RouteParseError::NoMatch` and change nothing,
-rather than falling back to a default route.
+`Routable::back_stack` (canonicalizing `#[redirect]` targets, skipping
+`:..catchall` prefixes, truncating at `root`, and deduplicating `__same_page`
+prefixes, ADR-0548 §1) and keeps the longest common prefix with the current
+stack (compared with `PartialEq`). Above that prefix, kept entries that match
+their target counterpart by `Routable::__same_page` (differing only in
+`#[query]` fields, verified by `EntryKey`) update their route value and bump
+their `revision` in place, rebuilding the outer navigator and every enclosing
+shell `Outlet` navigator without remounting or running transitions (ADR-0548
+§2); when entries are also added or removed, those updated `(route, revision)`
+entries commit atomically with the switch after `prepare` and `require_current`
+succeed. A new stack that is a prefix of the current one pops back to it with
+exit transitions; otherwise the pages above the kept prefix are removed and the
+new pages are placed in one flush, the ones beneath the new top entering
+quietly (`RouteLifecycle::Add`) and only the new top running its entrance. When
+the full path does not match, `go` and `Router::from_location` report
+`RouteParseError::NoMatch` and change nothing, rather than falling back to a
+default route.
+
+`NavigationBlocker<R>` (`router/blocker.rs`, ADR-0548 §3) complements
+`Router::guard` and `PopScope` at the mounted-widget level: any number of
+blockers may register on `RouterShared` (directly or through a `NestLevel`),
+evaluating `BlockedNavigation` predicates for active non-hidden pages across
+`push`, `replace`, `go`, `pop`, `PageHandle` pops/dismissals, System Back, and
+back gestures, and running `on_blocked(&mut EventContext<'_>, &BlockedNavigation<'_>)`
+outside all borrows. `RouterHandle::watch` subscribes build contexts to a
+synchronous `Signal<u64>` tracked against `signal_told`, driving
+`RouteLink::is_active` and `AdaptiveRouterScene`.
 
 **Pinned by:** `router_opens_at_a_location_with_its_back_stack` (the matching
 prefix chain beneath an opened location, across the gap `/note`, and
@@ -4194,6 +4287,13 @@ holds what is left under the `RunKey` its branched run has now, found by any
 entry of that run still there. A run whose branched run lost every entry is
 dropped, and all of them when the guard redirects the stack.
 
+A run that starts at an entry the one below it continues, which a page dismissed
+from between two runs leaves, is named by a `RunStart`: `LevelRoutes`
+(`src/router/level_routes.rs`) compares the `RunKey`s of neighbours as it reads a
+level, and each `OpeningRoute` carries its start through the guard to `runs_for`,
+which mints new runs from that depth on. `hidden_in` and `branched_run` read the
+starts too, so two such runs may show two branches.
+
 **Pinned by:** the rows `a_floor_opens_with_the_pages_its_path_derives`,
 `a_floor_its_path_does_not_parse_back_to_opens_alone` and
 `an_empty_restore_changes_nothing` (`tests/router.rs`), and
@@ -4205,7 +4305,14 @@ dropped, and all of them when the guard redirects the stack.
 `a_restored_parked_run_is_cut_before_a_page_of_it_is_built`,
 `a_restored_parked_run_is_guarded_as_it_comes_back` and
 `a_restored_parked_run_leaves_with_its_branched_run`
-(`tests/branches/restored.rs`).
+(`tests/branches/restored.rs`). Run starts:
+`two_runs_side_by_side_restore_as_two`,
+`two_runs_side_by_side_in_a_parked_run_restore_as_two`,
+`a_stack_saved_without_run_starts_opens_as_one_run`,
+`a_run_start_is_refused_by_kind`,
+`a_run_start_in_a_branch_not_opened_is_dropped` and
+`a_run_starts_with_the_first_entry_the_router_opens`
+(`tests/branches/run_starts.rs`).
 
 ### A Router's guard decides an edit before it moves the stack
 

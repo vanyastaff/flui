@@ -1,5 +1,6 @@
 // How much of a pixel the tiles of a path cover (ADR-0512): for the solid tiles and those in a
-// gradient (`path_tiles.wgsl`), and for a fill by an image or by a program (ADR-0555).
+// gradient (`path_tiles.wgsl`), for a fill by an image or by a program (ADR-0555) and for the
+// mask of a path shadow (ADR-0428 §2).
 //
 // A tile no contour passes has no pieces and is covered whole. Any other adds
 // up, for the pixel, the area each of its pieces leaves to its right in the
@@ -10,11 +11,9 @@
 //
 // Every name here begins with `path` or `PATH_`, since a fragment program may declare none of them.
 
-// One texel a piece: `from` in `xy`, `to` in `zw`, in tile units from the top
+// `path_sheet` holds one texel a piece: `from` in `xy`, `to` in `zw`, in tile units from the top
 // left corner of its tile's reach. Piece `i` of a page is the texel
 // `(i % SHEET_WIDTH, i / SHEET_WIDTH)` of the page's sheet.
-@group(3) @binding(0)
-var path_sheet: texture_2d<f32>;
 
 const PATH_SHEET_WIDTH_SHIFT: u32 = 10u;
 const PATH_SHEET_WIDTH_MASK: u32 = 1023u;

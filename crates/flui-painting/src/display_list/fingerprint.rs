@@ -21,6 +21,7 @@ use std::sync::Arc;
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Radius, Rect, Size};
 use rustc_hash::FxHasher;
 
+use super::border_band::BorderBand;
 use super::box_shadow::{BoxShadowSide, EdgePlacement};
 use super::command::{DrawCommand, DrawOp};
 use super::payload::{ImageRegionPlacement, NestedRRects, StoredPayload};
@@ -661,6 +662,21 @@ impl<S: Sink> Fingerprint<S> {
                 self.rrect(outer);
                 self.rrect(inner);
             }
+            StoredPayload::BorderBand(BorderBand {
+                outer,
+                widths,
+                colors,
+                edges,
+            }) => {
+                self.rrect(outer);
+                for width in [widths.left, widths.top, widths.right, widths.bottom] {
+                    self.f64(width);
+                }
+                for color in colors {
+                    self.color(*color);
+                }
+                self.bool(*edges == EdgePlacement::DeviceGrid);
+            }
             StoredPayload::ImageRegion(ImageRegionPlacement {
                 src,
                 dst,
@@ -965,6 +981,8 @@ impl<S: Sink> Fingerprint<S> {
             DrawOp::Path { path: _, paint } | DrawOp::DRRect { rrects: _, paint } => {
                 self.paint(paint);
             }
+            // The payload holds all of it.
+            DrawOp::Border { band: _ } => {}
             DrawOp::Paragraph {
                 paragraph,
                 offset,

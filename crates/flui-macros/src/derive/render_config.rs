@@ -24,7 +24,7 @@ use crate::hygiene::{local, receiver};
 use crate::refusals::Refusals;
 
 /// What the one entry of `#[affects(..)]` names.
-const EFFECTS: &str = "`none`, `layout`, `paint`, `layer`, `semantics` or `by = path`";
+const EFFECTS: &str = "`none`, `layout`, `paint`, `layer`, `semantics`, `by = path` or `part`";
 
 /// The types with a `&self` write in the standard library, `parking_lot` and `flui-foundation`.
 const CELLS: [&str; 25] = [
@@ -76,6 +76,11 @@ enum Affects {
     Tracked(Change),
     /// What this function answers for the shown and the next value.
     By(Path),
+    /// What the field, a configuration, says of its own change.
+    Part,
+    /// The same for a configuration in an `Option`, and the `RenderUpdateImpact` constant of this
+    /// name where it arrives or leaves.
+    OptionalPart(&'static str),
 }
 
 /// Expand `#[derive(RenderConfig)]`.
@@ -186,6 +191,38 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     }
                 }
             }
+            Affects::Part => {
+                if mentions_param(ty, &type_params) {
+                    where_clause
+                        .predicates
+                        .push(parse_quote!(#ty: #rendering::layout::RenderConfig));
+                }
+                // Spanned at the field's type: a part that is no configuration is reported there.
+                let part = quote_spanned! {ty.span()=>
+                    <#ty as #rendering::layout::RenderConfig>
+                };
+                visits.push(quote! { #part::visit_watched(&mut #this.#member, #visit); });
+                quote! { #impact |= #part::update(&mut #this.#member, &mut #next.#member); }
+            }
+            Affects::OptionalPart(presence) => {
+                if mentions_param(ty, &type_params) {
+                    where_clause
+                        .predicates
+                        .push(parse_quote!(#ty: #rendering::layout::OptionalPart));
+                }
+                let presence = Ident::new(presence, proc_macro2::Span::call_site());
+                let part = quote_spanned! {ty.span()=>
+                    <#ty as #rendering::layout::OptionalPart>
+                };
+                visits.push(quote! { #part::visit_part(&mut #this.#member, #visit); });
+                quote! {
+                    #impact |= #part::update_part(
+                        &mut #this.#member,
+                        &mut #next.#member,
+                        #rendering::RenderUpdateImpact::#presence,
+                    );
+                }
+            }
             Affects::By(path) => {
                 let answer = quote_spanned! {path.span()=>
                     #path(&#this.#member, &#next.#member)
@@ -260,12 +297,31 @@ fn field_effect(field: &Field, member: &Member, refusals: &mut Refusals) -> Opti
                 ("layer", "COMPOSITED_LAYER_UPDATE"),
                 ("semantics", "SEMANTICS"),
             ];
+            let constant = |path: &Path| {
+                CONSTANTS
+                    .iter()
+                    .find(|(effect, _)| is_named(path, effect))
+                    .map(|(_, constant)| *constant)
+            };
             let affects = if is_named(&meta.path, "by") {
                 Affects::By(meta.value()?.parse()?)
-            } else if let Some((_, constant)) = CONSTANTS
-                .iter()
-                .find(|(effect, _)| is_named(&meta.path, effect))
-            {
+            } else if is_named(&meta.path, "part") {
+                if meta.input.peek(syn::Token![=]) {
+                    let presence: Path = meta.value()?.parse()?;
+                    let Some(presence) = constant(&presence) else {
+                        return Err(syn::Error::new_spanned(
+                            presence,
+                            format!(
+                                "field `{name}`: a part that arrives or leaves marks `none`, `layout`, \
+                                 `paint`, `layer` or `semantics`"
+                            ),
+                        ));
+                    };
+                    Affects::OptionalPart(presence)
+                } else {
+                    Affects::Part
+                }
+            } else if let Some(constant) = constant(&meta.path) {
                 Affects::Constant(constant)
             } else {
                 return Err(meta.error(format!("field `{name}`: `#[affects(..)]` takes {EFFECTS}")));
@@ -299,6 +355,20 @@ fn field_effect(field: &Field, member: &Member, refusals: &mut Refusals) -> Opti
         return None;
     }
     let (affects, attr) = given.pop()?;
+    match affects {
+        Affects::Part if is_option(&field.ty) => {
+            refusals.push(syn::Error::new_spanned(
+                attr,
+                format!(
+                    "field `{name}` is a part that may be absent: say what its arrival and its \
+                     departure mark, as in `part = semantics`"
+                ),
+            ));
+            return None;
+        }
+        Affects::Part | Affects::OptionalPart(_) => return Some(affects),
+        _ => {}
+    }
     if names(&field.ty, "Tracked") {
         return match affects {
             Affects::By(path) => Some(Affects::Tracked(Change::By(path))),
@@ -334,6 +404,11 @@ fn field_effect(field: &Field, member: &Member, refusals: &mut Refusals) -> Opti
             None
         }
     }
+}
+
+/// Whether a written type is an `Option`.
+fn is_option(ty: &Type) -> bool {
+    matches!(ty, Type::Path(ty) if ty.path.segments.last().is_some_and(|last| last.ident == "Option"))
 }
 
 /// Whether a written type is a `Watched`, a `Tracked` or whatever `name` says, or an `Option`, a
@@ -521,6 +596,25 @@ mod tests {
         assert_refused(
             expand(&input),
             &["field `silent` is tracked", "field `placed` is tracked"],
+        );
+    }
+
+    #[test]
+    fn a_part_that_may_be_absent_says_what_its_presence_marks() {
+        let input: DeriveInput = parse_quote! {
+            struct S {
+                #[affects(part)]
+                silent: Option<Box<Label>>,
+                #[affects(part = colour)]
+                unknown: Option<Label>,
+            }
+        };
+        assert_refused(
+            expand(&input),
+            &[
+                "field `silent` is a part that may be absent",
+                "field `unknown`: a part that arrives or leaves marks",
+            ],
         );
     }
 
