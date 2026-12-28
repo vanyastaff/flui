@@ -218,7 +218,8 @@ hands placement to the system.
      host;
    - a press on the system's frame of the parent (`WM_NCLBUTTONDOWN`, the AppKit title bar through the
      local monitor), which reaches no barrier;
-   - `popup_done`; on X11, the compositing manager gone or come, or another scale, as an X window keeps
+   - `popup_done`; on X11, a press on a title bar the application draws, an OS drag begun under the menu,
+     and the compositing manager gone or come, or the shadow at another scale, as an X window keeps
      the room for a shadow and the visual it was made with;
    - the parent moved, resized, hidden, minimized or closed, held by the runtime on every host by
      comparing the parent's snapshot with the one the placement read: a change of the display a
@@ -336,7 +337,9 @@ hands placement to the system.
   `an_x11_menu_opens_by_a_press_a_window_manager_held_back`,
   `an_x11_menu_refused_the_keyboard_keeps_no_pointer`, `an_older_x11_menu_has_the_grab_back`,
   `the_focus_that_leaves_under_an_x11_menu_ends_the_keys`,
-  `a_press_on_the_title_bar_takes_an_x11_menu_away` and
+  `a_press_on_the_title_bar_takes_an_x11_menu_away`,
+  `the_press_that_closed_an_x11_menu_opens_the_next`, `the_hover_follows_a_press_across_an_x11_menu`,
+  `a_drag_begun_under_an_x11_menu_drops` and
   `a_press_on_the_shadow_of_an_x11_popup_falls_through` under Xvfb and openbox.
 - Owed on devices: Win32 and AppKit popups past the edge, across two monitors of different scales, the
   outside press, Narrator and VoiceOver exploring a menu by point.

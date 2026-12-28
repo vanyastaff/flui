@@ -5524,7 +5524,8 @@ that the window's press ends cancelled and its next click arrives whole, and
 - **A shadow needs a compositing manager.** While one runs (`_NET_WM_CM_S<n>`), the popup has a 32-bit
   visual and room for the shadow, which its SHAPE input region leaves out, so a press there reaches
   what is behind. Without one the surface is the page: nothing would blend the room. An X window keeps
-  the visual it was made with, so a popup is dismissed as the manager comes or goes, or the scale changes.
+  the visual it was made with, so a popup is dismissed as the manager comes or goes, or as the room it
+  has is another at a new scale.
 - **A menu holds the pointer and the keyboard paired with it from the press that opened it.** The input
   keeps the newest 32 presses by their `PressId` (`input::linux::presses`) with the server time and the
   master pointer of each, and grabs with `owner_events`: a press on the application's windows is
@@ -5536,7 +5537,9 @@ that the window's press ends cancelled and its next click arrives whole, and
 - **A press belongs to the surface it was made on until it is up.** The server sees to that with the
   grab it starts for a press, but starts none while a menu holds the pointer: the input keeps where each
   master pointer pressed (`HeldPress`) and hands its motion and release there. A button still down on a
-  window as the menu goes keeps the pointer that window's until the release (`press_hold`).
+  window as the menu goes keeps the pointer that window's until the release (`press_holds`), taken at the
+  time of the press, so that the same press may open the next menu. An OS drag begun under a menu takes
+  the pointer the same way, and the menu goes.
 - **Keys stay the window's.** The focus does not move, and a key the grab reports on the popup goes to
   its parent window.
 - **An X window lives as long as its last holder** (`PopupWindow`): a popup that goes is unmapped at
