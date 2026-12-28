@@ -43,8 +43,8 @@ use crate::{
     blit::SurfaceBlitter,
     device::domain::DeviceDomain,
     device::recipe::{DeviceRecipe, GpuDevice},
-    device::{DeviceRequestId, DeviceWaker},
-    error::{Error, Result},
+    device::{DeviceRequestId, DeviceWaker, HostDevice},
+    error::{DeviceRequestRefusal, Error, Result},
     executor::{PresentOutcome, RedrawOwed},
     executor::{RasterBackend, SlotConfig, SlotId, SlotTarget},
     frame::painter_reports::PainterReports,
@@ -80,6 +80,7 @@ mod refusal;
 mod scene_images;
 mod slots;
 mod snapshot;
+mod standing;
 mod textures;
 mod warmup;
 
@@ -90,6 +91,7 @@ use offscreen::OffscreenSlot;
 use probe::DeviceProbe;
 use rebuild::install_device_diagnostics;
 use slots::{ContextSlot, RebuildRefusals, SlotRecord, SlotTable};
+use standing::StandingSlot;
 
 /// The one GPU context of an application (ADR-0305 §1).
 ///
@@ -115,6 +117,9 @@ pub struct GpuContext {
     /// Builds pipelines ahead of the frames: made by the first order, and let
     /// go with the device.
     warmup: Option<PipelineWarmup>,
+    /// Whether [`Self::warmup`] is ever made: an application may plan its own
+    /// loading time (`HostDevice::warm_pipelines`).
+    warms_pipelines: bool,
     /// The format a renderer with no slot yet has said its captures take.
     capture_format: Option<wgpu::TextureFormat>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -240,7 +245,8 @@ impl GpuContext {
     ///
     /// `None` while the device is lost, from the loss until a rebuild or an
     /// adopted device is installed (a given-up device included), since no
-    /// device draws then; and `None` for a context of offscreen slots, whose
+    /// device draws then; and `None` for a context of offscreen slots or on an
+    /// application's device, whose
     /// device no backend attempt chose.
     #[must_use]
     pub fn device_report(&self) -> Option<crate::device::DeviceReport> {
@@ -272,6 +278,35 @@ impl GpuContext {
         Ok(Self::from_device(instance, adapter, device, queue, recipe))
     }
 
+    /// A context of offscreen slots on a device an application made and keeps
+    /// (ADR-0554 §6): its handlers stay the application's, the engine hears
+    /// through the device's [`DeviceWatch`](crate::device::DeviceWatch), and
+    /// the context asks for no device of its own. After a loss its frames
+    /// answer [`Error::DeviceLost`] until
+    /// [`replace_host_device`](Self::replace_host_device).
+    ///
+    /// # Errors
+    /// [`Error::DeviceLost`] and [`Error::GpuErrorHandlerReplaced`] for a
+    /// device whose watch says so, [`Error::HostDeviceLimits`] for one that
+    /// lacks what the engine draws with, naming each limit.
+    pub fn try_on_host_device(host: HostDevice) -> Result<Self> {
+        host.check()?;
+        let HostDevice {
+            instance,
+            adapter,
+            device,
+            queue,
+            watch,
+            memory_budget,
+            warms_pipelines,
+        } = host;
+        let domain = DeviceDomain::on_host_device(Arc::new(device), Arc::new(queue), watch);
+        let mut context = Self::on_domain(instance, adapter, domain, DeviceRecipe::HostDevice);
+        context.memory_budget = memory_budget;
+        context.warms_pipelines = warms_pipelines;
+        Ok(context)
+    }
+
     pub(crate) fn from_device(
         instance: wgpu::Instance,
         adapter: wgpu::Adapter,
@@ -279,9 +314,18 @@ impl GpuContext {
         queue: wgpu::Queue,
         recipe: DeviceRecipe,
     ) -> Self {
+        let domain = DeviceDomain::new(Arc::new(device), Arc::new(queue));
+        Self::on_domain(instance, adapter, domain, recipe)
+    }
+
+    fn on_domain(
+        instance: wgpu::Instance,
+        adapter: wgpu::Adapter,
+        domain: Arc<DeviceDomain>,
+        recipe: DeviceRecipe,
+    ) -> Self {
         let can_mipmap_wide = crate::resources::mipmap::can_mipmap_wide_images(&adapter);
         let warm_up_extent = WarmUpExtent::of(&adapter.get_info());
-        let domain = DeviceDomain::new(Arc::new(device), Arc::new(queue));
         install_device_diagnostics(&domain, None);
         Self {
             instance,
@@ -296,6 +340,7 @@ impl GpuContext {
             refusals: RebuildRefusals::default(),
             painter: None,
             warmup: None,
+            warms_pipelines: true,
             capture_format: None,
             #[cfg(not(target_arch = "wasm32"))]
             pipeline_store: None,
@@ -362,18 +407,8 @@ impl GpuContext {
         size: (u32, u32),
         format: wgpu::TextureFormat,
     ) -> Result<()> {
-        if !matches!(
-            format,
-            wgpu::TextureFormat::Rgba8Unorm
-                | wgpu::TextureFormat::Rgba8UnormSrgb
-                | wgpu::TextureFormat::Bgra8Unorm
-                | wgpu::TextureFormat::Bgra8UnormSrgb
-                | wgpu::TextureFormat::Rgba16Float
-        ) {
-            return Err(Error::InvalidRenderTarget {
-                reason: "an offscreen slot is RGBA8, BGRA8, or Rgba16Float",
-            });
-        }
+        let _engine = self.domain.enter();
+        let format = colour_format(format)?;
         let texture = self.slot_texture(size, format)?;
         self.insert(
             slot,
@@ -381,6 +416,41 @@ impl GpuContext {
         )?;
         self.warm_slot(slot);
         Ok(())
+    }
+
+    /// Attach a standing image under `slot`, of `size` device pixels in a
+    /// `format` an offscreen slot takes ([`Self::attach_offscreen`]). Its
+    /// first frame makes the image.
+    fn attach_standing(
+        &mut self,
+        slot: SlotId,
+        size: (u32, u32),
+        format: wgpu::TextureFormat,
+    ) -> Result<()> {
+        let _engine = self.domain.enter();
+        let size = extent_within(self.max_texture_dimension(), size)?;
+        let standing = StandingSlot::new(colour_format(format)?, size);
+        self.insert(slot, ContextSlot::Standing(Box::new(standing)))?;
+        self.warm_slot(slot);
+        self.refresh_slot_memory();
+        Ok(())
+    }
+
+    /// The image of a [standing slot](SlotTarget::Standing), for the
+    /// application to sample: premultiplied alpha, of the last frame that was
+    /// drawn into it without a fault and of the size that frame had. `None`
+    /// for another slot, and until such a frame.
+    ///
+    /// It changes when the slot is resized or its device replaced, so it is
+    /// asked for again after each frame. Work the application submits after
+    /// a frame samples what the frame drew. After a frame the device refused, the
+    /// image may hold part of it until the next one.
+    #[must_use]
+    pub fn standing_image(&self, slot: SlotId) -> Option<&wgpu::TextureView> {
+        match &self.slots.get(slot)?.target {
+            ContextSlot::Standing(entry) => entry.image(),
+            ContextSlot::Offscreen(_) | ContextSlot::Window(_) => None,
+        }
     }
 
     /// Attach a window slot under `slot`, presenting to `surface`.
@@ -395,6 +465,7 @@ impl GpuContext {
         surface: PendingSurface,
         config: SlotConfig,
     ) -> Result<()> {
+        let _engine = self.domain.enter();
         let mut window = WindowSlot::attach(
             &self.gpu(),
             surface,
@@ -429,6 +500,7 @@ impl GpuContext {
     /// which leaves the slot as it was; [`Error::InvalidRenderTarget`]
     /// for a slot that is not attached.
     pub(crate) fn resize_slot(&mut self, slot: SlotId, size: (u32, u32)) -> Result<()> {
+        let _engine = self.domain.enter();
         let max_dim = self.max_texture_dimension();
         let (adapter, domain) = (&self.adapter, &self.domain);
         let resized = match self.slots.get_mut(slot).map(|record| &mut record.target) {
@@ -439,6 +511,10 @@ impl GpuContext {
                 entry.texture = Some(offscreen_texture(domain, max_dim, size, entry.format)?);
                 entry.size = size;
                 entry.last_frame = None;
+                Ok(())
+            }
+            Some(ContextSlot::Standing(entry)) => {
+                entry.resize(extent_within(max_dim, size)?);
                 Ok(())
             }
             Some(ContextSlot::Window(window)) => window.resize(&slot_device(adapter, domain), size),
@@ -486,8 +562,8 @@ impl GpuContext {
         }
         // The retained images' charges leave with them, each counted until
         // the submissions that may read its image complete.
-        if let (Some(window), Some(ledger)) = (target.window_mut(), self.ledger_mut()) {
-            window.release_images(ledger);
+        if let Some(ledger) = self.ledger_mut() {
+            target.release_images(ledger);
         }
         // The executor reports the slot detached even when this call panics,
         // and the host may then destroy the slot's window. So the target,
@@ -670,10 +746,7 @@ impl GpuContext {
         let shares: Vec<(u32, u32, u32)> = self
             .slots
             .iter()
-            .filter_map(|(_, record)| match &record.target {
-                ContextSlot::Window(window) => window.budget_share(),
-                ContextSlot::Offscreen(_) => None,
-            })
+            .filter_map(|(_, record)| record.target.budget_share())
             .collect();
         let offscreen = offscreen_bytes(&self.slots);
         let (completed, submitted) = (
@@ -737,15 +810,14 @@ impl GpuContext {
             return;
         };
         for (_, record) in self.slots.iter_mut() {
-            if let Some(window) = record.target.window_mut() {
-                window.settle_memory(ledger);
-            }
+            record.target.settle_memory(ledger);
         }
     }
 
     /// The pixels offscreen `slot` holds, tightly packed, top row first,
     /// four bytes a pixel in the slot format's channel order.
     pub(crate) fn read_slot(&self, slot: SlotId) -> Result<Vec<u8>> {
+        let _engine = self.domain.enter();
         let entry = self.offscreen_slot(slot)?;
         crate::device::readback::readback_rgba(
             &self.domain,
@@ -757,6 +829,7 @@ impl GpuContext {
 
     /// Reads tightly-packed texels of `bytes_per_pixel` width from offscreen `slot`.
     pub(crate) fn read_slot_bytes(&self, slot: SlotId, bytes_per_pixel: u64) -> Result<Vec<u8>> {
+        let _engine = self.domain.enter();
         let entry = self.offscreen_slot(slot)?;
         crate::device::readback::readback_texels(
             &self.domain,
@@ -780,6 +853,9 @@ impl GpuContext {
     fn offscreen_slot(&self, slot: SlotId) -> Result<&OffscreenSlot> {
         match self.slots.get(slot).map(|record| &record.target) {
             Some(ContextSlot::Offscreen(entry)) => Ok(entry),
+            Some(ContextSlot::Standing(_)) => Err(Error::InvalidRenderTarget {
+                reason: "the slot is a standing image, which is lent and not read back",
+            }),
             Some(ContextSlot::Window(_)) => Err(Error::InvalidRenderTarget {
                 reason: "the slot is a window slot, which is not read back",
             }),
@@ -810,7 +886,7 @@ impl GpuContext {
                 let gpu = slot_device(adapter, domain);
                 Some((window, gpu))
             }
-            Some(ContextSlot::Offscreen(_)) | None => None,
+            Some(ContextSlot::Offscreen(_) | ContextSlot::Standing(_)) | None => None,
         }
     }
 
@@ -902,7 +978,7 @@ fn offscreen_bytes(slots: &SlotTable) -> u64 {
         .iter()
         .filter_map(|(_, record)| match &record.target {
             ContextSlot::Offscreen(entry) => entry.texture.as_ref(),
-            ContextSlot::Window(_) => None,
+            ContextSlot::Standing(_) | ContextSlot::Window(_) => None,
         })
         .fold(0_u64, |sum, texture| {
             let extent = texture.size();
@@ -911,16 +987,36 @@ fn offscreen_bytes(slots: &SlotTable) -> u64 {
         })
 }
 
+/// `format`, where a slot no window shows is drawn in it.
+fn colour_format(format: wgpu::TextureFormat) -> Result<wgpu::TextureFormat> {
+    match format {
+        wgpu::TextureFormat::Rgba8Unorm
+        | wgpu::TextureFormat::Rgba8UnormSrgb
+        | wgpu::TextureFormat::Bgra8Unorm
+        | wgpu::TextureFormat::Bgra8UnormSrgb
+        | wgpu::TextureFormat::Rgba16Float => Ok(format),
+        _ => Err(Error::InvalidRenderTarget {
+            reason: "a slot no window shows is RGBA8, BGRA8, or Rgba16Float",
+        }),
+    }
+}
+
+/// `size`, where a texture of a device whose largest side is `max_dim` can have it.
+fn extent_within(max_dim: u32, size: (u32, u32)) -> Result<(u32, u32)> {
+    let (width, height) = size;
+    if width == 0 || height == 0 || width > max_dim || height > max_dim {
+        return Err(Error::InvalidTargetSize { width, height });
+    }
+    Ok(size)
+}
+
 pub(super) fn offscreen_texture(
     domain: &DeviceDomain,
     max_dim: u32,
     size: (u32, u32),
     format: wgpu::TextureFormat,
 ) -> Result<wgpu::Texture> {
-    let (width, height) = size;
-    if width == 0 || height == 0 || width > max_dim || height > max_dim {
-        return Err(Error::InvalidTargetSize { width, height });
-    }
+    let (width, height) = extent_within(max_dim, size)?;
     Ok(domain.device().create_texture(&wgpu::TextureDescriptor {
         label: Some("FLUI Offscreen Slot Target"),
         size: wgpu::Extent3d {
@@ -958,6 +1054,12 @@ impl RasterBackend for GpuContext {
                 }
                 self.refresh_slot_memory();
             }
+            SlotTarget::Standing { size, format } => {
+                self.attach_standing(slot, device_extent(size)?, format)?;
+                if let Some(record) = self.slots.get_mut(slot) {
+                    record.target.set_shown(config.visibility.is_shown());
+                }
+            }
         }
         if let Some(record) = self.slots.get_mut(slot) {
             record.textures_of = config.textures_of;
@@ -983,6 +1085,7 @@ impl RasterBackend for GpuContext {
     }
 
     fn restore(&mut self, slot: SlotId, surface: PendingSurface) -> Result<()> {
+        let _engine = self.domain.enter();
         let Some((window, gpu)) = self.window_slot(slot) else {
             return Err(Error::InvalidRenderTarget {
                 reason: "a surface is restored to an attached window slot",
@@ -999,6 +1102,7 @@ impl RasterBackend for GpuContext {
     }
 
     fn set_display_color(&mut self, slot: SlotId, color: DisplayColor) -> Result<()> {
+        let _engine = self.domain.enter();
         match self.window_slot(slot) {
             Some((window, gpu)) => {
                 let before = window.headroom();
@@ -1022,12 +1126,14 @@ impl RasterBackend for GpuContext {
     }
 
     fn set_frame_latency(&mut self, slot: SlotId, latency: FrameLatency) {
+        let _engine = self.domain.enter();
         if let Some((window, gpu)) = self.window_slot(slot) {
             window.set_frame_latency(&gpu, latency);
         }
     }
 
     fn set_swap_mode(&mut self, slot: SlotId, mode: flui_foundation::SwapMode) {
+        let _engine = self.domain.enter();
         if let Some((window, gpu)) = self.window_slot(slot) {
             window.set_swap_mode(&gpu, mode);
         }
@@ -1046,6 +1152,9 @@ impl RasterBackend for GpuContext {
                 }
                 Ok(())
             }
+            Some(ContextSlot::Standing(_)) => Err(Error::InvalidRenderTarget {
+                reason: "a standing image is lent as it is and shows no debug overlay",
+            }),
             Some(ContextSlot::Offscreen(entry)) => {
                 entry.set_debug_overlays(overlays);
                 if !overlays.is_empty() {
@@ -1060,7 +1169,7 @@ impl RasterBackend for GpuContext {
     fn present_grant(&self, slot: SlotId) -> Option<flui_foundation::PresentGrant> {
         match &self.slots.get(slot)?.target {
             ContextSlot::Window(window) => window.present_grant(),
-            ContextSlot::Offscreen(_) => None,
+            ContextSlot::Offscreen(_) | ContextSlot::Standing(_) => None,
         }
     }
 
@@ -1207,7 +1316,7 @@ impl RasterBackend for GpuContext {
     fn tick_has_room(&mut self, slot: SlotId, interval: std::time::Duration) -> bool {
         match self.slots.get(slot).map(|record| &record.target) {
             Some(ContextSlot::Window(window)) => window.surface_target().tick_has_room(interval),
-            Some(ContextSlot::Offscreen(_)) | None => true,
+            Some(ContextSlot::Offscreen(_) | ContextSlot::Standing(_)) | None => true,
         }
     }
 
@@ -1218,8 +1327,11 @@ impl RasterBackend for GpuContext {
         }
     }
 
-    fn can_request_devices(&self) -> bool {
-        cfg!(not(target_arch = "wasm32"))
+    fn device_request_refusal(&self) -> Option<DeviceRequestRefusal> {
+        if matches!(self.recipe, DeviceRecipe::HostDevice) {
+            return Some(DeviceRequestRefusal::HostDevice);
+        }
+        cfg!(target_arch = "wasm32").then_some(DeviceRequestRefusal::NotOnThisBackend)
     }
 
     fn take_gpu_time(&mut self, slot: SlotId) -> Option<crate::executor::GpuFrameTime> {
@@ -1277,6 +1389,7 @@ impl RasterBackend for GpuContext {
         now: web_time::Instant,
         wake: crate::executor::SnapshotWaker,
     ) -> Option<crate::executor::SnapshotAnswer> {
+        let _engine = self.domain.enter();
         if self.rebuilding || self.domain.is_lost() {
             return Some(crate::executor::SnapshotAnswer::Refused(
                 crate::executor::SnapshotRefusal::DeviceLost,
@@ -1285,6 +1398,8 @@ impl RasterBackend for GpuContext {
         let source = match self.slots.get(slot).map(|record| &record.target) {
             Some(ContextSlot::Window(window)) => window.snapshot_source(),
             Some(ContextSlot::Offscreen(entry)) => entry.snapshot_source(),
+            // Lent to the application, which has it to copy.
+            Some(ContextSlot::Standing(_)) => None,
             None => None,
         };
         let Some((texture, format, size, frame)) = source else {
@@ -1348,6 +1463,8 @@ fn device_extent(size: DeviceSize) -> Result<(u32, u32)> {
 
 #[cfg(all(test, feature = "testing", target_os = "windows"))]
 mod bytecode_tests;
+#[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
+mod host_device_tests;
 #[cfg(all(test, feature = "testing"))]
 mod ktx2_refusal_tests;
 #[cfg(all(test, feature = "testing"))]
@@ -1366,6 +1483,8 @@ mod scene_image_tests;
 mod sequence_tests;
 #[cfg(all(test, feature = "testing"))]
 mod shared_glyph_atlas_tests;
+#[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
+mod standing_tests;
 #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
 mod swap_mode_tests;
 #[cfg(test)]

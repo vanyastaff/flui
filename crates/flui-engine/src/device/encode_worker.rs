@@ -29,6 +29,8 @@ use flui_foundation::IdMint;
 use flui_foundation::panic::CaughtPanic;
 
 use super::encoder::{FrameCommands, FrameEncoder, GpuWork};
+#[cfg(not(target_arch = "wasm32"))]
+use super::watch::{EngineCall, EngineCaller};
 
 /// Recordings a worker holds at once: queued and the one it records.
 pub(crate) const CAPACITY: usize = 8;
@@ -284,9 +286,14 @@ fn spawn<J: SideRecording>(device: wgpu::Device) -> Option<Running<J>> {
     let (answer, answers) = mpsc::sync_channel::<Answer<J>>(CAPACITY);
     let stopping = Arc::new(AtomicBool::new(false));
     let worker_stopping = Arc::clone(&stopping);
+    // The worker lives for one painter, whose frame dispatches here.
+    let caller = EngineCaller::current();
     std::thread::Builder::new()
         .name("flui-encode".to_owned())
-        .spawn(move || serve(&device, &queue, &answer, &worker_stopping))
+        .spawn(move || {
+            let _engine = caller.map_or_else(EngineCall::unmarked, EngineCaller::enter);
+            serve(&device, &queue, &answer, &worker_stopping);
+        })
         .ok()
         .map(|thread| Running {
             jobs: Some(jobs),

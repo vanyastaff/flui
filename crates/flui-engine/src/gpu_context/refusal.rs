@@ -73,6 +73,9 @@ impl GpuContext {
             drop(scopes);
             window.close_unwound();
             self.after_unwound_fault(slot, &mut caught);
+            if self.unwound_with_the_device(&mut caught) {
+                return Err(Error::DeviceLost);
+            }
             caught.resume();
             unreachable!("BUG: a contained call that did not return holds its panic")
         };
@@ -136,6 +139,25 @@ impl GpuContext {
         }
     }
 
+    /// Whether the frame that unwound with `caught` ran on an application's
+    /// device that is lost: wgpu panics where the engine maps a buffer of a
+    /// device that is gone, and an application that draws an interface in a
+    /// loop of its own has no executor to catch that. The panic is then
+    /// logged and the frame answers [`Error::DeviceLost`], one of the scene's
+    /// own that fell on the same frame included: the two cannot be told
+    /// apart, and the scene, drawn whole on the next device, panics there
+    /// again. `caught` keeps a panic on a device that is there.
+    pub(super) fn unwound_with_the_device(&self, caught: &mut FirstPanic) -> bool {
+        // Asking submits, which may run the application's callbacks.
+        if caught.contain(|| self.domain.finds_a_loss()) != Some(true) {
+            return false;
+        }
+        if let Some(caught) = std::mem::take(caught).into_caught() {
+            crate::error::log_contained(caught, "a frame panicked on a device that is lost");
+        }
+        true
+    }
+
     /// Runs once the painter is let go, on every exit of a refused frame:
     /// `slot`'s external textures leave the device, since an upload of
     /// theirs may be what the device refused, and a frame out of memory also
@@ -192,6 +214,9 @@ impl GpuContext {
                 match &mut record.target {
                     crate::gpu_context::slots::ContextSlot::Window(window) => {
                         window.reset_after_late_fault(ledger);
+                    }
+                    crate::gpu_context::slots::ContextSlot::Standing(entry) => {
+                        entry.reset_after_late_fault(ledger);
                     }
                     crate::gpu_context::slots::ContextSlot::Offscreen(entry) => {
                         entry.reset_after_late_fault();

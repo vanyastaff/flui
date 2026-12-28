@@ -215,9 +215,10 @@ interface listens to the newest, so it has one painter at a time and never waits
 
 An interface at rest draws nothing: the application samples what is there. The texture is cleared to
 transparent, so it stands over a scene as an overlay or on a surface inside it. A small change draws
-its damage alone. That needs a retained image, which only a window's slot has: an offscreen slot today
-draws every frame whole (`FramePlan::Direct`), so the slot of an embedded interface runs the window
-slot's retained plan, and the retained image is itself what the painter lends, with no blit after it.
+its damage alone. That needs a retained image, which an offscreen slot has not: it draws every frame
+whole (`FramePlan::Direct`). So an embedded interface has a slot of its own kind,
+`SlotTarget::Standing`. It runs the window slot's retained plan, and the retained image is itself what
+the painter lends, with no blit after it.
 
 `draw` submits on its own. Work the application submits after it sees the new pixels, and work
 submitted before does not, which is the order of the calls. A resized interface gets a new texture
@@ -240,7 +241,7 @@ handlers itself gives them to the watch, which cannot then be forgotten:
 
 ```rust
 let watch = DeviceWatch::install(&device, my_error, my_loss);
-let host_device = HostDevice { instance, adapter, device, queue, watch };
+let host_device = HostDevice::new(instance, adapter, device, queue, watch);
 ```
 
 `my_error` hears every error that is not the engine's, `my_loss` every loss. Where another part of the
@@ -255,10 +256,11 @@ watch.lost();
 ```
 
 `takes` answers whether the error is the engine's: raised by a call the engine makes, inside a frame, a
-constructor or `replace_device`, or on a thread it started (pipeline warm-up, the encode worker). Today's
-record (`FrameErrors`) knows one open frame on one thread of a device. It becomes a mark each such thread
-carries, so a frame's faults are found and classified on a borrowed device as ADR-0460 states, with no
-error scope. Two cases are the documentation's to state:
+constructor or `replace_device`, or on a thread it started (pipeline warm-up, the encode worker). Each
+such thread carries a mark, which names the device's watch and the record (`FrameErrors`) of the painter
+that is calling, so a frame's faults are found and classified on a borrowed device as ADR-0460 states,
+with no error scope, and two painters that draw from two threads read neither the other's. Two cases are
+the documentation's to state:
 
 - wgpu runs the callbacks of finished work inside `Queue::submit`. An error that an application's
   `map_async` or `on_submitted_work_done` callback raises there, while the engine submits, is counted as
@@ -291,7 +293,7 @@ from error scopes there, as it does on its own device (ADR-0460), and `takes` an
 Submissions always answer `None` there and are not asked. A loss is a promise any number may wait on, so
 the engine waits on it beside the application and needs no callback passed on.
 
-- `try_new` checks the features and limits the engine needs and refuses with a typed error naming
+- `try_new` checks the limits the engine needs (WebGL2's, and no feature) and refuses with a typed error naming
   each one missing. It asks for no device of its own as a fallback.
 - A feature the engine only prefers is no refusal: without it the engine draws another way, as it does
   on an adapter that lacks it. The error and the documentation name the two lists apart.
@@ -342,7 +344,8 @@ it is the first thing an engine's author meets.
 - Cost: `an_interface_at_rest_draws_nothing` (1000 turns with nothing due: no frame, no submission,
   no allocation by `CountingAllocator`) and `a_caret_draws_its_damage_alone`, by the engine's
   counters and a readback.
-- Device, on lavapipe with the application's own handlers installed:
+- Device, with the application's own handlers installed, on wgpu's no-op backend (it checks, refuses and
+  loses as any other):
   `an_error_of_the_application_is_not_a_frames_fault` and its reverse,
   `a_pipeline_refused_once_is_built_again`,
   `a_loss_no_callback_passed_on_is_answered_by_the_next_draw` and

@@ -857,13 +857,11 @@ impl<B: RasterBackend> RasterExecutor<B> {
         let mut now = self.now(first);
         // An executor that died while it read the device or the clock asks for no device.
         if self.shared.work_goes_on() && self.rebuilds.is_due(now) {
-            if !self.backend.can_request_devices() {
+            if let Some(cause) = self.backend.device_request_refusal() {
                 // No request can be answered here: give up at once instead of
                 // walking the backoff (the web, ADR-0305 §8).
                 self.rebuilds.give_up();
-                failure = Some(Error::DeviceRequestRefused {
-                    cause: DeviceRequestRefusal::NotOnThisBackend,
-                });
+                failure = Some(Error::DeviceRequestRefused { cause });
                 failed = Some(FailedRebuild::GivenUp);
             } else if let Ok(raw) = self.request_ids.next() {
                 let ticket = DeviceRequestId::new(raw);
