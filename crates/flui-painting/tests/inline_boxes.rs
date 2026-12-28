@@ -12,8 +12,8 @@ use flui_painting::testing::{
 };
 use flui_painting::typography::{
     FontWeight, InlineSpan, PlaceholderAlignment, PlaceholderDimensions, PlaceholderOrdinal,
-    PlaceholderSpan, TextAlign, TextBaseline, TextDecoration, TextOverflow, TextPosition, TextSpan,
-    TextStyle,
+    PlaceholderSpan, TextAlign, TextBaseline, TextDecoration, TextDecorationSkipInk, TextOverflow,
+    TextPosition, TextSpan, TextStyle,
 };
 use flui_painting::{
     DrawOp, GlyphFill, LongTextPainter, TextConstraints, TextContext, TextLayoutError,
@@ -2042,7 +2042,7 @@ fn a_cut_text_of_two_alike_spans_is_counted_as_one_span_is() {
 fn an_underline_runs_through_a_written_character_beside_boxes() {
     let underlined = TextStyle::new()
         .with_font_size(SIZE)
-        .with_decoration(TextDecoration::UNDERLINE);
+        .with_decoration(TextDecoration::UNDERLINE.with_skip_ink(TextDecorationSkipInk::None));
     let text = TextSpan::styled("aa", underlined)
         .with_child(measured())
         .with_child(TextSpan::new("bb\u{FFFC}cc"))

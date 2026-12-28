@@ -23,7 +23,7 @@ pub(crate) struct OutlineSpans<'f> {
     shear: f32,
     /// How far a synthetic bold moves an edge out.
     bold: f32,
-    known: FxHashMap<(u16, [u32; 2]), Option<[f32; 2]>>,
+    known: FxHashMap<(u32, [u32; 2]), Option<[f32; 2]>>,
 }
 
 impl<'f> OutlineSpans<'f> {
@@ -45,9 +45,14 @@ impl<'f> OutlineSpans<'f> {
         }
     }
 
+    /// Whether they are read at `coords` along the axes of the face.
+    pub(crate) fn stands_at(&self, coords: impl Iterator<Item = i16>) -> bool {
+        self.coords.iter().map(|coord| coord.to_bits()).eq(coords)
+    }
+
     /// The left and right end, from the pen, of what `glyph` has between `low` and `high` px
     /// above its baseline; `None` where it has nothing there, or no outline.
-    pub(crate) fn within(&mut self, glyph: u16, low: f32, high: f32) -> Option<[f32; 2]> {
+    pub(crate) fn within(&mut self, glyph: u32, low: f32, high: f32) -> Option<[f32; 2]> {
         let (outlines, size, coords) = (&self.outlines, self.size, &self.coords);
         let (shear, bold) = (self.shear, self.bold);
         *self
@@ -57,7 +62,7 @@ impl<'f> OutlineSpans<'f> {
                 let mut span = SpanPen::between(low - bold, high + bold, shear);
                 let settings = DrawSettings::unhinted(size, LocationRef::new(coords));
                 outlines
-                    .get(GlyphId::from(glyph))?
+                    .get(GlyphId::new(glyph))?
                     .draw(settings, &mut span)
                     .ok()?;
                 span.finish()

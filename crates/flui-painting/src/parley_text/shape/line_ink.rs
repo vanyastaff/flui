@@ -1,6 +1,7 @@
 //! What the glyphs of the kept lines ink inside a band along one of them, for a decoration that
 //! leaves their tails free (ADR-0552 §2).
 
+use parley::{FontData, Glyph};
 use smallvec::SmallVec;
 
 use super::display::{FaceTraits, LABEL_GLYPHS, Placed, synthesis_of};
@@ -36,13 +37,34 @@ impl ParagraphLayout {
         mut found: impl FnMut(usize, [f64; 2]),
     ) {
         let mut left = bands.iter().enumerate().peekable();
+        let mut face = None;
         for (index, shown) in self.shown_lines().enumerate() {
             let mut on_line: SmallVec<[(usize, &LineBand); 4]> = SmallVec::new();
             while let Some(band) = left.next_if(|(_, band)| band.line == index) {
                 on_line.push(band);
             }
             if !on_line.is_empty() {
-                self.ink_of_line(&shown, &on_line, &skips, &mut found);
+                self.runs_of_line(&shown, &skips, |run, glyphs| {
+                    let Some(spans) = SetFace::of(&mut face, run) else {
+                        return;
+                    };
+                    let reach = f64::from(run.font_size()) * REACH;
+                    for (glyph, across) in glyphs {
+                        let pen = f64::from(glyph.x + across);
+                        let lower = f64::from(glyph.y - run.baseline());
+                        for &(index, band) in &on_line {
+                            if pen < band.left - reach || pen > band.right + reach {
+                                continue;
+                            }
+                            // The outline is y up, from the glyph's own baseline.
+                            let (low, high) =
+                                (narrow(lower - band.bottom), narrow(lower - band.top));
+                            if let Some(ink) = spans.within(glyph.id, low, high) {
+                                found(index, ink.map(|x| pen + f64::from(x)));
+                            }
+                        }
+                    }
+                });
             }
             if left.peek().is_none() {
                 return;
@@ -50,12 +72,13 @@ impl ParagraphLayout {
         }
     }
 
-    fn ink_of_line(
-        &self,
-        shown: &ShownLine<'_>,
-        bands: &[(usize, &LineBand)],
+    /// Hands `each` the runs `shown` shows, the ellipsis's among them, with their glyphs and how
+    /// far each is moved from where the run has it, but for those of a cluster `skips` says so of.
+    fn runs_of_line<'l>(
+        &'l self,
+        shown: &ShownLine<'l>,
         skips: &impl Fn(char) -> bool,
-        found: &mut impl FnMut(usize, [f64; 2]),
+        mut each: impl FnMut(&KeptRun<'l>, &mut dyn Iterator<Item = (Glyph, f32)>),
     ) {
         let starts_with = |byte: usize| self.shaping.text.get(byte..)?.chars().next();
         let place = |byte: usize, across: f32| {
@@ -64,16 +87,14 @@ impl ParagraphLayout {
         let mut placed: SmallVec<[Option<Placed>; LABEL_GLYPHS]> = SmallVec::new();
         let across = shown.start - shown.line.origin().0;
         let ellipsis_at = shown.place_glyphs(across, place, &mut placed);
-        let mut taken = 0;
+        let mut placed = placed.as_slice();
         for run in shown.line.glyph_runs() {
-            let count = run.glyph_count();
-            let placed = &placed[taken..taken + count];
-            taken += count;
-            ink_of_run(
+            let (of_run, rest) = placed.split_at(run.glyph_count());
+            placed = rest;
+            let glyphs = run.positioned_glyphs().zip(of_run);
+            each(
                 &run,
-                placed.iter().map(|to| Some(to.as_ref()?.across)),
-                bands,
-                found,
+                &mut glyphs.filter_map(|(glyph, placed)| Some((glyph, placed.as_ref()?.across))),
             );
         }
         let ellipsis = self.cutting.as_deref().map(|cutting| &cutting.ellipsis);
@@ -82,44 +103,57 @@ impl ParagraphLayout {
         {
             let across = at - line.origin().0;
             for run in line.glyph_runs() {
-                ink_of_run(&run, std::iter::repeat(Some(across)), bands, found);
+                each(
+                    &run,
+                    &mut run.positioned_glyphs().map(|glyph| (glyph, across)),
+                );
             }
         }
     }
 }
 
-/// Tells `found` what the glyphs of `run` ink in `bands`, each moved as `across` says and left out
-/// where it says nothing.
-fn ink_of_run(
-    run: &KeptRun<'_>,
-    across: impl Iterator<Item = Option<f32>>,
-    bands: &[(usize, &LineBand)],
-    found: &mut impl FnMut(usize, [f64; 2]),
-) {
-    let font = run.font();
-    let Ok(face) = skrifa::FontRef::from_index(font.data.data(), font.index) else {
-        return;
-    };
-    let size = run.font_size();
-    let synthesis = synthesis_of(&run.synthesis(), run.weight(), &FaceTraits::of(font));
-    let mut spans = OutlineSpans::of(&face, size, run.coords(), synthesis);
-    let reach = f64::from(size) * REACH;
-    for (glyph, across) in run.positioned_glyphs().zip(across) {
-        let (Some(across), Ok(id)) = (across, u16::try_from(glyph.id)) else {
-            continue;
+/// The face, size and style the last run met is set in, and the outlines read of it: the lines of
+/// a text are mostly set in one, and a letter is met many times.
+struct SetFace<'l> {
+    font: &'l FontData,
+    size: f32,
+    weight: f32,
+    synthesis: parley::fontique::Synthesis,
+    /// `None` for a face that cannot be read.
+    spans: Option<OutlineSpans<'l>>,
+}
+
+impl<'l> SetFace<'l> {
+    /// The outlines `run` is set in, those of `last` where it is set alike.
+    fn of<'s>(last: &'s mut Option<Self>, run: &KeptRun<'l>) -> Option<&'s mut OutlineSpans<'l>> {
+        let (font, size, weight) = (run.font(), run.font_size(), run.weight());
+        let synthesis = run.synthesis();
+        let alike = |set: &Self| {
+            let same_face = set.font.data.id() == font.data.id() && set.font.index == font.index;
+            same_face
+                && set.size.to_bits() == size.to_bits()
+                && set.weight.to_bits() == weight.to_bits()
+                && set.synthesis == synthesis
+                && set
+                    .spans
+                    .as_ref()
+                    .is_none_or(|set| set.stands_at(run.coords()))
         };
-        let pen = f64::from(glyph.x + across);
-        let lower = f64::from(glyph.y - run.baseline());
-        for &(index, band) in bands {
-            if pen < band.left - reach || pen > band.right + reach {
-                continue;
-            }
-            // The outline is y up, from the glyph's own baseline.
-            let (low, high) = (narrow(lower - band.bottom), narrow(lower - band.top));
-            if let Some(ink) = spans.within(id, low, high) {
-                found(index, ink.map(|x| pen + f64::from(x)));
-            }
+        if !last.as_ref().is_some_and(alike) {
+            let face = skrifa::FontRef::from_index(font.data.data(), font.index).ok();
+            let spans = face.map(|face| {
+                let synthesis = synthesis_of(&synthesis, weight, &FaceTraits::of(font));
+                OutlineSpans::of(&face, size, run.coords(), synthesis)
+            });
+            *last = Some(Self {
+                font,
+                size,
+                weight,
+                synthesis,
+                spans,
+            });
         }
+        last.as_mut()?.spans.as_mut()
     }
 }
 

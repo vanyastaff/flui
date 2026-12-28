@@ -678,6 +678,53 @@ fn selection_highlights_the_second_line(renderer: &crate::headless::HeadlessRend
     );
 }
 
+/// An underline stops short of a tail that crosses it and goes on past it: along the middle of
+/// the line there is paper on both sides of the stem of a `p`. Told to run on, it touches the
+/// stem (ADR-0552).
+///
+/// Red-check: record the underline whole and there is none.
+fn an_underline_leaves_paper_beside_a_tail(renderer: &crate::headless::HeadlessRenderer) {
+    use flui_painting::typography::{TextDecoration, TextDecorationSkipInk};
+
+    let fonts = FontCollection::new();
+    for (skip_ink, wanted) in [
+        (TextDecorationSkipInk::Auto, "line paper ink paper line"),
+        (TextDecorationSkipInk::None, "line ink line"),
+    ] {
+        let decoration = TextDecoration::UNDERLINE
+            .with_color(Color::rgb(255, 0, 0))
+            .with_skip_ink(skip_ink);
+        let style = black(96.0).with_decoration(decoration);
+        let painter = laid_out(&fonts, "npn", style, TextDirection::Ltr, 240.0);
+        let mut canvas = Canvas::new();
+        painter.paint(&mut canvas, ORIGIN);
+        let lines = canvas.finish();
+        let bars = lines.iter().filter_map(|command| match &command.op {
+            flui_painting::DrawOp::Rect { rect, .. } => Some(*rect),
+            _ => None,
+        });
+        let line = bars
+            .reduce(|line, bar| line.union(&bar))
+            .expect("an underline is drawn");
+        let pixels = read_back(renderer, &painter, 1.0);
+        let row = line.center().y as u32;
+        let mut seen: Vec<&str> = Vec::new();
+        for x in line.left().ceil() as u32 + 1..line.right() as u32 - 1 {
+            let shows = match pixel(&pixels, x, row) {
+                [255, 255, 255, _] => "paper",
+                [255, 0, 0, _] => "line",
+                [0, 0, 0, _] => "ink",
+                // The edge of one of them.
+                _ => continue,
+            };
+            if seen.last() != Some(&shows) {
+                seen.push(shows);
+            }
+        }
+        assert_eq!(seen.join(" "), wanted, "{skip_ink:?}, along row {row}");
+    }
+}
+
 /// Two image-local font namespaces can reuse a complete glyph key.
 fn colliding_font_scene(text: &str, family: &str) -> flui_layer::Scene {
     let fonts = flui_painting::FontCollection::new();
@@ -937,7 +984,7 @@ fn parley_runs_read_back() {
         return;
     };
     type Row = (&'static str, fn(&crate::headless::HeadlessRenderer));
-    let rows: [Row; 13] = [
+    let rows: [Row; 14] = [
         ("field_bold_inks_as_grid_bold", field_bold_inks_as_grid_bold),
         (
             "ordinary_to_plugin_repaints_with_the_new_font",
@@ -977,6 +1024,10 @@ fn parley_runs_read_back() {
         (
             "selection_highlights_the_second_line",
             selection_highlights_the_second_line,
+        ),
+        (
+            "an_underline_leaves_paper_beside_a_tail",
+            an_underline_leaves_paper_beside_a_tail,
         ),
     ];
     let failed: Vec<&str> = rows
