@@ -380,7 +380,7 @@ box they fill is fitted.
 | The solid and gradient fills of a frame whose tiles would cost more than a four-sample pass | triangles, cached on the GPU ([ADR-0466], [ADR-0515]) |
 | An aliased paint, a blend tiles have no key for | triangles in a four-sample pass, bounded to its edges where that is cheaper ([ADR-0454], [ADR-0481], [ADR-0482]) |
 | A path in an image or a program that no tiles draw | triangles at one sample ([ADR-0524]) |
-| A drop shadow | an analytic instance, or the silhouette blurred by the graph ([ADR-0428]) |
+| A drop shadow | an analytic instance, or a mask of the path's tiles blurred by the graph ([ADR-0428]) |
 
 `PathShape::of` (`record/path_shape.rs`) answers the shape a path was made as, and the fill, the stroke and the clip
 of a path read it, so they end at one edge. A path's tiles and triangles are cut once for its commands, fill

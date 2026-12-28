@@ -268,8 +268,10 @@ impl PipelineSet {
     }
 
     pub(crate) fn path_shadow(&self, device: &wgpu::Device) -> &PathShadowPipeline {
-        self.path_shadow
-            .get_or_init(|| PathShadowPipeline::new(self.frame_device(device), self.surface_format))
+        self.path_shadow.get_or_init(|| {
+            let sheet = self.path_tile_sheet_layout();
+            PathShadowPipeline::new(self.frame_device(device), self.surface_format, sheet)
+        })
     }
 
     pub(crate) fn portable_coverage(&self, device: &wgpu::Device) -> &PortableCoveragePipeline {
