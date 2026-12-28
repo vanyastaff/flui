@@ -6,7 +6,7 @@ use flui_foundation::geometry::{EdgeInsets, RRect, Radius, Rect};
 use super::box_shadow::EdgePlacement;
 use crate::styling::Color;
 
-/// The band of a border whose sides differ in width or colour (ADR-0559).
+/// The band of a border whose sides differ in width or colour (ADR-0561).
 ///
 /// A border records one where a ring of one colour or a rectangle for each side does not draw it:
 /// where sides of two colours meet or stand under a radius, and about a circle.
