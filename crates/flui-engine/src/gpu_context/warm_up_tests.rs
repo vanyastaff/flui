@@ -28,7 +28,7 @@ use super::GpuContext;
 use super::tests::{context_or_skip, drawn_frame};
 use crate::ProgramDraws;
 use crate::executor::{RasterBackend, SlotId, SlotMint};
-use crate::gpu_context::pipeline_warmup::Order;
+use crate::gpu_context::pipeline_warmup::{Order, WarmUpExtent};
 use crate::shaders::keys::{BlendSources, COEFFICIENT_MODES, PipelineKey};
 use crate::tests::support::half_float_image;
 
@@ -855,10 +855,49 @@ fn the_adapter_draws_through_every_cache_with_what_the_threads_built() {
     );
 }
 
+/// On an adapter that is the processor a window's warm-up builds what a plain first frame draws
+/// with and no more, on the device that replaces a lost one too. On another adapter it goes on
+/// to the rest of the key space.
+///
+/// Red-check: leave `rest` as it is in `PipelineWarmup::enqueue`, and the software rasterizer
+/// compiles some four hundred pipelines more.
+#[test]
+fn a_processors_warm_up_builds_the_likely_pipelines_alone() {
+    let mut reference = two_source_context();
+    reference.warm_up_extent = WarmUpExtent::Likely;
+    reference.order([Order::Frames(FORMAT)]);
+    reference.finish_warmup();
+    let likely = reference.builds().pipelines;
+    assert!((20..40).contains(&likely), "{likely}");
+
+    let Some(mut context) = context_or_skip() else {
+        return;
+    };
+    let is_processor = context.adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+    for device in ["the first device", "the one after it"] {
+        let before = context.builds().pipelines;
+        context.order([Order::Frames(FORMAT)]);
+        context.finish_warmup();
+        let built = context.builds().pipelines - before;
+        assert_eq!(built == likely, is_processor, "{device} built {built}");
+
+        let adapter = context.adapter.clone();
+        let (gpu, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: context.domain.device().features(),
+            ..Default::default()
+        }))
+        .expect("the adapter gives another device");
+        // What the replacement takes from the adapter is read anew.
+        context.warm_up_extent = WarmUpExtent::KeySpace;
+        assert!(context.install(adapter, gpu, queue).is_empty());
+    }
+}
+
 /// Builds every pipeline there is for a window of one format: those its frames draw with, those
 /// that put a finished frame on a surface and draw the overlays on it, and those of an
 /// application's program in each use and geometry.
 pub(super) fn warm_every_pipeline(context: &mut GpuContext) {
+    context.warm_the_whole_key_space();
     let draws = ProgramDraws::new(program())
         .mesh(true)
         .stroked_mesh(true)

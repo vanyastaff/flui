@@ -296,3 +296,58 @@ fn semantics_stop_with_the_last_listener_and_restart_whole() {
         "the reattach is answered with one update, the whole tree"
     );
 }
+
+/// Assistive technology is told of a tree whose frame the screen never showed: a window whose GPU
+/// fails, or which nothing shows, stays readable.
+///
+/// Fails when a frame's accessibility update waits for a verdict that shows the frame.
+#[test]
+fn a_frame_nobody_saw_is_still_told_to_assistive_technology() {
+    use flui_runtime::sink::SubmitVerdict;
+
+    for verdict in [
+        SubmitVerdict::Failed,
+        SubmitVerdict::Refused,
+        SubmitVerdict::DeviceLost,
+        SubmitVerdict::NotShown,
+    ] {
+        let bridge = Rc::new(Bridge::default());
+        let window = flui_native::headless_platform()
+            .open_window(
+                flui_platform::WindowOptions::default(),
+                flui_testing::window_handler::RecordingWindowHandler::new(),
+            )
+            .expect("headless window");
+        let mut runtime = UiRuntime::try_new(
+            PresentationWindow::new(window, Some(Rc::clone(&bridge) as Rc<_>)),
+            1.0,
+            flui_runtime::ui_runtime::RuntimeHostServices::new(
+                Arc::new(|| {}),
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                &flui_painting::FontCollection::new(),
+                flui_scheduler::ClockSource::Platform,
+            ),
+        )
+        .expect("runtime");
+        runtime
+            .attach_root_widget(&flui_widgets::Text::new("balance due"))
+            .expect("mount text");
+
+        let mut sink = flui_runtime::testing::ScriptedSink::new(move |_, _| verdict);
+        let shown = runtime
+            .pump(
+                &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
+                &mut sink,
+            )
+            .presented();
+
+        assert!(!shown, "{verdict:?}: the frame is not shown");
+        assert!(
+            bridge.updates.borrow().iter().any(|update| update
+                .nodes
+                .iter()
+                .any(|(_, node)| node.value() == Some("balance due"))),
+            "{verdict:?}: the text of the frame reaches assistive technology"
+        );
+    }
+}

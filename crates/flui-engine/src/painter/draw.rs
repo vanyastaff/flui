@@ -363,10 +363,9 @@ impl super::FramePainter {
     /// (ADR-0309 §3).
     ///
     /// The blur is a layer image filter of what the transform makes of `sigma`,
-    /// each deviation clamped to [`MAX_TEXT_SHADOW_DEVICE_SIGMA`]; a sigma the
-    /// filter cannot weigh draws the shadow sharp. The layer opens and closes
-    /// around the glyphs within this call, and the shadow never records an
-    /// error.
+    /// each deviation at most `BlurAxis::MAX_SIGMA`; a sigma the filter cannot
+    /// weigh draws the shadow sharp. The layer opens and closes around the
+    /// glyphs within this call, and the shadow never records an error.
     pub(crate) fn draw_paragraph_shadow(
         &mut self,
         paragraph: &flui_painting::ShapedParagraph,
@@ -411,13 +410,10 @@ impl super::FramePainter {
 
     /// Draw an arbitrary path.
     ///
-    /// A plain fill (antialiased, `SrcOver`, no shader) of a path made as one
-    /// shape is the draw of that shape (`record::path_shape::PathShape`): a
-    /// rectangle, an oval, a rounded rectangle, or a rounded superellipse with
-    /// circular corners. A gradient or solid shader fill (antialiased,
-    /// `SrcOver`, no mask filter) of a non-empty rectangle or a rounded
-    /// rectangle also dispatches through `draw_rect` or `draw_rrect`. Any other
-    /// path, and any other paint of such a path, takes the path route below.
+    /// A path made as one shape is the draw of that shape (`record::path_shape::PathShape`), a
+    /// rectangle, an oval, a rounded rectangle, or a rounded superellipse with circular corners,
+    /// under every paint but one: a smooth fill that sets `Paint::shares_edges`, which takes the
+    /// path route below as any other path does.
     ///
     /// An anti-aliased fill in a colour or a gradient is drawn as tiles of its
     /// contour at one sample (ADR-0512, ADR-0522), a stroke as the tiles of its
@@ -448,49 +444,24 @@ impl super::FramePainter {
         ) {
             return;
         }
-        // A `Material` fills its surface with the path of its shape, and a
-        // screen holds dozens of them: as a path each fill is tiles of its
-        // contour with a draw of its own, as its shape it is an analytic instance in
-        // the single-sample pass of its neighbours. A clip to the path reads
-        // the same shape, so the two end at one edge. `Path` leaves a rounded
-        // shape this route draws unbuilt (`ShapeHint::may_defer`): a stroke
-        // or another paint of it reads its curves, which each recorded clone
-        // then builds for itself. A fill that says it shares its edges is not
-        // this route's: an analytic instance covers a pixel of a shared edge
-        // as tiles do (ADR-0512 §5).
-        if paint.style == flui_painting::paint::PaintStyle::Fill
-            && paint.blend_mode == flui_painting::paint::BlendMode::SrcOver
+        // A `Material` fills its surface with the path of its shape and strokes its border along
+        // it, and a screen holds dozens of them: as a path each is tiles of its contour with a
+        // draw of its own, as its shape it is an analytic instance in the single-sample pass of
+        // its neighbours. A clip to the path reads the same shape, so the fill, the stroke and
+        // the clip end at one edge. `Path` leaves a rounded shape this route draws unbuilt
+        // (`ShapeHint::may_defer`). An analytic instance covers a pixel of a shared edge as tiles
+        // do, so it is not for a fill that shares its edges (ADR-0512 §5).
+        let shares_edges = paint.shares_edges
             && paint.anti_alias
-            && !paint.shares_edges
-        {
+            && paint.style == flui_painting::paint::PaintStyle::Fill;
+        if !shares_edges {
             use crate::record::path_shape::PathShape;
-            let gradient_or_solid_shader = paint.shader.as_ref().is_some_and(|shader| {
-                matches!(
-                    shader,
-                    flui_painting::paint::Shader::LinearGradient { .. }
-                        | flui_painting::paint::Shader::RadialGradient { .. }
-                        | flui_painting::paint::Shader::SweepGradient { .. }
-                        | flui_painting::paint::Shader::Solid { .. }
-                )
-            });
-            if !paint.has_shader() {
-                match PathShape::of(path) {
-                    Some(PathShape::Rect(rect)) => return self.draw_rect(rect, paint),
-                    Some(PathShape::RRect(rrect)) => return self.draw_rrect(rrect, paint),
-                    Some(PathShape::RSuperellipse(rse)) => {
-                        return self.draw_rsuperellipse(rse, paint);
-                    }
-                    Some(PathShape::Oval(bounds)) => return self.draw_oval(bounds, paint),
-                    None => {}
-                }
-            } else if gradient_or_solid_shader && paint.mask_filter.is_none() {
-                match PathShape::of(path) {
-                    Some(PathShape::Rect(rect)) if rect.width() > 0.0 && rect.height() > 0.0 => {
-                        return self.draw_rect(rect, paint);
-                    }
-                    Some(PathShape::RRect(rrect)) => return self.draw_rrect(rrect, paint),
-                    _ => {}
-                }
+            match PathShape::of(path) {
+                Some(PathShape::Rect(rect)) => return self.draw_rect(rect, paint),
+                Some(PathShape::RRect(rrect)) => return self.draw_rrect(rrect, paint),
+                Some(PathShape::RSuperellipse(rse)) => return self.draw_rsuperellipse(rse, paint),
+                Some(PathShape::Oval(bounds)) => return self.draw_oval(bounds, paint),
+                None => {}
             }
         }
         let super::RecordBorrows {
@@ -866,22 +837,13 @@ impl super::FramePainter {
     }
 }
 
-/// The largest device-pixel sigma a text shadow's blur is drawn with
-/// (ADR-0309 §3).
-///
-/// The blur halves its input until a bounded kernel draws the sigma, over the
-/// text's box grown by its reach, against the frame's effect budget. A
-/// logical sigma of 32 is exact at a device pixel ratio of 2.
-const MAX_TEXT_SHADOW_DEVICE_SIGMA: f32 = 64.0;
-
 /// The layer filter that draws the blur of a text shadow, `blur` on the device, each deviation at
-/// most [`MAX_TEXT_SHADOW_DEVICE_SIGMA`]; `None` when the shadow is drawn sharp.
+/// most the renderer's largest; `None` when the shadow is drawn sharp.
 fn text_shadow_blur(
     blur: flui_painting::paint::DeviceKernel,
 ) -> Option<crate::record::command_ir::ImageFilterSpec> {
-    let [sigma_x, sigma_y] = blur
-        .lengths()
-        .map(|sigma| (sigma as f32).min(MAX_TEXT_SHADOW_DEVICE_SIGMA));
+    let [sigma_x, sigma_y] =
+        crate::record::filter_chain::pass_lengths(blur, flui_painting::paint::BlurAxis::MAX_SIGMA);
     let spec = crate::record::command_ir::ImageFilterSpec::Blur {
         sigma_x,
         sigma_y,
