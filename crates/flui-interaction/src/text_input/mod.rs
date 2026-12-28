@@ -437,6 +437,17 @@ fn retire_stores(stores: Vec<Rc<dyn TextStore>>, calls: &mut OwnerCalls, gate: &
     }
 }
 
+/// A composition the host is still to end.
+#[derive(Clone)]
+struct PutOff {
+    /// Tells this request from a later one of the same store.
+    ticket: u64,
+    store: Weak<dyn TextStore>,
+    /// The store the host serves the platform in its place ([`TextStoreHost::commits_through`]). It may stand in for
+    /// `store` only while the host serves it or owes it: what is written past it goes uncounted.
+    through: Weak<dyn TextStore>,
+}
+
 struct OwnerState {
     lifecycle: OwnerLifecycle,
     active: Option<AttachedClient>,
@@ -450,8 +461,15 @@ struct OwnerState {
     /// Stores the owner owes a run: grants waited in them once a composition's end was asked for in them, or once
     /// the host stopped serving them, and one may be the commit. They wait behind the shut gate, or behind a
     /// grant that was running on the store. Oldest first. The anchor runs them; a close runs them too, since no
-    /// anchor follows it, while it cancels every other store's queued grants.
+    /// anchor follows it, and one the host still owes a commit, while it cancels every other store's queued grants.
     completing: Vec<Rc<dyn TextStore>>,
+    /// Compositions the host has not ended yet: it answered [`CompositionEnd::Deferred`], and does so once the
+    /// platform's call in progress returns. A window closed inside that call takes no lock by then, so the close
+    /// commits them in place. An anchor that finds the store composing nothing forgets it, and so does a later
+    /// completion that ends there; a composition begun before either passes for the one put off.
+    put_off: Vec<PutOff>,
+    /// The ticket of the last composition put off.
+    last_put_off: u64,
     /// Pull host operations not yet applied, oldest first.
     host_ops: VecDeque<HostOp>,
     /// Whether the last focus the host applied named a store.
@@ -464,7 +482,35 @@ struct OwnerState {
     platform_enabled: bool,
 }
 
+impl PutOff {
+    /// What to commit the composition of `store` through.
+    fn through(&self, store: &Rc<dyn TextStore>) -> Rc<dyn TextStore> {
+        self.through.upgrade().unwrap_or_else(|| Rc::clone(store))
+    }
+}
+
 impl OwnerState {
+    /// The host puts the end of the composition in `store` off, which a caller who cannot wait commits through
+    /// `through`.
+    fn put_off(&mut self, store: &Rc<dyn TextStore>, through: &Rc<dyn TextStore>) {
+        self.last_put_off += 1;
+        let owed = PutOff {
+            ticket: self.last_put_off,
+            store: Rc::downgrade(store),
+            through: Rc::downgrade(through),
+        };
+        self.ended(store);
+        self.put_off.push(owed);
+    }
+
+    /// The host ended the composition in `store`, or left it to be committed in place.
+    fn ended(&mut self, store: &Rc<dyn TextStore>) {
+        self.put_off.retain(|known| {
+            known.store.strong_count() > 0
+                && !std::ptr::addr_eq(known.store.as_ptr(), Rc::as_ptr(store))
+        });
+    }
+
     /// `client` stops being the active one; keep its store for the anchor
     /// if it may still hold grants queued behind the frame.
     fn retire(&mut self, client: &AttachedClient, transaction_open: bool) {
@@ -530,6 +576,8 @@ impl TextInputOwner {
                 last_admitted: None,
                 retired: Vec::new(),
                 completing: Vec::new(),
+                put_off: Vec::new(),
+                last_put_off: 0,
                 host_ops: VecDeque::new(),
                 host_focused: false,
                 platform_enabled: false,
@@ -1074,7 +1122,17 @@ impl TextInputOwner {
         }
         calls.run_parking(&self.gate, || {
             if is_open {
-                let _deferred = complete_through(host, &store);
+                if let Some(through) = complete_through(host, &store) {
+                    if self.ensure_open().is_ok() {
+                        self.state.borrow_mut().put_off(&store, &through);
+                    } else {
+                        // Closed or withdrawn from inside the host's call: it is asked for nothing more, and a
+                        // close has taken what was put off before.
+                        commit_in_place(&*through);
+                    }
+                } else {
+                    self.state.borrow_mut().ended(&store);
+                }
             } else {
                 // What ran ahead closed this owner or withdrew it, and a host is asked for nothing more then.
                 commit_in_place(&*store);
@@ -1300,8 +1358,28 @@ impl TextInputOwner {
         calls.take_parked(&self.gate);
         self.apply_host_ops(&mut calls, HostTurn::Own);
         let ran = self.run_store_grants(&mut calls);
+        self.forget_what_ended(&mut calls);
         calls.resume();
         ran
+    }
+
+    /// Forget the compositions the host had put off and has ended since. A store that cannot say, as one inside a
+    /// grant, is asked again at the next anchor.
+    fn forget_what_ended(&self, calls: &mut OwnerCalls) {
+        let put_off = self.state.borrow().put_off.clone();
+        for owed in put_off {
+            let Some(store) = owed.store.upgrade() else {
+                continue;
+            };
+            let composes = calls.run_parking(&self.gate, || {
+                store.read_now(|session| session.composition().is_some())
+            });
+            if let Some(Ok(false)) = composes {
+                let mut state = self.state.borrow_mut();
+                state.put_off.retain(|known| known.ticket != owed.ticket);
+            }
+            calls.retire_parking(&self.gate, store);
+        }
     }
 
     /// The store half of [`Self::run_deferred_grants`], inside its `calls`.
@@ -1393,7 +1471,7 @@ impl TextInputOwner {
     /// The close is the presentation's last turn: it ends a frame
     /// transaction still open, so the completions queued in it commit, through
     /// the host or in place, before their stores are retired. A store that
-    /// owes such a commit runs its queued grants first, in request order; the
+    /// owes such a commit, or one the host had put off, runs its queued grants first, in request order; the
     /// grants every other store queued behind the frame are cancelled.
     pub fn close(&self) {
         self.close_with_mode(CloseMode::Ordinary);
@@ -1409,7 +1487,7 @@ impl TextInputOwner {
 
     fn close_with_mode_entered(&self, mode: CloseMode) {
         let mut failure = ClosePanic::for_close(mode, self.close_mode.clone());
-        let (retired, completing, active, host_ops, host_focused) = {
+        let (retired, completing, mut put_off, active, host_ops, host_focused) = {
             let mut state = self.state.borrow_mut();
             if state.lifecycle == OwnerLifecycle::Closed {
                 return;
@@ -1418,6 +1496,7 @@ impl TextInputOwner {
             (
                 std::mem::take(&mut state.retired),
                 std::mem::take(&mut state.completing),
+                std::mem::take(&mut state.put_off),
                 state.active.take(),
                 std::mem::take(&mut state.host_ops),
                 std::mem::replace(&mut state.host_focused, false),
@@ -1435,23 +1514,23 @@ impl TextInputOwner {
         // accepted before it. Every other store's queued grants are
         // cancelled with it below. After a failure the rest are retired, as
         // the rest of a failed close is.
-        let serving = Counted::enter(&self.serving);
         for store in completing {
+            // One the host put off is committed right behind what the store runs, whatever fails there.
+            let owed = (put_off.iter())
+                .position(|owed| std::ptr::addr_eq(owed.store.as_ptr(), Rc::as_ptr(&store)))
+                .map(|at| put_off.remove(at));
             if !failure.preserving() {
-                run_through_failures(&*store, |run| {
-                    close_host_call(&self.gate, &mut failure, run).is_some()
-                });
+                self.commit_at_close(&store, &mut failure, || Some(owed?.through(&store)));
             }
             close_retire(&self.gate, &mut failure, store);
         }
-        drop(serving);
         let backend = self.backend.replace(TextInputBackend::Unsupported);
         match &backend {
             TextInputBackend::Push(platform) if active.is_some() => {
                 close_host_call(&self.gate, &mut failure, || platform.set_ime_allowed(false));
             }
             TextInputBackend::Pull(host) => {
-                self.close_host(&**host, host_ops, host_focused, &mut failure);
+                self.close_host(&**host, host_ops, put_off, host_focused, &mut failure);
             }
             _ => {}
         }
@@ -1481,7 +1560,28 @@ impl TextInputOwner {
         failure.finish();
     }
 
-    /// The pull host's part of a close: the queued operations run in order
+    /// End the composition of `store` as this owner closes: what the store owes from before runs first, each
+    /// failure of it contained, and then the store `ask` answers, if any, is committed in place. Nothing follows
+    /// a close, so nothing is owed for a commit left queued.
+    fn commit_at_close(
+        &self,
+        store: &Rc<dyn TextStore>,
+        failure: &mut ClosePanic,
+        ask: impl FnOnce() -> Option<Rc<dyn TextStore>>,
+    ) {
+        let _serving = Counted::enter(&self.serving);
+        run_through_failures(&**store, |run| {
+            close_host_call(&self.gate, failure, run).is_some()
+        });
+        close_host_call(&self.gate, failure, || {
+            if let Some(through) = ask() {
+                commit_in_place(&*through);
+            }
+        });
+    }
+
+    /// The pull host's part of a close: the compositions it had put off are
+    /// committed in place, then the queued operations run in order
     /// (a close commits what the user typed, in the store it was asked for,
     /// after the focus changes queued before it), and a host left focused on
     /// a store is told `None`. After a failure the rest are retired, not
@@ -1492,10 +1592,21 @@ impl TextInputOwner {
         &self,
         host: &dyn TextStoreHost,
         ops: VecDeque<HostOp>,
+        put_off: Vec<PutOff>,
         mut focused: bool,
         failure: &mut ClosePanic,
     ) {
         let _call = Counted::enter(&self.host_depth);
+        // What was put off was asked for before what still waits.
+        for owed in put_off {
+            let Some(store) = owed.store.upgrade() else {
+                continue;
+            };
+            if !failure.preserving() {
+                self.commit_at_close(&store, failure, || Some(owed.through(&store)));
+            }
+            close_retire(&self.gate, failure, store);
+        }
         for op in ops {
             if failure.preserving() {
                 close_retire(&self.gate, failure, op);
@@ -1510,18 +1621,8 @@ impl TextInputOwner {
                         .is_none_or(|()| names_store);
                 }
                 HostOp::Complete(store) => {
-                    // As in `end_composition_through`, but that nothing follows: a host that defers it is not
-                    // waited for, and nothing is owed for a commit left queued.
-                    let serving = Counted::enter(&self.serving);
-                    run_through_failures(&*store, |run| {
-                        close_host_call(&self.gate, failure, run).is_some()
-                    });
-                    close_host_call(&self.gate, failure, || {
-                        if let Some(through) = complete_through(host, &store) {
-                            commit_in_place(&*through);
-                        }
-                    });
-                    drop(serving);
+                    // A host that defers it is not waited for.
+                    self.commit_at_close(&store, failure, || complete_through(host, &store));
                     close_retire(&self.gate, failure, store);
                 }
                 // A closing presentation shows no keyboard: the field's

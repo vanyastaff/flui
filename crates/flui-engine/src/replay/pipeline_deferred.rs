@@ -331,6 +331,7 @@ impl DeferredPipeline {
         for (geometry, stroke_depth) in [
             (ShaderGeometryKind::Quad, StrokeDepth::Absent),
             (ShaderGeometryKind::Mesh, StrokeDepth::Absent),
+            (ShaderGeometryKind::Tiles, StrokeDepth::Absent),
             (ShaderGeometryKind::TexturedMesh, StrokeDepth::Absent),
             (ShaderGeometryKind::Mesh, StrokeDepth::Present),
         ] {
@@ -672,8 +673,8 @@ mod tests {
     /// (ADR-0527 §2, ADR-0466, ADR-0481 §4). A two-source device has fewer, the modes of a
     /// source factor sharing one. Its only one more is the shape's four-sample `SingleCoverage`
     /// pipeline of `Clear` and `Src`, which a device with one source isolates.
-    const UNLIKELY_ENTRIES: usize = 443;
-    const UNLIKELY_PIPELINES: u32 = 461;
+    const UNLIKELY_ENTRIES: usize = 451;
+    const UNLIKELY_PIPELINES: u32 = 469;
 
     /// Every entry names a pipeline no other entry names, and the likeliest to be drawn come
     /// first: a frame that draws a path opens a four-sample pass (ADR-0454 §1), every partial

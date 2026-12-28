@@ -58,7 +58,7 @@ enum Compare {
     /// Edges included, but for the pixels a side of a tile splits: there the
     /// tile without the pixel's centre gives its samples the box of its own
     /// nearest point, at most 0.4 of a pixel away, and it has at most half
-    /// the samples (`path_tiles.wgsl`).
+    /// the samples (`include/path_coverage.wgsl`).
     Tiles,
     /// The interior only: an image quad's edge takes the sample mask's
     /// coverage in a four-sample pass.
@@ -1290,23 +1290,15 @@ fn a_scene_and_a_path_of_one_size_draw_through_one_colour() {
     use flui_foundation::geometry::Matrix4;
     use flui_painting::{
         SpatialPlacement,
-        scene3d::{Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, Projection3d, Scene3d},
+        scene3d::{Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d},
     };
 
     let Some((device, queue)) = crate::tests::support::try_test_device_and_queue("one colour")
     else {
         return;
     };
-    let camera = Camera3d {
-        eye: [0.0, 0.0, 2.0],
-        target: [0.0, 0.0, 0.0],
-        up: [0.0, 1.0, 0.0],
-        projection: Projection3d::Orthographic {
-            half_height: 1.0,
-            z_near: 0.1,
-            z_far: 10.0,
-        },
-    };
+    let camera =
+        Camera3d::orthographic([0.0, 0.0, 2.0], [0.0, 0.0, 0.0], 1.0).with_clip_planes(0.1, 10.0);
     let quad = MeshInstance3d::new(
         Mesh3d::quad(1.0, 1.0),
         PbrMaterial::from_color(Color::RED, 0.5),

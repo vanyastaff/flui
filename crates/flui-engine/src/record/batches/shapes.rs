@@ -19,11 +19,10 @@ use super::{
 /// not draw it, in another blend mode or as another form: the paint's colour,
 /// whatever else its shader says.
 fn solid_fill_of(paint: &Paint) -> Paint {
-    Paint {
-        anti_alias: paint.anti_alias,
-        shares_edges: paint.shares_edges,
-        ..Paint::fill(paint.color).with_blend_mode(paint.blend_mode)
-    }
+    Paint::fill(paint.color)
+        .with_blend_mode(paint.blend_mode)
+        .with_anti_alias(paint.anti_alias)
+        .with_shared_edges(paint.shares_edges)
 }
 
 /// Whether an arc of the ellipse in `rect` over `sweep_angle` has anything to draw.
@@ -947,11 +946,9 @@ impl DrawBatcher {
             return;
         };
         let fill = if Self::shades_with_gradient_pipeline(paint) {
-            Paint {
-                style: PaintStyle::Fill,
-                mask_filter: None,
-                ..paint.clone()
-            }
+            let mut fill = paint.clone().with_style(PaintStyle::Fill);
+            fill.mask_filter = None;
+            fill
         } else {
             solid_fill_of(paint)
         };

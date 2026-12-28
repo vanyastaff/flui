@@ -288,10 +288,7 @@ fn lazy_slots_order_by_index_or_by_row_then_column() {
     let mut slots = [
         LazySlot::Index(SliverSlot::identity(9)),
         LazySlot::Index(SliverSlot::unindexed(2)),
-        LazySlot::Index(SliverSlot {
-            logical: 4,
-            semantic: Some(0),
-        }),
+        LazySlot::Index(SliverSlot::unindexed(4).with_semantic(Some(0))),
     ];
     slots.sort_unstable();
     assert_eq!(
@@ -725,7 +722,7 @@ fn lazy_slot_of_reads_an_index_and_a_cell_from_their_parent_data() {
         Some(LazySlot::Index(SliverSlot::unindexed(7)))
     );
     assert_eq!(separator.key(), 7);
-    let corner = CellParentData { cell: cell(2, 5) };
+    let corner = CellParentData::new(cell(2, 5));
     assert_eq!(lazy_slot_of(&corner), Some(LazySlot::Cell(cell(2, 5))));
     assert_eq!(corner.key(), cell(2, 5));
     assert_eq!(lazy_slot_of(&BoxParentData::default()), None);
@@ -799,12 +796,12 @@ fn a_stamp_of_the_other_kind_replaces_the_parent_data() {
     node.stamp(LazySlot::Cell(cell(1, 2)));
     assert_eq!(
         node.data::<CellParentData>(),
-        Some(CellParentData { cell: cell(1, 2) })
+        Some(CellParentData::new(cell(1, 2)))
     );
     node.stamp(LazySlot::Cell(cell(4, 0)));
     assert_eq!(
         node.data::<CellParentData>(),
-        Some(CellParentData { cell: cell(4, 0) })
+        Some(CellParentData::new(cell(4, 0)))
     );
     node.stamp(LazySlot::Index(SliverSlot::identity(3)));
     assert_eq!(

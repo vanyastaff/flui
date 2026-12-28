@@ -885,10 +885,7 @@ fn oklab_gradients() {
 fn damaged_partial_repaint_frames() -> (Scene, Scene) {
     const SIDE: u32 = 128;
     let mut owner = SceneOwner::new();
-    let surface = SurfaceKey {
-        size: (SIDE, SIDE),
-        generation: SurfaceGeneration::ZERO,
-    };
+    let surface = SurfaceKey::new((SIDE, SIDE), SurfaceGeneration::ZERO);
 
     let make_chunk = |owner_id: usize, writer: &mut flui_layer::SceneWriter<'_>, color: Color| {
         let mut c = Canvas::new();
@@ -986,10 +983,7 @@ fn pixel_at(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
 fn damage_overlay_frames() -> (Scene, Scene, flui_layer::DamageRegion) {
     const SIDE: u32 = 64;
     let mut owner = SceneOwner::new();
-    let surface = SurfaceKey {
-        size: (SIDE, SIDE),
-        generation: SurfaceGeneration::ZERO,
-    };
+    let surface = SurfaceKey::new((SIDE, SIDE), SurfaceGeneration::ZERO);
 
     let make_rect_chunk = |owner_id: usize,
                            writer: &mut flui_layer::SceneWriter<'_>,
@@ -1147,10 +1141,7 @@ fn recorded_overlay() {
     };
     const SIDE: u32 = 64;
     let mut owner = SceneOwner::new();
-    let surface = SurfaceKey {
-        size: (SIDE, SIDE),
-        generation: SurfaceGeneration::ZERO,
-    };
+    let surface = SurfaceKey::new((SIDE, SIDE), SurfaceGeneration::ZERO);
 
     let (left_tile, right_tile) = {
         let mut writer = owner.writer();

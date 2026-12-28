@@ -674,7 +674,7 @@ fn compare_aligned_lines(left: &TextPainter, aligned: &TextPainter, factor: f64)
             line.start_index
         );
         let boxes = aligned.boxes_for_selection(line.start_index, line.end_excluding_whitespace);
-        assert!(!boxes.is_empty());
+        assert_ne!(boxes, Vec::new());
         assert!((boxes[0].rect.left() - actual.dx).abs() < EPS);
         for (glyph, old) in runs[index].glyphs().iter().zip(left_runs[index].glyphs()) {
             let delta = f64::from(glyph.x - old.x) + offset.dx - left_offset.dx;
@@ -752,7 +752,7 @@ fn native_rtl_alignment(align: TextAlign, factor: f64) {
         }
         let original = left.boxes_for_selection(line.start_index, line.end_excluding_whitespace);
         let placed = aligned.boxes_for_selection(line.start_index, line.end_excluding_whitespace);
-        assert!(!original.is_empty());
+        assert_ne!(original, Vec::new());
         assert_eq!(placed.len(), original.len());
         for (a, b) in placed.iter().zip(&original) {
             assert!((a.rect.left() - b.rect.left() - shift).abs() < EPS);

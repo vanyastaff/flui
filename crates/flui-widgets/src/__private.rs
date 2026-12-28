@@ -12,7 +12,8 @@
 //! option, the impl macro for generic multi-child render views, the state
 //! every text form field shares whichever input it draws, the flight seat
 //! a widget leaves behind while a copy of it flies in an overlay, the one
-//! element a catalog control mounts for its behaviours (`node`), and the view
+//! element a catalog control mounts for its behaviours (`node`), the focus of a
+//! shell's kept tabs (`slot_focus`), and the view
 //! an application shell hands its theme's background to the window with
 //! (`WindowBackground`).
 
@@ -25,6 +26,8 @@ pub use crate::interaction::focus::{enclosing_focus_parent, install_rect_provide
 // `InteractiveNode`, the one element a catalog control mounts for its
 // behaviours (ADR-0322 §1).
 pub use crate::interaction::node;
+// The focus of a shell's kept tabs.
+pub use crate::interaction::slot_focus;
 pub use crate::navigator::flight_seat::{FlightSeat, SeatClaim, SeatHold};
 pub use crate::paint::repaint_boundary::SaltingChildKey;
 // The theme's background an application shell hands its window (ADR-0469 §1).

@@ -1,17 +1,16 @@
 //! A capability a package declares, provides and acquires against the SDK
 //! alone (ADR-0152 §4): its marker, its plugin and a widget that acquires it
-//! in `init_state`. The headless host stands in for the application that
+//! in `init_state`. The tester stands in for the application that
 //! registers the plugin.
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
 
 use flui_sdk::platform::capability::{Capability, CapabilityRegistrar, Plugin, ProviderContext};
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{LifecycleContext, LifecycleContextExt};
 use flui_sdk::widgets::SizedBox;
-use flui_testing::host::{HeadlessHost, HeadlessWindow};
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 
 /// The package's capability: the battery level, as a percentage.
 enum Battery {}
@@ -71,15 +70,17 @@ impl ViewState<Gauge> for GaugeState {
     }
 }
 
+fn window() -> TestWindow {
+    TestWindow::new(WindowSpec::new(10, 10))
+}
+
 #[test]
 fn a_package_declares_registers_and_acquires_its_own_capability() {
-    let mut host = HeadlessHost::with_plugin(HeadlessWindow::new(10, 10), &BatteryPlugin);
     let level = Rc::new(Cell::new(None));
-    host.attach(&Gauge {
+    let gauge = Gauge {
         level: Rc::clone(&level),
-    })
-    .expect("root attaches");
-    let _ = host.pump(Duration::ZERO);
+    };
+    Tester::mount_in(gauge, window().plugin(BatteryPlugin)).finish();
     assert_eq!(level.get(), Some(80));
 }
 
@@ -243,13 +244,11 @@ impl Plugin for PickerPlugin {
 fn a_package_provides_activity_results_against_the_sdk_alone() {
     assert_eq!(picker::PICK.as_str(), "pick");
     assert!(picker::bad_key().is_some());
-    let mut host = HeadlessHost::with_plugin(HeadlessWindow::new(10, 10), &PickerPlugin);
     let acquired = PickerAcquired::default();
-    host.attach(&PickerView {
+    let view = PickerView {
         acquired: Rc::clone(&acquired),
-    })
-    .expect("root attaches");
-    let _ = host.pump(Duration::ZERO);
+    };
+    Tester::mount_in(view, window().plugin(PickerPlugin)).finish();
     let refusal = acquired
         .borrow_mut()
         .take()

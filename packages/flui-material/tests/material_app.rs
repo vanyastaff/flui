@@ -333,17 +333,13 @@ pub fn a_material_app_holds_its_themes_by_reference() {
 pub fn the_window_clears_to_the_theme_surface() {
     use flui_layer::SceneBackground;
     use flui_sdk::painting::styling::OpaqueColor;
-    use flui_testing::host::{HeadlessHost, HeadlessWindow};
 
     let cleared_to = |theme: ThemeData| {
         let app = MaterialApp::new(SizedBox::shrink()).theme(theme);
-        let mut host = HeadlessHost::new(HeadlessWindow::new(64, 64));
-        host.attach(&app).expect("a fresh window");
-        let _ = host.pump(Duration::from_millis(16));
-        host.sink()
-            .version()
-            .expect("the first frame published a version")
-            .background()
+        let mut t = Tester::mount(app);
+        let background = t.frame().background();
+        t.finish();
+        background.expect("the mount submits a frame")
     };
 
     let dark = ThemeData::dark();

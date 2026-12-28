@@ -930,9 +930,8 @@ impl DrawBatcher {
         );
     }
 
-    /// Record a filled or stroked path: one in a colour or a gradient as tiles
-    /// of its contour or its outline, any other from the per-frame tessellation
-    /// cache.
+    /// Record a filled or stroked path as tiles of its contour or its outline, whatever shades
+    /// it, and one the tiles do not draw from the per-frame tessellation cache.
     ///
     /// # Branch ordering (must be preserved for byte-identical output)
     ///
@@ -941,10 +940,13 @@ impl DrawBatcher {
     ///    key for, whose paint does not share its edges, is an instance of
     ///    its tiles (`draw_as_tiles`, ADR-0512, ADR-0520). What the tiles
     ///    refuse goes on.
-    /// 3. **Cache hit**: reconstruct `Vertex`s from UNTRANSFORMED cached
+    /// 3. An anti-aliased path in an image or a program, whose paint does not share its edges, is
+    ///    a fill over its tiles in every mode (`shade_tiles`, ADR-0555). What the tiles refuse
+    ///    goes on.
+    /// 4. **Cache hit**: reconstruct `Vertex`s from UNTRANSFORMED cached
     ///    positions with the *current* `paint.color`, then submit. A dashed
     ///    stroke is cached under its pattern.
-    /// 4. **Cache miss**: refuse a path the tessellator cannot take
+    /// 5. **Cache miss**: refuse a path the tessellator cannot take
     ///    ([`tessellate_outline`]), tessellate the fill, stroke or dashed
     ///    stroke, store its untransformed positions, then submit.
     pub(crate) fn draw_path(
@@ -1018,6 +1020,12 @@ impl DrawBatcher {
             && let Some(key) = PipelineKey::for_tiles(paint.blend_mode, target.blends)
             && self.draw_as_tiles(target, state, path, paint, ink, key)
         {
+            return;
+        }
+
+        // So is one in an image or a program, whose shader reads the tiles (ADR-0555): under any
+        // blend mode, since what cannot fold a coverage keeps it beside the colour.
+        if paint.anti_alias && !paint.shares_edges && self.shade_tiles(target, state, path, paint) {
             return;
         }
 
@@ -1241,13 +1249,13 @@ impl DrawBatcher {
         true
     }
 
-    /// Record a path whose paint carries a gradient shader.
+    /// Record the triangles of a path whose paint carries a shader and that no tiles draw.
     ///
-    /// The tessellated outline — fill, stroke or dashed stroke, in local
-    /// space — is the coverage; the gradient pipeline evaluates the shader
-    /// where it lands, under the current transform, clip and blend mode,
-    /// exactly as it does for a rounded box. The outline draws in a four-sample
-    /// pass, like the solid tessellated route (ADR-0454 §2).
+    /// The tessellated outline (a fill, a stroke or a dashed stroke, in local space) is the
+    /// coverage; the shader is evaluated where it lands, under the current transform, clip and
+    /// blend mode, as it is for a rounded box. In a gradient the outline draws in a four-sample
+    /// pass, like the solid tessellated route (ADR-0454 §2); in an image or a program at one
+    /// sample, in whole pixels (ADR-0555 §1).
     ///
     /// Outlines share the solid route's path cache: an entry is local
     /// geometry, independent of how it is painted.
@@ -1277,7 +1285,7 @@ impl DrawBatcher {
             .insert(&key, &self.scratch_positions, indices);
     }
 
-    /// Paint local-space triangles with `paint`'s gradient shader; the
+    /// Paint local-space triangles with the shader of `paint`; the
     /// triangles are the coverage.
     fn draw_shaded_mesh(
         target: &mut RecordTarget<'_>,

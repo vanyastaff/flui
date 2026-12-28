@@ -322,6 +322,7 @@ impl BoxShape {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct FittedSizes {
     /// The size of the part of the input to show on the output.
     pub source: Size<f64>,

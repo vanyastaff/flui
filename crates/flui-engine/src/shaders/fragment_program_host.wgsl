@@ -1,7 +1,7 @@
 // Host wrapper for validated custom `FragmentProgram` shaders (ADR-0467).
 // Prepended with `include/clip.wgsl` and what it reads, `include/coverage.wgsl`,
-// `cubic.wgsl`, `include/tiled_image.wgsl`, `fragment_program_shape.wgsl` or
-// `fragment_program_vertices.wgsl`, followed by user
+// `cubic.wgsl`, `include/tiled_image.wgsl`, and `fragment_program_shape.wgsl`,
+// `fragment_program_tiles.wgsl` or `fragment_program_vertices.wgsl`, followed by user
 // `fn flui_fragment(frag_coord: vec2<f32>, uv: vec2<f32>) -> vec4<f32>`,
 // `include/fragment_folded.wgsl` and `include/fragment_isolated.wgsl`.
 
@@ -24,7 +24,9 @@ struct FragmentProgramSlot {
 
 struct FragmentProgramHost {
     bounds: vec4<f32>,
-    // Of a vertex mesh, how the vertex colour is combined, with `product` (`blendVertexColor`).
+    // The corners of a box. Of the tiles of a path, `[1 / units, x, y, 0]`: a point of tile space
+    // over the tile units, from where its origin lies in the bounds. Of a vertex mesh, how the
+    // vertex colour is combined, with `product` (`blendVertexColor`).
     corner_radii: vec4<f32>,
     corner_radii_y: vec4<f32>,
     transform: vec4<f32>,
@@ -229,19 +231,10 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     user_color.a = user_color.a * flui_host.paint_meta.x;
 
     let clip_alpha = clipAlpha(in.clip_position.xy, in.world_pos, flui_host.clip);
-    var box_alpha = 1.0;
-    if (flui_host.flags.z == 0u) {
-        box_alpha = ellipticalRoundedBoxCoverage(
-            centered_pos,
-            box_derivatives,
-            flui_host.bounds.zw * 0.5,
-            flui_host.corner_radii,
-            flui_host.corner_radii_y,
-        );
-    }
+    let shape_alpha = shapeCoverage(in, centered_pos, box_derivatives);
 
     var shaded: ShadedFragment;
     shaded.color = user_color;
-    shaded.coverage = box_alpha * clip_alpha;
+    shaded.coverage = shape_alpha * clip_alpha;
     return shaded;
 }
