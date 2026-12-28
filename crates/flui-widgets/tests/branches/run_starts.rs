@@ -1,7 +1,7 @@
 //! Two runs of one variant and prefix that a page dismissed from between them
 //! left side by side, saved and opened again.
 
-use flui_widgets::{RunStart, RunStartError};
+use flui_widgets::{ParkedRunError, RunStart, RunStartError};
 
 use super::restored::{parked, stack};
 use super::*;
@@ -223,10 +223,14 @@ fn a_run_start_leaves_the_runs_outside_it_whole() {
 /// the branch that is.
 #[test]
 fn a_run_start_in_a_branch_not_opened_is_dropped() {
-    let saved = opened_with(
-        &["/shop/sale", "/library", "/library/sale", "/shop"],
-        RunStart::new(2, 2),
-    );
+    let mut restore = stack(&["/shop/sale", "/library", "/library/sale", "/shop"]);
+    restore.start_run(RunStart::new(2, 2)).expect("it fits");
+    let sale = |place| parked(place, 2, &["/shop/sale"]);
+    // The shop is one run, from the bottom entry up.
+    let refused = ParkedRunError::NoBranchedRun { at: 3, depth: 2 };
+    assert_eq!(restore.park(sale(3)), Err(refused));
+    restore.park(sale(0)).expect("the shop's bottom entry");
+    let saved = App::restoring(restore).saved();
     assert_eq!(saved.stack(), [at("/shop")]);
     assert_eq!(saved.run_starts(), []);
 }

@@ -4211,7 +4211,8 @@ starts too, so two such runs may show two branches.
 `two_runs_side_by_side_restore_as_two`,
 `two_runs_side_by_side_in_a_parked_run_restore_as_two`,
 `a_stack_saved_without_run_starts_opens_as_one_run`,
-`a_run_start_is_refused_by_kind` and
+`a_run_start_is_refused_by_kind`,
+`a_run_start_in_a_branch_not_opened_is_dropped` and
 `a_run_starts_with_the_first_entry_the_router_opens`
 (`tests/branches/run_starts.rs`).
 

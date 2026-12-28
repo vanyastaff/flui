@@ -1009,7 +1009,8 @@ pub enum PopOutcome { Popped, Refused }
   `a_restored_parked_run_is_cut_before_a_page_of_it_is_built`. Run starts:
   `two_runs_side_by_side_restore_as_two`, `two_runs_side_by_side_in_a_parked_run_restore_as_two`,
   `a_stack_saved_without_run_starts_opens_as_one_run`, `a_run_start_is_refused_by_kind`,
-  `a_run_start_leaves_the_runs_outside_it_whole`, `the_lower_run_ends_where_the_upper_starts` and
+  `a_run_start_leaves_the_runs_outside_it_whole`, `a_run_start_in_a_branch_not_opened_is_dropped`,
+  `the_lower_run_ends_where_the_upper_starts` and
   `a_run_starts_with_the_first_entry_the_router_opens`.
 - §5, `crates/flui-widgets/tests/router_guard.rs` and its module `recheck`: `a_guard_redirect_keeps_the_edits_kind`,
   `a_refused_push_leaves_the_stack_and_answers_refused`, `a_deep_link_is_guarded_entry_by_entry`,

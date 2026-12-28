@@ -102,7 +102,7 @@ pub(super) fn opening_of_one_branch<R: Routable>(
     stack: Vec<OpeningRoute<R>>,
 ) -> Vec<OpeningRoute<R>> {
     let mut stack = RetiredValues(stack);
-    let mut starts = stack.0.iter().map(|opening| opening.starts).collect();
+    let mut starts: Vec<_> = stack.0.iter().map(|opening| opening.starts).collect();
     let hidden = hidden_in::<R, _>(&stack.0, &mut starts);
     for (opening, starts) in stack.0.iter_mut().zip(starts) {
         opening.starts = starts;
@@ -128,8 +128,8 @@ fn without<T>(mut stack: RetiredValues<T>, hidden: Vec<bool>) -> Vec<T> {
 /// Which entries of `stack` [`of_one_branch`] takes out. Empty when no entry is
 /// of a branched variant.
 ///
-/// `starts` holds the depth at which each entry starts a run of its own, and is
-/// read as all `None` when it is shorter. The start of a hidden entry moves to
+/// `starts` holds the depth at which each entry starts a run of its own;
+/// a missing place reads as `None`. The start of a hidden entry moves to
 /// the entry shown above it when that one is in the run it starts: it is the
 /// bottom of what is left of the run.
 fn hidden_in<R: Routable, T: Borrow<R>>(stack: &[T], starts: &mut Vec<Option<usize>>) -> Vec<bool> {
