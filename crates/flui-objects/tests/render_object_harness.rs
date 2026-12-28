@@ -5403,9 +5403,13 @@ fn harness_container_states_the_track_of_its_colour() {
         ColorTrack::new([way(from, 0.0), way(0.0, 0.0), way(0.0, 0.0), way(1.0, 1.0)])
     };
     let mut run = RenderTester::mount(
-        box_node(RenderContainer::new().with_color(Color::BLACK))
-            .label("container")
-            .child(box_node(RenderColoredBox::red(40.0, 30.0)).label("child")),
+        box_node(RenderFlex::row()).child(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(
+                box_node(RenderContainer::new().with_color(Color::BLACK))
+                    .label("container")
+                    .child(box_node(RenderColoredBox::red(40.0, 30.0)).label("child")),
+            ),
+        ),
     )
     .with_constraints(loose(200.0))
     .run_frame();
@@ -5432,10 +5436,11 @@ fn harness_container_states_the_track_of_its_colour() {
     assert_eq!(tints(&run), [dims(0.5)]);
 
     let half = start.saturating_add(whole / 2);
-    assert_eq!(run.owner_mut().settle_tracks(half), 1);
-    run.pump();
-    assert_eq!(tints(&run), [dims(0.5)], "on its way");
-    let _ = run.owner_mut().settle_tracks(start.saturating_add(whole));
+    assert_eq!(run.owner_mut().settle_tracks(half), 0, "on its way");
+    assert_eq!(
+        run.owner_mut().settle_tracks(start.saturating_add(whole)),
+        1
+    );
     run.pump();
     assert_eq!(tints(&run), [], "the colour alone");
     assert_eq!(

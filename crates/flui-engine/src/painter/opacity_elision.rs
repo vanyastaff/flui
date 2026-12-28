@@ -664,8 +664,8 @@ mod tests {
             }
         }
 
-        // A draw straddling the scroll clip boundary cannot splice without
-        // dropping the clip edge, so it keeps its offscreen layer.
+        // The clip stands on whole pixels, so its scissor cuts a draw across its edge as it cuts the
+        // layer.
         let mut straddling = Canvas::new();
         straddling.draw_rect(
             Rect::from_xywh(60.0, 48.0, 120.0, 40.0),
@@ -677,15 +677,14 @@ mod tests {
             opacity_id,
             Layer::from(PictureLayer::new(straddling.finish())),
         );
-        let (_, items, (declared, _)) = lower_scene_in_4k(&Scene::new(tree), None);
-        assert_eq!(
-            items
-                .iter()
-                .filter(|item| matches!(item, DrawItem::OpacityLayer(_)))
-                .count(),
-            1
-        );
-        assert!(declared > 0);
+        let (_painter, items, (declared, _)) = lower_scene_in_4k(&Scene::new(tree), None);
+        let [DrawItem::Segment(segment)] = &items[..] else {
+            panic!("one segment and no layer: {} items", items.len());
+        };
+        assert_eq!(declared, 0);
+        for region in &segment.rect_scissors {
+            assert_eq!(region.scissor.map(|cut| cut.bounds()), Some(scroll_rect));
+        }
     }
 
     /// A layer in a rounded clip is drawn without a target where the clip holds its draw, and

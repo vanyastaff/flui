@@ -10,8 +10,9 @@
 - **`flui-widgets`**: `AnimatedContainer` states a spring, a cubic curve (the default) or a linear one of its `color` as a motion
   track: a refresh redraws the background with no frame of the tree and no paint. The colour starts with the build, not with the
   frame after it.
-- **`flui-engine`**: a colour filter that gives its content one colour, and an opacity group in a partial frame whose content the
-  repainted part cuts, draw boxes and letters with no offscreen target.
+- **`flui-engine`**: a colour filter that gives its content one colour, and an opacity group whose content a clip on whole pixels,
+  the repainted part of a partial frame or the edge of the window cuts, draw boxes and letters with no offscreen target.
+- **`flui-animation`**: `MotionUpdate::snap_to` stages an exact value beside the runs of other values.
 
 ### Fixed
 

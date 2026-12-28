@@ -1,4 +1,4 @@
-//! `ColorFilterLayer` — recolours its subtree with a [`ColorFilter`], or with a colour that moves.
+//! `ColorFilterLayer`: recolours its subtree with a [`ColorFilter`], or with a colour that moves.
 
 use std::sync::Arc;
 
