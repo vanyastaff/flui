@@ -419,12 +419,7 @@ pub(crate) fn a_fade_and_a_clipped_slide_damage_what_they_show() {
 
     let still = linear(1.0, 1.0);
     let lightening = scene(|content, version| {
-        let light = ColorTrack::new([
-            linear(0.2, 0.8),
-            still.clone(),
-            still.clone(),
-            still.clone(),
-        ]);
+        let light = ColorTrack::new([linear(0.2, 0.8), still, still, still]);
         content.push_effect(
             Effect::from(ColorFilterLayer::tint(light)),
             RenderId::new(1),

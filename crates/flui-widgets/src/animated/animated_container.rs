@@ -187,7 +187,7 @@ enum StagedColor<'owners> {
     Run(StagedRun<'owners, Color>),
     Owner {
         slot: &'owners mut Option<MovingColor>,
-        next: Option<MovingColor>,
+        target: Option<Color>,
     },
 }
 
@@ -427,18 +427,7 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                         .stage(update, target, &new_view.motion)?
                         .map(StagedColor::Run),
                     // An appearing colour has no value to come from.
-                    (slot, target) => Some(StagedColor::Owner {
-                        slot,
-                        next: target.map(|color| {
-                            MovingColor::at(
-                                color,
-                                &new_view.motion,
-                                self.clock.clone(),
-                                self.vsync.clone(),
-                                &self.notifications,
-                            )
-                        }),
-                    }),
+                    (slot, target) => Some(StagedColor::Owner { slot, target }),
                 });
                 Ok(())
             },
@@ -446,7 +435,16 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                 self.transform.retarget(new_view.transform, restart_at);
                 match color.take() {
                     Some(StagedColor::Run(run)) => run.commit(),
-                    Some(StagedColor::Owner { slot, next }) => {
+                    Some(StagedColor::Owner { slot, target }) => {
+                        let next = target.map(|color| {
+                            MovingColor::at(
+                                color,
+                                &new_view.motion,
+                                self.clock.clone(),
+                                self.vsync.clone(),
+                                &self.notifications,
+                            )
+                        });
                         if let Some(mut gone) = std::mem::replace(slot, next) {
                             gone.motion.dispose();
                         }
