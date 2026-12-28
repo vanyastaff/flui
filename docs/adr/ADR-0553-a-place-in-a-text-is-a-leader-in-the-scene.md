@@ -3,7 +3,7 @@
 - **Status:** Proposed (2026-12-28)
 - **Date:** 2026-12-28
 - **Related:** [ADR-0276](ADR-0276-a-follower-takes-its-leaders-full-transform-and-may-hide-with-its-clips.md)
-  (how a follower takes its leader's transform and clips, which §4 uses as it is),
+  (how a follower takes its leader's transform and clips, which §4 extends by the part of the leader),
   [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) §3 (the
   retained scene that resolves both),
   [ADR-0490](ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md)
@@ -13,7 +13,9 @@
   [ADR-0214](ADR-0214-selection-area-text-runs.md) (what assistive technology
   reads, which §7 leaves),
   [ADR-0452](ADR-0452-a-paragraph-lays-out-the-boxes-its-spans-embed-and-an-editing-value-holds-its-placeholders.md)
-  (a widget in the flow of a text, for content that takes room there)
+  (a widget in the flow of a text, for content that takes room there),
+  [ADR-0439](ADR-0439-a-motion-track-is-a-pure-function-of-time-in-the-scene-that-the-raster-side-samples-on-a-cadence-and-the-hit-test-reads-at-the-events-time.md) (motion the raster side samples, which a leader is read without),
+  [ADR-0536](ADR-0536-a-popup-is-a-subtree-of-its-window-drawn-on-a-surface-past-its-edge.md) (popups, which menus on a word are)
 
 ## Context and problem statement
 
@@ -60,10 +62,13 @@ Chosen option: 1, because the scene already resolves a leader's transform and cl
 a watch only of the leaders a frame moved, and already carries the selection handles.
 
 §1 **The anchor.** `flui_widgets::TextAnchor` names one place in one text. It is minted in
-`create_state` and cloned into the text and into whatever follows it; it wraps a `LayerLink` and
-does not expose it. It borrows nothing from a render object, so a text that is unmounted, replaced
-or moved under another parent leaves an anchor with no geometry until a text publishes it again.
-One anchor on two texts at once is the error two leaders on one link already are.
+`create_state` and cloned into the text and into whatever follows it. It is a slot, not a link:
+each mounted text mints a `LayerLink` of its own and puts it in the slot when it mounts, and takes
+it out when it unmounts if the slot still holds it. Followers and observers go to the link the slot
+holds, and are told when it changes. So two texts that hold one anchor, as the two sides of a
+cross-fade do, never publish under one link: the text mounted last is the one followed, and the
+other's leader stands unread. An anchor given twice to one text marks the later place. An anchor no
+text holds has no geometry.
 
 §2 **What it marks.** `Text`, `EditableText` and `TextField` take
 `.anchor(&TextAnchor, AnchoredText)`, any number of times:
@@ -79,26 +84,52 @@ pub enum AnchoredText {
 ```
 
 An end inside a grapheme moves to its start, as a selection's end does, and one past the text is
-clamped. An empty range publishes nothing: a caret is asked for by name. The anchor does not follow
-an edit: the owner of the value knows which edit it made and passes the new range with the new text
-in the same build, so the two never disagree for a frame.
+clamped. An empty range publishes nothing: a caret is asked for by name.
 
-§3 **One box and its fragments.** The leader's rectangle is the smallest one, in the text's own
-space, over every box of the range. A range on several lines, or one that mixed directions split,
-has several boxes, and the rectangle covers glyphs that are not in the range. So the leader also
-carries the boxes: `LeaderLayer` gains `fragments: Option<Arc<[Rect<f64>]>>`, one per stretch of one
-direction on one line, in visual order line by line, relative to the leader. `None` is a range of
-one box. A follower aligns within the rectangle or within the first or the last fragment, chosen by
-`FollowerLayer`'s new `LeaderPart { Whole, First, Last }`: the marker at the end of a wrapped
-sentence stands after its last word, not at the right edge of its widest line.
+The bytes are those of the text the application holds. For a field that is the controller's
+committed value: what an input method composes and what an obscured field shows instead are not in
+it, so the field maps the offsets through both where it maps its own caret. The anchor does not
+follow an edit. The owner of the value passes the new range with the new text; until it does, the
+old range stands, clamped.
 
-§4 **Following.** `Anchored::new(&TextAnchor, child)` is the public widget over
-`RenderFollowerLayer`, for content in an `Overlay`: `.part(…)`, `.leader_point(Alignment)`,
-`.child_point(Alignment)`, `.offset(…)`, and `.escapes_clips()`. It takes ADR-0276's rules as they
-are. The child turns and scales with the text. By default it is hidden, and takes no pointer, while
-the clips on the text's chain hide the point it hangs from, and it is hidden while the anchor has
-no geometry. It moves at composite time: a scroll, a new alignment and an animation above the text
-rebuild nothing.
+§3 **One box, its two ends and its fragments.** The leader's rectangle is the smallest one over
+every box of the range. A range on several lines, or one that mixed directions split, has several
+boxes, and the rectangle covers glyphs that are not in the range. So the leader carries more:
+
+```rust
+/// In the leader's own space.
+pub struct LeaderParts {
+    /// The caret before the first grapheme of the range in reading order.
+    pub start: Rect<f64>,
+    /// The caret after its last one.
+    pub end: Rect<f64>,
+    /// One box per stretch of one direction on one line, in visual order line by line.
+    pub fragments: Box<[TextFragment]>, // a rectangle and its `TextDirection`
+}
+```
+
+`LeaderLayer` holds `Option<Arc<LeaderParts>>`, `None` for every leader that is not a range. A
+follower aligns within one part, chosen by `FollowerLayer`'s new
+`#[non_exhaustive] enum LeaderPart { Whole, Start, End }`. The ends are carets and not fragments
+because the first box from the left is not where a right-to-left range starts: the marker at the end
+of a wrapped sentence stands after its last word in either direction.
+
+§4 **Following.** `TextFollower::new(&TextAnchor, child)` is the public widget over
+`RenderFollowerLayer`, for a marker in an `Overlay`: `.part(LeaderPart)`,
+`.leader_point(Alignment)`, `.child_point(Alignment)`, `.offset(…)`, and `.escapes_clips()`. The
+child turns and scales with the text. By default it is hidden, and takes no pointer, while the clips
+on the text's chain hide the point it hangs from, and it is hidden while the anchor has no geometry.
+A scroll, a new alignment and a transform above the text move it at composite time and rebuild
+nothing.
+
+This extends ADR-0276 §1 and §2, whose formulas take the leader's size: one function gives the
+anchor point of a follower for its part, and the resolution, the `Hide` test and the hand-built
+tree's oracle all call it. ADR-0276 is edited in the change that adds the part.
+
+A menu or a list that must stay on the screen is not a `TextFollower`, which has no fallback side
+and turns with the text. It is a popup (ADR-0536) opened from an event, whose placement takes the
+rectangle §5 last reported. A popup that moves while it is open, as its word moves, is not part of
+this record.
 
 §5 **Reading.** `TextAnchorObserver::new(&TextAnchor, callback, child)` reports
 `Option<TextAnchorGeometry>`:
@@ -106,32 +137,44 @@ rebuild nothing.
 ```rust
 #[non_exhaustive]
 pub struct TextAnchorGeometry {
-    /// The rectangle over the whole range, in the text's own space.
+    /// The rectangle over the whole range, in the leader's own space.
     pub bounds: Rect<f64>,
-    /// The boxes of the range, in the same space; one where the range is one box.
-    pub fragments: Arc<[Rect<f64>]>,
-    /// The map from that space into the window.
-    pub to_window: Matrix4,
+    /// Its ends and its boxes, in the same space.
+    pub parts: Arc<LeaderParts>,
+    /// The map from that space into the window; `None` where a transform or a clip above
+    /// the text gives it no place there, as a perspective behind the eye does.
+    pub to_window: Option<Matrix4>,
     /// What the clips above the text leave of the window.
     pub clip: Rect<f64>,
 }
 ```
 
-It is a `LeaderWatch` with `GeometryObserver`'s delivery. The callback runs from the post-frame
-lane with no borrow held, once when the anchor first stands and then after each frame that changed
-the value by more than rounding. It may write signals, and what it changes is built in the next
-frame. A callback whose write leaves the text where it is hears nothing more, and no frame is
-asked for. One that moves its own text each time it hears of a move does not converge, and is
-reported as any window that never settles. `None` says that the range is not drawn: the text left
-the scene, or `max_lines` or an ellipsis cut the whole range. A range scrolled out of view keeps its
-geometry, since a paint keeps a subtree that holds a leader, and its `clip` says that nothing of it
-shows.
+It reads a `LeaderWatch`. The callback runs from the post-frame lane with no borrow held:
 
-§6 **What it costs.** The anchors live in the boxed part of `RenderParagraph` that a plain text does
-not allocate, and in `RenderEditable` they take the place of its two handle links. The boxes of a range are computed when the
-text was laid out again or the range changed, and compared with the ones held: equal boxes keep
-the `Arc`, so the leader is equal and the scene keeps its entry. A frame that repaints the text in
-another colour, or does not touch it, computes nothing and allocates nothing for its anchors.
+- once after the observer mounts, with the value that stands, though no frame moves it;
+- after each frame that changed the value by more than rounding, the parts included: a range that
+  breaks elsewhere inside the same rectangle is a change;
+- with `None` when the range is no longer drawn: the text left the scene, as a row does past its
+  list's cache, or `max_lines` or an ellipsis cut the whole range;
+- again after a rebuild that names another anchor, or a text that takes the slot: the observer
+  moves its watch to the other link.
+
+It may write signals, and what it changes is built in the next frame. A callback whose write leaves
+the text where it is hears nothing more, and no frame is asked for. One that moves its own text each
+time it hears of a move does not converge, and is reported as any window that never settles. A
+mounted text scrolled out of view keeps its geometry, since a paint keeps a subtree that holds a
+leader, and `clip` says that nothing of it shows.
+
+`LeaderGeometry` stays the `Copy` value its readers take. The watch holds the parts beside it, in
+`LeaderWatch::parts()`, and compares both.
+
+§6 **What it costs.** The anchors live in the boxed part of `RenderParagraph`, which a plain text
+does not allocate, and in `RenderEditable` they take the place of its two handle links. The parts
+are computed when the text was laid out again or the range changed, in the text's own space, before
+the field's scroll: the scroll is in the leader's offset, applied at each paint. Equal parts keep the
+`Arc`, so the leader is equal and the scene keeps its entry. A frame that repaints the text in
+another colour, scrolls the field or does not touch the text computes no box and allocates nothing
+for its anchors.
 
 §7 **The handles move onto it; input methods and accessibility stay.** `set_selection_handles` of
 both render objects is replaced by the list of anchors, in which a handle is a `Caret`, and is
@@ -146,25 +189,34 @@ hangs beside a word says what it is with `Semantics`.
 - Good, because an overlay beside a word follows a scroll, a rotation and a new line break with no
   code of the application's in the frame.
 - Good, because the framework's handles and an application's marker are one mechanism, tested once.
-- Good, because the value reported is the one drawn: it is read from the version the frame applied.
-- Bad, because a leader pins its text. A long list that anchors a word in every row paints the rows
-  outside the viewport too; an application anchors the rows it shows.
+- Good, because the value reported is read from the version the frame applied, not from a render
+  object at some phase.
+- Bad, because an animation the raster side samples (a `MotionTrack`) is read at rest, as ADR-0276's
+  followers already read it: under a text that turns by such a track the follower stands at the end
+  of the motion while the text travels, and the observer reports that end once.
+- Bad, because a leader pins its text. A list that anchors a word in every row paints the rows of
+  its cache outside the viewport too; an application anchors the rows it shows.
 - Bad, because `LeaderLayer` stops being `Copy`, and each reader of it is edited.
 - Bad, because an observer that builds something from the geometry shows it one frame late.
-  `Anchored` is there for what must not lag.
+  `TextFollower` is there for what must not lag.
 - Neutral, because highlights and underlines stay painting: they are spans' decorations or a
   painter's, not overlays.
 
 ### Confirmation
 
-| Decision | Held by |
-|----------|---------|
-| §1, a stale anchor has no geometry | a contract test: unmount, replace and reparent the text, then read the anchor |
+Each row is a test the change that builds the section brings.
+
+| Decision | What holds it |
+|----------|---------------|
+| §1, one text read | a cross-fade of two texts with one anchor: the follower stands by the later one, and no debug assertion fires; an anchor twice on one text; a text unmounted, replaced and reparented |
 | §2, clamping and graphemes | rows over an emoji sequence, an end past the text and an empty range |
-| §3, several lines and mixed directions | a wrapped range and an Arabic word in a Latin line, each fragment compared with the drawn glyphs; `LeaderPart::Last` after the last word |
-| §4, no build | `Frame::report` of a scroll and of a new alignment under an `Anchored`: no element built above the text's own |
-| §4, turned, scaled and clipped texts | rows of `flui-layer`'s `follower_resolution` for each `LeaderPart` |
-| §5, convergence | a scenario whose callback writes the place to a signal settles; one frame with no move calls nothing |
+| §2, a field's text | a range after the caret while an input method composes, and one in an obscured field, stand on their own glyphs |
+| §3, ends and fragments | a wrapped range; an Arabic range with a number; a Latin range with a Hebrew tail; each compared with the drawn glyphs |
+| §4, no build | `Frame::report` of a scroll and of a new alignment: no element above the text's own is built |
+| §4, turned, scaled and clipped texts | rows of `flui-layer`'s `follower_resolution` for each `LeaderPart`, the oracle and the `Hide` test included |
+| §5, delivery | an observer mounted after its text hears once; `None` on a cut range; another anchor; the same rectangle with other fragments |
+| §5, convergence | a scenario whose callback writes the place to a signal settles; a frame that moves nothing calls nothing |
+| §6, the field's scroll | a scroll inside a field of many lines moves the follower and computes no box |
 | §6, no allocation | a row of the warm-frame allocation tests: a colour change over an anchored range |
 | §6, size | the `size_of::<RenderParagraph>()` assertion of `paragraph.rs`, unchanged |
 | §7, one mechanism | `set_selection_handles` is gone from the tree; the widget tests of the handles of `SelectionArea` and `EditableText` pass unedited |
@@ -206,7 +258,7 @@ hangs beside a word says what it is with `Semantics`.
 
 - Flutter 3.50.4 is the counterpart. `RenderEditable` publishes the two ends of its selection as
   leaders (`flutter/flutter@3.50.4 packages/flutter/lib/src/rendering/editable.dart:2630-2658`), and
-  any other place is a query of the render object, which lays the text out again to answer
+  any other place is a query of the render object, which checks its cached layout and answers
   (`rendering/paragraph.dart:1114-1117`, `:1145-1152`). Its weak spot is that nothing tells the
   caller to ask again; [flutter/flutter#140756](https://github.com/flutter/flutter/issues/140756)
   asks for that notification. This record keeps the leaders and makes them the public form.
@@ -219,6 +271,6 @@ hangs beside a word says what it is with `Semantics`.
   heard the case for the first and the last fragment, the marker at the end of a wrapped inline, and
   left it for later
   ([csswg-drafts#8895](https://lists.w3.org/Archives/Public/public-css-archive/2024Jun/0201.html)).
-  §3 has both.
+  §3 has both ends.
 - To revisit: an application that anchors hundreds of ranges in one text. Each is a scene entry and
   a watch, and a list of ranges under one leader would then be measured against it.
