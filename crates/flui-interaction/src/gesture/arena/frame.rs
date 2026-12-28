@@ -64,11 +64,19 @@ impl GestureArena {
     /// all of them ran. A recognizer that joins while they settle is settled
     /// in the same pass.
     pub(crate) fn end_pointer_frame(&self) -> FirstPanic {
+        struct ResetDepth<'a>(&'a Cell<usize>);
+        impl Drop for ResetDepth<'_> {
+            fn drop(&mut self) {
+                self.0.set(0);
+            }
+        }
+
         let frames = &self.shared.frames;
         if frames.depth.get() > 1 {
             frames.depth.set(frames.depth.get() - 1);
             return FirstPanic::new();
         }
+        let _reset = ResetDepth(&frames.depth);
         let mut first = FirstPanic::new();
         loop {
             let batch = std::mem::take(&mut *frames.joined.borrow_mut());
@@ -81,9 +89,10 @@ impl GestureArena {
                 };
                 let settled = caught(|| member.pointer_frame_end());
                 keep_first(&mut first, settled, "pointer frame end");
+                let retired = caught(|| drop(member));
+                keep_first(&mut first, retired, "pointer frame end retirement");
             }
         }
-        frames.depth.set(0);
         first
     }
 }

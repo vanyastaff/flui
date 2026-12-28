@@ -25,7 +25,7 @@ use flui_painting::paint::{
     BlendMode, Clip, ColorFilter, FilterLength, FilterQuality, ImageFilter, Shader, TextureId,
 };
 use flui_painting::styling::{BoxDecoration, Color};
-use flui_painting::typography::{TextSpan, TextStyle};
+use flui_painting::typography::{PlaceholderAlignment, PlaceholderSpan, TextSpan, TextStyle};
 use flui_painting::{Alignment, BoxFit, ImagePlacement, PaintRecord, PaintValue};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
 use flui_rendering::delegates::SliverGridDelegateWithFixedCrossAxisCount;
@@ -150,10 +150,11 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(RenderScene3dView::new(super::cube_scene()))
     }),
     ("RenderParagraph", || {
-        box_node(RenderParagraph::new(
-            TextSpan::new("a paragraph of text"),
-            TextDirection::Ltr,
-        ))
+        let text = TextSpan::new("a paragraph of text with ")
+            .with_child(PlaceholderSpan::measured(PlaceholderAlignment::Baseline))
+            .with_child(TextSpan::new(" in it"));
+        box_node(RenderParagraph::new(text, TextDirection::Ltr))
+            .child(box_node(RenderColoredBox::red(20.0, 10.0)))
     }),
     ("RenderIcon", || {
         box_node(RenderIcon::new(20.0, Some('A'), TextStyle::default()))

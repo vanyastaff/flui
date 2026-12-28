@@ -91,9 +91,9 @@ const FOUR_SAMPLES: (Samples, StrokeDepth) = (Samples::Four, StrokeDepth::Absent
 
 impl DeferredPipeline {
     /// What a plain first frame draws with, the cheapest to compile first: rectangles, rounded
-    /// boxes, text and circles without a clip, the same under one, an icon, then what takes a
+    /// boxes, circles among them, and text without a clip, the same under one, an icon, then what takes a
     /// driver a quarter of a second.
-    pub(crate) const LIKELY: [Self; 23] = {
+    pub(crate) const LIKELY: [Self; 20] = {
         use EarlyZPipeline as Z;
         use RunPipeline as R;
 
@@ -109,13 +109,10 @@ impl DeferredPipeline {
             Self::EarlyZ(Z::Glyph),
             run(R::RectUnclipped),
             run(R::GlyphUnclipped),
-            Self::EarlyZ(Z::Circle),
-            run(R::CircleUnclipped),
             Self::EarlyZ(Z::GlyphClipped),
             run(R::Glyph),
             run(R::Rect),
             Self::EarlyZ(Z::RoundedRectClipped),
-            run(R::Circle),
             Self::Shape(
                 ShapeGeometry::Tiles,
                 PipelineKey::alpha_blend(),
@@ -675,8 +672,8 @@ mod tests {
     /// (ADR-0527 §2, ADR-0466, ADR-0481 §4). A two-source device has fewer, the modes of a
     /// source factor sharing one. Its only one more is the shape's four-sample `SingleCoverage`
     /// pipeline of `Clear` and `Src`, which a device with one source isolates.
-    const UNLIKELY_ENTRIES: usize = 447;
-    const UNLIKELY_PIPELINES: u32 = 465;
+    const UNLIKELY_ENTRIES: usize = 443;
+    const UNLIKELY_PIPELINES: u32 = 461;
 
     /// Every entry names a pipeline no other entry names, and the likeliest to be drawn come
     /// first: a frame that draws a path opens a four-sample pass (ADR-0454 §1), every partial
@@ -822,7 +819,7 @@ mod tests {
     }
 
     /// The shaders [`DeferredPipeline::LIKELY`] draws with.
-    const LIKELY_SHADERS: usize = 22;
+    const LIKELY_SHADERS: usize = 19;
 
     /// The likely pipelines are drawn with a shader each but for the unclipped shadow's, which
     /// serves its early-Z twin, and the shape's, which serves both of its blends, as its

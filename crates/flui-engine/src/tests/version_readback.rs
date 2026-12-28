@@ -2146,8 +2146,8 @@ fn rows_of_background_and_label_draw_each_kind_once() {
     );
 }
 
-/// Rows of a background, a dot and a label under a rounded clip draw rect,
-/// circle, glyph, rect, and so on through the clipped pipelines, for each
+/// Rows of a background, a dot with elliptical corners and a label under a rounded clip draw rect,
+/// elliptical rect, glyph, rect, and so on through the ordered pass, for each
 /// background lies over the row before it. Each clipped rect after a glyph run
 /// binds the empty group 1 of its layout (`PipelineSet::shape_group_one`): with
 /// no group there, wgpu-core does not rebind the clip table after the glyph
@@ -2169,9 +2169,12 @@ fn a_clipped_rect_after_a_label_binds_its_own_group_one() {
                     Rect::from_xywh(4.0, top, 112.0, 32.0),
                     &Paint::fill(Color::rgba(230, 230, 240, 200)),
                 );
-                canvas.draw_circle(
-                    flui_foundation::geometry::Point::new(122.0, top + 16.0),
-                    6.0,
+                canvas.draw_rrect(
+                    flui_foundation::geometry::RRect::from_rect_xy(
+                        Rect::from_xywh(112.0, top + 10.0, 12.0, 12.0),
+                        6.0,
+                        3.0,
+                    ),
                     &Paint::fill(Color::rgba(40, 120, 200, 200)),
                 );
                 paint_text(canvas, "Row", Offset::new(-4.0, top + 6.0));
@@ -2185,9 +2188,9 @@ fn a_clipped_rect_after_a_label_binds_its_own_group_one() {
         DamageRegion::Full(flui_layer::FullReason::FirstFrame),
     );
     capture.render_scene(&scene).expect("the rows render");
-    // Each rect binds the empty group 1 and the circle after it, which finds
+    // Each rect binds the empty group 1 and the dot after it, which finds
     // it bound, binds no group: without that group the frame binds three
-    // groups fewer (10), and binding it for each circle too binds three more.
+    // groups fewer (10), and binding it for each dot too binds three more.
     // The rounded clip is each draw's slot: no mask, no pass and no texture of its own. The
     // texture is the glyph page's.
     let gpu = capture.counters().gpu;

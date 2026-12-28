@@ -96,7 +96,7 @@ impl Tokens {
     }
 
     /// Whether the window holds a token to come forward with.
-    #[cfg(wayland_host)]
+    #[cfg(any(test, wayland_host))]
     pub(crate) fn are_held(&self) -> bool {
         !self.held.is_empty()
     }

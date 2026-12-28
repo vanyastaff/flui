@@ -750,7 +750,7 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     fn describe_semantics_configuration(&self, _config: &mut SemanticsConfiguration) {}
 
     /// Describes independently keyed accessible regions in committed local
-    /// geometry, before and after this object's actual children. Normal ancestor
+    /// geometry, before this object's actual children, among them and after them. Normal ancestor
     /// clipping, action blocking and merge/exclude policies apply to each region.
     fn semantics_regions(
         &self,
