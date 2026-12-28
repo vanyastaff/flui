@@ -214,9 +214,11 @@ fn a_restored_parked_run_leaves_with_its_branched_run() {
             }
         });
         let window = TestWindow::new(WindowSpec::new(200, 200));
-        let _t = Tester::mount_unobserved(router, window);
+        let t = Tester::mount_unobserved(router, window);
         let router = read.take().expect("a page was built");
-        router.parked().len()
+        let parked = router.parked().len();
+        t.finish();
+        parked
     };
     assert_eq!(open("/search/item/2"), 1);
     assert_eq!(open("/search"), 0);
