@@ -163,11 +163,10 @@ impl<R: Routable> RouterShared<R> {
             };
             let Opening { mut routes, parked } = run.opening;
             let mut entries: Vec<OpenedEntry<R>> = Vec::with_capacity(routes.0.len());
+            let mut started = StartedRuns::new();
             for OpeningRoute { route, at } in std::mem::take(&mut routes.0) {
                 let below = entries.last().map(|(_, below)| below);
-                let mut started = StartedRuns::new();
                 let runs = self.runs_for(&route, below, held, &mut started);
-                self.runs.borrow_mut().extend(started);
                 let entry = RouterEntry {
                     key: self.keys.entry(),
                     route: Rc::new(route),
@@ -179,6 +178,7 @@ impl<R: Routable> RouterShared<R> {
             let Some(branch) = entries.last().and_then(|(_, top)| top.branch_in(branched)) else {
                 continue;
             };
+            self.runs.borrow_mut().extend(started);
             self.parked.borrow_mut().push(Parked {
                 branched,
                 branch,
