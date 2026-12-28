@@ -26,7 +26,9 @@ use flui_painting::paint::{Clip, Paint};
 use flui_painting::styling::Color;
 use flui_rendering::{
     NonFinitePlacement, RenderError, RenderResult, TextContextHandle,
-    constraints::{AxisDirection, BoxConstraints, SliverGeometry},
+    constraints::{
+        AxisDirection, BoxConstraints, GrowthDirection, SliverConstraints, SliverGeometry,
+    },
     context::{
         BoxLayoutContext, PaintAnchor, PaintContext, SliverHitTestContext, SliverLayoutContext,
     },
@@ -39,7 +41,7 @@ use flui_rendering::{
         sliver_node, tree,
     },
     traits::{PaintEffects, RenderBox, RenderSliver},
-    view::ScrollPosition,
+    view::{ScrollDirection, ScrollPosition},
 };
 use flui_semantics::SemanticsConfiguration;
 
@@ -1156,6 +1158,50 @@ fn a_paint_anchor_is_measured_through_the_place_of_a_transformed_child() {
     }
 }
 
+/// What a viewport of the window's size, scrolled nowhere, hands its first sliver.
+fn over_the_window() -> SliverConstraints {
+    SliverConstraints::new(
+        AxisDirection::TopToBottom,
+        GrowthDirection::Forward,
+        ScrollDirection::Idle,
+        0.0,
+        0.0,
+        0.0,
+        WINDOW.height,
+        WINDOW.width,
+        AxisDirection::LeftToRight,
+        WINDOW.height,
+        WINDOW.height,
+        0.0,
+    )
+}
+
+/// A box that lays one sliver out over the window and reads no ratio, which a viewport does.
+#[derive(Debug)]
+struct RatioBlind;
+
+impl flui_foundation::inspect::Inspect for RatioBlind {
+    fn kind(&self) -> &'static str {
+        "RatioBlind"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderBox for RatioBlind {
+    type Arity = Variable;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
+    ) -> RenderResult<Size> {
+        ctx.layout_sliver_child(0, over_the_window())?;
+        ctx.position_child(0, Offset::ZERO);
+        Ok(ctx.constrain(WINDOW))
+    }
+}
+
 /// A sliver's layout reads the device pixel ratio, and a change of it lays the sliver out again
 /// with nothing else marked.
 ///
@@ -1181,10 +1227,7 @@ fn a_sliver_that_read_the_ratio_is_laid_out_again_when_it_changes() {
                 Ok(())
             });
             let sliver = sliver_node(Placer::new(place)).label("placer");
-            let mut rig = Rig::mount(viewport(
-                AxisDirection::TopToBottom,
-                sliver.children(tiles(tiles_in)),
-            ));
+            let mut rig = Rig::mount(box_node(RatioBlind).child(sliver.children(tiles(tiles_in))));
             let (first, answered) = read.get();
             assert_eq!(answered, if reads { 1.0 } else { 0.0 });
             rig.owner.set_device_pixel_ratio(ratio(2.5));
