@@ -1,6 +1,6 @@
 # ADR-0554: An application that runs its own loop turns an interface and draws it on its own GPU device
 
-- **Status:** Proposed (2026-12-28)
+- **Status:** Accepted (2026-12-28)
 - **Date:** 2026-12-28
 - **Related:** [ADR-0083](ADR-0083-one-frame-transaction-in-flui-runtime.md) §1 (the frame transaction
   this host calls, in a crate with no host edge),
@@ -161,8 +161,9 @@ back.
   (`SubmitVerdict::Skipped`): the interface commits nothing, and the next `turn` offers what it owes
   again. It counts toward no backoff, since the application chose it; `NotShown` would. An application
   that stops drawing for a while, a loading screen, says `ui.set_visible(false)`, and `turn` offers
-  nothing until it says otherwise. One that drops every frame without saying so is called again for
-  each.
+  nothing until it says otherwise. One that drops every frame without saying so, and turns at once on
+  the wake, has a loop that runs without a pause while there is nothing to show: the docs of `turn`
+  and `set_visible` say so, and `examples/host_loop` hides the interface while its window is covered.
 - **Every settlement wakes**, a drop too: the `next` a turn answered was computed before the frame was
   drawn or dropped, and a loop that sleeps on it would never offer the frame again. The in-flight floor
   of ADR-0305 §5 is not owed: it guards a settlement whose wake is lost, and here `Drop` cannot lose
