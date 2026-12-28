@@ -84,6 +84,17 @@ enum Reading {
     Regions,
 }
 
+/// How assistive technology reads a paragraph.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// Nothing is published for it: it says nothing and holds nothing that is read by itself.
+    Nothing,
+    /// One label.
+    Label,
+    /// Regions of its own among the nodes of its inline children.
+    Regions,
+}
+
 /// Render object that lays out and paints a styled text span.
 #[derive(Debug)]
 pub struct RenderParagraph {
