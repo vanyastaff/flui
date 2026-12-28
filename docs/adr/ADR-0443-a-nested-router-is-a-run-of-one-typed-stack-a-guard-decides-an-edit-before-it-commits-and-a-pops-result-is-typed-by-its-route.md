@@ -454,13 +454,13 @@ impl<C: Routable> Outlet<C> {
   keeps one implementer per presentation, the Back root. There is one form, so no `docs/gaps.md`
   entry is left for the old one.
 - **A browser Back is a Back.** The browser holds one entry per page of a Router (ADR-0546). A Back
-- **A browser Back is a Back.** The browser holds one entry per page of a Router (ADR-0546). A Back
   over one entry is a system Back: the descent pops (or a scope refuses), and a refusal puts the
   browser's position back. A window without a Router keeps the sentinel (ADR-0255 decision 19), and
   so does a Router's one entry while something on it takes Back: a dialog, a `PopScope`, a local
   Router (ADR-0546 §2). A browser Back over a page therefore pops a local Router's page and a run's
   innermost entry as the Back key does, and every scope consulted hears `Refused` once on a veto, on
   every host. A jump of several entries is a `go`.
+- **What a pop consults.** A pop consults the `PopScope`s of every page that would leave (the inner
   page and, at the run's last entry, the shell); one veto refuses it, and every scope consulted
   hears `Refused`. An `Outlet`'s navigator is never a Back root: it registers with the shell's page.
 
@@ -957,13 +957,13 @@ pub enum PopOutcome { Popped, Refused }
   `a_home_app_takes_back_through_its_root_navigator`,
   `a_home_navigator_moved_by_the_app_builder_stays_the_back_root`,
   `a_second_back_root_waits_until_the_first_leaves` (`crates/flui-widgets/tests/back_root.rs`).
-  That a browser Back is asked of the window, and that a refusal moves the browser forward again, is held in `flui-native`, which
-  reaches no widget: `the_browser_s_back_is_asked_of_the_window_that_handles_it` in Chrome,
+  That a browser Back is asked of the window, and that a refusal moves the browser forward again,
+  is held in `flui-native`, which reaches no widget:
+  `the_browser_s_back_is_asked_of_the_window_that_handles_it` in Chrome,
   `multi_entry_push_back_forward_and_veto_rollback` and
   `multi_entry_reconciles_single_to_multi_and_multi_to_single_and_root_sentinel` on every host. A
   Router in a live browser is owed
   ([gaps](../gaps.md#system-back-has-not-run-on-a-device-or-in-a-browser)). The deletion of
-  `register_back` is held by the compiler.
 - §4, `crates/flui-widgets/tests/branches.rs`:
   `a_branch_switch_parks_the_leaving_run_and_restores_it`,
   `a_link_into_a_parked_branch_replaces_its_run`, `a_parked_entry_keeps_its_result`,
