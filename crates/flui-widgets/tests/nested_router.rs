@@ -27,8 +27,8 @@ use flui_view::navigation::RouteParseError;
 use flui_widgets::__test_access::{LocalHistoryEntry, LocalHistoryHandle, NavigatorHandle};
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    Nested, Outlet, PageError, PageHandle, PopScope, PopupRoute, Restore, ResultType, RouterError,
-    SizedBox,
+    BlockerCause, BlockerDecision, NavigationBlocker, Nested, Outlet, PageError, PageHandle,
+    PopScope, PopupRoute, Restore, ResultType, RouterError, SizedBox,
 };
 
 use crate::navigator::local_history::HandleProbe;

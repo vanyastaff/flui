@@ -249,7 +249,7 @@ fn a_blocker_holds_an_edit_made_under_an_open_dialog() {
     assert_eq!(router.replace(AppRoute::Sent), Err(RouterError::Blocked));
     t.settle();
 
-    t.expect(&find::text("Draft"), exists());
+    assert_eq!(router.stack(), [AppRoute::Home, AppRoute::Draft]);
     t.expect(&find::text("Dialog"), exists());
     t.finish();
 }
