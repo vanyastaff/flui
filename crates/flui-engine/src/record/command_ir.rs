@@ -339,6 +339,9 @@ pub(crate) enum PathGeometry {
     /// The tiles of a fill, which work out their coverage at one sample
     /// (ADR-0512).
     Tiles,
+    /// The tiles of a path without anti-aliasing, whose pixels are whole: a frame that draws its
+    /// fills from triangles (ADR-0515) keeps these, since four samples would soften their edges.
+    HardTiles,
 }
 
 impl PathGeometry {
@@ -346,7 +349,7 @@ impl PathGeometry {
     pub(crate) const fn run(self, range: std::ops::Range<usize>) -> DrawRun {
         match self {
             Self::Mesh => DrawRun::ResidentMesh(range),
-            Self::Tiles => DrawRun::PathTiles(range),
+            Self::Tiles | Self::HardTiles => DrawRun::PathTiles(range),
         }
     }
 }

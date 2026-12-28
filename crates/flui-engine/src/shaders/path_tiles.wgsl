@@ -48,7 +48,7 @@ fn vertexStage(input: VertexInput, instance: InstanceInput) -> VertexOutput {
     fillVertex(&output, input.position, instance.color);
     output.world_pos = world;
     output.in_reach = pathCornerInReach(input.pieces);
-    output.half_box = pathHalfBox(a);
+    output.half_box = pathHalfBox(a, input.pieces);
     output.pieces = input.pieces;
 
     return output;

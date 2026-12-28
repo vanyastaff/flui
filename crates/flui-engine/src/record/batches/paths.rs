@@ -1070,13 +1070,20 @@ impl DrawBatcher {
             return;
         }
 
-        // An anti-aliased path in a colour or a gradient is drawn as tiles at one
+        // The pixels of a stroke without anti-aliasing are whole, so one thinner than a pixel would
+        // miss some: it is a hairline of a fainter colour whatever draws it (ADR-0454 §5).
+        let whole_pixels = (!paint.anti_alias).then(|| effective_stroke_paint(paint, state));
+        let paint = whole_pixels.as_deref().unwrap_or(paint);
+        // Whole pixels leave no seam between two paths that meet, so such a path is tiles where a
+        // smooth one that shares its edges is triangles.
+        let tiles_draw_it = !(paint.anti_alias && paint.shares_edges);
+
+        // A path in a colour or a gradient is drawn as tiles at one
         // sample, a stroke as the tiles of its outline (ADR-0520), unless its
         // paint asks for edges without seams (`Paint::shares_edges`), under a
         // blend mode its coverage folds into (ADR-0512). What the tiles refuse is
         // drawn from triangles below.
-        if paint.anti_alias
-            && !paint.shares_edges
+        if tiles_draw_it
             && let Some(ink) = TileInk::of(paint)
             && let Some(key) = PipelineKey::for_tiles(paint.blend_mode, target.blends)
             && self.draw_as_tiles(target, state, path, paint, ink, key)
@@ -1086,13 +1093,17 @@ impl DrawBatcher {
 
         // So is one in an image or a program, whose shader reads the tiles (ADR-0555): under any
         // blend mode, since what cannot fold a coverage keeps it beside the colour.
-        if paint.anti_alias && !paint.shares_edges && self.shade_tiles(target, state, path, paint) {
+        if tiles_draw_it && self.shade_tiles(target, state, path, paint) {
             return;
         }
 
         // A tessellated stroke thinner than a pixel draws at the hairline's
         // width with its alpha scaled, or at its true width (ADR-0454 §5).
-        let paint_cow = effective_stroke_paint(paint, state);
+        let paint_cow = if paint.anti_alias {
+            effective_stroke_paint(paint, state)
+        } else {
+            std::borrow::Cow::Borrowed(paint)
+        };
         let paint = paint_cow.as_ref();
 
         if Self::shades_with_gradient_pipeline(paint) {
@@ -1294,7 +1305,11 @@ impl DrawBatcher {
             ResidentMeshBatch {
                 slot: tiles.slot,
                 generation: tiles.generation,
-                geometry: PathGeometry::Tiles,
+                geometry: if paint.anti_alias {
+                    PathGeometry::Tiles
+                } else {
+                    PathGeometry::HardTiles
+                },
                 fill,
                 mesh_bounds: tiles.bounds,
                 pipeline_key,
