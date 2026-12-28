@@ -3,7 +3,7 @@
 use core::fmt;
 use core::num::NonZeroU64;
 
-use crate::generation::Generation;
+use crate::generation::{Generation, SlotName};
 use crate::geometry::Rect;
 use crate::id::{ElementId, RenderId, SemanticsId};
 
@@ -31,7 +31,7 @@ pub struct SceneLayer {
 /// A typed reference to a node of one of the trees.
 ///
 /// Its text form is the tree's prefix and the id's slot: `v3` (element), `r12` (render), `l7:4`
-/// (layer), `s7` (semantics). A generational id whose generation is past the first adds it
+/// (layer), `s7` (semantics). A generational id whose generation or count is past the first adds it
 /// (`r12.2`), so a reused slot never reads as the node it replaced. A layer stands behind its scene,
 /// with its entry last: `l7:4.2:3` is entry 3 of node `l7:4.2`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -39,8 +39,8 @@ pub struct SceneLayer {
 pub enum Link {
     /// An element (the widget tree).
     Element(ElementId),
-    /// A render object.
-    Render(RenderId),
+    /// A render object, by its name: its slot and count, which its owner resolves (ADR-0548 §4).
+    Render(SlotName),
     /// A layer.
     Layer(SceneLayer),
     /// A semantics node.
@@ -64,7 +64,7 @@ impl fmt::Display for Link {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (slot, generation) = match *self {
             Self::Element(id) => (u64::from(id.index()), u64::from(id.generation().as_u32())),
-            Self::Render(id) => (u64::from(id.index()), u64::from(id.generation().as_u32())),
+            Self::Render(name) => (u64::from(name.slot()), u64::from(name.count().get())),
             Self::Layer(layer) => (u64::from(layer.slot), u64::from(layer.generation.as_u32())),
             Self::Semantics(id) => (id.get() as u64, 1),
         };
@@ -112,7 +112,7 @@ impl From<ElementId> for InspectId {
 
 impl From<RenderId> for InspectId {
     fn from(id: RenderId) -> Self {
-        Self(Link::Render(id))
+        Self(Link::Render(id.name()))
     }
 }
 
@@ -139,8 +139,8 @@ impl fmt::Display for InspectId {
 pub struct Links {
     /// The element that built it.
     pub element: Option<ElementId>,
-    /// Its render object.
-    pub render: Option<RenderId>,
+    /// Its render object, by its name (ADR-0548 §4).
+    pub render: Option<SlotName>,
     /// Its layer.
     pub layer: Option<SceneLayer>,
     /// Its semantics node.

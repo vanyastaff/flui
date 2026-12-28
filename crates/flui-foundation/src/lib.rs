@@ -266,8 +266,9 @@ pub use frame_stamp::FrameStamp;
 pub use gpu_fault::GpuFault;
 pub use gpu_frame_time::GpuFrameTime;
 pub use id::{
-    DataTransferId, ElementId, GenId, Id, Identifier, LayerId, Marker, PresentationAddress,
-    PresentationId, RawId, RenderId, SemanticsId, TreeId, UiRuntimeId, ViewId, markers,
+    DataTransferId, ElementId, GenDomain, GenId, Id, Identifier, KeyForm, LayerId, Marker,
+    PlainKey, PresentationAddress, PresentationId, RawId, RenderId, SealedDomain, SealedKey,
+    SemanticsId, TreeId, UiRuntimeId, ViewId, markers,
 };
 pub use key::{AsViewKey, SaltedKey, UniqueKey, ValueKey, ViewKey};
 pub use notifier::{

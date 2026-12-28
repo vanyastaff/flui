@@ -1,9 +1,9 @@
 //! Accessible regions authored by one render object.
 
 use flui_foundation::GenId;
-use flui_foundation::Marker;
 use flui_foundation::generation::{DOMAIN_BIT, GenSlots};
 use flui_foundation::geometry::{Matrix4, Rect};
+use flui_foundation::{GenDomain, Marker, PlainKey};
 
 use crate::{AccessibilityNodeId, SemanticsConfiguration};
 
@@ -90,6 +90,9 @@ pub struct InterleavedRegion {
 enum SyntheticSemantics {}
 
 impl Marker for SyntheticSemantics {}
+impl GenDomain for SyntheticSemantics {
+    type Key = PlainKey;
+}
 
 /// An allocated identity for content with no separate render object.
 ///

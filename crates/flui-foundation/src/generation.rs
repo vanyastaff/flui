@@ -22,13 +22,99 @@
 //! mutates; a caught panic between the two steps nothing, so the released
 //! identity cannot be minted from under a partially torn-down occupant.
 //!
-//! A packed key is `(generation << 32) | slot` in 64 bits, and its top bit is
-//! reserved for a domain tag (a synthetic semantics identity sets it), so a
-//! generation is 31 bits wide: [`Generation::LAST`] is `0x7FFF_FFFF`. A raw
-//! generation read back from a wire or a trace enters through
+//! A plain packed key is `(generation << 32) | slot` in 64 bits, and its top
+//! bit is reserved for a domain tag (a synthetic semantics identity sets it),
+//! so a generation is 31 bits wide: [`Generation::LAST`] is `0x7FFF_FFFF`. A
+//! raw generation read back from a wire or a trace enters through
 //! `Generation::try_from`, which refuses the reserved bit.
+//!
+//! A sealed domain's key (ADR-0548) puts the [`ArenaSeal`] its arena leased
+//! above a [`Count`] and a 26-bit slot, and its arena keeps a
+//! [`SealedGenSlots`]: the same per-slot bookkeeping, minting from the floor
+//! its lease was taken at, so an id of another arena of the process names no
+//! slot of this one.
 
 use std::num::NonZeroU32;
+
+mod seal_pool;
+pub(crate) mod sealed;
+
+pub use seal_pool::{SPENT_FLOOR, SealLease, SealPool, SealRefused};
+pub use sealed::{
+    ArenaSeal, COUNT_BITS, Count, CountPastItsWidth, SEAL_BITS, SEALED_SLOT_BITS, SealedCount,
+    SealedGenSlots, SealedRelease, SlotName, SlotsExhausted, TaggedSealedCount,
+};
+
+/// One value per slot of an arena: the bookkeeping [`GenSlots`] and
+/// [`SealedGenSlots`] share. A slot's step is its value's `next`, and a slot
+/// whose value has none is closed at its release.
+#[derive(Debug, Clone)]
+struct SlotCounter<V> {
+    live: Vec<V>,
+}
+
+/// A slot value that steps to the next one, or answers `None` at its last.
+trait SlotStep: Copy + Eq {
+    fn step(self) -> Option<Self>;
+}
+
+impl<V> Default for SlotCounter<V> {
+    fn default() -> Self {
+        Self { live: Vec::new() }
+    }
+}
+
+impl<V: SlotStep> SlotCounter<V> {
+    const fn new() -> Self {
+        Self { live: Vec::new() }
+    }
+
+    fn push(&mut self, value: V) {
+        self.live.push(value);
+    }
+
+    #[inline]
+    fn get(&self, slot: u32) -> Option<V> {
+        self.live.get(slot as usize).copied()
+    }
+
+    fn len(&self) -> usize {
+        self.live.len()
+    }
+
+    /// The slot's value and the one its release steps to, or `None` past the
+    /// arena's end or at the last value.
+    fn peek(&self, slot: u32) -> Option<(V, V)> {
+        let at = self.get(slot)?;
+        Some((at, at.step()?))
+    }
+
+    /// The slot a peeked step commits into.
+    ///
+    /// # Panics
+    ///
+    /// When the counter carries no such slot: a peek named it, so the refusal
+    /// names a broken invariant.
+    fn slot_mut(&mut self, slot: u32) -> &mut V {
+        self.live
+            .get_mut(slot as usize)
+            .expect("BUG: commit applies a step the bookkeeping's peek minted")
+    }
+
+    /// Writes `value` into `slot`, growing the counter with `fill` up to it.
+    fn seed(&mut self, slot: u32, value: V, fill: V) {
+        if slot as usize >= self.live.len() {
+            self.live.resize(slot as usize + 1, fill);
+        }
+        self.live[slot as usize] = value;
+    }
+}
+
+impl SlotStep for Generation {
+    fn step(self) -> Option<Self> {
+        self.next()
+    }
+}
 
 /// The top bit of a packed generational key, reserved for a domain tag. No
 /// [`Generation`] reaches it, so no `GenId`, `ElementId` or `PresentationId`
@@ -137,14 +223,16 @@ pub struct Release {
 pub struct GenSlots {
     /// The live generation per slot, parallel to the arena's storage. A slot
     /// whose release closed it keeps its last generation forever.
-    live: Vec<Generation>,
+    live: SlotCounter<Generation>,
 }
 
 impl GenSlots {
     /// Bookkeeping for an arena with no slots yet.
     #[must_use]
     pub const fn new() -> Self {
-        Self { live: Vec::new() }
+        Self {
+            live: SlotCounter::new(),
+        }
     }
 
     /// A fresh slot's first generation; the arena's storage grew to hand
@@ -178,7 +266,7 @@ impl GenSlots {
     /// against it refuses the compare, and nothing that release can mint.
     #[must_use]
     pub fn generation(&self, slot: u32) -> Option<Generation> {
-        self.live.get(slot as usize).copied()
+        self.live.get(slot)
     }
 
     /// How many slots the bookkeeping carries — the diagnostic twin of the
@@ -203,12 +291,8 @@ impl GenSlots {
     /// refuses forever.
     #[must_use]
     pub fn peek(&self, slot: u32) -> Option<Release> {
-        let at = self.generation(slot)?;
-        Some(Release {
-            slot,
-            at,
-            to: at.next()?,
-        })
+        let (at, to) = self.live.peek(slot)?;
+        Some(Release { slot, at, to })
     }
 
     /// Apply the peeked step, against the slot as its peek carried it.
@@ -220,10 +304,7 @@ impl GenSlots {
     /// here names a broken invariant, and the debug compare pins the
     /// peek/commit pair.
     pub fn commit(&mut self, release: Release) {
-        let live = self
-            .live
-            .get_mut(release.slot as usize)
-            .expect("BUG: commit applies a step the bookkeeping's peek minted");
+        let live = self.live.slot_mut(release.slot);
         debug_assert_eq!(
             *live, release.at,
             "BUG: a release commits against the slot as its peek carried it"
@@ -249,9 +330,6 @@ impl GenSlots {
             NonZeroU32::new(generation).expect("BUG: a generation is named by a non-zero u32");
         let generation = Generation::try_from(generation)
             .expect("BUG: a seeded generation stays below the packed key's reserved bit");
-        if slot as usize >= self.live.len() {
-            self.live.resize(slot as usize + 1, Generation::FIRST);
-        }
-        self.live[slot as usize] = generation;
+        self.live.seed(slot, generation, Generation::FIRST);
     }
 }
