@@ -17,6 +17,7 @@ For files under `tests/` and `benches/`, and for the kits. The two headings are 
 | The platform a test runs as | `WindowSpec::platform`, `HeadlessWindow::with_platform` for a host case, or a `PlatformConvention` wrapper (ADR-0028) | the build host's platform |
 | Keep a type on its thread | `static_assertions::assert_not_impl_any!(T: Send, Sync)` beside the type, which every pull request compiles | a trybuild case: its `.stderr` prints the path to each field that is not `Send`, so a new private field turns main's full lane red |
 | Look for a failure nobody thought of | `flui_driver::Explore` ([testing](../testing.md#a-run-nobody-wrote)); what it finds is kept as the test `Found::to_test` writes | a loop over random points or keys, a seed kept for its failure |
+| Hold what two threads promise each other in whatever order they meet | `flui_foundation::testing::schedules::Schedules` over code that meets through `flui_foundation::sync` ([testing](../testing.md#the-order-threads-meet-in)); a hand-ordered case only for one named order | a thread started with a sleep or a barrier to hit a window, a hook in production code that holds one open |
 | Find the layer a test failed at | the failed step's capture, compared by `diff -r` or `FrameCapture::divergence` with one of a passing commit (`flui test --capture <filter>`); `Tester::recompute` where a retained result is in question ([testing](../testing.md#finding-the-layer-of-a-failure)) | a tree printed into the test, a bisect before the captures are compared |
 
 ## Rules a reader holds
