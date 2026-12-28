@@ -78,6 +78,12 @@ impl FramePainter {
         self.state.save();
     }
 
+    /// As [`GpuStateStack::hold_clip_links`](crate::record::state_stack::GpuStateStack::hold_clip_links),
+    /// until the matching [`Self::restore`].
+    pub(crate) const fn hold_clip_links(&mut self) {
+        self.state.hold_clip_links();
+    }
+
     /// Restore the transform, scissor, and SDF-clip state saved by the
     /// matching [`Self::save`] call.
     ///

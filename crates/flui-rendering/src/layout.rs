@@ -40,6 +40,7 @@ mod hit;
 mod hooks;
 mod mounted;
 mod through;
+mod tracked;
 mod watched;
 
 pub use anchor::SubtreeAnchor;
@@ -49,5 +50,8 @@ pub use hit::{Hit, Targets};
 pub use hooks::{Boundary, Hooks, Line, Shown};
 pub use mounted::{Mounted, Render};
 #[doc(hidden)]
-pub use watched::Watches;
+pub use tracked::{Judged, at_each_change};
+pub use tracked::{Reading, Sampled, Track, Tracked};
+#[doc(hidden)]
+pub use watched::{HoldsWatched, Marking, Watches};
 pub use watched::{Source, Watched};

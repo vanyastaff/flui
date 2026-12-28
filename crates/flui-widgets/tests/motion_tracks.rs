@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{Cubic, Curve, MotionOverride, SharedCurve, SpringDescription, curves};
-use flui_foundation::geometry::{Angle, Matrix4, Rect, Vec2};
+use flui_foundation::geometry::{Angle, Corners, EdgeInsets, Matrix4, Rect, Vec2};
 use flui_layer::{TrackTime, TransformTrack};
 use flui_objects::{
     RenderAnimatedBackdropBlur, RenderAnimatedBlur, RenderAnimatedClipRRect, RenderAnimatedOpacity,
@@ -16,6 +16,7 @@ use flui_objects::{
 use flui_painting::paint::ImageFilter;
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
+use flui_rendering::layout::Mounted;
 use flui_testing::frame::RenderGeometry;
 use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::{Tester, find};
@@ -236,12 +237,18 @@ fn sigmas(filters: &[ImageFilter]) -> Vec<f64> {
 /// How many of the three transforms, the fade and the blur carry a track now.
 fn tracks(t: &mut Tester) -> usize {
     let mut frame = t.frame();
-    let fades = frame.read_all::<RenderAnimatedOpacity, bool>(|node| node.drawn_track().is_some());
-    let blurs = frame.read_all::<RenderAnimatedBlur, bool>(|node| node.drawn_track().is_some());
-    let glass =
-        frame.read_all::<RenderAnimatedBackdropBlur, bool>(|node| node.drawn_track().is_some());
-    let clips =
-        frame.read_all::<RenderAnimatedClipRRect, bool>(|node| node.drawn_track().is_some());
+    let fades = frame.read_all::<Mounted<RenderAnimatedOpacity>, bool>(|node| {
+        node.configuration().drawn_track().is_some()
+    });
+    let blurs = frame.read_all::<Mounted<RenderAnimatedBlur>, bool>(|node| {
+        node.configuration().drawn_track().is_some()
+    });
+    let glass = frame.read_all::<Mounted<RenderAnimatedBackdropBlur>, bool>(|node| {
+        node.configuration().drawn_track().is_some()
+    });
+    let clips = frame.read_all::<Mounted<RenderAnimatedClipRRect>, bool>(|node| {
+        node.configuration().drawn_track().is_some()
+    });
     frame
         .read_all::<RenderAnimatedTransform, bool>(|node| node.drawn_track().is_some())
         .into_iter()
@@ -410,8 +417,8 @@ pub(crate) fn a_run_that_does_not_move_with_the_clock_states_no_track() {
 /// leaves the scene once the raster side reports the track at rest; a fade back in shows it again.
 /// Semantics hold what the fade ends at from its start.
 ///
-/// Red-check: let `RenderAnimatedOpacity::skip_paint` go by the resting alpha alone, leave its
-/// `track_settled` out, or let its `visits_child_for_semantics` go by the track that is drawn.
+/// Red-check: let the paint rule of `RenderAnimatedOpacity` go by the resting alpha alone, leave its
+/// `Track::settled` out, or let its `visits_child_for_semantics` go by the track that is drawn.
 pub(crate) fn a_fade_to_nothing_draws_its_child_until_the_track_rests() {
     const HALF: Duration = Duration::from_millis(150);
     let view = |opacity: f64| {
@@ -464,7 +471,7 @@ pub(crate) fn a_fade_to_nothing_draws_its_child_until_the_track_rests() {
 /// A blur that clears is drawn all the way there with no frame from the tree, and once the raster
 /// side reports the track at rest the layer states the clear picture alone.
 ///
-/// Red-check: leave `track_settled` out of `RenderAnimatedBlur`, or read the filter at rest in
+/// Red-check: answer `None` from `BlurTrack`'s `Track::settled`, or read the filter at rest in
 /// `Frame::image_filters`.
 pub(crate) fn a_blur_that_clears_is_drawn_with_no_frame_of_the_tree() {
     const HALF: Duration = Duration::from_millis(150);
@@ -496,7 +503,7 @@ pub(crate) fn a_blur_that_clears_is_drawn_with_no_frame_of_the_tree() {
 /// raster side reports it clear, no backdrop is read, except by a pane of a group, which may read
 /// for the others.
 ///
-/// Red-check: leave `track_settled` out of `RenderAnimatedBackdropBlur`, the backdrop out of
+/// Red-check: answer `None` from `BlurTrack`'s `Track::settled`, the backdrop out of
 /// `Layer::track_settles_at`, or the group out of what `AnimatedBackdropBlur` builds.
 pub(crate) fn glass_that_clears_is_drawn_with_no_frame_of_the_tree() {
     const HALF: Duration = Duration::from_millis(150);
@@ -538,38 +545,48 @@ pub(crate) fn glass_that_clears_is_drawn_with_no_frame_of_the_tree() {
     }
 }
 
-/// Corners that open are drawn all the way with no frame from the tree, and once the raster side
-/// reports them at rest the layer states the radius alone.
+/// A row that opens into a card, its lower side and its corners, is drawn all the way with no frame
+/// from the tree, and once the raster side reports it at rest the layer states the shape alone.
 ///
-/// Red-check: leave `track_settled` out of `RenderAnimatedClip`, or the rounded clips out of
+/// Red-check: answer `None` from `Track::settled` of a motion track, or the rounded clips out of
 /// `Layer::track_settles_at`.
-pub(crate) fn corners_are_drawn_with_no_frame_of_the_tree() {
+pub(crate) fn a_clip_opens_with_no_frame_of_the_tree() {
     const HALF: Duration = Duration::from_millis(150);
-    let view = |radius: f64| {
+    let view = |radius: f64, hidden: f64| {
         Center::new().child(
-            AnimatedClipRRect::new(radius)
+            AnimatedClipRRect::new(0.0)
+                .radii(Corners::top(radius))
+                .inset(EdgeInsets::new(0.0, 0.0, hidden, 0.0))
                 .duration(HALF * 2)
                 .curve(curves::LINEAR)
                 .child(ColoredBox::new(Color::RED).child(SizedBox::new(SIDE, SIDE))),
         )
     };
-    let radii = |t: &mut Tester| -> Vec<f64> {
+    // The radius of an upper corner and of a lower one, and what is shown of the height.
+    let shown = |t: &mut Tester| {
         let clips = t.frame().clip_rrects();
-        clips.iter().map(|clip| clip.top_left.x).collect()
+        let [clip] = clips[..] else {
+            panic!("one clip: {clips:?}");
+        };
+        [clip.top_left.x, clip.bottom_left.x, clip.height()]
     };
-    let mut t = Tester::mount(view(40.0));
+    let mut t = Tester::mount(view(40.0, SIDE - 40.0));
     t.settle();
-    t.replace_root(view(0.0));
+    assert_eq!(shown(&mut t), [40.0, 0.0, 40.0]);
+    t.replace_root(view(0.0, 0.0));
     t.pump_for(HALF);
-    let shown = radii(&mut t);
+    let [upper, lower, height] = shown(&mut t);
     // The window shows a tick up to two refreshes old, a tenth of the run.
+    let half_way = 40.0 + (SIDE - 40.0) / 2.0;
+    assert!((upper - 20.0).abs() < 5.0, "half way at {upper}");
     assert!(
-        matches!(shown[..], [radius] if (radius - 20.0).abs() < 5.0),
-        "half way at {shown:?}"
+        (height - half_way).abs() < SIDE / 10.0,
+        "half way at {height}"
     );
+    assert_eq!(lower, 0.0);
     assert_eq!(t.frame().report().pipeline.frames_produced, 0);
 
     t.pump_for(HALF * 2);
-    assert_eq!(radii(&mut t), [0.0]);
+    assert_eq!(shown(&mut t), [0.0, 0.0, SIDE]);
     assert_eq!(tracks(&mut t), 0, "the settle report took the track off");
 }

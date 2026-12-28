@@ -3,7 +3,8 @@
 //! Every Back (the platform's, the Back key's `BackIntent`, a
 //! `NavigationOp::Pop`) reaches the presentation's Back root: the navigator
 //! built under no page, which is the navigator of the `Router` that owns the
-//! URL or the home navigator of a `WidgetsApp`. The root asks the stacks
+//! URL, the home navigator of a `WidgetsApp`, or that of a `MenuBar` around
+//! either. The root asks the stacks
 //! built in its top page first: the one whose subtree holds the focus, then
 //! the others by activation, latest first. A stack below a hidden scope is
 //! not among them. The first stack that has a page to pop, or a scope that
