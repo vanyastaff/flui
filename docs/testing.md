@@ -1469,6 +1469,33 @@ reproduces it: the same seed takes the same steps only while the application sta
 `flui drive explore` does the same to the application of a project from the command line, with no test written
 ([Finding what nobody tried](../crates/flui-cli/README.md#finding-what-nobody-tried)).
 
+### The order threads meet in
+
+`flui_foundation::testing::schedules::Schedules` runs a scenario of several threads many times, and
+in each run they meet in another order. The threads take turns: one executes at a time, and before
+each operation of `flui_foundation::sync` (a lock, a condition variable, an atomic, a started or
+joined thread, a `crossing()`) a seeded choice says which goes on. A failure names its seed:
+
+```text
+the threads met in an order that fails (`Schedules::only(22)`): no thread can go on:
+`scenario` waits for a notification, `flui-raster` ended
+```
+
+`Schedules::only(22)` in place of `Schedules::new(400)` runs that order again.
+
+- No time passes in a run. A wait with a timeout ends by its notification alone, so a lost wake-up
+  that the timeout hides in the application fails here. A deadline of zero is over at once, which is
+  how a scenario gives up on a thread at an arbitrary moment.
+- A thread that blocks on something else (a channel's `recv`, a sleep) stops the run, which fails
+  after a minute. A channel's `try_send` and `try_recv` are fine beside a `crossing()`.
+- It samples the orders and proves nothing about the others, and it does not see an atomic whose
+  `Ordering` is too weak. `Explored::orders` says how many orders differed: assert it, since a
+  scenario whose threads never meet passes too.
+- Break the rule the test holds and see it fail before you trust it: a scenario that never reaches
+  the state in question passes as well. Then run it once with some ten thousand orders.
+
+The raster executor against its owner is explored in `crates/flui-engine/tests/raster_schedules.rs`.
+
 ### Accessibility
 
 `laid.enable_semantics()` then `laid.a11y_tree()` (`HeadlessHost::enable_semantics` then
