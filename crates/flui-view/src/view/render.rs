@@ -143,7 +143,7 @@ impl<'a> RenderObjectContext<'a> {
         mask: crate::view::FieldMask<I::Data>,
         f: impl FnOnce(&I) -> R,
     ) -> Option<R> {
-        self.depend_on_set(mask.followed(), f)
+        self.depend_on_set(crate::view::followed(mask), f)
     }
 
     fn depend_on_set<I: InheritedView, R>(

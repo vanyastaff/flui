@@ -216,18 +216,18 @@ pub(crate) fn changing_read_sets_preserves_peer_rebuild_order() {
         readers.iter().cloned().map(BoxedView::new).collect(),
     ));
     laid.pump_for(FRAME);
-    let mut expected = (0..9).collect::<Vec<_>>();
+    // A source's readers stand in the order each first read it, and a reader
+    // that builds alone keeps its place (ADR-0549 §1).
+    let expected = (0..9).collect::<Vec<_>>();
 
     for round in 0..24 {
-        // Moving one reader to the end exercises repeated unlink/reinsert
-        // while both membership directions have more than four entries.
+        // One reader builds alone, reading every source again, while both
+        // directions of the ledger hold more than four edges.
         let label = (round * 5) % readers.len();
         writer
             .write(|ctx| readers[label].trigger.set(ctx, round as u32))
             .expect("live");
         laid.pump_for(FRAME);
-        expected.retain(|value| *value != label);
-        expected.push(label);
         order.borrow_mut().clear();
         writer
             .write(|ctx| signals[8].set(ctx, round as u32))
@@ -928,4 +928,387 @@ pub(crate) fn run_released_loan_child() -> bool {
         .expect("next live update");
     assert_eq!(fresh.peek(&graph, |value| *value), Ok(11));
     true
+}
+
+// ============================================================================
+// A read in a lifecycle hook records nothing (ADR-0549 §1)
+// ============================================================================
+
+/// The value an inherited view publishes, so a change runs `did_change_dependencies`.
+#[derive(Clone)]
+struct Tone {
+    value: u32,
+    child: BoxedView,
+}
+
+impl InheritedView for Tone {
+    type Data = u32;
+
+    fn data(&self) -> &u32 {
+        &self.value
+    }
+
+    fn child(&self) -> &BoxedView {
+        &self.child
+    }
+
+    fn update_should_notify(&self, old: &Self) -> bool {
+        self.value != old.value
+    }
+}
+
+flui_view::impl_inherited_view!(Tone);
+
+/// Reads `sig` in each hook that receives a context, and depends on [`Tone`] in `build` so a
+/// change of it runs `did_change_dependencies`. With `write_in_init`, `init_state` writes `sig`
+/// after reading it, and `build` reads it.
+#[derive(Clone, StatefulView)]
+struct HookReader {
+    sig: Signal<u32>,
+    write_in_init: bool,
+    hooks: Rc<RefCell<Vec<&'static str>>>,
+    builds: Rc<RefCell<Vec<Option<u32>>>>,
+}
+
+struct HookReaderState {
+    writer: flui_view::WriterSource,
+}
+
+impl StatefulView for HookReader {
+    type State = HookReaderState;
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        let _ = self.sig.get(ctx);
+        self.hooks.borrow_mut().push("create_state");
+        HookReaderState {
+            writer: ctx.writer_source(),
+        }
+    }
+}
+
+impl ViewState<HookReader> for HookReaderState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        let _ = self.sig_of(ctx);
+    }
+
+    fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
+        let _ = self.sig_of(ctx);
+    }
+
+    fn apply_view(&mut self, view: &HookReader, ctx: &dyn BuildContext) {
+        let _ = view.sig.get(ctx);
+        view.hooks.borrow_mut().push("apply_view");
+    }
+
+    fn build(&self, view: &HookReader, ctx: &dyn BuildContext) -> impl IntoView {
+        let _ = ctx.depend_on::<Tone, _>(|tone| tone.value);
+        view.builds
+            .borrow_mut()
+            .push(view.write_in_init.then(|| view.sig.get(ctx)));
+        Leaf
+    }
+}
+
+thread_local! {
+    /// The view whose hooks run now, for the hooks that receive only the state.
+    static HOOK_VIEW: RefCell<Option<HookReader>> = const { RefCell::new(None) };
+}
+
+impl HookReaderState {
+    /// Reads the signal of the view under test in a hook, and with `write_in_init` writes it
+    /// once.
+    fn sig_of(&self, ctx: &dyn LifecycleContext) -> u32 {
+        let view = HOOK_VIEW
+            .with(|view| view.borrow().clone())
+            .expect("a view under test");
+        let value = view.sig.get(ctx);
+        view.hooks.borrow_mut().push("hook");
+        if view.write_in_init && value == 1 {
+            self.writer
+                .write(|wctx| view.sig.set(wctx, 2))
+                .expect("a hook may write");
+        }
+        value
+    }
+}
+
+pub(crate) fn a_signal_read_in_a_lifecycle_hook_subscribes_nothing() {
+    for write_in_init in [false, true] {
+        let (mut laid, graph, writer) = runtime();
+        let sig = graph.signal(1u32);
+        let reader = HookReader {
+            sig,
+            write_in_init,
+            hooks: Rc::default(),
+            builds: Rc::default(),
+        };
+        HOOK_VIEW.with(|view| *view.borrow_mut() = Some(reader.clone()));
+        let tree = |value| Tone {
+            value,
+            child: BoxedView::new(reader.clone()),
+        };
+        laid.pump_widget(tree(0));
+        laid.pump_for(FRAME);
+        assert_eq!(
+            *reader.hooks.borrow(),
+            ["create_state", "hook", "apply_view"],
+            "write_in_init {write_in_init}"
+        );
+        if write_in_init {
+            // The hook read 1 and wrote 2; the build after it read 2 and was not woken by the
+            // write, which came before its read.
+            assert_eq!(*reader.builds.borrow(), [Some(2)]);
+            let element = graph.readers_of(sig.slot());
+            assert_eq!(element.len(), 1, "the build's read is an edge");
+            HOOK_VIEW.with(|view| *view.borrow_mut() = None);
+            continue;
+        }
+        assert!(
+            graph.readers_of(sig.slot()).is_empty(),
+            "no read of create_state, init_state or apply_view is an edge"
+        );
+        // A change of the provider runs did_change_dependencies, which reads the signal too.
+        laid.pump_widget(tree(1));
+        laid.pump_for(FRAME);
+        let hooks = reader.hooks.borrow().clone();
+        assert_eq!(
+            hooks.iter().filter(|hook| **hook == "hook").count(),
+            2,
+            "init_state and did_change_dependencies read the signal: {hooks:?}"
+        );
+        assert!(
+            hooks.iter().filter(|hook| **hook == "apply_view").count() >= 2,
+            "{hooks:?}"
+        );
+        assert_eq!(graph.readers_of(sig.slot()), [] as [flui_foundation::ElementId; 0]);
+        let builds = reader.builds.borrow().len();
+        writer.write(|ctx| sig.set(ctx, 7)).expect("live");
+        laid.pump_for(FRAME);
+        assert_eq!(
+            reader.builds.borrow().len(),
+            builds,
+            "a write to a signal only a hook read wakes nobody"
+        );
+        HOOK_VIEW.with(|view| *view.borrow_mut() = None);
+    }
+}
+
+// ============================================================================
+// A write marks its source; the drain's fan-out wakes the readers (ADR-0549 §1)
+// ============================================================================
+
+/// The frames an owner asked for, counted.
+fn count_frames(laid: &mut LaidOut) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+    let frames = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = std::sync::Arc::clone(&frames);
+    laid.with_build_owner_mut(|owner| {
+        owner.set_on_build_scheduled(move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        });
+    });
+    frames
+}
+
+fn frames(counted: &std::sync::atomic::AtomicUsize) -> usize {
+    counted.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Readers in a row, each reading the signals its `count` names of `signals`.
+fn reader_row(
+    graph: &flui_view::Reactive,
+    signals: &Rc<Vec<Signal<u32>>>,
+    readers: usize,
+    order: &Rc<RefCell<Vec<usize>>>,
+) -> Vec<ManyReader> {
+    (0..readers)
+        .map(|label| ManyReader {
+            signals: Rc::clone(signals),
+            trigger: graph.signal(0u32),
+            count: Rc::new(Cell::new(signals.len())),
+            id: Rc::new(Cell::new(None)),
+            order: Rc::clone(order),
+            label,
+        })
+        .collect()
+}
+
+pub(crate) fn a_write_nobody_reads_asks_for_no_frame() {
+    let (mut laid, graph, writer) = runtime();
+    let sig = graph.signal(0u32);
+    laid.pump_for(FRAME);
+    let counted = count_frames(&mut laid);
+    let premise = laid.with_build_owner_mut(|owner| owner.build_premise());
+    writer.write(|ctx| sig.set(ctx, 1)).expect("live");
+    assert_eq!(
+        frames(&counted),
+        0,
+        "a write nobody reads asks for no frame"
+    );
+    laid.with_build_owner_mut(|owner| {
+        assert!(
+            owner.accepts_build_premise(&premise),
+            "the build premise did not move"
+        );
+        assert!(!owner.has_dirty_elements(), "no pending build work");
+    });
+}
+
+pub(crate) fn a_write_after_the_last_reader_left_asks_for_no_frame() {
+    let (mut laid, graph, writer) = runtime();
+    let signals = Rc::new(vec![graph.signal(0u32)]);
+    let order = Rc::new(RefCell::new(Vec::new()));
+    let readers = reader_row(&graph, &signals, 2, &order);
+    laid.pump_widget(ReaderRow(
+        readers.iter().cloned().map(BoxedView::new).collect(),
+    ));
+    laid.pump_for(FRAME);
+    for reader in &readers {
+        reader.count.set(0);
+        writer
+            .write(|ctx| reader.trigger.set(ctx, 1))
+            .expect("live");
+    }
+    laid.pump_for(FRAME);
+    assert_eq!(graph.readers_of(signals[0].slot()), [] as [flui_foundation::ElementId; 0]);
+    let counted = count_frames(&mut laid);
+    let premise = laid.with_build_owner_mut(|owner| owner.build_premise());
+    writer.write(|ctx| signals[0].set(ctx, 1)).expect("live");
+    assert_eq!(frames(&counted), 0);
+    laid.with_build_owner_mut(|owner| {
+        assert!(owner.accepts_build_premise(&premise));
+        assert!(!owner.has_dirty_elements());
+    });
+}
+
+/// A mark is build work before any id shows it: the frame gate counts it, the drain does not
+/// return early over it, and the reader's pending reason names it.
+pub(crate) fn a_pending_mark_is_pending_build_work() {
+    let (mut laid, graph, writer) = runtime();
+    let signals = Rc::new(vec![graph.signal(0u32)]);
+    let order = Rc::new(RefCell::new(Vec::new()));
+    let readers = reader_row(&graph, &signals, 1, &order);
+    laid.pump_widget(ReaderRow(
+        readers.iter().cloned().map(BoxedView::new).collect(),
+    ));
+    laid.pump_for(FRAME);
+    let counted = count_frames(&mut laid);
+    order.borrow_mut().clear();
+    writer.write(|ctx| signals[0].set(ctx, 1)).expect("live");
+    assert_eq!(
+        frames(&counted),
+        1,
+        "a write somebody reads asks for one frame"
+    );
+    let reader = readers[0].id.get().expect("mounted");
+    laid.with_build_owner_mut(|owner| {
+        assert!(owner.has_dirty_elements(), "the frame gate counts the mark");
+        assert_eq!(owner.dirty_count(), 0, "no id is queued before the absorb");
+        assert_eq!(owner.pending_external_builds(), 0);
+        assert!(
+            owner
+                .pending_rebuild_reasons(reader)
+                .is_some_and(|reasons| reasons.contains(RebuildReason::SignalChange)),
+            "the reader reports its pending reason"
+        );
+    });
+    laid.pump_for(FRAME);
+    assert_eq!(*order.borrow(), [0], "the drain built the reader");
+}
+
+/// A peer that a rebuild handle schedules: it records its label when it builds.
+#[derive(Clone, StatefulView)]
+struct HandledPeer {
+    handle: Rc<RefCell<Option<flui_view::RebuildHandle>>>,
+    order: Rc<RefCell<Vec<usize>>>,
+    label: usize,
+}
+
+struct HandledPeerState;
+
+impl StatefulView for HandledPeer {
+    type State = HandledPeerState;
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        *self.handle.borrow_mut() = Some(ctx.rebuild_handle());
+        HandledPeerState
+    }
+}
+
+impl ViewState<HandledPeer> for HandledPeerState {
+    fn build(&self, view: &HandledPeer, _ctx: &dyn BuildContext) -> impl IntoView {
+        view.order.borrow_mut().push(view.label);
+        Leaf
+    }
+}
+
+/// Readers woken by a signal stand ahead of the inbox ids the same absorb takes, though the id
+/// landed before the write.
+pub(crate) fn a_signals_readers_build_ahead_of_the_inbox_ids_of_their_absorb() {
+    let (mut laid, graph, writer) = runtime();
+    let signals = Rc::new(vec![graph.signal(0u32)]);
+    let order = Rc::new(RefCell::new(Vec::new()));
+    let peer = HandledPeer {
+        handle: Rc::default(),
+        order: Rc::clone(&order),
+        label: 0,
+    };
+    let mut reader = reader_row(&graph, &signals, 1, &order).remove(0);
+    reader.label = 1;
+    laid.pump_widget(ReaderRow(vec![
+        BoxedView::new(peer.clone()),
+        BoxedView::new(reader),
+    ]));
+    laid.pump_for(FRAME);
+    order.borrow_mut().clear();
+    peer.handle
+        .borrow()
+        .as_ref()
+        .expect("mounted")
+        .schedule(RebuildReason::StateChange);
+    writer.write(|ctx| signals[0].set(ctx, 1)).expect("live");
+    laid.pump_for(FRAME);
+    assert_eq!(*order.borrow(), [1, 0]);
+}
+
+/// The readers of two sources build in the order the sources were first marked.
+pub(crate) fn the_readers_of_two_sources_build_in_the_order_the_sources_were_marked() {
+    let (mut laid, graph, writer) = runtime();
+    let order = Rc::new(RefCell::new(Vec::new()));
+    let readers = reader_row(&graph, &Rc::new(Vec::new()), 3, &order);
+    laid.pump_widget(ReaderRow(
+        readers.iter().cloned().map(BoxedView::new).collect(),
+    ));
+    laid.pump_for(FRAME);
+    order.borrow_mut().clear();
+    for label in [2, 0, 1] {
+        writer
+            .write(|ctx| readers[label].trigger.set(ctx, 1))
+            .expect("live");
+    }
+    laid.pump_for(FRAME);
+    assert_eq!(
+        *order.borrow(),
+        [2, 0, 1],
+        "peers of one depth, in the order marked"
+    );
+}
+
+/// A frame request that panics leaves the mark pending and the wake owed: the next frame builds
+/// the reader.
+pub(crate) fn a_write_before_a_frame_request_that_panics_is_built_by_the_next_frame() {
+    let (mut laid, graph, writer) = runtime();
+    let signals = Rc::new(vec![graph.signal(0u32)]);
+    let order = Rc::new(RefCell::new(Vec::new()));
+    let readers = reader_row(&graph, &signals, 1, &order);
+    laid.pump_widget(ReaderRow(
+        readers.iter().cloned().map(BoxedView::new).collect(),
+    ));
+    laid.pump_for(FRAME);
+    laid.with_build_owner_mut(|owner| {
+        owner.set_on_build_scheduled(|| panic!("frame request probe"));
+    });
+    order.borrow_mut().clear();
+    let outcome = writer.write(|ctx| signals[0].set(ctx, 1));
+    assert_eq!(outcome, Ok(()), "the failing wake is contained");
+    laid.with_build_owner_mut(|owner| owner.set_on_build_scheduled(|| {}));
+    laid.pump_for(FRAME);
+    assert_eq!(*order.borrow(), [0], "the next frame built the reader");
 }

@@ -19,12 +19,11 @@ fn ui_tests() {
     // lists the crate's own `View` impls, so adding one to flui-view means
     // regenerating it with `TRYBUILD=overwrite`.
     t.compile_fail("tests/ui/not_a_view.rs");
-    // ADR-0074 §5.5: the typed field selector cannot be bypassed.
-    t.compile_fail("tests/ui/field_mask_erase_is_private.rs");
     // The sealed-trait snapshot lists every missing `BuildContext` method
     // (E0046), so adding a method to the trait means regenerating it.
     t.compile_fail("tests/ui/build_context_is_sealed.rs");
-    // ADR-0085 §2: a read scope yields neither its graph nor its sink.
+    // ADR-0085 §2: a read scope yields neither its graph nor its sink, so an
+    // application cannot record an untyped field set as a dependency (ADR-0549 §1).
     t.compile_fail("tests/ui/scope_ref_exposes_no_graph.rs");
     // The build context lends no lock handle on the element tree or owner.
     t.compile_fail("tests/ui/build_context_lends_no_lock.rs");

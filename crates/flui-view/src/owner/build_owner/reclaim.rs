@@ -16,13 +16,15 @@ use super::BuildOwner;
 impl BuildOwner {
     /// Gives back memory for `level`: the room the dirty queue and its
     /// reasons grew beyond the elements queued now, and the ledger of
-    /// inherited reads beyond the reads it holds, at every level, since a
+    /// inherited reads and the reactive graph's ledger beyond the reads they
+    /// hold, at every level, since a
     /// later burst rebuilds both. Queued elements stay queued, so the next
     /// build does what it would have done.
     pub fn reclaim(&mut self, _level: MemoryPressureLevel) {
         self.dirty_elements.release_room();
         self.dirty_reasons.shrink_to_fit();
         self.inherited_dependencies.release_room();
+        self.reactive.release_room();
     }
 
     /// The bytes the dirty queue and its reasons hold, used or not. The

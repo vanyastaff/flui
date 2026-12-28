@@ -99,7 +99,11 @@ pub(super) fn armed_state_hook<V, A>(
 {
     let sink_start = lifecycle_sink_len(owner);
     let mut caught = FirstPanic::new();
+    // A signal read inside the hook records nothing (ADR-0549 §1): no hook runs again for a
+    // signal. The window closes when the hook returns or unwinds.
+    let window = owner.reactive.hook_window();
     caught.contain(run);
+    drop(window);
     mark_lifecycle_records(owner, sink_start);
     if caught.is_held() {
         armed_hook_failed(
@@ -135,8 +139,8 @@ fn armed_hook_failed(
 /// A panic in either is recorded as an `init_state` panic and resumed. The
 /// half-made state unwinds out of `create_and_init` and is dropped there and
 /// the signals it created are released: before a state exists its element owns
-/// no other slot, so a retry starts from nothing. What it read stays unmarked,
-/// as a read of the build, and the next build forgets it.
+/// no other slot, so a retry starts from nothing. Both run inside a hook window,
+/// so a signal they read records nothing (ADR-0549 §1).
 pub(super) fn first_state<V, A, S>(
     core: &ElementCore<V, A>,
     owner: &mut crate::ElementOwner<'_>,
@@ -149,7 +153,11 @@ where
 {
     let sink_start = lifecycle_sink_len(owner);
     let mut caught = FirstPanic::new();
-    if let Some(state) = caught.contain(create_and_init) {
+    // A signal read inside `create_state` or `init_state` records nothing (ADR-0549 §1).
+    let window = owner.reactive.hook_window();
+    let state = caught.contain(create_and_init);
+    drop(window);
+    if let Some(state) = state {
         mark_lifecycle_records(owner, sink_start);
         return state;
     }
@@ -254,7 +262,7 @@ fn provide_failed(
 ) {
     if caught.is_held() {
         if let Some(id) = core.self_id {
-            owner.reactive.end_element_build(id, false);
+            owner.reactive.end_element_build(id);
         }
         owner.record_armed_lifecycle_panic(
             core.self_id,
@@ -337,7 +345,7 @@ fn live_build_ctx<'a>(
             pipeline_owner: core.pipeline_owner.clone(),
             keep_alive: owner.keep_alive.clone(),
             unmount_hooks: owner.unmount_hooks.clone(),
-            reads: crate::reactive::ElementReads::new(owner.reactive.clone(), element_id),
+            reads: crate::reactive::ElementReads::new(owner.reactive, element_id),
         },
     ))
 }
@@ -1594,6 +1602,10 @@ where
         // (`ALL` for a provider that never opted in — the
         // `update_should_notify` default), and only dependents whose recorded
         // mask intersects are scheduled. One path for both granularities.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0549: the mask is typed by this provider's own data"
+        )]
         let changed = core.view().changed_fields(old_view).erase();
         if changed.is_empty() {
             tracing::trace!("InheritedBehavior::on_view_updated no notify (no field changed)");

@@ -65,7 +65,7 @@ pub use build_profile::{BuildProfile, ViewBuilds};
 pub(crate) use build_report::ElementCounts;
 use build_report::FrameBuildCounts;
 pub use build_report::{BuildTotals, FrameBuildReport};
-pub(crate) use external_scheduler::ExternalBuildScheduler;
+pub(crate) use external_scheduler::{BuildAdmission, ExternalBuildScheduler};
 pub(crate) use inactive_elements::InactiveElement;
 pub(crate) use layout_scopes::{BuildScopeQueues, BuildScopeTarget};
 
@@ -509,10 +509,10 @@ impl BuildOwner {
             owner_tag,
             global_key_scope: None,
         };
-        // ADR-0074: writes must reach the inbox from the first frame, before any
+        // ADR-0549 §1: a write admits its mark through the inbox from the first frame, before any
         // binding installs a frame-request callback (`set_on_build_scheduled`
         // re-points the graph when one arrives).
-        owner.reactive.set_scheduler(owner.external_scheduler());
+        owner.reactive.set_admission(owner.build_admission());
         owner
     }
 
@@ -628,29 +628,42 @@ impl BuildOwner {
     /// Observability for the `RebuildHandle` channel: a
     /// `schedule(reason)` from a worker thread is visible here before any frame runs.
     /// Returns a count, never a guard — the lock stays private.
+    ///
+    /// It counts queued ids. A signal's or a provider's change is a mark on its
+    /// source until the next drain's absorb wakes its readers (ADR-0549 §1), so
+    /// between the change and a drain it counts none of them.
     #[must_use]
     pub fn pending_external_builds(&self) -> usize {
         self.external_inbox.len()
     }
 
-    /// Return the exact causes currently queued for `element`.
+    /// Return the exact causes currently pending for `element`.
     ///
     /// The snapshot merges in-frame and out-of-frame scheduling, because a
     /// listener may enqueue another cause after an element was already placed
-    /// on the dirty heap. `None` means no rebuild is pending. The queue and its
-    /// lock stay private; callers cannot mutate scheduling state through this
-    /// diagnostic API.
+    /// on the dirty heap, and the reason each marked source it reads would wake
+    /// it for at the next absorb (ADR-0549 §1). `None` means no rebuild is
+    /// pending. The queue and its lock stay private; callers cannot mutate
+    /// scheduling state through this diagnostic API.
     #[must_use]
     pub fn pending_rebuild_reasons(&self, element: ElementId) -> Option<RebuildReasons> {
         let mut pending = self.dirty_reasons.get(&element).copied();
         let external = self.external_inbox.get(element);
-        if let Some(external) = external {
+        let marked = self.reactive.pending_reasons(element);
+        for more in [external, marked].into_iter().flatten() {
             match &mut pending {
-                Some(reasons) => reasons.merge(external),
-                None => pending = Some(external),
+                Some(reasons) => reasons.merge(more),
+                None => pending = Some(more),
             }
         }
         pending
+    }
+
+    /// Whether the next absorb takes work: an id in the inbox, or a mark on a
+    /// source of the reactive graph that its fan-out serves (ADR-0549 §1). The
+    /// one predicate of pending work outside the dirty queue.
+    pub(crate) fn has_unabsorbed_work(&self) -> bool {
+        self.external_inbox.has_pending() || self.reactive.has_marks()
     }
 
     /// Check if there are dirty elements.
@@ -665,7 +678,9 @@ impl BuildOwner {
             // entry IS dirty work, and a frame gate that ignored it skipped
             // the very frame the handle's own frame-request hook woke: the
             // schedule stalled until some unrelated dirty state arrived.
-            || self.external_inbox.has_pending()
+            // A mark on a source of the reactive graph is the same: the next
+            // absorb wakes its readers (ADR-0549 §1).
+            || self.has_unabsorbed_work()
     }
 
     /// Get the number of dirty elements.

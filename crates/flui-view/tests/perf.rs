@@ -56,7 +56,7 @@ use flui_view::testing::lazy_window::{LazyWindow, lazy_window};
 use flui_view::{
     BoxedView, BuildContext, BuildContextExt as _, InheritedView, IntoView, KeepAliveHandle,
     KeepAliveLease, LifecycleContext, Provided, ProvidedValue, RenderObjectContext, RenderView,
-    Signal, StatefulView, StatelessView, View, ViewExt as _, ViewState,
+    Signal, SignalWriteExt as _, StatefulView, StatelessView, View, ViewExt as _, ViewState,
 };
 
 #[global_allocator]
@@ -76,6 +76,8 @@ const SCENARIOS: &[&str] = &[
     "published_change_small",
     "rebuild_one_large",
     "rebuild_one_small",
+    "signal_write_600_readers",
+    "signal_write_6_readers",
 ];
 
 /// This target's baseline files.
@@ -908,4 +910,149 @@ fn perf_a_settled_lazy_pass_is_free() {
     let (mut page, _leases) = settled_lazy_page(5);
     let ((), cost) = measure(|| settled_lazy_pass(&mut page));
     let _held = baselines().hold_measured("lazy_list_settled_pass", &[], &cost);
+}
+
+// ============================================================================
+// A write marks its source (ADR-0549 §1)
+// ============================================================================
+
+/// A leaf that reads one signal and counts its builds.
+#[derive(Clone, StatelessView)]
+struct SignalLeaf {
+    sig: Signal<u32>,
+    builds: Rc<std::cell::Cell<usize>>,
+}
+
+impl StatelessView for SignalLeaf {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        self.builds.set(self.builds.get() + 1);
+        let _ = self.sig.get(ctx);
+        Leaf
+    }
+}
+
+/// `readers` leaves that read one signal, with the frames the owner asked for counted.
+struct OneSignal {
+    laid: flui_testing::widgets::LaidOut,
+    sig: Signal<u32>,
+    writer: flui_view::WriterSource,
+    builds: Rc<std::cell::Cell<usize>>,
+    frames: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl OneSignal {
+    fn mount(readers: usize) -> Self {
+        let mut laid =
+            flui_testing::widgets::lay_out(Leaf, flui_testing::widgets::tight(100.0, 100.0));
+        let (graph, writer) = laid
+            .with_build_owner_mut(|owner| (owner.signal_graph().clone(), owner.writer_source()));
+        let sig = graph.signal(0u32);
+        let builds = Rc::new(std::cell::Cell::new(0));
+        laid.pump_widget(Column {
+            children: (0..readers)
+                .map(|_| {
+                    BoxedView::new(SignalLeaf {
+                        sig,
+                        builds: Rc::clone(&builds),
+                    })
+                })
+                .collect(),
+        });
+        let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&frames);
+        laid.with_build_owner_mut(|owner| {
+            owner.set_on_build_scheduled(move || {
+                counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            });
+        });
+        laid.pump_for(Duration::from_millis(16));
+        Self {
+            laid,
+            sig,
+            writer,
+            builds,
+            frames,
+        }
+    }
+
+    fn write(&self, value: u32) {
+        self.writer
+            .write(|ctx| self.sig.set(ctx, value))
+            .expect("the signal is alive");
+    }
+
+    fn frames(&self) -> usize {
+        self.frames.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// The writes each window of the scaling scenario makes in one turn.
+const WRITES_PER_TURN: u32 = 8;
+
+/// The cost of [`WRITES_PER_TURN`] writes to a signal of `readers` readers, in one turn, after
+/// two warm turns with their frames.
+fn write_cost(readers: usize) -> Cost {
+    let mut mounted = OneSignal::mount(readers);
+    for turn in 0..2 {
+        mounted.write(turn + 1);
+        mounted.laid.pump_for(Duration::from_millis(16));
+    }
+    let ((), cost) = measure(|| {
+        for value in 0..WRITES_PER_TURN {
+            mounted.write(10 + value);
+        }
+    });
+    mounted.laid.pump_for(Duration::from_millis(16));
+    cost
+}
+
+/// A write marks its source and schedules nobody, so its cost does not depend on its readers:
+/// the same allocations, none, and the same instructions within `hold_scaling`'s 5% at 6 readers
+/// and at 600 (ADR-0549, Targets).
+#[test]
+fn perf_scaling_a_write_costs_the_same_for_any_number_of_readers() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the counts need the counting allocator"
+    );
+    let small = write_cost(6);
+    let large = write_cost(600);
+    let _baseline = baselines().hold_scaling(
+        ("signal_write_6_readers", &[], &small),
+        ("signal_write_600_readers", &[], &large),
+    );
+    for (readers, cost) in [(6, small), (600, large)] {
+        assert_eq!(
+            cost.heap().allocations,
+            0,
+            "{WRITES_PER_TURN} writes to a signal of {readers} readers allocate"
+        );
+    }
+}
+
+/// A burst of writes to one source in one turn asks for one frame and builds its reader once,
+/// and the writes ask the heap for nothing (ADR-0549, Targets).
+#[test]
+fn a_thousand_writes_in_one_turn_ask_for_one_frame_and_build_once() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the counts need the counting allocator"
+    );
+    let mut mounted = OneSignal::mount(1);
+    mounted.write(1);
+    mounted.laid.pump_for(Duration::from_millis(16));
+    let (frames, builds) = (mounted.frames(), mounted.builds.get());
+    let ((), cost) = measure(|| {
+        for value in 0..1_000 {
+            mounted.write(100 + value);
+        }
+    });
+    assert_eq!(mounted.frames() - frames, 1, "the burst asks for one frame");
+    assert_eq!(cost.heap().allocations, 0, "the writes allocate");
+    mounted.laid.pump_for(Duration::from_millis(16));
+    assert_eq!(
+        mounted.builds.get() - builds,
+        1,
+        "the burst builds its reader once"
+    );
 }

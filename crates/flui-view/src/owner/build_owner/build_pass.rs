@@ -171,7 +171,7 @@ impl BuildOwner {
         if !self.layout_builder_registry.is_empty()
             && !has_partitioned_work
             && self.dirty_elements.is_empty()
-            && !self.external_inbox.has_pending()
+            && !self.has_unabsorbed_work()
         {
             // Settle any pending render-order marks (such as a lazy host's
             // key swap whose items skipped rebuild) without allocating the
@@ -755,6 +755,9 @@ impl BuildOwner {
         // recovered (reset-on-build then keeps its masks).
         let build_recovered = std::cell::Cell::new(false);
         let mut caught = FirstPanic::new();
+        // The element's reads are edges of the graph's ledger from the read on (ADR-0549 §1). A
+        // half that unwinds out of this function is ended by its drop as one that unwound.
+        let half = self.reactive.build_half(id);
         // Its own time alone: what it returns is mounted and built after this.
         let started = self.build_profiles.start();
         let views = caught.contain(|| {
@@ -795,6 +798,9 @@ impl BuildOwner {
         // build returned or unwound.
         let created_render_object = !had_render_object && element.element().render_id().is_some();
         tree.put_element(id, element);
+        // Completed: the views came back and no `ErrorView` stands in for them. A build that
+        // unwound or was recovered says nothing about what the element reads.
+        half.end(views.is_some() && !build_recovered.get());
         // The new render object joined its render parent last, which is its place in slot order
         // only when everything before it is attached and nothing after it is.
         if created_render_object
@@ -964,14 +970,23 @@ impl BuildOwner {
         // The kept buffer leaves its field for the loop; a panic below drops
         // it, and the next absorb grows a new one.
         let mut landed = std::mem::take(&mut self.landed_builds);
-        if !self.external_inbox.take_all_into(&mut landed) {
+        // The fan-out first (ADR-0549 §1): the readers each marked source woke stand ahead of the
+        // inbox ids this absorb takes.
+        self.reactive.fan_out(&mut landed);
+        let woken = landed.len();
+        if !self.external_inbox.take_all_into(&mut landed) && woken == 0 {
             self.landed_builds = landed;
             return 0;
         }
 
         let mut absorbed = 0usize;
         let mut newly_capped_ids: Vec<ElementId> = Vec::new();
-        for (id, reasons) in landed.drain(..) {
+        for (at, (id, reasons)) in landed.drain(..).enumerate() {
+            // A reader the fan-out woke through a lookup runs `did_change_dependencies` before
+            // its build, also when the budget turns it away to the next frame.
+            if at < woken && reasons.contains(RebuildReason::DependencyChange) {
+                self.pending_dependency_changes.insert(id);
+            }
             // Mark dirty unconditionally, Occupied or Vacant, as the
             // drain's own call does. A `RebuildHandle`
             // carries no reference to the element's dirty flag (a plain

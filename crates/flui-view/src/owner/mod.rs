@@ -59,7 +59,7 @@ pub(crate) use unmount_hooks::UnmountHooks;
 pub use flui_foundation::RebuildReason;
 // Internal scheduling handle — `pub(crate)`: captured by `ElementCore` at mount,
 // no public consumer. See `ExternalBuildScheduler`.
-pub(crate) use build_owner::ExternalBuildScheduler;
+pub(crate) use build_owner::{BuildAdmission, ExternalBuildScheduler};
 pub use element_owner::ElementOwner;
 #[cfg(test)]
 pub(crate) use external_build_inbox::ExternalBuildInbox;

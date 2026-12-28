@@ -9,6 +9,7 @@
 //! - [`SignalSlot`], [`Signal<T>`] and [`SignalSender<T>`]: `Copy` handles;
 //! - [`SignalError`]: why an operation on a handle was refused;
 //! - [`ReadGraph`]: the read-only, object-safe face of a graph;
+//! - [`FieldSet`] and [`FieldMask<D>`]: the fields a read names;
 //! - [`ReaderSink`]: where a read records its subscriber, bound to one reader
 //!   by whoever minted it;
 //! - [`ReadScope`] and [`ScopeRef`]: what a context hands a read.
@@ -39,6 +40,9 @@ use std::marker::PhantomData;
 
 use crate::ElementId;
 use crate::panic::{CaughtPanic, FirstPanic, catch};
+
+mod fields;
+pub use fields::{FieldMask, FieldSet};
 
 // ============================================================================
 // Slot and errors
@@ -214,12 +218,12 @@ pub trait ReadGraph {
 /// Where a read records its subscriber.
 ///
 /// A sink is bound to one reader by whoever minted it, so the read names the
-/// slot and nothing else: it cannot subscribe an arbitrary reader. The sinks
+/// slot and its fields and nothing else: it cannot subscribe an arbitrary reader. The sinks
 /// of a real graph are private to the crate that owns it.
 pub trait ReaderSink {
-    /// Record the sink's reader as a subscriber of `slot`. A stale or foreign
+    /// Record that the sink's reader read `fields` of `slot`. A stale or foreign
     /// slot is ignored.
-    fn subscribe(&self, slot: SignalSlot);
+    fn subscribe(&self, slot: SignalSlot, fields: FieldSet);
 }
 
 /// What a [`ReadScope`] hands a read: the graph to resolve against and the
@@ -420,7 +424,7 @@ fn finish_subscription<R>(
     slot: SignalSlot,
 ) -> Result<R, SignalError> {
     match outcome {
-        Ok(value) => match sink.map(|sink| catch(|| sink.subscribe(slot))) {
+        Ok(value) => match sink.map(|sink| catch(|| sink.subscribe(slot, FieldSet::ALL))) {
             None | Some(Ok(())) => Ok(value),
             Some(Err(subscription)) => {
                 // `R` is arbitrary user-owned state: destroyed before the
@@ -432,7 +436,7 @@ fn finish_subscription<R>(
         Err(read) => {
             // A subscription panic behind the read's is discarded.
             if let Some(sink) = sink {
-                drop(catch(|| sink.subscribe(slot)));
+                drop(catch(|| sink.subscribe(slot, FieldSet::ALL)));
             }
             read.raise()
         }
@@ -664,7 +668,7 @@ mod tests {
     struct Recorder(RefCell<Vec<SignalSlot>>);
 
     impl ReaderSink for Recorder {
-        fn subscribe(&self, slot: SignalSlot) {
+        fn subscribe(&self, slot: SignalSlot, _fields: FieldSet) {
             self.0.borrow_mut().push(slot);
         }
     }
@@ -684,7 +688,7 @@ mod tests {
     struct PanickingSink;
 
     impl ReaderSink for PanickingSink {
-        fn subscribe(&self, _slot: SignalSlot) {
+        fn subscribe(&self, _slot: SignalSlot, _fields: FieldSet) {
             panic!("subscription probe");
         }
     }

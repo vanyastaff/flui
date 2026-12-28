@@ -38,6 +38,8 @@ const SCENARIOS: &[&str] = &[
     "scroll_steps_heard_by_a_listener",
     "scrolled_page_steps",
     "semantics_action_over_text",
+    "setting_600_readers_set_state",
+    "setting_600_readers_signal",
     "slide_transition_tick",
     "sort_3000_equal_rows",
     "spinner_over_1000_rows",

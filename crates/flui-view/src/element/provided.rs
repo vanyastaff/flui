@@ -183,6 +183,10 @@ impl ProvidedValues {
     ///
     /// The first 64 types an element ever publishes own a bit each; later
     /// ones share the whole set, so their dependents rebuild on any change.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0549: the bit of a published type, which no typed mask names"
+    )]
     fn field_of(&mut self, type_id: TypeId) -> FieldSet {
         let index = self
             .bits
@@ -198,6 +202,10 @@ impl ProvidedValues {
             .map_or(FieldSet::ALL, FieldSet::from_bits)
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0549: the bit of a published type, which no typed mask names"
+    )]
     fn known_field_of(&self, type_id: TypeId) -> FieldSet {
         self.bits
             .iter()

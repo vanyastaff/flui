@@ -216,7 +216,8 @@ the build-time guard — lives in `flui-view`, and so does every type that names
 **What it holds.** The handles (`SignalSlot`, `Signal<T>`, `SignalSender<T>`), the error type
 (`SignalError`, with `Display`/`Error` written by hand because foundation takes no
 `thiserror`), the read-only graph face (`ReadGraph`: `graph_id` and `read_erased`), the
-subscription sink (`ReaderSink::subscribe(slot)`), and what a context hands a read
+subscription sink (`ReaderSink::subscribe(slot, fields)`, with the `FieldSet` the read named;
+`FieldSet` and `FieldMask<D>` live here too, ADR-0549 §1), and what a context hands a read
 (`ReadScope::scope() -> ScopeRef`). `Signal::get`/`with`/`try_*` take any
 `&S where S: ReadScope + ?Sized`; `&S` and `Box<S>` are scopes, so deref shapes keep working.
 

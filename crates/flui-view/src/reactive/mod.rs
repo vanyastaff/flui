@@ -1,19 +1,19 @@
-//! Runtime-scoped signals — ADR-0074, placed by ADR-0085.
+//! Runtime-scoped signals (ADR-0074, placed by ADR-0085) and who reads them (ADR-0549).
 //!
 //! One [`Reactive`] graph per `BuildOwner` (so per presentation, and every
 //! presentation belongs to a UI runtime): an arena of generational slots holding
-//! [`Signal`] values, plus the **reader registry** that makes the whole thing
-//! worth having:
+//! [`Signal`] values, and the **ledger** of who reads what (`ledger.rs`):
 //!
 //! - reading a signal inside `build` (through [`Signal::get`] / [`Signal::with`]
 //!   / their `try_` forms, which take any `&S` where `S: ReadScope + ?Sized`,
-//!   `BuildContext` included) records the building element as a reader of that
-//!   slot — the same class of edge as `depend_on` for an inherited provider,
-//!   re-derived from scratch on every build of that element (a build that no
-//!   longer reads a signal stops depending on it);
+//!   `BuildContext` included) finds or adds the edge of the building element and
+//!   that slot, under the build half `BuildOwner::run_build_half` opened; the
+//!   end of a completed half drops the edges its build no longer read;
 //! - writing a signal ([`SignalWriteExt::set`] / [`SignalWriteExt::update`])
-//!   schedules exactly the reader elements on the owner's existing external
-//!   inbox ([`RebuildReason::SignalChange`]).
+//!   marks its source and schedules nobody: the drain's fan-out, before its next
+//!   pop, wakes each reader that read before the mark
+//!   ([`RebuildReason::SignalChange`](flui_foundation::RebuildReason::SignalChange)).
+//!   A write nobody reads asks for no frame.
 //!
 //! # The read contract
 //!
@@ -23,19 +23,21 @@
 //! graph implements [`ReadGraph`] (pure reads, enough for [`Signal::peek`]) and
 //! never [`ReaderSink`]: the only sink that subscribes an element is the
 //! private `ElementReads`, which `make_build_ctx` mints for the element about
-//! to build. A scope built anywhere else reads but subscribes nobody.
+//! to build. A scope built anywhere else reads but subscribes nobody, and so
+//! does a read inside a lifecycle hook's window.
 //!
-//! Nothing here touches the element tree: the only side effect on it is the
-//! same `ExternalBuildScheduler::schedule` call a `RebuildHandle` makes, so the
-//! depth-ordered drain, the mid-drain absorb budget and the `catch_unwind`
-//! around `build` all apply unchanged.
+//! Nothing here touches the element tree: a mark that left work pending moves
+//! the build premise and asks for a frame through the owner's inbox
+//! (`BuildAdmission`), and the woken readers pass through the routine an inbox
+//! id passes through, so the depth-ordered drain, the mid-drain absorb budget
+//! and the `catch_unwind` around `build` all apply unchanged.
 //!
 //! Derived values and effects are **not** part of this module: ADR-0075
 //! (Proposed) designs them separately, with the glitch-freedom and panic
 //! safety the first prototype did not have.
 //!
-//! Equality is opt-in, never implied: a plain `set` marks readers even when the
-//! value is equal (there is no `PartialEq` bound on `T`); only
+//! Equality is opt-in, never implied: a plain `set` marks its source even when
+//! the value is equal (there is no `PartialEq` bound on `T`); only
 //! [`SignalWriteExt::set_if_changed`] compares, and says so in its bounds.
 //!
 //! # Refusals at run time
@@ -50,21 +52,22 @@
 //! # Re-entrancy
 //!
 //! A read or write closure runs with **no** borrow of the graph held: the
-//! slot's value is taken out on loan, the closure runs, the value is put back
-//! if the slot is still the same generation. Nested access to a *different*
-//! slot is therefore fine (`a.with(ctx, |_| b.get(ctx))`); nested access to the
-//! *same* slot finds the value on loan and gets [`SignalError::Reentrant`],
-//! never a `RefCell` panic.
+//! slot's value is lent shared to a read and alone to a write. Nested access to
+//! a *different* slot is therefore fine (`a.with(ctx, |_| b.get(ctx))`), and so
+//! is a read inside a read of the same slot; a write inside a read, or anything
+//! inside a write, of the same slot gets [`SignalError::Reentrant`], never a
+//! `RefCell` panic.
 //!
 //! # Unwind consistency
 //!
 //! An `update` closure is not a transaction. If it mutates the value and then
-//! panics, the partial value is put back, every registered reader is durably
-//! enqueued as one batch, and the original panic resumes, provided the closure
-//! did not explicitly release that same slot. Rolling arbitrary `T` back would
-//! require a separate snapshot/transaction contract; leaving a committed value
-//! invisible to the UI is not an acceptable substitute. Explicit release still
-//! wins by destroying the slot and its reader set.
+//! panics, the partial value stays, the source is marked, and the original
+//! panic resumes, provided the closure did not explicitly release that same
+//! slot. Rolling arbitrary `T` back would require a separate
+//! snapshot/transaction contract; leaving a committed value invisible to the UI
+//! is not an acceptable substitute. A mark is three stores and a push, so no
+//! panic leaves a part of the readers woken. Explicit release still wins by
+//! destroying the slot and its edges.
 //!
 //! # Threading
 //!
@@ -77,9 +80,8 @@
 //! [`SignalSlot::graph`] to the presentation whose graph minted the slot
 //! (ADR-0085 §1).
 
-use rustc_hash::FxHashMap;
 use std::any::{Any, type_name};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::num::NonZeroU32;
 use std::rc::Rc;
@@ -87,21 +89,20 @@ use std::rc::Rc;
 use flui_foundation::generation::GenSlots;
 use flui_foundation::panic::{FirstPanic, catch};
 pub use flui_foundation::read_scope::{
-    ReadGraph, ReadScope, ReaderSink, ScopeRef, Signal, SignalError, SignalSender, SignalSlot,
+    FieldSet, ReadGraph, ReadScope, ReaderSink, ScopeRef, Signal, SignalError, SignalSender,
+    SignalSlot,
 };
 use flui_foundation::trail::{Place, Ran, TRAIL_TARGET, WindowTrail};
 use flui_foundation::{
     AtomicIdMint, BuildPhase, BuildPhaseGuard, CreationSite, ElementId, IdExhausted, PressId,
-    RebuildReason,
+    RebuildReasons,
 };
 use smallvec::SmallVec;
 
-#[cfg(test)]
-use crate::owner::ExternalBuildInbox;
-use crate::owner::ExternalBuildScheduler;
+use crate::owner::BuildAdmission;
 
-mod membership;
-use membership::Membership;
+mod ledger;
+use ledger::{Ledger, Marked, SourceValue};
 
 mod writer;
 pub use writer::{
@@ -120,17 +121,6 @@ static GRAPH_IDS: AtomicIdMint<NonZeroU32> = AtomicIdMint::new();
 /// live one, so once the last id is issued every later graph is refused.
 fn next_graph_id(mint: &AtomicIdMint<NonZeroU32>) -> Result<u32, IdExhausted> {
     mint.next().map(NonZeroU32::get)
-}
-
-struct Node {
-    live: bool,
-    /// The value; `None` while a freed slot, or while a read/write closure
-    /// holds it on loan (see the module docs on re-entrancy).
-    value: Option<Box<dyn Any>>,
-    /// The element whose lifetime owns this slot, if any.
-    owner: Option<ElementId>,
-    /// Elements that read this slot during their last build.
-    element_readers: Membership<ElementId>,
 }
 
 /// The build that is running anywhere in a UI runtime: the graph whose element
@@ -201,25 +191,20 @@ struct Inner {
     /// Held while one of this graph's elements builds.
     phase_guard: Option<BuildPhaseGuard>,
     preserving_close: bool,
-    nodes: Vec<Node>,
+    /// Who reads what: the sources at their slots, their edges, and the build half in progress
+    /// (ADR-0549 §1).
+    ledger: Ledger,
     /// The slots' generations in circulation: minted and stepped through
     /// `GenSlots`, so a slot's ids are never carried twice, and a slot
     /// whose generation space is exhausted closes at its release.
     generations: GenSlots,
+    /// The number of slots ever minted: the next fresh slot.
+    slots: u32,
     free: Vec<u32>,
-    /// Slots each element read during its last build.
-    element_reads: FxHashMap<ElementId, Membership<u32>>,
-    /// Slots created on behalf of an element (full handles, so a slot that
-    /// was released and reused in between is recognised by generation).
-    owned_by_element: FxHashMap<ElementId, SmallVec<[SignalSlot; 2]>>,
     /// The element whose `build` is running, if any.
     building: Option<ElementId>,
-    /// The read set of the element now building, copied into a reusable buffer
-    /// by `begin_element_build`: cleared retaining capacity when the build
-    /// completes, restored when it unwinds (a panicking build says nothing
-    /// about what it reads).
-    previous_reads: Vec<u32>,
-    scheduler: Option<ExternalBuildScheduler>,
+    /// Where a mark that left work pending is admitted: the owner's inbox and frame hook.
+    admission: Option<Rc<BuildAdmission>>,
     /// Where what runs for this graph's window is journaled, while a development agent is
     /// attached (ADR-0496).
     trail: Option<WindowTrail>,
@@ -239,6 +224,19 @@ struct Inner {
 pub struct Reactive {
     id: u32,
     inner: Rc<RefCell<Inner>>,
+    flags: Rc<Flags>,
+}
+
+/// What a graph answers without a borrow of its `RefCell`: asked on every read and before every
+/// pop of a drain.
+#[derive(Default)]
+struct Flags {
+    /// Whether a lifecycle hook runs: a signal or model read then records nothing, and opening
+    /// and closing a hook window never borrow the graph.
+    in_hook: Cell<bool>,
+    /// Whether the ledger's dirty list holds a source: set by a mark that left work pending,
+    /// cleared by the fan-out that empties the list.
+    marked: Cell<bool>,
 }
 
 impl Default for Reactive {
@@ -252,9 +250,10 @@ impl fmt::Debug for Reactive {
         let inner = self.inner.borrow();
         f.debug_struct("Reactive")
             .field("id", &self.id)
-            .field("slots", &inner.nodes.len())
+            .field("slots", &inner.slots)
             .field("free", &inner.free.len())
             .field("building", &inner.building)
+            .field("marked", &self.flags.marked.get())
             .finish()
     }
 }
@@ -271,9 +270,7 @@ impl Inner {
     /// Whether `slot` names a live node carrying the generation the handle
     /// names: the one staleness compare every read, write and put-back runs.
     fn generation_matches(&self, slot: &SignalSlot) -> bool {
-        self.nodes
-            .get(slot.index() as usize)
-            .is_some_and(|node| node.live)
+        self.ledger.is_live(slot.index())
             && self
                 .generations
                 .generation(slot.index())
@@ -300,16 +297,17 @@ fn is_trail_logged() -> bool {
 }
 
 impl Reactive {
-    /// A graph with no scheduler: writes still update values, but no element
-    /// is scheduled until the crate-private `set_scheduler` is called (the
-    /// `BuildOwner` does that at construction and again when its
-    /// frame-request callback changes).
+    /// A graph with no admission: writes still update values and mark their
+    /// sources, but no frame is asked for until the crate-private
+    /// `set_admission` is called (the `BuildOwner` does that at construction
+    /// and again when its frame-request callback changes).
     #[must_use]
     pub fn new() -> Self {
         let id = next_graph_id(&GRAPH_IDS).expect("BUG: reactive graph id space exhausted");
         Self {
             id,
             inner: Rc::new(RefCell::new(Inner::default())),
+            flags: Rc::new(Flags::default()),
         }
     }
 
@@ -319,10 +317,10 @@ impl Reactive {
         self.id
     }
 
-    /// Route reader scheduling through `scheduler` (the owner's external
-    /// inbox).
-    pub(crate) fn set_scheduler(&self, scheduler: ExternalBuildScheduler) {
-        self.inner.borrow_mut().scheduler = Some(scheduler);
+    /// Admit what a mark leaves pending through `admission` (the owner's inbox and frame
+    /// hook).
+    pub(crate) fn set_admission(&self, admission: BuildAdmission) {
+        self.inner.borrow_mut().admission = Some(Rc::new(admission));
     }
 
     /// Journal what runs for this graph's window in `trail` from now on.
@@ -424,7 +422,7 @@ impl Reactive {
                 .generations
                 .generation(index)
                 .expect("BUG: a claimed slot carries the generation the claim stepped it to");
-            Self::release_index(&mut inner, index);
+            drop(Self::release_index(&mut inner, index));
             tracing::debug!(
                 target: "flui.signals",
                 ?owner,
@@ -438,48 +436,38 @@ impl Reactive {
                 value,
             ));
         }
-        let index = Self::claim_index(&mut inner, Some(Box::new(value)), owner);
+        let value: SourceValue = Rc::new(RefCell::new(value));
+        let index = Self::claim_index(&mut inner, Some(value), owner);
         let generation = inner
             .generations
             .generation(index)
             .expect("BUG: a claimed slot carries the generation the claim stepped it to");
         let slot = SignalSlot::new(self.id, index, generation.as_u32());
-        if let Some(owner) = owner {
-            inner.owned_by_element.entry(owner).or_default().push(slot);
-        }
         tracing::trace!(target: "flui.signals", slot = ?slot, owner = ?owner, "signal created");
         Ok(slot)
     }
 
-    /// Takes a free slot under its next generation, or a new slot. A slot
-    /// whose generation is exhausted is closed at its release and never
-    /// returns to the free list (see [`Self::release_index`]), so no handle of
-    /// an earlier occupant can match the new one.
-    fn claim_index(
-        inner: &mut Inner,
-        value: Option<Box<dyn Any>>,
-        owner: Option<ElementId>,
-    ) -> u32 {
-        if let Some(index) = inner.free.pop() {
+    /// Takes a free slot under its next generation, or a new slot, and puts
+    /// a source in it. A slot whose generation is exhausted is closed at its
+    /// release and never returns to the free list (see
+    /// [`Self::release_index`]), so no handle of an earlier occupant can
+    /// match the new one.
+    fn claim_index(inner: &mut Inner, value: Option<SourceValue>, owner: Option<ElementId>) -> u32 {
+        let index = if let Some(index) = inner.free.pop() {
             inner.generations.mint_recycled(index);
-            let node = &mut inner.nodes[index as usize];
-            node.live = true;
-            node.value = value;
-            node.owner = owner;
-            node.element_readers.clear();
             index
         } else {
-            let index = u32::try_from(inner.nodes.len())
-                .expect("BUG: a reactive graph holds at most u32::MAX signal slots");
-            inner.nodes.push(Node {
-                live: true,
-                value,
-                owner,
-                element_readers: Membership::default(),
-            });
+            let index = inner.slots;
+            assert!(
+                index < u32::MAX - 2,
+                "BUG: a reactive graph holds fewer slots than the ledger's marks"
+            );
+            inner.slots += 1;
             inner.generations.mint_fresh();
             index
-        }
+        };
+        inner.ledger.mint(index, value, owner);
+        index
     }
 
     /// Destroy a value [`Self::alloc`] refused, outside the graph borrow.
@@ -626,23 +614,15 @@ impl Reactive {
     /// Release a slot explicitly: its value drops, its readers forget it, later
     /// handle use reports [`SignalError::Released`]. A no-op for a handle that
     /// is already stale. Release is authoritative even while the slot's value
-    /// is loaned to its own read or update closure. Successful completion retires
-    /// that loan normally; after a callback failure its value is destroyed under
-    /// containment and the first failure is kept (ADR-0281). Destruction runs
-    /// after the graph borrow ends. No readers are invalidated.
+    /// is lent to a read or a write closure: the slot leaves the arena at once,
+    /// and the value drops when the loan ends, under the containment a
+    /// replaced value has (ADR-0281). Destruction runs after the graph borrow
+    /// ends. No readers are invalidated.
     pub fn release(&self, slot: SignalSlot) {
         let retired = {
             let mut inner = self.inner.borrow_mut();
             if self.check(&inner, slot).is_err() {
                 return;
-            }
-            if let Some(owner) = inner.nodes[slot.index() as usize].owner.take()
-                && let Some(owned) = inner.owned_by_element.get_mut(&owner)
-            {
-                owned.retain(|owned_slot| *owned_slot != slot);
-                if owned.is_empty() {
-                    inner.owned_by_element.remove(&owner);
-                }
             }
             Self::release_index(&mut inner, slot.index())
         };
@@ -651,17 +631,10 @@ impl Reactive {
         tracing::trace!(target: "flui.signals", slot = ?slot, "signal released");
     }
 
-    fn release_index(inner: &mut Inner, index: u32) -> Option<Box<dyn Any>> {
-        let readers = std::mem::take(&mut inner.nodes[index as usize].element_readers);
-        for element in readers.iter() {
-            if let Some(reads) = inner.element_reads.get_mut(element) {
-                reads.remove(&index);
-            }
-        }
-        let node = &mut inner.nodes[index as usize];
-        node.live = false;
-        node.owner = None;
-        let retired = node.value.take();
+    /// Takes the source at `index` out of the ledger, its edges left as tombstones, and gives
+    /// the slot back. Returns its value, which the caller drops outside the graph borrow.
+    fn release_index(inner: &mut Inner, index: u32) -> Option<SourceValue> {
+        let retired = inner.ledger.release(index);
         // A slot whose generation space is exhausted closes here: re-listing
         // it would step into a generation one of its old handles carries.
         if inner.generations.peek(index).is_some() {
@@ -674,7 +647,7 @@ impl Reactive {
     /// destructors run without a graph borrow, each under containment; after
     /// the first failure the rest are still destroyed and the first failure
     /// is the one resumed (ADR-0281 §3).
-    fn retire_released(values: impl IntoIterator<Item = Option<Box<dyn Any>>>) {
+    fn retire_released(values: impl IntoIterator<Item = Option<SourceValue>>) {
         let mut first = FirstPanic::new();
         Self::retire_released_into(values, &mut first);
         raise_held(first);
@@ -683,7 +656,7 @@ impl Reactive {
     /// [`Self::retire_released`] for one batch of a larger release: `first`
     /// is the failure an earlier batch already caught, if any.
     fn retire_released_into(
-        values: impl IntoIterator<Item = Option<Box<dyn Any>>>,
+        values: impl IntoIterator<Item = Option<SourceValue>>,
         first: &mut FirstPanic,
     ) {
         for value in values {
@@ -693,33 +666,11 @@ impl Reactive {
 
     // ------------------------------------------------------------ elements
 
-    /// Called by `build_or_recover` right before `element`'s `build`: forget
-    /// every slot it read last time (retaining `previous_reads` and
-    /// `Membership` heap capacity) so this build re-derives the set and
-    /// peer scheduling order without heap churn, and arm the build-time
-    /// refusals.
+    /// Called by `build_or_recover` right before `element`'s `build`: arm the
+    /// build-time refusals. What the build reads is recorded by the build half
+    /// [`Reactive::build_half`] opened around it.
     pub(crate) fn begin_element_build(&self, element: ElementId) {
         let mut inner = self.inner.borrow_mut();
-        {
-            let Inner {
-                nodes,
-                element_reads,
-                previous_reads,
-                ..
-            } = &mut *inner;
-            previous_reads.clear();
-            if !element_reads.is_empty()
-                && let Some(reads) = element_reads.get_mut(&element)
-            {
-                previous_reads.extend(reads.iter().copied());
-                reads.clear_retaining_capacity();
-                for &index in &*previous_reads {
-                    if let Some(node) = nodes.get_mut(index as usize) {
-                        node.element_readers.remove(&element);
-                    }
-                }
-            }
-        }
         inner.building = Some(element);
         let guard = inner.phase.enter();
         inner.phase_guard = Some(guard);
@@ -753,80 +704,94 @@ impl Reactive {
     }
 
     /// Called by `build_or_recover` right after `element`'s `build` returned
-    /// (or unwound).
-    ///
-    /// `completed` is false when the build unwound: the reads it made before
-    /// the panic are kept and the previous read set is restored on top, so a
-    /// build that panics before reading a signal stays subscribed and a later
-    /// write can rebuild it once the failing condition is fixed.
-    pub(crate) fn end_element_build(&self, element: ElementId, completed: bool) {
+    /// (or unwound): disarm the build-time refusals. Whether the build
+    /// completed is the build half's to say ([`BuildHalf::end`]).
+    pub(crate) fn end_element_build(&self, element: ElementId) {
         let mut inner = self.inner.borrow_mut();
         if inner.building == Some(element) {
             inner.building = None;
             inner.restore_outer_build();
             inner.phase_guard = None;
         }
-        if completed {
-            inner.previous_reads.clear();
-            if !inner.element_reads.is_empty()
-                && inner
-                    .element_reads
-                    .get(&element)
-                    .is_some_and(Membership::is_empty)
-            {
-                inner.element_reads.remove(&element);
-            }
-            return;
-        }
-        let Inner {
-            nodes,
-            element_reads,
-            previous_reads,
-            ..
-        } = &mut *inner;
-        for &index in &*previous_reads {
-            let Some(node) = nodes.get_mut(index as usize) else {
-                continue;
-            };
-            if !node.live {
-                continue;
-            }
-            node.element_readers.insert(element);
-            element_reads.entry(element).or_default().insert(index);
-        }
-        previous_reads.clear();
     }
 
-    fn forget_element_reads(inner: &mut Inner, element: ElementId) {
-        // `HashMap::remove` hashes its key even on an empty table; a graph no
-        // element reads pays this branch instead (ADR-0085 §5).
-        if inner.element_reads.is_empty() {
-            return;
+    /// Opens the build half of `reader` ([`Ledger::begin`]): from here its build's reads are
+    /// edges, until [`BuildHalf::end`] or the half's drop.
+    #[inline]
+    pub(crate) fn build_half(&self, reader: ElementId) -> BuildHalf {
+        let found_open = self.inner.borrow_mut().ledger.begin(reader);
+        if found_open {
+            report_half_left_open("the next build half began");
         }
-        let Some(reads) = inner.element_reads.remove(&element) else {
-            return;
-        };
-        for index in reads.iter() {
-            if let Some(node) = inner.nodes.get_mut(*index as usize) {
-                node.element_readers.remove(&element);
-            }
+        BuildHalf {
+            inner: Some(Rc::clone(&self.inner)),
         }
     }
 
-    /// Record that `element` (the one building right now) read `slot`.
-    pub(crate) fn register_element_reader(&self, slot: SignalSlot, element: ElementId) {
+    /// Opens a hook window: a signal or model read inside it records nothing, and a lookup is a
+    /// hook's. Opening and closing it never borrow the graph.
+    pub(crate) fn hook_window(&self) -> HookWindow {
+        let previous = self.flags.in_hook.replace(true);
+        HookWindow {
+            flags: Rc::clone(&self.flags),
+            previous,
+        }
+    }
+
+    /// Whether a hook window is open.
+    #[expect(
+        dead_code,
+        reason = "ADR-0549 §1: a lookup of a publishing element, which the move of the inherited reads onto this ledger calls"
+    )]
+    pub(crate) fn in_hook(&self) -> bool {
+        self.flags.in_hook.get()
+    }
+
+    /// Record that `reader` read `fields` of `slot` in its build. Nothing inside a hook window,
+    /// with no half open, or for a stale slot.
+    pub(crate) fn record_read(&self, reader: ElementId, slot: SignalSlot, fields: FieldSet) {
+        if self.flags.in_hook.get() {
+            return;
+        }
         let mut inner = self.inner.borrow_mut();
         if self.check(&inner, slot).is_err() {
             return;
         }
-        let index = slot.index();
-        inner.nodes[index as usize].element_readers.insert(element);
-        if let Some(reads) = inner.element_reads.get_mut(&element) {
-            reads.insert(index);
-        } else {
-            let mut reads = Membership::default();
-            reads.insert(index);
-            inner.element_reads.insert(element, reads);
+        inner.ledger.read(reader, slot.index(), fields);
+    }
+
+    /// Takes each reader a mark woke off the dirty list, with its reason, into `landed`, in the
+    /// order the sources were first marked and, inside a source, the order its readers first
+    /// read it (ADR-0549 §1). The drain's absorb calls it before every pop.
+    pub(crate) fn fan_out(&self, landed: &mut Vec<(ElementId, RebuildReasons)>) {
+        if !self.flags.marked.get() {
+            return;
+        }
+        let found_open = self.inner.borrow_mut().ledger.fan_out(landed);
+        self.flags.marked.set(false);
+        if found_open {
+            report_half_left_open("a fan-out ran");
+        }
+    }
+
+    /// Whether a mark waits for the next fan-out: build work no id shows yet.
+    pub(crate) fn has_marks(&self) -> bool {
+        self.flags.marked.get()
+    }
+
+    /// The reasons the next fan-out would wake `element` for.
+    pub(crate) fn pending_reasons(&self, element: ElementId) -> Option<RebuildReasons> {
+        if !self.flags.marked.get() {
+            return None;
+        }
+        self.inner.borrow().ledger.pending_reasons(element)
+    }
+
+    /// Gives back the room the ledger grew beyond what it holds (`BuildOwner::reclaim`).
+    pub(crate) fn release_room(&self) {
+        let found_open = self.inner.borrow_mut().ledger.release_room();
+        if found_open {
+            report_half_left_open("the ledger gave back its room");
         }
     }
 
@@ -840,35 +805,39 @@ impl Reactive {
     /// [`Reactive::try_signal_owned_by`]), so the release ends after one pass
     /// and leaves no slot owned by the departed element.
     pub(crate) fn release_element(&self, element: ElementId) {
-        let (released, values) = {
+        let (released, values, found_open) = {
             let mut inner = self.inner.borrow_mut();
             if inner.preserving_close {
                 return;
             }
-            Self::forget_element_reads(&mut inner, element);
-            if inner.owned_by_element.is_empty() {
-                // No element owns a slot: skip the hashing removal below.
+            let found_open = inner.ledger.unmount(element);
+            let owned = inner.ledger.owned_by(element);
+            if owned.is_empty() {
+                drop(inner);
+                if found_open {
+                    report_half_left_open("an element unmounted");
+                }
                 return;
             }
             // An element that owns no slot releases no value, so no destructor
             // can ask for a new owned slot while it is retiring.
-            let Some(owned) = inner.owned_by_element.remove(&element) else {
-                return;
-            };
             inner.retiring.push(element);
             let mut released: SmallVec<[SignalSlot; 4]> = SmallVec::with_capacity(owned.len());
-            let mut values: SmallVec<[Option<Box<dyn Any>>; 4]> =
+            let mut values: SmallVec<[Option<SourceValue>; 4]> =
                 SmallVec::with_capacity(owned.len());
-            for slot in owned {
-                // A closed graph still releases this element's live
-                // slots, so `check`'s closed refusal does not apply.
-                if slot.graph() == self.id && inner.generation_matches(&slot) {
-                    released.push(slot);
-                    values.push(Self::release_index(&mut inner, slot.index()));
-                }
+            for index in owned {
+                let generation = inner
+                    .generations
+                    .generation(index)
+                    .expect("BUG: a live slot carries its generation");
+                released.push(SignalSlot::new(self.id, index, generation.as_u32()));
+                values.push(Self::release_index(&mut inner, index));
             }
-            (released, values)
+            (released, values, found_open)
         };
+        if found_open {
+            report_half_left_open("an element unmounted");
+        }
         let mut first = FirstPanic::new();
         Self::retire_released_into(values, &mut first);
         {
@@ -889,13 +858,13 @@ impl Reactive {
         }
     }
 
-    /// Elements currently registered as readers of `slot` (test/diagnostic
-    /// probe).
+    /// Elements that hold an edge to `slot`, in the order each first read it
+    /// (test/diagnostic probe).
     #[must_use]
     pub fn readers_of(&self, slot: SignalSlot) -> Vec<ElementId> {
         let inner = self.inner.borrow();
         match self.check(&inner, slot) {
-            Ok(()) => inner.nodes[slot.index() as usize].element_readers.to_vec(),
+            Ok(()) => inner.ledger.readers_of(slot.index()),
             Err(_) => Vec::new(),
         }
     }
@@ -905,22 +874,17 @@ impl Reactive {
     #[must_use]
     pub fn snapshot(&self) -> Vec<SlotInfo> {
         let inner = self.inner.borrow();
-        inner
-            .nodes
-            .iter()
-            .enumerate()
-            .filter(|(_, node)| node.live)
-            .map(|(index, node)| {
-                let index =
-                    u32::try_from(index).expect("BUG: signal slot indices fit u32 at claim");
+        (0..inner.slots)
+            .filter(|&index| inner.ledger.value(index).is_some())
+            .map(|index| {
                 let generation = inner
                     .generations
                     .generation(index)
                     .expect("BUG: a live slot carries its generation");
                 SlotInfo {
                     slot: SignalSlot::new(self.id, index, generation.as_u32()),
-                    readers: node.element_readers.to_vec(),
-                    owner: node.owner,
+                    readers: inner.ledger.readers_of(index),
+                    owner: inner.ledger.owner(index),
                 }
             })
             .collect()
@@ -929,16 +893,67 @@ impl Reactive {
     /// Number of live slots (test/diagnostic probe).
     #[must_use]
     pub fn live_slot_count(&self) -> usize {
-        self.inner
-            .borrow()
-            .nodes
-            .iter()
-            .filter(|node| node.live)
+        let inner = self.inner.borrow();
+        (0..inner.slots)
+            .filter(|&index| inner.ledger.value(index).is_some())
             .count()
     }
 }
 
-// -------------------------------------------------------- take / put back
+/// Reports a build half that was found open where none may be: its `BuildHalf` was forgotten, or
+/// its drop found the graph borrowed. The half was ended as one that unwound.
+#[cold]
+fn report_half_left_open(when: &'static str) {
+    drop(catch(|| {
+        tracing::error!(
+            target: "flui.signals",
+            when,
+            "a build half was left open; it was ended as a half that unwound"
+        );
+    }));
+}
+
+/// The build half of one element ([`Reactive::build_half`]). Dropped without
+/// [`end`](Self::end), it ends as a half that unwound.
+pub(crate) struct BuildHalf {
+    inner: Option<Rc<RefCell<Inner>>>,
+}
+
+impl BuildHalf {
+    /// Ends the half. `completed`: the build returned its views and no `ErrorView` stands in for
+    /// it.
+    #[inline]
+    pub(crate) fn end(mut self, completed: bool) {
+        if let Some(inner) = self.inner.take() {
+            inner.borrow_mut().ledger.end(completed);
+        }
+    }
+}
+
+impl Drop for BuildHalf {
+    fn drop(&mut self) {
+        if let Some(cell) = self.inner.take()
+            && let Ok(mut inner) = cell.try_borrow_mut()
+        {
+            inner.ledger.end(false);
+        }
+    }
+}
+
+/// An open hook window ([`Reactive::hook_window`]). Its drop puts back the window it found, when
+/// the hook returns or unwinds.
+pub(crate) struct HookWindow {
+    flags: Rc<Flags>,
+    previous: bool,
+}
+
+impl Drop for HookWindow {
+    fn drop(&mut self) {
+        self.flags.in_hook.set(self.previous);
+    }
+}
+
+// ------------------------------------------------------------- lending
 
 /// Raise the panic `first` holds. Like the `resume_unwind` it stands for, it
 /// raises during an unwind too: every caller holds the first failure of a
@@ -960,9 +975,9 @@ fn raise_held(first: FirstPanic) {
 /// End a call into the user closure `f` once the graph's own state is
 /// durable: on a failure `f` and its `outcome` are destroyed under
 /// containment and the first failure is raised; otherwise `f` is destroyed
-/// last, so a capture whose destructor panics cannot bypass loan restoration
-/// or reader invalidation (generated closure drop glue aborts when two
-/// captured fields panic, so it must not run inside those steps).
+/// last, so a capture whose destructor panics cannot bypass the end of the
+/// loan or the mark (generated closure drop glue aborts when two captured
+/// fields panic, so it must not run inside those steps).
 fn settle_opaque<F, R>(mut first: FirstPanic, outcome: Option<R>, f: F) -> R {
     let result = match outcome {
         Some(result) if !first.is_held() => result,
@@ -980,80 +995,22 @@ fn settle_opaque<F, R>(mut first: FirstPanic, outcome: Option<R>, f: F) -> R {
     result
 }
 
-/// A slot's value on loan to a user closure. Dropping the loan puts the
-/// value back (if the slot is still the same generation) — **on unwind
-/// too**, so a panicking closure, which `build_or_recover` contains, does
-/// not leave the slot permanently [`SignalError::Reentrant`].
-struct Loan<'a> {
-    graph: &'a Reactive,
-    slot: SignalSlot,
-    value: Option<Box<dyn Any>>,
-}
-
-impl Loan<'_> {
-    /// Close the loan while preserving an earlier callback failure. A released
-    /// value stays owned here until graph bookkeeping has finished, so opaque
-    /// drop glue cannot run inside the restoration boundary.
-    fn finish(mut self, preserve_failure: bool) {
-        let mut restored = FirstPanic::new();
-        restored.contain(|| self.graph.put_back(self.slot, &mut self.value));
-        if restored.is_held() {
-            crate::drop_contained(self.value.take());
-            raise_held(restored);
-        }
-        let retired = self.value.take();
-        if preserve_failure {
-            crate::drop_contained(retired);
-        } else {
-            drop(retired);
-        }
-    }
-}
-
-impl Drop for Loan<'_> {
-    fn drop(&mut self) {
-        if self.value.is_some() {
-            self.graph.put_back(self.slot, &mut self.value);
-        }
-    }
-}
-
 impl Reactive {
-    /// Take `slot`'s value out on loan. The borrow of the graph ends before
-    /// the caller's closure runs.
-    fn loan(&self, slot: SignalSlot) -> Result<Loan<'_>, SignalError> {
-        let mut inner = self.inner.borrow_mut();
+    /// The value of `slot`, lent out of the graph's borrow: a clone of its `Rc`. A read takes
+    /// `try_borrow` of it and a write `try_borrow_mut`, so a write inside a read or anything
+    /// inside a write of the same source is [`SignalError::Reentrant`], and a read inside a
+    /// read succeeds.
+    fn lend(&self, slot: SignalSlot) -> Result<SourceValue, SignalError> {
+        let inner = self.inner.borrow();
         self.check(&inner, slot)?;
-        let value =
-            inner.nodes[slot.index() as usize]
-                .value
-                .take()
-                .ok_or(SignalError::Reentrant {
-                    index: slot.index(),
-                })?;
-        Ok(Loan {
-            graph: self,
-            slot,
-            value: Some(value),
-        })
-    }
-
-    /// Restore a live loan. A released or reused slot leaves the value owned by
-    /// the loan so retirement happens outside the graph borrow.
-    fn put_back(&self, slot: SignalSlot, value: &mut Option<Box<dyn Any>>) {
-        let mut inner = self.inner.borrow_mut();
-        if inner.closed
-            && slot.graph() == self.id
-            && inner.generation_matches(&slot)
-            && let Some(node) = inner.nodes.get_mut(slot.index() as usize)
-            && node.value.is_none()
-        {
-            node.value = value.take();
-            return;
-        }
-        if self.check(&inner, slot).is_ok() {
-            inner.nodes[slot.index() as usize].value = value.take();
-        }
+        inner
+            .ledger
+            .value(slot.index())
+            .cloned()
+            .ok_or(SignalError::Released {
+                index: slot.index(),
+                generation: slot.generation(),
+            })
     }
 
     /// The write-side refusal shared by every mutating entry point, checked
@@ -1079,26 +1036,35 @@ impl Reactive {
         slot: SignalSlot,
         mut f: impl FnMut(&T) -> R,
     ) -> Result<R, SignalError> {
-        let loan = self.loan(slot)?;
-        let typed = loan
-            .value
-            .as_deref()
-            .and_then(<dyn Any>::downcast_ref::<T>)
-            .ok_or(SignalError::TypeMismatch {
-                index: slot.index(),
-                expected: type_name::<T>(),
-            })?;
-        // The reader's panic is the first failure; the loan is restored
-        // whatever it did, so the slot is never stranded.
+        let value = self.lend(slot)?;
         let mut first = FirstPanic::new();
-        let outcome = first.contain(|| f(typed));
-        let failed = outcome.is_none();
-        first.contain(|| loan.finish(failed));
+        let outcome = {
+            let Ok(lent) = value.try_borrow() else {
+                drop_lent(value, &mut first);
+                raise_held(first);
+                return Err(SignalError::Reentrant {
+                    index: slot.index(),
+                });
+            };
+            let Some(typed) = lent.downcast_ref::<T>() else {
+                drop(lent);
+                drop_lent(value, &mut first);
+                raise_held(first);
+                return Err(SignalError::TypeMismatch {
+                    index: slot.index(),
+                    expected: type_name::<T>(),
+                });
+            };
+            // The reader's panic is the first failure; the loan ends whatever
+            // it did, so the value is never left borrowed.
+            first.contain(|| f(typed))
+        };
+        drop_lent(value, &mut first);
         Ok(settle_opaque(first, outcome, f))
     }
 
     /// The type is checked before anything is marked, so a write through a
-    /// handle of the wrong `T` changes nothing and schedules nobody.
+    /// handle of the wrong `T` changes nothing and marks nothing.
     fn write<T: 'static, R>(
         &self,
         slot: SignalSlot,
@@ -1112,31 +1078,48 @@ impl Reactive {
         let mut first = FirstPanic::new();
         let Some(prepared) = first.contain(|| {
             self.refuse_if_building(slot)?;
-            self.loan(slot)
+            self.lend(slot)
         }) else {
             crate::drop_contained(f);
             raise(first);
         };
-        let mut loan = prepared?;
-        let typed = loan
-            .value
-            .as_deref_mut()
-            .and_then(<dyn Any>::downcast_mut::<T>)
-            .ok_or(SignalError::TypeMismatch {
-                index: slot.index(),
-                expected: type_name::<T>(),
-            })?;
-        // `f` must remain outside the caught invocation: consuming a `FnOnce`
-        // there would destroy its captures while the updater panic is still
-        // unwinding, and a panicking capture destructor would abort the
-        // process before the catch can return. Loan restoration and reader
-        // invalidation run whatever the updater did, in that order, and the
-        // first of the three failures is the one raised.
-        let outcome = first.contain(|| f(typed));
-        let failed = outcome.is_none();
-        first.contain(|| loan.finish(failed));
-        first.contain(|| self.mark(slot, site));
+        let value = prepared?;
+        let outcome = {
+            let Ok(mut lent) = value.try_borrow_mut() else {
+                drop_lent(value, &mut first);
+                raise_held(first);
+                return Err(SignalError::Reentrant {
+                    index: slot.index(),
+                });
+            };
+            let Some(typed) = lent.downcast_mut::<T>() else {
+                drop(lent);
+                drop_lent(value, &mut first);
+                raise_held(first);
+                return Err(SignalError::TypeMismatch {
+                    index: slot.index(),
+                    expected: type_name::<T>(),
+                });
+            };
+            // `f` must remain outside the caught invocation: consuming a
+            // `FnOnce` there would destroy its captures while the updater
+            // panic is still unwinding, and a panicking capture destructor
+            // would abort the process before the catch can return. The loan
+            // ends and the source is marked whatever the updater did, in that
+            // order, and the first of the failures is the one raised.
+            first.contain(|| f(typed))
+        };
+        first.contain(|| self.mark(slot, site, FieldSet::ALL));
+        drop_lent(value, &mut first);
         Ok(settle_opaque(first, outcome, f))
+    }
+}
+
+/// Ends a loan: drops the clone of a source's `Rc`, which destroys the value when its source was
+/// released while it was lent, under containment.
+fn drop_lent(value: SourceValue, first: &mut FirstPanic) {
+    if Rc::strong_count(&value) == 1 {
+        first.contain(|| drop(value));
     }
 }
 
@@ -1153,48 +1136,55 @@ impl ReadGraph for Reactive {
         slot: SignalSlot,
         read: &mut dyn FnMut(&dyn Any),
     ) -> Result<(), SignalError> {
-        let loan = self.loan(slot)?;
-        // The reader's panic is the first failure; the loan is restored
-        // whatever it did.
+        let value = self.lend(slot)?;
         let mut first = FirstPanic::new();
-        first.contain(|| {
-            if let Some(value) = loan.value.as_deref() {
-                read(value);
-            }
-        });
-        let failed = first.is_held();
-        first.contain(|| loan.finish(failed));
+        {
+            let Ok(lent) = value.try_borrow() else {
+                drop_lent(value, &mut first);
+                raise_held(first);
+                return Err(SignalError::Reentrant {
+                    index: slot.index(),
+                });
+            };
+            // The reader's panic is the first failure; the loan ends whatever
+            // it did.
+            first.contain(|| read(&*lent));
+        }
+        drop_lent(value, &mut first);
         raise_held(first);
         Ok(())
     }
 }
 
 impl Reactive {
-    /// `slot` changed: schedule its element readers through the owner's inbox
-    /// (one frame request for the burst; the inbox dedups by element).
-    fn mark(&self, slot: SignalSlot, site: CreationSite) {
-        let (readers, scheduler) = {
-            let inner = self.inner.borrow();
+    /// `fields` of `slot` changed: mark its source, and admit the mark through the owner's
+    /// inbox when it left work pending (ADR-0549 §1). Nobody is scheduled here: the drain's
+    /// fan-out wakes the readers before its next pop.
+    fn mark(&self, slot: SignalSlot, site: CreationSite, fields: FieldSet) {
+        let (marked, admission, readers) = {
+            let mut inner = self.inner.borrow_mut();
             let Ok(()) = self.check(&inner, slot) else {
                 return;
             };
-            (
-                inner.nodes[slot.index() as usize]
-                    .element_readers
-                    .snapshot(),
-                inner.scheduler.clone(),
-            )
+            let marked = inner.ledger.mark(slot.index(), fields);
+            let admission = match marked {
+                Marked::Pending { .. } => {
+                    self.flags.marked.set(true);
+                    inner.admission.clone()
+                }
+                Marked::Unread => None,
+            };
+            (marked, admission, inner.ledger.readers(slot.index()))
         };
-        if let Some(scheduler) = &scheduler {
-            scheduler.schedule_many(readers.iter().copied(), RebuildReason::SignalChange);
+        if let (Marked::Pending { fresh }, Some(admission)) = (marked, &admission) {
+            admission.admitted(fresh);
         }
-        let read_by = readers.len();
-        self.ran(site, Ran::Write { readers: read_by });
+        self.ran(site, Ran::Write { readers });
         tracing::debug!(
             target: "flui.signals",
             slot = ?slot,
-            readers = read_by,
-            scheduled = scheduler.is_some(),
+            readers,
+            pending = matches!(marked, Marked::Pending { .. }),
             "signal written"
         );
     }
@@ -1288,34 +1278,43 @@ impl<T: 'static> SignalWriteExt<T> for Signal<T> {
         let mut first = FirstPanic::new();
         let Some(prepared) = first.contain(|| {
             graph.refuse_if_building(slot)?;
-            graph.loan(slot)
+            graph.lend(slot)
         }) else {
             crate::drop_contained(pending.take());
             raise(first);
         };
-        let mut loan = prepared?;
-        let typed = loan
-            .value
-            .as_deref_mut()
-            .and_then(<dyn Any>::downcast_mut::<T>)
-            .ok_or(SignalError::TypeMismatch {
-                index: slot.index(),
-                expected: type_name::<T>(),
-            })?;
-
-        // `replace` commits without running either destructor. Returning the
-        // loan, invalidating readers, and retiring the old value are distinct
-        // phases. Protocol state is complete before opaque aggregate drop
-        // glue runs: Rust cannot generically contain two field destructors
-        // that panic while their aggregate is being destroyed.
-        let retired = std::mem::replace(
-            typed,
-            pending
-                .take()
-                .expect("BUG: a signal replacement is consumed only once"),
-        );
-        first.contain(|| loan.finish(false));
-        first.contain(|| graph.mark(slot, site));
+        let value = prepared?;
+        let retired = {
+            let Ok(mut lent) = value.try_borrow_mut() else {
+                drop_lent(value, &mut first);
+                raise_held(first);
+                return Err(SignalError::Reentrant {
+                    index: slot.index(),
+                });
+            };
+            let Some(typed) = lent.downcast_mut::<T>() else {
+                drop(lent);
+                drop_lent(value, &mut first);
+                raise_held(first);
+                return Err(SignalError::TypeMismatch {
+                    index: slot.index(),
+                    expected: type_name::<T>(),
+                });
+            };
+            // `replace` commits without running either destructor. Ending the
+            // loan, marking the source, and retiring the old value are distinct
+            // phases. Protocol state is complete before opaque aggregate drop
+            // glue runs: Rust cannot generically contain two field destructors
+            // that panic while their aggregate is being destroyed.
+            std::mem::replace(
+                typed,
+                pending
+                    .take()
+                    .expect("BUG: a signal replacement is consumed only once"),
+            )
+        };
+        first.contain(|| graph.mark(slot, site, FieldSet::ALL));
+        drop_lent(value, &mut first);
         if first.is_held() {
             crate::drop_contained(retired);
             raise(first);
@@ -1373,26 +1372,45 @@ impl<T: 'static> SignalWriteExt<T> for Signal<T> {
 /// element about to build.
 /// Private to this crate, so no scope built elsewhere can subscribe an
 /// element.
-#[derive(Clone)]
-pub(crate) struct ElementReads {
-    graph: Reactive,
+#[derive(Clone, Copy)]
+pub(crate) struct ElementReads<'a> {
+    graph: &'a Reactive,
     element: ElementId,
 }
 
-impl ElementReads {
-    pub(crate) fn new(graph: Reactive, element: ElementId) -> Self {
+impl<'a> ElementReads<'a> {
+    pub(crate) fn new(graph: &'a Reactive, element: ElementId) -> Self {
         Self { graph, element }
     }
 
     /// The graph the element's reads resolve against.
-    pub(crate) fn graph(&self) -> &Reactive {
-        &self.graph
+    pub(crate) fn graph(&self) -> &'a Reactive {
+        self.graph
     }
 }
 
-impl ReaderSink for ElementReads {
-    fn subscribe(&self, slot: SignalSlot) {
-        self.graph.register_element_reader(slot, self.element);
+impl ReaderSink for ElementReads<'_> {
+    fn subscribe(&self, slot: SignalSlot, fields: FieldSet) {
+        self.graph.record_read(self.element, slot, fields);
+    }
+}
+
+#[cfg(test)]
+impl Reactive {
+    /// One completed build half of `reader` that reads each of `slots` whole.
+    pub(crate) fn read_in_build(&self, reader: ElementId, slots: &[SignalSlot]) {
+        let half = self.build_half(reader);
+        for &slot in slots {
+            self.record_read(reader, slot, FieldSet::ALL);
+        }
+        half.end(true);
+    }
+
+    /// The readers the next fan-out wakes, with their reasons, in the order woken.
+    pub(crate) fn woken(&self) -> Vec<(ElementId, RebuildReasons)> {
+        let mut landed = Vec::new();
+        self.fan_out(&mut landed);
+        landed
     }
 }
 
@@ -1400,12 +1418,15 @@ impl ReaderSink for ElementReads {
 mod tests {
     use std::sync::Arc;
 
+    use flui_foundation::RebuildReason;
+
     use super::*;
+    use crate::owner::ExternalBuildInbox;
 
     // The graph itself cannot subscribe
     // anyone; the element sink this crate mints can.
     static_assertions::assert_not_impl_any!(Reactive: ReaderSink);
-    static_assertions::assert_impl_all!(ElementReads: ReaderSink);
+    static_assertions::assert_impl_all!(ElementReads<'static>: ReaderSink);
 
     /// A writer on `r`, as a `WriterSource` lends one: the graph itself is
     /// not a write target.
@@ -1424,13 +1445,15 @@ mod tests {
     fn graph_with_inbox() -> (Reactive, Arc<ExternalBuildInbox>) {
         let inbox = Arc::new(ExternalBuildInbox::default());
         let reactive = Reactive::new();
-        reactive.set_scheduler(ExternalBuildScheduler::from_parts(Arc::clone(&inbox), None));
+        reactive.set_admission(BuildAdmission::new(Arc::clone(&inbox), None));
         (reactive, inbox)
     }
 
-    fn scheduled(inbox: &ExternalBuildInbox) -> Vec<ElementId> {
-        let mut ids: Vec<_> = inbox.ids_for_test();
+    /// The readers the next fan-out wakes, each once, sorted.
+    fn woken(r: &Reactive) -> Vec<ElementId> {
+        let mut ids: Vec<_> = r.woken().into_iter().map(|(reader, _)| reader).collect();
         ids.sort();
+        ids.dedup();
         ids
     }
 
@@ -1440,57 +1463,47 @@ mod tests {
         let b = r.signal(2u32);
         let e1 = ElementId::new(1);
         let e2 = ElementId::new(2);
-        r.register_element_reader(a.slot(), e1);
-        r.register_element_reader(b.slot(), e2);
+        r.read_in_build(e1, &[a.slot()]);
+        r.read_in_build(e2, &[b.slot()]);
 
         a.set(&w(&r), 10).unwrap();
 
-        assert_eq!(scheduled(&inbox), vec![e1]);
-        assert!(
-            inbox
-                .get(e1)
-                .expect("e1 is queued")
-                .contains(RebuildReason::SignalChange)
-        );
+        assert!(inbox.ids_for_test().is_empty(), "a write queues no id");
+        let landed = r.woken();
+        assert_eq!(landed.len(), 1);
+        assert_eq!(landed[0].0, e1);
+        assert!(landed[0].1.contains(RebuildReason::SignalChange));
         assert_eq!(a.peek(&r, |v| *v).unwrap(), 10);
     }
 
     fn a_build_that_unwinds_keeps_its_previous_read_set() {
         for count in [1, 9] {
             for partial_read in [false, true] {
-                let (r, inbox) = graph_with_inbox();
+                let (r, _) = graph_with_inbox();
                 let signals = (0..count).map(|_| r.signal(0u8)).collect::<Vec<_>>();
+                let slots = signals
+                    .iter()
+                    .map(|signal| signal.slot())
+                    .collect::<Vec<_>>();
                 let elements = (1..=count).map(ElementId::new).collect::<Vec<_>>();
                 for element in &elements {
-                    r.begin_element_build(*element);
-                    for signal in &signals {
-                        r.register_element_reader(signal.slot(), *element);
-                    }
-                    r.end_element_build(*element, true);
+                    r.read_in_build(*element, &slots);
                 }
 
-                // A failure before or after a partial read restores every old
-                // dependency, including large forward and reverse read sets.
+                // A failure before or after a partial read keeps every old
+                // dependency, including large read sets, and the order of
+                // first reads.
                 let element = elements[0];
-                r.begin_element_build(element);
+                let half = r.build_half(element);
                 if partial_read {
-                    r.register_element_reader(signals[0].slot(), element);
+                    r.record_read(element, slots[0], FieldSet::ALL);
                 }
-                r.end_element_build(element, false);
-                let expected = elements[1..]
-                    .iter()
-                    .copied()
-                    .chain(std::iter::once(element))
-                    .collect::<Vec<_>>();
+                half.end(false);
                 for signal in &signals {
-                    assert_eq!(r.readers_of(signal.slot()), expected, "still subscribed");
+                    assert_eq!(r.readers_of(signal.slot()), elements, "still subscribed");
                     signal.set(&w(&r), 1).unwrap();
                 }
-                assert_eq!(
-                    scheduled(&inbox),
-                    elements,
-                    "all readers remain deliverable"
-                );
+                assert_eq!(woken(&r), elements, "all readers remain deliverable");
             }
         }
     }
@@ -1509,17 +1522,17 @@ mod tests {
             Err(SignalError::CreatedDuringBuild { element: e1 })
         );
         assert_eq!(a.peek(&r, |v| *v), Ok(0), "reads stay legal during build");
-        r.end_element_build(e1, true);
+        r.end_element_build(e1);
         assert_eq!(a.set(&w(&r), 1), Ok(()));
         assert!(r.try_signal(7u8).is_ok());
     }
 
     fn unmounting_an_element_releases_what_it_owned_and_its_reads() {
-        let (r, inbox) = graph_with_inbox();
+        let (r, _) = graph_with_inbox();
         let e1 = ElementId::new(1);
         let shared = r.signal(0u8);
         let owned = r.signal_owned_by(e1, 0u8);
-        r.register_element_reader(shared.slot(), e1);
+        r.read_in_build(e1, &[shared.slot(), owned.slot()]);
 
         r.release_element(e1);
 
@@ -1527,8 +1540,9 @@ mod tests {
             owned.peek(&r, |v| *v),
             Err(SignalError::Released { .. })
         ));
+        assert_eq!(r.readers_of(shared.slot()), [] as [flui_foundation::ElementId; 0]);
         shared.set(&w(&r), 1).unwrap();
-        assert_eq!(scheduled(&inbox), [] as [ElementId; 0]);
+        assert_eq!(woken(&r), [] as [ElementId; 0]);
 
         let fresh = r.signal(9u8);
         assert_eq!(
@@ -1538,6 +1552,30 @@ mod tests {
         );
         assert_ne!(fresh.slot().generation(), owned.slot().generation());
         assert!(owned.peek(&r, |v| *v).is_err(), "the old handle stays dead");
+    }
+
+    /// A read inside a read of one source succeeds; a write inside a read, or
+    /// anything inside a write, of the same source is refused.
+    fn a_read_inside_a_read_of_one_source_succeeds_and_a_write_inside_it_is_refused() {
+        let (r, _) = graph_with_inbox();
+        let a = r.signal(3u32);
+        let nested = a.peek(&r, |outer| *outer + a.peek(&r, |inner| *inner).unwrap());
+        assert_eq!(nested, Ok(6));
+        let refused = a.peek(&r, |_| a.set(&w(&r), 1));
+        assert_eq!(
+            refused,
+            Ok(Err(SignalError::Reentrant {
+                index: a.slot().index()
+            }))
+        );
+        let inside_write = a.update(&w(&r), |_| a.peek(&r, |v| *v));
+        assert_eq!(
+            inside_write,
+            Ok(Err(SignalError::Reentrant {
+                index: a.slot().index()
+            }))
+        );
+        assert_eq!(a.peek(&r, |v| *v), Ok(3));
     }
 
     #[test]
@@ -1560,6 +1598,11 @@ mod tests {
                 (
                     "a_signal_slot_at_its_last_generation_is_retired_not_reused",
                     a_signal_slot_at_its_last_generation_is_retired_not_reused as fn(),
+                ),
+                (
+                    "a_read_inside_a_read_of_one_source_succeeds_and_a_write_inside_it_is_refused",
+                    a_read_inside_a_read_of_one_source_succeeds_and_a_write_inside_it_is_refused
+                        as fn(),
                 ),
             ],
         );
@@ -1595,13 +1638,13 @@ mod tests {
     }
 
     fn releasing_a_slot_from_its_panicking_update_remains_authoritative() {
-        let (r, inbox) = graph_with_inbox();
+        let (r, _) = graph_with_inbox();
         let a = r.signal(String::from("alive"));
-        r.register_element_reader(a.slot(), ElementId::new(1));
+        r.read_in_build(ElementId::new(1), &[a.slot()]);
 
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = a.update(&w(&r), |value| {
-                value.push_str(" but loaned");
+                value.push_str(" but lent");
                 r.release(a.slot());
                 panic!("release wins");
             });
@@ -1614,7 +1657,7 @@ mod tests {
             Err(SignalError::Released { .. })
         ));
         assert!(
-            scheduled(&inbox).is_empty(),
+            woken(&r).is_empty(),
             "a released slot has no surviving value or readers to invalidate"
         );
     }
@@ -1639,12 +1682,12 @@ mod tests {
     }
 
     fn a_panicking_update_returns_the_loaned_value_and_marks_its_readers() {
-        let (r, inbox) = graph_with_inbox();
+        let (r, _) = graph_with_inbox();
         let a = r.signal(3u32);
         let e1 = ElementId::new(1);
         let e2 = ElementId::new(2);
-        r.register_element_reader(a.slot(), e1);
-        r.register_element_reader(a.slot(), e2);
+        r.read_in_build(e1, &[a.slot()]);
+        r.read_in_build(e2, &[a.slot()]);
 
         let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             a.peek(&r, |_| panic!("reader panics"))
@@ -1662,7 +1705,7 @@ mod tests {
                 panic!("writer panics");
             })
         }));
-        let payload = write.expect_err("writer panic must resume after invalidation");
+        let payload = write.expect_err("writer panic must resume after the mark");
         assert_eq!(payload.downcast_ref::<&str>(), Some(&"writer panics"));
         assert_eq!(
             a.peek(&r, |v| *v),
@@ -1670,29 +1713,29 @@ mod tests {
             "the (partially) written value came back; the slot is usable"
         );
         assert_eq!(
-            scheduled(&inbox),
+            woken(&r),
             vec![e1, e2],
             "a partially committed value must not stay invisible to its readers"
         );
         a.set(&w(&r), 5).unwrap();
         assert_eq!(
-            scheduled(&inbox),
+            woken(&r),
             vec![e1, e2],
-            "and the slot still schedules afterwards"
+            "and the slot still marks afterwards"
         );
     }
 
     fn updater_panic_keeps_priority_over_a_secondary_wake_panic() {
         let inbox = Arc::new(ExternalBuildInbox::default());
         let r = Reactive::new();
-        r.set_scheduler(ExternalBuildScheduler::from_parts(
+        r.set_admission(BuildAdmission::new(
             Arc::clone(&inbox),
             Some(Arc::new(|| panic!("wake probe"))),
         ));
         let signal = r.signal(0u8);
         let readers = [ElementId::new(1), ElementId::new(2)];
         for reader in readers {
-            r.register_element_reader(signal.slot(), reader);
+            r.read_in_build(reader, &[signal.slot()]);
         }
 
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1704,15 +1747,15 @@ mod tests {
 
         let payload = outcome.expect_err("the updater panic must resume");
         assert_eq!(payload.downcast_ref::<&str>(), Some(&"updater probe"));
-        assert_eq!(scheduled(&inbox), readers);
+        assert_eq!(woken(&r), readers);
         assert_eq!(signal.peek(&r, |value| *value), Ok(1));
     }
 
     fn updater_panic_keeps_priority_over_its_captures_destructor_panic() {
-        let (r, inbox) = graph_with_inbox();
+        let (r, _) = graph_with_inbox();
         let signal = r.signal(0u8);
         let reader = ElementId::new(1);
-        r.register_element_reader(signal.slot(), reader);
+        r.read_in_build(reader, &[signal.slot()]);
         let capture = DropBomb("updater capture destructor probe");
 
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1731,9 +1774,9 @@ mod tests {
         );
         assert_eq!(signal.peek(&r, |value| *value), Ok(1));
         assert_eq!(
-            scheduled(&inbox),
+            woken(&r),
             vec![reader],
-            "the partially committed update must still invalidate its reader"
+            "the partially committed update must still mark its source"
         );
         signal
             .set(&w(&r), 2)
@@ -1741,19 +1784,19 @@ mod tests {
         assert_eq!(signal.peek(&r, |value| *value), Ok(2));
     }
 
-    /// A wake that fails while an update invalidates its readers is reported,
-    /// not unwound into the writer: the value is committed, the reader is
-    /// scheduled, and the updater and its captures end normally.
+    /// A wake that fails while an update marks its source is reported, not
+    /// unwound into the writer: the value is committed, the source is marked
+    /// and the wake stays owed, and the updater and its captures end normally.
     fn a_failing_wake_during_an_update_is_reported_not_unwound() {
         let inbox = Arc::new(ExternalBuildInbox::default());
         let r = Reactive::new();
-        r.set_scheduler(ExternalBuildScheduler::from_parts(
+        r.set_admission(BuildAdmission::new(
             Arc::clone(&inbox),
             Some(Arc::new(|| panic!("wake probe"))),
         ));
         let signal = r.signal(0u8);
         let reader = ElementId::new(1);
-        r.register_element_reader(signal.slot(), reader);
+        r.read_in_build(reader, &[signal.slot()]);
         let capture_dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let capture = DropFlagged(Arc::clone(&capture_dropped));
 
@@ -1773,7 +1816,8 @@ mod tests {
             "the updater ended normally"
         );
         assert_eq!(signal.peek(&r, |value| *value), Ok(1));
-        assert_eq!(scheduled(&inbox), vec![reader]);
+        assert!(r.has_marks(), "the mark stays pending");
+        assert_eq!(woken(&r), vec![reader]);
     }
 
     /// Records that it was dropped.
@@ -1841,32 +1885,45 @@ mod tests {
         );
     }
 
+    /// The first, a middle and the last of sixteen owned sources released, then the rest, and
+    /// the owner unmounted after each: the owner's list holds what is left, and its unmount
+    /// releases exactly that.
     #[test]
-    fn release_prunes_owned_by_element_without_waiting_for_unmount() {
-        let (r, _inbox) = graph_with_inbox();
-        let e1 = ElementId::new(1);
-        let slots: Vec<SignalSlot> = (0..16_u32)
-            .map(|idx| r.signal_owned_by(e1, idx).slot())
-            .collect();
-        assert_eq!(
-            r.inner
-                .borrow()
-                .owned_by_element
-                .get(&e1)
-                .map_or(0, SmallVec::len),
-            16
-        );
-        for &slot in &slots[..8] {
-            r.release(slot);
+    fn releasing_an_owned_source_takes_it_off_its_owners_list() {
+        for released in [vec![0usize], vec![7], vec![15], vec![0, 7, 15]] {
+            for unmount in [false, true] {
+                let (r, _) = graph_with_inbox();
+                let e1 = ElementId::new(1);
+                let slots: Vec<SignalSlot> = (0..16_u32)
+                    .map(|idx| r.signal_owned_by(e1, idx).slot())
+                    .collect();
+                for &at in &released {
+                    r.release(slots[at]);
+                }
+                assert_eq!(r.snapshot().len(), 16 - released.len());
+                assert!(r.snapshot().iter().all(|info| info.owner == Some(e1)));
+                if unmount {
+                    r.release_element(e1);
+                    assert_eq!(r.live_slot_count(), 0, "{released:?}");
+                    continue;
+                }
+                for (at, &slot) in slots.iter().enumerate() {
+                    if !released.contains(&at) {
+                        r.release(slot);
+                    }
+                }
+                assert!(
+                    r.inner.borrow().ledger.owned_by(e1).is_empty(),
+                    "releasing every slot owned by an element empties its list"
+                );
+                let other = r.signal(0u8);
+                r.release_element(e1);
+                assert_eq!(
+                    other.peek(&r, |v| *v),
+                    Ok(0),
+                    "the unmount releases no other slot"
+                );
+            }
         }
-        assert_eq!(r.snapshot().len(), 8);
-        assert!(r.snapshot().iter().all(|info| info.owner == Some(e1)));
-        for &slot in &slots[8..] {
-            r.release(slot);
-        }
-        assert!(
-            !r.inner.borrow().owned_by_element.contains_key(&e1),
-            "explicitly releasing every slot owned by an element must prune owned_by_element"
-        );
     }
 }

@@ -124,7 +124,7 @@ pub(crate) struct BuildCapabilities<'b> {
     pub(crate) unmount_hooks: crate::owner::UnmountHooks,
     /// The owner's reactive graph with the building element as its reader:
     /// the sink every signal read in this build subscribes through.
-    pub(crate) reads: ElementReads,
+    pub(crate) reads: ElementReads<'b>,
 }
 
 pub(crate) struct LiveBuildContext<'b> {
@@ -198,8 +198,8 @@ impl<'b> LiveBuildContext<'b> {
 impl super::build_context::sealed::Sealed for LiveBuildContext<'_> {}
 
 /// Every read subscribes the element: this context exists only for the
-/// element's build (and its `init_state`, whose reads the following build's
-/// `begin_element_build` forgets before re-deriving the set).
+/// element's build half, whose reads are edges of the graph's ledger. Inside a
+/// lifecycle hook's window a signal read records nothing (ADR-0549 §1).
 impl ReadScope for LiveBuildContext<'_> {
     fn scope(&self) -> ScopeRef<'_> {
         ScopeRef::new(

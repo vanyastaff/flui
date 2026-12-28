@@ -526,9 +526,9 @@ owed for the next request to retry. Pinned by
 
 **Decision 5 (a frame request made for user code never unwinds into it):**
 `RebuildHandle::schedule`, `BuildOwner::schedule_build_for`, the
-`ExternalBuildScheduler` behind signals, and an entry scheduled outside a
+`BuildAdmission` a signal write admits its mark through, and an entry scheduled outside a
 pass all run `on_build_scheduled` contained: a failing hook is reported
-through `tracing` and retained, the entry stays queued, and the wake stays
+through `tracing` and retained, the entry or the mark stays pending, and the wake stays
 owed for the next request to retry. The hook is the binding's failure, not
 the caller's: a widget that schedules and then keeps working (a `Focus`
 listener that rebuilds and then calls `on_focus_change`, a `SelectionArea`
@@ -752,21 +752,34 @@ element with the error view and records one `RecoveredPanic` with `LifecycleHook
 `ReaderSink`. `BuildContext` has `ReadScope` as a supertrait, so `sig.get(ctx)` resolves through
 the context's scope. The scope pairs the graph with `ElementReads`, a crate-private sink bound
 to one element: `make_build_ctx` mints it for the element about to build, and `LiveBuildContext`
-subscribes on every read.
-`begin_element_build`/`end_element_build` bracket every build in
-`build_or_recover` and `release_element` runs on every unmount, in every build: there is no
-`signals` feature. Writes are the sealed `SignalWriteExt` trait over a sealed `WriteTarget`
-(next section). The routing test is
+subscribes on every read. `BuildOwner::run_build_half` opens the element's build half
+(`Reactive::build_half`) before it calls into the element and ends it when the element is back
+in its slot, completed when the views came back and no `ErrorView` stands in for them;
+`begin_element_build`/`end_element_build` bracket every build in `build_or_recover` and arm only
+the build-time refusals, and `release_element` runs on every unmount, in every build: there is
+no `signals` feature. `first_state` and `armed_state_hook` hold a hook window
+(`Reactive::hook_window`) around a state's hook, inside which a signal read records nothing
+(`tests/signal_reads.rs::a_signal_read_in_a_lifecycle_hook_subscribes_nothing`). Writes are the
+sealed `SignalWriteExt` trait over a sealed `WriteTarget` (next section). The routing test is
 `tests/signal_reads.rs::a_read_in_build_subscribes_through_the_production_context`; the
 `Reactive`/`ElementReads` sink pair is pinned by `static_assertions` in the module's tests.
 
-**Membership cost and order.** Signal reader sets and their element-to-slot reverse index keep
-up to four entries inline. Larger sets use a membership index and insertion-ordered storage;
-removal leaves holes, compacted when holes reach the surviving population. A rebuild wave
-therefore does amortized linear dependency bookkeeping while preserving the inbox's peer
-scheduling order. Failed-build restoration, explicit release and unmount use these same sets.
+**The ledger (ADR-0549 §1).** Who reads a signal is one ledger of the graph
+(`reactive/ledger.rs`): a source at each slot, and a read is one edge on its source's list of
+readers, in the order each first read it, and on its reader's list, entered by the element's slot.
+No list is entered by a hash. A read finds its edge at the half's cursor, at the edge just read,
+or at the source's hint, and walks the reader's list only when the hint misses; the completed end
+of the half drops the edges the build no longer read and, when a first read was away from the
+cursor, links the reader's list again in the order read. A half that unwound gives each edge it
+read back what it held. A write marks its source (`Ledger::mark`, three stores and a push) and
+admits the mark through the owner's inbox (`BuildAdmission`), which moves the build premise and
+asks for a frame when the mark was fresh; a write no read names does nothing else. The drain's
+absorb runs the fan-out first (`Ledger::fan_out`), which wakes each reader that read before the
+last mark. A release leaves its source's edges as tombstones, freed when their reader passes them.
+`reactive/ledger.rs`'s `the_ledger_answers_as_a_model_of_its_reads_does` checks the ledger against
+a plain model over any sequence of builds, marks, fan-outs, releases, unmounts and memory notices;
 `tests/signal_reads.rs::changing_read_sets_preserves_peer_rebuild_order` exercises repeated
-reads, subscription changes in both directions, peer rebuild ordering and slot reuse.
+reads, read-set changes in both directions, the order peers rebuild in and slot reuse.
 
 ### Writes open through a WriterSource
 
@@ -793,7 +806,7 @@ token. Host code writes through `BuildOwner::writer_source` (`writer_source_for(
 cross-thread `UiCommand::SignalWrite` to the presentation that minted the slot), and
 the widget harness's `SignalProbe` serves tests. Only the `testing` feature reaches the graph
 itself (`BuildOwner::signal_graph`, which no build context reaches), for minting test signals
-and inspecting the reader registry; writing still needs a source. An event callback may
+and inspecting the ledger of readers; writing still needs a source. An event callback may
 return `()` or a write's `Result`; `EventOutcome::report` logs a refused write on
 `flui.signals` rather than dropping it silently. A state creates its signals in
 `StatefulView::create_state`, so no handle exists before its graph slot does.

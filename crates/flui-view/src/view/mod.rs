@@ -46,6 +46,7 @@ pub(crate) use error::{FailureSubstitute, NoErrorViewAbove, recovery_view_for};
 // together, as `Clone` or `serde::Serialize` do.
 pub use equal::ViewValue;
 pub use flui_macros::{InheritedData, StatefulView, StatelessView, ViewValue};
+pub(crate) use inherited::followed;
 pub use inherited::{FieldMask, FieldSet, InheritedData, InheritedView};
 pub use into_view::{BoxedElement, BoxedView, IntoElement, IntoView, ViewExt};
 pub use memo::Memo;

@@ -129,7 +129,7 @@ impl BuildOwner {
     /// next frame, which the schedule requested.
     pub(crate) fn finalize_tree_and_build_what_waits(&mut self, tree: &mut ElementTree) {
         self.finalize_tree(tree);
-        if !self.external_inbox.has_pending() {
+        if !self.has_unabsorbed_work() {
             return;
         }
         self.build_scope_impl(tree);

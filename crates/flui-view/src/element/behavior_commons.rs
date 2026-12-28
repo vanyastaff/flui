@@ -152,7 +152,7 @@ where
     match caught.contain(build) {
         Some(child_view) => {
             if let Some(id) = core.self_id() {
-                owner.reactive.end_element_build(id, true);
+                owner.reactive.end_element_build(id);
             }
             child_view
         }
@@ -189,7 +189,7 @@ fn recover_build(
     };
     let Some(place) = place else {
         if let Some(element) = building {
-            owner.reactive.end_element_build(element, false);
+            owner.reactive.end_element_build(element);
         }
         caught.raise();
     };
@@ -226,7 +226,7 @@ fn recover_build(
         )
         .with_site(state.site);
         drop(caught);
-        owner.reactive.end_element_build(element, false);
+        owner.reactive.end_element_build(element);
         // A recovery factory failure retains its existing authority. No
         // successful recovery record is published until it returns a view.
         let error_view =

@@ -188,7 +188,7 @@ impl BuildOwner {
         F: Fn() + Send + Sync + 'static,
     {
         self.on_build_scheduled = Some(Arc::new(callback));
-        self.reactive.set_scheduler(self.external_scheduler());
+        self.reactive.set_admission(self.build_admission());
     }
 
     /// The UI runtime's reactive graph (ADR-0074): signals and the

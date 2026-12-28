@@ -847,7 +847,7 @@ pub trait BuildContextExt: BuildContext {
         mask: crate::view::FieldMask<T::Data>,
         f: impl FnOnce(&T) -> R,
     ) -> Option<R> {
-        depend_on_set::<T, R, _>(self, mask.followed(), f)
+        depend_on_set::<T, R, _>(self, crate::view::followed(mask), f)
     }
 
     /// Look up data from an ancestor InheritedView (with dependency).

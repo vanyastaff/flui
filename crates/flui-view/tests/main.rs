@@ -514,6 +514,37 @@ fn signal_read_and_write_matrix() {
                     as fn(),
             ),
             (
+                "signal_reads::a_write_nobody_reads_asks_for_no_frame",
+                signal_reads::a_write_nobody_reads_asks_for_no_frame as fn(),
+            ),
+            (
+                "signal_reads::a_write_after_the_last_reader_left_asks_for_no_frame",
+                signal_reads::a_write_after_the_last_reader_left_asks_for_no_frame as fn(),
+            ),
+            (
+                "signal_reads::a_pending_mark_is_pending_build_work",
+                signal_reads::a_pending_mark_is_pending_build_work as fn(),
+            ),
+            (
+                "signal_reads::a_signals_readers_build_ahead_of_the_inbox_ids_of_their_absorb",
+                signal_reads::a_signals_readers_build_ahead_of_the_inbox_ids_of_their_absorb
+                    as fn(),
+            ),
+            (
+                "signal_reads::the_readers_of_two_sources_build_in_the_order_the_sources_were_marked",
+                signal_reads::the_readers_of_two_sources_build_in_the_order_the_sources_were_marked
+                    as fn(),
+            ),
+            (
+                "signal_reads::a_write_before_a_frame_request_that_panics_is_built_by_the_next_frame",
+                signal_reads::a_write_before_a_frame_request_that_panics_is_built_by_the_next_frame
+                    as fn(),
+            ),
+            (
+                "signal_reads::a_signal_read_in_a_lifecycle_hook_subscribes_nothing",
+                signal_reads::a_signal_read_in_a_lifecycle_hook_subscribes_nothing as fn(),
+            ),
+            (
                 "writer_source::writer_source_from_init_state_writes_and_rebuilds_the_reader",
                 writer_source::writer_source_from_init_state_writes_and_rebuilds_the_reader
                     as fn(),
