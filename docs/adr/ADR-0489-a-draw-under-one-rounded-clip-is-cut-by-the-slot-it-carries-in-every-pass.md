@@ -20,6 +20,8 @@
   table holds 160 clips in place of 64.
 - **Revised:** 2026-12-25: a run's form is its chain's in every attachment. The case of an attachment
   mapped to the root by more than its origin is gone with the mapping (ADR-0102 §3).
+- **Revised:** 2026-12-28: a draw under several shapes names the one that cuts it, and a mask is cut
+  of two such shapes only for a run in which both cut a draw. It was cut for every chain of two.
 - **Sources:** `google/skia@0442877 src/gpu/graphite/ClipStack.cpp:1758`
   (`ClipStack::visitClipStackForDraw`: one rectangle or circular rounded rectangle a draw is
   evaluated in its shader, and an atlas mask holds the rest); `servo/webrender@e1c924e
@@ -47,9 +49,9 @@ Which draws can their slot cut, and in which passes?
 - One rounded clip, alone or in a viewport, costs no pass, no texture and no binding.
 - A draw is cut at the shape's contour whichever route it takes, and by nothing its chain does
   not hold.
-- A chain a slot does not hold keeps ADR-0102's membership: nested rounded clips, differences,
-  paths.
-- The answer costs a warm frame nothing that grows with the chain.
+- A chain a slot does not hold keeps ADR-0102's membership: a draw two rounded clips cut,
+  differences, paths.
+- The answer costs a warm frame no memory and at most a walk of the chain where the clip changes.
 
 ## Considered options
 
@@ -80,7 +82,7 @@ chain of the form `Slot` carries one, and one under a chain of the form `Mask` c
 A clip repeated over itself, a rounded card inside a `Material` of its shape, adds no link: being
 inside a shape twice is being inside it once, so the chain keeps its form (`ClipLink::is_repeated_by`).
 
-**The form of a run** (`run_clip`, `replay/flush/run_clip.rs`) is its chain's, and `Mask` where
+**The form of a run** (`run_clip`, `replay/flush/run_clip.rs`) is what is left of its chain's, and `Mask` where
 the run's pass cannot read it: a run that isolates its coverage (ADR-0103), which mixes by the mask, but
 for the fills of images and programs, which fold the slot into the coverage they write
 ([ADR-0524](ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md) §3).
@@ -94,13 +96,25 @@ rows of a card and the text of a dialog, and a slot would have each of their pix
 that cuts none. A rounded box is convex, so it holds a box of pixels whose four corners it holds
 (`ClipSlot::holds`). Once a frame is recorded, each run under a slot is asked this of the pixels it
 reaches, which the order of runs measures in any case (ADR-0510). In a run the edge meets, each
-rectangle, circle, arc, shadow and image is asked by itself (`DrawSegment::uncut_held_draws`); a run of
+rectangle, circle, arc, shadow and image is asked by itself (`DrawSegment::name_what_cuts`); a run of
 gradients, paths, fills or letters keeps its slot whole.
 A draw that is held names no slot. A run of them is of the form `Scissor`, so one that isolates its
 coverage takes no mask, an opaque fill hides what lies under it in the early-Z pass, and a shadow or
 a gradient may be drawn in that pass. A group that the shape holds is composited the same way, and an
 opacity group whose disjoint draws it holds needs no target (`try_elide_opacity_segment`,
 [ADR-0447](ADR-0447-a-subtrees-filter-and-its-group-blend-are-paint-effects.md)).
+
+**A draw under several shapes is cut by the one that does not hold it.** A card in a dialog, or a
+picture in a card, stands under two rounded clips and mostly meets the edge of the inner alone. A chain
+is of the form `Mask` as it is recorded, and where each of its links is a rectangle a scissor holds or
+an intersecting shape with a slot (`ClipChain::shapes`), its runs are asked of each shape in the same
+way (`what_cuts`). A draw cut by one names that one, and draws of one run may name different ones, since
+each names its own entry of the table. A run of gradients, paths, fills or letters is asked by its one
+box, which two shapes may cut where neither cuts the same draw. `RecordedRun::form` says what is left of
+the chain: `Scissor`, `Slot`, or `Mask` where two shapes cut a draw or such a box, where the table is
+full, and under a path, a difference or a shape without a slot. A chain with a clip that a motion track
+moves keeps its form: what cuts a draw changes between ticks, whose damage is the sides that move
+([ADR-0530](ADR-0530-a-tick-redraws-where-its-tracks-stood-and-where-they-stand.md)).
 
 **The form of a group's composite** (`GpuReplay::composite_group_texture`, `replay/composite.rs`) is
 the chain it owns (ADR-0102 §4), asked the same way. The composite is one quad, so it is cut to the
@@ -205,11 +219,14 @@ off at a radius of 1, and a linear ramp one pixel wide up to 11 off a side at 45
   | 192 round pictures | 1931 → 1713 | 1281 | 102 → 89 | 68 |
 - Bad, because two draws under one clip can stand a sample's step apart on its edge when one of
   them reads the mask: a draw with a blend that isolates its coverage.
+- Bad, because a run under several shapes takes its mask for one draw both cut. Where such a draw comes
+  or goes, the others of its run change on the edge by a sample's step, which a partial frame shows only
+  where it draws.
 - Bad, because a fill still feathers by a smoothstep (`sdfToAlpha`), so it stands up to a tenth of a
   pixel's coverage from a clip to its own shape, as it stood from the mask.
 - Bad, because the composite of a group that reads its destination, for its blend or for the sake of
   its coverage, still takes a mask under a slot's shape, and so does a backdrop turned under another
-  clip, whose own box is a second shape.
+  clip that cuts it, as its own box is a second shape.
 - Bad, because a pixel is handed two numbers more, under no clip too, which 192 pictures pay with 2 to 3 %
   of their GPU time.
 - Bad, because a draw of a run its clip cuts is asked by itself, and a longer table is searched for
@@ -254,7 +271,11 @@ off at a radius of 1, and a linear ramp one pixel wide up to 11 off a side at 45
 - `a_large_unclipped_fill_beside_a_clipped_one_takes_the_pipeline_without_a_clip` counts the pipelines
   of the ordered and the early-Z pass
   ([ADR-0510](ADR-0510-the-runs-of-a-segment-have-one-order-and-every-pass-draws-in-it.md) §4).
-- `RunOrder::uncut_held_draws` asserts in debug builds that each draw recorded under a chain of the
+- `draws_under_nested_rounded_clips_look_as_through_a_mask` compares 60 frames of every kind of draw under
+  two and three shapes with the same frames through masks; `a_draw_names_the_one_of_two_shapes_that_cuts_it`
+  reads the names, and `rounded_cards_in_a_rounded_dialog_take_no_mask` counts the masks of such a page
+  (`painter/tests/held_draws.rs`).
+- `RunOrder::name_what_cuts` asserts in debug builds that each draw recorded under a chain of the
   form `Slot` carries one (`DrawSegment::draws_carry_a_slot`) before the held ones lose theirs, so every
   readback of the engine checks it.
 
@@ -280,9 +301,11 @@ off at a radius of 1, and a linear ramp one pixel wide up to 11 off a side at 45
 
 - Good, because the slot is on each draw already: it removes work and adds none.
 - Good, because the coverage is the exact area a straight side leaves, with no sample to count.
-- Bad, because a draw has one slot, so two nested rounded shapes still take a mask.
+- Bad, because a draw has one slot, so one that two shapes cut still takes a mask.
 
 ## More information
 
-A second slot a draw would hold two nested rounded shapes. It is worth its bytes in every instance
-once a measured page nests them: a rounded picture that touches the corner of a rounded card.
+A second slot a draw would hold a draw that two rounded shapes cut: a rounded picture that touches the
+corner of a rounded card. It would cost its bytes in every instance, and such a draw is one of a page:
+of 24 rounded cards in a rounded dialog, drawn on a software rasterizer, one keeps its mask. There the
+page went from 24 masks and 73 calls to 1 and 5, and from 1.6 to 0.4 ms of the processor.
