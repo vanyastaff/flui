@@ -231,8 +231,15 @@ const CLOSE: f64 = 4.0;
 const TURNED: f64 = 0.06 * 255.0;
 
 /// The red channel of the closed polygon `points`, moved from the middle of [`star`] to the origin and
-/// drawn there by `place` through a blur of `sigma` on the device, white on black.
-fn blurred(points: &[(f64, f64)], place: Place, sigma: f64, anti_alias: bool) -> Vec<u8> {
+/// drawn there by `place` through a blur of the `filter`'s style and its sigma on the device, white on
+/// black.
+fn blurred(
+    points: &[(f64, f64)],
+    place: Place,
+    filter: (BlurStyle, f64),
+    anti_alias: bool,
+) -> Vec<u8> {
+    let (style, sigma) = filter;
     let renderer = crate::tests::support::renderer_or_skip().expect("checked by the caller");
     let mut canvas = Canvas::new();
     let whole = Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE));
@@ -240,7 +247,7 @@ fn blurred(points: &[(f64, f64)], place: Place, sigma: f64, anti_alias: bool) ->
     canvas.translate(48.3, 45.7);
     canvas.rotate(place.turn);
     canvas.scale(place.scale.0, place.scale.1);
-    let blur = MaskFilter::blur(BlurStyle::Normal, sigma / place.scale.1).expect("a blur");
+    let blur = MaskFilter::blur(style, sigma / place.scale.1).expect("a blur");
     let paint = Paint::fill(Color::WHITE)
         .with_mask_filter(blur)
         .with_anti_alias(anti_alias);
@@ -334,7 +341,7 @@ fn a_narrow_blur_of_a_path_softens_its_exact_coverage() {
     for (turn, scale) in places {
         let place = Place { turn, scale };
         for sigma in [0.3, 0.7, 2.0] {
-            let drawn = blurred(&star(), place, sigma, true);
+            let drawn = blurred(&star(), place, (BlurStyle::Normal, sigma), true);
             let expected = blurred_coverage(&star(), place, sigma);
             let off = furthest(&drawn, &expected);
             let bound = if turn == 0.0 { CLOSE } else { CLOSE + TURNED };
@@ -347,6 +354,45 @@ fn a_narrow_blur_of_a_path_softens_its_exact_coverage() {
                 "{place:?} shows"
             );
         }
+    }
+}
+
+/// The styles that mix the blur with the silhouette mix it with the exact coverage: an edge they
+/// keep sharp does not show the pixel grid either.
+///
+/// Red-check: refuse every path in `DrawBatcher::tiled_silhouette`, and each style is over fifty
+/// levels off.
+#[test]
+fn a_blur_style_mixes_with_the_exact_coverage() {
+    if crate::tests::support::renderer_or_skip().is_none() {
+        return;
+    }
+    let place = Place {
+        turn: 0.0,
+        scale: (1.0, 1.0),
+    };
+    let sigma = 0.7;
+    // A blur this narrow leaves the coverage itself.
+    let sharp = blurred_coverage(&star(), place, 0.01);
+    let soft = blurred_coverage(&star(), place, sigma);
+    let styles: [(BlurStyle, fn(f64, f64) -> f64); 3] = [
+        (BlurStyle::Solid, |sharp, soft| sharp + soft * (1.0 - sharp)),
+        (BlurStyle::Outer, |sharp, soft| soft * (1.0 - sharp)),
+        (BlurStyle::Inner, |sharp, soft| soft * sharp),
+    ];
+    for (style, mix) in styles {
+        let drawn = blurred(&star(), place, (style, sigma), true);
+        let expected: Vec<_> = sharp
+            .iter()
+            .zip(&soft)
+            .map(|(sharp, soft)| 255.0 * mix(sharp / 255.0, soft / 255.0))
+            .collect();
+        let off = furthest(&drawn, &expected);
+        assert!(off <= CLOSE, "{style:?}: {off:.1} levels off");
+        assert!(
+            expected.iter().any(|level| *level > 60.0),
+            "{style:?} shows"
+        );
     }
 }
 
@@ -364,7 +410,7 @@ fn a_blurred_path_without_anti_aliasing_is_cut_from_whole_pixels() {
         scale: (1.0, 1.0),
     };
     let between = |anti_alias| {
-        let drawn = blurred(&star(), place, 0.1, anti_alias);
+        let drawn = blurred(&star(), place, (BlurStyle::Normal, 0.1), anti_alias);
         assert!(drawn.contains(&255), "the star is drawn");
         drawn
             .iter()
@@ -392,7 +438,7 @@ fn a_mask_of_wide_texels_holds_the_share_of_each_the_path_covers() {
     // The mask starts at an even pixel, 26 left of the target.
     let corners = [(40.5, 20.5), (55.5, 20.5), (55.5, 75.5), (40.5, 75.5)];
     let sigma = 8.2;
-    let drawn = blurred(&corners, upright, sigma, true);
+    let drawn = blurred(&corners, upright, (BlurStyle::Normal, sigma), true);
     let off = furthest(&drawn, &blurred_coverage(&corners, upright, sigma));
     assert!(off <= CLOSE, "{off:.1} levels off");
 }

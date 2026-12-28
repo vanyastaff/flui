@@ -158,7 +158,8 @@ outruns the warm-up builds it through `PipelineDevice::on_frame` and counts it.
   at every pixel, corners included, the blurred rectangle matches the analytic one within 3 levels.
 - `path_shadow_readback::a_narrow_blur_of_a_path_softens_its_exact_coverage`: under sigmas of 0.3, 0.7 and
   2 pixels, upright, turned, scaled and mirrored, a star is within 4 levels of 255 of its exact coverage
-  blurred; `a_blurred_path_without_anti_aliasing_is_cut_from_whole_pixels` holds the other mask.
+  blurred (a turn adds the 6% of ADR-0512 §4); `a_blur_style_mixes_with_the_exact_coverage` holds the
+  other styles and `a_blurred_path_without_anti_aliasing_is_cut_from_whole_pixels` the other mask.
 - `shape_shadow_readback::a_wide_path_blur_samples_each_axis_at_its_own_texel`: the tiles are cut for a
   coarser texel.
 - `shader_tiles_readback::a_shaded_or_a_blurred_path_has_its_tiles_in_a_frame_of_triangles`.
