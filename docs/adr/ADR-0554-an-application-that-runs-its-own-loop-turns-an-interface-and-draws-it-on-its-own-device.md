@@ -92,9 +92,10 @@ The feature that admits `wgpu` types is named for their major, `wgpu-31`, as ADR
 ### 2. One call moves the interface
 
 ```rust
-let mut ui = EmbeddedUi::try_new(EmbedOptions::new(size, scale).on_wake(wake), root)?;
+let options = EmbedOptions::new(size, scale, now).on_wake(wake);
+let mut ui = EmbeddedUi::try_new(options, root)?;
 
-ui.input(PlatformInput::Pointer(event)) // -> InputHandled::{Yes, No}
+ui.input(PlatformInput::Pointer(event)); // -> InputHandled::{Yes, No}
 ui.resize(size, scale)?;
 let turn = ui.turn(now);
 ```
@@ -104,7 +105,7 @@ let turn = ui.turn(now);
 ```rust
 #[must_use]
 pub struct Turn {
-    /// The interface changed: draw this. `None` leaves the texture as it is.
+    /// The picture changed: draw this. `None` leaves the texture as it is.
     pub frame: Option<EmbeddedFrame>,
     /// When to call `turn` again if nothing else happens.
     pub next: NextTurn,
@@ -118,72 +119,122 @@ frame is owed; otherwise it runs the background turn. An application that draws 
 every iteration and may ignore `next`. One that sleeps waits for `next`, its own events or `wake`,
 which any thread may call and which only schedules.
 
+The choice between a frame, a background turn and nothing, and the instant of the next one, move into
+`flui_runtime::owner_turn` as a function of the runtime, and the test kit's `HeadlessHost` uses it in
+the same change. `flui-app` keeps its own gate, which also paces by a display. Pacing is the one part
+an embedded interface does not have: its display is the application's loop.
+
 `EmbeddedUi` is `!Send`: it stays on the thread that made it, as every `UiRuntime` does. `turn` takes
 `&mut self` and `input` too, so a callback of the interface cannot call back into either.
 
-What the interface asks of its surroundings (a cursor, an input method, a clipboard, a haptic) goes
+`flui-embed` implements `PlatformWindow` for an interface with no window: its state is what the
+application said (size, scale, visible, focused), and window commands and popups are refused at
+admission, so a menu stays inside the interface. What the interface asks of its surroundings goes
 through the seams every host has: the cursor and the text-input target are read from `EmbeddedUi`
 after a turn, and the rest are capabilities the application registers
-([ADR-0152](ADR-0152-capability-seam-revised.md)). One it does not register answers the
-typed `Unsupported` it answers on any host. There is no window to move, minimise or go past, so window
-commands are refused at admission and a menu stays inside the interface.
+([ADR-0152](ADR-0152-capability-seam-revised.md)); one it does not register answers the typed
+`Unsupported` it answers on any host.
 
 ### 3. The application's time is the only time
 
-`now` sets the runtime's clock, and every deadline, gesture, animation and frame reads that clock and
-no other. An application that passes simulated time pauses, slows and replays its interface with it.
-A `now` before the last one is taken as the last one; the turn never runs backwards and never panics
-for it. Time does not move between turns: input that arrives between two is stamped by its event and
-served at the next.
+`EmbedOptions` takes the first `now`, and each `turn` sets the runtime's clock to its own. Every
+deadline, gesture, animation and frame reads that clock and no other, so an application that passes
+simulated time pauses, slows and replays its interface with it. `ManualClock` gains a constructor with
+a given start (`starting_at`), since today it starts at the instant it is made.
+
+- A `now` before the last one is taken as the last one. The clock never runs back and never panics
+  for it.
+- Input carries an `EventTime`, the offset from the first `now`; `ui.event_time(instant)` makes one.
+  An event later than the clock is delivered as of the next turn's `now`.
+- Time stands still between turns.
 
 ### 4. A frame is a value that settles itself
 
-`EmbeddedFrame` is `Send`: it holds the scene's publication, which an engine moves to its render
-thread. Drawing it, or dropping it, settles it with the runtime through a mailbox both share, and the
-runtime commits or repaints by the rules every raster side follows (ADR-0305 §4). Dropped undrawn it
-settles as `SubmitVerdict::NotShown`: the interface commits nothing and offers the version
-again. At most two are
-alive; while they are, `turn` returns no frame, its `next` is `WhenWoken`, and settling one wakes.
+`EmbeddedFrame` is `Send`: it holds a scene's publication, or the time to draw the shown scene's
+motion tracks at, and an engine moves it to its render thread. Drawing it, or dropping it, settles it
+through a link the interface and its painter share (§5). There is no settle call to forget and no
+token to give back.
 
-There is no settle call to forget, no baton and no count for the application to keep.
+- **Dropped undrawn**, a frame settles as skipped, a verdict of its own beside the raster ones
+  (`SubmitVerdict::Skipped`): the interface commits nothing and the next `turn` offers the version
+  again. It wakes nobody and counts toward no backoff, since the application chose it. The existing
+  `NotShown` would do both. An application that stops drawing for a while, a loading screen, says
+  `ui.set_visible(false)`, and `turn` offers nothing until it says otherwise.
+- **Two may be alive.** While they are, `turn` holds the next frame back and `next` is still the
+  earliest deadline, because a long press or a timer does not wait for a renderer. A settlement
+  wakes. The in-flight floor of ADR-0305 §5 is not owed: it guards a settlement whose wake is lost,
+  and here `Drop` cannot lose it.
+- **Order.** The painter draws frames in the order of their epochs. One older than the last it drew
+  is settled without being drawn, or the texture would go back in time with nothing to repaint it.
+- **Motion tracks** (ADR-0439) have no clock of their own on the render side: the interface's sink
+  answers `TracksDrawn::InFrame`, so a track on its way yields a frame each turn until it rests.
+- A frame that outlives its interface settles into a link nobody reads.
 
 ### 5. The interface is drawn into a texture the engine keeps
 
 ```rust
-let mut painter = EmbeddedPainter::try_new(HostDevice { instance, adapter, device, queue }, format)?;
+let mut painter = EmbeddedPainter::try_new(ui.link(), host_device, format)?;
 
 painter.draw(frame)?;              // submits on the application's queue
 let view = painter.texture();      // sampled by the application, premultiplied alpha
 painter.composite(&mut encoder, &target_view)?; // or blended over its target in one pass
 ```
 
-The texture is the slot's retained image, so a small change draws its damage and an interface at rest
-draws nothing: the application samples what is there. It is cleared to transparent, so it stands over
-a scene as an overlay or on a surface inside it.
+`PaintLink` is `Send` and moved into the painter, so an interface has one painter at a time. It carries
+the settlements and, apart from them, that the painter lost what it had shown: a new painter, device or
+format. The interface answers that with a whole frame at its next turn, at rest and with its time
+stopped too, since no backoff applies to it.
+
+An interface at rest draws nothing: the application samples what is there. The texture is cleared to
+transparent, so it stands over a scene as an overlay or on a surface inside it. A small change draws
+its damage alone. That needs a retained image, which only a window's slot has: an offscreen slot today
+draws every frame whole (`FramePlan::Direct`), so the slot of an embedded interface runs the window
+slot's retained plan with the lent texture as its target.
 
 `draw` submits on its own. Work the application submits after it sees the new pixels, and work
 submitted before does not, which is the order of the calls. A resized interface gets a new texture
-with the first frame of the new size; until then `texture()` is the old one, never an empty one.
+with the first frame of the new size; until then `texture()` is the old one.
 
-### 6. A borrowed device keeps its owner's handlers
+### 6. A borrowed device keeps its owner's handlers, and the owner passes on what they hear
 
-A device the application gives is held under a third `DeviceRecipe`, `Adopted`:
+wgpu keeps one uncaptured-error handler and one device-lost callback a device. The engine needs both:
+a loss reaches no error scope and no handler, only the callback (`wgpu-core`'s `ErrorType::DeviceLost`),
+and errors decide whether a pipeline is kept (`device/built_once.rs`). The application keeps the two
+and passes on what they hear:
+
+```rust
+let watch = DeviceWatch::new();
+let of_errors = watch.clone();
+device.on_uncaptured_error(Arc::new(move |error| {
+    if !of_errors.takes(&error) { my_error(error); }
+}));
+let of_loss = watch.clone();
+device.set_device_lost_callback(move |reason, text| { of_loss.lost(); my_loss(reason, text); });
+
+let host_device = HostDevice { instance, adapter, device, queue, watch };
+```
+
+`takes` answers whether the error is the engine's: raised on a thread inside one of its frames, or on
+a thread it started (pipeline warm-up, the encode worker). It is the engine's own record
+(`FrameErrors`), which already answers this question to its handler, so a frame's faults are found and
+classified on a borrowed device as ADR-0460 states, with no error scope.
 
 - `try_new` checks the features and limits the engine needs and refuses with a typed error naming
-  each one missing. It asks for no device of its own as a fallback.
-- The context installs neither the uncaptured-error handler nor the device-lost callback. It finds
-  the errors of its own work with error scopes, which hold the calling thread's errors alone, and an
-  error of the application's work never reads as a frame's fault.
-- It never rebuilds the device. After a loss `draw` answers `DeviceLost` and settles the frame as
-  lost; the application makes its device again and gives it to `painter.replace_device(…)`, and the
-  next turn redraws the interface whole.
+  each one missing. It asks for no device of its own as a fallback. It then raises one validation
+  error on purpose and refuses with `NotWatched` when the watch did not hear it. The loss callback
+  cannot be probed: an application that leaves it out sees a lost device as frames that change
+  nothing, which the constructor's documentation states.
+- `composite` records into the application's encoder, so an error there surfaces at the application's
+  `finish` or `submit` and `takes` answers `false`.
+- The context never rebuilds the device. After a loss `draw` answers `DeviceLost`; the application
+  makes its device again and calls `painter.replace_device(host_device)`.
 - It destroys nothing it did not make.
 
 The types are those of `wgpu` 31. Rust makes a device of another major a compile error, and Bevy
-0.20 and `egui-wgpu` 0.38 are on 30, so an engine on another major cannot share a device
-until both are on one. Such an application gives `EmbeddedPainter` a device of its own on the same adapter and
-passes the pixels by an external surface or a readback. The crate states this first in its
-documentation, since it is the first thing an engine's author meets.
+0.20 and `egui-wgpu` 0.38 are on 30, so an engine on another major cannot share a device until both are
+on one. Such an application gives the painter a device of its own on the same adapter and passes the
+pixels by an external surface or a readback. The crate states this first in its documentation, since
+it is the first thing an engine's author meets.
 
 ### Consequences
 
@@ -193,23 +244,31 @@ documentation, since it is the first thing an engine's author meets.
 - Good, because the graph of an application that embeds holds no window system of FLUI's.
 - Bad, because the retained texture costs its size in memory (8 MiB at 1080p and four bytes a pixel) and the
   application one blended quad a frame.
-- Bad, because a third caller of the owner turn joins the runner and the test kit. The steps are
-  shared (`flui_runtime::owner_turn`), and `flui-embed` adds none of its own.
+- Bad, because the application installs two handlers by hand. A wrapper that made the device would
+  hide them, and an engine that has a device already has nothing to give it.
+- Bad, because a third host joins the runner and the test kit.
 - Neutral, because the crate stays `evolving` until two applications outside this repository use it.
+
+ADR-0083's "A public embedder API … is still designed separately" and its list of the runtime's
+dependents name this record in the change that adds the crate.
 
 ### Confirmation
 
-- The compiler: `EmbeddedUi` is `!Send` and `EmbeddedFrame` is `Send` (`static_assertions`); `Turn` is
-  `#[must_use]`; a compile-fail case shows that a callback cannot
+- The compiler: `EmbeddedUi` is `!Send`, `EmbeddedFrame` and `PaintLink` are `Send`
+  (`static_assertions`), `Turn` is `#[must_use]`, and a compile-fail case shows that a callback cannot
   hold `EmbeddedUi` while `turn` runs.
-- `managed_and_embedded_runs_draw_the_same_scenes`: one recorded script of input, resizes and times
-  through `Headless` and through `EmbeddedUi` gives equal scenes.
-- `an_interface_at_rest_draws_nothing`: 1000 turns with nothing due give no frame, no submission and,
-  by `CountingAllocator`, no allocation.
-- `a_dropped_frame_is_offered_again` and `two_frames_held_stop_the_third_until_one_settles`.
-- `an_error_of_the_application_is_not_a_frames_fault`, and its reverse, on lavapipe with the
-  application's own handler installed.
-- `a_lost_device_is_replaced_by_the_application`, by a readback before and after.
+- Turn: `managed_and_embedded_runs_draw_the_same_scenes` (one script of input, resizes and times
+  through `Headless` and through `EmbeddedUi`), `a_long_press_comes_due_while_two_frames_are_held`,
+  `a_timeline_that_starts_in_the_past_delivers_a_double_tap`, `a_track_runs_to_rest_and_the_turns_stop`.
+- Frames: `two_hundred_dropped_frames_wake_nobody_and_the_next_is_drawn`,
+  `frames_drawn_out_of_order_leave_the_newer_picture`.
+- Cost: `an_interface_at_rest_draws_nothing` (1000 turns with nothing due: no frame, no submission,
+  no allocation by `CountingAllocator`) and `a_caret_draws_its_damage_alone`, by the engine's
+  counters and a readback.
+- Device, on lavapipe with the application's own handlers installed:
+  `an_error_of_the_application_is_not_a_frames_fault` and its reverse,
+  `a_pipeline_refused_once_is_built_again`, `a_device_nobody_watches_is_refused`,
+  `a_replaced_device_redraws_an_interface_at_rest_with_its_time_stopped`.
 - `examples/host_loop`: a loop of its own that draws a turning cube, the interface over it and the
   same interface on a face of the cube, on one device. A test runs it offscreen.
 - The crate's `reach-forbid` states the edge it may not grow.
@@ -240,6 +299,13 @@ documentation, since it is the first thing an engine's author meets.
 - Good, because there is one call and one answer, and an engine's loop already has that shape.
 - Good, because a paused, slowed or replayed interface needs no mode: it is the time passed in.
 - Bad, because a deadline is as exact as the application's loop: a turn called late serves it late.
+
+### Error scopes on a borrowed device, for §6
+
+- Good, because the application would install nothing.
+- Bad, because scopes hold the calling thread alone, so warm-up and the encode worker would report to
+  the application; a loss reaches no scope at all; and ADR-0460 already weighed scopes around each
+  frame and declined their three allocations.
 
 ## More information
 
