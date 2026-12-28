@@ -9,10 +9,10 @@ use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::{HitTestResult, InteractionLane};
-use flui_layer::{Layer, LayerLink, LayerNode};
+use flui_layer::{Layer, LayerLink};
 use flui_objects::{
-    FocusRingStyle, RenderConstrainedBox, RenderParagraph, SemanticsActionRoute,
-    ShownLinksListener, TextLinkFocus, TextLinkKey, TextLinkRoute,
+    AnchoredText, FocusRingStyle, RenderConstrainedBox, RenderParagraph, SemanticsActionRoute,
+    ShownLinksListener, TextLeader, TextLinkFocus, TextLinkKey, TextLinkRoute,
 };
 use flui_painting::DrawOp;
 use flui_painting::styling::Color;
@@ -56,17 +56,11 @@ fn near(a: f64, b: f64) -> bool {
 /// Where the leader of `link` stands in the paragraph of `run`, and how large it is.
 fn leader_of(run: &FrameRun, link: LayerLink) -> Rect {
     let tree = run.layer_tree().expect("the paragraph is painted");
-    let found = tree.iter().find_map(|(id, node)| match node.layer() {
-        Layer::Leader(leader) if leader.link() == link => Some((id, leader.size())),
+    let found = tree.iter().find_map(|(_, node)| match node.layer() {
+        Layer::Leader(leader) if leader.link() == link => Some(leader.bounds()),
         _ => None,
     });
-    let (id, size) = found.expect("the leader is painted");
-    let above = tree.parent(id).and_then(|above| tree.get(above));
-    let Some(Layer::Transform(place)) = above.map(LayerNode::layer) else {
-        panic!("a leader is placed by a transform");
-    };
-    let (x, y) = place.transform().transform_point(0.0, 0.0);
-    Rect::from_ltwh(x, y, size.width, size.height)
+    found.expect("the leader is painted")
 }
 
 /// How large `text` is where nothing bounds it.
@@ -203,7 +197,8 @@ pub(super) fn harness_paragraph_clips_the_blanks_that_show() {
             let _ = paragraph.set_selection_color(Color::BLUE);
             let _ = paragraph.set_selection(Some(0..10));
             let link = LayerLink::new();
-            let _ = paragraph.set_selection_handles(None, Some(link));
+            let end = AnchoredText::Caret(TextPosition::upstream(10));
+            let _ = paragraph.set_leaders(&[TextLeader::new(link, end)]);
             let run = shown(paragraph, most);
             let clipped = overflow == TextOverflow::Clip;
             assert_eq!(
@@ -553,7 +548,11 @@ pub(super) fn harness_paragraph_shows_its_carets_in_its_box() {
     let run = |end: usize, height: f64| {
         let mut paragraph = unwrapped(TextSpan::new(words), TextOverflow::Clip);
         let _ = paragraph.set_selection(Some(0..end));
-        let _ = paragraph.set_selection_handles(Some(links[0]), Some(links[1]));
+        let ends = [TextPosition::downstream(0), TextPosition::upstream(end)];
+        let _ = paragraph.set_leaders(&[
+            TextLeader::new(links[0], AnchoredText::Caret(ends[0])),
+            TextLeader::new(links[1], AnchoredText::Caret(ends[1])),
+        ]);
         shown(paragraph, Size::new(cut, height))
     };
     for (end, height, place) in [

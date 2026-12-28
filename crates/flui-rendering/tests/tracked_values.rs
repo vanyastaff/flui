@@ -323,6 +323,7 @@ fn a_changed_value_marks_what_its_field_affects() {
 fn a_read_that_fails_keeps_the_last_value_and_no_other_from_being_read() {
     let (opacity, told) = (Dial::at(f64::INFINITY), Dial::at(1.0));
     let mut owner = owner();
+    owner.set_semantics_enabled(true);
     let node = mounted(&mut owner, fading(&opacity, &told));
     assert_eq!(values(&mut owner, node), (0.0, 1.0));
 
@@ -333,6 +334,7 @@ fn a_read_that_fails_keeps_the_last_value_and_no_other_from_being_read() {
     told.turn(0.0);
     assert!(catch(|| owner.drain_pending_dirty()).is_err());
     assert_eq!(values(&mut owner, node), (0.4, 0.0));
+    assert_eq!(owner.queued_for_semantics(), [node], "read and marked");
 
     opacity.0.read_fails.set(false);
     opacity.turn(0.8);
