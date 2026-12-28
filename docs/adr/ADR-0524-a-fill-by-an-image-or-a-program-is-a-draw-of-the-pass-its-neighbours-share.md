@@ -110,7 +110,7 @@ what it is told (`DrawSegment::record_fills`).
   hold §3; `a_shaders_stroke_covers_once_between_two_fills` and
   `a_program_masks_a_layer_as_a_gradient_does_without_a_copy` hold §2's other two rows, and
   `a_program_reads_zero_past_its_own_uniforms` the block of §1.
-- `a_recording_spliced_after_another_prefix_equals_one_recorded_there` (`src/tests/version_readback.rs`)
+- `a_recording_spliced_after_another_prefix_equals_one_recorded_there` (`src/tests/version_readback/recordings.rs`)
   splices recordings that hold fills, one of them into a rounded clip and out of one, and
   `a_frame_admits_what_its_draws_bind`
   (`src/tests/memory_ledger.rs`) holds what their groups are admitted as.
