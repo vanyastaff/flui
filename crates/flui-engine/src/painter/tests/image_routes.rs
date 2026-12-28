@@ -76,7 +76,7 @@ fn the_sampler_and_the_walk_read_the_same_picture() {
             ),
             (
                 "turned",
-                Placement::new([60.0, 6.0], 0.5, [fit * 0.6, fit * 0.6]),
+                Placement::new([60.25, 6.0], 0.5, [fit * 0.6, fit * 0.6]),
             ),
             (
                 "stretched",
