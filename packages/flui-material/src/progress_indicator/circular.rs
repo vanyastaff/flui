@@ -9,7 +9,7 @@ use flui_sdk::painting::paint::{Paint, StrokeCap};
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::{CustomPaintContext, CustomPainter};
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{ActivityIndicator, CustomPaint};
+use flui_sdk::widgets::{ActivityIndicator, CustomPaint, Localized, WidgetsMessages};
 
 use super::{Fraction, GAP, STROKE, progress_semantics};
 use crate::theme::Theme;
@@ -39,7 +39,7 @@ const SIDE: f64 = 40.0;
 #[derive(Debug, Clone, StatefulView)]
 pub struct CircularProgressIndicator {
     value: Option<f64>,
-    label: String,
+    label: Localized,
     #[view(site)]
     site: CreationSite,
 }
@@ -58,7 +58,7 @@ impl CircularProgressIndicator {
     pub fn new() -> Self {
         Self {
             value: None,
-            label: "Loading".to_owned(),
+            label: WidgetsMessages::LOADING.into(),
             site: CreationSite::here(),
         }
     }
@@ -74,7 +74,7 @@ impl CircularProgressIndicator {
 
     /// What assistive technology announces for the indicator.
     #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
+    pub fn label(mut self, label: impl Into<Localized>) -> Self {
         self.label = label.into();
         self
     }
@@ -106,7 +106,7 @@ impl ViewState<CircularProgressIndicator> for CircularProgressIndicatorState {
                 .boxed();
         }
         let fraction = self.fraction.get();
-        progress_semantics(&view.label, Some(fraction))
+        progress_semantics(&view.label, Some(fraction), ctx)
             .child(
                 CustomPaint::new()
                     .size(Size::new(SIDE, SIDE))

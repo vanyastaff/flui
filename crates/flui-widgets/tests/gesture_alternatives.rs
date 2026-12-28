@@ -1266,14 +1266,11 @@ pub(crate) fn the_revealed_menu_control_names_its_target() {
             None => alternatives,
         };
         let row = alternatives.child(SizedBox::new(300.0, 50.0));
-        // With a `Localizations` ancestor the label comes from its widgets
-        // resource; without one, from the built-in English strings.
+        // With a `Localizations` ancestor the label comes from its scope;
+        // without one, from the catalog's English source.
         let root = if localized {
             flui_widgets::Localizations::new(
                 flui_platform::Locale::try_new("en", None::<&str>).expect("valid locale"),
-                vec![flui_widgets::BoxedLocalizationsDelegate::new(
-                    flui_widgets::DefaultWidgetsLocalizationsDelegate,
-                )],
                 row,
             )
             .boxed()

@@ -10,7 +10,9 @@ use flui_platform::input::keyboard::NamedKey;
 use flui_view::EventContext;
 
 use crate::interaction::{Action, ActionOutcome, GestureCommand, SingleActivator};
-use crate::localization::WidgetsLocalizations;
+use flui_view::BuildContext;
+
+use crate::localization::WidgetsMessages;
 
 use super::config::{Config, Layout};
 use super::session::Shared;
@@ -33,29 +35,29 @@ pub(super) fn arrow(intent: ReorderIntent) -> &'static str {
 /// menu order, with whether it applies to the row at `index`: a list's moves
 /// along it, a grid's along its rows and across them.
 pub(super) fn moves(
-    strings: &dyn WidgetsLocalizations,
+    ctx: &dyn BuildContext,
     view: &Config,
     shape: Option<GridShape>,
     index: usize,
     rtl: bool,
 ) -> Vec<(GestureCommand, ReorderIntent, SingleActivator, bool)> {
     let up = (
-        strings.reorder_item_up(),
+        WidgetsMessages::REORDER_ITEM_UP.resolve(ctx),
         ReorderIntent::Up,
         NamedKey::ArrowUp,
     );
     let down = (
-        strings.reorder_item_down(),
+        WidgetsMessages::REORDER_ITEM_DOWN.resolve(ctx),
         ReorderIntent::Down,
         NamedKey::ArrowDown,
     );
     let left = (
-        strings.reorder_item_left(),
+        WidgetsMessages::REORDER_ITEM_LEFT.resolve(ctx),
         ReorderIntent::Left,
         NamedKey::ArrowLeft,
     );
     let right = (
-        strings.reorder_item_right(),
+        WidgetsMessages::REORDER_ITEM_RIGHT.resolve(ctx),
         ReorderIntent::Right,
         NamedKey::ArrowRight,
     );
@@ -66,12 +68,12 @@ pub(super) fn moves(
         (Layout::Grid { .. }, _, _) => vec![up, down, left, right],
     };
     let start = (
-        strings.reorder_item_to_start(),
+        WidgetsMessages::REORDER_ITEM_TO_START.resolve(ctx),
         ReorderIntent::Start,
         NamedKey::Home,
     );
     let end = (
-        strings.reorder_item_to_end(),
+        WidgetsMessages::REORDER_ITEM_TO_END.resolve(ctx),
         ReorderIntent::End,
         NamedKey::End,
     );

@@ -83,8 +83,7 @@ use crate::interaction::focus_reveal::{
     FocusRevealScope, RevealTarget, SharedRevealTarget, reveal_distance,
 };
 use crate::localization::{
-    BoxedWidgetsLocalizations, DefaultWidgetsLocalizations, WidgetsLocalizations,
-    axis_direction_from_axis_reverse_and_directionality,
+    MessageText, WidgetsMessages, axis_direction_from_axis_reverse_and_directionality,
 };
 use crate::scroll::drag_autoscroll::{DragAutoscroll, DragAutoscrollAnchor};
 use crate::scroll::nested::{
@@ -480,7 +479,7 @@ struct Applied {
     axis_direction: AxisDirection,
     owner: Rc<ScrollOwner>,
     move_to: Option<SemanticMove>,
-    position_label: &'static str,
+    position_label: MessageText,
     /// The behavior asked, `None` for [`DefaultScrollBehavior`], and the
     /// platform convention it was asked under.
     behavior: Option<Rc<dyn ScrollBehavior>>,
@@ -912,10 +911,7 @@ impl ViewState<Scrollable> for ScrollableState {
             );
             Some(move_to)
         };
-        let position_label = match BoxedWidgetsLocalizations::maybe_of(ctx) {
-            Some(localizations) => localizations.scroll_position_label(),
-            None => DefaultWidgetsLocalizations.scroll_position_label(),
-        };
+        let position_label = WidgetsMessages::SCROLL_POSITION.resolve(ctx);
         // The observer above hears of this scroll view only when no other
         // sits between them; an anchored drag is no scroll view.
         if view.anchored.is_some() {
@@ -1508,7 +1504,7 @@ impl ScrollableState {
             applied.axis_direction,
             move_to,
             view.config.semantic_label.clone(),
-            applied.position_label,
+            applied.position_label.clone(),
             // AccessKit's item: a line when scrolling vertically, a
             // character when scrolling horizontally.
             match view.config.scroll_direction {
@@ -2088,7 +2084,7 @@ fn scroll_semantics(
     direction: AxisDirection,
     move_to: SemanticMove,
     label: Option<String>,
-    position_label: &'static str,
+    position_label: MessageText,
     item_step: f64,
 ) -> (Semantics, Semantics) {
     let (axis, reversed) = (direction.axis(), direction.is_reversed());

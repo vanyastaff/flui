@@ -17,7 +17,7 @@ use flui_view::prelude::*;
 use flui_view::{BoxedView, RebuildHandle, RebuildReason, View};
 
 use crate::interaction::{ExcludeFocus, GestureDetector};
-use crate::localization::{BoxedWidgetsLocalizations, Directionality};
+use crate::localization::{Directionality, WidgetsMessages};
 use crate::{ExcludeSemantics, Padding, Semantics, Text};
 
 /// Which way a page button of a [`ToolbarPages`] steps.
@@ -53,8 +53,8 @@ type PageButtonBuilder = Rc<dyn Fn(ToolbarPageStep, &dyn BuildContext) -> BoxedV
 ///
 /// A design package draws the page buttons with
 /// [`page_button`](Self::page_button); the toolbar gives them their role,
-/// their labels ([`back_button_label`](crate::WidgetsLocalizations::back_button_label)
-/// and [`more_button_label`](crate::WidgetsLocalizations::more_button_label))
+/// their labels ([`WidgetsMessages::BACK`](crate::WidgetsMessages::BACK)
+/// and [`WidgetsMessages::MORE`](crate::WidgetsMessages::MORE))
 /// and their tap, so every look steps and is heard alike.
 ///
 /// [`ToolbarItems`](crate::ToolbarItems) is the other form of a toolbar too
@@ -188,7 +188,6 @@ impl Pager {
 
 impl ViewState<ToolbarPages> for ToolbarPagesState {
     fn build(&self, view: &ToolbarPages, ctx: &dyn BuildContext) -> impl IntoView {
-        let strings = BoxedWidgetsLocalizations::of(ctx);
         let button = |step: ToolbarPageStep, label: &str| {
             let look = match &view.button {
                 Some(build) => build(step, ctx),
@@ -199,9 +198,15 @@ impl ViewState<ToolbarPages> for ToolbarPagesState {
         // The back button leads, so assistive technology meets the buttons
         // in the order they stand.
         let mut children = Vec::with_capacity(view.items.len() + 2);
-        children.push(button(ToolbarPageStep::Back, strings.back_button_label()));
+        children.push(button(
+            ToolbarPageStep::Back,
+            &WidgetsMessages::BACK.resolve(ctx),
+        ));
         children.extend(view.items.iter().cloned());
-        children.push(button(ToolbarPageStep::Next, strings.more_button_label()));
+        children.push(button(
+            ToolbarPageStep::Next,
+            &WidgetsMessages::MORE.resolve(ctx),
+        ));
         // A toolbar never takes the focus, so a field keeps it and its input
         // session, and no item of another page can hold it.
         ExcludeFocus::new(PagedRow {

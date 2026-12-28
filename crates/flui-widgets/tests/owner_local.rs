@@ -8,9 +8,8 @@ use flui_painting::paint::Image as PixelImage;
 use flui_platform::Locale;
 use flui_view::ViewExt;
 use flui_widgets::{
-    AnimatedList, BoxedLocalizationsDelegate, DefaultWidgetsLocalizationsDelegate, Image,
-    ImageCacheKey, ImageProvider, ImageProviderError, Localizations, LocalizationsDelegate,
-    SizedBox,
+    AnimatedList, BoxedLocalizationsDelegate, Image, ImageCacheKey, ImageProvider,
+    ImageProviderError, Localizations, LocalizationsDelegate, SizedBox,
 };
 
 /// Resources that share owner-local state with their delegate.
@@ -61,15 +60,9 @@ fn owner_local_values_build_localizations_images_and_animated_lists() {
         loads: Rc::clone(&loads),
     });
     let locale = Locale::try_new("en", None::<&str>).expect("valid locale");
-    let _localized = Localizations::new(
-        locale,
-        vec![
-            delegate,
-            BoxedLocalizationsDelegate::new(DefaultWidgetsLocalizationsDelegate),
-        ],
-        SizedBox::new(1.0, 1.0),
-    )
-    .boxed();
+    let _localized = Localizations::new(locale, SizedBox::new(1.0, 1.0))
+        .delegates([delegate])
+        .boxed();
 
     let resolves = Rc::new(Cell::new(0));
     let _image = Image::new(CountedProvider(Rc::clone(&resolves))).boxed();

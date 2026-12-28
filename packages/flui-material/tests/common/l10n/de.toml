@@ -1,0 +1,6 @@
+# The German strings the material tests read, bound over WidgetsMessages.
+[messages]
+back = 'Zurück'
+delete = 'Löschen'
+select_all = 'Alle auswählen'
+select_row = 'Zeile {$row} auswählen'

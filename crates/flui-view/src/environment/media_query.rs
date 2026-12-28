@@ -386,7 +386,7 @@ impl MediaQuery {
     /// The user's regional formats, depending on `regional_formats` only.
     pub fn regional_formats_of(ctx: &dyn BuildContext) -> Option<RegionalFormats> {
         Self::depend_on_fields(ctx, MediaQueryData::FIELD_REGIONAL_FORMATS, |d| {
-            d.regional_formats.clone()
+            d.regional_formats
         })
     }
 

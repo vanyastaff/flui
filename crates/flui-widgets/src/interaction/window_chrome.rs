@@ -24,9 +24,7 @@ use flui_view::{
     WindowSubscription, impl_render_view,
 };
 
-use crate::localization::{
-    BoxedWidgetsLocalizations, DefaultWidgetsLocalizations, WidgetsLocalizations,
-};
+use crate::localization::WidgetsMessages;
 use crate::{RawButton, Semantics};
 
 /// What of the window's state the chrome widgets draw from.
@@ -305,17 +303,13 @@ impl ViewState<WindowCaptionButton> for WindowChromeState {
     fn build(&self, view: &WindowCaptionButton, ctx: &dyn BuildContext) -> impl IntoView {
         let chrome = self.chrome();
         let maximized = chrome.mode == WindowMode::Maximized;
-        let localizations = BoxedWidgetsLocalizations::maybe_of(ctx);
-        let labels: &dyn WidgetsLocalizations = match &localizations {
-            Some(localizations) => &***localizations,
-            None => &DefaultWidgetsLocalizations,
-        };
         let label = match view.button {
-            CaptionButton::Minimize => labels.minimize_window_label(),
-            CaptionButton::Maximize if maximized => labels.restore_window_label(),
-            CaptionButton::Maximize => labels.maximize_window_label(),
-            CaptionButton::Close | _ => labels.close_window_label(),
-        };
+            CaptionButton::Minimize => WidgetsMessages::MINIMIZE_WINDOW,
+            CaptionButton::Maximize if maximized => WidgetsMessages::RESTORE_WINDOW,
+            CaptionButton::Maximize => WidgetsMessages::MAXIMIZE_WINDOW,
+            CaptionButton::Close | _ => WidgetsMessages::CLOSE_WINDOW,
+        }
+        .resolve(ctx);
         let content = Semantics::new().label(label).child(view.child.clone());
         let button = match self
             .watching

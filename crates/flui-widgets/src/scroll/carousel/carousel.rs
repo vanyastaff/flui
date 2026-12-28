@@ -27,10 +27,7 @@ use flui_view::{LifecycleSubscription, RebuildHandle, RebuildReason, WriterSourc
 use super::autoplay::CarouselAutoplay;
 use super::controller::{Attachment, CarouselController};
 use super::snap::{CarouselSnap, KeylineSnap};
-use crate::localization::{
-    BoxedWidgetsLocalizations, DefaultWidgetsLocalizations, WidgetsLocalizations,
-    axis_direction_from_axis_reverse_and_directionality,
-};
+use crate::localization::{WidgetsMessages, axis_direction_from_axis_reverse_and_directionality};
 use crate::scroll::ScrollView;
 use crate::scroll::scroll_owner::SharedSnapPolicy;
 use crate::scroll::{ScrollController, Scrollable, Viewport};
@@ -799,13 +796,12 @@ impl ViewState<Carousel> for CarouselState {
         let on_hover = pause.clone();
         let on_read = pause.clone();
         let paused = self.shared.controller.borrow().is_paused();
-        let localizations = BoxedWidgetsLocalizations::maybe_of(ctx);
-        let label = match (&localizations, paused) {
-            (Some(localizations), false) => localizations.autoplay_pause_label(),
-            (Some(localizations), true) => localizations.autoplay_resume_label(),
-            (None, false) => DefaultWidgetsLocalizations.autoplay_pause_label(),
-            (None, true) => DefaultWidgetsLocalizations.autoplay_resume_label(),
-        };
+        let label = if paused {
+            WidgetsMessages::AUTOPLAY_RESUME
+        } else {
+            WidgetsMessages::AUTOPLAY_PAUSE
+        }
+        .resolve(ctx);
         let controller = self.shared.controller.borrow().clone();
         let button = RawButton::new(
             Semantics::new().label(label).child(

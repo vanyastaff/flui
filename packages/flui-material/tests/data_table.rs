@@ -272,17 +272,15 @@ pub fn heading_checkbox_tap_selects_all_from_the_indeterminate_state() {
 
 /// A table names its checkboxes in the ambient language, where Flutter 3.50.1's `DataTable`
 /// leaves them unnamed (`_buildCheckbox`): the heading's from
-/// `WidgetsLocalizations::select_all_button_label`, each data row's from `select_row_label`
+/// `WidgetsMessages::SELECT_ALL`, each data row's from `WidgetsMessages::select_row`
 /// with its 1-based place below the heading. A row without `on_select_changed` shows a
 /// checkbox it does not let the user change, named and counted like the others. The English
-/// rows read the strings with no `Localizations` above the table and under the global
-/// delegate an application installs.
+/// rows read the strings with no `Localizations` above the table and under the
+/// `Localizations` an application installs.
 pub fn the_checkboxes_are_named_in_the_ambient_language() {
     use flui_sdk::platform::Locale;
     use flui_sdk::view::ViewExt;
-    use flui_sdk::widgets::{
-        BoxedLocalizationsDelegate, GlobalWidgetsLocalizationsDelegate, Localizations,
-    };
+    use flui_sdk::widgets::Localizations;
 
     let table = || {
         DataTable::new(
@@ -298,12 +296,9 @@ pub fn the_checkboxes_are_named_in_the_ambient_language() {
     for (language, view, expected) in [
         ("English without Localizations", table().boxed(), english),
         (
-            "English under the global delegate",
+            "English under a Localizations",
             Localizations::new(
                 Locale::try_new("en", None::<&str>).expect("valid English locale"),
-                vec![BoxedLocalizationsDelegate::new(
-                    GlobalWidgetsLocalizationsDelegate,
-                )],
                 table(),
             )
             .boxed(),

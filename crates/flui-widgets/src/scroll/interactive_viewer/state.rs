@@ -40,7 +40,7 @@ use super::zoom_gestures::{double_tap, wheel_zoom};
 use crate::anchored_box::AnchoredBox;
 use crate::scroll::nested::{NestedScrollScope, ScrollDevice, ScrollEndReason};
 use crate::{
-    Actions, AnimatedBuilder, ClipRect, Focus, GestureDetector, Listener, Shortcuts,
+    Actions, AnimatedBuilder, ClipRect, Focus, GestureDetector, Listener, Messages, Shortcuts,
     SingleActivator, Transform, TransformSlot,
 };
 use flui_view::environment::{GestureArenaScope, VsyncScope};
@@ -160,10 +160,11 @@ impl ViewState<InteractiveViewer> for InteractiveViewerState {
         // enclosing `Semantics::label(...)` merges onto the viewer's own node
         // even when child content pans out of the viewport.
         let listenable = core.changes.listenable();
+        let messages = Messages::of(ctx);
         AnimatedBuilder::new(listenable, move || {
             let config = core.config.get();
             let matrix = core.controller().value();
-            viewer_semantics(&core, &config, &matrix).child(actions.clone())
+            viewer_semantics(&core, &config, &matrix, &messages).child(actions.clone())
         })
     }
 }

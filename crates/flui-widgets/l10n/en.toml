@@ -1,0 +1,74 @@
+# The strings of FLUI's widgets and the strings both design systems share
+# (ADR-0550 §8), in US English: the source every other file of this
+# directory falls back to. A comment is a note to the translator.
+
+[messages]
+# The name of a control that names an item's actions; `target` is the item.
+actions_for = 'Actions for {$target}'
+# The name of the same control where the item has no name.
+more_actions = 'More actions'
+# The name of a dialog that has no title of its own.
+alert_dialog = 'Alert'
+autoplay_pause = 'Pause autoplay'
+autoplay_resume = 'Resume autoplay'
+# A button that goes back: a page's back button, and a toolbar's button that
+# returns to its row.
+back = 'Back'
+close_window = 'Close'
+copy = 'Copy'
+cut = 'Cut'
+# The button that deletes the item it sits in, such as a chip's.
+delete = 'Delete'
+# The barrier behind a dialog, which closes it.
+dismiss = 'Dismiss'
+# The barrier behind an open popup menu.
+dismiss_menu = 'Dismiss menu'
+# What assistive technology says of a busy indicator.
+loading = 'Loading'
+look_up = 'Look Up'
+maximize_window = 'Maximize'
+minimize_window = 'Minimize'
+# A toolbar's button that shows the commands its row has no room for.
+more = 'More'
+# Said after an item moved in a reorderable list.
+moved_item_to = '''
+.input {$item :string}
+.input {$position :integer}
+.input {$count :integer}
+{{Moved {$item} to position {$position} of {$count}}}'''
+moved_to = '''
+.input {$position :integer}
+.input {$count :integer}
+{{Moved to position {$position} of {$count}}}'''
+no_results_found = 'No results found'
+# The 1-based page a page view shows, of its pages.
+page_position = '''
+.input {$page :integer}
+.input {$count :integer}
+{{Page {$page} of {$count}}}'''
+paste = 'Paste'
+# A whole percentage; the translation places the sign.
+percent = '{$value :integer}%'
+# The hint of a radio button that is not selected.
+radio_unselected = 'Not selected'
+reorder_item_down = 'Move down'
+reorder_item_left = 'Move left'
+reorder_item_right = 'Move right'
+reorder_item_to_end = 'Move to the end'
+reorder_item_to_start = 'Move to the start'
+reorder_item_up = 'Move up'
+restore_window = 'Restore'
+# The adjustable control every scroll view gives assistive technology.
+scroll_position = 'Scroll position'
+search_results_found = 'Search results found'
+search_web = 'Search Web'
+# Selects every row of a table, and every item of a text.
+select_all = 'Select all'
+# The checkbox that selects data row `row` (1-based, below the heading).
+select_row = 'Select row {$row :integer}'
+share = 'Share'
+# The 1-based place of a tab among its bar's tabs.
+tab_position = '''
+.input {$index :integer}
+.input {$count :integer}
+{{Tab {$index} of {$count}}}'''

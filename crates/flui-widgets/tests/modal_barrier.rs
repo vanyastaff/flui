@@ -29,9 +29,8 @@ use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find, matcher};
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 use flui_widgets::{
-    BoxedWidgetsLocalizations, Center, DefaultWidgetsLocalizations, LocalizationsDelegate,
-    PageHandle, PageRoute, PopupRoute, Routable, RouteAnimation, RouteResult, Router, Semantics,
-    SizedBox, Text, WidgetsLocalizations,
+    Center, Pack, PageHandle, PageRoute, PopupRoute, Routable, RouteAnimation, RouteResult, Router,
+    Semantics, SizedBox, Text, WidgetsMessages, pack,
 };
 
 /// The one screen the app shows.
@@ -269,14 +268,14 @@ fn a_menu_barrier_is_named_dismiss_menu() {
 #[test]
 fn the_barrier_names_follow_the_locale() {
     use flui_platform::Locale;
-    use flui_widgets::{BoxedLocalizationsDelegate, Localizations};
+    use flui_widgets::Localizations;
 
     let (mut t, page) = mounted_with(TargetPlatform::Android, |child| {
         Localizations::new(
             Locale::try_new("de", None::<&str>).expect("valid German locale"),
-            vec![BoxedLocalizationsDelegate::new(GermanDelegate)],
             child,
         )
+        .message_packs([GERMAN.bound()])
         .into_view()
         .boxed()
     });
@@ -331,124 +330,9 @@ fn mounted_with(
     (t, page)
 }
 
-/// German barrier names, every other string the default's.
-#[derive(Debug)]
-struct German;
-
-impl WidgetsLocalizations for German {
-    fn text_direction(&self) -> TextDirection {
-        TextDirection::Ltr
-    }
-    fn reorder_item_to_start(&self) -> &'static str {
-        DefaultWidgetsLocalizations.reorder_item_to_start()
-    }
-    fn reorder_item_to_end(&self) -> &'static str {
-        DefaultWidgetsLocalizations.reorder_item_to_end()
-    }
-    fn reorder_item_up(&self) -> &'static str {
-        DefaultWidgetsLocalizations.reorder_item_up()
-    }
-    fn reorder_item_down(&self) -> &'static str {
-        DefaultWidgetsLocalizations.reorder_item_down()
-    }
-    fn reorder_item_left(&self) -> &'static str {
-        DefaultWidgetsLocalizations.reorder_item_left()
-    }
-    fn reorder_item_right(&self) -> &'static str {
-        DefaultWidgetsLocalizations.reorder_item_right()
-    }
-    fn search_results_found(&self) -> &'static str {
-        DefaultWidgetsLocalizations.search_results_found()
-    }
-    fn no_results_found(&self) -> &'static str {
-        DefaultWidgetsLocalizations.no_results_found()
-    }
-    fn copy_button_label(&self) -> &'static str {
-        DefaultWidgetsLocalizations.copy_button_label()
-    }
-    fn cut_button_label(&self) -> &'static str {
-        DefaultWidgetsLocalizations.cut_button_label()
-    }
-    fn paste_button_label(&self) -> &'static str {
-        DefaultWidgetsLocalizations.paste_button_label()
-    }
-    fn select_all_button_label(&self) -> &'static str {
-        DefaultWidgetsLocalizations.select_all_button_label()
-    }
-    fn look_up_button_label(&self) -> &'static str {
-        DefaultWidgetsLocalizations.look_up_button_label()
-    }
-    fn search_web_button_label(&self) -> &'static str {
-        DefaultWidgetsLocalizations.search_web_button_label()
-    }
-    fn share_button_label(&self) -> &'static str {
-        DefaultWidgetsLocalizations.share_button_label()
-    }
-    fn more_button_label(&self) -> &'static str {
-        DefaultWidgetsLocalizations.more_button_label()
-    }
-    fn back_button_label(&self) -> &'static str {
-        DefaultWidgetsLocalizations.back_button_label()
-    }
-    fn radio_button_unselected_label(&self) -> &'static str {
-        DefaultWidgetsLocalizations.radio_button_unselected_label()
-    }
-    fn context_menu_button_label(&self, target: Option<&str>) -> String {
-        DefaultWidgetsLocalizations.context_menu_button_label(target)
-    }
-    fn page_label(&self, page: usize, page_count: usize) -> String {
-        DefaultWidgetsLocalizations.page_label(page, page_count)
-    }
-    fn scroll_position_label(&self) -> &'static str {
-        DefaultWidgetsLocalizations.scroll_position_label()
-    }
-    fn autoplay_pause_label(&self) -> &'static str {
-        DefaultWidgetsLocalizations.autoplay_pause_label()
-    }
-    fn autoplay_resume_label(&self) -> &'static str {
-        DefaultWidgetsLocalizations.autoplay_resume_label()
-    }
-    fn minimize_window_label(&self) -> &'static str {
-        DefaultWidgetsLocalizations.minimize_window_label()
-    }
-    fn maximize_window_label(&self) -> &'static str {
-        DefaultWidgetsLocalizations.maximize_window_label()
-    }
-    fn restore_window_label(&self) -> &'static str {
-        DefaultWidgetsLocalizations.restore_window_label()
-    }
-    fn close_window_label(&self) -> &'static str {
-        DefaultWidgetsLocalizations.close_window_label()
-    }
-    fn delete_button_tooltip(&self) -> &'static str {
-        DefaultWidgetsLocalizations.delete_button_tooltip()
-    }
-    fn modal_barrier_dismiss_label(&self) -> &'static str {
-        "Schließen"
-    }
-    fn menu_dismiss_label(&self) -> &'static str {
-        "Menü schließen"
-    }
-    fn select_row_label(&self, row: usize) -> String {
-        DefaultWidgetsLocalizations.select_row_label(row)
-    }
-    fn reorder_item_moved(&self, item: Option<&str>, position: usize, count: usize) -> String {
-        DefaultWidgetsLocalizations.reorder_item_moved(item, position, count)
-    }
-}
-
-#[derive(Debug)]
-struct GermanDelegate;
-
-impl LocalizationsDelegate for GermanDelegate {
-    type Resources = BoxedWidgetsLocalizations;
-    fn is_supported(&self, _locale: &flui_platform::Locale) -> bool {
-        true
-    }
-    fn load(&self, _locale: &flui_platform::Locale) -> Self::Resources {
-        BoxedWidgetsLocalizations::new(German)
-    }
-}
+/// German barrier names, bound over the catalog's: every other message reads
+/// from the catalog's own packs.
+const GERMAN: Pack<WidgetsMessages> = pack!(WidgetsMessages, "de", "modal_barrier_de.toml");
 
 /// Options that skip the hit-test check: the long press lands on the area
 /// around the labelled row, which is what the area listens to.

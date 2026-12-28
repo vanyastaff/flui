@@ -35,7 +35,7 @@ use crate::interaction::{
     Focus, FocusRing, GestureDetector, Intent, MenuItem, MenuPresenter, MenuRequest, MouseRegion,
     Shortcuts, SingleActivator,
 };
-use crate::localization::{BoxedWidgetsLocalizations, Directionality};
+use crate::localization::{Directionality, WidgetsMessages};
 use crate::navigator::modal_route::BarrierName;
 use crate::navigator::{NavigatorHandle, PopupRoute, RouteId};
 use crate::surface_point::surface_point_in_root;
@@ -740,16 +740,15 @@ impl SelectionMenu for PlainSelectionMenu {
             .child(ColoredBox::new(MENU_SURFACE).child(
                 // The commands the room has no space for are behind "⋯".
                 ToolbarItems::new(buttons).overflow_button(move |controller, ctx| {
-                    let strings = BoxedWidgetsLocalizations::of(ctx);
                     let (glyph, label) = if controller.is_expanded() {
-                        ("\u{2039}", strings.back_button_label())
+                        ("\u{2039}", WidgetsMessages::BACK.resolve(ctx))
                     } else {
-                        ("\u{22EF}", strings.more_button_label())
+                        ("\u{22EF}", WidgetsMessages::MORE.resolve(ctx))
                     };
                     let controller = controller.clone();
                     toolbar_button(
                         glyph.to_owned(),
-                        label.to_owned(),
+                        String::from(label),
                         move |_ctx| controller.toggle(),
                         direction,
                         min_target,

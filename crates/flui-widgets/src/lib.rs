@@ -156,12 +156,19 @@ pub use magnifier::{
     InvalidMagnifierScale, MagnifierDecoration, MagnifierScale, MagnifierShape, RawMagnifier,
 };
 pub use scene3d_view::Scene3dView;
-// Ambient direction + localized-resource infrastructure — see
-// `localization`'s module docs for the sync-only-v1 limits.
+// Ambient direction, the locale of a subtree and its message catalogs
+// (ADR-0550).
+#[doc(hidden)]
+pub use flui_macros::pack_tables as __pack_tables;
+/// The macros of a message catalog (ADR-0550): `catalog!` compiles a directory of
+/// MessageFormat 2 sources, `pack!` one file an application binds.
+pub use flui_macros::{catalog, pack};
+#[doc(hidden)]
+pub use localization::messages::__catalog;
 pub use localization::{
-    BoxedLocalizationsDelegate, BoxedWidgetsLocalizations, DefaultWidgetsLocalizations,
-    DefaultWidgetsLocalizationsDelegate, Directionality, GlobalWidgetsLocalizations,
-    GlobalWidgetsLocalizationsDelegate, Localizations, LocalizationsDelegate, WidgetsLocalizations,
+    Arguments, BoundPack, BoxedLocalizationsDelegate, Catalog, CatalogDef, CatalogKey,
+    CatalogLocale, Directionality, Integer, Localizations, LocalizationsDelegate,
+    LocalizationsState, Localized, Message, MessageText, Messages, Pack, PackSize, WidgetsMessages,
     basic_locale_list_resolution,
 };
 
@@ -408,20 +415,20 @@ pub mod prelude {
         ConstrainedBox, Container, ContentShape, CopySelectionTextIntent, CustomMultiChildLayout,
         CustomPaint, CustomScrollView, CustomSingleChildLayout, DecoratedBox, DecoratedSliver,
         DefaultFocusTraversal, DefaultFocusTraversalState, DefaultSelectionControls,
-        DefaultSelectionStyle, DefaultTextStyle, DefaultWidgetsLocalizations, Directionality,
-        Disclosure, DisclosureState, DotHandles, DragSlot, Draggable, DropTarget, EditableText,
-        EditableTextState, ExcludeFocus, ExcludeSemantics, Expanded, ExpansionState, FirstThatFits,
-        FittedBox, Flex, Flexible, FlightDirection, Flow, Focus, FocusScope, FocusTraversalGroup,
-        Form, FormField, FormFieldHandle, FormHandle, FractionalTranslation, FractionallySizedBox,
-        FutureBuilder, GeometryObserver, GestureDetector, Grid, GridCell, GridView, HandleInfo,
-        HandleSide, Hero, HeroController, HeroMode, HitSlop, Icon, IconData, IconTheme,
-        IconThemeData, IgnoreBaseline, IgnorePointer, Image, ImageFiltered, ImageProvider,
-        IndexedSemantics, IndexedStack, InheritedTheme, InlineContent, InlineContentBuilder,
-        Intent, IntrinsicHeight, IntrinsicWidth, KeepScreenOn, LayoutBuilder, LayoutId, LimitedBox,
-        LinkedText, ListBody, ListView, Listener, Localizations, LocalizationsDelegate, Mask,
-        MergeSemantics, MouseRegion, Nested, NextFocusAction, NextFocusIntent, Offstage, Opacity,
-        Outlet, OverflowBar, OverflowBox, Overlay, OverlayEntry, OverlayEntryId, OverlayHandle,
-        Padding, PageController, PageHandle, PageRoute, PageView, PanClaimRegion, PasteTextIntent,
+        DefaultSelectionStyle, DefaultTextStyle, Directionality, Disclosure, DisclosureState,
+        DotHandles, DragSlot, Draggable, DropTarget, EditableText, EditableTextState, ExcludeFocus,
+        ExcludeSemantics, Expanded, ExpansionState, FirstThatFits, FittedBox, Flex, Flexible,
+        FlightDirection, Flow, Focus, FocusScope, FocusTraversalGroup, Form, FormField,
+        FormFieldHandle, FormHandle, FractionalTranslation, FractionallySizedBox, FutureBuilder,
+        GeometryObserver, GestureDetector, Grid, GridCell, GridView, HandleInfo, HandleSide, Hero,
+        HeroController, HeroMode, HitSlop, Icon, IconData, IconTheme, IconThemeData,
+        IgnoreBaseline, IgnorePointer, Image, ImageFiltered, ImageProvider, IndexedSemantics,
+        IndexedStack, InheritedTheme, InlineContent, InlineContentBuilder, Intent, IntrinsicHeight,
+        IntrinsicWidth, KeepScreenOn, LayoutBuilder, LayoutId, LimitedBox, LinkedText, ListBody,
+        ListView, Listener, Localizations, LocalizationsDelegate, Mask, MergeSemantics,
+        MouseRegion, Nested, NextFocusAction, NextFocusIntent, Offstage, Opacity, Outlet,
+        OverflowBar, OverflowBox, Overlay, OverlayEntry, OverlayEntryId, OverlayHandle, Padding,
+        PageController, PageHandle, PageRoute, PageView, PanClaimRegion, PasteTextIntent,
         PhysicalModel, PhysicalShape, PopScope, PopupRoute, Positioned, PreferredSize,
         PreferredSizeView, PreviousFocusAction, PreviousFocusIntent, RawButton, RawTextField,
         RawTextFieldState, RawTextFormField, RepaintBoundary, RichText, RotatedBox, Routable,
@@ -437,7 +444,7 @@ pub mod prelude {
         TableCell, TableRow, Text, TextEditingController, TickerMode, Transform, Transform3d,
         UnconstrainedBox, ValueListenableBuilder, Viewport, Visibility, VisibilityGate,
         VisibilityObserver, WidgetState, WidgetStateConstraint, WidgetStateProperty, WidgetStates,
-        WidgetStatesController, WidgetsApp, WidgetsLocalizations, Wrap,
+        WidgetStatesController, WidgetsApp, WidgetsMessages, Wrap,
     };
 
     // The implicit widgets' duration/curve/spring builders.
@@ -448,9 +455,7 @@ pub mod prelude {
 
     // Localization configuration.
     pub use crate::basic_locale_list_resolution;
-    pub use crate::{
-        BoxedLocalizationsDelegate, BoxedWidgetsLocalizations, DefaultWidgetsLocalizationsDelegate,
-    };
+    pub use crate::{BoxedLocalizationsDelegate, Localized, Message, Messages, catalog, pack};
 
     // The value types the widgets above take, from the crates that own them, so
     // an app author needs only this import.

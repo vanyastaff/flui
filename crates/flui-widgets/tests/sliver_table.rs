@@ -33,10 +33,9 @@ use flui_view::environment::{MediaQuery, MediaQueryData};
 use flui_view::prelude::*;
 use flui_view::{RebuildHandle, RebuildReason, RenderObjectContext, RenderView, impl_render_view};
 use flui_widgets::{
-    BoxedLocalizationsDelegate, ColoredBox, CustomScrollView, DefaultTextStyle,
-    DefaultWidgetsLocalizationsDelegate, Directionality, Focus, GestureDetector, Localizations,
-    Padding, RowExtent, ScrollController, ScrollView, SizedBox, SliverSemantics, SliverTable,
-    SliverToBoxAdapter, TableCell, TableRow, Text,
+    ColoredBox, CustomScrollView, DefaultTextStyle, Directionality, Focus, GestureDetector,
+    Localizations, Padding, RowExtent, ScrollController, ScrollView, SizedBox, SliverSemantics,
+    SliverTable, SliverToBoxAdapter, TableCell, TableRow, Text,
 };
 
 const CONTENT: TrackSize = TrackSize::Intrinsic { flex: None };
@@ -163,9 +162,6 @@ impl ViewState<Shown> for ShownState {
         let style = TextStyle::new().with_font_size(page.font_size.get());
         Localizations::new(
             locale,
-            vec![BoxedLocalizationsDelegate::new(
-                DefaultWidgetsLocalizationsDelegate,
-            )],
             Directionality::new(
                 page.direction.get(),
                 MediaQuery::new(media, DefaultTextStyle::new(style, scroll)),

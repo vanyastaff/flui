@@ -43,7 +43,6 @@ mod test_heap {
     static ALLOCATOR: flui_testing::heap::CountingAllocator = flui_testing::heap::CountingAllocator;
 }
 
-mod ambient_strings;
 mod animated_icons;
 mod app;
 mod app_bar;

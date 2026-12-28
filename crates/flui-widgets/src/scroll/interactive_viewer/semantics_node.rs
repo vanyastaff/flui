@@ -10,7 +10,7 @@ use super::boundary::uniform_scale;
 use super::types::ZoomIntent;
 use super::viewer_core::ViewerCore;
 use super::{ViewerConfig, ZOOM_STEP};
-use crate::Semantics;
+use crate::{Messages, Semantics, WidgetsMessages};
 
 /// How far apart, as a share of the scale, two scales are the same one: a zoom to a scale lands a rounding off it.
 const SAME_SCALE: f64 = 1e-6;
@@ -21,6 +21,7 @@ pub(super) fn viewer_semantics(
     core: &Rc<ViewerCore>,
     config: &ViewerConfig,
     matrix: &Matrix4,
+    messages: &Messages,
 ) -> Semantics {
     let scale = uniform_scale(matrix);
     let percent = if scale.is_finite() {
@@ -39,7 +40,7 @@ pub(super) fn viewer_semantics(
         }
     };
     let mut semantics = Semantics::new()
-        .value(format!("{percent}%"))
+        .value(messages.text(WidgetsMessages::percent(whole_percent(percent))))
         .on_increment(zoom(ZoomIntent::In))
         .on_decrement(zoom(ZoomIntent::Out))
         .on_scroll_left(pan(Vec2::new(-1.0, 0.0)))
@@ -72,4 +73,14 @@ pub(super) fn viewer_semantics(
                 });
     }
     semantics
+}
+
+/// A rounded percentage as the integer the `percent` message takes; `as`
+/// saturates outside `i64`.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the value is rounded, and `as` saturates outside i64"
+)]
+fn whole_percent(percent: f64) -> i64 {
+    percent as i64
 }

@@ -41,7 +41,7 @@ use flui_sdk::painting::styling::Color;
 use flui_sdk::semantics::{NumericRange, SemanticsRole};
 use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{Semantics, TickerMode};
+use flui_sdk::widgets::{Localized, Semantics, TickerMode, WidgetsMessages};
 
 /// The stroke of every indicator, and the height of a flat linear one: 4 dp.
 const STROKE: f64 = 4.0;
@@ -78,19 +78,33 @@ impl Fraction {
 
 /// The progress bar assistive technology sees: the percentage and its range when the
 /// indicator is determinate, no value when it is not.
-fn progress_semantics(label: &str, fraction: Option<f64>) -> Semantics {
+fn progress_semantics(
+    label: &Localized,
+    fraction: Option<f64>,
+    ctx: &dyn BuildContext,
+) -> Semantics {
     let semantics = Semantics::new()
-        .label(label)
+        .label(label.resolve(ctx))
         .role(SemanticsRole::ProgressBar);
     let Some(fraction) = fraction else {
         return semantics;
     };
     let percent = (fraction * 100.0).round();
-    let semantics = semantics.value(format!("{percent}%"));
+    let semantics = semantics.value(WidgetsMessages::percent(whole_percent(percent)).resolve(ctx));
     match NumericRange::try_new(percent, 0.0, 100.0, 1.0) {
         Ok(range) => semantics.numeric_range(range),
         Err(_) => semantics,
     }
+}
+
+/// A rounded percentage as the integer the `percent` message takes; a value
+/// outside `i64` saturates and a non-finite one is 0.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the value is rounded, and `as` saturates outside i64"
+)]
+fn whole_percent(percent: f64) -> i64 {
+    percent as i64
 }
 
 /// Whether an indicator at `ctx` may move: its ticker is enabled and motion is not reduced.

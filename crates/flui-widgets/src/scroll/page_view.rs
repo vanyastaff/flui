@@ -78,10 +78,7 @@ use flui_view::{
     RebuildReason, ViewExt, ViewState, WriterSource,
 };
 
-use crate::localization::{
-    BoxedWidgetsLocalizations, DefaultWidgetsLocalizations, WidgetsLocalizations,
-    axis_direction_from_axis_reverse_and_directionality,
-};
+use crate::localization::{WidgetsMessages, axis_direction_from_axis_reverse_and_directionality};
 use crate::scroll::ScrollView;
 use crate::scroll::scroll_owner::SharedSnapPolicy;
 use crate::scroll::{
@@ -1040,10 +1037,7 @@ impl ViewState<PageView> for PageViewState {
             let page = usize::try_from(self.last_reported_page.get())
                 .unwrap_or(0)
                 .min(page_count - 1);
-            let label = match BoxedWidgetsLocalizations::maybe_of(ctx) {
-                Some(localizations) => localizations.page_label(page + 1, page_count),
-                None => DefaultWidgetsLocalizations.page_label(page + 1, page_count),
-            };
+            let label = WidgetsMessages::page_position(page + 1, page_count).resolve(ctx);
             scrollable = scrollable.semantic_label(label);
         }
         // The viewport above is built with this SAME `axis_direction`;

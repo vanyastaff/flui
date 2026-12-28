@@ -26,7 +26,7 @@ use flui_sdk::painting::{CustomPaintContext, CustomPainter};
 use flui_sdk::semantics::{NumericRange, SemanticsRole};
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{CustomPaint, Semantics};
+use flui_sdk::widgets::{CustomPaint, Semantics, WidgetsMessages};
 
 use crate::{CupertinoColor, CupertinoDynamicColor};
 
@@ -66,7 +66,8 @@ const TICK_COLOR: CupertinoDynamicColor = CupertinoDynamicColor::with_brightness
 /// animates: the pull-to-refresh indicator before the pull completes.
 ///
 /// Assistive technology sees a [`SemanticsRole::ProgressBar`] labelled
-/// "Loading"; a partially revealed indicator also publishes its progress as a
+/// `WidgetsMessages::LOADING` ("Loading"); a partially revealed indicator also
+/// publishes its progress as a
 /// percentage.
 ///
 /// Flutter reference: `flutter/flutter@3.50.1 packages/flutter/lib/src/cupertino/activity_indicator.dart:36`.
@@ -295,12 +296,13 @@ impl ViewState<CupertinoActivityIndicator> for CupertinoActivityIndicatorState {
         let diameter = view.radius * 2.0;
         let semantics = Semantics::new()
             .role(SemanticsRole::ProgressBar)
-            .label("Loading");
+            .label(WidgetsMessages::LOADING.resolve(ctx));
         let semantics = match view.reveal {
             Reveal::Spinning { .. } => semantics,
             Reveal::Partial { progress } => {
                 let percent = (progress * 100.0).round();
-                let semantics = semantics.value(format!("{percent}%"));
+                let semantics =
+                    semantics.value(WidgetsMessages::percent(whole_percent(percent)).resolve(ctx));
                 match NumericRange::try_new(percent, 0.0, 100.0, 1.0) {
                     Ok(range) => semantics.numeric_range(range),
                     Err(_) => semantics,
@@ -387,4 +389,13 @@ impl CustomPainter for TickPainter {
             .as_ref()
             .map(|controller| Rc::new(controller.clone()) as Rc<dyn Listenable>)
     }
+}
+/// A rounded percentage as the integer the `percent` message takes; `as`
+/// saturates outside `i64`.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the value is rounded, and `as` saturates outside i64"
+)]
+fn whole_percent(percent: f64) -> i64 {
+    percent as i64
 }

@@ -27,9 +27,7 @@
 
 use flui_sdk::foundation::CreationSite;
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{Icon, IconData, Intent, PageHandle, Press, WidgetsLocalizations};
-
-use crate::ambient_strings::localized;
+use flui_sdk::widgets::{Icon, IconData, Intent, PageHandle, Press, WidgetsMessages};
 
 use crate::icon_button::IconButton;
 
@@ -50,7 +48,7 @@ pub(crate) fn back_arrow_icon_data() -> IconData {
 /// rather than panicking.
 ///
 /// Assistive technology hears it as the ambient
-/// [`WidgetsLocalizations::back_button_label`]
+/// [`WidgetsMessages::BACK`](flui_sdk::widgets::WidgetsMessages::BACK)
 /// ("Back" in English), the string Flutter 3.50.1's `BackButton` shows as its tooltip
 /// (`MaterialLocalizations.backButtonTooltip`); no tooltip shows here.
 ///
@@ -117,7 +115,7 @@ impl BackButton {
 
 impl StatelessView for BackButton {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let label = localized(ctx, WidgetsLocalizations::back_button_label);
+        let label = WidgetsMessages::BACK.resolve(ctx);
         let icon = Icon::new(back_arrow_icon_data()).semantic_label(label);
         let mut button = IconButton::new(icon);
 

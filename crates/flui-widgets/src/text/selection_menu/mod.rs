@@ -40,7 +40,7 @@ use crate::interaction::{
     CopySelectionTextIntent, GestureCommand, MenuItem, MenuPresenter, PasteTextIntent,
     SelectAllTextIntent,
 };
-use crate::localization::{BoxedWidgetsLocalizations, WidgetsLocalizations};
+use crate::localization::{Message, WidgetsMessages};
 use crate::text::editable_text::{CaretHandle, LongPressSelection};
 use crate::text::selection_area::SelectionHandles;
 
@@ -528,27 +528,12 @@ impl_inherited_view!(SelectionControlsScope);
 /// The standard commands of an editable text, labelled in the locale at
 /// `ctx`: cut, copy, paste and select all.
 pub(crate) fn editing_commands(ctx: &dyn BuildContext) -> [GestureCommand; 4] {
-    let localizations = BoxedWidgetsLocalizations::maybe_of(ctx);
-    let label = |pick: fn(&dyn WidgetsLocalizations) -> &'static str, fallback: &'static str| {
-        localizations.as_deref().map_or(fallback, |l| pick(&**l))
-    };
+    let label = |message: Message| message.resolve(ctx);
     [
-        GestureCommand::new(
-            label(WidgetsLocalizations::cut_button_label, "Cut"),
-            CopySelectionTextIntent::Cut,
-        ),
-        GestureCommand::new(
-            label(WidgetsLocalizations::copy_button_label, "Copy"),
-            CopySelectionTextIntent::Copy,
-        ),
-        GestureCommand::new(
-            label(WidgetsLocalizations::paste_button_label, "Paste"),
-            PasteTextIntent,
-        ),
-        GestureCommand::new(
-            label(WidgetsLocalizations::select_all_button_label, "Select all"),
-            SelectAllTextIntent,
-        ),
+        GestureCommand::new(label(WidgetsMessages::CUT), CopySelectionTextIntent::Cut),
+        GestureCommand::new(label(WidgetsMessages::COPY), CopySelectionTextIntent::Copy),
+        GestureCommand::new(label(WidgetsMessages::PASTE), PasteTextIntent),
+        GestureCommand::new(label(WidgetsMessages::SELECT_ALL), SelectAllTextIntent),
     ]
 }
 

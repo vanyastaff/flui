@@ -37,9 +37,9 @@ use flui_sdk::view::EventContext;
 use flui_sdk::view::environment::PlatformConvention;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Align, BoxedWidgetsLocalizations, ConstrainedBox, DefaultTextStyle, Directionality,
-    ExcludeSemantics, GestureDetector, Icon, IconData, MenuItem, Padding, PlainSelectionMenu,
-    SelectionMenu, SelectionPopup, Semantics, Text, ToolbarItems, ToolbarPlacementWatch,
+    Align, ConstrainedBox, DefaultTextStyle, Directionality, ExcludeSemantics, GestureDetector,
+    Icon, IconData, MenuItem, Padding, PlainSelectionMenu, SelectionMenu, SelectionPopup,
+    Semantics, Text, ToolbarItems, ToolbarPlacementWatch, WidgetsMessages,
 };
 
 use crate::color_scheme::ColorScheme;
@@ -211,25 +211,24 @@ impl SelectionMenu for MaterialSelectionMenu {
             })
             .collect();
         let row = ToolbarItems::new(buttons).overflow_button(move |controller, ctx| {
-            let strings = BoxedWidgetsLocalizations::of(ctx);
             let (glyph, label) = if controller.is_expanded() {
                 (
                     IconData {
                         match_text_direction: true,
                         ..IconData::new(ARROW_BACK).with_font_family("Material Icons")
                     },
-                    strings.back_button_label(),
+                    WidgetsMessages::BACK.resolve(ctx),
                 )
             } else {
                 (
                     IconData::new(MORE_VERT).with_font_family("Material Icons"),
-                    strings.more_button_label(),
+                    WidgetsMessages::MORE.resolve(ctx),
                 )
             };
             let controller = controller.clone();
             toolbar_button(
                 Icon::new(glyph).color(icon_color).boxed(),
-                label.to_owned(),
+                String::from(label),
                 (0.0, 0.0),
                 direction,
                 Alignment::CENTER,

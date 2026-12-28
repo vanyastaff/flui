@@ -1,5 +1,5 @@
 //! [`Localizations`] lookups against a mounted tree. The scope's notification
-//! predicate, construction guards and root panic paths stay unit tests in
+//! predicate and root panic paths stay unit tests in
 //! `src/localization/localizations.rs`.
 
 use std::cell::RefCell;
@@ -11,9 +11,7 @@ use flui_foundation::TextDirection;
 use flui_platform::Locale;
 use flui_view::prelude::*;
 use flui_widgets::SizedBox;
-use flui_widgets::{
-    BoxedLocalizationsDelegate, Directionality, GlobalWidgetsLocalizationsDelegate, Localizations,
-};
+use flui_widgets::{Directionality, Localizations};
 
 use crate::common::harness::mount;
 
@@ -64,18 +62,13 @@ fn capture<T: Clone + Send + Sync + 'static>(
     )
 }
 
-/// The global delegate is what makes a right-to-left locale's subtree
-/// right-to-left: `Localizations` wraps its child in the `Directionality`
-/// its widgets resource names, and `GlobalWidgetsLocalizationsDelegate`
-/// resolves `ar` to RTL where the default delegate is always LTR.
-pub(crate) fn the_global_delegate_makes_an_rtl_locale_subtree_rtl() {
+/// A right-to-left locale's subtree is right to left: `Localizations` wraps
+/// its child in the `Directionality` of its locale (`Locale::is_rtl`).
+pub(crate) fn a_right_to_left_locale_makes_its_subtree_right_to_left() {
     let (probe, captured) = capture(Directionality::of);
     let _harness = mount(
         Localizations::new(
             Locale::try_new("ar", None::<&str>).expect("valid Arabic locale"),
-            vec![BoxedLocalizationsDelegate::new(
-                GlobalWidgetsLocalizationsDelegate,
-            )],
             probe,
         )
         .boxed(),

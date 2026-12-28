@@ -1,24 +1,22 @@
-//! Ambient direction and localized-resource infrastructure: [`Directionality`],
-//! [`Localizations`], and the [`WidgetsLocalizations`] resource contract.
-//!
-//! See `localizations`'s module docs for the sync-only-v1 limits (no async
-//! delegate loading, no `Semantics` wrapper).
+//! Ambient direction, the locale of a subtree and its messages:
+//! [`Directionality`], [`Localizations`] and the message catalogs of
+//! ADR-0550.
 
 mod directionality;
-mod global_widgets_localizations;
 mod locale_resolution;
 mod localizations;
-mod widgets_localizations;
+pub(crate) mod messages;
+mod widgets_messages;
 
 pub use directionality::Directionality;
 pub(crate) use directionality::axis_direction_from_axis_reverse_and_directionality;
 pub(crate) use directionality::{resolve_alignment, resolve_horizontal_axis_direction};
-pub use global_widgets_localizations::{
-    GlobalWidgetsLocalizations, GlobalWidgetsLocalizationsDelegate,
-};
 pub use locale_resolution::basic_locale_list_resolution;
 pub use localizations::{
-    BoxedLocalizationsDelegate, BoxedWidgetsLocalizations, DefaultWidgetsLocalizationsDelegate,
-    Localizations, LocalizationsDelegate,
+    BoxedLocalizationsDelegate, Localizations, LocalizationsDelegate, LocalizationsState,
 };
-pub use widgets_localizations::{DefaultWidgetsLocalizations, WidgetsLocalizations};
+pub use messages::{
+    Arguments, BoundPack, Catalog, CatalogDef, CatalogKey, CatalogLocale, Integer, Localized,
+    Message, MessageText, Messages, Pack, PackSize,
+};
+pub use widgets_messages::WidgetsMessages;

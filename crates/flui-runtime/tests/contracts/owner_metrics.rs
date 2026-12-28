@@ -1464,8 +1464,7 @@ fn preferred_locales_select_resources_and_direction() {
     use flui_foundation::TextDirection;
     use flui_platform::{Locale, SystemPreferences};
     use flui_widgets::{
-        BoxedLocalizationsDelegate, Directionality, GlobalWidgetsLocalizationsDelegate,
-        Localizations, LocalizationsDelegate,
+        BoxedLocalizationsDelegate, Directionality, Localizations, LocalizationsDelegate,
     };
 
     #[derive(Debug)]
@@ -1531,10 +1530,7 @@ fn preferred_locales_select_resources_and_direction() {
                 .expect("valid Valencian resource locale"),
         ];
         let app = flui_widgets::WidgetsApp::new(LocalizedContent(Rc::clone(&observed)))
-            .localizations_delegates(vec![
-                BoxedLocalizationsDelegate::new(Greetings),
-                BoxedLocalizationsDelegate::new(GlobalWidgetsLocalizationsDelegate),
-            ]);
+            .localizations_delegates(vec![BoxedLocalizationsDelegate::new(Greetings)]);
         let app = if let Some(locale) = explicit {
             app.supported_locales(supported).locale(locale)
         } else {
@@ -1673,10 +1669,7 @@ fn preferred_locales_select_resources_and_direction() {
                         Locale::en_us(),
                         Locale::try_new("ar", None::<&str>).expect("valid Arabic locale"),
                     ])
-                    .localizations_delegates(vec![
-                        BoxedLocalizationsDelegate::new(Greetings),
-                        BoxedLocalizationsDelegate::new(GlobalWidgetsLocalizationsDelegate),
-                    ]),
+                    .localizations_delegates(vec![BoxedLocalizationsDelegate::new(Greetings)]),
             )
             .expect("late root");
             let mut sink = Sink {

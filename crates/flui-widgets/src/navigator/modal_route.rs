@@ -55,8 +55,8 @@
 //!   (`PlatformConvention`), as Flutter 3.50.1's `ModalBarrier` publishes
 //!   it, the dismissible barrier of a route that is not opaque publishes one
 //!   node: a button named by the localized
-//!   `WidgetsLocalizations::modal_barrier_dismiss_label` ("Dismiss"), or by
-//!   `menu_dismiss_label` for a menu, whose click is the barrier's tap and pops the route with no
+//!   `WidgetsMessages::DISMISS` ("Dismiss"), or by
+//!   `WidgetsMessages::DISMISS_MENU` for a menu, whose click is the barrier's tap and pops the route with no
 //!   value. The page carries a semantics sort key and the barrier none, so a
 //!   screen reader reaches the page first and the barrier last. FLUI's
 //!   semantics has no dismiss action, so the click is the node's one action
@@ -126,9 +126,7 @@ use flui_platform::TargetPlatform;
 use flui_semantics::{SemanticsConfiguration, SemanticsRole, SemanticsSortKey};
 use flui_view::environment::PlatformConvention;
 
-use crate::localization::{
-    BoxedWidgetsLocalizations, DefaultWidgetsLocalizations, WidgetsLocalizations,
-};
+use crate::localization::{Message, WidgetsMessages};
 use crate::{
     AbsorbPointer, AnimatedBuilder, ColoredBox, FocusScope, GestureDetector, Offstage, Semantics,
     SizedBox, Stack, TapRegionScope,
@@ -140,23 +138,23 @@ use crate::{
 pub(crate) type RouteBarrierBuilder =
     Rc<dyn Fn(&dyn BuildContext, &RouteAnimation, BoxedView) -> BoxedView>;
 
-/// The string of the [`WidgetsLocalizations`] that names a dismissible
+/// The message of [`WidgetsMessages`] that names a dismissible
 /// barrier's semantics node. One byte, so it packs beside the route's flags:
 /// the perf scenarios' baselines hold the route's size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BarrierName {
-    /// `modal_barrier_dismiss_label` ("Dismiss"), Flutter 3.50.1's
+    /// `WidgetsMessages::DISMISS` ("Dismiss"), Flutter 3.50.1's
     /// `DialogRoute` default.
     Dismiss,
-    /// `menu_dismiss_label` ("Dismiss menu"), Flutter 3.50.1's `showMenu`.
+    /// `WidgetsMessages::DISMISS_MENU` ("Dismiss menu"), Flutter 3.50.1's `showMenu`.
     DismissMenu,
 }
 
 impl BarrierName {
-    fn text(self, localizations: &dyn WidgetsLocalizations) -> &'static str {
+    fn message(self) -> Message {
         match self {
-            Self::Dismiss => localizations.modal_barrier_dismiss_label(),
-            Self::DismissMenu => localizations.menu_dismiss_label(),
+            Self::Dismiss => WidgetsMessages::DISMISS,
+            Self::DismissMenu => WidgetsMessages::DISMISS_MENU,
         }
     }
 }
@@ -494,14 +492,10 @@ impl ModalInner {
             .label(self.barrier_label_at(ctx))
     }
 
-    /// The route's barrier string of the [`WidgetsLocalizations`] at `ctx`
-    /// ("Dismiss" unless a menu set another).
+    /// The route's barrier message resolved at `ctx` ("Dismiss" unless a
+    /// menu set another).
     fn barrier_label_at(&self, ctx: &dyn BuildContext) -> Rc<str> {
-        let name = self.barrier_name.get();
-        Rc::from(BoxedWidgetsLocalizations::maybe_of(ctx).map_or_else(
-            || name.text(&DefaultWidgetsLocalizations),
-            |boxed| name.text(&**boxed),
-        ))
+        self.barrier_name.get().message().resolve(ctx).into_shared()
     }
 
     /// Build the modal scope, without `Semantics` or a primary scroll controller.
@@ -1244,8 +1238,8 @@ impl<T: 'static> ModalRoute<T> {
         self
     }
 
-    /// Name a dismissible barrier by another string of the
-    /// [`WidgetsLocalizations`] in scope where the barrier is built, in place
+    /// Name a dismissible barrier by another message of
+    /// [`WidgetsMessages`] resolved where the barrier is built, in place
     /// of "Dismiss".
     #[must_use]
     pub(crate) fn barrier_name(self, name: BarrierName) -> Self {

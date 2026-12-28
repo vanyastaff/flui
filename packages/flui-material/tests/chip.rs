@@ -10,7 +10,7 @@
 //! depending on where the pointer lands. That claim rests on the gesture arena's "most specific
 //! first" nested-detector resolution; this file proves it for two plain, same-gesture-type taps
 //! at genuinely disjoint (not fully overlapping) sub-regions. Each delete button is named by the
-//! ambient `WidgetsLocalizations::delete_button_tooltip` ("Delete" in English, as Flutter's
+//! ambient `WidgetsMessages::DELETE` ("Delete" in English, as Flutter's
 //! `MaterialLocalizations.deleteButtonTooltip`), found by that name, and audited at the end of
 //! each test, which refuses an unnamed control.
 //!
@@ -44,7 +44,7 @@ use flui_testing::scenario::{TestWindow, Tester, find};
 /// chip's body but clear of its delete icon.
 const CONTAINER_PADDING: f64 = 8.0;
 
-/// A chip's delete button's English name, `DefaultWidgetsLocalizations::delete_button_tooltip`.
+/// A chip's delete button's English name, the source of `WidgetsMessages::DELETE`.
 const DELETE: &str = "Delete";
 
 /// Every `Chip`/`FilterChip` needs a [`Theme`] ancestor (`Theme::of` panics
@@ -521,7 +521,7 @@ pub fn a_chip_is_its_own_node_and_disabled_only_when_it_says_so() {
     }
 }
 
-/// A chip's delete button is named by the ambient `WidgetsLocalizations::delete_button_tooltip`,
+/// A chip's delete button is named by the ambient `WidgetsMessages::DELETE`,
 /// as Flutter 3.50.1 names it by `MaterialLocalizations.deleteButtonTooltip`: "Delete" with no
 /// `Localizations` above the chip, "Löschen" under a German one, for `Chip` and `FilterChip`
 /// alike. The button is found by that name alone and its click deletes the chip; the other

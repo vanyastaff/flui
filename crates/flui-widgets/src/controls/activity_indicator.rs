@@ -16,7 +16,7 @@ use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_semantics::SemanticsRole;
 use flui_view::prelude::*;
 
-use crate::{CustomPaint, RepaintBoundary, Semantics, TickerMode};
+use crate::{CustomPaint, Localized, RepaintBoundary, Semantics, TickerMode, WidgetsMessages};
 use flui_view::environment::MediaQuery;
 use flui_view::environment::VsyncScope;
 
@@ -70,7 +70,7 @@ const DEFAULT_COLOR: Color = Color::rgb(38, 102, 192);
 #[derive(Debug, Clone, StatefulView)]
 pub struct ActivityIndicator {
     color: Color,
-    label: String,
+    label: Localized,
     #[view(site)]
     site: CreationSite,
 }
@@ -89,7 +89,7 @@ impl ActivityIndicator {
     pub fn new() -> Self {
         Self {
             color: DEFAULT_COLOR,
-            label: "Loading".to_owned(),
+            label: WidgetsMessages::LOADING.into(),
             site: CreationSite::here(),
         }
     }
@@ -103,7 +103,7 @@ impl ActivityIndicator {
 
     /// What assistive technology announces for the indicator.
     #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
+    pub fn label(mut self, label: impl Into<Localized>) -> Self {
         self.label = label.into();
         self
     }
@@ -226,7 +226,7 @@ impl ViewState<ActivityIndicator> for ActivityIndicatorState {
         };
         Semantics::new()
             .role(SemanticsRole::ProgressBar)
-            .label(view.label.clone())
+            .label(view.label.resolve(ctx))
             .child(
                 RepaintBoundary::new().child(
                     CustomPaint::new()

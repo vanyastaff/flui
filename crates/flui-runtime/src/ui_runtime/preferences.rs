@@ -267,7 +267,7 @@ fn refresh(
                 data.high_contrast = values.high_contrast().unwrap_or(false);
                 data.motion = presentation.motion_policy();
                 data.preferred_locales = values.locales().map(Into::into);
-                data.regional_formats = values.regional().clone();
+                data.regional_formats = *values.regional();
                 // Both are finite sRGB with straight alpha in 0..=1, each
                 // checked where the host built it.
                 data.accent_color = values.accent_color().map(|color| {

@@ -528,7 +528,7 @@ const BARRIER_COLOR: Color = Color::from_argb(0x8A00_0000);
 /// Pushes `builder`'s content as a [`PopupRoute`] with the Material dialog
 /// defaults (not a generic route's `0x80000000` barrier): `barrierDismissible:
 /// true`, `barrierColor: Colors.black54` (`0x8A000000`), and the barrier named
-/// by the localized "Dismiss" (`WidgetsLocalizations::modal_barrier_dismiss_label`,
+/// by the localized "Dismiss" (`WidgetsMessages::DISMISS`,
 /// the default of every dismissible popup), as Flutter's `DialogRoute` names
 /// it `MaterialLocalizations.modalBarrierDismissLabel`. Under the Android, iOS
 /// and macOS conventions that barrier is a button for assistive technology

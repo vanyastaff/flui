@@ -56,9 +56,7 @@ use super::raw_gesture_detector::{
 };
 use super::recognizer_attachment::RecognizerAttachment;
 use super::shortcuts::{Shortcuts, SingleActivator, reserved_key, with_command_modifier};
-use crate::localization::{
-    BoxedWidgetsLocalizations, DefaultWidgetsLocalizations, WidgetsLocalizations,
-};
+use crate::localization::WidgetsMessages;
 use crate::{
     Center, ColoredBox, ConstrainedBox, ExcludeSemantics, Flexible, IgnorePointer, LayoutBuilder,
     Padding, Positioned, Row, Semantics, SizedBox, Stack,
@@ -1449,14 +1447,10 @@ impl GestureAlternatives {
                 semantics = semantics.on_show_context_menu(move |ctx| {
                     assistive(ctx, MenuCause::Assistive, None);
                 });
-                let localizations = BoxedWidgetsLocalizations::maybe_of(ctx);
-                let label = localizations.as_deref().map_or_else(
-                    || {
-                        DefaultWidgetsLocalizations
-                            .context_menu_button_label(self.target.as_deref())
-                    },
-                    |localizations| localizations.context_menu_button_label(self.target.as_deref()),
-                );
+                let label = String::from(match self.target.as_deref() {
+                    Some(target) => WidgetsMessages::actions_for(target).resolve(ctx),
+                    None => WidgetsMessages::MORE_ACTIONS.resolve(ctx),
+                });
                 let decorated = FocusDecorations {
                     content,
                     menu_control: Some(MenuControl {

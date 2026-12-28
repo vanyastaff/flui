@@ -28,6 +28,12 @@ flui-view = { workspace = true }
 futures-core = { workspace = true }
 # Hash tables keyed by process-minted ids (AGENTS.md "Current forms").
 rustc-hash = { workspace = true }
+# Message catalogs: plural rules, numbers and the CLDR fallback chain (ADR-0550 §5, §6).
+icu_plurals = { workspace = true }
+icu_decimal = { workspace = true }
+icu_locale_fallback = { workspace = true }
+icu_locale_core = { workspace = true }
+fixed_decimal = { workspace = true }
 # Concrete RenderBox catalog every render-object widget wraps (also re-exports
 # the flex/stack config enums it owns).
 flui-objects = { workspace = true }

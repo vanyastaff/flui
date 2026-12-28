@@ -96,7 +96,7 @@ pub fn tapping_the_implied_back_button_pops_the_route() {
     t.finish();
 }
 
-/// A `BackButton` is named in the ambient language by `WidgetsLocalizations::back_button_label`,
+/// A `BackButton` is named in the ambient language by `WidgetsMessages::BACK`,
 /// as Flutter 3.50.1 names it by `MaterialLocalizations.backButtonTooltip`: "Back" with no
 /// `Localizations` above it, "Zurück" under a German one. The other language's name finds no
 /// button.

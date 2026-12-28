@@ -20,7 +20,7 @@ use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::{CustomPaintContext, CustomPainter};
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::CustomPaint;
+use flui_sdk::widgets::{CustomPaint, Localized, WidgetsMessages};
 
 use super::{Fraction, moves, progress_semantics};
 use crate::ColorScheme;
@@ -131,7 +131,7 @@ fn morph_spring() -> Result<SpringSimulation, SimulationError> {
 #[derive(Debug, Clone, StatefulView)]
 pub struct LoadingIndicator {
     value: Option<f64>,
-    label: String,
+    label: Localized,
     #[view(site)]
     site: CreationSite,
 }
@@ -143,7 +143,7 @@ pub struct LoadingIndicator {
 #[derive(Debug, Clone, StatefulView)]
 pub struct ContainedLoadingIndicator {
     value: Option<f64>,
-    label: String,
+    label: Localized,
     #[view(site)]
     site: CreationSite,
 }
@@ -164,7 +164,7 @@ macro_rules! loading_builders {
             pub fn new() -> Self {
                 Self {
                     value: None,
-                    label: "Loading".to_owned(),
+                    label: WidgetsMessages::LOADING.into(),
                     site: CreationSite::here(),
                 }
             }
@@ -180,7 +180,7 @@ macro_rules! loading_builders {
 
             /// What assistive technology announces for the indicator.
             #[must_use]
-            pub fn label(mut self, label: impl Into<String>) -> Self {
+            pub fn label(mut self, label: impl Into<Localized>) -> Self {
                 self.label = label.into();
                 self
             }
@@ -393,7 +393,7 @@ macro_rules! loading_state {
                     color,
                     container,
                 };
-                progress_semantics(&view.label, self.loading.shown()).child(
+                progress_semantics(&view.label, self.loading.shown(), ctx).child(
                     CustomPaint::new()
                         .size(Size::new(CONTAINER, CONTAINER))
                         .painter(painter),

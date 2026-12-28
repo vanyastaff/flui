@@ -32,6 +32,7 @@
 // A macro that prints writes into the compiler's output of every crate that uses it.
 #![warn(clippy::print_stdout, clippy::print_stderr)]
 
+mod catalog;
 mod derive;
 mod entry;
 mod generics;
@@ -591,6 +592,79 @@ pub fn derive_routable(input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn main(args: TokenStream, item: TokenStream) -> TokenStream {
     entry::expand(args.into(), item.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Compile a directory of MessageFormat 2 sources into a message catalog
+/// (ADR-0550): a type whose items name the messages, and a pack of typed
+/// tables for each locale file.
+///
+/// ```rust,ignore
+/// // src/messages.rs, with `l10n/en.toml` and `l10n/de.toml` beside `src/`
+/// flui::catalog!(pub AppMessages, "../l10n", source = "en");
+///
+/// let title = AppMessages::TITLE.resolve(ctx);
+/// let place = AppMessages::tab_position(2, 4).resolve(ctx);
+/// ```
+///
+/// The directory is named relative to the file that writes the path, as
+/// `include_bytes!` names a file. Each `*.toml` in it is the file of the
+/// locale its name spells (`de-AT.toml`): a table `[messages]` whose values
+/// are messages of the profile ADR-0550 §1 states, and in a translation an
+/// `inherits` naming a file of its language and a `pending` list of messages
+/// read from the source until translated. A translation that lacks a
+/// message, names another argument or leaves out a plural category its
+/// language has does not compile; the error names the file, the key and the
+/// locale.
+///
+/// A message without arguments is an associated `const`; one with arguments
+/// is a function whose parameters are the message's `.input` declarations in
+/// order (one variable may be annotated where it stands), an `:integer` as
+/// `impl Into<Integer>` and a string as `&str`.
+///
+/// The packs linked are those of the languages the build declares
+/// (`FLUI_APP_LANGUAGES`, which `flui` writes from `[app] languages`), the
+/// source's always, and every pack where none is declared.
+/// `languages = "en,de"` states that declaration in place of the build's:
+/// it is the seam a test's fixture catalog uses, so that a test can hold a
+/// catalog whose build left a language out, and nothing else writes it.
+#[proc_macro]
+pub fn catalog(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as catalog::CatalogInput);
+    catalog::catalog(input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// A pack of a catalog's messages an application binds
+/// (`message_packs`), from one file (ADR-0550 §7):
+///
+/// ```rust,ignore
+/// const RU: Pack<WidgetsMessages> =
+///     pack!(flui::widgets::WidgetsMessages, "ru", "l10n/flui-widgets.ru.toml");
+/// ```
+///
+/// The file is named relative to the file that writes the path and holds
+/// the table `[messages]` alone, any subset of the catalog's messages,
+/// checked against the catalog as a catalog's files are.
+/// `pack!(…, complete)` also refuses a file that lacks a message.
+#[proc_macro]
+pub fn pack(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as catalog::PackInput);
+    catalog::pack(input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// The callback a catalog's exported macro hands its shape to, with the
+/// arguments of `pack!`. `flui-widgets` re-exports it hidden; nothing else
+/// names it.
+#[doc(hidden)]
+#[proc_macro]
+pub fn pack_tables(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as catalog::PackTablesInput);
+    catalog::pack_tables(input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

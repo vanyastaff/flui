@@ -14,13 +14,12 @@ use flui_sdk::rendering::objects::TrackSize;
 use flui_sdk::semantics::SemanticsRole;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    BoxedWidgetsLocalizations, Center, Container, DefaultTextStyle, DefaultWidgetsLocalizations,
-    Directionality, MergeSemantics, Padding, Semantics, TableCell, TableRow, WidgetState,
-    WidgetStateProperty, WidgetStates, WidgetsLocalizations,
+    Center, Container, DefaultTextStyle, Directionality, MergeSemantics, Messages, Padding,
+    Semantics, TableCell, TableRow, WidgetState, WidgetStateProperty, WidgetStates,
+    WidgetsMessages,
 };
 
 use super::{CellTapCallback, DataCell, DataColumn, DataRow, RowColorProperty, RowSelectCallback};
-use crate::ambient_strings::localized;
 use crate::checkbox::{CHECKBOX_EDGE_SIZE, Checkbox};
 use crate::color_scheme::ColorScheme;
 use crate::horizontal_side::horizontal_insets;
@@ -68,8 +67,8 @@ pub(super) struct TableLook {
     /// The cells resolve their start and end edges against it before `Container` and `Padding`,
     /// which take physical geometry.
     direction: TextDirection,
-    /// The names of the row checkboxes.
-    strings: Option<Rc<BoxedWidgetsLocalizations>>,
+    /// What names the row checkboxes, read in the table's build.
+    messages: Option<Messages>,
 }
 
 impl TableLook {
@@ -90,10 +89,7 @@ impl TableLook {
             divider: row_border_side(&theme.color_scheme, style.divider_thickness),
             style,
             direction: Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr),
-            strings: options
-                .has_checkboxes
-                .then(|| BoxedWidgetsLocalizations::maybe_of(ctx))
-                .flatten(),
+            messages: options.has_checkboxes.then(|| Messages::of(ctx)),
         }
     }
 
@@ -121,7 +117,7 @@ impl TableLook {
         let checkbox = self.has_checkboxes.then(|| match select_all {
             Some(SelectAll { checked, on_change }) => {
                 let (start, end) = self.checkbox_margins();
-                let label = localized(ctx, WidgetsLocalizations::select_all_button_label);
+                let label = WidgetsMessages::SELECT_ALL.resolve(ctx);
                 header_checkbox_cell(checked, on_change, start, end, self.direction, label.into())
             }
             None => flui_sdk::widgets::SizedBox::shrink().boxed(),
@@ -144,10 +140,12 @@ impl TableLook {
             row_states(row.selected, is_disabled),
         );
         let checkbox = self.has_checkboxes.then(|| {
-            let label = match &self.strings {
-                Some(strings) => strings.select_row_label(index + 1),
-                None => DefaultWidgetsLocalizations.select_row_label(index + 1),
-            };
+            let label = String::from(
+                self.messages
+                    .as_ref()
+                    .expect("BUG: a table with checkboxes read its messages in its build")
+                    .text(WidgetsMessages::select_row(index + 1)),
+            );
             let (start, end) = self.checkbox_margins();
             row_checkbox_cell(
                 row.selected,

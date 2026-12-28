@@ -30,7 +30,7 @@ use flui_view::{
     impl_render_view,
 };
 
-use crate::{Column, Semantics, SizedBox, TickerMode};
+use crate::{Column, Localized, Semantics, SizedBox, TickerMode, WidgetsMessages};
 use flui_objects::{CrossAxisAlignment, MainAxisSize};
 use flui_view::environment::MediaQuery;
 use flui_view::environment::VsyncScope;
@@ -73,7 +73,7 @@ pub struct Shimmer {
     period: Duration,
     band: ShimmerBand,
     enabled: bool,
-    label: String,
+    label: Localized,
     #[view(site)]
     site: CreationSite,
 }
@@ -92,7 +92,7 @@ impl Shimmer {
             period: Self::DEFAULT_PERIOD,
             band: ShimmerBand::new(DEFAULT_HIGHLIGHT),
             enabled: true,
-            label: "Loading".to_owned(),
+            label: WidgetsMessages::LOADING.into(),
             site: CreationSite::here(),
         }
     }
@@ -137,7 +137,7 @@ impl Shimmer {
 
     /// What assistive technology announces for the loading region.
     #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
+    pub fn label(mut self, label: impl Into<Localized>) -> Self {
         self.label = label.into();
         self
     }
@@ -235,7 +235,7 @@ impl ViewState<Shimmer> for ShimmerState {
             && MediaQuery::motion_of(ctx) != Some(MotionPolicy::Reduce);
         Semantics::new()
             .role(SemanticsRole::ProgressBar)
-            .label(view.label.clone())
+            .label(view.label.resolve(ctx))
             .exclude_semantics(true)
             .child(ShimmerScope {
                 phase: ShimmerPhase {
