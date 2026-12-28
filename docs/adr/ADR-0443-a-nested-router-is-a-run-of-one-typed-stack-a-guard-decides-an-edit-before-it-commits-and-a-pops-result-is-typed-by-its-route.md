@@ -171,7 +171,7 @@ bullet and §5 stand. Of ADR-0262 §6 it supersedes the
 constructor `Router::from_stack` and `RouterError::EmptyStack`: a restore opens over the Router's
 floor (`Router::new(floor, page).restore(Restore::new(stack))`, §5), so a restored stack is never
 the value a refusal falls back to, and an empty one changes nothing instead of failing.
-`RouterHandle::stack`, the application's codec and its fallback stand; the stack carried is the
+`RouterHandle::stack`, the application's codec and its fallback stand, and `RouterHandle::save` (§4) reads what is saved; the stack carried is the
 flat one, nested entries included.
 
 ### §1. `#[nest]` composes a child route type into the parent's path
@@ -625,6 +625,7 @@ impl<R: Routable> RouterHandle<R> { pub fn save(&self) -> Restore<R>; }
   `Restore::parked` of what `save` read answers the same tree, with each top-level `at` taken from
   the flat stack and each nested `at` from its parent's entries, so a stored restore point
   round-trips.
+
 ### §5. A guard decides an edit before it commits
 
 ```rust
@@ -1259,7 +1260,7 @@ The order of building, one pull request each, each with its tests and the record
    `crates/flui-widgets/ARCHITECTURE.md` ("A Router page's result is typed, owner-local and always
    delivered", which states the `TypeMismatch` after the pop).
 5. Branches: `#[nest(…, branches)]`, parked runs, `Branches` with its slots under `RunScope` and
-   the hidden scope, `ParkedRun` with the runs parked inside it, `Restore::park`, `ParkedRun::park`
+   the hidden scope, `ParkedRun` with the runs parked inside it, `Restore::park`, `ParkedRun::park`,
    `ParkedRunError`, `Restore::start_run` and `RouterHandle::save`.
 
 Revisit the choice of R1 over R3 if a refused `push_for_result` reaches an application's users

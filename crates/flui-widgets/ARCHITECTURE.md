@@ -4189,6 +4189,13 @@ holds what is left under the `RunKey` its branched run has now, found by any
 entry of that run still there. A run whose branched run lost every entry is
 dropped, and all of them when the guard redirects the stack.
 
+A run that starts at an entry the one below it continues, which a page dismissed
+from between two runs leaves, is named by a `RunStart`: `LevelRoutes`
+(`src/router/parked.rs`) compares the `RunKey`s of neighbours as it reads a
+level, and each `OpeningRoute` carries its start through the guard to `runs_for`,
+which mints new runs from that depth on. `hidden_in` and `branched_run` read the
+starts too, so two such runs may show two branches.
+
 **Pinned by:** the rows `a_floor_opens_with_the_pages_its_path_derives`,
 `a_floor_its_path_does_not_parse_back_to_opens_alone` and
 `an_empty_restore_changes_nothing` (`tests/router.rs`), and
@@ -4200,7 +4207,13 @@ dropped, and all of them when the guard redirects the stack.
 `a_restored_parked_run_is_cut_before_a_page_of_it_is_built`,
 `a_restored_parked_run_is_guarded_as_it_comes_back` and
 `a_restored_parked_run_leaves_with_its_branched_run`
-(`tests/branches/restored.rs`).
+(`tests/branches/restored.rs`). Run starts:
+`two_runs_side_by_side_restore_as_two`,
+`two_runs_side_by_side_in_a_parked_run_restore_as_two`,
+`a_stack_saved_without_run_starts_opens_as_one_run`,
+`a_run_start_is_refused_by_kind` and
+`a_run_starts_with_the_first_entry_the_router_opens`
+(`tests/branches/run_starts.rs`).
 
 ### A Router's guard decides an edit before it moves the stack
 
