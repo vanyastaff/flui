@@ -535,7 +535,7 @@ pub(super) fn harness_editable_moves_its_places_with_its_scroll() {
     let before = links.map(|link| leader(&run, link).expect("two is on the second line"));
     let line = drawn(&run).expect("the field is laid out");
     assert_eq!(before[0].bounds().top(), line.top());
-    assert_eq!(before[1].bounds().height(), line.height());
+    assert_eq!(before[1].size(), Size::new(0.0, line.height()), "a caret");
     assert!(line.top() > 0.0, "the second line: {line:?}");
 
     writer.set_pixels(line.top(), OffsetWriteCause::Programmatic);
