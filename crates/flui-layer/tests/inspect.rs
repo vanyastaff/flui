@@ -479,4 +479,7 @@ fn a_follower_reports_the_part_of_its_leader() {
             name: "End",
         })
     );
+    let whole = follower(LeaderPart::Whole);
+    let part = whole.field("leader_part").expect("reported");
+    assert!(part.is_default(), "{part:?}");
 }

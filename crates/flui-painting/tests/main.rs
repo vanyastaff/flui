@@ -1958,6 +1958,26 @@ fn decoration_contract() {
                 decoration_unit::decoration_image_filter_quality_propagates_to_display_list,
             ),
             (
+                "a_border_stands_where_its_alignment_says",
+                decoration_unit::a_border_stands_where_its_alignment_says,
+            ),
+            (
+                "each_side_of_a_border_has_its_own_alignment",
+                decoration_unit::each_side_of_a_border_has_its_own_alignment,
+            ),
+            (
+                "a_border_around_a_small_box_may_be_wider_than_it",
+                decoration_unit::a_border_around_a_small_box_may_be_wider_than_it,
+            ),
+            (
+                "a_side_that_fades_in_keeps_its_alignment",
+                decoration_unit::a_side_that_fades_in_keeps_its_alignment,
+            ),
+            (
+                "a_rounded_box_cuts_its_image",
+                decoration_unit::a_rounded_box_cuts_its_image,
+            ),
+            (
                 "a_decoration_stays_in_the_bounds_it_states",
                 decoration_unit::a_decoration_stays_in_the_bounds_it_states,
             ),

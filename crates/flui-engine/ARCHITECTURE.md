@@ -325,7 +325,7 @@ What a rectangle is for decides how it becomes whole pixels:
 
 | Purpose | Rule | Gives |
 |---|---|---|
-| A content edge: a fill, an image, a tile, a slice, a clip | `fit_edges`: the nearest boundary, ties toward +∞ | `Fitted`, which only the fits construct and the carriers that draw on the grid take |
+| A content edge: a fill, an image, a tile, a slice, a clip, a saved layer's bounds, the box of an inset shadow, the top of a paragraph | `fit_edges`: the nearest boundary, ties toward +∞ (`PixelFrame::fit` for a paragraph, which has one such edge) | `Fitted`, which only the fits construct and the carriers that draw on the grid take |
 | A ring, a stroke of a box | `fit_ring`: both edges, at least one pixel a side | `Fitted` |
 | An axis-parallel hairline | `fit_hairline`: the row or column that holds its centre line | `Fitted` |
 | Bounds of a read, a copy or an offscreen | `fit_cover`: floor and ceiling | a box that loses no partly covered pixel |
