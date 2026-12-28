@@ -747,8 +747,8 @@ outside a failed pass: **Unasserted:** no test pins this.
 
 **The static sliver opacity.** An alpha change is served as a layer update
 on every opacity node: `RenderOpacity`, the animated opacity nodes on BOTH
-protocols (`animated_opacity.rs` and `sliver_animated_opacity.rs` already mark
-layer updates), the static one in a sliver tree included. The static sliver node is
+protocols (one `RenderAnimatedOpacity`, whose value marks
+a layer update), the static one in a sliver tree included. The static sliver node is
 never a repaint boundary, so an update
 that only marks paint would cost a full subtree repaint on every alpha tick.
 

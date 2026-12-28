@@ -1,88 +1,33 @@
 //! The strength of a blur that an animation or a motion track states, for the render objects
 //! that blur by it.
 
-use flui_animation::ProxyAnimation;
-use flui_layer::{BlurTrack, LayerFilter, MotionTrack, TrackTime};
+use flui_layer::{BlurTrack, LayerFilter, MotionTrack};
 use flui_painting::paint::{FilterLength, ImageFilter, TileMode};
-use flui_rendering::RenderUpdateImpact;
-use flui_rendering::pipeline::LocalRenderInvalidationHandle;
+use flui_rendering::layout::Tracked;
 
-use super::scalar_motion::ScalarMotion;
+/// The standard deviation of a blur: the value of an animation, or a track in its place until
+/// the raster side reports it settled (ADR-0439 §2).
+pub(super) type Sigma = Tracked<f64, BlurTrack>;
 
-/// The standard deviation of a blur, and how the blur reads past the edges of its input.
-#[derive(Debug)]
-pub(super) struct BlurMotion {
-    sigma: ScalarMotion,
-    /// The blur of the track `sigma` was stated last.
-    blur: Option<BlurTrack>,
-    edges: TileMode,
+/// `track` for a [`Sigma`] of a blur that reads past the edges of its input
+/// as `edges` says. A motion that never blurs is not drawn: the animation's value shows the same.
+pub(super) fn track(track: Option<MotionTrack>, edges: TileMode) -> Option<BlurTrack> {
+    track
+        .filter(|track| track.extent().1 > 0.0)
+        .map(|sigma| BlurTrack::with_tile_mode(sigma, edges))
 }
 
-impl BlurMotion {
-    /// Follows `sigma`, one that is not finite at the start zero, and reads past the edges of its
-    /// input as `edges` says.
-    pub(super) fn new(sigma: ProxyAnimation<f64>, edges: TileMode) -> Self {
-        Self {
-            sigma: ScalarMotion::new(sigma),
-            blur: None,
-            edges,
-        }
-    }
+/// Whether it blurs nothing: all along the drawn track, or at the animation's value.
+pub(super) fn is_clear(sigma: &Sigma) -> bool {
+    sigma.track().is_none() && *sigma.value() <= 0.0
+}
 
-    /// The deviation the animation states, where a drawn track rests.
-    pub(super) fn sigma(&self) -> f64 {
-        self.sigma.value()
+/// What a layer blurred by `sigma` filters by.
+pub(super) fn filter(sigma: &Sigma, edges: TileMode) -> LayerFilter {
+    if let Some(track) = sigma.track() {
+        return track.clone().into();
     }
-
-    /// Whether it blurs nothing: all along the drawn track, or at the animation's value.
-    pub(super) fn is_clear(&self) -> bool {
-        self.sigma.drawn_track().is_none() && self.sigma() <= 0.0
-    }
-
-    /// As [`ScalarMotion::set_track`].
-    pub(super) fn set_track(&mut self, track: Option<MotionTrack>) -> bool {
-        let changed = self.sigma.set_track(track);
-        let drawn = self.sigma.drawn_track();
-        if self.blur.as_ref().map(BlurTrack::sigma) != drawn {
-            self.blur = drawn.map(|&sigma| BlurTrack::with_tile_mode(sigma, self.edges));
-        }
-        changed
-    }
-
-    pub(super) fn drawn_track(&self) -> Option<&BlurTrack> {
-        (self.blur.as_ref()).filter(|_| self.sigma.drawn_track().is_some())
-    }
-
-    /// What the node's layer filters by.
-    pub(super) fn filter(&self) -> LayerFilter {
-        match self.drawn_track() {
-            Some(track) => track.clone().into(),
-            None => self.still().into(),
-        }
-    }
-
-    /// The blur the animation states.
-    fn still(&self) -> ImageFilter {
-        // The sample is finite, and one below zero is no length: it blurs nothing.
-        let sigma = FilterLength::try_new(self.sigma()).unwrap_or(FilterLength::ZERO);
-        ImageFilter::blur_with_tile_mode(sigma, sigma, self.edges)
-    }
-
-    /// As [`ScalarMotion::settle`].
-    pub(super) fn settle(&mut self, at: TrackTime) -> bool {
-        self.sigma.settle(at)
-    }
-
-    /// Marks the node with `impact` at each new value of the animation.
-    pub(super) fn attach(
-        &mut self,
-        handle: &LocalRenderInvalidationHandle,
-        impact: RenderUpdateImpact,
-    ) {
-        self.sigma.attach(handle, impact);
-    }
-
-    pub(super) fn detach(&mut self) {
-        self.sigma.detach();
-    }
+    // The value is finite, and one below zero is no length: it blurs nothing.
+    let length = FilterLength::try_new(*sigma.value()).unwrap_or(FilterLength::ZERO);
+    ImageFilter::blur_with_tile_mode(length, length, edges).into()
 }
