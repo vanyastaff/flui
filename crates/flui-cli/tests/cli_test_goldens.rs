@@ -25,11 +25,12 @@ fn log(outcome: &str, name: &str) {
 #[test]
 fn holds() {
     assert_eq!(std::env::var("LP_NUM_THREADS").as_deref(), Ok("1"));
-    let blesses = std::env::var_os("FLUI_BLESS").is_some();
+    let policy = std::env::var("FLUI_GOLDENS");
+    let blesses = policy.as_deref() == Ok("blessed");
     // The run that blesses is started with a width of its own.
     let width = std::env::var("LP_NATIVE_VECTOR_WIDTH");
     assert_eq!(width.as_deref(), Ok(if blesses { "128" } else { "256" }));
-    let requires = std::env::var_os("FLUI_REQUIRE_GOLDENS").is_some();
+    let requires = policy.as_deref() == Ok("required");
     log(if blesses { "unchanged" } else { "matches" }, "kept");
     log(if blesses { "blessed" } else { "unverified" }, "new");
     assert!(!requires, "a frame that is not verified");
@@ -51,8 +52,7 @@ fn a_run_takes_verifies_or_goes_past_its_goldens() {
     assert_eq!(told["matching"], 1);
     assert_eq!(told["unverified"], json!([picture("new.png")]));
 
-    // A shell left with the variable of an earlier bless takes no picture.
-    let required = run_with(app.path(), &["--goldens"], &[("FLUI_BLESS", "1")]);
+    let required = run(app.path(), &["--goldens"]);
     assert_eq!(required.only("test.goldens")["blessed"], json!([]));
     assert_eq!(required.cases(), [("holds", "failed")]);
     assert_ne!(required.code, Some(0));

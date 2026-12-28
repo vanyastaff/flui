@@ -17,7 +17,8 @@
 //! - `LP_NUM_THREADS`: the rasteriser thread count, part of the adapter's
 //!   identity (lavapipe draws the same bytes only with one thread).
 //!
-//! `flui test --goldens` and `flui test --bless` set them.
+//! `flui test --goldens` and `flui test --bless` say which of the first two they mean in one
+//! variable, `FLUI_GOLDENS` (`required` or `blessed`), whatever the shell they are run in has set.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -28,6 +29,8 @@ use super::golden::{AdapterIdentity, GoldenError, GoldenFrame, GoldenOutcome, Go
 const BLESS: &str = "FLUI_BLESS";
 /// The variable that makes a frame a run cannot verify fail it.
 const REQUIRE: &str = "FLUI_REQUIRE_GOLDENS";
+/// The variable in which `flui test` names the policy, before either of those.
+const POLICY: &str = "FLUI_GOLDENS";
 /// The variable naming where a failure's images go.
 const DUMP_DIR: &str = "FLUI_READBACK_DUMP_DIR";
 /// The variable naming the file each hold adds a line to.
@@ -80,9 +83,15 @@ impl GoldenRun {
         var: impl Fn(&str) -> Option<std::ffi::OsString>,
         default_failures: impl Into<PathBuf>,
     ) -> Self {
+        let policy = var(POLICY);
+        let (bless, require) = match policy.as_deref().and_then(|policy| policy.to_str()) {
+            Some("blessed") => (true, false),
+            Some("required") => (false, true),
+            _ => (var(BLESS).is_some(), var(REQUIRE).is_some()),
+        };
         Self {
-            bless: var(BLESS).is_some(),
-            require: var(REQUIRE).is_some(),
+            bless,
+            require,
             failures: var(DUMP_DIR).map_or_else(|| default_failures.into(), PathBuf::from),
             log: var(LOG).map(PathBuf::from),
             rasterizer_threads: var(RASTERIZER_THREADS)
@@ -259,7 +268,7 @@ mod tests {
     use std::ffi::OsString;
     use std::path::Path;
 
-    use super::{BLESS, DUMP_DIR, GoldenRun, Held, LOG, RASTERIZER_THREADS, REQUIRE};
+    use super::{BLESS, DUMP_DIR, GoldenRun, Held, LOG, POLICY, RASTERIZER_THREADS, REQUIRE};
     use crate::pixels::{AdapterIdentity, GoldenFrame, GoldenStore};
 
     const NAMED: &str = "llvmpipe (LLVM 22.1.2, 256 bits)";
@@ -303,6 +312,18 @@ mod tests {
         assert_eq!(plain.failures, dir.join("failures"));
         assert!(run(&[BLESS], dir).bless && !run(&[BLESS], dir).require);
         assert!(run(&[REQUIRE], dir).require && !run(&[REQUIRE], dir).bless);
+        // The word of `flui test` stands, whatever the shell left set.
+        for (policy, blesses) in [("blessed", true), ("required", false)] {
+            let told = GoldenRun::from_vars(
+                |name| match name {
+                    POLICY => Some(OsString::from(policy)),
+                    BLESS | REQUIRE => Some(OsString::from("1")),
+                    _ => None,
+                },
+                dir,
+            );
+            assert_eq!((told.bless, told.require), (blesses, !blesses), "{policy}");
+        }
         let set = |value: &'static str| {
             GoldenRun::from_vars(
                 move |name| match name {
