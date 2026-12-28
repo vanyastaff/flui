@@ -1,6 +1,6 @@
 # ADR-0555: A path filled by an image or a program is the tiles a solid one is
 
-- **Status:** Accepted (2026-12-28)
+- **Status:** Implemented (2026-12-28)
 - **Date:** 2026-12-28
 - **Supersedes:** [ADR-0512](ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)
   §4 only, and only for an image over a path among what it lists as drawn as before
@@ -133,7 +133,7 @@ gone when the frame is drawn draws nothing.
   `a_shaded_path_blends_under_every_mode_by_the_coverage_of_its_tiles` holds every mode to the mode's formula
   weighed by the coverage of the solid tiles, since a solid path is not tiles in all of them;
   `a_path_without_anti_aliasing_keeps_whole_pixels_in_a_shader` holds what stays triangles.
-- `a_shaded_path_has_its_tiles_in_a_frame_of_triangles` and
+- `a_shaded_or_a_blurred_path_has_its_tiles_in_a_frame_of_triangles` and
   `a_frame_of_triangles_uploads_the_tiles_of_its_shaded_paths_alone` hold §4,
   `the_ink_of_a_shaded_path_is_that_of_its_solid_self` the box of the ink, and
   `a_kept_recording_of_a_shaded_path_is_recorded_again_once_its_tiles_are_gone` §5.
