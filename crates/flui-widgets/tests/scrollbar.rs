@@ -1217,110 +1217,83 @@ pub(crate) fn a_bar_that_turns_to_another_controller_gives_the_scroll_view_back_
 /// shows the basic arrow cursor even when an ancestor or descendant sets
 /// `CursorIcon::Text`; over the content itself, the text cursor stays.
 pub(crate) fn hovering_or_dragging_the_scrollbar_uses_the_basic_cursor() {
-    use flui_foundation::geometry::Offset;
-    use flui_interaction::events::{
-        Cursor, CursorIcon, PointerButton, PointerButtons, PointerEvent, PointerKind,
-        make_down_event_for_id, make_move_event_for_id, make_up_event_for_id,
-    };
-    use flui_interaction::ids::PointerId;
-    use flui_platform::PlatformInput;
-    use flui_testing::host::{HeadlessHost, HeadlessWindow};
+    use flui_interaction::events::{Cursor, CursorIcon};
+    use flui_protocol::geometry::LogicalPoint;
+    use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec};
     use flui_widgets::MouseRegion;
 
-    let mouse = PointerId::try_from(1).expect("nonzero pointer id");
-    let hover = |host: &mut HeadlessHost, x: f64, y: f64, buttons: PointerButtons| {
-        let mut event = make_move_event_for_id(mouse, Offset::new(x, y), PointerKind::Mouse)
-            .expect("finite position");
-        if let PointerEvent::Move(update) = &mut event {
-            update.buttons = buttons;
-        }
-        host.dispatch(PlatformInput::Pointer(event));
+    let window = || TestWindow::new(WindowSpec::new(300, 300));
+    let mouse = HeldPointer::mouse();
+    let over = |t: &mut Tester, x: f64, y: f64| {
+        mouse.move_to(t, LogicalPoint::new(x, y));
+        t.platform().cursor()
     };
+    let (text, basic) = (
+        Cursor::Icon(CursorIcon::Text),
+        Cursor::Icon(CursorIcon::Default),
+    );
 
     // Case 1: ancestor cursor (like a multiline TextField wrapping a Scrollbar).
     let scroll = ScrollController::new();
-    let mut host = HeadlessHost::new(HeadlessWindow::new(300, 300));
-    host.attach(
-        &root(
+    let mut t = Tester::mount_in(
+        root(
             MouseRegion::new()
                 .cursor(CursorIcon::Text)
                 .child(shown(column(&scroll, 3000.0))),
-        )
-        .into_view()
-        .boxed(),
-    )
-    .expect("attaches");
-    let _ = host.pump(Duration::from_millis(16));
-
-    hover(&mut host, 100.0, 100.0, PointerButtons::NONE);
+        ),
+        window(),
+    );
     assert_eq!(
-        host.window().cursor(),
-        Cursor::Icon(CursorIcon::Text),
+        over(&mut t, 100.0, 100.0),
+        text,
         "content area keeps ancestor text cursor"
     );
-
-    hover(&mut host, 297.0, 15.0, PointerButtons::NONE);
     assert_eq!(
-        host.window().cursor(),
-        Cursor::Icon(CursorIcon::Default),
+        over(&mut t, 297.0, 15.0),
+        basic,
         "hovering the thumb uses the basic cursor"
     );
-
-    hover(&mut host, 297.0, 150.0, PointerButtons::NONE);
     assert_eq!(
-        host.window().cursor(),
-        Cursor::Icon(CursorIcon::Default),
+        over(&mut t, 297.0, 150.0),
+        basic,
         "hovering the track uses the basic cursor"
     );
 
     // Drag the thumb sideways across the text area: cursor stays basic while dragging.
-    let down = make_down_event_for_id(mouse, Offset::new(297.0, 15.0), PointerKind::Mouse)
-        .expect("finite position");
-    host.dispatch(PlatformInput::Pointer(down));
-    let primary = PointerButtons::only(PointerButton::PRIMARY);
-    hover(&mut host, 297.0, 35.0, primary);
-    hover(&mut host, 100.0, 60.0, primary);
+    mouse.press(&mut t, LogicalPoint::new(297.0, 15.0));
+    over(&mut t, 297.0, 35.0);
     assert_eq!(
-        host.window().cursor(),
-        Cursor::Icon(CursorIcon::Default),
+        over(&mut t, 100.0, 60.0),
+        basic,
         "dragging the thumb keeps the basic cursor even over the content area"
     );
-    let up = make_up_event_for_id(mouse, Offset::new(100.0, 60.0), PointerKind::Mouse)
-        .expect("finite position");
-    host.dispatch(PlatformInput::Pointer(up));
-    hover(&mut host, 100.0, 60.0, PointerButtons::NONE);
+    mouse.release(&mut t);
     assert_eq!(
-        host.window().cursor(),
-        Cursor::Icon(CursorIcon::Text),
+        over(&mut t, 100.0, 60.0),
+        text,
         "after release over content, ancestor text cursor returns"
     );
+    t.finish();
 
     // Case 2: descendant cursor (like a SelectionArea inside a Scrollbar).
-    let scroll2 = ScrollController::new();
-    let mut host2 = HeadlessHost::new(HeadlessWindow::new(300, 300));
-    host2
-        .attach(
-            &root(shown(
-                MouseRegion::new()
-                    .cursor(CursorIcon::Text)
-                    .child(column(&scroll2, 3000.0)),
-            ))
-            .into_view()
-            .boxed(),
-        )
-        .expect("attaches");
-    let _ = host2.pump(Duration::from_millis(16));
-
-    hover(&mut host2, 100.0, 100.0, PointerButtons::NONE);
+    let scroll = ScrollController::new();
+    let mut t = Tester::mount_in(
+        root(shown(
+            MouseRegion::new()
+                .cursor(CursorIcon::Text)
+                .child(column(&scroll, 3000.0)),
+        )),
+        window(),
+    );
     assert_eq!(
-        host2.window().cursor(),
-        Cursor::Icon(CursorIcon::Text),
+        over(&mut t, 100.0, 100.0),
+        text,
         "content area keeps descendant text cursor"
     );
-    hover(&mut host2, 297.0, 15.0, PointerButtons::NONE);
     assert_eq!(
-        host2.window().cursor(),
-        Cursor::Icon(CursorIcon::Default),
+        over(&mut t, 297.0, 15.0),
+        basic,
         "hovering the thumb overrides descendant text cursor with basic cursor"
     );
+    t.finish();
 }

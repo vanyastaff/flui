@@ -644,14 +644,12 @@ pub(crate) fn adaptive_router_scene_and_route_link_react_to_live_stack_changes_a
 /// - Does NOT block pops when mounted on a covered page or a parked `branches` tab.
 pub(crate) fn navigation_blocker_guards_system_back_page_handle_ignores_covered_and_parked_and_preserves_target()
  {
-    use flui_testing::host::{HeadlessHost, HeadlessWindow};
+    use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
     use flui_view::navigation::{NavigationIntent, NavigationOp, NavigationRefused};
     use flui_widgets::{Nested, Outlet, PageHandle};
 
     // Part 1: System Back, NavigationOp::Pop, PageHandle::pop/maybe_pop/dismiss,
     // target path preservation, and covered-page isolation.
-    let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
-    let window = host.primary_window();
     let router_handle: Rc<RefCell<Option<RouterHandle<AppRoute>>>> = Rc::default();
     let rh = Rc::clone(&router_handle);
     let article_page: Rc<RefCell<Option<PageHandle>>> = Rc::default();
@@ -693,9 +691,9 @@ pub(crate) fn navigation_blocker_guards_system_back_page_handle_ignores_covered_
         }
     });
 
-    host.attach(&app).expect("attach");
+    let mut t = Tester::mount_in(app, TestWindow::new(WindowSpec::new(400, 400)));
     for _ in 0..10 {
-        let _ = host.pump(FRAME);
+        t.pump_for(FRAME);
     }
     let r = router_handle.borrow().clone().expect("router handle");
 
@@ -703,26 +701,27 @@ pub(crate) fn navigation_blocker_guards_system_back_page_handle_ignores_covered_
     home_blocks.set(false);
     r.push(AppRoute::Article { id: 1 }).expect("push article 1");
     for _ in 0..10 {
-        let _ = host.pump(FRAME);
+        t.pump_for(FRAME);
     }
     // Re-enable Home's blocker while Home is COVERED by Article(1).
     home_blocks.set(true);
     let page = article_page.borrow().clone().expect("article page handle");
 
     // With Article's blocker active: System Back, NavigationOp::Pop, PageHandle::pop/maybe_pop/dismiss all keep Article(1) on top.
-    let _ = host.simulate_system_back(window);
+    let _ = t.platform().system_back();
     assert_eq!(r.stack(), vec![AppRoute::Home, AppRoute::Article { id: 1 }]);
     assert_eq!(
-        host.navigate(window, NavigationIntent::new(NavigationOp::Pop)),
+        t.platform()
+            .navigate(NavigationIntent::new(NavigationOp::Pop)),
         Ok(()),
         "NavigationOp::Pop treats a blocker veto as handled Back while keeping the page"
     );
     assert_eq!(r.stack(), vec![AppRoute::Home, AppRoute::Article { id: 1 }]);
     assert_eq!(
-        host.navigate(
-            window,
-            NavigationIntent::new(NavigationOp::Go(RoutePath::parse("/articles/7").unwrap()))
-        ),
+        t.platform()
+            .navigate(NavigationIntent::new(NavigationOp::Go(
+                RoutePath::parse("/articles/7").unwrap()
+            ))),
         Err(NavigationRefused::Refused(
             RoutePath::parse("/articles/7").unwrap()
         )),
@@ -740,7 +739,7 @@ pub(crate) fn navigation_blocker_guards_system_back_page_handle_ignores_covered_
     article_blocks.set(false);
     assert_eq!(page.pop(), Ok(true));
     for _ in 0..10 {
-        let _ = host.pump(FRAME);
+        t.pump_for(FRAME);
     }
     assert_eq!(r.stack(), vec![AppRoute::Home]);
 

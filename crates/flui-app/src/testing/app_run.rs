@@ -392,6 +392,9 @@ impl App {
             let now = self.now();
             self.clock.advance(due.saturating_duration_since(now));
             self.run.run_owner_turn_at(self.now());
+            if !self.run.is_running() {
+                return;
+            }
             // One turn serves every deadline not later than it, so one that still is has been
             // served at this instant.
             if self

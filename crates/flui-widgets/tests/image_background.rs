@@ -121,29 +121,24 @@ impl ImageProvider for CountedDecode {
 ///
 /// Red-check: skip the job when the capability is missing (nothing runs).
 fn without_background_lanes_a_decode_job_runs_on_the_owner_thread() {
-    use flui_runtime::capability::CapabilityRegistry;
-    use flui_testing::host::{HeadlessHost, HeadlessWindow};
+    use flui_platform::capability::ProviderContext;
+    use flui_platform::{Unsupported, UnsupportedReason};
+    use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
+    use flui_view::background::BackgroundCapability;
 
-    // A registry that provides nothing, background lanes included.
-    let registry = CapabilityRegistry::builder()
-        .build()
-        .expect("an empty registry");
-    let mut host = HeadlessHost::with_capabilities(HeadlessWindow::new(10, 10), registry);
-    // The host's own lanes are held, so a job that runs ran on the owner
-    // thread.
-    host.hold_background();
+    let window = TestWindow::new(WindowSpec::new(10, 10)).capability::<BackgroundCapability>(
+        |_: &ProviderContext<'_>| Err(Unsupported::new(UnsupportedReason::NotOnThisPlatform)),
+    );
     let provider = CountedDecode::default();
-    host.attach(&Image::new(provider.clone()))
-        .expect("root attaches");
-    let _ = host.pump(Duration::ZERO);
-    let _ = host.pump(Duration::ZERO);
+    let mut t = Tester::mount_in(Image::new(provider.clone()), window);
+    t.pump();
     assert_eq!(provider.jobs.load(Ordering::SeqCst), 1);
     assert_eq!(
         provider.ran.load(Ordering::SeqCst),
         1,
         "the job ran on the owner thread"
     );
-    assert_eq!(host.pending_background(), 0);
+    t.finish();
 }
 
 /// Refuses every spawn, as a saturated lane does.
@@ -175,28 +170,22 @@ impl flui_platform::executor::Executor for Saturated {
 ///
 /// Red-check: answer the refusal as the load's failure (nothing runs).
 fn a_saturated_lane_decodes_on_the_owner_thread() {
-    use flui_platform::capability::{CapabilityRegistrar, ProviderContext};
-    use flui_runtime::capability::CapabilityRegistry;
-    use flui_testing::host::{HeadlessHost, HeadlessWindow};
+    use flui_platform::capability::ProviderContext;
+    use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
     use flui_view::background::{Background, BackgroundCapability};
 
-    let mut registrar = CapabilityRegistrar::new();
-    registrar.provide::<BackgroundCapability>(|ctx: &ProviderContext<'_>| {
-        Ok(Background::new(
-            Arc::new(Saturated),
-            ctx.completions().clone(),
-        ))
-    });
-    let registry = CapabilityRegistry::builder()
-        .overrides(registrar)
-        .build()
-        .expect("one provider");
-    let mut host = HeadlessHost::with_capabilities(HeadlessWindow::new(10, 10), registry);
+    let window = TestWindow::new(WindowSpec::new(10, 10)).capability::<BackgroundCapability>(
+        |ctx: &ProviderContext<'_>| {
+            Ok(Background::new(
+                Arc::new(Saturated),
+                ctx.completions().clone(),
+            ))
+        },
+    );
     let provider = CountedDecode::default();
-    host.attach(&Image::new(provider.clone()))
-        .expect("root attaches");
-    for _ in 0..3 {
-        let _ = host.pump(Duration::ZERO);
+    let mut t = Tester::mount_in(Image::new(provider.clone()), window);
+    for _ in 0..2 {
+        t.pump();
     }
     assert_eq!(provider.jobs.load(Ordering::SeqCst), 2, "a fresh job");
     assert_eq!(
@@ -204,6 +193,7 @@ fn a_saturated_lane_decodes_on_the_owner_thread() {
         1,
         "the fresh job ran on the owner thread"
     );
+    t.finish();
 }
 
 /// A file past the encoded-image limit is refused before it is read, and

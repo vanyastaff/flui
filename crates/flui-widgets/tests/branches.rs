@@ -21,11 +21,11 @@ use std::str::FromStr;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use flui_foundation::geometry::Offset;
 use flui_foundation::{Listenable, ValueListenable, ValueNotifier};
-use flui_interaction::events::{PointerKind, make_down_event, make_up_event};
-use flui_platform::PlatformInput;
-use flui_testing::host::{HeadlessHost, HeadlessWindow, HeadlessWindowId};
+
+use flui_protocol::geometry::LogicalPoint;
+use flui_testing::scenario::gesture::tap_at;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
 use flui_widgets::{
@@ -375,8 +375,7 @@ fn tabs(seen: &Rc<Seen>) -> BoxedView {
 }
 
 struct App {
-    host: HeadlessHost,
-    window: HeadlessWindowId,
+    t: Tester,
     seen: Rc<Seen>,
 }
 
@@ -430,10 +429,9 @@ impl App {
                 Guard::Refuse
             }
         });
-        let host = HeadlessHost::new(HeadlessWindow::new(200, 200));
-        host.attach(&router).expect("a fresh window");
-        let window = host.primary_window();
-        let mut app = Self { host, window, seen };
+        let window = TestWindow::new(WindowSpec::new(200, 200));
+        let t = Tester::mount_in(router, window);
+        let mut app = Self { t, seen };
         app.settle();
         app.seen.asked.take();
         app.seen.opened.replace(app.seen.causes.take());
@@ -442,7 +440,7 @@ impl App {
 
     fn settle(&mut self) {
         for _ in 0..10 {
-            let _ = self.host.pump(FRAME);
+            self.t.pump_for(FRAME);
         }
     }
 
@@ -500,7 +498,7 @@ impl App {
     }
 
     fn back(&mut self) -> bool {
-        let handled = self.host.simulate_system_back(self.window);
+        let handled = self.t.platform().system_back();
         self.settle();
         handled
     }
@@ -874,7 +872,7 @@ fn a_branch_that_returns_at_once_shows_its_top_page() {
     for frames in 0..4 {
         app.router().go("/search").expect("a switch");
         for _ in 0..frames {
-            let _ = app.host.pump(FRAME);
+            app.t.pump_for(FRAME);
         }
         app.router().go("/").expect("a switch back");
         app.settle();
