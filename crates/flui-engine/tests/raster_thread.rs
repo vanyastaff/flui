@@ -1573,7 +1573,7 @@ fn a_scene_dropped_at_the_death_panics_into_its_own_slot() {
 ///
 /// Red-check: have `SharedState::wait_for_step` wait on its condition
 /// variable whatever the platform's wait, and the detach dies `Wedged`; have
-/// `ExecutorHandle::await_stop` wait on the stop channel alone, and the stop
+/// `ExecutorHandle::await_end` wait on the condition variable alone, and the stop
 /// answers `Wedged`.
 #[test]
 fn an_owner_that_waits_through_its_platforms_wait_serves_the_raster_thread() {
