@@ -631,7 +631,7 @@ It revised, with a `Revised:` line and no change of decision, ADR-0453 §1 and "
 leave a signed index to the record of a looping wheel: none is needed), ADR-0425 §2's table (a new row, "a
 child a sliver places under a transform: `at_rest`") and its §5 (the sliver context has the ratio).
 
-It added the bullets of §1.10 and §2 to §5 to `docs/gaps.md` ("Accepted ADR sections not built yet"), and in the
+It added the bullets of §1.7, §1.10 and §2 to §5 to `docs/gaps.md` ("Accepted ADR sections not built yet"), and in the
 spec `render-object-coverage` rewrote: the requirement of the wheel, where the magnifier's item is
 drawn once and not "in both parts", a transform that is not finite cannot arise (§2.11), Android's wheel
 steps, and what Home, End, a reveal, a changed extent and late data do is added; the design of the seam,

@@ -1072,7 +1072,7 @@ Acceptance: `harness_wheel_hits_an_item_through_its_cylinder_transform_before_th
 `harness_wheel_under_unbounded_constraints_is_a_layout_error`,
 `harness_wheel_relays_out_when_its_item_count_changes`,
 `harness_wheel_lays_out_along_the_horizontal_axis`; widget tests
-`harness_wheel_lays_out_along_the_horizontal_axis`; widget tests
+`a_looping_wheel_scrolls_past_its_last_item_to_its_first`, `a_wheel_settles_on_an_item`,
 `a_wheel_reports_its_selected_item_once_per_change`,
 `a_wheel_child_reads_the_selected_item_in_its_first_build` (a negative initial item and a
 looping wheel included), `one_notch_of_a_mouse_wheel_moves_one_item` (under two line heights),
@@ -1085,7 +1085,8 @@ precise pixels), `a_high_resolution_wheel_steps_once_per_whole_detent`,
 `a_shifted_notch_steps_a_horizontal_wheel`,
 `a_scrollable_whose_policy_has_no_step_scrolls_a_notch_as_before`, the four tests the record
 "Wheel precision selects local animation policy" names, unchanged,
-`a_tap_on_a_wheel_item_reaches_its_detector`.
+`a_tap_on_a_wheel_item_reaches_its_detector`, and every other test ADR-0544 names under
+"Confirmation" for the wheel in `flui-objects`, `flui-widgets` and `flui-native`.
 
 Flutter's record (`rendering/list_wheel_viewport.dart` hit-tests with a transform saved into
 parent data during paint, written only by the cylindrical paint path):

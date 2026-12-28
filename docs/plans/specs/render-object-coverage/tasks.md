@@ -101,7 +101,7 @@
 | RC25 | `RenderTwoAxisViewport`, the uniform-cell layout, `TwoAxisScrollView`, one contact on two owners | R16 | `flui-objects`, `flui-view`, `flui-widgets` | RC24, RC43, RC45 | | not started |
 | RC26 | ADR: a sliver states a per-child paint transform, the list wheel is a sliver, and a notch is the snap policy's step | R15, R25 | `docs/adr`, `docs/gaps.md` | RC23 | with RC31 | done: ADR-0544 accepted 2026-12-28 |
 | RC27 | `WheelGeometry`, `RenderSliverWheel`; the record's opacity | R15 | `flui-objects`, `flui-view` | RC31, RC43 | | not started |
-| RC28 | `ListWheelScrollView`, `WheelSnap`, `SnapPolicy::step` and the packet table in the scrollable, the looping wheel | R15 | `flui-widgets`, `flui-native` (the parity rows) | RC27 | | not started |
+| RC28 | `ListWheelScrollView`, `WheelSnap`, `SnapPolicy::step` and the packet table in the scrollable, the looping wheel | R15 | `flui-widgets`, `flui-objects`, `flui-rendering`, `flui-native` | RC27 | | not started |
 | RC29 | ADR: a native view is a scene node the host places | R17 | `docs/adr`, `docs/gaps.md` | owner decision | with RC30 | not started |
 | RC30 | Native views, broken into tasks when RC29 is accepted | R17 | set by RC29 | RC29 | yes | not started |
 | RC31 | The sliver per-child transform seam: `place_child_under`, one step from parent to child for every reader, a twice-painted child walked once | R15, R25 | `flui-rendering` | RC26 | yes | done |
@@ -469,13 +469,14 @@ joining the field's group in RC15). Whoever lands second rebases.
 - **Owns:** `crates/flui-widgets/src/scroll/list_wheel/` (new) and its test module; the
   method in `crates/flui-widgets/src/scroll/nested/snap.rs`; `WheelMotion`, `wheel_claim`
   and `wheel_axis_delta` in `crates/flui-widgets/src/scroll/scrollable.rs`; that record of
-  the `ARCHITECTURE.md`.
-- **Tests:** R15's widget tests, as named there; the record's four tests
+  the `ARCHITECTURE.md`; `ScrollOffsetWriter` in `flui-rendering`, `RenderSemanticsAnnotations` in
+  `flui-objects`, and the wheel packet of `crates/flui-native/src/input/android.rs`.
+- **Tests:** the wheel's tests of ADR-0544, "Confirmation", R15's among them; the record's four tests
   (`notched_wheel_accumulates_distance_and_eases_out_in_150ms`,
   `precise_and_unknown_wheels_interrupt_synthetic_motion_once`,
   `replacing_or_unmounting_a_scrollable_retires_its_notched_motion`,
   `dragging_interrupts_notched_motion_and_windows_progress_independently`) unchanged.
-- **Checks:** clippy and nextest for `flui-widgets`.
+- **Checks:** clippy and nextest for the four crates.
 - **Owed on devices:** the packet each host sends for a mouse wheel, a high-resolution
   wheel and a touchpad, and that a browser's wheel scrolls a picker and settles, as rows of
   `platform-parity.toml`.

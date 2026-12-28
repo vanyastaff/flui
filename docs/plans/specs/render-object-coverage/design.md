@@ -745,17 +745,10 @@ policy", rewritten), and what a leader watch reports in `crates/flui-rendering/A
 Each has one recommended answer. Approving the spec approves these; the alternatives are named
 so a different answer can be given per item.
 
-1. **May a gated task start while ADR-0304 and ADR-0305 have bullets in `docs/gaps.md`?**
-   Recommended: no, with two exceptions the owner writes into `tasks.md`. The subtree filter
-   (RC17) closes an open gap with the field `crates/flui-rendering/ARCHITECTURE.md` already
-   plans for `ImageFiltered` ("Deferred producers") and layers the engine already lowers. The
-   defect fix inside the sliver transform seam (a child painted twice is walked
-   once) is admitted by the freeze as a defect fix; the rest of that seam waits. Alternative:
-   grant the whole seam, which unblocks the wheel and the item effects at the cost of a new hook
-   in a crate being rewritten under it. Alternative: no exceptions, which leaves the filter gap
-   open for the length of the freeze. The same answer covers the ADRs: an ADR for a frozen
-   pipeline is written when its first code task may start, so an exception for a task is also
-   the leave to write its ADR, and without one the five pipeline ADRs wait with their code.
+1. **May a gated task start while ADR-0304 and ADR-0305 have bullets in `docs/gaps.md`?** Yes, under
+   the rule of AGENTS.md that replaced the freeze: a change to the render pipeline that makes a
+   decision carries its accepted ADR. The subtree filter landed under ADR-0447 and the sliver transform
+   seam under ADR-0544.
 2. **Is the wheel a sliver?** Yes, decided by ADR-0544 §2 and §3: one sliver alone in an ordinary
    viewport, looping over a run of 2^31 slots. The record weighs the box form, which needs a second
    lazy element and a signed key, and two slivers around the viewport's centre, whose arithmetic

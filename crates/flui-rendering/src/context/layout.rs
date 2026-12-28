@@ -561,7 +561,8 @@ impl<A: Arity, PD: ParentData + Default> LayoutContext<'_, SliverProtocol, A, PD
     /// [`NonFinitePlacement`] when the offset, an entry of the matrix or one of the two composed is
     /// not finite. This pass then does not place the child: it is neither painted, hit nor
     /// published. A later pass that names its place puts it there, and one that only lays it out
-    /// puts it back where this sliver placed it last, at the origin if it never did.
+    /// puts it back where this sliver placed it last, or at the origin if another parent placed it since
+    /// or nobody has.
     pub fn place_child_under(
         &mut self,
         index: usize,
