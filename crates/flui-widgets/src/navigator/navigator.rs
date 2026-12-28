@@ -1498,7 +1498,7 @@ impl NavigatorHandle {
         stack.blocks_pop()
     }
 
-    /// [`pop`](Self::pop), delivering `result`: what a page or a Router whose
+    /// `pop`, delivering `result`: what a page or a Router whose
     /// type for it was checked already pops with.
     pub(crate) fn pop_erased(&self, result: Option<AnyResult>) -> bool {
         if let Some(top) = self.current()
@@ -1562,6 +1562,7 @@ impl NavigatorHandle {
     /// [`pop_with`](Self::pop_with), [`maybe_pop`](Self::maybe_pop) and
     /// [`remove_route`](Self::remove_route) of that page, return `false` and
     /// change nothing, because a Router with a location keeps one.
+    #[cfg(any(test, feature = "testing"))]
     pub fn pop(&self) -> bool {
         self.pop_erased(None)
     }
@@ -1652,7 +1653,7 @@ impl NavigatorHandle {
     ///
     /// The loop also stops at a pop that is refused: under a
     /// [`Router`](crate::Router) it stops at the Router's last page, which
-    /// [`pop`](Self::pop) never takes.
+    /// `pop` never takes.
     ///
     /// A route takes at most 64 pops for the entries of its own history; one
     /// with more is then removed,
@@ -1667,7 +1668,7 @@ impl NavigatorHandle {
     /// predicate that queries the handle back needs this. The candidate is
     /// read in one lock acquisition ([`current`](Self::current)), `keep`
     /// evaluates it unlocked, and a genuine pop is a second, independent
-    /// acquisition ([`pop`](Self::pop)) — never the same critical section.
+    /// acquisition (`pop`) — never the same critical section.
     pub fn pop_until(&self, mut keep: impl FnMut(RouteId) -> bool) {
         // Local-history entries on a route consume a pop while keeping the
         // same route as `current()`, so allow bounded same-route progress
