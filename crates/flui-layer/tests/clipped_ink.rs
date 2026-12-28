@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Point, Rect};
+use flui_foundation::testing::goals::Goals;
 use flui_layer::{
     BoundaryContent, Chunk, ClipRectLayer, ContentVersion, DamageRect, Effect, SceneOwner,
     TransformLayer,
@@ -254,7 +255,9 @@ fn content(case: &Case, ink: Arc<Chunk>) -> BoundaryContent {
 /// which a map that turns and scales the axes apart brings back into the clip.
 pub(crate) fn a_pixel_that_shows_ink_through_a_clip_is_never_lost() {
     // The cases with such a pixel off the box the clip and the ink share.
-    let (mut beside, mut blurred) = (0_u32, 0_u32);
+    let goals = Goals::new();
+    let beside = goals.must_times(100, "ink shows beside the box it shares with its clip");
+    let blurred = goals.must_times(100, "a blur shows beside that box");
     // A layer that clips under a turn, a tenth of the size: a pixel is 14 units wide there, and one
     // six units from the corner of what the two share touches each beside it.
     let turned_and_shrunk = Case {
@@ -286,11 +289,11 @@ pub(crate) fn a_pixel_that_shows_ink_through_a_clip_is_never_lost() {
         let pixels = pixels(&case);
         let shared = case.ink.intersect(&case.clip).unwrap_or(Rect::ZERO);
         let shared = case.map().transform_rect(&shared);
-        let off = u32::from(pixels.iter().any(|at| shared.intersect(at).is_none()));
+        let off = pixels.iter().any(|at| shared.intersect(at).is_none());
         if case.sigma == 0.0 {
-            beside += off;
+            beside.reach_if(off);
         } else {
-            blurred += off;
+            blurred.reach_if(off);
         }
 
         let mut owner = SceneOwner::new();
@@ -378,10 +381,6 @@ pub(crate) fn a_pixel_that_shows_ink_through_a_clip_is_never_lost() {
             }
         }
     }
-    assert!(
-        beside > 100 && blurred > 100,
-        "{beside} cases show ink beside the box, and {blurred} a blur"
-    );
 }
 
 /// Ink without a bound beside a blur, under a clip: all that shows of the two is the clip, so a
