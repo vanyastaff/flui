@@ -391,14 +391,18 @@ fn matrix_mesh() {
         canvas.draw_vertices(plain.clone(), VertexBlendMode::Modulate, paint);
     };
     let mut rows = painted(plain_paints, draw);
-    for (name, mode) in [
-        ("its own colours", VertexBlendMode::Dst),
-        ("its own colours by the paint", VertexBlendMode::Modulate),
+    for (name, mode, paint) in [
+        ("its own colours", VertexBlendMode::Dst, fill.clone()),
+        (
+            "its own colours by a gradient",
+            VertexBlendMode::Modulate,
+            fill.with_shader(gradient()),
+        ),
     ] {
-        let (coloured, fill) = (&coloured, fill.clone());
+        let coloured = &coloured;
         rows.push((
             name,
-            Box::new(move |canvas| canvas.draw_vertices(coloured.clone(), mode, &fill)),
+            Box::new(move |canvas| canvas.draw_vertices(coloured.clone(), mode, &paint)),
         ));
     }
     hold_sheet("mesh", &rows);
