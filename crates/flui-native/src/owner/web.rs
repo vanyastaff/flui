@@ -1183,11 +1183,10 @@ impl host::Loop for WebLoop {
         // The page's address is what opened it, reported before the handler
         // is bound so it waits for `ready`: the bootstrap's first Router
         // opens on it, as Flutter's web engine reads its initial route from
-        // the location, normalized through the active URL strategy (`<base href>`
-        // or hash mode, ADR-0546).
-        if let Some(address) = crate::window::web::history::initial_route_url()
-            .or_else(|| web_sys::window().and_then(|window| window.location().href().ok()))
-        {
+        // the location, keeping `location.href` verbatim under default path
+        // routing (ADR-0330 §5) and normalizing `<base href>` subpaths or
+        // hash mode when configured (ADR-0546).
+        if let Some(address) = crate::owner::web_url::initial_page_address() {
             self.app
                 .opened(crate::owner::opened::bounded(
                     [address],

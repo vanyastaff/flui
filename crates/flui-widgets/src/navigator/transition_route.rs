@@ -218,13 +218,6 @@ impl TransitionInner {
                 // this listener — which owns only the opaque flag.
                 binding.set_entry_opaque(self.opaque.get());
             }
-            // A route in motion never occludes, because the routes beneath it show
-            // through the transition.
-            AnimationStatus::Forward | AnimationStatus::Reverse => {
-                binding.set_entry_opaque(false);
-            }
-            // A route may still be active if something else is controlling the
-            // transition and hits the dismissed status.
             AnimationStatus::ReverseSettled
                 if !self.is_active() && !self.pop_finalized.replace(true) =>
             {
@@ -232,8 +225,13 @@ impl TransitionInner {
                     .set(self.finalize_calls.get().saturating_add(1));
                 binding.finalize();
             }
-            // A reverse-settled status that fails the guard above: still an active route.
-            AnimationStatus::ReverseSettled => {}
+            // A route in motion, or scrubbed directly to `ReverseSettled` while
+            // still active, never occludes the routes beneath it.
+            AnimationStatus::Forward
+            | AnimationStatus::Reverse
+            | AnimationStatus::ReverseSettled => {
+                binding.set_entry_opaque(false);
+            }
         }
     }
 

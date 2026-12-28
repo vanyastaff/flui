@@ -127,7 +127,8 @@ A field of `Watched` sources holds its subscriptions itself, and `Mounted` ends 
 of the node. The derive writes one line for both ways the field changes: another source, and a change
 the source tells of. An update hands the subscription of a source that stays over to the next
 configuration, so the ones left out end when the caller drops what was replaced, after the borrow of
-the tree. A part of `RenderInteractive` is the exception: it drops what it replaces inside the update.
+the tree. A field that is a configuration itself (`#[affects(part)]`) is updated and listened to through
+the same two methods, for the node of the whole.
 `Watched` has no `PartialEq` on purpose: a field that hides one behind an alias would not be
 listened to, and does not compile instead (`a_watched_source_is_seen_by_the_derive`).
 
@@ -1797,7 +1798,8 @@ A box whose hooks name a `popup` shows its subtree on the surface of a popup of 
 (ADR-0536 §5, §6). It is always a repaint boundary, painted from its own origin, and each walk that
 carries something down the tree starts over at it, except the map between a follower and its leader, which keeps
 a scale or a turn above it. Paint opens a `PopupLayer` and resets the cull. The
-hit test and the input regions of the window skip it, and `PipelineOwner::hit_test_from` starts from it.
+hit test and the input regions of the window skip it, `PipelineOwner::hit_test_from` starts from it, and
+`PipelineOwner::hit_test_with_popups` finds it at the point of the window it is shown at, for a drag.
 `presented_nodes` and `presented_placement` keep the corner of the page alone (`popup_placement`), with
 the page for a clip. Semantics publishes the page at that corner under no clip, and a node that holds a
 popup, at any depth, neither clips its children nor is hidden by a clip, either of which would take the

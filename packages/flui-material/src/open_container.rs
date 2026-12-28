@@ -235,11 +235,11 @@ type ClosedCallback<T> = Rc<dyn Fn(Option<T>)>;
 /// page covers it, as under any popup.
 ///
 /// From a page inside an [`Outlet`](flui_sdk::widgets::Outlet) the open page
-/// covers the shell too (ADR-0443 §2). The open page, and the closed copy the
-/// morph draws, are built there: a `Theme` or a `Router::<C>::of` handle the
-/// shell provides does not reach either builder, while the surface colours are
-/// those of the theme the container reads in place. Under a shell with a theme
-/// of its own, read it in the page and wrap both contents in it.
+/// covers the shell too (ADR-0443 §2). Local and shell [`Theme`]
+/// overrides are captured by [`PageHandle::of`] and replayed around the open
+/// popup automatically (ADR-0548 §4), while a `Router::<C>::of` handle of the
+/// `Outlet`'s run does not reach the outer popup: pass any nested router
+/// handle the open page needs into its builder explicitly.
 ///
 /// # Focus and hit testing
 ///

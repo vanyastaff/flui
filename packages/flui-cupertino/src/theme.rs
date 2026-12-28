@@ -249,6 +249,12 @@ struct ThemeSource {
     resolutions: RefCell<Vec<(ResolutionInputs, Rc<ResolvedCupertinoTheme>)>>,
 }
 
+impl PartialEq for ThemeSource {
+    fn eq(&self, other: &Self) -> bool {
+        self.data == other.data
+    }
+}
+
 impl ThemeSource {
     /// The resolution under `inputs`, built and kept on a miss.
     fn resolution(&self, inputs: ResolutionInputs) -> Rc<ResolvedCupertinoTheme> {
@@ -283,18 +289,23 @@ impl CupertinoTheme {
     #[track_caller]
     pub fn new(data: CupertinoThemeData, child: impl IntoView) -> Self {
         let source = Rc::new(ThemeSource {
-            data: data.clone(),
+            data,
             resolutions: RefCell::new(Vec::with_capacity(RESOLUTION_CACHE_CAPACITY)),
         });
-        let captured = flui_sdk::widgets::InheritedThemeCapture::new::<Self, CupertinoThemeData>(
-            Rc::new(data),
-            |data, _ctx, child| CupertinoTheme::new((**data).clone(), child).boxed(),
+        Self::from_source(source, CreationSite::here(), child)
+    }
+
+    #[track_caller]
+    fn from_source(source: Rc<ThemeSource>, site: CreationSite, child: impl IntoView) -> Self {
+        let captured = flui_sdk::widgets::InheritedThemeCapture::new::<Self, ThemeSource>(
+            Rc::clone(&source),
+            move |source, _ctx, child| Self::from_source(Rc::clone(source), site, child).boxed(),
             child,
         );
         Self {
             source,
             child: captured.boxed(),
-            site: CreationSite::here(),
+            site,
         }
     }
 
@@ -369,11 +380,6 @@ impl_inherited_view!(CupertinoTheme, site = site);
 
 impl InheritedTheme for CupertinoTheme {
     fn wrap(&self, _ctx: &dyn BuildContext, child: BoxedView) -> BoxedView {
-        Self {
-            source: Rc::clone(&self.source),
-            child,
-            site: self.site,
-        }
-        .boxed()
+        Self::from_source(Rc::clone(&self.source), self.site, child).boxed()
     }
 }

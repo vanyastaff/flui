@@ -10,7 +10,7 @@ Android 13 (API 33) introduced `OnBackInvokedCallback`, which FLUI already regis
 
 Without a gesture-progress seam, in-app pages on Android 14+ jump directly to a pop only on release instead of tracking the user's finger frame by frame.
 
-Scope: `flui-platform` (`BackGestureEdge`, `BackGestureEvent`, `WindowHandler::back_gesture`), `flui-view` (`PredictiveBackEvent`, `BackParticipant::predictive_back`, `UrlOwnerSlot::predictive_back`), `flui-runtime` (`UiRuntime::handle_back_gesture`, `PresentationState::predictive_back_active`), `flui-app` (`RuntimeEvent::BackGesture`), `flui-native` (`PredictiveBackState` in `window::back_invoked`, `WindowDelivery::dispatch_back_gesture`, and future Android API 34+ `OnBackAnimationCallback` JNI bridge), `flui-testing` (`HeadlessHost::simulate_back_gesture`), and `flui-widgets` (`Route::predictive_back_controller`, `BackStacks` predictive back driver).
+Scope: `flui-platform` (`BackGestureEdge`, `BackGestureEvent`, `WindowHandler::back_gesture`), `flui-view` (`__runtime::{PredictiveBackEvent, BackParticipant::predictive_back, UrlOwnerSlot::predictive_back_for}`), `flui-runtime` (`UiRuntime::handle_back_gesture`, `PresentationState::predictive_back_active`), `flui-app` (`RuntimeEvent::BackGesture`), `flui-native` (`PredictiveBackState` in `window::back_invoked`, `WindowDelivery::dispatch_back_gesture`, `window::android::back_invoked`), `flui-testing` (`HeadlessHost::simulate_back_gesture`), and `flui-widgets` (`Route::predictive_back_controller`, `BackStacks` predictive back driver).
 
 How should live platform back-gesture progress drive FLUI's route transitions while preserving `PopScope` vetoes, `LocalHistoryEntry`, `NavigationBlocker`, nested `Outlet` Back descent, and balanced `user_gesture_in_progress` lifecycle?
 
@@ -40,21 +40,21 @@ Chosen option: 2, because it drives every existing `PageRoute`, `ParallaxPageTra
 ### §2. Route animation driver
 
 - `Route::predictive_back_controller` (implemented by `TransitionRoute`, forwarded by `ModalRoute`, `PageRoute`, `PopupRoute`) exposes the active route's `AnimationController`.
-- On `Started`, the presentation's Back root descends (ADR-0443 §3) to the innermost visible navigator that handles Back; if that stack's top route has `RoutePopDisposition::Pop` and `can_pop()`, it acquires its controller and calls `did_start_user_gesture()`. If an inner stack handles Back via a veto or local history, descent stops without falling through to an outer route.
-- On `Progressed(p)`, the controller scrubs synchronously to `(1.0 - p).clamp(0.0, 1.0)` while `is_mounted() && is_route_current(route)`; if superseded mid-gesture, the stale route animates back to `1.0`.
-- On `Cancelled`, the controller animates forward back to `1.0`, keeping the route mounted, and calls `did_stop_user_gesture()` under `FirstPanic`.
-- On `Committed`, if superseded mid-gesture the stale route restores to `1.0` without popping the newer route; if a `PopScope`, `LocalHistoryEntry`, or `NavigationBlocker` became active mid-gesture it is honoured and the route restores to `1.0`; otherwise the route pops via `pop_paced` from its current animated value, always pairing `did_stop_user_gesture()` under `FirstPanic`.
+- On `Started`, the presentation's Back root descends (ADR-0443 §3) to the innermost visible navigator that handles Back; if that stack's top route has `RoutePopDisposition::Pop`, takes a single entry (`swipe_takes_one_entry`), and is not blocked by an active `NavigationBlocker` predicate (`would_block_pop`), it acquires its controller, binds the gesture to that Back root's registration ID, and calls `did_start_user_gesture()`. If an inner stack handles Back via a veto or local history, descent stops without falling through to an outer route.
+- On `Progressed(p)`, the controller scrubs synchronously to `(1.0 - p).clamp(0.0, 1.0)` while `is_mounted() && is_route_current(route) && stands_for_single_top_entry(route)` (clearing `OverlayEntry::opaque` even on a direct jump to `ReverseSettled`); if superseded mid-gesture, the stale route animates back to `1.0`.
+- On `Cancelled` and `Committed`, `did_stop_user_gesture()` remains held while the release animation (`controller.forward()` or `pop_paced`) is still running and fires once the controller settles (or on `unplace`), preventing curved transitions such as `ParallaxPageTransition` from snapping mid-flight. If the original Back root unmounted mid-gesture, `Committed` does not fall back to popping a newly mounted Back root.
 
 ### §3. Android API 34+ host bridge
 
-- Android's `OnBackAnimationCallback` JNI registration in `FluiCallback` (`classes.dex` and `crates/flui-native/src/window/android/back_invoked.rs`) feeds `PredictiveBackState` and `WindowDelivery::dispatch_back_gesture` on API 34+. Until that `classes.dex` bridge lands, Android continues to deliver discrete API 33 `OnBackInvokedCallback` events and §3 is tracked in `docs/gaps.md`.
+- Android's `OnBackAnimationCallback` JNI registration in `FluiCallback` (`classes.dex` and `crates/flui-native/src/window/android/back_invoked.rs`) will feed `PredictiveBackState` and `WindowDelivery::dispatch_back_gesture` on API 34+, while API 33 devices use discrete `OnBackInvokedCallback`. That JNI registration is not wired yet: until it lands, Android receives discrete API 33 `OnBackInvokedCallback` events alone, and §3 is tracked in [`docs/gaps.md`](../gaps.md).
 
 ### Consequences
 
-- Good, because every `Router`, nested `Outlet`, and `PageRoute` transition scrubs smoothly with predictive back gestures.
+- Good, because every `Router`, nested `Outlet`, and `PageRoute` transition scrubs smoothly with predictive back gestures without mid-flight curve jumps.
 - Good, because `PopScope(can_pop: false)`, `LocalHistoryEntry`, and `NavigationBlocker` stay consistent across both discrete Back and predictive back gestures.
-- Good, because the runtime, widget, and sanitizer pipeline is headlessly verified through `HeadlessHost::simulate_back_gesture` and `PredictiveBackState` unit tests.
-- Neutral, because §3 (Android API 34+ `OnBackAnimationCallback` in `classes.dex`) and live device verification remain tracked in `docs/gaps.md` and `crates/flui-native/platform-parity.toml`.
+- Good, because the runtime, widget, and sanitizer pipeline is verified headlessly through `HeadlessHost::simulate_back_gesture` and `PredictiveBackState` unit tests.
+- Bad, because non-transition routes without an `AnimationController` cannot scrub intermediate frames and fall back to discrete pop on commit.
+- Neutral, because Android API 34+ `OnBackAnimationCallback` JNI registration in `classes.dex` remains open in `docs/gaps.md` until device verification; Android currently uses discrete API 33 `OnBackInvokedCallback`.
 
 ### Confirmation
 

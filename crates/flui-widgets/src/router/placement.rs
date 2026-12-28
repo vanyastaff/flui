@@ -231,25 +231,30 @@ impl<R: Routable> RouterShared<R> {
         }
     }
 
-    /// Update the route value of kept entries in place (for example when only
-    /// `#[query]` fields changed), bumping their revisions and scheduling page
-    /// rebuilds on the navigators that show them without remounting.
-    pub(super) fn update_in_place(&self, updates: Vec<(usize, Rc<R>)>) {
+    /// Update the route value of kept entries in place (matched by [`EntryKey`]
+    /// when only `#[query]` fields changed), bumping their revisions and
+    /// scheduling page rebuilds on the outer navigator and every enclosing
+    /// shell `Outlet` navigator without remounting.
+    pub(super) fn update_in_place(&self, updates: Vec<(EntryKey, Rc<R>)>) {
         if updates.is_empty() {
             return;
         }
-        let mut levels: SmallVec<[Option<RunKey>; 2]> = SmallVec::new();
+        let mut levels: SmallVec<[Option<RunKey>; 3]> = SmallVec::new();
         let mut within: SmallVec<[RunKey; 4]> = SmallVec::new();
         let retired = {
             let mut stack = self.stack.borrow_mut();
             let mut retired = Vec::with_capacity(updates.len());
-            for (index, next_route) in updates {
-                if let Some(entry) = stack.get_mut(index) {
+            for (key, next_route) in updates {
+                if let Some(entry) = stack.iter_mut().find(|entry| entry.key == key) {
                     let prev = std::mem::replace(&mut entry.route, next_route);
                     entry.revision = entry.revision.wrapping_add(1);
-                    let level = entry.runs.last().copied();
-                    if !levels.contains(&level) {
-                        levels.push(level);
+                    if !levels.contains(&None) {
+                        levels.push(None);
+                    }
+                    for &run in &entry.runs {
+                        if !levels.contains(&Some(run)) {
+                            levels.push(Some(run));
+                        }
                     }
                     retired.push(prev);
                     for &run in &entry.runs {
@@ -1199,7 +1204,8 @@ impl<R: Routable> RouterShared<R> {
         };
         for (level, &run) in top.runs.iter().enumerate().rev() {
             if let Some(inner) = self.outlet_of(run)
-                && self.shown_on(&inner).len() > 1
+                && (self.shown_on(&inner).len() > 1
+                    || inner.current().is_some_and(|id| inner.pops_internally(id)))
             {
                 return PopTarget::Inner(inner);
             }

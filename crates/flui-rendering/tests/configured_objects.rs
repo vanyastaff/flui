@@ -1309,3 +1309,94 @@ fn a_withdrawal_that_fails_leaves_no_other_source_listened_to() {
     assert!(detached.is_err());
     assert_eq!([failing.heard(), next.heard(), own.heard()], [(1, 1); 3]);
 }
+
+/// A configuration made of others: one that is always there and one that may be absent.
+#[derive(RenderConfig)]
+struct Whole {
+    #[affects(part)]
+    always: Listening,
+    #[affects(part = layout)]
+    perhaps: Option<Box<Listening>>,
+}
+
+impl Inspect for Whole {
+    fn kind(&self) -> &'static str {
+        "Whole"
+    }
+
+    fn inspect(&self, _out: &mut Fields<'_>) {}
+}
+
+impl Render for Whole {
+    type Children = Through;
+}
+
+/// A part marks what its own fields say of a change, a source of it is listened to for the node of
+/// the whole, and one that arrives or leaves marks what the whole says.
+#[test]
+fn a_part_marks_and_listens_as_a_configuration_of_its_own() {
+    let [painted, described, late] = std::array::from_fn(|_| Bell::new());
+    let whole = |many: &[&Bell], perhaps: Option<&Bell>| Whole {
+        always: listening(many, None),
+        perhaps: perhaps.map(|bell| Box::new(listening(&[], Some(bell)))),
+    };
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let node = owner.insert::<BoxProtocol>(Box::new(Mounted::new(whole(&[&painted], None))));
+    let mut update = |mut next: Whole| {
+        owner
+            .update_render_object::<Mounted<Whole>>(node, |shown| shown.update(&mut next))
+            .expect("the node is mounted")
+    };
+
+    assert_eq!(update(whole(&[&painted], None)), Impact::NONE);
+    assert_eq!(
+        update(whole(&[&painted, &late], None)),
+        Impact::PAINT,
+        "its own field"
+    );
+    assert_eq!(
+        update(whole(&[&painted], Some(&described))),
+        Impact::PAINT | Impact::LAYOUT,
+        "arrived"
+    );
+    assert_eq!(update(whole(&[&painted], Some(&described))), Impact::NONE);
+    assert_eq!(
+        update(whole(&[&painted], Some(&late))),
+        Impact::SEMANTICS,
+        "a part that stays"
+    );
+    assert_eq!([painted.heard(), described.heard()], [(1, 0), (1, 1)]);
+    assert_eq!(late.heard(), (2, 1), "left the one part, came to the other");
+    assert_eq!(update(whole(&[&painted], None)), Impact::LAYOUT, "left");
+    assert_eq!(late.heard(), (2, 2));
+
+    assert_eq!(update(whole(&[&painted], Some(&described))), Impact::LAYOUT);
+    owner.remove_render_object(node);
+    assert_eq!([painted.heard(), described.heard()], [(1, 1), (2, 2)]);
+}
+
+/// A change that a source of a part tells of marks the node of the whole with no update.
+#[test]
+fn a_source_of_a_part_marks_the_node_of_the_whole() {
+    let (painted, described) = (Bell::new(), Bell::new());
+    let mut run = RenderTester::mount(
+        box_node(Mounted::new(Whole {
+            always: listening(&[&painted], None),
+            perhaps: Some(Box::new(listening(&[], Some(&described)))),
+        }))
+        .label("node"),
+    )
+    .with_semantics_enabled()
+    .run_frame();
+    let node = run.id("node");
+    run.pump();
+    let owner = run.owner_mut();
+    painted.ring();
+    owner.drain_pending_dirty();
+    assert_eq!(owner.queued_for_paint(), [node]);
+    assert_eq!(owner.queued_for_semantics(), []);
+    described.ring();
+    owner.drain_pending_dirty();
+    assert_eq!(owner.queued_for_semantics(), [node]);
+    assert_eq!(owner.queued_for_layout(), []);
+}
