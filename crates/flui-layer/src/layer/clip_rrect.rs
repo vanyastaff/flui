@@ -3,6 +3,9 @@
 use flui_foundation::geometry::{RRect, Rect};
 use flui_painting::paint::Clip;
 
+use super::clip_shape::LayerClip;
+use crate::track::{CornerTrack, TrackTime};
+
 /// Layer that clips children to a rounded rectangle.
 ///
 /// Rounded rectangle clipping is commonly used for cards, buttons,
@@ -37,19 +40,20 @@ use flui_painting::paint::Clip;
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClipRRectLayer {
     /// The rounded rectangle to clip to
-    clip_rrect: RRect,
+    shape: LayerClip<RRect>,
 
     /// Clip behavior (HardEdge, AntiAlias, etc.)
     clip_behavior: Clip,
 }
 
 impl ClipRRectLayer {
-    /// Clips the subtree to a rounded rectangle; `Clip::None` is accepted and lowered as no clip.
+    /// Clips the subtree to a rounded rectangle, one that stands still or one whose corners follow a
+    /// [`CornerTrack`]; `Clip::None` is accepted and lowered as no clip.
     #[inline]
     #[must_use]
-    pub fn new(clip_rrect: RRect, clip_behavior: Clip) -> Self {
+    pub fn new(shape: impl Into<LayerClip<RRect>>, clip_behavior: Clip) -> Self {
         Self {
-            clip_rrect,
+            shape: shape.into(),
             clip_behavior,
         }
     }
@@ -68,11 +72,25 @@ impl ClipRRectLayer {
         Self::new(clip_rrect, Clip::HardEdge)
     }
 
-    /// The clip shape.
+    /// The clip shape, for one that moves the shape it comes to rest at.
     #[inline]
     #[must_use]
-    pub fn clip_rrect(&self) -> &RRect {
-        &self.clip_rrect
+    pub fn clip_rrect(&self) -> RRect {
+        self.shape.at_rest()
+    }
+
+    /// The clip shape at `at`: what the raster side draws at that tick.
+    #[inline]
+    #[must_use]
+    pub fn clip_rrect_at(&self, at: TrackTime) -> RRect {
+        self.shape.at(at)
+    }
+
+    /// The track the corners follow, `None` for a shape that does not move.
+    #[inline]
+    #[must_use]
+    pub const fn track(&self) -> Option<&CornerTrack> {
+        self.shape.track()
     }
 
     /// How the edge is rasterised; `Clip::None` means no clip.
@@ -82,11 +100,11 @@ impl ClipRRectLayer {
         self.clip_behavior
     }
 
-    /// The clip shape's bounding box.
+    /// The clip shape's bounding box, which holds it at every time.
     #[inline]
     #[must_use]
     pub fn bounds(&self) -> Rect<f64> {
-        self.clip_rrect.bounding_rect()
+        self.shape.bounds()
     }
 
     /// Whether the layer clips at all (`clip_behavior != Clip::None`).

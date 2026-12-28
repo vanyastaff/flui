@@ -352,7 +352,7 @@ impl TapRegionCell for RegionCell {
         if callbacks.event.is_none() && on_tap.is_none() {
             return;
         }
-        self.writer.write(|ctx| {
+        self.writer.write_for_press(event.press, |ctx| {
             if let Some(on_event) = &callbacks.event {
                 on_event(ctx, event, side);
             }

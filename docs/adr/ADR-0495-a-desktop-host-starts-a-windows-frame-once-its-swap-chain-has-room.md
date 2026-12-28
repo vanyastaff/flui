@@ -184,7 +184,7 @@ presents before may have left it, and no signal the loop waits on would say so.
 - `owner::windows::room::tests`, `a_chain_set_to_hold_fewer_presents_gives_no_more_room_than_that`
   among them, `owner::counted_room::tests` and `owner::frame_hold::tests`: the count, the grace and the wake
   deadline.
-- `flui-engine`'s `gpu_context::tests::each_swap_chain_is_told_of_before_its_first_present`.
+- `flui-engine`'s `gpu_context::tests::swap_chains::each_swap_chain_is_told_of_before_its_first_present`.
 - Owed on devices: a DX12 window on Windows (alone, two animating, in a resize, minimized) and an X11
   window on Mesa and on NVIDIA; their rows are in
   [`platform-parity.toml`](../../crates/flui-native/platform-parity.toml).

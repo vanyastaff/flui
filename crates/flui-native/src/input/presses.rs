@@ -25,11 +25,20 @@ enum Told {
     All,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct PressedKey {
+    /// The host's own number of it.
+    code: u32,
+    /// The key went up or down again, or the focus left it: what comes of it next is of no such press.
+    ended: bool,
+    told: Told,
+}
+
 #[derive(Debug)]
 struct Kept<N> {
     press: PressId,
-    /// The key pressed, by the host's own number of it; `None` for a press of a pointer.
-    key: Option<(u32, Told)>,
+    /// The key pressed; `None` for a press of a pointer.
+    key: Option<PressedKey>,
     named: N,
 }
 
@@ -49,7 +58,7 @@ impl<N> Default for Presses<N> {
 
 impl<N> Kept<N> {
     fn is_of(&self, key: u32) -> bool {
-        self.key.is_some_and(|(held, _)| held == key)
+        self.key.is_some_and(|held| held.code == key)
     }
 }
 
@@ -77,28 +86,54 @@ impl<N: Copy> Presses<N> {
         by: impl Fn(&N) -> bool,
         minted: impl FnOnce() -> Option<PressId>,
     ) -> KeyEvent {
+        let of_it = |kept: &Kept<N>| kept.is_of(key) && by(&kept.named);
         if event.state == KeyState::Down(KeyPress::First) {
             let Some(press) = minted() else {
                 // What follows is of no press before it either.
-                self.kept
-                    .retain(|kept| !(kept.is_of(key) && by(&kept.named)));
+                self.kept.retain(|kept| !of_it(kept));
                 return event;
             };
+            for kept in self.kept.iter_mut().filter(|kept| of_it(kept)) {
+                if let Some(held) = &mut kept.key {
+                    held.ended = true;
+                }
+            }
             self.keep(Kept {
                 press,
-                key: Some((key, Told::Nothing)),
+                key: Some(PressedKey {
+                    code: key,
+                    ended: false,
+                    told: Told::Nothing,
+                }),
                 named,
             });
             return event.with_press(press);
         }
         let mut newest = self.kept.iter_mut().rev();
-        let Some(kept) = newest.find(|kept| kept.is_of(key) && by(&kept.named)) else {
+        let Some(Kept {
+            press,
+            key: Some(held),
+            named: known,
+        }) = newest.find(|kept| of_it(kept) && kept.key.is_some_and(|held| !held.ended))
+        else {
+            // A key that went down in another window, or that ended here already.
             return event;
         };
         if event.state == KeyState::Up {
-            kept.named = named;
+            held.ended = true;
+            *known = named;
         }
-        event.with_press(kept.press)
+        event.with_press(*press)
+    }
+
+    /// The focus leaves the keys `by` chooses. What comes of them next, let go here or elsewhere, is of
+    /// no press the window hears of any more.
+    pub fn keyboard_left(&mut self, by: impl Fn(&N) -> bool) {
+        for kept in self.kept.iter_mut().filter(|kept| by(&kept.named)) {
+            if let Some(held) = &mut kept.key {
+                held.ended = true;
+            }
+        }
     }
 
     /// The window is told `event`, a key no input method kept.
@@ -109,7 +144,7 @@ impl<N: Copy> Presses<N> {
     pub fn told(&mut self, event: &KeyEvent) {
         let mut kept = self.kept.iter_mut();
         if let Some(Kept {
-            key: Some((_, told)),
+            key: Some(PressedKey { told, .. }),
             ..
         }) = kept.find(|kept| Some(kept.press) == event.press())
         {
@@ -139,7 +174,7 @@ impl<N: Copy> Presses<N> {
         match newest.find(|kept| kept.is_of(key) || (down && kept.key.is_none())) {
             Some(Kept {
                 press,
-                key: Some((_, told)),
+                key: Some(PressedKey { told, .. }),
                 ..
             }) if *told == from => {
                 *told = to;
@@ -245,6 +280,29 @@ mod tests {
         change(&mut presses, &mint, KeyState::Up, 2);
         presses.name([&button(mint.next().expect("fresh mint"))], 3);
         assert_eq!(presses.given_back(38, key(DOWN)).press(), None);
+    }
+
+    /// A key let go in this window that went down in another one, a press of it here having ended.
+    /// Red-check: look for the newest press of the key, ended or not.
+    #[test]
+    fn a_release_of_a_key_pressed_elsewhere_is_of_no_press() {
+        let (mint, mut presses) = (IdMint::new(), Presses::default());
+        let down = presses.of_key(38, key(DOWN), 1, |_| true, || mint.next().ok());
+        let press = down.press().expect("minted");
+        // A key-down whose release never came ends as the key goes down again.
+        change(&mut presses, &mint, DOWN, 2);
+        change(&mut presses, &mint, KeyState::Up, 3);
+        for state in [KeyState::Up, KeyState::Down(KeyPress::AutoRepeat)] {
+            let stray = presses.of_key(38, key(state), 4, |_| true, || None);
+            assert_eq!(stray.press(), None, "{state:?}");
+        }
+        assert_eq!(presses.named(press), Some(1), "as it was reported");
+
+        let down = presses.of_key(38, key(DOWN), 5, |_| true, || mint.next().ok());
+        presses.keyboard_left(|_| true);
+        let up = presses.of_key(38, key(KeyState::Up), 6, |_| true, || None);
+        assert_eq!(up.press(), None, "the focus left the key");
+        assert_eq!(presses.named(down.press().expect("minted")), Some(5));
     }
 
     /// Red-check: keep keys and buttons in one count.
