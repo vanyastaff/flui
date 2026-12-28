@@ -78,6 +78,8 @@ flui-foundation = { workspace = true }
 # `#[derive(RenderConfig)]`, re-exported beside its trait.
 flui-macros = { workspace = true }
 flui-layer = { workspace = true }
+# The animation a `layout::Tracked` field reads.
+flui-animation = { workspace = true }
 flui-semantics = { workspace = true }
 # `decode_semantics_action` takes the adapter's `ActionRequest` as it arrives.
 accesskit = { workspace = true }
@@ -154,10 +156,6 @@ static_assertions.workspace = true
 # Vec oracle + structural invariants. Test-only; no production dependency.
 # The workspace-pinned proptest, as flui-painting uses.
 proptest = { workspace = true }
-# Animation -> render-pipeline integration scenarios (tests only; no
-# production dependency here). flui-scheduler moved to
-# `[dependencies]` above — `ScrollPosition` names it in production now.
-flui-animation = { workspace = true }
 # Self dev-dependency that turns the off-by-default `testing` feature on
 # for this crate's own integration tests (`tests/*.rs`), benches, and
 # examples. Unit tests reach the harness via `cfg(test)`; the separate

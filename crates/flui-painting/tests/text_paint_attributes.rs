@@ -457,15 +457,8 @@ pub(crate) fn synthetic_bold_advances_each_cluster_by_its_growth() {
         )
         .width()
     };
-    let grown = |embolden_weight: u16| {
-        f64::from(
-            Synthesis {
-                embolden_weight,
-                skew_degrees: 0,
-            }
-            .embolden_width(size),
-        )
-    };
+    let grown =
+        |embolden_weight: u16| f64::from(Synthesis::new(embolden_weight, 0).embolden_width(size));
     // "Hamburg" is seven clusters: one span, then two spans of one run with
     // their own spacing.
     for (weight, added) in [

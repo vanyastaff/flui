@@ -316,6 +316,17 @@ impl RenderingBinding {
         self.contained_walk(|owner| owner.hit_test(position, query, result))
     }
 
+    /// Hit tests what the window shows at `position` of its content, the pages of its popups over
+    /// its tree and past its edge ([`PipelineOwner::hit_test_with_popups`]): where a drag is told of.
+    pub(crate) fn hit_test_with_popups(
+        &self,
+        result: &mut HitTestResult,
+        position: Offset,
+        query: flui_rendering::pipeline::HitQuery,
+    ) -> ViewHitTest {
+        self.contained_walk(|owner| owner.hit_test_with_popups(position, query, result))
+    }
+
     /// [`hit_test`](Self::hit_test) of the subtree under `root`, at
     /// `position` in `root`'s own local coordinates
     /// ([`PipelineOwner::hit_test_from`]): the tree an embedded surface shows

@@ -658,6 +658,7 @@ impl UiRuntime {
                     != FrameCommitState::Committed
                     || !presentation.held_pointer_input().borrow().is_empty();
                 if should_hold_pointer {
+                    presentation.hold_input(!self.holds_input(presentation));
                     let pointer_id =
                         flui_interaction::events::PointerEventExt::pointer_id(&pointer_event);
                     let has_active_contact_sequence =
@@ -696,6 +697,7 @@ impl UiRuntime {
                     != FrameCommitState::Committed
                     || !presentation.held_pointer_input().borrow().is_empty();
                 if should_hold_pointer {
+                    presentation.hold_input(!self.holds_input(presentation));
                     // Without a committed tree the events wait one by one,
                     // each with its own row: what is held is replayed in
                     // order once the tree commits.
@@ -748,6 +750,8 @@ impl UiRuntime {
                 let clock = presentation.clock();
                 clock.stamp_input_epoch(clock.now());
                 let mut handled = false;
+                let graph = (presentation.widgets())
+                    .with_build_owner(flui_view::__runtime::BuildOwner::writer_source);
                 let dispatch = Self::dispatch_after_pending_motion(presentation, || {
                     // Escape cancels the drags of this window before focus
                     // sees it, as an OS drag loop does, unless an input
@@ -755,10 +759,13 @@ impl UiRuntime {
                     handled = is_escape_press(&keyboard_event)
                         && self.drag.cancel_on_escape(presentation.id());
                     if !handled {
-                        handled = presentation
-                            .focus_manager()
-                            .dispatch_key_event(&keyboard_event)
-                            .is_handled();
+                        // A menu a key opens takes the pointer by that press (ADR-0536 §8).
+                        let press = keyboard_event.press();
+                        handled = flui_view::__runtime::answer_press(&graph, press, || {
+                            (presentation.focus_manager())
+                                .dispatch_key_event(&keyboard_event)
+                                .is_handled()
+                        });
                     }
                     if !handled && is_unmodified_back_press(&keyboard_event) {
                         handled = presentation.url_owner.pop_back();
@@ -768,9 +775,6 @@ impl UiRuntime {
                     // A handler that panicked had taken the key.
                     let taken = handled || dispatch.is_held();
                     // The log's subscriber hears it too, with no borrow of the owner held.
-                    let widgets = presentation.widgets();
-                    let graph =
-                        widgets.with_build_owner(flui_view::__runtime::BuildOwner::writer_source);
                     flui_view::__runtime::trail_key(&graph, taken);
                 }
                 self.finish_addressed_input_dispatch(presentation, dispatch);
@@ -783,12 +787,14 @@ impl UiRuntime {
                 let drag_drop_kind = drag_drop_kind(&drag_drop_event);
                 let committed = presentation.frame_commit_state() == FrameCommitState::Committed;
                 // The tree a hit test would read is not on screen: an enter or a move waits for
-                // the commit of the frame that shows it, as pointer input does, while a drop and
+                // that tree's commit, as pointer input does, while a drop and
                 // a leave the OS already acted on are delivered now (ADR-0211 §16, ADR-0305 §4).
                 let drag_drop_event = if committed {
                     drag_drop_event
                 } else {
+                    let first = !self.holds_input(presentation);
                     let Some(now) = self.drag.hold(presentation.id(), drag_drop_event) else {
+                        presentation.hold_input(first);
                         tracing::trace!(
                             drag_drop_kind,
                             "drag-and-drop input held for the frame that shows the tree"
@@ -861,7 +867,10 @@ impl UiRuntime {
         let mut result = presentation.gestures().hit_paths().path();
         // An OS drag event names no time: the tracks are read at the tick of now.
         let query = presentation.pointer_hit_query(kind, None);
-        match presentation.hit_test_surface(InputSurface::Window, &mut result, position, query) {
+        let shown = presentation
+            .renderer()
+            .hit_test_with_popups(&mut result, position, query);
+        match shown {
             ViewHitTest::Answered { panic } => {
                 if let Some(payload) = panic {
                     hit_panic.absorb(FirstPanic::from(payload));
@@ -872,13 +881,15 @@ impl UiRuntime {
         }
     }
 
-    /// Move the OS drag hovers `presentation` held for a commit, by the rule that held them:
-    /// only while the presentation is `Committed` (ADR-0211 §16). Requests a frame once
-    /// something was delivered, since a receiver may restyle.
+    /// Whether `presentation` holds input for a commit: pointer events, or the hover of an OS drag.
+    pub(super) fn holds_input(&self, presentation: &PresentationState) -> bool {
+        !presentation.held_pointer_input().borrow().is_empty()
+            || self.drag.held_count(presentation.id()) > 0
+    }
+
+    /// Move the OS drag hovers `presentation` held for a commit it has had (ADR-0211 §16).
+    /// Requests a frame once something was delivered, since a receiver may restyle.
     pub(super) fn release_committed_held_drags(&self, presentation: &PresentationState) {
-        if presentation.frame_commit_state() != FrameCommitState::Committed {
-            return;
-        }
         let has_held = self.drag.held_count(presentation.id()) > 0;
         let has_resting = self.drag.resting_offer_count(presentation.id()) > 0;
         if !has_held && !has_resting {

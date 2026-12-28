@@ -122,10 +122,12 @@ pub struct TapRegionEvent {
     pub buttons: PointerButtons,
     /// Where the contact came from.
     pub origin: TapOrigin,
+    /// The press of the contact, as its host names it; `None` where none did.
+    pub press: Option<flui_foundation::PressId>,
 }
 
 impl TapRegionEvent {
-    /// An event of `phase` for `contact`.
+    /// An event of `phase` for `contact`, of no press.
     #[must_use]
     pub const fn new(
         phase: TapPhase,
@@ -138,6 +140,7 @@ impl TapRegionEvent {
             contact,
             buttons,
             origin,
+            press: None,
         }
     }
 }

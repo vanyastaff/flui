@@ -84,27 +84,13 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = (in.uv - 0.5) * in.rect_size;
-    // A box thinner than a device pixel covers its area, as in
-    // `rect_instanced.wgsl`; a band's box is wide enough for its two sides to
-    // stay apart and keeps its size.
-    let band = in.stroke_width > 0.0;
     let derivatives = screenDerivatives(p);
     let clip_alpha =
         clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_and_flags.x, in.clip_place);
     if (in.clip_and_flags.y & BOX_FLAG_MIDDLE) != 0u {
         return vec4<f32>(in.color.rgb, in.color.a * clip_alpha);
     }
-    let shape = subpixelShape(
-        p,
-        derivatives,
-        in.rect_size * 0.5,
-        roundedBoxArea(in.rect_size * 0.5, in.corner_radii, false),
-        false,
-    );
-    let half = select(shape.grown, in.rect_size * 0.5, band);
-    let dist = sdRoundedBox(p, half, in.corner_radii);
-    let normal = sdRoundedBoxNormal(p, half, in.corner_radii);
-    let coverage = bandCoverage(dist, in.stroke_width, derivatives, normal);
-    let alpha = select(subpixelCoverage(shape, coverage), coverage, band);
+    let alpha =
+        roundedBoxCoverage(p, derivatives, in.rect_size * 0.5, in.corner_radii, in.stroke_width);
     return vec4<f32>(in.color.rgb, in.color.a * alpha * clip_alpha);
 }

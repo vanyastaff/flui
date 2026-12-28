@@ -365,7 +365,7 @@ pub(crate) fn a_shadows_extent_is_carried_by_a_scale_of_the_axes_apart() {
 }
 
 /// A draw an engine route blurs through its paint's mask filter (a
-/// rectangle, an oval, a rounded rectangle and superellipse, a circle, a line,
+/// rectangle, an oval, a rounded rectangle and superellipse, a circle, an arc, a ring, a line,
 /// a set of points, a path) covers three sigma of the blur and a pixel past
 /// its ink, carried by the map: under `scale(4, 0.25)` four times as far across and a quarter as
 /// far down. An image, whose mask filter
@@ -386,7 +386,7 @@ pub(crate) fn a_mask_filters_extent_holds_its_blur() {
     let filter = MaskFilter::blur(BlurStyle::Normal, sigma).expect("a positive sigma");
     let blurred = Paint::fill(Color::RED).with_mask_filter(filter);
     type Draw<'a> = &'a dyn Fn(&mut flui_painting::Canvas, &Paint);
-    let draws: [(&str, Draw<'_>, Rect<f64>); 10] = [
+    let draws: [(&str, Draw<'_>, Rect<f64>); 12] = [
         ("rectangle", &|c, p| c.draw_rect(rect, p), rect),
         ("oval", &|c, p| c.draw_oval(rect, p), rect),
         (
@@ -442,6 +442,18 @@ pub(crate) fn a_mask_filters_extent_holds_its_blur() {
             Rect::from_ltrb(8.0, 18.0, 42.0, 52.0),
         ),
         ("path", &|c, p| c.draw_path(&Path::rectangle(rect), p), rect),
+        ("arc", &|c, p| c.draw_arc(rect, 0.4, 2.0, true, p), rect),
+        (
+            "ring",
+            &|c, p| {
+                c.draw_drrect(
+                    RRect::from_rect_circular(rect, 4.0),
+                    RRect::from_rect_circular(rect.expand(-6.0), 2.0),
+                    p,
+                );
+            },
+            rect,
+        ),
     ];
     for (name, draw, ink) in draws {
         let list = flui_painting::testing::record(|canvas| draw(canvas, &blurred));
@@ -463,6 +475,23 @@ pub(crate) fn a_mask_filters_extent_holds_its_blur() {
         canvas.draw_image(Image::from_rgba8(1, 1, vec![255; 4]), rect, Some(&blurred));
     });
     assert_eq!(sharp.damage_extent(), Some(DamageExtent::Bounded(rect)));
+
+    // A ring's stroke follows the inner contour where that one stands past the outer one, and a
+    // fill never reaches it.
+    let past = rect.translate_offset(flui_foundation::geometry::Offset::new(100.0, 0.0));
+    let ring_of = |paint: &Paint| {
+        flui_painting::testing::record(|canvas| {
+            canvas.draw_drrect(
+                RRect::from_rect_circular(rect, 4.0),
+                RRect::from_rect_circular(past, 4.0),
+                paint,
+            );
+        })
+    };
+    assert_eq!(bounded(&ring_of(&Paint::fill(Color::RED))), rect);
+    let stroked = ring_of(&Paint::stroke(Color::RED, 2.0));
+    assert_eq!(bounded(&stroked), rect.union(&past).expand(4.0));
+    assert_eq!(stroked.bounds(), Some(rect.union(&past).expand(1.0)));
 
     // Stroked points of positive width and mitred polylines combine their
     // stroke reach with the `3 * sigma + 1` of the blur.
@@ -990,7 +1019,7 @@ pub(crate) fn a_box_shadow_extent_is_its_moved_silhouette_and_its_blur() {
             );
         })
     };
-    let inset = BoxShadowSide::Inset { spread: 3.0 };
+    let inset = BoxShadowSide::inset(3.0);
     for (what, side, sigma, covered) in [
         (
             "blurred outside",

@@ -27,11 +27,12 @@ use std::{future::Future, sync::Arc, task::Poll};
 
 use flui_foundation::{
     FrameEpoch, GpuFault,
-    panic::{FirstPanic, contain_os_entry, discard_payload, payload_text},
+    panic::{FirstPanic, contain_os_entry},
     sync::CrossThreadMutex,
 };
 
 use crate::device::frame_errors::CapturedFault;
+use crate::error::log_contained;
 
 /// The three [`wgpu::ErrorFilter`] scopes pushed per pass of a frame.
 pub(crate) const SCOPES_PER_PASS: u8 = 3;
@@ -57,19 +58,9 @@ impl SlotFrameWaker {
     /// Schedule the executor's turn that applies the late fault.
     pub fn wake(&self) {
         let mut caught = FirstPanic::new();
-        let _woken = caught.contain(|| (self.0)());
-        if let Some(payload) = caught.into_payload() {
-            let text = payload_text(&*payload)
-                .unwrap_or("non-text payload")
-                .to_owned();
-            discard_payload(payload);
-            contain_os_entry("wgpu slot frame wake", || {
-                tracing::error!(
-                    target: "flui.gpu",
-                    panic = %text,
-                    "the wake of a late GPU error-scope answer panicked",
-                );
-            });
+        caught.contain(|| (self.0)());
+        if let Some(caught) = caught.into_caught() {
+            log_contained(caught, "the wake of a late GPU error-scope answer panicked");
         }
     }
 }

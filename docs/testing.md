@@ -1218,6 +1218,7 @@ The constitution requires `///` doc comments on every public item and `//!` over
   Linux does not compile), the doctest stays beside a twin that compiles and differs only in the
   refused line, and the step names the file.
 - **Property-based tests** use [`proptest`](https://docs.rs/proptest) for layout algorithms and geometric operations.
+  Each says [where its cases have to get](#where-random-cases-have-to-get).
 - **No mocking frameworks.** Use trait-based test doubles. The headless host is the canonical test surface for platform-dependent code; its type (`HeadlessPlatform`), its window, its doubles (`FakeTextInput`, `FakeAccessibility`) and its `Headless*` controls are named at `flui_native::testing`, which `flui-native`'s `scripted` feature compiles and a crate whose tests drive it turns on in its dev-dependency.
 - **One window double.** A test that needs a window and not a host builds `flui_platform::testing::MockWindow` (the kit does not re-export it): standalone or over a host's window, with builders for what the test sets, recordings for what it reads back, an observer for code it runs at each call, and values it keeps that drop with the window. No test implements `PlatformWindow` itself; a test that needs something the double lacks adds a builder to it.
 
@@ -1468,6 +1469,59 @@ reproduces it: the same seed takes the same steps only while the application sta
 
 `flui drive explore` does the same to the application of a project from the command line, with no test written
 ([Finding what nobody tried](../crates/flui-cli/README.md#finding-what-nobody-tried)).
+
+### The order threads meet in
+
+`flui_foundation::testing::schedules::Schedules` runs a scenario of several threads many times, and
+in each run they meet in another order. The threads take turns: one executes at a time, and before
+each operation of `flui_foundation::sync` (a lock, a condition variable, an atomic, a started or
+joined thread, a `crossing()`) a seeded choice says which goes on. A failure names its seed:
+
+```text
+the threads met in an order that fails (`Schedules::only(22)`): no thread can go on:
+`scenario` waits for a notification, `flui-raster` ended
+```
+
+`Schedules::only(22)` in place of `Schedules::new(400)` runs that order again.
+
+- No time passes in a run. A wait with a timeout ends by its notification alone, so a lost wake-up
+  that the timeout hides in the application fails here. A deadline of zero is over at once, which is
+  how a scenario gives up on a thread at an arbitrary moment.
+- A thread that blocks on something else (a channel's `recv`, a sleep) stops the run, which fails
+  after a minute. A channel's `try_send` and `try_recv` are fine beside a `crossing()`.
+- A panic of a started thread fails the run, unless the scenario joins the thread and so has it in
+  hand.
+- It samples the orders and proves nothing about the others, and it does not see an atomic whose
+  `Ordering` is too weak. `Explored::orders` says how many orders differed: assert it, since a
+  scenario whose threads never meet passes too.
+- Break the rule the test holds and see it fail before you trust it: a scenario that never reaches
+  the state in question passes as well. Then run it once with some ten thousand orders.
+
+The raster executor against its owner is explored in `crates/flui-engine/tests/raster_schedules.rs`.
+
+### Where random cases have to get
+
+A property holds of every case that never gets near the state in question, so a test over random or
+explored cases can pass and check nothing. `flui_foundation::testing::goals::Goals` holds the states
+the cases have to come to, and fails the test at its end for each one they missed:
+
+```text
+the cases of the test at crates/flui-view/tests/persist.rs:545:17 passed without what they are for:
+- a document loaded: 0 of 1
+- the codec panicked: 0 of 1
+```
+
+- Give a goal to each outcome the assertions tell apart: each arm of a `match` on a result, each side
+  of an "accepted or refused", each order of two threads the scenario is about.
+- Mark it by what the case shows (a status, a value returned), not by what the generator drew.
+- `proptest!` draws other cases in each run, so a goal met by one case in a hundred fails a run now
+  and then. Ask for `u64::MAX` times once to read the counts, and steer the generator until each goal
+  is met some twenty times in the default run.
+- The `Goals` outlives the cases, so the test is a function of its own with the closure form
+  `proptest!(|(case in cases())| { … })` inside. One order under `Schedules::only` may miss goals the
+  whole sample meets; its own failure is reported first.
+- A missed goal is a generator to steer, or a state that cannot be: then the goal goes, and the
+  assertion that waited for it too.
 
 ### Accessibility
 
@@ -1759,6 +1813,14 @@ from `flui_painting::testing::colrv1_gradient_font` (`text_colrv1`), and a lit P
 shadows and a translucent cube composited by weighted blended order-independent transparency
 at 4x MSAA (`scene3d_pbr_wboit`). A paint claim is an assertion over the draw list or a
 readback oracle first; a golden catches a change of any pixel those leave unread.
+
+The same target holds a sheet for each primitive (`tests/golden/matrix.rs`, `matrix_<primitive>`):
+rectangles of three corner kinds, circles, ovals, arcs, rings, paths, lines with points, meshes,
+images, text and shadows. A row of a sheet is one attribute of the paint. Its sixteen cells are
+the four clips (none, a rectangle, a rounded one, a path) under the four transforms (moved by
+parts of a pixel, stretched, turned, sheared), as Flutter's `CanvasCompareTester` crosses them,
+and each cell has to hold something drawn. A sheet that moves names the primitive whose draw
+changed. A new attribute of `Paint` or a new kind of draw is a row or a sheet there.
 
 An application's test holds a frame the same way. `Tester::settle` or `Tester::freeze_at` gives
 a `Settled`, and `Settled::golden(&goldens, name)` draws that frame's layer tree with the same

@@ -9,12 +9,14 @@
 //! stack, so no Back reaches them, and they leave with the branched run.
 
 use std::borrow::Borrow;
+use std::ops::Range;
 use std::rc::Rc;
 
-use super::level::NestedValue;
+use super::level::{NestedValue, RouteValue};
+use super::restore::ParkedRun;
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterRetiredValues, RouterShared};
-use super::run::{EntryKey, RunKey, RunPath};
+use super::run::{EntryKey, RunKey, RunPath, Shown};
 use crate::support::retirement::RetiredValues;
 
 /// The entries of one branch that its branched run does not show, bottom to
@@ -36,12 +38,22 @@ impl<R> Parked<R> {
             place(run) > place(self.branched)
         })
     }
+
+    /// Whether what `shown` stands for came to be out of sight with this
+    /// branch, and not with one inside it.
+    pub(super) fn keeps(&self, shown: Shown) -> bool {
+        match shown {
+            Shown::Entry(key) => self.entries.iter().any(|entry| entry.key == key),
+            Shown::Shell(run) => self.holds(run),
+            Shown::Blank => false,
+        }
+    }
 }
 
 impl<R: Routable> RouterEntry<R> {
     /// The branch this entry is of in `run`, when that run holds it and is
     /// branched.
-    fn branch_in(&self, run: RunKey) -> Option<usize> {
+    pub(super) fn branch_in(&self, run: RunKey) -> Option<usize> {
         let depth = self.runs.iter().position(|held| *held == run)?;
         let mut value: &dyn NestedValue = &*self.route;
         for _ in 0..depth {
@@ -79,21 +91,9 @@ fn parts_at(value: &dyn NestedValue, other: &dyn NestedValue) -> Option<usize> {
 /// page at `/`, say, which may be a branch of its own.
 pub(super) fn of_one_branch<R: Routable, T: Borrow<R>>(stack: Vec<T>) -> Vec<T> {
     let mut stack = RetiredValues(stack);
-    if !stack
-        .0
-        .iter()
-        .any(|route| is_branched(Borrow::<R>::borrow(route)))
-    {
+    let hidden = hidden_in::<R, T>(&stack.0);
+    if !hidden.contains(&true) {
         return std::mem::take(&mut stack.0);
-    }
-    let mut hidden = vec![false; stack.0.len()];
-    let mut above: Option<&R> = None;
-    for (route, hidden) in stack.0.iter().zip(&mut hidden).rev() {
-        let route: &R = route.borrow();
-        *hidden = above.is_some_and(|above| parts_at(route, above).is_some());
-        if !*hidden {
-            above = Some(route);
-        }
     }
     let mut hidden = hidden.into_iter();
     let (left, kept) = std::mem::take(&mut stack.0)
@@ -103,6 +103,27 @@ pub(super) fn of_one_branch<R: Routable, T: Borrow<R>>(stack: Vec<T>) -> Vec<T> 
     drop(RetiredValues::<T>(left));
     let mut kept = kept;
     std::mem::take(&mut kept.0)
+}
+
+/// Which entries of `stack` [`of_one_branch`] takes out. Empty when no entry is
+/// of a branched variant.
+fn hidden_in<R: Routable, T: Borrow<R>>(stack: &[T]) -> Vec<bool> {
+    if !stack
+        .iter()
+        .any(|route| is_branched(Borrow::<R>::borrow(route)))
+    {
+        return Vec::new();
+    }
+    let mut hidden = vec![false; stack.len()];
+    let mut above: Option<&R> = None;
+    for (route, hidden) in stack.iter().zip(&mut hidden).rev() {
+        let route: &R = route.borrow();
+        *hidden = above.is_some_and(|above| parts_at(route, above).is_some());
+        if !*hidden {
+            above = Some(route);
+        }
+    }
+    hidden
 }
 
 /// How many of the runs of `near` an entry for `route` is of the same variants
@@ -447,8 +468,117 @@ impl<R: Routable> RouterShared<R> {
 }
 
 /// The branch `route` is of at `level`. Runs no user code.
-fn branch_of<R: Routable>(route: &R, level: usize) -> Option<usize> {
+pub(super) fn branch_of<R: Routable>(route: &R, level: usize) -> Option<usize> {
     std::iter::successors(Some(route as &dyn NestedValue), |value| value.child())
         .nth(level)?
         .branch()
+}
+
+/// Whether `route` and `other`, placed one on the other, are in one run at each
+/// of the first `depth` levels. Prints the prefixes that have parameters.
+pub(super) fn in_one_run<R: Routable>(route: &R, other: &R, depth: usize) -> bool {
+    let mut values: Option<(&dyn NestedValue, &dyn NestedValue)> = Some((route, other));
+    (0..depth).all(|_| {
+        let Some((value, other)) = values.filter(|(value, other)| value.continues(*other)) else {
+            return false;
+        };
+        values = value.child().zip(other.child());
+        true
+    })
+}
+
+/// Where in `routes`, bottom to top, the run of a branched variant at `depth`
+/// is whose bottom entry is the one `at`, as a Router that opens on them
+/// places it: without the entries [`of_one_branch`] takes out, which the
+/// answer may span. `None` when none starts there.
+pub(super) fn branched_run<R: Routable>(
+    routes: &[R],
+    at: usize,
+    depth: usize,
+) -> Option<Range<usize>> {
+    let bottom = routes.get(at)?;
+    branch_of(bottom, depth.checked_sub(1)?)?;
+    let hidden = hidden_in::<R, R>(routes);
+    let shown = |places: Range<usize>| places.filter(|place| !hidden[*place]);
+    let in_run = |place: &usize| in_one_run(&routes[*place], bottom, depth);
+    let starts = !hidden[at] && !shown(0..at).next_back().is_some_and(|below| in_run(&below));
+    starts.then(|| {
+        let above = shown(at + 1..routes.len()).take_while(in_run);
+        at..above.last().unwrap_or(at) + 1
+    })
+}
+
+/// A parked branch as a handle at any level reads it: see
+/// [`ParkedRun`].
+pub(super) struct ParkedRoutes {
+    pub(super) at: usize,
+    pub(super) depth: usize,
+    pub(super) routes: RetiredValues<RouteValue>,
+    pub(super) inside: Vec<Self>,
+}
+
+impl ParkedRoutes {
+    /// What of `parked` is parked in the runs of `parent` below its first
+    /// `above`, each with what is parked inside it. Runs no user code.
+    fn inside<R: Routable>(
+        parked: &[Parked<R>],
+        parent: &[RouterEntry<R>],
+        above: usize,
+    ) -> Vec<Self> {
+        let place = |run: &Parked<R>| {
+            let in_run =
+                |entry: &RouterEntry<R>| entry.runs.iter().position(|held| *held == run.branched);
+            let places = parent.iter().map(in_run).enumerate();
+            let (at, level) = { places }.find_map(|(at, level)| Some((at, level?)))?;
+            let depth = level + 1;
+            (depth > above).then(|| Self {
+                at,
+                depth,
+                routes: RetiredValues(
+                    run.entries
+                        .iter()
+                        .map(|entry| Rc::clone(&entry.route) as RouteValue)
+                        .collect(),
+                ),
+                inside: Self::inside(parked, &run.entries, depth),
+            })
+        };
+        parked.iter().filter_map(place).collect()
+    }
+
+    /// `runs` as a level `above` levels down the Router's type, whose value in a
+    /// route `value` copies, names them.
+    pub(super) fn read<C: Routable>(
+        runs: Vec<Self>,
+        above: usize,
+        value: &dyn Fn(&RouteValue) -> C,
+    ) -> Vec<ParkedRun<C>> {
+        let read = |run: Self| {
+            let mut entries = RetiredValues(Vec::with_capacity(run.routes.0.len()));
+            for route in &run.routes.0 {
+                entries.0.push(value(route));
+            }
+            ParkedRun::new(run.at, run.depth - above, std::mem::take(&mut entries.0))
+                .holding(Self::read(run.inside, above, value))
+        };
+        runs.into_iter().map(read).collect()
+    }
+}
+
+impl<R: Routable> RouterShared<R> {
+    /// What is parked in the runs of the stack, or in those inside `run`, whose
+    /// depth is the second answer: 0 for the stack.
+    pub(super) fn parked_routes(&self, run: Option<RunKey>) -> (Vec<ParkedRoutes>, usize) {
+        let parent = match run {
+            Some(run) => RouterRetiredValues(self.entries_in(run)),
+            None => self.entries(),
+        };
+        let above = run.and_then(|run| {
+            let runs = &parent.0.first()?.runs;
+            Some(runs.iter().position(|held| *held == run)? + 1)
+        });
+        let above = above.unwrap_or(0);
+        let parked = ParkedRoutes::inside(&self.parked.borrow(), &parent.0, above);
+        (parked, above)
+    }
 }

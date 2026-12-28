@@ -337,7 +337,7 @@ different kinds of gap, not one undifferentiated "not yet":
   to turn it off — adding the setter is one field plus one call-site change,
   not a structural gap.
 
-A `BoxDecoration` border's widths are folded into the padding
+What of a `BoxDecoration` border lies inside the box is folded into the padding
 (`_paddingIncludingDecoration`): `RenderContainer` resolves the border at the ratio its layout
 context answers (`Border::resolve`, ADR-0425 §5) and adds `ResolvedBorder::insets` to its
 padding in layout, dry layout, its dry baseline and its intrinsics, so the child meets the inner
@@ -802,8 +802,8 @@ the spring path of the motions that run as animations,
 `an_active_size_run_migrates_between_registries` the owner staying with the
 state.
 
-`AnimatedSlide`, `AnimatedScale`, `AnimatedRotation`, `AnimatedOpacity`, `AnimatedBlur` and
-`AnimatedBackdropBlur` own a
+`AnimatedSlide`, `AnimatedScale`, `AnimatedRotation`, `AnimatedOpacity`, `AnimatedBlur`,
+`AnimatedBackdropBlur` and `AnimatedClip` own a
 `TrackedMotion` (`src/animated/tracked_motion.rs`). Under a spring, a cubic curve or a linear one it holds the
 animation at the new target and states the whole run from the value shown, its velocity kept, as a
 motion track (ADR-0439 §2): the raster side draws the track and the hit test reads it at the event's
@@ -2142,6 +2142,40 @@ before the focused one would move the focused node to another element. **Tests:*
 `a_press_spanning_a_rebuild_opens_the_link_it_began_on`,
 `unmounting_a_linked_paragraph_releases_its_links`.
 
+### What a selection area shows of a text, and what its selection covers of it, are derived
+
+A `SelectionArea` holds one selection, two ends that name a text and a byte, and the texts beneath
+it, a text inside a widget of another text among them (ADR-0452 §6). All else is derived from those
+and from the render tree, by one module for each question:
+
+- **What is shown, and where** (`text/selection_area/shown.rs`). The area's content shows a text
+  where no render object above it, up to that content and with it, leaves its subtree out of
+  semantics or has a paint that panicked, and each shows the
+  child the text is in (`PipelineOwner::presents_to_semantics`), and a text whose words are silenced
+  is not shown (`RenderParagraph::is_document_text`), so a widget that an ellipsis hides
+  takes its texts with it under a `RichText` as under a `Text`, with semantics on or off. While
+  semantics is on the last publication answers, whose walk asks each render object the same and
+  leaves out more: what the last layout did not place, what a clip leaves nothing of and what a
+  later sibling blocks. The place of a text is its lines within the clip of each paragraph around it.
+- **The order** (`order.rs`). The texts of the area's own stand in reading order, and each nested one
+  after its host at the byte of its placeholder. A nested text that is not shown keeps its place, so
+  an end of the selection in it is a place of its host, and is in no copy, under no pointer and
+  stepped into by no key: the texts in its own widgets stand, for the keys and the copy, in the
+  placeholder of the nearest text around it that is shown. A text of the area's own that is not shown
+  has no place, and while it holds
+  an end each text keeps the part it has.
+- **The covered part of a text** (`covered_part.rs`), which its paragraph highlights. The entry of a
+  text keeps what bounds the part, not bytes alone: the text's own edge, the byte an end stands at,
+  or the place beside the nested text that holds the end. The bytes are derived again in the build
+  that rewords the text or moves the nested one, before the paragraph reads them. After a frame
+  that let a text in, moved one or reworded one with widgets, the parts are given anew from the
+  order of that frame.
+
+A change that is one of these adds its case to the module that owns the question. A test for "is it
+hidden" in the pointer, the copy or a key, or a byte range kept beside the part, is a second owner.
+
+**Tests:** `selection_area_nested.rs`, `selection_area_input.rs` and `selection_area.rs`.
+
 ## Forms
 
 ### A form field validates at the event, not in `build`
@@ -3016,12 +3050,13 @@ This private seam is necessary because the renderer discards the future returned
 when starting the snap; the public mounted case separately proves the gesture and
 unmount entry points.
 
-### Sliver fade owns a stable animation proxy
+### A fade hands its animation to the render object
 
-`SliverFadeTransition` connects `RenderSliverAnimatedOpacity` to a sliver view.
-Its existing `ProxySlot` retargets source identity without replacing the render
-object or its listener. The caller owns the animation run; render subscriptions
-end at detach or owner release. Opacity changes leave scroll geometry unchanged.
+`FadeTransition` and `SliverFadeTransition` are views of `RenderAnimatedOpacity`, in a box tree and in a
+sliver tree, with no state between: the render object holds the animation in a `Tracked` field
+(ADR-0521 §6), and an update that brings another listens to that one in its place. The caller owns the
+animation run; the subscription ends at detach or owner release. Opacity changes leave scroll geometry
+unchanged.
 `sliver_fade_keeps_geometry_and_retargets_paint_and_semantics` observes submitted
 layer alpha, zero-opacity semantics, retained identity, replacement, stale source
 silence and source retirement after unmount through a real viewport.
@@ -3674,6 +3709,9 @@ queued command is drained.
 whose page sits in a `FocusScope`. Only the current route's scope admits focus: on a top
 change the navigator enables the new top, activates it, then disables every other modal
 route's scope, so a key never reaches the page a push covers or the page a pop is removing.
+Tab goes on from the last control of a `PageRoute` to what is around its navigator
+(`TraversalEdgeBehavior::ParentScope`), so a shell's tab bar is reached from its page; a
+`PopupRoute` keeps it inside (`ClosedLoop`).
 A navigator's first route takes no focus (the first Tab enters it). A route's first entry
 is a provisional focus, which an `autofocus` control in its page replaces until the user
 moves the focus; returning to a route restores the focus it had and that is final, so a
@@ -3707,10 +3745,11 @@ page gives the focus back to the element that opened it
 
 ### The `Router` is derived from the route type, and reached from the build context
 
-**Choice:** `Router<R>` (`src/router/`, ADR-0330) needs only `R: Routable`
-(`to_path`, `from_path`, a provided `back_stack`, and the hidden `__from_ref`, a
-location read in place for a parent's `#[nest]`, and `__nest_site`, which the derive
-writes and a hand-written impl leaves at their defaults) and keeps its stack
+**Choice:** `Router<R>` (`src/router/`, ADR-0330, ADR-0548) needs only `R: Routable`
+(`to_path`, `from_path`, a provided `back_stack`, and the hidden `__from_ref`,
+`__nest_site`, `__is_root_route`, `__same_page`, `__back_stack_canonical` and
+`__is_catch_all`, which the derive writes and a hand-written impl leaves at
+their defaults) and keeps its stack
 of `R` itself; the parser and delegate are the route type. The page per value
 in no run (below) is a `PageRoute<()>` named with the value's path, on a
 `Navigator` the router builds, so transitions, heroes and `PopScope` are
@@ -3757,6 +3796,21 @@ location nobody took.
 (`tests/url_owner.rs`), through `HeadlessHost::navigate` and
 `HeadlessHost::open_url`.
 
+A mounted `NavigationBlocker<R>` registers with the Router core of the nearest
+`Router<R>` (`src/router/blocker.rs`, `RouterShared::check_blockers`) and leaves
+it in `dispose` or `Drop`. It is asked of every edit but `recheck` while its
+page is current, popups aside,
+and in no hidden subtree, before the guard and before a page is built; an edit it
+blocks answers `RouterError::Blocked` and moves nothing. The predicates and
+`on_blocked` run with nothing borrowed, so the edit reads the stack again after
+them. A pop a navigator makes asks it through `PageStack::blocks_pop_into`, after the
+scopes of the page: a `PopScope` that refuses ends the Back first. A
+`PopScope` speaks for its page and hears its pops; it holds no edit of a
+`RouterHandle`.
+
+**Pinned by:** `a_scope_a_blocker_and_the_guard_refuse_in_that_order` and the
+blocker's cases of `tests/router_nextgen.rs`.
+
 ### A nested route is a run of the one stack, shown by an `Outlet`
 
 **Choice:** the outermost Router owns the only stack (ADR-0443 §2). Each
@@ -3790,10 +3844,31 @@ before it builds a page, so a page that fails to build parks nothing; the commit
 drops what is parked for the branch it shows and for a run that left. An
 entry's `RunRecord` and awaited result stay while it is parked. The runs
 inside a parked run may be branched and have parked runs of their own: those
-are held by the entries of the outer one, and leave with them. Nothing on a
-navigator reads `parked`, so no Back, pop or `can_pop` sees it; a handle of a
+are held by the entries of the outer one, and leave with them. No Back and no
+pop takes a parked entry; a page `Branches` keeps for one answers `can_pop` as it
+will once its branch is shown, and `dismiss` takes its entry out; a handle of a
 parked run reads its entries and refuses edits as `NotCurrent`.
-**Pinned by:** `tests/branches.rs`.
+
+`Branches` takes a branched run as an `Outlet` does (`src/router/registration.rs`)
+with no navigator (`RunPlacement::places_slots`). It mounts a slot for each run
+one level inside, on the stack or parked (`src/router/slots.rs`), and shows that
+of the top entry. A sync compares the slots with those it was last built from
+and asks for a build when they differ. A slot's shell keeps its state for as long
+as its run's `RunRecord` stands: one that route code dropped and an edit then
+kept has a new `RecordId`, and mounts again, since the `Outlet` registered in the
+old record is in none. The navigators of parked runs are mounted here, so a sync
+brings those into step too. No page stands for a slot, so a pop that leaves the
+upper of two shells of one branch is `pop_slot`, and `is_shown_on_top` asks the
+Router whether a page is in a slot out of sight. The `PopScope`s in a slot's shell
+register with a part of the enclosing page (`PopEntryRegistry::part`), which that
+page asks and tells while the slot is shown and `pop_slot` when it leaves alone.
+A sync that shows or hides a slot builds the entries of its pages again, so a
+page reads its `is_current` and `can_pop` anew.
+A slot remembers its focus (`src/interaction/slot_focus.rs`, which `CupertinoTabScaffold`
+uses for its tabs): one that had it as it was hidden takes it back as it is shown, unless
+something outside the slots has it. Its scope, as that of each page, lets Tab go on to
+what is around it.
+**Pinned by:** `tests/branches.rs`, `tests/branches/kept.rs`, `tests/branches/focus.rs`.
 
 The outer navigator places one page per entry in no run and one shell per
 run, built from the run's bottom entry by the Router's page function under a
@@ -3985,8 +4060,12 @@ sits below the handle's and popping would not take a Router's last page.
 on an `Outlet`'s navigator, on the Router's outer one, above the shell: the
 barrier covers what the shell draws beside the `Outlet`, and the rules that a
 popup covers the page, goes first and leaves with an edit are those of any
-popup over an outer page. The popup is built there, so what the shell provides
-(a theme, the run's `Router::<C>::of`) does not reach it. Popup and context menus stay on the nearest
+popup over an outer page. The popup is built there, so the run's `Router::<C>::of` does not reach it;
+local `InheritedTheme` overrides active where `PageHandle::of` was called
+(including themes wrapped around the shell page) are captured into
+`CapturedThemes` (`navigator/inherited_theme.rs`) and replayed around the
+popup, while themes mounted above the popup-hosting navigator remain live across
+`CapturedThemes::boundary` (ADR-0548 §4). Popup and context menus stay on the nearest
 navigator, whose overlay they are placed in, as Flutter's `showMenu` does by
 default. While the UI runtime builds, once the route has left its
 navigator, and once its run has left the stack though its shell still runs its
@@ -4078,19 +4157,36 @@ navigator: a bare `Navigator` in a page, which no application builds
 `a_home_navigator_moved_by_the_app_builder_stays_the_back_root` and
 `a_second_back_root_waits_until_the_first_leaves` (`tests/back_root.rs`).
 
-### `go` reconciles by common prefix
+### `go` reconciles by common prefix and updates `__same_page` queries in place
 
 **Choice:** `RouterHandle::go(location)` derives the new stack with
-`Routable::back_stack` — every prefix of the path that parses, the full path
-required — and keeps the longest common prefix with the current stack
-(compared with `PartialEq`). A new stack that is a prefix of the current one
-pops back to it with exit transitions; otherwise the pages above the common
-prefix are removed and the new pages are placed in one flush, the ones
-beneath the new top entering quietly (`RouteLifecycle::Add`) and only the new
-top running its entrance. The pages that stay keep their state; a page above
-the divergence point is rebuilt. When the full path does not match, `go` and
-`Router::from_location` report `RouteParseError::NoMatch` and change nothing,
-rather than falling back to a default route.
+`Routable::back_stack` (canonicalizing `#[redirect]` targets, skipping
+`:..catchall` prefixes, truncating at `root`, and deduplicating `__same_page`
+prefixes, ADR-0548 §1) and keeps the longest common prefix with the current
+stack (compared with `PartialEq`). Above that prefix, kept entries that match
+their target counterpart by `Routable::__same_page` (differing only in
+`#[query]` fields, verified by `EntryKey`) update their route value and bump
+their `revision` in place, rebuilding the outer navigator and every enclosing
+shell `Outlet` navigator without remounting or running transitions (ADR-0548
+§2); when entries are also added or removed, those updated `(route, revision)`
+entries commit atomically with the switch after `prepare` and `require_current`
+succeed. A new stack that is a prefix of the current one pops back to it with
+exit transitions; otherwise the pages above the kept prefix are removed and the
+new pages are placed in one flush, the ones beneath the new top entering
+quietly (`RouteLifecycle::Add`) and only the new top running its entrance. When
+the full path does not match, `go` and `Router::from_location` report
+`RouteParseError::NoMatch` and change nothing, rather than falling back to a
+default route.
+
+`NavigationBlocker<R>` (`router/blocker.rs`, ADR-0548 §3) complements
+`Router::guard` and `PopScope` at the mounted-widget level: any number of
+blockers may register on `RouterShared` (directly or through a `NestLevel`),
+evaluating `BlockedNavigation` predicates for active non-hidden pages across
+`push`, `replace`, `go`, `pop`, `PageHandle` pops/dismissals, System Back, and
+back gestures, and running `on_blocked(&mut EventContext<'_>, &BlockedNavigation<'_>)`
+outside all borrows. `RouterHandle::watch` subscribes build contexts to a
+synchronous `Signal<u64>` tracked against `signal_told`, driving
+`RouteLink::is_active` and `AdaptiveRouterScene`.
 
 **Pinned by:** `router_opens_at_a_location_with_its_back_stack` (the matching
 prefix chain beneath an opened location, across the gap `/note`, and
@@ -4109,11 +4205,29 @@ from its path. The top is the application's own floor value, since it may hold
 what its path does not print; a floor whose path does not parse back to it
 opens alone.
 
+A restored stack brings the parked runs of its branched runs
+(`src/router/restore.rs`). `attach` checks one against its parent, the stack or
+the parked run it is inside, before it is kept: what it names is untrusted
+input. Each route carries its index in the restored sequence through the guard
+(`OpeningRoute`). `admit_parked` (`src/router/opening.rs`) then asks the guard
+about each parked run, before any page is built, since `Branches` builds the
+pages of the branches it hides, and cuts it as `recheck` does. `park_opening`
+holds what is left under the `RunKey` its branched run has now, found by any
+entry of that run still there. A run whose branched run lost every entry is
+dropped, and all of them when the guard redirects the stack.
+
 **Pinned by:** the rows `a_floor_opens_with_the_pages_its_path_derives`,
 `a_floor_its_path_does_not_parse_back_to_opens_alone` and
 `an_empty_restore_changes_nothing` (`tests/router.rs`), and
 `a_cold_url_replaces_a_restored_stack` (`tests/url_owner.rs`), of
-`router_and_widgets_app`.
+`router_and_widgets_app`. Parked runs: `parked_runs_restore`,
+`parked_runs_inside_a_parked_run_restore`,
+`a_restored_parked_run_is_refused_by_kind`,
+`a_parked_run_fits_the_runs_the_router_opens_on`,
+`a_restored_parked_run_is_cut_before_a_page_of_it_is_built`,
+`a_restored_parked_run_is_guarded_as_it_comes_back` and
+`a_restored_parked_run_leaves_with_its_branched_run`
+(`tests/branches/restored.rs`).
 
 ### A Router's guard decides an edit before it moves the stack
 
@@ -4598,6 +4712,21 @@ styles after `Text` merges them, and fixed spans not at all. The paragraph's
 intrinsics measure the same resolved sizes as its layout.
 `the_system_text_scale_grows_each_span_once` pins this under the runtime's root
 policy, with no provider of the test's own.
+
+A `Text` or a `RichText` holds a span tree and the widgets of its measured placeholders as one
+`InlineContent`, which only an `InlineContentBuilder` fills, so no caller pairs the two (ADR-0452 §8).
+The widgets are the children of the paragraph's own element: `Text` answers them from
+`RenderViewState::children`. Each reads the ambient sizing itself, so its text is scaled once
+(`text_inside_an_inline_widget_is_scaled_once`). A widget has no equality, so two texts are equal only
+where they hold the same list of widgets, and one whose widgets were built anew is rebuilt
+(`a_text_with_inline_children_is_rebuilt_when_its_children_are_built_anew`).
+
+Under a `SelectionArea` a `Text` puts a scope around each of its widgets that names the text and the
+widget's ordinal, and a `Text` inside registers with it. `ReadingOrder` (`text/selection_area/order.rs`)
+is the one owner of where two positions fall: a nested text stands in its placeholder's character, and
+what is covered, highlighted, copied, and stepped to by a key is read from that order (ADR-0452 §6;
+`tests/selection_area_nested.rs`). A text that a `GlobalKey` moves into an area or out of one gains or
+loses those scopes, so the widgets among its words are built anew.
 
 `Icon` resolves its square and glyph from one logical size. Its default stays
 fixed; `IconThemeData::apply_text_scaling` opts both into the nearest inherited

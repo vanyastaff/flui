@@ -1000,6 +1000,7 @@ where
         Rc::default(),
         RasterFactory::Gpu,
         flui_scheduler::ClockSource::Platform,
+        flui_runtime::ui_runtime::FreeBudget::EVERYTHING,
     )?
     .finish()
 }
@@ -1016,7 +1017,7 @@ pub(crate) struct StartedLoop {
     // lives.
     teardown: LoopTeardown,
     owner_guard: OwnerHostClearGuard,
-    // Last: the watch the teardown started ends once the owner platform is
+    // After it: the watch the teardown started ends once the owner platform is
     // gone too.
     watchdog: Rc<RefCell<Option<Rc<ExitWatchdog>>>>,
     fatal: Rc<RefCell<Option<LaunchError>>>,
@@ -1026,6 +1027,8 @@ pub(crate) struct StartedLoop {
     /// The clock `start_loop` installed, given back once the teardown above ran.
     #[cfg(any(test, feature = "testing"))]
     installed_clock: Option<super::run_clock::InstalledClock>,
+    /// Last: what the teardown above failed with is held until it ran.
+    terminal: super::terminal::TerminalOwner,
 }
 
 impl StartedLoop {
@@ -1048,12 +1051,15 @@ impl StartedLoop {
             fatal,
             result,
             disconnect,
+            terminal,
             ..
         } = self;
         drop(teardown);
         drop(owner_guard);
         drop(watchdog);
-        if let Some(payload) = super::terminal::take_terminal() {
+        let held = super::terminal::take_terminal();
+        drop(terminal);
+        if let Some(payload) = held {
             std::panic::resume_unwind(payload);
         }
         let failure = fatal.borrow_mut().take();
@@ -1075,7 +1081,8 @@ impl StartedLoop {
 /// teardown step that ends to `teardown_log`, on unwind too. Its windows
 /// render with what `renderers` builds, on an executor the owner turns
 /// inline, as in every test and on the headless host (ADR-0305 §10). The run reads time from
-/// `clock`, and its text shapes without the host's fonts.
+/// `clock`, its text shapes without the host's fonts, and each of its runtimes destroys
+/// `free_budget` of what left its trees at a time (ADR-0541 §3).
 #[cfg(any(test, feature = "testing"))]
 pub(crate) fn start_loop<V, F>(
     application: DesktopRun<V, F>,
@@ -1083,13 +1090,18 @@ pub(crate) fn start_loop<V, F>(
     teardown_log: Rc<RefCell<Vec<TeardownStep>>>,
     renderers: RasterFactory,
     clock: flui_scheduler::ClockSource,
+    free_budget: flui_runtime::ui_runtime::FreeBudget,
 ) -> Result<StartedLoop, LaunchError>
 where
     V: View + Clone + 'static,
     F: FnMut(&AppHandle) -> V + 'static,
 {
     let installed_clock = super::run_clock::install(clock);
-    APP_RUNTIME.with(|slot| slot.borrow().leave_out_host_fonts());
+    APP_RUNTIME.with(|slot| {
+        let state = slot.borrow();
+        state.leave_out_host_fonts();
+        state.free_budget.set(free_budget);
+    });
     let started = start_or_forward(
         application,
         || platform().map(|platform| Some((platform, RasterPlacement::Inline))),
@@ -1262,6 +1274,7 @@ where
         disconnect,
         #[cfg(any(test, feature = "testing"))]
         installed_clock: None,
+        terminal: super::terminal::TerminalOwner,
     }))
 }
 

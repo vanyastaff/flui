@@ -181,6 +181,7 @@ impl std::fmt::Debug for Inventory {
             .field("available_count", &self.available.len())
             .field("max_pool_size", &self.max_pool_size)
             .field("idle_memory_bytes", &self.idle_memory_bytes)
+            .field("lent_bytes", &self.lent_bytes)
             .field("now", &self.now)
             .finish_non_exhaustive()
     }
@@ -314,9 +315,9 @@ impl TexturePool {
         handle
     }
 
-    /// Whether [`Self::acquire`] of this size and format would take an idle
-    /// texture rather than create one.
-    pub(crate) fn holds_idle(&self, width: u32, height: u32, format: wgpu::TextureFormat) -> bool {
+    /// How many idle textures of this size and format [`Self::acquire`] would
+    /// take before it creates one.
+    pub(crate) fn idle_count(&self, width: u32, height: u32, format: wgpu::TextureFormat) -> usize {
         let desc = TextureDesc {
             width: width.max(1),
             height: height.max(1),
@@ -326,7 +327,8 @@ impl TexturePool {
             .lock()
             .available
             .iter()
-            .any(|idle| idle.texture.desc == desc)
+            .filter(|idle| idle.texture.desc == desc)
+            .count()
     }
 
     /// Create a GPU texture matching the given descriptor

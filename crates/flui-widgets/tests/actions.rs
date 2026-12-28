@@ -5,6 +5,7 @@
 //! resolution at its own scope, and a lookup with no binding leaves the key
 //! unconsumed.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -131,6 +132,45 @@ pub(crate) fn a_refused_write_in_a_callback_action_is_reported_not_panicked() {
     );
     harness.tick();
     assert_eq!(probe.value(), Ok(0), "other state is intact");
+}
+
+/// An `Actions` over another that is built again alone, with what is under it the same view, answers
+/// with what it binds now.
+///
+/// Red-check: read the enclosing chain in `Actions::provide` with no dependency on it.
+#[test]
+fn an_inner_scope_follows_the_bindings_of_one_above_built_again_alone() {
+    struct Unbound;
+    impl Intent for Unbound {}
+
+    let field = FocusNode::with_debug_label("under-two-scopes");
+    let inner = Actions::new(invoker(1, &field))
+        .action(CallbackAction::new(|_, _: &Unbound| {}))
+        .into_view()
+        .boxed();
+    let answered = Rc::new(Cell::new(0));
+    let by_build = Rc::clone(&answered);
+    let build = Cell::new(0);
+    let signal = Rc::new(Cell::new(None));
+    let caught = Rc::clone(&signal);
+    let probe = SignalProbe::new(move |ProbeSignals { count, .. }| {
+        caught.set(Some(count));
+        build.set(build.get() + 1);
+        let (build, answered) = (build.get(), Rc::clone(&by_build));
+        Actions::new(inner.clone()).action(CallbackAction::new(move |_, _: &AddToCounter| {
+            answered.set(build);
+        }))
+    });
+    let mut harness = mount(probe.view());
+    assert!(press(&harness, &field));
+    assert_eq!(answered.get(), 1);
+
+    let count = signal.get().expect("the probe built");
+    let written = probe.write(|ctx| count.update(ctx, |n| *n += 1));
+    assert_eq!(written, Ok(()));
+    harness.tick();
+    assert!(press(&harness, &field));
+    assert_eq!(answered.get(), 2, "the binding of the last build");
 }
 
 /// A closure that answers that it did not do it leaves its key unconsumed, for the platform; one that says nothing

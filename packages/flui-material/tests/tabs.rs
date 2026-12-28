@@ -24,6 +24,7 @@ use flui_material::{
 use flui_objects::{RenderConstrainedBox, RenderInteractive, RenderParagraph};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role;
+use flui_rendering::layout::Mounted;
 use flui_sdk::animation::{MotionOverride, MotionSpec, SharedCurve, Vsync, curves};
 use flui_sdk::foundation::RenderId;
 use flui_sdk::foundation::TextDirection;
@@ -985,7 +986,7 @@ where
         found.into_iter().map(|geometry| geometry.render).collect()
     };
     (
-        ids(frame.render_all::<RenderInteractive>()),
+        ids(frame.render_all::<Mounted<RenderInteractive>>()),
         ids(frame.render_all::<RenderParagraph>()),
     )
 }
@@ -996,7 +997,9 @@ where
     Headless<S>: Target,
 {
     t.frame()
-        .read_all::<RenderInteractive, bool>(|well| well.semantics().is_some())
+        .read_all::<Mounted<RenderInteractive>, bool>(|well| {
+            well.configuration().semantics().is_some()
+        })
         .into_iter()
         .map(|(_, part)| part)
         .collect()

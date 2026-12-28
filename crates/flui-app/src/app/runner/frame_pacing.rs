@@ -324,6 +324,54 @@ impl BackgroundPace {
     }
 }
 
+/// When the loop next gives the owner a turn to destroy what left the trees
+/// (ADR-0541 §3): one instant, planned as a portion ends, which every loop
+/// reads as its turn deadline however often it asks.
+///
+/// Answering a fresh "now" at each question would never be due for a loop
+/// that reads its clock before it asks (Android, the modal loops of Win32).
+///
+/// Owner-thread state, like [`BackgroundPace`].
+#[derive(Debug, Default)]
+pub(in crate::app) struct FreeingTurn {
+    next: std::cell::Cell<Option<web_time::Instant>>,
+}
+
+/// When the owner frees again after a turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum NextFreeing {
+    /// Nothing waits.
+    Never,
+    /// Values wait: right after this turn, once the input that waits was heard.
+    BehindInput,
+    /// The turn could free nothing, nor see what a runtime in use holds: a
+    /// pace later, so the loop does not spin until it can.
+    Paced,
+}
+
+impl FreeingTurn {
+    /// Plans the turn after one that ended at `now`.
+    ///
+    /// It is later than `now`, since a loop serves no deadline at or before
+    /// its last turn, on a clock that stood still during that turn too.
+    pub(in crate::app) fn plan(&self, now: web_time::Instant, next: NextFreeing) {
+        let wait = match next {
+            NextFreeing::Never => {
+                self.next.set(None);
+                return;
+            }
+            NextFreeing::BehindInput => std::time::Duration::from_nanos(1),
+            NextFreeing::Paced => BACKGROUND_TURN_PACE,
+        };
+        self.next.set(now.checked_add(wait));
+    }
+
+    /// The planned turn, if any value waits for one.
+    pub(in crate::app) fn next(&self) -> Option<web_time::Instant> {
+        self.next.get()
+    }
+}
+
 /// How much of the display period the fallback wake waits after the last
 /// present. Slightly under a full period on purpose: where the frame waits
 /// for room in its swap chain, in the host or in the present, that wait

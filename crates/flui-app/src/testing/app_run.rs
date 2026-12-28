@@ -392,6 +392,9 @@ impl App {
             let now = self.now();
             self.clock.advance(due.saturating_duration_since(now));
             self.run.run_owner_turn_at(self.now());
+            if !self.run.is_running() {
+                return;
+            }
             // One turn serves every deadline not later than it, so one that still is has been
             // served at this instant.
             if self
@@ -627,6 +630,9 @@ fn failure_of(kind: &FrameFailureKind) -> Option<String> {
             message,
             ..
         } => format!("the paint of {render_object} panicked: {message}"),
+        FrameFailureKind::DestructorPanic {
+            destroyed, message, ..
+        } => format!("the destructor of a removed {destroyed} panicked: {message}"),
         FrameFailureKind::SegmentPanic { message, .. }
         | FrameFailureKind::SamplingPanic { message, .. } => format!("a frame panicked: {message}"),
         FrameFailureKind::Pipeline { error } => format!("a frame was refused: {error}"),

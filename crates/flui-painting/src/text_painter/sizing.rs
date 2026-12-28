@@ -276,6 +276,7 @@ pub(super) fn leased(resolved: ResolvedSizes) -> Box<[TextResolvedSize]> {
 /// Conflicting answers cannot describe the same retained native capture.
 #[derive(Debug, thiserror::Error)]
 #[error("conflicting exact text size answers for {request:?}")]
+#[non_exhaustive]
 pub struct TextSizingConflict {
     /// The request whose repeated answer differs.
     pub request: TextSizeRequest,
@@ -683,6 +684,7 @@ impl PartialEq for TextSizing {
 /// An owned frontier whose answers are absent from the retained capture.
 #[derive(Clone, Debug, thiserror::Error)]
 #[error("text preparation awaits {} exact sizing answers", requests.len())]
+#[non_exhaustive]
 pub struct TextPreparationPendingError {
     /// The capture to evaluate after all measurement loans have been released.
     pub policy_source: TextSizingSource,

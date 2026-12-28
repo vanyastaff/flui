@@ -2,7 +2,8 @@
 
 use flui_rendering::RenderUpdateImpact;
 
-use super::render::RenderObjectContext;
+use super::render::{RenderObjectContext, RenderUpdate};
+use super::view::ChildViews;
 use crate::Child;
 use crate::context::{BuildContext, LifecycleContext};
 
@@ -12,7 +13,7 @@ use crate::context::{BuildContext, LifecycleContext};
 /// It is the form for a widget that would otherwise be a [`StatefulView`]
 /// building exactly one [`RenderView`]: the two elements become one. The
 /// view creates the render object, and the state configures it, publishes
-/// values to the subtree and builds the child.
+/// values to the subtree and builds the child or the children.
 ///
 /// The first build runs `init_state` and then creates the render object from
 /// the view and the state, configured in full: no `update_render_object`
@@ -81,7 +82,7 @@ pub trait StatefulRenderView: Clone + 'static + Sized {
 ///    view the element holds then.
 /// 2. At every build: the view's `create_render_object` while the element owns
 ///    no render object, which is its first build, and `update_render_object`
-///    in the others, then `provide` and `child`.
+///    in the others, then `provide` and `children`.
 /// 3. `did_update_view` when the parent gives a new view, and
 ///    `did_change_dependencies` when an inherited value read in a lifecycle
 ///    hook changed; each is followed by a build.
@@ -119,6 +120,19 @@ pub trait RenderViewState<V: StatefulRenderView>: 'static {
         render_object: &mut V::RenderObject,
     ) -> RenderUpdateImpact;
 
+    /// Lends this update to `apply`, which runs it once on the render object. The element updates
+    /// through this method.
+    ///
+    /// A state whose render object is written as its configuration
+    /// ([`Mounted`](flui_rendering::layout::Mounted)) answers it as well: it holds the next
+    /// configuration here, on the stack, and with it what the update replaced. That is dropped once
+    /// `apply` has returned, with the render object back in its tree and the impact applied, as after
+    /// the update of a [`ConfiguredView`](crate::ConfiguredView).
+    #[doc(hidden)]
+    fn lend_update(&self, view: &V, apply: &mut dyn FnMut(&mut RenderUpdate<'_, V::RenderObject>)) {
+        apply(&mut |ctx, render_object| self.update_render_object(view, ctx, render_object));
+    }
+
     /// Publishes values to the subtree, as [`ViewState::provide`] does.
     ///
     /// [`ViewState::provide`]: crate::ViewState::provide
@@ -126,11 +140,23 @@ pub trait RenderViewState<V: StatefulRenderView>: 'static {
         let _ = (view, ctx, values);
     }
 
-    /// Builds the render object's child: a view, an `Option` of one, or a
-    /// [`Child`]. A render object that takes no child leaves this out.
+    /// Builds the render object's only child: a view, an `Option` of one, or a
+    /// [`Child`]. A render object that takes no child leaves this out, and the
+    /// state of one that takes several answers [`children`](Self::children) instead.
     fn child(&self, view: &V, ctx: &dyn BuildContext) -> impl Into<Child> {
         let _ = (view, ctx);
         Child::empty()
+    }
+
+    /// The render object's children, mounted in order: the one [`child`](Self::child) builds,
+    /// unless the state answers this hook, as one whose render object takes several does. The
+    /// element asks this one.
+    ///
+    /// A [`BoxedView`](crate::BoxedView) the view holds is handed over shared, so the reconciler
+    /// mounts or updates the child with that very allocation.
+    fn children(&self, view: &V, ctx: &dyn BuildContext) -> ChildViews {
+        let child: Child = self.child(view, ctx).into();
+        child.into()
     }
 
     /// Called when the element leaves the tree and may return in the same

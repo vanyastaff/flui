@@ -88,6 +88,8 @@ pub(crate) struct SlotRecord {
     /// [`KeptTextures`] owes its device a registry, which each frame would
     /// then make and lend.
     pub(crate) textures: Option<KeptTextures>,
+    /// The slot whose textures this one draws in place of its own ([`SlotTable::texture_owner`]).
+    pub(crate) textures_of: Option<SlotId>,
     /// The slot's timestamp ring (ADR-0459 §1), made by its first timed
     /// frame; `None` while the device offers no timestamp queries.
     pub(crate) timestamps: Option<Box<GpuTimestamps>>,
@@ -116,6 +118,7 @@ impl SlotRecord {
         Self {
             target,
             textures: None,
+            textures_of: None,
             timestamps: None,
             unread_counters: None,
             scene_images: SceneImageCache::default(),
@@ -131,7 +134,7 @@ impl SlotRecord {
     /// entries and its textures' allocations. The images and the slot's frame
     /// waker stay for the next device, and the target is made again by the
     /// rebuild.
-    pub(crate) fn leave_device(&mut self, slot: SlotId) {
+    pub(crate) fn leave_device(&mut self) {
         self.timestamps = None;
         self.unread_counters = None;
         self.scene_images = SceneImageCache::default();
@@ -143,7 +146,7 @@ impl SlotRecord {
             window.forget_memory();
         }
         if let Some(kept) = self.textures.as_mut() {
-            kept.leave_device(Some(slot));
+            kept.leave_device();
         }
     }
 }
@@ -181,6 +184,21 @@ impl SlotTable {
             Some((held, record)) if *held == id => Some(record),
             _ => None,
         }
+    }
+
+    /// The slot that keeps the textures `id` draws: the one it was attached to draw for, or `id`
+    /// itself, as where that one is gone.
+    pub(crate) fn texture_owner(&self, id: SlotId) -> SlotId {
+        self.get(id)
+            .and_then(|record| record.textures_of)
+            .filter(|owner| self.get(*owner).is_some())
+            .unwrap_or(id)
+    }
+
+    /// The textures a draw of `id` reads, once their slot was given any.
+    pub(crate) fn textures_mut(&mut self, id: SlotId) -> Option<&mut KeptTextures> {
+        let owner = self.texture_owner(id);
+        self.get_mut(owner)?.textures.as_mut()
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = (SlotId, &SlotRecord)> {

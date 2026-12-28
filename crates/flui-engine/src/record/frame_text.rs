@@ -247,7 +247,7 @@ impl DrawSegment {
         let own_mixed: SmallVec<[(usize, PixelBox); 2]> = self.mixing_runs().collect();
         for index in 0..self.runs.len() {
             let recorded = &self.runs[index];
-            let (kind, form) = (recorded.kind.clone(), recorded.clip.form());
+            let (kind, form) = (recorded.kind.clone(), recorded.form);
             match &kind {
                 DrawRun::Rect(range) => {
                     // A mask leaves a part of the box that nothing here tells.
@@ -343,7 +343,6 @@ impl DrawSegment {
             // These are blended over the destination.
             DrawRun::Rect(_)
             | DrawRun::EllipticalRect(_)
-            | DrawRun::Circle(_)
             | DrawRun::Arc(_)
             | DrawRun::Shadow(_)
             | DrawRun::ExternalImage(_)

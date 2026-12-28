@@ -27,7 +27,7 @@ use flui_foundation::{ChangeNotifier, CreationSite};
 use flui_interaction::gesture::SequencedBranch;
 use flui_interaction::{
     events::{PointerEvent, PointerEventExt},
-    focus::FocusManager,
+    focus::{FocusManager, FocusNode},
     gesture::{
         GestureArena, GestureRecognizer, GestureSettingsProvider, LongPressGestureRecognizer,
         LongPressMoveUpdateDetails, LongPressStartDetails, TapGestureRecognizer, TapUpDetails,
@@ -44,18 +44,23 @@ use smallvec::SmallVec;
 
 use super::actions::{
     Action, ActionChain, ActionOutcome, Actions, EnclosingActions, Intent, ShowContextMenuIntent,
+    chain_at,
 };
 use super::companion::{CompanionGap, CompanionLink, LinkedCompanions};
 use super::focus::Focus;
 use super::focus_ring::FocusRing;
 use super::listener::Listener;
+use super::menu_entry::{MenuEntry, menu_items};
 use super::operation::{Availability, Operation};
+use super::page_actions::PageMark;
 use super::raw_button::RawButton;
 use super::raw_gesture_detector::{
     GestureRecognizerFactory, RawGestureDetector, RecognizerContext,
 };
 use super::recognizer_attachment::RecognizerAttachment;
-use super::shortcuts::{Shortcuts, SingleActivator, reserved_key, with_command_modifier};
+use super::shortcuts::{
+    Shortcuts, SingleActivator, reserved_key, with_command_modifier, works_the_interface,
+};
 use crate::localization::{
     BoxedWidgetsLocalizations, DefaultWidgetsLocalizations, WidgetsLocalizations,
 };
@@ -90,6 +95,7 @@ pub struct GestureCommand {
     label: Rc<str>,
     operation: Operation,
     keys: Vec<CommandKey>,
+    mark: Option<bool>,
 }
 
 /// One key of a [`GestureCommand`], before the platform resolves it.
@@ -126,7 +132,16 @@ impl GestureCommand {
             operation: Operation::new(Some(Rc::clone(&label)), intent),
             label,
             keys: Vec::new(),
+            mark: None,
         }
+    }
+
+    /// Show the command in a menu as a choice that is on or off, such as
+    /// "Word wrap". The mark is as new as the build that gave it.
+    #[must_use]
+    pub const fn checked(mut self, on: bool) -> Self {
+        self.mark = Some(on);
+        self
     }
 
     /// Also perform the command on `activator` while focus is in the row.
@@ -167,6 +182,18 @@ impl GestureCommand {
         })
     }
 
+    /// The keys that perform the command from a menu bar on `platform`: a bar
+    /// hears a key only once the focused widget and those above it left it, so
+    /// it may close, quit and edit, which a row's command may not.
+    pub(crate) fn bar_keys(
+        &self,
+        platform: TargetPlatform,
+    ) -> impl Iterator<Item = SingleActivator> + '_ {
+        self.resolved_keys(platform).filter(move |activator| {
+            self.operation.is_in_bounds() && !works_the_interface(platform, activator)
+        })
+    }
+
     /// Every key of the command resolved for `platform`, reserved or not.
     pub(crate) fn resolved_keys(
         &self,
@@ -201,6 +228,11 @@ impl GestureCommand {
         intent.is::<I>()
     }
 
+    /// The intent, for a key to perform.
+    pub(crate) fn shared_intent(&self) -> Rc<dyn Intent> {
+        Rc::clone(self.operation.intent())
+    }
+
     /// Whether `other` is shown as this command and performs an intent of
     /// the same type.
     pub(crate) fn same_command(&self, other: &Self) -> bool {
@@ -230,7 +262,7 @@ impl GestureCommand {
 
     /// Report this command's keys reserved on `platform`, except those
     /// `already` reported.
-    fn warn_reserved_keys(&self, platform: TargetPlatform, already: &[SingleActivator]) {
+    pub(crate) fn warn_reserved_keys(&self, platform: TargetPlatform, already: &[SingleActivator]) {
         for activator in self.resolved_keys(platform) {
             if already.contains(&activator) {
                 continue;
@@ -254,6 +286,7 @@ impl fmt::Debug for GestureCommand {
             .field("label", &self.label)
             .field("operation", &self.operation)
             .field("keys", &self.keys)
+            .field("mark", &self.mark)
             .finish()
     }
 }
@@ -430,7 +463,7 @@ impl fmt::Debug for MenuPresenter {
 /// leaves the menu open.
 #[derive(Clone)]
 pub struct MenuSpec {
-    items: Vec<GestureCommand>,
+    entries: Vec<MenuEntry>,
     presenter: MenuPresenter,
     dismiss: Option<MenuDismiss>,
 }
@@ -453,16 +486,16 @@ impl MenuSpec {
     /// A menu whose first item is `first`, shown by `presenter`.
     pub(crate) fn presented(first: GestureCommand, presenter: MenuPresenter) -> Self {
         Self {
-            items: vec![first],
+            entries: vec![first.into()],
             presenter,
             dismiss: None,
         }
     }
 
-    /// Another item.
+    /// Another entry: a command, or a [`MenuEntry::separator`].
     #[must_use]
-    pub fn item(mut self, command: GestureCommand) -> Self {
-        self.items.push(command);
+    pub fn item(mut self, entry: impl Into<MenuEntry>) -> Self {
+        self.entries.push(entry.into());
         self
     }
 
@@ -481,14 +514,7 @@ impl MenuSpec {
 impl fmt::Debug for MenuSpec {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MenuSpec")
-            .field(
-                "items",
-                &self
-                    .items
-                    .iter()
-                    .map(GestureCommand::label)
-                    .collect::<Vec<_>>(),
-            )
+            .field("entries", &self.entries)
             .finish_non_exhaustive()
     }
 }
@@ -757,6 +783,17 @@ impl fmt::Debug for MenuRequest {
 pub struct MenuItem {
     command: GestureCommand,
     chain: Option<ActionChain>,
+    starts_group: bool,
+    /// The keys that perform the command where the menu belongs.
+    keys: Rc<[SingleActivator]>,
+    /// The node whose own action performs the command, for an item of a menu
+    /// that stands elsewhere.
+    node: Option<Weak<FocusNode>>,
+    /// The page's scope whose action performs the command.
+    mark: Option<Rc<PageMark>>,
+    /// Whether the command could run before what holds the menu took the
+    /// focus.
+    before: Option<bool>,
     /// Runs once the item was chosen, whatever its command did.
     chosen: Option<Rc<dyn Fn()>>,
 }
@@ -768,22 +805,148 @@ impl MenuItem {
         Self {
             command,
             chain,
+            starts_group: false,
+            keys: Rc::from([]),
+            node: None,
+            mark: None,
+            before: None,
             chosen: None,
         }
+    }
+
+    /// The item of a command that its widget has bound to `keys`.
+    pub(super) fn bound_to(mut self, keys: Rc<[SingleActivator]>) -> Self {
+        self.keys = keys;
+        self
+    }
+
+    /// The keys that perform the command where the menu belongs.
+    pub(crate) fn keys(&self) -> &[SingleActivator] {
+        &self.keys
+    }
+
+    /// The intent, for a key to perform.
+    pub(crate) fn shared_intent(&self) -> Rc<dyn Intent> {
+        self.command.shared_intent()
+    }
+
+    /// The item, performing its command through `at`, the bindings at `node`.
+    /// An action from below the bindings the item had is gone with the node.
+    pub(crate) fn at_node(mut self, node: &Rc<FocusNode>, at: &ActionChain) -> Self {
+        let intent = self.command.operation.as_any().type_id();
+        let own = self.chain.as_ref().and_then(|chain| chain.get(intent));
+        let is_same = match (own, at.get(intent)) {
+            (Some(own), Some(there)) => own.is(there),
+            (_, None) => true,
+            (None, Some(_)) => false,
+        };
+        if !is_same {
+            self.chain = Some(at.clone());
+            self.node = Some(Rc::downgrade(node));
+        }
+        self
+    }
+
+    /// The item, performing its command through the page's scope `mark`.
+    pub(crate) fn at_mark(mut self, mark: &Rc<PageMark>) -> Self {
+        self.chain = mark.bindings();
+        self.node = None;
+        self.mark = Some(Rc::clone(mark));
+        self
+    }
+
+    /// Whether an action below the bindings the item was made with performs
+    /// the command.
+    pub(crate) const fn acts_at_node(&self) -> bool {
+        self.node.is_some()
+    }
+
+    /// The type of the command's intent.
+    pub(crate) fn intent_type(&self) -> std::any::TypeId {
+        self.command.operation.as_any().type_id()
+    }
+
+    /// The item, whose command could run or not before what holds the menu
+    /// took the focus.
+    pub(crate) fn answered(mut self, before: bool) -> Self {
+        self.before = Some(before);
+        self
+    }
+
+    /// Whether the command can run, as a menu that opens shows it: the answer
+    /// from before the focus was taken, where there is one and the action
+    /// says nothing of its changes. A text field asked while the focus is
+    /// elsewhere answers for a field without it.
+    pub(crate) fn opens_enabled(&self) -> bool {
+        match self.before {
+            Some(before) if self.enablement_changes().is_none() => before && !self.is_orphaned(),
+            _ => self.is_enabled(),
+        }
+    }
+
+    /// The bindings that perform the command: those at the item's node as they
+    /// are now, or else those it was made with.
+    fn bindings(&self) -> Option<ActionChain> {
+        if let Some(mark) = &self.mark {
+            return mark.bindings();
+        }
+        let node = self.node.as_ref().and_then(Weak::upgrade);
+        node.as_deref()
+            .and_then(chain_at)
+            .or_else(|| self.chain.clone())
+    }
+
+    /// Whether the node or the page whose action performs the command is gone.
+    fn is_orphaned(&self) -> bool {
+        if let Some(mark) = &self.mark {
+            return !mark.is_mounted();
+        }
+        self.node
+            .as_ref()
+            .is_some_and(|node| !node.upgrade().is_some_and(|node| node.is_attached()))
+    }
+
+    /// The item, first of a group of them where `starts` says so.
+    pub(super) fn group_start(mut self, starts: bool) -> Self {
+        self.starts_group = starts;
+        self
+    }
+
+    /// Whether a [`MenuEntry::separator`] stands before the item. Never for
+    /// the first item of a menu.
+    #[must_use]
+    pub const fn starts_group(&self) -> bool {
+        self.starts_group
+    }
+
+    /// Whether the command is a choice that is on or off, and which
+    /// ([`GestureCommand::checked`]).
+    #[must_use]
+    pub const fn mark(&self) -> Option<bool> {
+        self.command.mark
+    }
+
+    /// The key that performs the command where the menu belongs, for the menu
+    /// to show ([`SingleActivator::label`]). None where the command has no
+    /// key, or the widget that offers it binds none: a menu names no key that
+    /// does nothing.
+    #[must_use]
+    pub fn key(&self) -> Option<&SingleActivator> {
+        self.keys.first()
     }
 
     /// Whether choosing the item would perform its command now: unless the
     /// action bound to its intent is disabled.
     #[must_use]
     pub fn is_enabled(&self) -> bool {
-        self.command.is_offered_in(self.chain.as_ref())
+        !self.is_orphaned() && self.command.is_offered_in(self.bindings().as_ref())
     }
 
     /// The signal that [`is_enabled`](Self::is_enabled) may have changed,
     /// when the action bound to the item's intent gives one.
     #[must_use]
     pub fn enablement_changes(&self) -> Option<ChangeNotifier> {
-        self.command.offer_changes_in(self.chain.as_ref())
+        self.command.offer_changes_in(self.bindings().as_ref())
     }
 
     /// The item's label.
@@ -797,7 +960,16 @@ impl MenuItem {
     /// resumes after.
     pub fn perform(&self, ctx: &mut EventContext<'_>) -> ActionOutcome {
         let mut failure = flui_foundation::panic::FirstPanic::new();
-        let outcome = failure.contain(|| self.command.perform(ctx, self.chain.as_ref()));
+        let outcome = failure.contain(|| {
+            if self.is_orphaned() {
+                tracing::debug!(
+                    command = self.label(),
+                    "the widget a menu's command was for is gone, so it is not performed"
+                );
+                return ActionOutcome::NotPerformed;
+            }
+            self.command.perform(ctx, self.bindings().as_ref())
+        });
         if let Some(chosen) = &self.chosen {
             failure.contain(|| chosen());
         }
@@ -997,13 +1169,21 @@ impl GestureAlternatives {
 
     /// Every command, the gesture's first.
     pub fn commands(&self) -> impl Iterator<Item = &GestureCommand> + '_ {
-        let (controls, items): (&[(GestureCommand, BoxedView)], &[GestureCommand]) =
-            match &self.alternative {
-                Alternative::VisibleControl(spec) => (&spec.controls, &[]),
-                Alternative::ContextMenu(menu) => (&[], &menu.items),
-                Alternative::Companion(spec) => (&[], &spec.commands),
-            };
-        controls.iter().map(|(command, _)| command).chain(items)
+        type Parts<'a> = (
+            &'a [(GestureCommand, BoxedView)],
+            &'a [MenuEntry],
+            &'a [GestureCommand],
+        );
+        let (controls, entries, companions): Parts<'_> = match &self.alternative {
+            Alternative::VisibleControl(spec) => (&spec.controls, &[], &[]),
+            Alternative::ContextMenu(menu) => (&[], &menu.entries, &[]),
+            Alternative::Companion(spec) => (&[], &[], &spec.commands),
+        };
+        controls
+            .iter()
+            .map(|(command, _)| command)
+            .chain(entries.iter().filter_map(MenuEntry::command))
+            .chain(companions)
     }
 
     /// The single-pointer alternative.
@@ -1345,7 +1525,7 @@ impl GestureAlternatives {
         let mut shortcuts_bindings = Vec::new();
         for command in self.commands() {
             for activator in command.keys(platform) {
-                shortcuts_bindings.push((activator, Rc::clone(command.operation.intent())));
+                shortcuts_bindings.push((activator, command.shared_intent()));
             }
             if let Some(changes) = command.offer_changes_in(chain.as_ref()) {
                 semantics = semantics.refresh_on(changes);
@@ -1429,11 +1609,9 @@ impl GestureAlternatives {
                 (content, None)
             }
             Alternative::ContextMenu(menu) => {
-                let items: Rc<[MenuItem]> = menu
-                    .items
-                    .iter()
-                    .map(|command| MenuItem::new(command.clone(), chain.clone()))
-                    .collect();
+                let items = menu_items(&menu.entries, chain.as_ref(), |command| {
+                    command.keys(platform).collect()
+                });
                 let presenter = menu.presenter.clone();
                 let opener: MenuOpener = Rc::new(move |ctx, cause, position| {
                     presenter.present(

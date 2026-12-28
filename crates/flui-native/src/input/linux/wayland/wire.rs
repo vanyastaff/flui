@@ -14,7 +14,7 @@ use std::num::NonZeroU8;
 
 use flui_foundation::PressId;
 use flui_platform::input::capabilities::PointerKindSet;
-use flui_platform::input::keyboard::Modifiers;
+use flui_platform::input::keyboard::{KeyEvent, Modifiers};
 use flui_platform::input::pointer::{
     MotionAcceleration, MotionDelta, PointerButton, PointerButtons, PointerEvent, PointerKind,
     ScrollDelta, ScrollInversion, ScrollPhase, ScrollPrecision, ScrollUnit, TouchpadHoldPhase,
@@ -28,12 +28,12 @@ use crate::input::assembly::{
     NativeDevice, NativeReading, NativeSurface, NativeTime, PenAngles, RawSensors, ReadingAction,
     ReadingTime, ScrollPhases, ScrollReading, SwipeReading, decode, framed, is_device_change,
 };
+use crate::input::presses::Presses;
 use crate::input::scroll::{DetentSteps, WheelAmount, wheel_step};
 
 mod presses;
 
 pub use presses::NamedPress;
-use presses::Presses;
 
 /// The cursor of a pointer device.
 pub const MOUSE: NativeContact = NativeContact(u64::MAX);
@@ -701,7 +701,7 @@ pub struct SeatAssembly {
     /// popup, whose surface has room for its shadow.
     corners: Vec<(NativeSurface, (f64, f64))>,
     /// What the compositor knows the newest presses by.
-    presses: Presses,
+    presses: Presses<NamedPress>,
 }
 
 /// The output of one wire event.
@@ -795,11 +795,12 @@ impl SeatAssembly {
                 Out::new()
             }
             SeatEvent::KeyboardLeft(seat) => {
+                self.presses.keyboard_left(|named| named.seat == seat);
                 self.modifiers.retain(|(held, _)| *held != seat);
                 Out::new()
             }
             SeatEvent::SeatRemoved(seat) => {
-                self.presses.seat_gone(seat);
+                self.presses.retain(|named| named.seat != seat);
                 self.modifiers.retain(|(held, _)| *held != seat);
                 // Each removal drops the device from the seats, so the next
                 // device of the seat is the first left.
@@ -830,6 +831,19 @@ impl SeatAssembly {
             .find(|(held, _)| *held == device)
             .and_then(|(_, seat)| self.modifiers.iter().find(|(held, _)| held == seat))
             .map_or(Modifiers::NONE, |(_, modifiers)| *modifiers)
+    }
+
+    /// `event` of the key `code` of `seat`, with its press (`Presses::of_key`), as the compositor
+    /// reports it by `serial`.
+    pub fn press_of_key(
+        &mut self,
+        (seat, code): (SeatKey, u32),
+        serial: u32,
+        event: KeyEvent,
+    ) -> KeyEvent {
+        let by = |named: &NamedPress| named.seat == seat;
+        let minted = || self.contacts.key_pressed();
+        (self.presses).of_key(code, event, NamedPress { seat, serial }, by, minted)
     }
 
     /// `time` on the event timeline, as the readings are stamped.

@@ -106,7 +106,10 @@ mod paint_reach;
 mod pipeline_scenarios;
 #[path = "presented_placement.rs"]
 mod presented_placement;
+mod presents_to_semantics;
 mod random_edits;
+#[path = "regions_among_children.rs"]
+mod regions_among_children;
 #[path = "render_viewport.rs"]
 mod render_viewport;
 #[path = "resized_scroll_position.rs"]
@@ -168,4 +171,6 @@ mod frame_reads;
 
 #[path = "configured_objects.rs"]
 mod configured_objects;
+#[path = "tracked_values.rs"]
+mod tracked_values;
 mod unpainted_marks;

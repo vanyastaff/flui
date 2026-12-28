@@ -7,6 +7,8 @@
 
 use std::rc::{Rc, Weak};
 
+use flui_foundation::panic::FirstPanic;
+
 use super::awaited_result::AwaitedResult;
 use super::maybe_pop::{PopAnswer, PopRequest};
 use super::navigator::NavigatorHandle;
@@ -38,8 +40,9 @@ pub(crate) trait PageStack {
     /// that is no page of this stack.
     fn result_type(&self, route: RouteId) -> Option<ResultType>;
 
-    /// Take the result of the entry that leaves with the page `route`; `None`
-    /// when nobody waits for one. Runs no code of the application.
+    /// Take the result of the entry whose type [`result_type`](Self::result_type)
+    /// answers, as the page `route` leaves; `None` when nobody waits for
+    /// one. Runs no code of the application.
     fn claim_result(&self, route: RouteId) -> Option<Box<dyn AwaitedResult>>;
 
     /// The pages inside `route`, innermost first, that leave with it: the ones
@@ -57,11 +60,32 @@ pub(crate) trait PageStack {
     /// nor is the top page of an `Outlet` that has yet to place the entry.
     fn is_top_page(&self, route: RouteId) -> bool;
 
+    /// Whether the page `route` stays mounted in a slot `Branches` does not
+    /// show: it is on top of its navigator, and still out of sight.
+    fn is_kept_hidden(&self, route: RouteId) -> bool;
+
     /// Whether [`ask_top_to_pop`](Self::ask_top_to_pop) would handle a Back.
     fn handles_back(&self) -> bool;
 
     /// Ask the top entry to leave with no value, whichever page stands for it.
     fn ask_top_to_pop(&self, request: &mut PopRequest) -> PopAnswer;
+
+    /// Whether `route` stands for a single entry that is currently the top
+    /// entry of this stack (even if an inner `Outlet` page vetoes or has local
+    /// history).
+    fn stands_for_single_top_entry(&self, route: RouteId) -> bool {
+        self.swipes(route)
+    }
+
+    /// Remove `route` from `navigator` even when covered, checking this stack's
+    /// editability (`Router::guard` locking), declared `ResultType`, and active
+    /// `NavigationBlocker`s on `route`.
+    fn dismiss(
+        &self,
+        navigator: &NavigatorHandle,
+        route: RouteId,
+        result: &mut Option<AnyResult>,
+    ) -> Result<bool, ResultType>;
 
     /// The outermost navigator of the stack, which holds the popups its pages
     /// open: above every shell, so a barrier covers what the shells draw too.
@@ -69,10 +93,19 @@ pub(crate) trait PageStack {
     fn popup_host(&self) -> Option<NavigatorHandle>;
 
     /// Whether an active [`NavigationBlocker`](crate::NavigationBlocker) on
-    /// this stack currently blocks popping a page. Runs outside all navigator
-    /// history borrows so blocker predicates and `on_blocked` callbacks may
-    /// inspect or mutate the tree.
-    fn blocks_pop(&self) -> bool {
+    /// this stack would currently block popping `route` (`None` for the active
+    /// top page), evaluating predicates without firing `on_blocked` callbacks
+    /// (for gesture admission checks).
+    fn would_block_pop(&self, _route: Option<RouteId>) -> bool {
+        false
+    }
+
+    /// Whether an active [`NavigationBlocker`](crate::NavigationBlocker) on
+    /// this stack currently blocks popping `route` (`None` for the active top
+    /// page), firing `on_blocked` callbacks and capturing any callback panic
+    /// into `failure` so callers holding an undelivered `value: T` can return
+    /// or retire it before resuming.
+    fn blocks_pop_into(&self, _route: Option<RouteId>, _failure: &mut FirstPanic) -> bool {
         false
     }
 }

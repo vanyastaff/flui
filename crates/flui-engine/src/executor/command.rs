@@ -10,6 +10,7 @@ use flui_foundation::{
     DebugOverlays, FrameEpoch, PresentGrant, PresentationAddress, SurfaceGeneration, SwapMode,
     geometry::{DeviceRect, DeviceSize},
     memory::MemoryPressureLevel,
+    panic::PanicLocation,
 };
 use flui_layer::SceneSnapshot;
 use flui_platform::{DisplayColor, SubpixelOrder};
@@ -215,6 +216,10 @@ pub struct SlotConfig {
     /// Post-composition debug overlays enabled on the slot at attach
     /// (ADR-0459 §4).
     pub debug_overlays: DebugOverlays,
+    /// The slot whose external textures this one draws, `None` for its own: the page of a popup is
+    /// part of its window's scene, whose images are sent to the window's slot (ADR-0536 §5). Detach
+    /// this slot before that one: from then on it has no textures but its own.
+    pub textures_of: Option<SlotId>,
 }
 
 impl SlotConfig {
@@ -230,7 +235,15 @@ impl SlotConfig {
             swap_mode: SwapMode::Paced,
             may_show_material: false,
             debug_overlays: DebugOverlays::NONE,
+            textures_of: None,
         }
+    }
+
+    /// The configuration drawing the external textures of `slot`, a window's, in place of its own.
+    #[must_use]
+    pub const fn textures_of(mut self, slot: SlotId) -> Self {
+        self.textures_of = Some(slot);
+        self
     }
 
     /// The configuration drawing `debug_overlays` after composition.
@@ -586,13 +599,38 @@ pub enum ExecutorFailure {
     /// Code the executor does not own panicked outside a slot's own command
     /// (the host's wake, the clock, a trim, a destructor, or a log subscriber
     /// on the executor's death). The executor contained it and kept serving; the
-    /// payload is discarded once its text is read, since it cannot be
+    /// payload is discarded once its text and place are read, since it cannot be
     /// resumed on the owner's thread.
-    #[error("a raster turn panicked: {message}")]
+    #[error("a raster turn panicked{}: {message}", raised_at(location.as_ref()))]
     TurnPanicked {
         /// The panic's text, or a placeholder for a payload that has none.
         message: String,
+        /// Where the panic was raised, when its catch could tell (ADR-0537): always
+        /// `None` in a build without `debug_assertions`.
+        location: Option<PanicLocation>,
     },
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ExecutorFailure {
+    /// The failure `caught` is reported as: its text and where it was raised. The payload is
+    /// discarded here, before the failure is told: no one resumes it on another thread.
+    pub(crate) fn of_panic(caught: flui_foundation::panic::CaughtPanic) -> Self {
+        let failure = Self::TurnPanicked {
+            message: caught
+                .text()
+                .unwrap_or("a panic without a message")
+                .to_owned(),
+            location: caught.location().cloned(),
+        };
+        drop(caught);
+        failure
+    }
+}
+
+/// ` at file:line:column` of a panic whose catch knows where it was raised.
+fn raised_at(location: Option<&PanicLocation>) -> String {
+    location.map_or_else(String::new, |location| format!(" at {location}"))
 }
 
 static_assertions::assert_impl_all!(ExecutorFailure: std::error::Error, Send, Sync, std::any::Any);

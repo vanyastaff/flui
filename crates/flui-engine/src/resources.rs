@@ -457,39 +457,60 @@ impl GpuResources {
         &mut self.memory
     }
 
-    /// Admits the single-sample scratch a four-sample pass that loads seeds
-    /// from (ADR-0454 §3), when the layer pool holds no idle texture of its
-    /// size and so creates one: its bytes under the memory ledger's hard
-    /// limit and its objects. A texture already in the pool, whoever created
-    /// it, the ledger counts already.
+    /// What a four-sample pass takes that a one-sample pass does not (ADR-0551
+    /// §1), all or none: its attachments, one for each of `formats`
+    /// ([`Self::take_pass_attachments`]), and room for the single-sample
+    /// `scratches` it is seeded from and resolves into, for as many as the
+    /// layer pool holds no idle texture and so creates. The ledger's hard
+    /// limit answers for the whole at once, so a refusal takes nothing and the
+    /// pass draws at one sample.
     ///
     /// # Errors
     ///
-    /// [`Error::PreparedResourceLimit`] past the hard limit or the device's
-    /// objects, [`Error::PreparedResourceOverflow`], and the device domain's
+    /// The device domain's refusal of the scratches' objects:
+    /// [`Error::PreparedResourceLimit`], [`Error::PreparedResourceOverflow`],
     /// [`Error::GpuBackpressure`] and [`Error::DeviceLost`].
     ///
     /// [`Error::PreparedResourceLimit`]: crate::error::Error::PreparedResourceLimit
     /// [`Error::PreparedResourceOverflow`]: crate::error::Error::PreparedResourceOverflow
     /// [`Error::GpuBackpressure`]: crate::error::Error::GpuBackpressure
     /// [`Error::DeviceLost`]: crate::error::Error::DeviceLost
-    pub(crate) fn admit_seed_scratch(
+    pub(crate) fn take_four_samples<const N: usize>(
         &mut self,
-        width: u32,
-        height: u32,
-        format: wgpu::TextureFormat,
-    ) -> crate::error::Result<()> {
-        if self.layer_texture_pool.holds_idle(width, height, format) {
-            return Ok(());
-        }
-        let bytes = texture_pool::TextureDesc {
+        (width, height): (u32, u32),
+        formats: [wgpu::TextureFormat; N],
+        scratches: pass_attachments::SampleScratches,
+    ) -> crate::error::Result<Result<[wgpu::TextureView; N], pass_attachments::AttachmentRefused>>
+    {
+        use crate::device::samples::Samples;
+
+        let idle = self
+            .layer_texture_pool
+            .idle_count(width, height, scratches.format);
+        let created = scratches.count.saturating_sub(idle);
+        let scratch_bytes = texture_pool::TextureDesc {
             width: width.max(1),
             height: height.max(1),
-            format,
+            format: scratches.format,
         }
-        .size_bytes();
-        self.memory.admit("multisample seed scratch bytes", bytes)?;
-        self.reserve_prepared(crate::device::domain::PreparedCost::objects(2))
+        .size_bytes()
+        .saturating_mul(created as u64);
+        if let Err(refused) = self.pass_attachments.room_for(
+            &self.memory,
+            (width, height),
+            formats,
+            Samples::Four,
+            scratch_bytes,
+        ) {
+            return Ok(Err(refused));
+        }
+        if created > 0 {
+            // A texture and its view each.
+            self.reserve_prepared(crate::device::domain::PreparedCost::objects(2 * created))?;
+            self.memory
+                .admit("multisample scratch bytes", scratch_bytes)?;
+        }
+        Ok(self.take_pass_attachments(width, height, formats, Samples::Four))
     }
 
     /// Tallies one bind group created on the frame path.

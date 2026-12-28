@@ -24,7 +24,7 @@
 //!   region, hit slop, content shape, input region, interactive, press pass-through, offstage,
 //!   metadata)
 //! - `text`: [`RenderEditable`] and the [`FieldLines`] it shows, [`RenderIcon`],
-//!   [`RenderParagraph`]
+//!   [`RenderParagraph`], and the [`TextLeader`]s a text publishes its places under
 //! - `image`: [`RenderImage`] and the [`DisplayDemand`] its layout writes, [`RenderTexture`]
 //! - `scene3d`: [`RenderScene3dView`], a 3D scene over its box, hit where a mesh is, its child
 //!   shown on a mesh
@@ -50,7 +50,6 @@ mod dynamic_type;
 mod image;
 mod interaction;
 mod layout;
-mod opacity_sample;
 mod paint_subscriptions;
 mod proxy;
 mod scene3d;
@@ -87,16 +86,18 @@ pub use decoration_position::DecorationPosition;
 
 // --- flat re-exports (proxy) ---
 pub use proxy::{
-    ClipShape, ClipSourceToken, ERROR_BOX_FALLBACK_EXTENT, OvalClip, PathClip, RRectClip,
-    RSuperellipseClip, RectClip, RenderAnimatedBackdropBlur, RenderAnimatedBlur,
-    RenderAnimatedDecoratedBox, RenderAnimatedOpacity, RenderAnimatedTransform,
-    RenderAnnotatedRegion, RenderBackdropFilter, RenderBlendGroup, RenderClip, RenderClipOval,
-    RenderClipPath, RenderClipRRect, RenderClipRSuperellipse, RenderClipRect, RenderColorFiltered,
-    RenderColoredBox, RenderCustomPaint, RenderDecoratedBox, RenderErrorBox, RenderFollowerLayer,
-    RenderIgnoreBaseline, RenderImageFiltered, RenderLeaderLayer, RenderMask, RenderOpacity,
-    RenderPaintAnchor, RenderPhysicalModel, RenderPhysicalShape, RenderPopup,
-    RenderRepaintBoundary, RenderSemanticsAnnotations, RenderShaderMask, RenderShimmerMask,
-    RenderSkeleton, RenderSubtreeAnchor, RenderVisibility, TransformMotion, ValueTrack,
+    AnimatedClipShape, ClipShape, ClipSourceToken, ERROR_BOX_FALLBACK_EXTENT, InsetClip, OvalClip,
+    PathClip, RRectClip, RSuperellipseClip, RectClip, RenderAnimatedBackdropBlur,
+    RenderAnimatedBlur, RenderAnimatedClip, RenderAnimatedClipRRect,
+    RenderAnimatedClipRSuperellipse, RenderAnimatedDecoratedBox, RenderAnimatedOpacity,
+    RenderAnimatedTransform, RenderAnnotatedRegion, RenderBackdropFilter, RenderBlendGroup,
+    RenderClip, RenderClipOval, RenderClipPath, RenderClipRRect, RenderClipRSuperellipse,
+    RenderClipRect, RenderColorFiltered, RenderColoredBox, RenderCustomPaint, RenderDecoratedBox,
+    RenderErrorBox, RenderFollowerLayer, RenderIgnoreBaseline, RenderImageFiltered,
+    RenderLeaderLayer, RenderMask, RenderOpacity, RenderPaintAnchor, RenderPhysicalModel,
+    RenderPhysicalShape, RenderPopup, RenderRepaintBoundary, RenderSemanticsAnnotations,
+    RenderShaderMask, RenderShimmerMask, RenderSkeleton, RenderSubtreeAnchor, RenderVisibility,
+    TransformMotion, ValueTrack,
 };
 pub use proxy::{
     GatedCustomAction, RenderExcludeSemantics, RenderIndexedSemantics, RenderMergeSemantics,
@@ -117,8 +118,8 @@ pub use interaction::{
 
 // --- flat re-exports (text) ---
 pub use text::{
-    FieldLines, LineMove, LineStep, RenderEditable, RenderIcon, RenderParagraph,
-    ShownLinksListener, TextLinkFocus, TextLinkKey, TextLinkRoute,
+    AnchoredText, FieldLines, LineMove, LineStep, RenderEditable, RenderIcon, RenderParagraph,
+    ShownLinksListener, TextLeader, TextLinkFocus, TextLinkKey, TextLinkRoute,
 };
 
 // --- flat re-exports (image) ---
@@ -147,13 +148,13 @@ pub use sliver::{
 };
 pub use sliver::{
     FloatingHeaderSnapConfiguration, OverScrollHeaderStretchConfiguration,
-    RenderShrinkWrappingViewport, RenderSingleChildViewport, RenderSliverAnimatedOpacity,
-    RenderSliverConstrainedCrossAxis, RenderSliverCrossAxisGroup, RenderSliverFillRemaining,
-    RenderSliverFillRemainingAndOverscroll, RenderSliverFillRemainingWithScrollable,
-    RenderSliverFillViewport, RenderSliverFixedExtentList, RenderSliverFloatingPersistentHeader,
-    RenderSliverFloatingPinnedPersistentHeader, RenderSliverFractionalPadding, RenderSliverGrid,
-    RenderSliverLayoutBuilder, RenderSliverList, RenderSliverMainAxisGroup, RenderSliverOffstage,
-    RenderSliverPadding, RenderSliverPinnedPersistentHeader, RenderSliverScrollingPersistentHeader,
+    RenderShrinkWrappingViewport, RenderSingleChildViewport, RenderSliverConstrainedCrossAxis,
+    RenderSliverCrossAxisGroup, RenderSliverFillRemaining, RenderSliverFillRemainingAndOverscroll,
+    RenderSliverFillRemainingWithScrollable, RenderSliverFillViewport, RenderSliverFixedExtentList,
+    RenderSliverFloatingPersistentHeader, RenderSliverFloatingPinnedPersistentHeader,
+    RenderSliverFractionalPadding, RenderSliverGrid, RenderSliverLayoutBuilder, RenderSliverList,
+    RenderSliverMainAxisGroup, RenderSliverOffstage, RenderSliverPadding,
+    RenderSliverPinnedPersistentHeader, RenderSliverScrollingPersistentHeader,
     RenderSliverSemanticsAnnotations, RenderSliverToBoxAdapter, RenderViewport,
     SliverCrossAxisExtentError, SliverPaddingFractionError, SnapAction, SnapCommand,
     StretchTrigger,

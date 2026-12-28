@@ -23,17 +23,20 @@
 //! navigator, and the app builds on it.
 
 mod blocker;
+mod branches;
 mod edit;
 mod guard;
 mod handle;
 mod level;
 mod link;
 mod nested;
+mod opening;
 mod outlet;
 mod page_stack;
 mod parked;
 mod placement;
 mod recheck;
+mod registration;
 mod restore;
 mod routable;
 #[expect(
@@ -43,6 +46,7 @@ mod routable;
 mod router;
 mod run;
 mod scene;
+mod slots;
 mod stack_core;
 
 /// What `#[derive(Routable)]` generates calls to, and the types the hidden
@@ -51,12 +55,13 @@ mod stack_core;
 #[doc(hidden)]
 pub mod __derive;
 
+pub use blocker::{
+    BlockedNavigation, BlockerCause, BlockerDecision, NavigationBlocker, NavigationBlockerState,
+};
+pub use branches::{Branches, BranchesState};
 /// `#[derive(Routable)]`: `to_path` and `from_path` from one
 /// `#[route("…")]` pattern or one `#[nest("…")]` prefix per variant
 /// (ADR-0330 §1, ADR-0443 §1).
-pub use blocker::{
-    BlockerCause, BlockerContext, BlockerDecision, NavigationBlocker, NavigationBlockerState,
-};
 pub use flui_macros::Routable;
 pub use guard::{Guard, Navigation, NavigationCause};
 pub use handle::{RouterError, RouterHandle};
@@ -64,7 +69,7 @@ pub use link::{LinkMode, RouteLink};
 pub use nested::Nested;
 pub use outlet::{Outlet, OutletState};
 pub use recheck::Recheck;
-pub use restore::Restore;
+pub use restore::{ParkedRun, ParkedRunError, Restore};
 pub use routable::Routable;
 pub use router::{Router, RouterState};
 pub use scene::{

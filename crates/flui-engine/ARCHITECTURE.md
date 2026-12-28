@@ -235,15 +235,17 @@ which is not backpressure.
 - **Release waits for the GPU.** What a holder drops is retired until the last submission that may read
   it completes.
 
-**External textures.** The scene names a `TextureId`; each slot keeps its own table, uploads only when it
-draws, and lends it to the painter for its frame. A registration is checked before a view exists, and a
+**External textures.** The scene names a `TextureId`; each slot keeps its own table, or draws that of the
+slot it was attached to draw for (`SlotConfig::textures_of`), whose waiting frame gives its images up to a
+draw of the other. The images are uploaded only when a slot draws, and the table is lent to the painter for its
+frame. A registration is checked before a view exists, and a
 refused replacement keeps the old entry. A producer's surface is imported as textures of the slot's
 device, and the producer hears that its access ended when the last lease drops, after every submission
 that sampled it ([ADR-0444]).
 
 **Pipelines.** Every pipeline is created by `PipelineDevice` and found in the device's table. The warm-up
 builds what a slot's frames can ask for on threads of its own, or in budgeted calls where there are none
-([ADR-0456], [ADR-0513]). What an earlier run built is kept as the driver's cache on Vulkan and as shader
+([ADR-0456], [ADR-0513]); on an adapter that is the processor, only what a first frame draws with. What an earlier run built is kept as the driver's cache on Vulkan and as shader
 bytecode on Direct3D 12 ([ADR-0519]); a payload is read only under the adapter's key and its digest. Saves
 go through the host's `Storage`, and none waits on disk on the frame path. A pipeline the device refused is not
 kept.
@@ -323,7 +325,7 @@ What a rectangle is for decides how it becomes whole pixels:
 
 | Purpose | Rule | Gives |
 |---|---|---|
-| A content edge: a fill, an image, a tile, a slice, a clip | `fit_edges`: the nearest boundary, ties toward +∞ | `Fitted`, which only the fits construct and the carriers that draw on the grid take |
+| A content edge: a fill, an image, a tile, a slice, a clip, a saved layer's bounds, the box of an inset shadow, the top of a paragraph | `fit_edges`: the nearest boundary, ties toward +∞ (`PixelFrame::fit` for a paragraph, which has one such edge) | `Fitted`, which only the fits construct and the carriers that draw on the grid take |
 | A ring, a stroke of a box | `fit_ring`: both edges, at least one pixel a side | `Fitted` |
 | An axis-parallel hairline | `fit_hairline`: the row or column that holds its centre line | `Fitted` |
 | Bounds of a read, a copy or an offscreen | `fit_cover`: floor and ceiling | a box that loses no partly covered pixel |
@@ -340,7 +342,7 @@ box they fill is fitted.
   geometry that is not finite is a typed error, never a clamped shape.
 - **The form of a chain says what cuts by it** (`ClipForm`, [ADR-0489]): a scissor where every link is an
   upright rectangle on whole pixels, a slot of the clip table where there is one other shape, a mask for the
-  rest. Every reader of a chain asks the same form.
+  rest. A recorded run starts at its chain's form and keeps what is left of it for its draws.
 - **A slot is a shape a draw carries** (`ClipSlot`), made in one place for a rounded rectangle, a superellipse
   or a turned rectangle. It gives a pixel the area the shape covers. A shape it cannot hold near enough (a
   corner far longer than wide, sides that lean into a square corner) takes a mask.
@@ -348,7 +350,10 @@ box they fill is fitted.
   chain, over the bounds of the draws that read it. The work of a frame's masks is bounded, and the one that
   would pass the bound is refused before it is done.
 - **A clip costs its edge.** Draws a clip holds whole are cut by a scissor or by nothing, and a pixel in the
-  middle of a slot's shape reads nothing of it.
+  middle of a slot's shape reads nothing of it. Of several shapes, one in another, a draw names the one that
+  cuts it (`DrawSegment::name_what_cuts`). The draws of a run read a mask where two shapes cut one of them, a
+  link of the chain is a path, a cut-out or a shape without a slot, or the clip table of the segment is full;
+  and, but for the fills of shaders, where a shape cuts draws that keep their coverage apart from their colour.
 - **Hard clips that share a side share no pixel and leave none out**, at any angle, and where one is a scissor
   and the other a slot.
 
@@ -373,13 +378,14 @@ box they fill is fitted.
 |---|---|
 | A rectangle, circle, oval, rounded rectangle or superellipse, and the path made as one | an analytic instance: one draw at one sample ([ADR-0427]) |
 | A ring or a solid stroke whose corners are analytic | an instance that measures both edges |
-| Any other solid or gradient fill of a path | tiles of its contour, covered by area at one sample ([ADR-0512]) |
-| Any other solid stroke | the tiles of its outline ([ADR-0520]) |
-| A frame whose tiles would cost more than a four-sample pass | triangles, cached on the GPU ([ADR-0466], [ADR-0515]) |
-| An image or program fill, an aliased paint, a blend tiles have no key for | triangles in a four-sample pass, bounded to its edges where that is cheaper ([ADR-0454], [ADR-0481], [ADR-0482]) |
-| A drop shadow | an analytic instance, or the silhouette blurred by the graph ([ADR-0428]) |
+| Any other fill of a path, whatever shades it | tiles of its contour, covered by area at one sample ([ADR-0512], [ADR-0555]) |
+| Any other stroke | the tiles of its outline ([ADR-0520]) |
+| The solid and gradient fills of a frame whose tiles would cost more than a four-sample pass | triangles, cached on the GPU ([ADR-0466], [ADR-0515]) |
+| An aliased paint, a blend tiles have no key for | triangles in a four-sample pass, bounded to its edges where that is cheaper ([ADR-0454], [ADR-0481], [ADR-0482]) |
+| A path in an image or a program that no tiles draw | triangles at one sample ([ADR-0524]) |
+| A drop shadow | an analytic instance, or a mask of the path's tiles blurred by the graph ([ADR-0428]) |
 
-`PathShape::of` (`record/path_shape.rs`) answers the shape a path was made as, and both the fill and the clip
+`PathShape::of` (`record/path_shape.rs`) answers the shape a path was made as, and the fill, the stroke and the clip
 of a path read it, so they end at one edge. A path's tiles and triangles are cut once for its commands, fill
 rule and scale; a full cache keeps what a larger scene draws in turn, and draws the rest uncached. A dash
 follows its contour, and one past the bounds on its count draws solid and is counted.
@@ -589,7 +595,7 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 | Device grid | [ADR-0425] |
 | Clips | [ADR-0489], [ADR-0499] |
 | Coverage and blending | [ADR-0057], [ADR-0103], [ADR-0527] |
-| Shapes, paths, shadows | [ADR-0427], [ADR-0428], [ADR-0466], [ADR-0512], [ADR-0515], [ADR-0520] |
+| Shapes, paths, shadows | [ADR-0427], [ADR-0428], [ADR-0466], [ADR-0512], [ADR-0515], [ADR-0520], [ADR-0555] |
 | Gradients | [ADR-0066], [ADR-0116], [ADR-0470], [ADR-0509], [ADR-0522], [ADR-0525] |
 | Images | [ADR-0115], [ADR-0431], [ADR-0457], [ADR-0474], [ADR-0477], [ADR-0501] |
 | Text | [ADR-0067], [ADR-0309], [ADR-0413], [ADR-0416], [ADR-0430], [ADR-0471], [ADR-0476], [ADR-0528] |
@@ -689,3 +695,4 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 [ADR-0530]: ../../docs/adr/ADR-0530-a-tick-redraws-where-its-tracks-stood-and-where-they-stand.md
 [ADR-0540]: ../../docs/adr/ADR-0540-a-display-list-whose-recording-panics-is-left-out-and-its-frame-is-drawn-again-at-once.md
 [ADR-0542]: ../../docs/adr/ADR-0542-a-3d-scenes-passes-are-planned-from-what-it-holds-and-what-one-pass-alone-touches-has-no-memory.md
+[ADR-0555]: ../../docs/adr/ADR-0555-a-path-filled-by-an-image-or-a-program-is-the-tiles-a-solid-one-is.md

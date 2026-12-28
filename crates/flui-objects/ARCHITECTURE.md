@@ -139,6 +139,39 @@ when the painter keeps its existing glyph layout. The mounted widget row
 published labels, nested overrides, empty labels, replacement identity and
 unchanged text geometry.
 
+A placeholder speaks nothing. What the child at it reads is the child's own node, read where the
+placeholder stands (below), and a paragraph whose spans hold a measured one publishes its text in
+regions rather than as one label, also at a width whose ellipsis hides the child, so a resize
+retires no node.
+
+### A paragraph shows the children its layout has room for
+
+The n-th measured `PlaceholderSpan` of the spans is the box of the n-th child (ADR-0452 §2, §5).
+Layout measures each child once under the paragraph's own width, breaks the lines around the sizes
+and places the children where the painter answers their boxes are; intrinsics and the dry layout ask
+the children the same way without laying them out. `InlineParts` (`src/shown.rs`) records which of
+them have a place. Paint, the hit test and the semantics visit read it, so a child that `max_lines`
+or an ellipsis takes is in none of the three, and the ones after it are untouched. A count of
+children other than that of the placeholders fails the layout with both numbers, and a layout that
+fails shows no child.
+
+**Read among the text.** The text is cut after each measured placeholder's character, and each piece
+is a region of `SemanticsRegions::among_children` read before the child whose character it ends with.
+Every region of a paragraph is in that list, with children or without, so the first child a text
+gains moves no node before it to another identity. The highlight of a selection is painted once more
+over a selected child, which would cover the one behind the glyphs.
+
+One answer (`RenderParagraph::reading`) says whether the paragraph is read as nothing, as a label or by
+regions, and its configuration, its regions and its runs go by it. One that routes a link is read by
+regions also where it says nothing (`harness_paragraph_reads_a_routed_link_that_says_nothing`).
+
+A selectable paragraph whose words every span silences publishes no runs, and its children are read
+(`harness_paragraph_reads_the_children_of_a_silenced_text`). The box clips the children where it
+clips the text, so `set_overflow` asks for semantics again when there are any
+(`harness_paragraph_reads_its_children_by_the_box_that_clips_them`).
+
+**Tests:** `harness/inline_children.rs`, and in `flui-widgets` `inline_content.rs`.
+
 ### A paragraph's links are parts of its hit and nodes of their own
 
 A paragraph keeps its links and its selection in one `Interaction`, made by the first setter
@@ -176,7 +209,12 @@ tells its `ShownLinksListener` which links have a glyph that is shown, so a link
 the links change, even where the glyphs do not, since the listener is told by
 a link's place in the text. A link whose children all set their own links covers no content
 (`TextSpan::link_covers_content`): it is no link at all, neither numbered nor
-routed. A textless span's semantics label has no glyphs of its own, so its
+routed. A link that holds only a placeholder is one: it is tapped, hovered, focused and ringed over
+the placeholder's box, except where the child there takes the tap, and is named by its span's label.
+Placeholders cut a link too. While a part of it with words shows, the parts with words are the links
+to read (`harness_paragraph_reads_a_link_by_its_words`); where every such part is cut, each part
+that shows is one, so an avatar whose name does not fit is still a link
+(`harness_paragraph_reads_the_widget_of_a_link_whose_words_are_cut`). A textless span's semantics label has no glyphs of its own, so its
 node is bounded by the paragraph and still read in its place. The widget rows
 `a_tap_on_a_link_reaches_on_link_at_the_current_text_scale`,
 `a_link_shows_a_pointing_hand_and_a_span_its_own_cursor` and
@@ -576,7 +614,7 @@ checks initial clipping and transitions through the mounted pipeline.
 ### A physical surface reads a live colour or elevation at paint
 
 `RenderPhysicalModel` and `RenderPhysicalShape` take a `PaintValue` for the fill, the shadow
-colour and the elevation: ADR-0423 §3, which is Proposed; this object and the M3 buttons that
+colour and the elevation: ADR-0423 §3; this object and the M3 buttons that
 write its source are the ADR's first step. A `Live` value reads one field of its owner's
 `PaintSource` through flui-painting's own reader, so no application code runs at paint.
 The object's `PaintSubscriptions` (`paint_subscriptions.rs`) holds its self-dirty handle and,
@@ -760,7 +798,7 @@ drops the drawn copy once the track rests at the reported time on the sample its
 rests away from it stays drawn, or dropping it would move the child) and keeps the stated one, so
 the widget stating the same track again changes nothing.
 flui-widgets' `motion_tracks` contract pins the hit and the settle through `AnimatedSlide`.
-`RenderAnimatedOpacity::set_track` does the same for an alpha: the node owns an `OpacityLayer` that
+`RenderAnimatedOpacity::with_track` does the same for an alpha: the node owns an `OpacityLayer` that
 carries the `MotionTrack` until it settles, over a sample of nothing too, while semantics read the
 sample (`harness_animated_opacity_states_its_fade`).
 `RenderAnimatedBlur` does it for the standard deviation of a blur. Its layer stays at a deviation of
@@ -768,8 +806,10 @@ zero, which the engine draws with no group and a tick's damage does not widen fo
 of the motion, so the enclosing boundary is painted once as a motion starts and once as it rests, where the
 step of that reach differs, and never between
 (`harness_animated_blur_states_its_sample_and_its_track`).
-`RenderAnimatedBackdropBlur` shares its `BlurMotion` and records a backdrop scope in its paint, so it is stated and settled by a
+`RenderAnimatedBackdropBlur` reads its strength alike and records a backdrop scope in its paint, so it is stated and settled by a
 paint of the boundary, and at zero reads no backdrop (`harness_animated_backdrop_blur_states_its_sample_and_its_track`).
+`RenderAnimatedClip` does it for the sides and the corners it cuts its child to (`InsetClip`), by arcs or by a superellipse; both blurs
+and it keep the value, the track and its settling in a `Tracked` field (`harness_animated_clip_states_its_sample_and_its_track`).
 
 The sample cache stays on the UI owner (ADR-0175): `Rc` shares whole-value
 `Cell` records, without atomic buffers or reader/writer spin loops. A ticket
@@ -1374,9 +1414,9 @@ sealed trait of the sliver module, which builds, moves and contains the shape an
 paint clip, so `sliver` imports nothing of the box clips in `proxy`, which import `sliver`.
 The shape and the frame a hit is read in are one record, `ShownClip` beside the render object,
 emptied when a layout starts and written once the child's geometry is in hand, so paint, the
-hit test, the semantics visit and the reported clip read one answer. It is the third shown
-record beside `OverflowClip` and `SliverParts`: `every_keeper_of_a_shown_record_runs_the_shared_row`
-names all three, and the clip runs the shared row under a pinned header
+hit test, the semantics visit and the reported clip read one answer. It is a shown record as
+those of `src/shown.rs` are: `every_keeper_of_a_shown_record_runs_the_shared_row`
+names it with them, and the clip runs the shared row under a pinned header
 (`harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints`). A layout that returns
 an error leaves the record empty; a child replaced by the walk's stand-in is clipped over the
 stand-in geometry, an empty shape in the pass that poisons it, and shown as the pipeline serves it
@@ -1714,7 +1754,7 @@ Flutter's `RenderProxyBox` is a base class that sizes itself to its child and fo
 query. FLUI has no such object to instantiate. A proxy is a type written as its configuration
 over `Children = Through` (`RenderOpacity`, `RenderClip`, ADR-0521), whose queries `Mounted`
 passes through, or one that implements `RenderBox` with `type Arity = Single`
-(`RenderAnimatedOpacity`, `RenderPhysicalModel` and others of `src/proxy/`, whose
+(`RenderAnimatedTransform`, `RenderPhysicalModel` and others of `src/proxy/`, whose
 leaves and sliver anchor are not proxies) and passes them through
 `flui_rendering::context::proxy_queries`. Nothing of Flutter's
 behaviour is left out. What every box of the catalogue holds is a contract over its row of

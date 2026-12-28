@@ -48,6 +48,9 @@ flui-objects = { workspace = true }
 # `GestureOptions`, the tree outline), which `flui_testing::scenario` takes
 # without re-exporting.
 flui-protocol = { workspace = true }
+# The keyboard a test window stands above (`KeyboardPlacement`, `SoftKeyboard`), which
+# `TestWindow::keyboard` takes.
+flui-platform = { workspace = true }
 # A controller stays on its thread (`assert_not_impl_any!`).
 static_assertions = { workspace = true }
 # Committed scene inspection includes ancestor transform and opacity layers.

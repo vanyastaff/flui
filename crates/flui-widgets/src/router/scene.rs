@@ -186,7 +186,7 @@ impl<R: Routable> StatelessView for AdaptiveRouterScene<R> {
             return SizedBox::shrink().boxed();
         };
         router.watch(ctx);
-        if crate::PageHandle::of(ctx).is_some_and(|page| !page.is_current()) {
+        if crate::PageHandle::of(ctx).is_some_and(|page| !page.is_active_page()) {
             return SizedBox::shrink().boxed();
         }
         let stack = router.stack();

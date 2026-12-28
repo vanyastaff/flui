@@ -1,5 +1,6 @@
 mod animated_backdrop_blur;
 mod animated_blur;
+mod animated_clip;
 mod animated_decorated_box;
 mod animated_opacity;
 mod animated_transform;
@@ -16,6 +17,7 @@ mod error_box;
 mod follower;
 mod ignore_baseline;
 mod image_filtered;
+mod inset_clip;
 mod leader;
 mod mask;
 mod opacity;
@@ -32,6 +34,9 @@ mod visibility;
 
 pub use animated_backdrop_blur::RenderAnimatedBackdropBlur;
 pub use animated_blur::RenderAnimatedBlur;
+pub use animated_clip::{
+    AnimatedClipShape, RenderAnimatedClip, RenderAnimatedClipRRect, RenderAnimatedClipRSuperellipse,
+};
 pub use animated_decorated_box::RenderAnimatedDecoratedBox;
 pub use animated_opacity::*;
 pub use animated_transform::{RenderAnimatedTransform, TransformMotion, ValueTrack};
@@ -47,6 +52,7 @@ pub use error_box::*;
 pub use follower::*;
 pub use ignore_baseline::*;
 pub use image_filtered::RenderImageFiltered;
+pub use inset_clip::InsetClip;
 pub use leader::*;
 pub use mask::RenderMask;
 pub use opacity::*;

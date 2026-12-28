@@ -39,7 +39,8 @@ use flui_painting::paint::BlendMode;
 use crate::{
     record::budget::RecordingBudget,
     record::command_ir::{
-        AdvancedShapeOp, DrawItem, DrawRun, DrawSegment, SealedSegment, TessEdges, TessellatedBatch,
+        AdvancedShapeOp, DrawItem, DrawRun, DrawSegment, PathShadowOp, SealedSegment, Silhouette,
+        TessEdges, TessellatedBatch,
     },
     record::path_cache::PathCache,
     record::ramps::Ramps,
@@ -48,6 +49,7 @@ use crate::{
     record::state_stack::GpuStateStack,
     record::tessellator::Tessellator,
     record::vertex::Vertex,
+    resources::{generation::Generation, recency::EntryId},
     shaders::keys::{BlendSources, PipelineKey},
 };
 
@@ -70,8 +72,10 @@ mod paths;
 #[cfg(test)]
 mod pixel_edges;
 mod rings;
+pub(crate) use rings::stroked_or_blurred_ring;
 mod shader_fills;
 mod shapes;
+pub(crate) use shapes::{arc_draws, arc_path};
 mod text;
 mod vertices;
 
@@ -203,6 +207,16 @@ impl SegmentPool {
         }
     }
 
+    /// Parks the buffers of `silhouette`; the tiles of one are the path cache's.
+    pub(crate) fn park_silhouette(&mut self, silhouette: Silhouette) {
+        match silhouette {
+            Silhouette::Triangles { vertices, indices } => {
+                self.park_path_shadow_buffers(vertices, indices);
+            }
+            Silhouette::Tiles { .. } => {}
+        }
+    }
+
     /// Takes back the segments and path shadow buffers `items` hold, those of
     /// nested layers, image filters and live surfaces included, up to
     /// [`MAX_RECYCLED_SEGMENTS`] of each. Recorded items end here whether they
@@ -223,7 +237,7 @@ impl SegmentPool {
                 }
                 DrawItem::AdvancedShape(op) => self.park_segment(op.segment.into_boxed()),
                 DrawItem::PathShadow(op) => {
-                    self.park_path_shadow_buffers(op.vertices, op.indices);
+                    self.park_silhouette(op.silhouette);
                 }
                 DrawItem::Filter(op) => {
                     self.recycle_draw_items(op.items);
@@ -290,30 +304,71 @@ impl RecordTarget<'_> {
     }
 }
 
-/// Calls `visit` with every segment in `items`, in order, those of nested
+/// What [`for_each_draw`] meets: the draws of a segment, or a path shadow on its own.
+enum Drawn<'a> {
+    Segment(&'a mut SealedSegment),
+    PathShadow(&'a PathShadowOp),
+}
+
+/// Calls `visit` with every segment and every path shadow in `items`, in order, those of nested
 /// groups and surfaces included.
-fn for_each_segment(items: &mut [DrawItem], visit: &mut impl FnMut(&mut SealedSegment)) {
+fn for_each_draw(items: &mut [DrawItem], visit: &mut impl FnMut(Drawn<'_>)) {
     for item in items {
         match item {
-            DrawItem::Segment(segment) => visit(segment),
+            DrawItem::Segment(segment) => visit(Drawn::Segment(segment)),
+            DrawItem::PathShadow(op) => visit(Drawn::PathShadow(op)),
             DrawItem::OpacityLayer(layer) => {
-                for_each_segment(&mut layer.items, visit);
-                visit(&mut layer.final_segment);
+                for_each_draw(&mut layer.items, visit);
+                visit(Drawn::Segment(&mut layer.final_segment));
             }
             DrawItem::Filter(op) => {
-                for_each_segment(&mut op.items, visit);
-                visit(&mut op.input);
+                for_each_draw(&mut op.items, visit);
+                visit(Drawn::Segment(&mut op.input));
             }
             DrawItem::Spatial(op) => {
                 for surface in op.payload.surfaces_mut() {
-                    for_each_segment(&mut surface.items, visit);
-                    visit(&mut surface.final_segment);
+                    for_each_draw(&mut surface.items, visit);
+                    visit(Drawn::Segment(&mut surface.final_segment));
                 }
             }
             // A shape on its own is one draw.
-            DrawItem::AdvancedShape(_) | DrawItem::Backdrop(_) | DrawItem::PathShadow(_) => {}
+            DrawItem::AdvancedShape(_) | DrawItem::Backdrop(_) => {}
         }
     }
+}
+
+/// Calls `visit` with every segment in `items`, in order, those of nested
+/// groups and surfaces included.
+fn for_each_segment(items: &mut [DrawItem], visit: &mut impl FnMut(&mut SealedSegment)) {
+    for_each_draw(items, &mut |drawn| {
+        if let Drawn::Segment(segment) = drawn {
+            visit(segment);
+        }
+    });
+}
+
+/// Visits, by their place in the path cache, the tiles that `items` draw whatever draws the
+/// other paths of the frame: those a fill by an image or a program covers, and those a path
+/// shadow is cut from.
+pub(crate) fn for_each_lasting_tiles(
+    items: &mut [DrawItem],
+    visit: &mut impl FnMut(EntryId, Generation),
+) {
+    for_each_draw(items, &mut |drawn| match drawn {
+        Drawn::Segment(segment) => {
+            for path in segment.tiled_shader_fills() {
+                visit(path.slot, path.generation);
+            }
+        }
+        Drawn::PathShadow(op) => {
+            if let Silhouette::Tiles {
+                slot, generation, ..
+            } = op.silhouette
+            {
+                visit(slot, generation);
+            }
+        }
+    });
 }
 
 /// Owns the tessellator and per-frame geometry caches used during draw recording.

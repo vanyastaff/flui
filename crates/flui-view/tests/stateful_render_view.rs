@@ -4,15 +4,15 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_objects::{RenderOpacity, RenderSizedBox};
+use flui_objects::{RenderOpacity, RenderSizedBox, RenderWrap};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::layout::Mounted;
 use flui_rendering::protocol::BoxProtocol;
 use flui_testing::widgets::harness::{Harness, mount};
 use flui_view::__runtime::{BuildOwner, ElementTree, LifecycleHook};
 use flui_view::{
-    BuildContext, BuildContextExt, IntoView, LifecycleContext, Provided, ProvidedValue,
-    RebuildHandle, RebuildReason, RenderObjectContext, RenderView, RenderViewState,
+    BuildContext, BuildContextExt, ChildViews, IntoView, LifecycleContext, Provided, ProvidedValue,
+    RebuildHandle, RebuildReason, RenderObjectContext, RenderUpdate, RenderView, RenderViewState,
     StatefulRenderView, StatelessView, View, ViewExt,
 };
 
@@ -58,6 +58,8 @@ enum Fail {
     InitState,
     Create,
     Update,
+    /// The update, before the render object is handed to it.
+    Lend,
     Dispose,
 }
 
@@ -154,6 +156,15 @@ impl RenderViewState<Fade> for FadeState {
         render_object.update(&mut RenderOpacity::new(
             view.opacity * self.wires.factor.get(),
         ))
+    }
+
+    fn lend_update(
+        &self,
+        view: &Fade,
+        apply: &mut dyn FnMut(&mut RenderUpdate<'_, Mounted<RenderOpacity>>),
+    ) {
+        assert!(self.fail != Fail::Lend, "lend failure");
+        apply(&mut |ctx, render_object| self.update_render_object(view, ctx, render_object));
     }
 
     fn provide(&self, view: &Fade, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
@@ -327,6 +338,120 @@ fn a_stateful_render_view_without_a_child_is_a_leaf() {
     assert_eq!(widths(&harness), [Some(20.0)]);
 }
 
+/// A leaf as wide as it says.
+#[derive(Clone)]
+struct Mark(f64);
+
+impl RenderView for Mark {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderSizedBox;
+
+    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> RenderSizedBox {
+        RenderSizedBox::new(Some(self.0), Some(10.0))
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &RenderObjectContext<'_>,
+        render_object: &mut RenderSizedBox,
+    ) -> RenderUpdateImpact {
+        render_object.set_size(Some(self.0), Some(10.0))
+    }
+}
+
+flui_view::impl_render_view!(Mark);
+
+/// A wrap of marks of the widths it is given, whose state builds a child for each.
+#[derive(Clone)]
+struct Marks {
+    widths: Vec<f64>,
+    fail: bool,
+}
+
+struct MarksState;
+
+impl StatefulRenderView for Marks {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderWrap;
+    type State = MarksState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> MarksState {
+        MarksState
+    }
+
+    fn create_render_object(
+        &self,
+        _state: &MarksState,
+        _ctx: &RenderObjectContext<'_>,
+    ) -> RenderWrap {
+        RenderWrap::new()
+    }
+}
+
+impl RenderViewState<Marks> for MarksState {
+    fn update_render_object(
+        &self,
+        _view: &Marks,
+        _ctx: &RenderObjectContext<'_>,
+        _wrap: &mut RenderWrap,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+
+    fn children(&self, view: &Marks, _ctx: &dyn BuildContext) -> ChildViews {
+        assert!(!view.fail, "children failure");
+        let mark = |&width: &f64| Mark(width).boxed();
+        view.widths.iter().map(mark).collect::<Vec<_>>().into()
+    }
+}
+
+flui_view::impl_stateful_render_view!(Marks);
+
+/// The children a state answers from `children` are mounted under the view's render object in
+/// their order, a later build matches them by place, and a panic of the hook leaves one error
+/// view where they stood.
+#[test]
+fn a_stateful_render_view_mounts_the_children_its_state_builds_in_order() {
+    let marks = |widths: &[f64], fail| Marks {
+        widths: widths.to_vec(),
+        fail,
+    };
+    let mut harness = mount(marks(&[10.0, 20.0, 30.0], false));
+    let widths = |harness: &Harness| {
+        harness.pipeline_owner().with(|owner| {
+            let tree = owner.render_tree();
+            let (_, wrap) = tree
+                .iter()
+                .find(|(_, node)| node.downcast_render_object::<RenderWrap>().is_some())
+                .expect("the view's render object is mounted");
+            wrap.children()
+                .iter()
+                .map(|&child| {
+                    tree.get(child)
+                        .and_then(|node| node.downcast_render_object::<RenderSizedBox>())
+                        .and_then(RenderSizedBox::width)
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(widths(&harness), [Some(10.0), Some(20.0), Some(30.0)]);
+    let root = harness.root();
+    let first = harness.children_of(root);
+
+    harness.swap_root(marks(&[15.0, 25.0], false));
+    assert_eq!(widths(&harness), [Some(15.0), Some(25.0)]);
+    let root = harness.root();
+    assert_eq!(
+        harness.children_of(root),
+        first[..2],
+        "a child keeps its element across a build"
+    );
+
+    harness.swap_root(marks(&[15.0, 25.0], true));
+    let root = harness.root();
+    assert_eq!(harness.children_of(root).len(), 1);
+}
+
 #[test]
 fn a_scheduled_state_change_updates_the_render_object() {
     let wires = Wires::new();
@@ -444,6 +569,17 @@ fn an_update_panic_replaces_the_element_and_the_next_frame_runs() {
 
     harness.swap_root(Fade::new(0.3, &wires));
     assert_eq!(wires.take_log(), ["init", "create", "provide", "child"]);
+    assert_eq!(opacities(&harness), [0.3]);
+}
+
+/// An update that fails before the render object is handed to it is the failure of the element too.
+#[test]
+fn a_panic_before_the_update_replaces_the_element_and_the_next_frame_runs() {
+    let wires = Wires::new();
+    let mut harness = mount(Fade::new(0.5, &wires));
+    harness.swap_root(Fade::new(0.8, &wires).failing(Fail::Lend));
+    assert_eq!(opacities(&harness), [] as [f64; 0]);
+    harness.swap_root(Fade::new(0.3, &wires));
     assert_eq!(opacities(&harness), [0.3]);
 }
 

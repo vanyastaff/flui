@@ -13,6 +13,7 @@ use flui_foundation::geometry::{Matrix4, Size};
 use flui_interaction::focus::FocusNode;
 use flui_objects::{RenderEditable, RenderInteractive};
 use flui_protocol::geometry::LogicalPoint;
+use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{Tester, find};
@@ -71,7 +72,7 @@ fn project(to_window: &Matrix4, x: f64, y: f64) -> (f64, f64) {
 fn button(t: &mut Tester) -> (Matrix4, Size) {
     let geometry = t
         .frame()
-        .geometry::<RenderInteractive>(&find::button("Press"))
+        .geometry::<Mounted<RenderInteractive>>(&find::button("Press"))
         .expect("one interactive node forms the button");
     (
         geometry.to_window.expect("the button is laid out"),

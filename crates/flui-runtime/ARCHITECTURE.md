@@ -949,21 +949,31 @@ streak as it stands, a retried one is counted by the report
 the sink replaced in its inbox folds when the frame that replaced it is queued (`QueuedReplacing`), and
 records still queued before a settled one fold into it (the raster side settles a slot's frames
 in order, except that a render still running when its executor dies settles after the inbox frame
-the death settles `Failed`); their layer reads wait for a later scene. A settlement no record
+the death settles `Failed`); their layer reads wait for a later scene. A frame its host dropped
+undrawn (`Skipped`) leaves alone: one queued before it may still be drawn, so its record stays. The
+version it held is offered again at once, with no streak and no backoff; one painted from an older
+tree owes nothing while a pending frame or an armed retry shows the current one. A settlement no record
 matches is `Settled::Stale` (ADR-0305 §4). The frame's
 telemetry is recorded against the `FrameTelemetryCut` taken at submit: its own frame id and only
 the inputs stamped before it; a frame that fails inline meanwhile takes only the inputs stamped
 since (`FrameTelemetryCut::after`).
 Pointer input and OS drag hovers held for a commit replay, pointer input first (ADR-0211 §16),
-when the settled frame shows the current tree and the
-presentation is committed, the rule that held it; an older
-frame's settlement leaves it for the later frame, and asks for a repaint when no later frame is
+at the commit of the tree the first of them was held at or of a later one, once the tree answers a hit test: a
+loop that always has a frame in flight is never committed while it animates, and hears a press one
+frame late (`PresentationState::held_input_is_due`). An older frame's settlement leaves the input
+for the later frame, and asks for a repaint when no later frame is
 still pending. Pinned by
 `a_queued_frame_settles_by_its_stamp_and_a_stale_settlement_is_ignored`,
 `a_settlement_commits_the_revision_its_frame_was_painted_from`,
 `a_later_settlement_folds_the_frames_it_superseded`,
+`two_hundred_skipped_frames_leave_no_backoff`,
+`the_newer_of_two_skipped_leaves_the_older_its_answer`,
+`an_older_skipped_frame_leaves_its_debt_to_the_newer_one`,
 `a_replaced_frame_folds_by_its_stamp_and_never_the_frame_being_rendered`,
 `held_input_waits_for_the_settlement_that_commits_the_tree`,
+`held_input_waits_for_no_tree_later_than_the_one_it_was_held_at`,
+`a_held_drag_waits_for_no_tree_later_than_the_one_it_was_held_at`,
+`input_a_panic_left_held_replays_at_the_next_commit`,
 `held_input_behind_a_failed_frame_asks_for_the_frame_that_shows_the_tree`,
 `a_settlement_leaves_input_held_while_the_presentation_is_not_committed`,
 `a_failed_frame_takes_the_inputs_stamped_since_the_queued_frame` and
@@ -1585,7 +1595,8 @@ that window's events only; one naming another window, or `app.reloaded`, is `inv
 is one with no filter. A lease holds 16 subscriptions and a window 64 (`TooManySubscriptions`,
 `busy`, retry `soon`). Only events after the registration are delivered, never a replay.
 `input.entry_added` comes from the input journal (above), and `window.announcement_added` from the
-announcement journal, after the frame that sent the message. A filter for `window.opened`, which
+announcement journal, after the frame that sent the message; `window.dialog_opened` and
+`window.dialog_closed` from the open question, after the turn that changed it. A filter for `window.opened`, which
 nothing emits, is `not_supported`, and for an event sent unasked `invalid_argument`; a wait whose condition
 names either is refused the same. Pinned by `src/ui_runtime/tests/agent_events.rs` and `a_subscription_is_one_hold_of_one_lease` (`src/ui_runtime/tests/lease_table.rs`). `app.reloaded` is no
 window's: a conversation subscribes to it on a cursor of its own, which holds nothing in a window,
@@ -1726,6 +1737,18 @@ loop; the conversation over it is `agent::Service`'s (ADR-0288), which `flui-app
 (ADR-0239) drives over its endpoint. Pinned by
 `an_agent_for_a_closed_presentation_answers_gone`, `dev_agent_host_contains_its_hook` and
 `flui-app`'s `the_driver_agent_contains_every_failure`.
+
+### A window under a dialog is asked, not pressed
+
+**Rule.** The question a window asks a person (`flui_platform::capability::questions`) is owned by the
+capability that shows the dialog; the agent side reads it there through `UiRuntime::asks` and keeps no copy.
+`AgentDialogs` installs itself as the slot's `Client` when the first agent window is vended, and answers "does the
+client take this window's questions" from the lease table (`DriverHolds::dialogs`), so there is no second flag.
+While one is open, a row that changes the application is refused in the dispatch by its
+`Serve::UNDER_A_DIALOG`, and the acts held for a target or a turn are ended at the next boundary. A lease's end
+clears the hold and has the question shown by the system in the same owner turn, unless a reply sent before
+it has not had its turn (ADR-0558 §1). Pinned by
+`flui-system/tests/dialogs_driven.rs` and `tests/contracts/agent_row_holds.rs` (ADR-0558).
 
 ### The development agent host lives in the runtime
 

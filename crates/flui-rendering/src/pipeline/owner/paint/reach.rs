@@ -216,7 +216,7 @@ impl ScopeReach {
                     Self::bounded(rect.translate_offset(origin))
                 }
                 PaintClip::RRect { rrect, behavior } if *behavior != Clip::None => {
-                    Self::bounded(rrect.rect.translate_offset(origin))
+                    Self::bounded(rrect.bounds().translate_offset(origin))
                 }
                 PaintClip::Rect { .. }
                 | PaintClip::RRect { .. }
@@ -227,7 +227,7 @@ impl ScopeReach {
             FragmentScope::ShaderMask { .. }
             | FragmentScope::BackdropFilter { .. }
             | FragmentScope::AnnotatedRegion { .. }
-            | FragmentScope::Leader { .. }
+            | FragmentScope::Leader(_)
             | FragmentScope::Follower(_)
             | FragmentScope::MeshSurface { .. }
             | FragmentScope::Popup { .. } => Self::Pinned,

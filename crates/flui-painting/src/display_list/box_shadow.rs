@@ -25,5 +25,31 @@ pub enum BoxShadowSide {
         /// How far the hole's edge is moved in from the box's before it is
         /// blurred, in logical pixels.
         spread: f64,
+        /// Where a renderer puts the edge that cuts the shadow.
+        cut: EdgePlacement,
     },
+}
+
+impl BoxShadowSide {
+    /// Inside a box whose edges are on the device grid, the hole's edge `spread` in from them.
+    #[must_use]
+    pub const fn inset(spread: f64) -> Self {
+        Self::Inset {
+            spread,
+            cut: EdgePlacement::DeviceGrid,
+        }
+    }
+}
+
+/// Where a renderer puts the edge of a shape that has to end where another draw's shape does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a shape's edges are fitted to the device grid or they are not"
+)]
+pub enum EdgePlacement {
+    /// On whole device pixels, as the edges of a box and the bounds a shader fills are.
+    DeviceGrid,
+    /// Where the coordinates put it, between pixels too, as the edge of a circle in one colour is.
+    AsRecorded,
 }

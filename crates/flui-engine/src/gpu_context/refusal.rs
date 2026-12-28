@@ -149,12 +149,8 @@ impl GpuContext {
     /// fault may name a pipeline: the table is emptied and the slots order
     /// theirs anew (ADR-0513, Failure paths).
     fn after_fault(&mut self, slot: SlotId, fault: GpuFault) {
-        if let Some(kept) = self
-            .slots
-            .get_mut(slot)
-            .and_then(|record| record.textures.as_mut())
-        {
-            kept.leave_device(Some(slot));
+        if let Some(kept) = self.slots.textures_mut(slot) {
+            kept.leave_device();
         }
         // It may hold the pipeline the device refused, where the table keeps
         // none.

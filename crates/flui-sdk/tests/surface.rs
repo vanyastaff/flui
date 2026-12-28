@@ -3,7 +3,8 @@
 //! The list pins the package imports, plus `painting::DrawOp`,
 //! which the design systems' paint tests read, `painting::Shadow` and
 //! `painting::BlurSigma`, which a text style's shadows and the op a
-//! paragraph's shadow records name (ADR-0309), `painting::BoxShadowSide`, which the op a box's
+//! paragraph's shadow records name (ADR-0309), `painting::BoxShadowSide` and
+//! `painting::EdgePlacement`, which the op a box's
 //! shadow records names, `painting::scene3d`, the 3D scene a
 //! `Scene3dView` paints (ADR-0436 §4), the four decoration types
 //! `TextStyle::decoration` names (ADR-0310), `view::dev_reload`, the
@@ -79,9 +80,9 @@ mod measured {
     };
     use flui_sdk::geometry::{EdgeInsets as _, RRect as _, Radius as _};
     use flui_sdk::hooks::{
-        LayerTree as _, PAINT_PANIC_REPORT_BOUND as _, PaintPanic as _, PaintPanicSite as _,
-        PluginFrameError as _, PluginPipeline as _, Scene as _, SceneError as _,
-        TakenPaintPanics as _, TextContextHandle as _,
+        DestructorPanic as _, LayerTree as _, PAINT_PANIC_REPORT_BOUND as _, PaintPanic as _,
+        PaintPanicSite as _, PluginFrameError as _, PluginPipeline as _, Scene as _,
+        SceneError as _, TakenPaintPanics as _, TextContextHandle as _,
     };
     use flui_sdk::interaction::{
         ArenaMembership as _, BeginContactError as _, CancelOutcome as _, CompositionBranch as _,
@@ -120,6 +121,7 @@ mod measured {
     // A text style's shadows and the op a paragraph's shadow records (ADR-0309).
     use flui_sdk::painting::BlurSigma as _;
     use flui_sdk::painting::BoxShadowSide as _;
+    use flui_sdk::painting::EdgePlacement as _;
     use flui_sdk::painting::styling::Shadow as _;
     // A text style's decoration (ADR-0310).
     use flui_sdk::foundation::TextDirection as _;
@@ -129,7 +131,7 @@ mod measured {
     };
     use flui_sdk::painting::typography::{
         DecorationThickness as _, TextDecoration as _, TextDecorationLines as _,
-        TextDecorationStyle as _,
+        TextDecorationSkipInk as _, TextDecorationStyle as _,
     };
     use flui_sdk::painting::typography::{FontWeight as _, TextStyle as _};
     use flui_sdk::painting::{Canvas as _, DrawOp as _};
@@ -442,6 +444,7 @@ fn the_re_exports_are_the_facades_types() {
     let _: fn(flui::painting::scene3d::SceneHit) -> flui_sdk::painting::scene3d::SceneHit = |x| x;
     let _: fn(flui::painting::BlurSigma) -> flui_sdk::painting::BlurSigma = |x| x;
     let _: fn(flui::painting::BoxShadowSide) -> flui_sdk::painting::BoxShadowSide = |x| x;
+    let _: fn(flui::painting::EdgePlacement) -> flui_sdk::painting::EdgePlacement = |x| x;
     let _: fn(flui::painting::styling::Shadow) -> flui_sdk::painting::styling::Shadow = |x| x;
     let _: fn(
         flui::painting::typography::TextDecoration,
@@ -452,6 +455,9 @@ fn the_re_exports_are_the_facades_types() {
     let _: fn(
         flui::painting::typography::TextDecorationStyle,
     ) -> flui_sdk::painting::typography::TextDecorationStyle = |x| x;
+    let _: fn(
+        flui::painting::typography::TextDecorationSkipInk,
+    ) -> flui_sdk::painting::typography::TextDecorationSkipInk = |x| x;
     let _: fn(
         flui::painting::typography::DecorationThickness,
     ) -> flui_sdk::painting::typography::DecorationThickness = |x| x;
@@ -688,6 +694,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_painting::BoxShadowSide;",
         "pub use flui_painting::Canvas;",
         "pub use flui_painting::DrawOp;",
+        "pub use flui_painting::EdgePlacement;",
         "pub use flui_painting::LiveValue;",
         "pub use flui_painting::PaintField;",
         "pub use flui_painting::PaintRecord;",
@@ -840,6 +847,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_semantics::Toggled;",
         "pub use flui_view::*;",
         "pub use flui_widgets as widgets;",
+        "pub use plugin_pipeline::DestructorPanic;",
         "pub use plugin_pipeline::PluginFrameError;",
         "pub use plugin_pipeline::PluginPipeline;",
     ];

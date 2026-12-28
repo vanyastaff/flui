@@ -25,10 +25,10 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Per-UI runtime text context | `text_layout/context.rs` | `TextContext`, one UI runtime's Parley font and layout contexts over the `FontCollection`, used through `&mut`; constructed by the runtime, one context per UI runtime; every `TextPainter` measurement shapes on it |
 | Parley shaping | `parley_text/{shape,inline_box,shape_cache,shape_cache/{charge,kept_paragraph,kept_text,sightings},line_ends,stable_widths,cut,caret}.rs`, `parley_text/shape/{box_rects,cutting,display,kept_line,label,line_boxes,shown,widths}.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, the boxes among them, width, line height, direction, `max_lines`, overflow, height) to a `ParagraphLayout` which takes other widths by adding its lines up (ADR-0491) and hides what an ellipsis stands for (ADR-0503), whose `metrics()` read the lines it has, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
 | Text boundaries | `text_boundaries.rs` | Grapheme and word boundaries over ICU4X, the segmenters Parley clusters with: what hit-testing snaps to and word selection picks from, and what `flui-widgets`' editor steps through (ADR-0416 §6); each query segments from the start of its line. One tailoring: a U+FFFC, the character of a placeholder, is a grapheme and a word of its own (ADR-0452 §9). Parley has a box as one, and a shaping split on each side makes a U+FFFC with no box one too. `line_break_between` says whether a line may break beside one, by UAX #14, which a paragraph with boxes answers Parley's breaker with |
-| Raster side | `glyphs/{mod,key,registry,rasterizer,color_glyph,colr,svg,bitmap,msdf}.rs`, `glyphs/svg/{document,convert,raster}.rs`, `glyphs/msdf/texels.rs` | `GlyphKey` (a face named by font blob, plus MSDF mode), `FontRegistry` (faces and interned variation instances, and which glyphs draw in colour), `FontRasterizer` (unified `skrifa` scaler for outlines, `COLRv0`/`COLRv1`, `SVG ` glyphs through a bounded subset interpreter (ADR-0476), bitmap strikes, and 3-channel MSDF; `color_image`, where a key's colour image lies without drawing it), `ColorImage`, `GlyphRasterizer`, `PlacedGlyph`, `GlyphImage` |
+| Raster side | `glyphs/{mod,key,registry,rasterizer,outline_span,color_glyph,colr,svg,bitmap,msdf}.rs`, `glyphs/svg/{document,convert,raster}.rs`, `glyphs/msdf/texels.rs` | `GlyphKey` (a face named by font blob, plus MSDF mode), `FontRegistry` (faces and interned variation instances, and which glyphs draw in colour), `FontRasterizer` (unified `skrifa` scaler for outlines, `COLRv0`/`COLRv1`, `SVG ` glyphs through a bounded subset interpreter (ADR-0476), bitmap strikes, and 3-channel MSDF; `color_image`, where a key's colour image lies without drawing it), `ColorImage`, `GlyphRasterizer`, `PlacedGlyph`, `GlyphImage` |
 | Paint values | `paint/{style,path,shader,effects,effect_parameter,device_kernel,blur,blur_kernel,local_reach,image,ktx2,clipping,blend_mode,canvas}.rs`, `paint/path/` | `Paint`, `Path` (with shape hint, `PathOp` boolean ops, `DashPattern`, `PathMeasure`, `hit_test`, and SVG path data read and written), shaders (gradients of a `ColorRamp`, plus Naga AST-validated WGSL `FragmentProgram`s), filters (`Blur` with `TileMode`, `Dilate`, `Erode`, `Matrix`, `ColorLut` 1D and 3D LUTs; their numbers are `FilterLength`, `FilterAmount` and `UnitAmount`, which hold no NaN and no infinity, and `ImageFilter::device_sigma` and `device_radius` map their lengths to the device for the engine and the scene alike, ADR-0447), images (pixels in `ImagePixels::Rgba8`, or `Rgba16Float` for one wider than sRGB, or a `Ktx2Image` of `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` blocks with mipmaps, read through `Image::content`, parsed by `Image::decode` and decoded on the CPU only by the reader that needs pixels, `BC7`, `ETC2` and `ASTC` only with `ktx2-software-decode`, ADR-0431, ADR-0474), clip and blend modes: the vocabulary the recorder records. `BlendMode::coverage_class` is the one classification coverage, compositing and damage route on; it and every blend predicate derived from it, `ColorFilter::modifies_transparent_black` and `Color::blend` name every mode with no wildcard arm |
 | Scene 3D | `scene3d.rs`, `scene3d/{camera,mesh,bvh,glb,light,radiance,scene}.rs` | `Camera3d` (`Perspective` and `Orthographic` projections, `screen_to_ray`), `Mesh3d` (`Vertex3d`, `quad`/`cube`/`uv_sphere`, Khronos binary glTF 2.0 `.glb` loader and encoder), `MeshBvh` (binned SAH BVH and watertight `f64` Möller-Trumbore raycasting), `SurfaceContent` (`Image` and depth-bounded `SurfacePicture`, ADR-0414), `Scene3d` (`PbrMaterial`, directional lights, at most `MAX_PUNCTUAL_LIGHTS` point and spot lights as `PunctualLight3d`, and an `EnvironmentLight3d` of `RadianceSh9` spherical-harmonic radiance, projected from an equirectangular image on the CPU, ADR-0435), and `CardScene3d` (`Card3d` with `4x4` `Matrix4`, shared depth testing, and `WBOIT`), recorded via `Canvas::draw_scene3d` and `Canvas::draw_card_scene3d` (`DrawOp::Spatial`) |
-| Painted values | `paint_value.rs` | `PaintValue<T>`: a value a render object paints, `Fixed` by its view or `Live`, a `LiveValue` that reads one field of its owner's `PaintSource` (a `PaintRecord` in a `flui_foundation::Hosted`) at paint; the field is a `RecordField<I>` of the record's tuple, read by this crate's sealed `PaintField`, so no application code runs at paint (`paint_field_is_sealed`); values that read one source share its subscription, which the render object holds while attached (ADR-0423 §3, Proposed, whose first step this is) |
+| Painted values | `paint_value.rs` | `PaintValue<T>`: a value a render object paints, `Fixed` by its view or `Live`, a `LiveValue` that reads one field of its owner's `PaintSource` (a `PaintRecord` in a `flui_foundation::Hosted`) at paint; the field is a `RecordField<I>` of the record's tuple, read by this crate's sealed `PaintField`, so no application code runs at paint (`paint_field_is_sealed`); values that read one source share its subscription, which the render object holds while attached (ADR-0423 §3) |
 | Style values | `styling/*.rs`, `lerp_impls.rs` | `Color` (straight-alpha, extended-range sRGB encoding, `display_p3` for a wide colour; `lerp` in premultiplied Oklab), `LinearRgba` (unclamped linear RGBA / Display P3), borders, radii, decorations, `ColorRamp` (decision 13) and the gradients that hold one, shadows |
 | Text values | `typography/*.rs` | `TextStyle`, spans, alignment, decoration (`TextDecoration`, `DecorationThickness`), metrics |
 | Layout-facing values | `alignment.rs`, `box_fit.rs`, `typography/text_baseline.rs` | `Alignment` and its directional form, `BoxFit`/`BoxShape`/`FittedSizes` at the root; `TextBaseline` in `typography` |
@@ -426,10 +426,14 @@ holds only against a font that reports values out of that range. Underlines and 
 record before the paragraph, line-throughs after, as rectangles or paths of the
 existing vocabulary (`text_painter/decoration.rs`); a pattern of more than 4096
 steps, or finer than its coordinates can place, draws solid.
+Underlines and overlines are recorded in runs that leave the glyphs crossing them free
+(ADR-0552): `Ruled::along` asks `ParagraphLayout::ink_within` (`parley_text/shape/line_ink.rs`) for
+the ink in the band of each line, which `glyphs::OutlineSpans` reads off the outlines, and
+`SpanDecor` keeps the runs with the layout.
 `TextPainter::paint_with_decorations` draws a decoration over byte ranges the
 same way, and `LongTextPainter::paint` over the blocks in view: `RenderEditable`'s composing
 underline uses one or the other.
-`text_decorations_contract` pins each rule.
+`text_decorations_contract` and `skip_ink_contract` pin each rule.
 
 Carets, selection boxes, word boundaries, line metrics and hit-testing read
 the same `ParagraphLayout`, which the cache keeps beside the paragraph
@@ -938,7 +942,7 @@ to explicit left or right alignment of each line in the allocated box
 lays out a right-to-left paragraph that starts with Latin or neutrals in the
 wrong run order. The shaping cache keys on the direction, so a flip shapes
 again. Locked by `the_direction_sets_the_base_direction_and_the_line_start`
-(`src/parley_text/shape.rs`).
+(`src/parley_text/shape/tests.rs`).
 
 ### 13. `Color::lerp` interpolates in Oklab, premultiplied
 
@@ -1026,7 +1030,7 @@ The painter shapes with:
   glyphs while the min-content width stays the widest word;
 - an explicit size on every styled run, the default 14 px where no ancestor
   sets one, so a run's letter spacing and line height apply at the size it
-  shapes at (the `default_size` of `validate_request` in `parley_text/shape.rs`);
+  shapes at (the `default_size` of `validate_request` in `parley_text/shape/spec.rs`);
 - `max_lines` of zero as no limit (`TextPainter::set_max_lines`,
   `ParagraphSpec::max_lines`).
 
@@ -1296,7 +1300,7 @@ host names exactly among them, never are),
 `platform_tables_match_the_recorded_lists` and
 `a_platform_chain_picks_han_by_locale` (`src/text_layout/fallback_chain.rs`),
 `a_glyph_the_named_family_lacks_measures_in_roboto_on_the_bundled_collection`
-(`src/parley_text/shape.rs`),
+(`src/parley_text/shape/tests.rs`),
 the table `family_resolution` (`src/text_layout/collection/tests.rs`: the rule's
 answers over a collection, and the emoji face a host fallback order puts
 first kept out of a Latin run),
@@ -1796,11 +1800,18 @@ width is not finite makes the painters refuse the border as the canvas refuses a
 geometry is not finite. `BoxDecoration::paint` and `TableBorder::paint` take the
 `DevicePixelRatio` and resolve once, so the inset shadow's padding edge and the band are one
 width, and a render object that resolved the same border in layout (`RenderContainer`) lays its
-child out at `ResolvedBorder::insets`. Each band's inner edge is its outer edge moved by the
-resolved width, so the engine, which fits both edges, draws them that many pixels apart at any
-fractional offset. A uniform border is one ring; a border whose painting sides share one colour,
-under a radius or on a circle, is one ring too, its inner shape inset per side with each corner's
-radii shrunk by the sides beside it (`ResolvedBorder::inner_edge`), as Flutter's
+child out at `ResolvedBorder::insets`.
+
+`BorderSide::stroke_align` is the share of a side's width outside the box: 0 inside it, 1 around it.
+It resolves with the width, to a whole number of device pixels on each side of the edge, and of an
+odd width centred on the edge the extra pixel lies inside. The insets are the part inside, an inset
+shadow is cast from it, and `BoxDecoration::ink_bounds` counts the part outside. Each band's inner
+edge is its outer edge moved by the resolved width, so the engine, which fits both edges, draws them
+that many pixels apart at any fractional offset.
+
+A uniform border is one ring; a border whose painting sides share one colour, under a radius or on a
+circle, is one ring too, its two shapes the box's moved per side with each round corner grown or
+shrunk by the sides beside it (`ResolvedBorder::outer_edge`, `inner_edge`), as Flutter's
 `paintNonUniformBorder` does. A circle's is a path about the circle's centre
 (`styling/circle_ring.rs`): the engine fits a rounded ring's edges to the device grid and draws a
 circle where it stands (ADR-0425 §4), so a fitted ring would leave the circle's fill off centre. A
@@ -1816,12 +1827,15 @@ resolved width, which the engine fits like a rectangle; a stroked path is never 
 
 `BoxDecoration::paint` records each `BoxShadow` whose silhouette has an area as one op, a
 `DrawOp::BoxShadow` in every case but one: a silhouette, the side of it the shadow falls on
-(`BoxShadowSide::Outer`, or `Inset` with the spread its hole is drawn in by), the offset, a
+(`BoxShadowSide::Outer`, or `Inset` with the spread its hole is drawn in by and the
+`EdgePlacement` of the fill it is cut with: `AsRecorded` for a circle without a gradient,
+`DeviceGrid` for the rest), the offset, a
 `BlurSigma` and the colour. The one is the outer shadow of a `BoxShape::Circle` without a blur,
 which is a `DrawOp::Circle`: a sharp box shadow is a rounded fill, whose edges the engine fits to
 the device grid, and a circle is drawn where it stands (ADR-0425 §4), so the shadow and the circle
-over it keep one centre. A circle's image is clipped to the circle's path for the same reason, and
-`RawMagnifier` cuts its glass out of its shadows by it.
+over it keep one centre. A circle's image is clipped to the circle's path for the same reason, a
+rounded box's to the rounded rectangle its fill is drawn as, and `RawMagnifier` cuts its glass out of
+its shadows by the path.
 
 No value of the op is derived from an elevation: `DrawOp::Shadow`, whose sigma, downward shift and
 alpha are a function of its elevation, is what `PhysicalModel` and `Material` cast (ADR-0428), and

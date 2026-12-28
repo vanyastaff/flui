@@ -181,6 +181,10 @@ impl Drop for Waiting {
 }
 
 impl FileDialogBackend for WebDialogs {
+    fn needs_gesture(&self) -> bool {
+        true
+    }
+
     fn open(
         &self,
         _: &WindowRef,
@@ -216,7 +220,7 @@ impl FileDialogBackend for WebDialogs {
             },
             None => self.show_input(shown, &request, answer, &hold),
         }
-        DialogHold::new(hold)
+        DialogHold::standing(hold)
     }
 
     fn save(
@@ -398,7 +402,7 @@ impl WebDialogs {
             // A retired owner has nobody left to answer.
             let _ = answer.resolve(result);
         });
-        DialogHold::new(Waiting(waiting))
+        DialogHold::standing(Waiting(waiting))
     }
 }
 

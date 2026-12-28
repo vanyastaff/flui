@@ -49,7 +49,7 @@ use flui_painting::styling::Color;
 use flui_platform::popup::PopupPlacement;
 use flui_view::{BoxedView, BuildContext};
 
-use super::anchored_page::PageAnchor;
+use super::anchored_page::{AnchorRect, PageAnchor};
 use super::binding::{RouteBindingSlot, TransitionGroup};
 use super::modal_route::{BarrierName, ModalRoute};
 use super::overlay_route::{
@@ -251,7 +251,21 @@ impl<T: 'static> PageRoute<T> {
         if let Some(transitions) = transitions {
             modal = modal.transitions(transitions);
         }
+        modal.let_traversal_leave();
         Self { modal }
+    }
+
+    /// The page shows what is on the page around its navigator, for a widget
+    /// that puts a navigator around its content to open popups over it.
+    /// [`PageHandle::of`](crate::PageHandle::of) in the content gives the page
+    /// the widget is on, and a `PopScope`, a local history entry and a hero
+    /// there are that page's. When the content is on top again, as a popup
+    /// over it closed, `regain` is asked to place the focus; where it answers
+    /// `false`, the focus goes where it was last in the content.
+    #[must_use]
+    pub(crate) fn showing_host(self, regain: impl Fn() -> bool + 'static) -> Self {
+        self.modal.show_host(Rc::new(regain));
+        self
     }
 
     /// Wrap the page in its entrance and exit animation.
@@ -530,8 +544,19 @@ impl<T: 'static> PopupRoute<T> {
     /// ```
     #[must_use]
     pub fn anchored(
-        mut self,
+        self,
         anchor: Rect,
+        placement: PopupPlacement,
+        direction: TextDirection,
+    ) -> Self {
+        self.hung_from(AnchorRect::new(anchor), placement, direction)
+    }
+
+    /// [`anchored`](Self::anchored), by a rectangle the caller moves.
+    #[must_use]
+    pub(crate) fn hung_from(
+        mut self,
+        anchor: AnchorRect,
         placement: PopupPlacement,
         direction: TextDirection,
     ) -> Self {
@@ -621,7 +646,10 @@ impl<T: 'static> PopupRoute<T> {
 
     /// Replay `themes` around this popup's route subtree.
     #[must_use]
-    pub(crate) fn with_captured_themes(mut self, themes: crate::app::CapturedThemes) -> Self {
+    pub(crate) fn with_captured_themes(
+        mut self,
+        themes: super::inherited_theme::CapturedThemes,
+    ) -> Self {
         self.modal = self.modal.captured_themes(themes);
         self
     }

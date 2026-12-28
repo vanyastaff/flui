@@ -40,7 +40,7 @@ const BLOCK: usize = 16;
 const MAX_BLOCKS: usize = 64;
 
 /// How many kinds of run there are ([`kind_index`]).
-const KINDS: usize = 15;
+const KINDS: usize = 14;
 
 /// A run already in its place.
 #[derive(Clone, Copy, Debug)]
@@ -133,7 +133,7 @@ pub(crate) struct RunOrder {
     drawn: Vec<PixelBox>,
     /// What the spans of one arena share.
     shares: Vec<SpanShare>,
-    /// Leaves [`Self::uncut_held_draws`] out.
+    /// Leaves [`Self::name_what_cuts`] out.
     #[cfg(test)]
     pub(crate) keeps_every_slot: bool,
     /// Leaves [`Self::share_scissors`] out.
@@ -142,9 +142,9 @@ pub(crate) struct RunOrder {
 }
 
 impl RunOrder {
-    /// Has the draws of `segment` that their clip holds whole name no slot
-    /// ([`DrawSegment::uncut_held_draws`]), while each run is still under one chain.
-    pub(crate) fn uncut_held_draws(&mut self, segment: &mut DrawSegment) {
+    /// Has each draw of `segment` name the one shape of its clip that cuts it, or none
+    /// ([`DrawSegment::name_what_cuts`]), while each run is still under one chain.
+    pub(crate) fn name_what_cuts(&mut self, segment: &mut DrawSegment) {
         debug_assert!(
             segment
                 .runs
@@ -156,7 +156,7 @@ impl RunOrder {
         if self.keeps_every_slot {
             return;
         }
-        segment.uncut_held_draws(&mut self.drawn);
+        segment.name_what_cuts(&mut self.drawn);
     }
 
     /// Joins each run of `segment` with the last run of its kind where one of
@@ -273,7 +273,7 @@ fn extend(runs: &mut [RecordedRun], last: usize, next: usize, ink: PixelBox) {
     first.reach_further(Some(ink));
     if let Some(clip) = slot {
         first.clip = clip;
-        first.uncut = false;
+        first.form = ClipForm::Slot;
     }
 }
 
@@ -288,19 +288,18 @@ const fn kind_index(run: &DrawRun) -> usize {
     match run {
         DrawRun::Rect(_) => 0,
         DrawRun::EllipticalRect(_) => 1,
-        DrawRun::Circle(_) => 2,
-        DrawRun::Arc(_) => 3,
-        DrawRun::Shadow(_) => 4,
-        DrawRun::LinearGradient(_) => 5,
-        DrawRun::RadialGradient(_) => 6,
-        DrawRun::SweepGradient(_) => 7,
-        DrawRun::Tess(_) => 8,
-        DrawRun::ResidentMesh(_) => 9,
-        DrawRun::CachedImage(_) => 10,
-        DrawRun::ExternalImage(_) => 11,
-        DrawRun::Glyph(_) | DrawRun::GradientGlyph(_) => 12,
-        DrawRun::PathTiles(_) => 13,
-        DrawRun::ShaderFill(_) => 14,
+        DrawRun::Arc(_) => 2,
+        DrawRun::Shadow(_) => 3,
+        DrawRun::LinearGradient(_) => 4,
+        DrawRun::RadialGradient(_) => 5,
+        DrawRun::SweepGradient(_) => 6,
+        DrawRun::Tess(_) => 7,
+        DrawRun::ResidentMesh(_) => 8,
+        DrawRun::CachedImage(_) => 9,
+        DrawRun::ExternalImage(_) => 10,
+        DrawRun::Glyph(_) | DrawRun::GradientGlyph(_) => 11,
+        DrawRun::PathTiles(_) => 12,
+        DrawRun::ShaderFill(_) => 13,
     }
 }
 
@@ -329,7 +328,6 @@ fn joins(segment: &DrawSegment, run: &DrawRun) -> bool {
             .all(|fill| fill.blend == BlendMode::SrcOver && !fill.is_mask()),
         DrawRun::Rect(_)
         | DrawRun::EllipticalRect(_)
-        | DrawRun::Circle(_)
         | DrawRun::Arc(_)
         | DrawRun::Shadow(_)
         | DrawRun::ExternalImage(_)
@@ -349,18 +347,20 @@ fn follows(last: &RecordedRun, next: &RecordedRun) -> bool {
         && (!matches!(next.kind, DrawRun::ShaderFill(_)) || (before > 0) == (after > 0))
 }
 
-/// Whether one run can hold the draws of both: under one chain, or each under
-/// a chain its own scissor and slot are, so that no mask is read for either.
-/// The run then holds the chain of a draw with a slot, if it has one, which
-/// says that its draws are asked for theirs.
+/// Whether one run can hold the draws of both: each is cut by its own scissor and slot, whatever
+/// their chains are, or both read the mask of one chain. The run then holds the chain of a draw
+/// with a slot, if it has one, which says that its draws are asked for theirs.
 fn cut_alike(last: &RecordedRun, next: &RecordedRun) -> bool {
-    let in_its_draws = |run: &RecordedRun| run.clip.form() != ClipForm::Mask;
-    last.clip == next.clip || (in_its_draws(last) && in_its_draws(next))
+    match [last, next].map(|run| run.form == ClipForm::Mask) {
+        [false, false] => true,
+        [true, true] => last.clip == next.clip,
+        _ => false,
+    }
 }
 
 /// Whether a draw of `run` may name a slot.
 fn has_a_slot(run: &RecordedRun) -> bool {
-    run.clip.form() == ClipForm::Slot && !run.uncut
+    run.form == ClipForm::Slot
 }
 
 #[cfg(test)]
@@ -386,7 +386,7 @@ mod tests {
                 ScissorRect, TessEdges, TessellatedBatch,
             },
             ink::PixelBox,
-            instancing::{CircleInstance, GlyphInstance, GlyphPage, GlyphPageKind},
+            instancing::{GlyphInstance, GlyphPage, GlyphPageKind, RectInstance},
             pixel_shift::PixelOrigin,
             vertex::Vertex,
         },
@@ -456,18 +456,17 @@ mod tests {
                 DrawRun::Glyph(segment.glyph_batch.len() - 1..segment.glyph_batch.len())
             }
             Draw::Circle(_) => {
-                let radius = width.min(height) / 2.0;
-                let centre = Point::new(f64::from(x + radius), f64::from(y + radius));
-                let circle = CircleInstance::new(centre, radius, Color::WHITE, [1.0; 2]);
-                let _ = segment
-                    .circle_batch
-                    .add_budgeted(&mut segment.budget, circle);
+                let radius = f64::from(width.min(height)) / 2.0;
+                let centre = [f64::from(x) + radius, f64::from(y) + radius];
+                let circle = RectInstance::disc([radius, 0.0, 0.0, radius], centre, Color::WHITE)
+                    .expect("a circle on whole pixels packs");
+                let _ = segment.rect_batch.add_budgeted(&mut segment.budget, circle);
                 DrawSegment::push_scissor_region(
                     &mut segment.budget,
-                    &mut segment.circle_scissors,
+                    &mut segment.rect_scissors,
                     scissor,
                 );
-                DrawRun::Circle(segment.circle_batch.len() - 1..segment.circle_batch.len())
+                DrawRun::Rect(segment.rect_batch.len() - 1..segment.rect_batch.len())
             }
             Draw::Path(_) | Draw::PathUnder(_) => {
                 let area = [x, y, width, height];
@@ -498,7 +497,7 @@ mod tests {
             .iter()
             .flat_map(|run| match &run.kind {
                 DrawRun::Glyph(range) => glyphs[range.clone()].to_vec(),
-                DrawRun::Circle(range) => circles[range.clone()].to_vec(),
+                DrawRun::Rect(range) => circles[range.clone()].to_vec(),
                 other => panic!("no test draw records {other:?}"),
             })
             .collect()
@@ -622,7 +621,7 @@ mod tests {
         for draw in draws {
             record(&mut segment, draw, None);
         }
-        segment.circle_batch.instances[0].transform_translate[0] = f32::NAN;
+        segment.rect_batch.instances[0].transform_translate[0] = f32::NAN;
         RunOrder::default().join(&mut segment);
         assert_eq!(segment.runs.len(), 3);
     }

@@ -40,8 +40,8 @@ pub struct RefusedOps {
     /// under a camera (ADR-0437 §2).
     pub perspective: usize,
     /// Draws the list kept whole whose paint's mask filter no engine route
-    /// draws, so each draws sharp: an image, an atlas, a vertex mesh, an arc
-    /// or a double rounded rectangle (ADR-0455 §2). None of them is refused. A paragraph holds no paint, so
+    /// draws, so each draws sharp: an image, an atlas or a vertex mesh
+    /// (ADR-0455 §2). None of them is refused. A paragraph holds no paint, so
     /// no mask filter reaches text.
     pub dropped_mask_filters: usize,
 }
@@ -274,7 +274,7 @@ impl DrawOp {
                 offset_finite(offset)
                     && match side {
                         BoxShadowSide::Outer => true,
-                        BoxShadowSide::Inset { spread } => spread.is_finite(),
+                        BoxShadowSide::Inset { spread, .. } => spread.is_finite(),
                     }
             }
             DrawOp::Arc {
@@ -310,8 +310,8 @@ impl DrawOp {
     }
 
     /// Whether this op's paint holds a mask filter no engine route draws: an
-    /// image, an atlas, a vertex mesh, an arc or a double rounded rectangle.
-    /// ADR-0455 §2 blurs the other shapes, paths and lines; such an op draws
+    /// image, an atlas or a vertex mesh.
+    /// ADR-0455 §2 blurs every shape, path and line; such an op draws
     /// sharp and counts in [`RefusedOps::dropped_mask_filters`].
     pub(crate) fn drops_mask_filter(&self) -> bool {
         let blurs = |paint: &Paint| paint.mask_filter.is_some();
@@ -322,9 +322,7 @@ impl DrawOp {
             | DrawOp::ImageNineSlice { paint, .. }
             | DrawOp::ImageFiltered { paint, .. }
             | DrawOp::Atlas { paint, .. } => paint.as_deref().is_some_and(blurs),
-            DrawOp::Vertices { paint, .. }
-            | DrawOp::Arc { paint, .. }
-            | DrawOp::DRRect { paint, .. } => blurs(paint),
+            DrawOp::Vertices { paint, .. } => blurs(paint),
             DrawOp::ClipRect { .. }
             | DrawOp::ClipRRect { .. }
             | DrawOp::ClipRSuperellipse { .. }
@@ -333,6 +331,8 @@ impl DrawOp {
             | DrawOp::Rect { .. }
             | DrawOp::RRect { .. }
             | DrawOp::RSuperellipse { .. }
+            | DrawOp::Arc { .. }
+            | DrawOp::DRRect { .. }
             | DrawOp::Circle { .. }
             | DrawOp::Oval { .. }
             | DrawOp::Path { .. }

@@ -1,7 +1,12 @@
 //! Which draws carry the slot their chain is cut by.
 
 use super::{DrawRun, DrawSegment};
-use crate::record::{clip_chain::ClipForm, clip_slot::ClipSlot, ink::PixelBox};
+use crate::record::{
+    clip_chain::{ClipChain, ClipForm, Cut, what_cuts},
+    clip_slot::ClipSlot,
+    ink::PixelBox,
+};
+use smallvec::{SmallVec, smallvec};
 
 impl DrawSegment {
     /// Whether every draw of `run` names a slot of the clip table, or holds
@@ -16,9 +21,6 @@ impl DrawSegment {
                 .iter()
                 .all(|draw| draw.clip_id != 0),
             DrawRun::EllipticalRect(range) => self.elliptical_rect_batch.instances[range.clone()]
-                .iter()
-                .all(|draw| draw.clip_id != 0),
-            DrawRun::Circle(range) => self.circle_batch.instances[range.clone()]
                 .iter()
                 .all(|draw| draw.clip_id != 0),
             DrawRun::Arc(range) => self.arc_batch.instances[range.clone()]
@@ -59,24 +61,32 @@ impl DrawSegment {
         }
     }
 
-    /// Has the draws that their clip holds whole name no slot: a slot asks for
-    /// its shape at every pixel of a draw, and only the pixels a clip's edge lies in
-    /// are cut by it (ADR-0489). A run no draw of which names one is told as
-    /// [`RecordedRun::uncut`](super::RecordedRun::uncut).
+    /// Has each draw name the one shape of its clip that cuts it, or none where they all hold it
+    /// whole: a slot asks for its shape at every pixel of a draw, and a mask is cut, drawn and read
+    /// for all of them, while only the pixels a clip's edge lies in are cut by it (ADR-0489).
+    /// [`RecordedRun::form`](super::RecordedRun::form) says what is left. A run of which some draw is
+    /// cut by two shapes, or by one that has no slot, keeps its mask.
     ///
     /// For runs as they were recorded, each under one chain. The box of a whole run is
     /// known or is measured once for the order of runs as well. The draws of a run the clip
     /// cuts are asked one by one where each has a box ([`has_a_box_a_draw`]).
-    pub(crate) fn uncut_held_draws(&mut self, drawn: &mut Vec<PixelBox>) {
+    pub(crate) fn name_what_cuts(&mut self, drawn: &mut Vec<PixelBox>) {
+        let mut asked = ClipChain::default();
+        let mut shapes = SmallVec::<[ClipSlot; 2]>::new();
         for at in 0..self.runs.len() {
             let run = &self.runs[at];
-            if run.clip.form() != ClipForm::Slot {
+            if !matches!(run.form, ClipForm::Slot | ClipForm::Mask) {
+                continue;
+            }
+            // Neighbours are mostly under one chain.
+            if run.clip != asked {
+                asked = run.clip.clone();
+                shapes = asked.shapes().unwrap_or_default();
+            }
+            if shapes.is_empty() {
                 continue;
             }
             let kind = run.kind.clone();
-            let Some(slot) = self.slot_of_first(&kind) else {
-                continue;
-            };
             let is_told_by_draw = kind.range().len() > 1 && has_a_box_a_draw(&kind);
             drawn.clear();
             let ink = match run.ink {
@@ -85,124 +95,185 @@ impl DrawSegment {
                 None => self.ink_of(&kind),
             };
             self.runs[at].ink = Some(ink);
-            if slot.holds(ink) {
-                self.name_no_slot(&kind, |_| true);
-                debug_assert!(!self.draws_carry_a_slot(&kind), "{kind:?} keeps its slot");
-                self.runs[at].uncut = true;
-                continue;
-            }
-            if !is_told_by_draw {
-                continue;
-            }
-            if drawn.is_empty() {
-                self.ink_of_each(&kind, drawn);
-            }
-            if drawn.len() == kind.range().len() {
-                self.name_no_slot(&kind, |at| slot.holds(drawn[at]));
+            let cut = what_cuts(&shapes, ink);
+            let by_draw = if is_told_by_draw && !matches!(cut, Cut::By(None)) {
+                if drawn.is_empty() {
+                    self.ink_of_each(&kind, drawn);
+                }
+                self.name_what_cuts_each(&kind, &shapes, drawn)
+            } else {
+                None
+            };
+            let form = by_draw.or_else(|| {
+                let (name, form) = match cut {
+                    Cut::By(None) => (SlotName::NONE, ClipForm::Scissor),
+                    Cut::By(Some(shape)) => {
+                        let names = self.names_of(&shapes, |at| at == shape)?;
+                        (names[shape], ClipForm::Slot)
+                    }
+                    Cut::BySeveral => return None,
+                };
+                self.name_slots(&kind, |_| name);
+                Some(form)
+            });
+            if let Some(form) = form {
+                self.runs[at].form = form;
             }
         }
     }
 
-    /// The slot the first draw of `run` carries, which the others of a run under one chain
-    /// carry too.
-    fn slot_of_first(&self, run: &DrawRun) -> Option<ClipSlot> {
-        let first = run.range().start;
-        let id = match run {
-            DrawRun::Rect(_) => self.rect_batch.instances.get(first)?.clip_id,
-            DrawRun::EllipticalRect(_) => self.elliptical_rect_batch.instances.get(first)?.clip_id,
-            DrawRun::Circle(_) => self.circle_batch.instances.get(first)?.clip_id,
-            DrawRun::Arc(_) => self.arc_batch.instances.get(first)?.clip_id,
-            DrawRun::Shadow(_) => self.shadow_batch.instances.get(first)?.clip_id(),
-            DrawRun::Glyph(_) | DrawRun::GradientGlyph(_) => {
-                self.glyph_batch.instances.get(first)?.clip_id
+    /// [`Self::name_what_cuts`] of the draws of `run` one by one, whose boxes are `drawn`; `None`,
+    /// with nothing named, where one of them is cut by several of `shapes` or its box is not known.
+    fn name_what_cuts_each(
+        &mut self,
+        run: &DrawRun,
+        shapes: &[ClipSlot],
+        drawn: &[PixelBox],
+    ) -> Option<ClipForm> {
+        if drawn.len() != run.range().len() {
+            return None;
+        }
+        // A single shape cuts the run, or its draws would not be asked.
+        let mut cuts: SmallVec<[bool; 2]> = smallvec![shapes.len() == 1; shapes.len()];
+        if shapes.len() > 1 {
+            for &ink in drawn {
+                match what_cuts(shapes, ink) {
+                    Cut::By(None) => {}
+                    Cut::By(Some(shape)) => cuts[shape] = true,
+                    Cut::BySeveral => return None,
+                }
             }
-            DrawRun::LinearGradient(_) => self.linear_gradient_batch.instances.get(first)?.clip_id,
-            DrawRun::RadialGradient(_) => self.radial_gradient_batch.instances.get(first)?.clip_id,
-            DrawRun::SweepGradient(_) => self.sweep_gradient_batch.instances.get(first)?.clip_id,
-            DrawRun::CachedImage(_) => self.cached_images.get(first)?.instance.clip_and_read[0],
-            DrawRun::ExternalImage(_) => self.external_images.get(first)?.1.clip_and_read[0],
-            DrawRun::Tess(_) => return Some(self.tess_batches.get(first)?.clip),
-            DrawRun::ResidentMesh(_) | DrawRun::PathTiles(_) => {
-                return Some(self.resident_mesh_batches.get(first)?.clip);
-            }
-            DrawRun::ShaderFill(_) => return Some(self.shader_fills.get(first)?.clip),
-        };
-        self.clip_table.get(id)
+        }
+        let names = self.names_of(shapes, |shape| cuts[shape])?;
+        self.name_slots(run, |at| match what_cuts(shapes, drawn[at]) {
+            Cut::By(Some(shape)) => names[shape],
+            Cut::By(None) | Cut::BySeveral => SlotName::NONE,
+        });
+        Some(ClipForm::Slot)
     }
 
-    /// Leaves the draws of `run` that `held` names, counted from the first of them, no slot.
-    fn name_no_slot(&mut self, run: &DrawRun, held: impl Fn(usize) -> bool) {
-        fn each<T>(draws: &mut [T], held: impl Fn(usize) -> bool, uncut: impl Fn(&mut T)) {
-            for (at, draw) in draws.iter_mut().enumerate() {
-                if held(at) {
-                    uncut(draw);
+    /// Each of `shapes` with its entry of the table, and no entry for one that does not
+    /// `cut`; `None`, with the table as it was, where it has no room for them.
+    fn names_of(
+        &mut self,
+        shapes: &[ClipSlot],
+        cut: impl Fn(usize) -> bool,
+    ) -> Option<SmallVec<[SlotName; 2]>> {
+        let held = self.clip_table.len();
+        let names = shapes
+            .iter()
+            .enumerate()
+            .map(|(at, &slot)| {
+                if !cut(at) {
+                    return Some(SlotName::NONE);
                 }
+                let id = self.clip_table.intern(slot)?;
+                Some(SlotName { id, slot })
+            })
+            .collect::<Option<_>>();
+        if names.is_none() {
+            self.clip_table.truncate(held);
+        }
+        names
+    }
+
+    /// Has each draw of `run`, counted from the first of them, name the slot `name` answers.
+    fn name_slots(&mut self, run: &DrawRun, name: impl Fn(usize) -> SlotName) {
+        fn each<T>(
+            draws: &mut [T],
+            name: impl Fn(usize) -> SlotName,
+            give: impl Fn(&mut T, SlotName),
+        ) {
+            for (at, draw) in draws.iter_mut().enumerate() {
+                give(draw, name(at));
             }
         }
         let range = run.range();
         match run {
-            DrawRun::Rect(_) => each(&mut self.rect_batch.instances[range], held, |draw| {
-                draw.clip_id = 0;
+            DrawRun::Rect(_) => each(&mut self.rect_batch.instances[range], name, |draw, name| {
+                draw.clip_id = name.id;
             }),
             DrawRun::EllipticalRect(_) => {
                 let draws = &mut self.elliptical_rect_batch.instances[range];
-                each(draws, held, |draw| draw.clip_id = 0);
+                each(draws, name, |draw, name| draw.clip_id = name.id);
             }
-            DrawRun::Circle(_) => {
-                each(&mut self.circle_batch.instances[range], held, |draw| {
-                    draw.clip_id = 0;
-                });
-            }
-            DrawRun::Arc(_) => each(&mut self.arc_batch.instances[range], held, |draw| {
-                draw.clip_id = 0;
+            DrawRun::Arc(_) => each(&mut self.arc_batch.instances[range], name, |draw, name| {
+                draw.clip_id = name.id;
             }),
             DrawRun::Shadow(_) => {
-                each(&mut self.shadow_batch.instances[range], held, |draw| {
-                    *draw = draw.with_clip_id(0);
-                });
+                each(
+                    &mut self.shadow_batch.instances[range],
+                    name,
+                    |draw, name| {
+                        *draw = draw.with_clip_id(name.id);
+                    },
+                );
             }
             DrawRun::Glyph(_) | DrawRun::GradientGlyph(_) => {
-                each(&mut self.glyph_batch.instances[range], held, |draw| {
-                    draw.clip_id = 0;
-                });
+                each(
+                    &mut self.glyph_batch.instances[range],
+                    name,
+                    |draw, name| {
+                        draw.clip_id = name.id;
+                    },
+                );
             }
             DrawRun::LinearGradient(_) => {
                 let draws = &mut self.linear_gradient_batch.instances[range];
-                each(draws, held, |draw| draw.clip_id = 0);
+                each(draws, name, |draw, name| draw.clip_id = name.id);
             }
             DrawRun::RadialGradient(_) => {
                 let draws = &mut self.radial_gradient_batch.instances[range];
-                each(draws, held, |draw| draw.clip_id = 0);
+                each(draws, name, |draw, name| draw.clip_id = name.id);
             }
             DrawRun::SweepGradient(_) => {
                 let draws = &mut self.sweep_gradient_batch.instances[range];
-                each(draws, held, |draw| draw.clip_id = 0);
+                each(draws, name, |draw, name| draw.clip_id = name.id);
             }
-            DrawRun::CachedImage(_) => each(&mut self.cached_images[range], held, |draw| {
-                draw.instance.clip_and_read[0] = 0;
+            DrawRun::CachedImage(_) => each(&mut self.cached_images[range], name, |draw, name| {
+                draw.instance.clip_and_read[0] = name.id;
             }),
             DrawRun::ExternalImage(_) => {
                 each(
                     &mut self.external_images[range],
-                    held,
-                    |(_, instance, ..)| {
-                        instance.clip_and_read[0] = 0;
+                    name,
+                    |(_, instance, ..), name| {
+                        instance.clip_and_read[0] = name.id;
                     },
                 );
             }
-            DrawRun::Tess(_) => each(&mut self.tess_batches[range], held, |batch| {
-                batch.clip = ClipSlot::NONE;
+            DrawRun::Tess(_) => each(&mut self.tess_batches[range], name, |batch, name| {
+                batch.clip = name.slot;
             }),
             DrawRun::ResidentMesh(_) | DrawRun::PathTiles(_) => {
-                each(&mut self.resident_mesh_batches[range], held, |batch| {
-                    batch.clip = ClipSlot::NONE;
-                });
+                each(
+                    &mut self.resident_mesh_batches[range],
+                    name,
+                    |batch, name| {
+                        batch.clip = name.slot;
+                    },
+                );
             }
-            DrawRun::ShaderFill(_) => each(&mut self.shader_fills[range], held, |fill| {
-                fill.clip = ClipSlot::NONE;
+            DrawRun::ShaderFill(_) => each(&mut self.shader_fills[range], name, |fill, name| {
+                fill.clip = name.slot;
             }),
         }
     }
+}
+
+/// A slot and its entry of the clip table, 0 for no slot.
+#[derive(Clone, Copy)]
+struct SlotName {
+    id: u32,
+    slot: ClipSlot,
+}
+
+impl SlotName {
+    /// Names no slot.
+    const NONE: Self = Self {
+        id: 0,
+        slot: ClipSlot::NONE,
+    };
 }
 
 /// Whether [`DrawSegment::visit_boxes`] tells one box for each draw of `run`, and there are few
@@ -211,7 +282,6 @@ const fn has_a_box_a_draw(run: &DrawRun) -> bool {
     match run {
         DrawRun::Rect(_)
         | DrawRun::EllipticalRect(_)
-        | DrawRun::Circle(_)
         | DrawRun::Arc(_)
         | DrawRun::Shadow(_)
         | DrawRun::CachedImage(_)

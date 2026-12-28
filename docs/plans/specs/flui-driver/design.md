@@ -162,6 +162,7 @@ placed by that record's procedure.
 | input | instrument | `input.perform_actions` (D: chooses the path); `input.inject` (A, synthetic); `input.journal`, `input.release_actions` (A) |
 | events | instrument | `events.subscribe`, `events.unsubscribe` (A) |
 | clock | instrument | `clock.set` (A; ADR-0176's operation) |
+| dialog | instrument | `dialog.answer`, `dialog.answer_path`, `dialog.set_answerer` (A; ADR-0558) |
 | overlay | instrument | `overlay.show_build_status` (A; ADR-0395) |
 | perf | instrument | `perf.start`, `perf.stop` (A: frame and journal samples over the span); `perf.expect` (D: budget assertion) |
 | recording | instrument | `recording.start`, `recording.stop` (A, for the input and native layers) |

@@ -15,6 +15,7 @@ use crate::{
     pipelines::registered::ProgramTable,
     record::batches::{
         DrawBatcher, FillRoute, GlyphCull, GlyphDraw, GlyphInk, RecordTarget, SegmentPool,
+        for_each_lasting_tiles,
     },
     record::command_ir::{DrawItem, DrawSegment},
     record::compositor::LayerCompositor,
@@ -710,7 +711,7 @@ impl FramePainter {
     }
 
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn transient_scratch_bytes(&mut self) -> (usize, usize) {
+    pub(crate) fn transient_scratch_bytes(&self) -> (usize, usize) {
         self.resources.transient_scratch_bytes()
     }
 
@@ -876,7 +877,6 @@ impl FramePainter {
         // Log rendering stats before finalising (so counts reflect pre-drain state).
         let glyph_count = self.current_segment.glyph_batch.len();
         let rect_count = self.current_segment.rect_batch.len();
-        let circle_count = self.current_segment.circle_batch.len();
         let buffer_stats = self.resources.buffer_pool_mut().stats();
 
         tracing::trace!(
@@ -884,7 +884,6 @@ impl FramePainter {
             indices = self.current_segment.indices.len(),
             glyphs = glyph_count,
             rects = rect_count,
-            circles = circle_count,
             segments = self.draw_order.len(),
             cache_hit_rate = format!("{:.0}%", buffer_stats.reuse_rate * 100.0),
             "Drawing commands"
@@ -941,15 +940,25 @@ impl FramePainter {
             .path_cache
             .prepare_resident_meshes(&mut uploads);
         encoder.count_uploaded_bytes(resident_uploaded);
-        // The pages of the fills drawn as tiles (ADR-0512). The ledger may
-        // refuse a new page, and with it the frame; a frame that draws no tiles
-        // asks for none.
+        // The paths drawn as tiles: every fill of a frame that keeps them (ADR-0512), and in a
+        // frame of triangles those in an image or a program (ADR-0555 §4) and those a shadow is
+        // cut from (ADR-0428 §1) alone. The ledger may refuse a new page, and with it the frame; a
+        // frame that draws no tiles asks for none.
+        let paths = &mut self.batcher.path_cache;
+        let sheet_layout = self.pipelines.current().path_tile_sheet_layout();
         let tiles_uploaded = match fills {
-            FillRoute::Tiles => self.batcher.path_cache.prepare_tiles(
-                &mut uploads,
-                self.pipelines.current().path_tile_sheet_layout(),
-            ),
-            FillRoute::Triangles => Ok(0),
+            FillRoute::Tiles => paths.prepare_tiles(&mut uploads, sheet_layout),
+            FillRoute::Triangles => {
+                let mut uploaded = Ok(0);
+                for_each_lasting_tiles(items, &mut |slot, generation| {
+                    if let Ok(total) = uploaded {
+                        uploaded = paths
+                            .prepare_tiles_at(slot, generation, &mut uploads, sheet_layout)
+                            .map(|bytes| total + bytes);
+                    }
+                });
+                uploaded
+            }
         };
         let result = tiles_uploaded.and_then(|uploaded| {
             encoder.count_uploaded_bytes(uploaded);

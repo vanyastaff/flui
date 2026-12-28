@@ -9,6 +9,7 @@ use flui_view::navigation::RoutePath;
 use super::edit::Leaving;
 use super::guard::{NavigationCause, Redirects};
 use super::handle::RouterError;
+use super::opening::unrestored;
 use super::placement::{PreparedPages, StartedRuns};
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterRetiredValues, RouterShared, stack_of};
@@ -46,6 +47,9 @@ impl<R: Routable> RouterShared<R> {
         let _told = self.announce_on_exit();
         let did = self.recheck_stack()?;
         let cut = self.recheck_parked()?;
+        if cut {
+            self.end_cut_syncs();
+        }
         Ok(if cut && did == Recheck::Unchanged {
             Recheck::Cut
         } else {
@@ -141,6 +145,9 @@ impl<R: Routable> RouterShared<R> {
                 drop(parked);
                 self.prune()
             };
+            // The `Outlet`s that `Branches` keeps mounted follow, also when a
+            // later question panics.
+            self.fall_behind();
             drop(left);
         }
         Ok(cut)
@@ -186,9 +193,10 @@ impl<R: Routable> RouterShared<R> {
             None
         } else {
             first.contain(|| {
-                let floor =
-                    self.admit_opening(stack_of(&**self.floor), NavigationCause::Floor, Vec::new);
-                let floor = RouterRetiredValues(floor.into_iter().map(Rc::new).collect());
+                let floor = unrestored(stack_of(&**self.floor));
+                let floor = self.admit_opening(floor, NavigationCause::Floor, Vec::new);
+                let floor = floor.into_iter().map(|opening| Rc::new(opening.route));
+                let floor = RouterRetiredValues(floor.collect());
                 self.require_current(None)?;
                 if floor.0.is_empty() {
                     return Ok(Recheck::Vacant);

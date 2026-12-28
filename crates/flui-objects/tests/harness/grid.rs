@@ -1541,9 +1541,10 @@ pub(super) fn harness_grid_perform_layout_and_dry_queries_allocate_nothing_withi
         "render_object_harness must install CountingAllocator"
     );
 
-    let last_layout = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
-    let last_dry_layout = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
-    let last_dry_baseline = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
+    let meter = flui_rendering::testing::BoxLayoutHeapMeter::default();
+    let last_layout = std::rc::Rc::clone(&meter.layout);
+    let last_dry_layout = std::rc::Rc::clone(&meter.dry_layout);
+    let last_dry_baseline = std::rc::Rc::clone(&meter.dry_baseline);
 
     let grid = RenderGrid::new()
         .with_columns(vec![
@@ -1573,13 +1574,7 @@ pub(super) fn harness_grid_perform_layout_and_dry_queries_allocate_nothing_withi
         );
     }
 
-    let probe = box_node(flui_rendering::testing::BoxLayoutHeapMeter {
-        layout: std::rc::Rc::clone(&last_layout),
-        dry_layout: std::rc::Rc::clone(&last_dry_layout),
-        dry_baseline: std::rc::Rc::clone(&last_dry_baseline),
-    })
-    .label("probe")
-    .child(grid_tree);
+    let probe = box_node(meter).label("probe").child(grid_tree);
 
     let mut run = RenderTester::mount(probe)
         .with_constraints(BoxConstraints::new(0.0, 320.0, 0.0, 200.0))
@@ -1656,9 +1651,9 @@ pub(super) fn harness_grid_perform_layout_and_dry_queries_allocate_nothing_withi
 
     // On an 8-child flow grid with default (`None`) parent data, `dry_layout` and `dry_baseline`
     // allocate 0 heap blocks (`0` bytes) end-to-end even on a cache miss!
-    let flow_layout = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
-    let flow_dry_layout = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
-    let flow_dry_baseline = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
+    let flow_meter = flui_rendering::testing::BoxLayoutHeapMeter::default();
+    let flow_dry_layout = std::rc::Rc::clone(&flow_meter.dry_layout);
+    let flow_dry_baseline = std::rc::Rc::clone(&flow_meter.dry_baseline);
     let mut flow_grid = box_node(
         RenderGrid::new()
             .with_columns(vec![
@@ -1679,17 +1674,10 @@ pub(super) fn harness_grid_perform_layout_and_dry_queries_allocate_nothing_withi
             16.0,
         )));
     }
-    let mut flow_run = RenderTester::mount(
-        box_node(flui_rendering::testing::BoxLayoutHeapMeter {
-            layout: flow_layout,
-            dry_layout: std::rc::Rc::clone(&flow_dry_layout),
-            dry_baseline: std::rc::Rc::clone(&flow_dry_baseline),
-        })
-        .label("flow_probe")
-        .child(flow_grid),
-    )
-    .with_constraints(BoxConstraints::new(0.0, 300.0, 0.0, 180.0))
-    .run_layout();
+    let mut flow_run =
+        RenderTester::mount(box_node(flow_meter).label("flow_probe").child(flow_grid))
+            .with_constraints(BoxConstraints::new(0.0, 300.0, 0.0, 180.0))
+            .run_layout();
     let flow_probe_id = flow_run.id("flow_probe");
     let flow_grid_id = flow_run.id("flow_grid");
     for warm_w in [260.0, 290.0, 320.0, 350.0] {

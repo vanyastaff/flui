@@ -283,6 +283,25 @@ macro_rules! texture_shader {
 /// colour it has at a place in its box.
 const GRADIENT_HEADER: ShaderText = wgsl_source!("gradients/header.wgsl");
 
+/// The colour of an image at each pixel of a shape, which another piece gives with its coverage.
+const IMAGE_FILL: ShaderText = assembly![
+    CLIP_CARRIED,
+    CUBIC,
+    CUBIC_FETCH,
+    image_sample_in_group!(1),
+    COVERAGE_PREMULTIPLIED,
+    wgsl_source!("image_shader.wgsl"),
+    FRAGMENT_FOLDED,
+    FRAGMENT_ISOLATED,
+];
+
+/// How much of a pixel the tiles of a path cover, their pieces in the `path_sheet` that another
+/// piece declares.
+const PATH_PIECES: ShaderText = wgsl_source!("include/path_coverage.wgsl");
+
+/// [`PATH_PIECES`] with the sheet at group 3.
+const PATH_COVERAGE: ShaderText = assembly![wgsl_source!("include/path_sheet.wgsl"), PATH_PIECES];
+
 /// How a mesh's vertex colour combines with what its paint is.
 const VERTEX_BLEND: ShaderText = wgsl_source!("include/vertex_blend.wgsl");
 
@@ -400,12 +419,12 @@ coverage_shaders! {
     /// A path drawn as tiles at one sample (ADR-0512): folded and weighted assemblies. What
     /// would need its coverage apart on a device with one blend source is drawn from triangles.
     PATH_TILES = coverage_correct_shader!(
-        [wgsl_source!("path_tiles_color.wgsl"), PATH_FILL_COLOR] "path_tiles.wgsl"
+        [PATH_COVERAGE, wgsl_source!("path_tiles_color.wgsl"), PATH_FILL_COLOR] "path_tiles.wgsl"
     );
 
     /// [`PATH_TILES`] in a gradient.
     PATH_TILES_GRADIENT = coverage_correct_shader!(
-        [wgsl_source!("path_tiles_gradient.wgsl"), PATH_FILL_GRADIENT] "path_tiles.wgsl"
+        [PATH_COVERAGE, wgsl_source!("path_tiles_gradient.wgsl"), PATH_FILL_GRADIENT] "path_tiles.wgsl"
     );
 
     /// Instanced linear gradient shader: folded, weighted and isolation assemblies.
@@ -477,22 +496,6 @@ shader_texts! {
         TEXEL_SCISSOR,
         BOX_PARTS,
         wgsl_source!("rect_rounded_z.wgsl")
-    ];
-    /// Instanced circle rendering shader.
-    CIRCLE_INSTANCED = assembly![
-        CLIP_CARRIED,
-        CLIP_TABLE,
-        wgsl_source!("circle_instanced.wgsl")
-    ];
-    /// Instanced circle fast-path shader (no per-fragment clip evaluation).
-    CIRCLE_INSTANCED_UNCLIPPED = assembly![
-        CLIP_NONE,
-        wgsl_source!("circle_instanced.wgsl")
-    ];
-    /// Compact 32-byte uniform circle shader for Early-Z pass 2.
-    CIRCLE_COMPACT_Z = assembly![
-        SDF,
-        wgsl_source!("circle_compact_z.wgsl")
     ];
     /// Instanced arc rendering shader.
     ARC_INSTANCED = assembly![
@@ -645,6 +648,11 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
     /// A path shadow's silhouette mask, separable Gaussian and tinted tile
     /// (`replay::path_shadow`).
     PATH_SHADOW = wgsl_source!("effects/path_shadow.wgsl");
+    /// The mask of a path shadow from the tiles of its path (`replay::path_shadow`).
+    PATH_SHADOW_TILES = assembly![
+        PATH_PIECES,
+        wgsl_source!("effects/path_shadow_tiles.wgsl")
+    ];
     /// The halvings, the Gaussian and the doublings of a blur (`filters::blur`).
     BLUR = wgsl_source!("effects/blur.wgsl");
     /// 1D per-channel RGBA8 lookup table filter (`filters::lut`).
@@ -653,15 +661,15 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
     LUT_3D = wgsl_source!("effects/lut_3d.wgsl");
     /// A tiled and transformed `Shader::Image` over a box or a mesh (`pipelines::fragment_program`).
     IMAGE_SHADER = assembly![
-        CLIP_CARRIED,
+        IMAGE_FILL,
         VERTEX_BLEND,
-        CUBIC,
-        CUBIC_FETCH,
-        image_sample_in_group!(1),
-        COVERAGE_PREMULTIPLIED,
-        wgsl_source!("image_shader.wgsl"),
-        FRAGMENT_FOLDED,
-        FRAGMENT_ISOLATED,
+        wgsl_source!("image_shader_shape.wgsl"),
+    ];
+    /// [`IMAGE_SHADER`] over the tiles of a path (ADR-0555).
+    IMAGE_SHADER_TILES = assembly![
+        IMAGE_FILL,
+        PATH_COVERAGE,
+        wgsl_source!("image_shader_tiles.wgsl"),
     ];
     /// A gradient over a vertex mesh (`pipelines::fragment_program`).
     MESH_GRADIENT = assembly![
@@ -726,7 +734,7 @@ pub(crate) const GLYPH_COVERAGE_PROBE: ShaderText = assembly![
     ShaderText::Piece("}\n"),
 ];
 
-/// Host prefix of a `FragmentProgram`'s WGSL body over any shape but a vertex mesh.
+/// Host prefix of a `FragmentProgram`'s WGSL body over a box, triangles or a mask.
 pub(crate) const FRAGMENT_PROGRAM_PREFIX: ShaderText = assembly![
     PROGRAM_HOST_BELOW,
     wgsl_source!("fragment_program_shape.wgsl"),
@@ -734,12 +742,20 @@ pub(crate) const FRAGMENT_PROGRAM_PREFIX: ShaderText = assembly![
 ];
 
 /// Host prefix of a `FragmentProgram`'s WGSL body over a vertex mesh, whose vertices hold a `uv`
-/// and a colour. It declares names a program sees in the other prefix and [`VERTEX_BLEND`]'s: `flui-painting`
+/// and a colour. It declares names a program sees in the prefix of a shape and [`VERTEX_BLEND`]'s: `flui-painting`
 /// keeps a program from declaring any of them.
 pub(crate) const FRAGMENT_PROGRAM_VERTICES_PREFIX: ShaderText = assembly![
     PROGRAM_HOST_BELOW,
     VERTEX_BLEND,
     wgsl_source!("fragment_program_vertices.wgsl"),
+    PROGRAM_HOST,
+];
+
+/// Host prefix of a `FragmentProgram`'s WGSL body over the tiles of a path (ADR-0555).
+pub(crate) const FRAGMENT_PROGRAM_TILES_PREFIX: ShaderText = assembly![
+    PROGRAM_HOST_BELOW,
+    PATH_COVERAGE,
+    wgsl_source!("fragment_program_tiles.wgsl"),
     PROGRAM_HOST,
 ];
 
@@ -807,7 +823,7 @@ mod tests {
 
     use super::{
         COVERAGE_SHADERS, FRAGMENT_PROGRAM_PREFIX, FRAGMENT_PROGRAM_SUFFIX,
-        FRAGMENT_PROGRAM_VERTICES_PREFIX, ShaderText, TEXTS,
+        FRAGMENT_PROGRAM_TILES_PREFIX, FRAGMENT_PROGRAM_VERTICES_PREFIX, ShaderText, TEXTS,
     };
 
     /// Every shader of the engine's own, by the name a failure reports.
@@ -835,6 +851,7 @@ mod tests {
         // The host's part of an application's fragment program, around a body of its own.
         for (name, prefix) in [
             ("FRAGMENT_PROGRAM", FRAGMENT_PROGRAM_PREFIX),
+            ("FRAGMENT_PROGRAM_TILES", FRAGMENT_PROGRAM_TILES_PREFIX),
             (
                 "FRAGMENT_PROGRAM_VERTICES",
                 FRAGMENT_PROGRAM_VERTICES_PREFIX,
@@ -878,6 +895,7 @@ mod tests {
             collect(shader, &mut pieces);
         }
         collect(FRAGMENT_PROGRAM_PREFIX, &mut pieces);
+        collect(FRAGMENT_PROGRAM_TILES_PREFIX, &mut pieces);
         collect(FRAGMENT_PROGRAM_VERTICES_PREFIX, &mut pieces);
         collect(FRAGMENT_PROGRAM_SUFFIX, &mut pieces);
         assert!(pieces.len() > 60, "{} pieces", pieces.len());

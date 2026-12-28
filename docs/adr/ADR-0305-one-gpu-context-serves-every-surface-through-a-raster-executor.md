@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-11-03)
 - **Date:** 2026-11-03
-- **Revised:** 2026-12-23 (§5: a frame sent is told to its target; §9: a wait for the thread counts from the last thing it got done; §10 and Confirmation: Win32 draws on the raster thread); 2026-12-24 (§2: X11 presents on a connection of its own; §10 and Confirmation: X11 draws on the raster thread too)
+- **Revised:** 2026-12-23 (§5: a frame sent is told to its target; §9: a wait for the thread counts from the last thing it got done; §10 and Confirmation: Win32 draws on the raster thread); 2026-12-24 (§2: X11 presents on a connection of its own; §10 and Confirmation: X11 draws on the raster thread too); 2026-12-28 (§7: a panic outside a command is handed over with where it was raised)
 - **Supersedes:**
   - [ADR-0045](ADR-0045-raster-lane.md) decisions 1 to 7, as the table in More information maps
     each: what stands is restated here as accepted, and the rest is replaced (one value crossing
@@ -370,7 +370,7 @@ pub enum RasterSendError { Full(RasterCommand), StaleSlot(RasterCommand), Gone(R
 
 ```rust
 // flui-runtime
-pub enum SubmitVerdict { Presented, NoPresent, NotShown, Retry, SurfaceStale, DeviceLost, Failed, Refused, Queued, QueuedReplacing(FrameEpoch) }
+pub enum SubmitVerdict { Presented, NoPresent, NotShown, Retry, SurfaceStale, DeviceLost, Failed, Refused, Skipped, Queued, QueuedReplacing(FrameEpoch) }
 pub struct FrameSettlement { pub address: PresentationAddress, pub epoch: FrameEpoch, pub verdict: SubmitVerdict }
 pub enum Settled { Applied, Stale }
 pub trait FrameSink { fn submit(&mut self, epoch: FrameEpoch, publication: ScenePublication) -> SubmitVerdict; }
@@ -397,12 +397,20 @@ impl UiRuntime { pub fn settle_frame(&mut self, settlement: FrameSettlement) -> 
   keeps pending stay within the placement's depth and one. Then the executor calls the host's
   wake, with no lock held and contained (`RasterExecutor::step`); the owner drains the record on
   its own thread and calls `settle_frame` after its own borrows are released (ADR-0287 §1).
+- Pointer input and an OS drag's hover that arrive while a presentation's newest tree is not on the
+  screen are held until the tree that was the newest when the first of them came is committed, or a
+  later one: a raster thread that is always one frame behind never shows the newest tree while a
+  presentation animates, and its input arrives one frame late, not when the animation ends. What
+  was held behind the first replays with it, in order, and all of it is hit-tested against the
+  newest layout, which is ahead of the screen by the frames in flight.
 - A settlement whose address or epoch no pending record holds is `Stale`, traced and ignored:
   `FrameEpoch` counts within one runtime's life, and the address carries the runtime's
   generational id.
 - Every pending frame settles on every exit: `NotShown` while the slot has no surface or is
   hidden (§5), `DeviceLost` while the device is lost (§8), `Retry` after a contained panic (§7),
-  `Failed` for each frame still pending when the executor stops or dies (§9). A detached slot's
+  `Failed` for each frame still pending when the executor stops or dies (§9). `Skipped` comes from a
+  host that drops a frame undrawn by its own choice, never from the executor: it takes its own
+  record alone and counts toward no backoff. A detached slot's
   pending records leave with its presentation.
 
 §5. **Pacing, restated per slot.** ADR-0045 decision 3 and the rule of decision 5 stand, per slot:
@@ -512,8 +520,8 @@ executor runs each command under its own catch, in both placements.
   contained and costs the caches above.
 - A panic outside a slot's command (the host's wake, a trim, a destructor) is resumed on the
   owner once the turn is committed, inline. On a raster thread it cannot be resumed on the owner's
-  thread: the thread contains it, keeps serving, discards the payload once its text is read, and
-  hands the text to the owner as `ExecutorFailure::TurnPanicked`, which the owner reports as it
+  thread: the thread contains it, keeps serving, discards the payload once its text and place are read, and
+  hands both to the owner as `ExecutorFailure::TurnPanicked` ([ADR-0537](ADR-0537-a-contained-panic-keeps-where-it-was-raised.md)), which the owner reports as it
   reports a device's failure.
 
 §8. **A lost device is the context's, and the rebuild keeps the surfaces.**

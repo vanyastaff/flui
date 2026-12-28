@@ -137,10 +137,6 @@ mod tests {
             84
         );
         assert_eq!(
-            std::mem::size_of::<crate::record::instancing::CircleInstance>(),
-            64
-        );
-        assert_eq!(
             std::mem::size_of::<crate::record::instancing::GlyphInstance>(),
             80
         );

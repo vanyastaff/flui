@@ -127,7 +127,8 @@ A field of `Watched` sources holds its subscriptions itself, and `Mounted` ends 
 of the node. The derive writes one line for both ways the field changes: another source, and a change
 the source tells of. An update hands the subscription of a source that stays over to the next
 configuration, so the ones left out end when the caller drops what was replaced, after the borrow of
-the tree. A part of `RenderInteractive` is the exception: it drops what it replaces inside the update.
+the tree. A field that is a configuration itself (`#[affects(part)]`) is updated and listened to through
+the same two methods, for the node of the whole.
 `Watched` has no `PartialEq` on purpose: a field that hides one behind an alias would not be
 listened to, and does not compile instead (`a_watched_source_is_seen_by_the_derive`).
 
@@ -337,6 +338,14 @@ in std (ADR-0281, which supersedes ADR-0127). Framework-owned entry state
 (geometry, links, layout cache) drops normally. Semantic `dispose` is not
 invoked by physical destruction. Pinned by
 `render_tree_retirement_preserves_independent_envelopes`.
+
+A render object removed through a `PipelineCell` is detached at once and destroyed later
+([ADR-0541](../../docs/adr/ADR-0541-a-removed-element-is-disposed-in-the-build-and-its-memory-is-freed-after-the-frame.md)):
+it waits in the cell, outside the owner's borrow, for `PipelineCell::free_retired`, which the UI runtime calls
+once the frame is out. A removal on a `PipelineOwner` that has no cell destroys at once. Every subscription a
+render object of flui-objects makes is closed in `detach`, so none outlives its node. Pinned by
+`a_freed_render_object_finds_its_pipeline_not_borrowed` and
+`the_end_of_a_teardown_removes_every_member_and_freeing_goes_past_the_panicking_ones`.
 
 ### Pipeline callbacks run with no notifier guard held
 
@@ -767,8 +776,8 @@ outside a failed pass: **Unasserted:** no test pins this.
 
 **The static sliver opacity.** An alpha change is served as a layer update
 on every opacity node: `RenderOpacity`, the animated opacity nodes on BOTH
-protocols (`animated_opacity.rs` and `sliver_animated_opacity.rs` already mark
-layer updates), the static one in a sliver tree included. The static sliver node is
+protocols (one `RenderAnimatedOpacity`, whose value marks
+a layer update), the static one in a sliver tree included. The static sliver node is
 never a repaint boundary, so an update
 that only marks paint would cost a full subtree repaint on every alpha tick.
 
@@ -1676,6 +1685,10 @@ path. `RenderIntrinsicWidth`/`RenderIntrinsicHeight` build child constraints in 
 parameterized by an intrinsic closure and call it from all three passes:
 IntrinsicWidth forces width to the intrinsic whenever
 width is not tight, queries with the raw cross-axis maximum, and steps before clamping.
+`BoxIntrinsicsContext` answers the other way round as well: `child_dry_layout` and `child_dry_baseline`
+measure a child dry inside an intrinsic computation, for a height that depends on how a line breaks
+around the child, as a paragraph's with widgets among its words does (ADR-0452 §5;
+`an_intrinsic_height_measures_a_child_dry_in_a_query_and_in_a_layout`).
 
 **Why.** Approximating the intrinsic with a loose dry layout gives the wrong answer for exactly
 the width-filling children these proxies exist for, breaking dry == committed.
@@ -1813,7 +1826,8 @@ A box whose hooks name a `popup` shows its subtree on the surface of a popup of 
 (ADR-0536 §5, §6). It is always a repaint boundary, painted from its own origin, and each walk that
 carries something down the tree starts over at it, except the map between a follower and its leader, which keeps
 a scale or a turn above it. Paint opens a `PopupLayer` and resets the cull. The
-hit test and the input regions of the window skip it, and `PipelineOwner::hit_test_from` starts from it.
+hit test and the input regions of the window skip it, `PipelineOwner::hit_test_from` starts from it, and
+`PipelineOwner::hit_test_with_popups` finds it at the point of the window it is shown at, for a drag.
 `presented_nodes` and `presented_placement` keep the corner of the page alone (`popup_placement`), with
 the page for a clip. Semantics publishes the page at that corner under no clip, and a node that holds a
 popup, at any depth, neither clips its children nor is hidden by a clip, either of which would take the

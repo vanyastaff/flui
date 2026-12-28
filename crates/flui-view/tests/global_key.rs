@@ -232,8 +232,10 @@ pub(crate) fn global_key_state_migrates_to_new_parent_slot() {
 
     // Soft-remove from parent A — should push to inactive,
     // not slab-remove.
-    tree.borrow_mut()
+    let left = tree
+        .borrow_mut()
         .remove(original_id, &mut owner.borrow_mut().element_owner_mut());
+    assert!(!left, "a keyed element is kept back until its frame ends");
 
     // Re-insert with the same GlobalKey under parent B. The keyed
     // element must be pulled back from the inactive queue instead of a

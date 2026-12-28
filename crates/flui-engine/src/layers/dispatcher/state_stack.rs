@@ -40,17 +40,22 @@ impl LayerDispatcher<'_> {
         self.open_clip_frame(composite_clip);
     }
 
-    /// Push a rounded rectangular clip onto the clip stack.
+    /// Push a rounded rectangular clip onto the clip stack, one that a motion track `moves` or one
+    /// that stands still.
     pub(super) fn push_clip_rrect(
         &mut self,
         rrect: &RRect,
         clip_behavior: flui_painting::paint::Clip,
+        moves: bool,
     ) {
         if clip_is_disabled(clip_behavior) {
             return;
         }
         self.flush_active_transform();
         self.painter.save();
+        if moves {
+            self.painter.hold_clip_links();
+        }
         // Decided BEFORE installing anything: the two calls below clip the
         // content differently, and picking the wrong one because the layer was
         // refused afterwards would drop the rounded coverage entirely.
@@ -64,7 +69,8 @@ impl LayerDispatcher<'_> {
         self.open_clip_frame(composite_clip);
     }
 
-    /// Push a rounded-superellipse (iOS squircle) clip onto the clip stack.
+    /// Push a rounded-superellipse (iOS squircle) clip onto the clip stack, one that a motion track
+    /// `moves` or one that stands still.
     ///
     /// The clip is the squircle's own SDF. The rounded rectangle that shares
     /// this shape's outer rect and radii is inscribed in it, so clipping to
@@ -73,12 +79,16 @@ impl LayerDispatcher<'_> {
         &mut self,
         rse: &flui_foundation::geometry::RSuperellipse,
         clip_behavior: flui_painting::paint::Clip,
+        moves: bool,
     ) {
         if clip_is_disabled(clip_behavior) {
             return;
         }
         self.flush_active_transform();
         self.painter.save();
+        if moves {
+            self.painter.hold_clip_links();
+        }
         // The rrect shape exactly: decided BEFORE installing anything, because
         // the two calls below clip the content differently and picking the
         // wrong one because the layer was refused afterwards would drop the

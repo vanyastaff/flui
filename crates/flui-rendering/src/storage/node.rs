@@ -117,6 +117,14 @@ impl RenderNode {
         with_entry!(self, entry => entry.render_object_mut().track_settled(at))
     }
 
+    /// Dispatches to [`RenderObject::sample_animations`] on the underlying object.
+    pub(crate) fn sample_animations(
+        &mut self,
+        failure: &mut flui_foundation::panic::FirstPanic,
+    ) -> crate::RenderUpdateImpact {
+        with_entry!(self, entry => entry.render_object_mut().sample_animations(failure))
+    }
+
     /// Tree-lifecycle hook (ADR-0013): hands the freshly-inserted render
     /// object a self-dirty handle bound to its own node.
     ///
@@ -999,10 +1007,21 @@ impl CheckedOutObject {
 /// the rest of the node went with its slot.
 #[must_use = "dropping it runs the application's destructors"]
 pub(crate) struct RemovedNode {
-    #[expect(dead_code, reason = "held for its destructor")]
     object: Option<CheckedOutObject>,
     #[expect(dead_code, reason = "held for its destructor")]
     parent_data: Option<Box<dyn crate::parent_data::ParentData>>,
+}
+
+impl RemovedNode {
+    /// What the render object calls itself; "render object" when it was checked out as its node
+    /// left.
+    pub(crate) fn kind(&self) -> &'static str {
+        match &self.object {
+            Some(CheckedOutObject::Box(object)) => object.kind(),
+            Some(CheckedOutObject::Sliver(object)) => object.kind(),
+            None => "render object",
+        }
+    }
 }
 
 impl std::fmt::Debug for RemovedNode {

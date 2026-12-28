@@ -1,6 +1,6 @@
 # ADR-0423: A control's state colours are read at paint
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-28)
 - **Date:** 2026-12-08
 - **Revised:** 2026-12-24: the colour a style paints its glyphs with is its `fill` (ADR-0509 §1).
 - **Related:** [ADR-0322](ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) §3 (the
@@ -38,7 +38,7 @@ What the code offers: `RenderPhysicalModel`'s colour, shadow colour and elevatio
 paint-only and normalise the elevation (`crates/flui-objects/src/proxy/physical_model.rs`);
 `TextPainter::paint` reads the root style's fill at paint and hands it to
 `Canvas::draw_paragraph` (`crates/flui-painting/src/text_painter/paint.rs`), though the shaped
-runs store span fills relative to that root (`parley_text/shape.rs`); a render object subscribes
+runs store span fills relative to that root (`parley_text/shape/shaper.rs`); a render object subscribes
 a `Listenable` to its invalidation handle through `RenderSubscription`
 (`crates/flui-objects/src/subscription.rs`); `flui_foundation::ValueListenable<T>` and
 `ValueNotifier<T>` exist.

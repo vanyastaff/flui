@@ -136,6 +136,7 @@ pub struct BlurLine {
 /// One pass of a [`BlurLine`]: a Gaussian over places [`stride`](Self::stride) steps of the line
 /// apart.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct LineStep {
     /// The steps between the places it weighs.
     pub stride: f64,

@@ -15,17 +15,13 @@
 //! is marked [`ExecutorHealth::Died`] and left running: it holds the context, and the
 //! owner neither joins it nor builds a second context beside it.
 
-use std::{
-    rc::Rc,
-    sync::Arc,
-    thread::{self, JoinHandle},
-    time::Duration,
-};
+use std::{rc::Rc, sync::Arc, time::Duration};
 
-use crossbeam_channel::{Receiver, RecvTimeoutError, bounded};
+use crossbeam_channel::bounded;
 use flui_foundation::{
     MonotonicClock,
-    panic::{FirstPanic, discard_payload, payload_text},
+    panic::FirstPanic,
+    sync::thread::{self, StartedThread},
 };
 
 use super::{
@@ -44,9 +40,7 @@ const THREAD_NAME: &str = "flui-raster";
 /// where the executor died already.
 pub struct ExecutorHandle {
     shared: Arc<SharedState>,
-    /// Answers once the thread finished stopping.
-    stopped: Receiver<()>,
-    thread: Option<JoinHandle<()>>,
+    thread: Option<StartedThread<()>>,
 }
 
 impl std::fmt::Debug for ExecutorHandle {
@@ -82,71 +76,66 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
         let (lifecycle_tx, lifecycle) = bounded(LIFECYCLE_CAPACITY);
         let shared = Arc::new(SharedState::threaded(lifecycle_tx, owner_wait));
         let sender = RasterSender::new(Arc::clone(&shared));
-        let (stopped_tx, stopped) = bounded(1);
         let served = Arc::clone(&shared);
-        let thread = thread::Builder::new()
-            .name(THREAD_NAME.to_owned())
-            .spawn(move || {
-                // Told when the thread ends, an unwind past its last line
-                // included, so an owner waiting through the platform's wait
-                // learns of it then.
-                let told = StopTold {
-                    stopped: stopped_tx,
-                    shared: Arc::clone(&served),
-                };
-                if let Some(pulse) = served.pulse() {
-                    pulse.is_of_this_thread();
-                }
-                // Shared on this thread only: the executor's turns wake
-                // through it, and so does a failure no turn reports.
-                let wake: Rc<dyn Fn()> = Rc::new(wake);
-                // The clock is the owner's code: a first read that panics
-                // starts the executor at the thread's own time.
-                let mut first_read = FirstPanic::new();
-                let read_at = first_read
-                    .contain(|| clock.now())
-                    .unwrap_or_else(web_time::Instant::now);
-                let owed = hand_over(first_read, &served);
-                let mut caught = FirstPanic::new();
-                caught.contain(|| {
-                    let clock: Rc<dyn MonotonicClock> = Rc::new(SharedClock(clock));
-                    let turned = Rc::clone(&wake);
-                    // A device request answered on its worker rings the
-                    // thread, which installs the device on its next turn.
-                    let rung = Arc::downgrade(&served);
-                    let executor = Self::assemble(
-                        backend,
-                        read_at,
-                        clock,
-                        Box::new(move || turned()),
-                        DeviceWaker::new(Arc::new(move || {
-                            if let Some(shared) = rung.upgrade() {
-                                shared.ring();
-                            }
-                        })),
-                        Arc::clone(&served),
-                        lifecycle,
-                    );
-                    serve(executor, &served, &*wake, owed);
-                });
-                // `serve` contains every turn and the stop, and building runs
-                // no code the executor does not own; a panic here left no
-                // executor to answer the sends, so it is dead, not stopped.
-                if let Some(failure) = turn_panicked(caught) {
-                    served.die(failure);
-                    wake_owner(&*wake, &served);
-                }
-                // The wake is the host's: its destructor runs before the stop is
-                // told, so one that blocks is under the owner's deadline.
-                let mut released = FirstPanic::new();
-                released.contain(move || drop(wake));
-                let _held = hand_over(released, &served);
-                drop(told);
-            })?;
+        let thread = thread::start(THREAD_NAME, move || {
+            // Told when the thread ends, an unwind past its last line
+            // included, so an owner waiting through the platform's wait
+            // learns of it then.
+            let told = StopTold {
+                shared: Arc::clone(&served),
+            };
+            if let Some(pulse) = served.pulse() {
+                pulse.is_of_this_thread();
+            }
+            // Shared on this thread only: the executor's turns wake
+            // through it, and so does a failure no turn reports.
+            let wake: Rc<dyn Fn()> = Rc::new(wake);
+            // The clock is the owner's code: a first read that panics
+            // starts the executor at the thread's own time.
+            let mut first_read = FirstPanic::new();
+            let read_at = first_read
+                .contain(|| clock.now())
+                .unwrap_or_else(web_time::Instant::now);
+            let owed = hand_over(first_read, &served);
+            let mut caught = FirstPanic::new();
+            caught.contain(|| {
+                let clock: Rc<dyn MonotonicClock> = Rc::new(SharedClock(clock));
+                let turned = Rc::clone(&wake);
+                // A device request answered on its worker rings the
+                // thread, which installs the device on its next turn.
+                let rung = Arc::downgrade(&served);
+                let executor = Self::assemble(
+                    backend,
+                    read_at,
+                    clock,
+                    Box::new(move || turned()),
+                    DeviceWaker::new(Arc::new(move || {
+                        if let Some(shared) = rung.upgrade() {
+                            shared.ring();
+                        }
+                    })),
+                    Arc::clone(&served),
+                    lifecycle,
+                );
+                serve(executor, &served, &*wake, owed);
+            });
+            // `serve` contains every turn and the stop, and building runs
+            // no code the executor does not own; a panic here left no
+            // executor to answer the sends, so it is dead, not stopped.
+            if let Some(caught) = caught.into_caught() {
+                served.die(ExecutorFailure::of_panic(caught));
+                wake_owner(&*wake, &served);
+            }
+            // The wake is the host's: its destructor runs before the stop is
+            // told, so one that blocks is under the owner's deadline.
+            let mut released = FirstPanic::new();
+            released.contain(move || drop(wake));
+            let _held = hand_over(released, &served);
+            drop(told);
+        })?;
         Ok((
             ExecutorHandle {
                 shared,
-                stopped,
                 thread: Some(thread),
             },
             sender,
@@ -155,18 +144,14 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
 }
 
 /// Tells the owner the raster thread ended, as the thread's last act or as
-/// it unwinds: the stop channel answers, and an owner waiting through the
-/// platform's wait is notified.
+/// it unwinds, to an owner waiting for its stop.
 struct StopTold {
-    stopped: crossbeam_channel::Sender<()>,
     shared: Arc<SharedState>,
 }
 
 impl Drop for StopTold {
     fn drop(&mut self) {
-        // The owner may have stopped waiting; nobody to tell then.
-        let _told = self.stopped.send(());
-        let _held = self.shared.note_step();
+        let _held = self.shared.note_end();
     }
 }
 
@@ -213,10 +198,11 @@ fn serve<B: RasterBackend>(
     }
 }
 
-/// Give a contained panic to the owner as its text; answers whether it is
+/// Give a contained panic to the owner as its text and place; answers whether it is
 /// newly held, so the owner is owed a wake.
 fn hand_over(caught: FirstPanic, shared: &SharedState) -> bool {
-    turn_panicked(caught).is_some_and(|failure| shared.hold_failure(failure))
+    (caught.into_caught())
+        .is_some_and(|caught| shared.hold_failure(ExecutorFailure::of_panic(caught)))
 }
 
 /// Wake the owner for a failure it has to take, contained. A wake that panics
@@ -225,17 +211,6 @@ fn wake_owner(wake: &dyn Fn(), shared: &SharedState) {
     let mut caught = FirstPanic::new();
     caught.contain(wake);
     let _behind = hand_over(caught, shared);
-}
-
-/// The failure a contained panic is reported as; its payload is discarded
-/// here, since no one resumes it on another thread.
-fn turn_panicked(caught: FirstPanic) -> Option<ExecutorFailure> {
-    let payload = caught.into_payload()?;
-    let message = payload_text(&*payload)
-        .unwrap_or("a panic without a message")
-        .to_owned();
-    discard_payload(payload);
-    Some(ExecutorFailure::TurnPanicked { message })
 }
 
 /// How long until the lost device's next rebuild may run; `None` while
@@ -328,6 +303,8 @@ impl ExecutorHandle {
             // Read before the record: a step the thread makes between the check and
             // the wait is not missed.
             let seen = self.shared.steps();
+            // So is the time: what the thread got done by the deadline counts.
+            let waited = self.shared.still_since(started);
             // The record before the death: a slot the thread took down before
             // it died has its surface back.
             let detached = sender
@@ -350,7 +327,6 @@ impl ExecutorHandle {
                     return Ok(());
                 }
             }
-            let waited = self.shared.still_since(started);
             if waited >= timeout {
                 return Err(self.die(timeout));
             }
@@ -387,6 +363,8 @@ impl ExecutorHandle {
             // Read before the record: a step the thread makes between the check and
             // the wait is not missed.
             let seen = self.shared.steps();
+            // So is the time: what the thread got done by the deadline counts.
+            let waited = self.shared.still_since(started);
             let Some(record) = sender.slot_status(slot) else {
                 return Ok(());
             };
@@ -407,7 +385,6 @@ impl ExecutorHandle {
             {
                 return Ok(());
             }
-            let waited = self.shared.still_since(started);
             if waited >= timeout {
                 return Err(self.die(timeout));
             }
@@ -443,6 +420,8 @@ impl ExecutorHandle {
             // Read before the record: a step the thread makes between the check and
             // the wait is not missed.
             let seen = self.shared.steps();
+            // So is the time: what the thread got done by the deadline counts.
+            let waited = self.shared.still_since(started);
             let answered = sender
                 .slot_status(slot)
                 .is_none_or(|record| record.phase != SlotPhase::Attaching);
@@ -452,7 +431,6 @@ impl ExecutorHandle {
             if let Some(death) = self.shared.death() {
                 return Err(death);
             }
-            let waited = self.shared.still_since(started);
             if waited >= timeout {
                 return Err(self.die(timeout));
             }
@@ -474,13 +452,14 @@ impl ExecutorHandle {
             // Read before the record: a step the thread makes between the check and
             // the wait is not missed.
             let seen = self.shared.steps();
+            // So is the time: what settled by the deadline counts.
+            let waited = started.elapsed();
             let settled = sender
                 .slot_status(slot)
                 .is_none_or(|record| record.in_flight == 0);
             if settled || self.shared.death().is_some() {
                 return true;
             }
-            let waited = started.elapsed();
             if waited >= timeout {
                 return false;
             }
@@ -516,40 +495,36 @@ impl ExecutorHandle {
             return Ok(());
         };
         self.shared.shutdown();
-        match self.await_stop(timeout) {
-            Ok(()) | Err(RecvTimeoutError::Disconnected) => {
-                // The thread ran its last line or unwound past it; either way
-                // it is ending, and its panic was contained.
-                let _ended = thread.join();
-                Ok(())
-            }
-            Err(RecvTimeoutError::Timeout) => {
-                // Dropping the join handle leaves the thread to the process.
-                drop(thread);
-                Err(self.die(timeout))
-            }
+        if self.await_end(timeout) {
+            // The thread ran its last line or unwound past it; either way
+            // it is ending, and its panic was contained.
+            let _ended = thread.join();
+            Ok(())
+        } else {
+            // Dropping the handle leaves the thread to the process.
+            drop(thread);
+            Err(self.die(timeout))
         }
     }
 
-    /// Wait for the thread to tell its stop, for `timeout` from the last thing
-    /// it got done: through the
-    /// platform's wait where it has one, which serves what the owner thread
-    /// owes meanwhile (a stop's detaches can send it a message), and on the
-    /// stop channel otherwise.
-    fn await_stop(&self, timeout: Duration) -> Result<(), RecvTimeoutError> {
-        let wait = self.shared.owner_wait();
+    /// Wait for the thread to end, for `timeout` from the last thing it got
+    /// done; answers whether it did.
+    fn await_end(&self, timeout: Duration) -> bool {
         let started = std::time::Instant::now();
         loop {
-            let left = timeout.saturating_sub(self.shared.still_since(started));
-            // The platform's wait looks at the channel between two messages.
-            let blocks_for = if wait.is_some() { Duration::ZERO } else { left };
-            match self.stopped.recv_timeout(blocks_for) {
-                Err(RecvTimeoutError::Timeout) if !left.is_zero() => {}
-                told => return told,
+            // Read before the end: a step the thread makes between the check and
+            // the wait is not missed.
+            let seen = self.shared.steps();
+            // So is the time: what the thread got done by the deadline counts.
+            let waited = self.shared.still_since(started);
+            if self.shared.has_ended() {
+                return true;
             }
-            if let Some(wait) = wait {
-                wait.wait(left);
+            if waited >= timeout {
+                return false;
             }
+            self.shared
+                .wait_for_step(seen, timeout.saturating_sub(waited));
         }
     }
 

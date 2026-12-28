@@ -50,7 +50,7 @@ use crate::owner::web::{
     HostSlots, PointerCustody,
 };
 
-mod history;
+pub(crate) mod history;
 mod root;
 mod screen;
 
@@ -770,8 +770,9 @@ impl WebWindow {
         self.register_orientation_events(registration)
     }
 
-    /// `popstate` on `window`: intercepts browser Back while the presentation's
-    /// route tree holds a single-entry sentinel in `window.history`.
+    /// `popstate` on `window`: reconciles multi-entry browser Back, Forward and
+    /// history jumps (ADR-0546) and single-entry Back sentinels through
+    /// [`WebSystemNavigation`].
     fn register_history_events(
         &self,
         registration: &mut Registration,

@@ -69,7 +69,7 @@ impl ClipShape for At<RRect> {
 
     fn cut(&self, _size: Size, behavior: Clip) -> PaintClip {
         PaintClip::RRect {
-            rrect: self.0,
+            rrect: self.0.into(),
             behavior,
         }
     }
@@ -80,7 +80,7 @@ impl ClipShape for At<RSuperellipse> {
 
     fn cut(&self, _size: Size, behavior: Clip) -> PaintClip {
         PaintClip::RSuperellipse {
-            rsuperellipse: self.0,
+            rsuperellipse: self.0.into(),
             behavior,
         }
     }
@@ -1883,7 +1883,7 @@ fn a_shapes_reach_is_its_extent_plus_its_stroke_width_or_spread() {
         (
             "a shadow inside a box stays inside it",
             |ctx, text| {
-                box_shadow_above(ctx, text, BoxShadowSide::Inset { spread: 0.0 }, 7.0);
+                box_shadow_above(ctx, text, BoxShadowSide::inset(0.0), 7.0);
             },
             Expect::Meets(4.5),
         ),

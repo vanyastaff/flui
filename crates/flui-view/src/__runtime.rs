@@ -39,6 +39,7 @@ use std::sync::{Arc, Weak};
 use std::task::Waker;
 use std::time::Duration;
 
+use flui_foundation::PressId;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::sync::{CrossThreadCondvar, WaitEnd};
@@ -64,7 +65,7 @@ pub use crate::flush_registry::{
 };
 pub use crate::lifecycle::{CloseDelivery, LifecycleCloseWindow, LifecycleSource};
 pub use crate::navigation::url_owner::{
-    BackParticipant, BackRootRegistration, UrlOwnerRegistration, UrlOwnerSlot,
+    BackParticipant, BackRootRegistration, PredictiveBackEvent, UrlOwnerRegistration, UrlOwnerSlot,
 };
 pub use crate::owner::{
     BuildOwner, BuildPremise, BuildProfile, BuildTotals, CapabilitySource, DuplicateGlobalKey,
@@ -444,6 +445,12 @@ pub fn agent_window(
 /// anyone took it (ADR-0496 §1). Which key is not said.
 pub fn trail_key(source: &WriterSource, taken: bool) {
     source.enter_key(taken);
+}
+
+/// Run `f`, which dispatches an event of `press` to the window of `source`: what it opens may need
+/// the press ([`WriterSource::answered_press`]).
+pub fn answer_press<R>(source: &WriterSource, press: Option<PressId>, f: impl FnOnce() -> R) -> R {
+    source.answer_press(press, f)
 }
 
 /// The lease `id` of window `window`, opened in `role`: calls go through `port`, its end through

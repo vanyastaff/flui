@@ -1,6 +1,6 @@
 # ADR-0330: Navigation is a typed Router, reached from the context, with dialogs as pageless popups
 
-- **Status:** Accepted (2026-11-13)
+- **Status:** Implemented (2026-12-28)
 - **Date:** 2026-11-13
 - **Revised:** 2026-11-16 — the runner row of §5's confirmation that checked the window focused last is named for the rule ADR-0339 §2 put in its place (a URL for the application goes to the main window).
 - **Supersedes:** [ADR-0093](ADR-0093-router-is-the-primary-navigation-api.md) in full (it stated
@@ -18,7 +18,11 @@
   for §1's "Nesting" bullet and the refusal of every tuple variant, §2's "Dialogs" bullet for a
   popup opened from a page inside an `Outlet`, §3's `can_pop` for a page in a run, its
   typed-result block and its sentence on the Back key, §4's "whose Router owns the app's only
-  navigator", and the guard sketched in "More information".
+  navigator", and the guard sketched in "More information";
+  [ADR-0548](ADR-0548-routable-supports-redirects-catch-all-roots-in-place-queries-and-navigation-blockers.md)
+  for §1 where it forbade variant attributes beyond `#[route("...")]`, multi-segment parameters,
+  or non-prefix `back_stack` rules (`#[redirect]`, `:..name` catch-all segments, and `root`), and
+  §2 where `RouterHandle::go` replaced kept pages whose `#[query]` fields changed.
 - **Related:** [ADR-0262](ADR-0262-persisted-documents-over-a-byte-storage-capability.md) §6 (the
   router's stack restored from the application's own document),
   [ADR-0254](ADR-0254-window-contract.md) (the URLs the platform opens reach `AppHandler`),
@@ -181,7 +185,8 @@ link rebuilds. There is no other place the current page is recorded.
   back and dismiss keys and the typed result are the route's, so a dialog needs no second
   mechanism for any of them.
 - **Restoration** of the stack is ADR-0262 §6: `Router::restore` and `RouterHandle::stack`
-  carry the whole typed stack, and the application stores it as paths in its own document.
+  carry the whole typed stack, `Restore::park` and `RouterHandle::parked` those of the branches
+  not shown (ADR-0443 §4), and the application stores them as paths in its own document.
 
 ### §3. A widget reaches the Router and its page from the build context
 
@@ -485,8 +490,6 @@ ADR-0027 §9's vocabulary closed: no second channel without a producer.
 - `examples/navigation.rs` (`cargo check --example navigation --features material,images`): a push, a
   page popped with a result, and a dialog.
 
-What of this is not built yet is [Accepted ADR sections not built yet](../gaps.md#accepted-adr-sections-not-built-yet), "ADR-0330".
-
 ## Pros and cons of the options
 
 ### 1. The typed Router, reached from the context, with pageless popups
@@ -537,5 +540,5 @@ navigator's state moves to `Rc`/`RefCell`; then the URL owner (the outermost `Ro
 registered as the presentation's `UrlOwner`, `UiRuntime::navigate`, `on_unknown`), and the URLs
 the platform opens routed to it (`AppHandler`, ADR-0254). Nesting (`#[nest]`), guards
 (`Router::guard(|from: Option<&R>, to: &R| -> Guard<R>)` with `Guard::{Allow, Redirect(R), Deny}`,
-synchronous, more than five redirects being `RouterError::RedirectLoop`), and web history
-(`pushState`/`popstate`, the fragment in `RoutePath`) follow as features.
+synchronous, more than five redirects being `RouterError::RedirectLoop`) follow as features, and web
+history is [ADR-0546](ADR-0546-web-history-tracks-the-router-stack-with-multi-entry-navigation-and-falls-back-to-a-single-sentinel.md)'s.

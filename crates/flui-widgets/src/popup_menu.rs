@@ -15,15 +15,15 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::{EdgeInsets, Offset, Point, Rect};
-use flui_interaction::focus::FocusNode;
+use flui_foundation::{Subscription, TextDirection, ValueKey};
+use flui_interaction::focus::{FocusNode, KeyEventResult};
 use flui_interaction::pointer::HitTestBehavior;
-use flui_objects::{MainAxisSize, SubtreeAnchor};
+use flui_objects::{CrossAxisAlignment, MainAxisSize, SubtreeAnchor};
 use flui_painting::AlignmentDirectional;
 use flui_painting::styling::{BorderRadius, BoxDecoration, Color};
 use flui_painting::typography::TextStyle;
-use flui_platform::input::keyboard::NamedKey;
+use flui_platform::input::keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey};
 use flui_platform::input::pointer::PointerKind;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::pipeline::PipelineCell;
@@ -31,21 +31,22 @@ use flui_view::prelude::*;
 use flui_view::{BoxedView, RebuildHandle, RebuildReason};
 
 use crate::interaction::{
-    Action, ActionOutcome, Actions, ActivateIntent, ActivationPressIntent, ButtonActivateIntent,
-    Focus, FocusRing, GestureDetector, Intent, MenuItem, MenuPresenter, MenuRequest, MouseRegion,
-    Shortcuts, SingleActivator,
+    Action, ActionOutcome, Actions, ActivateIntent, ActivationPressIntent, Asker,
+    ButtonActivateIntent, Focus, FocusRing, GestureDetector, Intent, MenuItem, MenuPresenter,
+    MenuRequest, MouseRegion, Shortcuts, SingleActivator, begins_with,
 };
 use crate::localization::{BoxedWidgetsLocalizations, Directionality};
+use crate::navigator::anchored_page::AnchorRect;
 use crate::navigator::modal_route::BarrierName;
-use crate::navigator::{NavigatorHandle, PopupRoute, RouteId};
+use crate::navigator::{NavigatorHandle, PageHandle, PopupRoute, RouteId};
 use crate::surface_point::surface_point_in_root;
 use crate::{
-    Align, ColoredBox, Column, ConstrainedBox, DecoratedBox, ExcludeSemantics, IntrinsicWidth,
-    NoFit, Padding, PlacementAlignment, PlacementSide, PopupOrigin, PopupPlacement, SelectionMenu,
-    SelectionPopup, Semantics, Text, ToolbarItems, ToolbarPlacementWatch,
+    Align, Center, ColoredBox, Column, ConstrainedBox, DecoratedBox, ExcludeSemantics, Expanded,
+    IntrinsicWidth, NoFit, Padding, PlacementAlignment, PlacementSide, PopupOrigin, PopupPlacement,
+    Row, SelectionMenu, SelectionPopup, Semantics, Text, ToolbarItems, ToolbarPlacementWatch,
 };
-use flui_semantics::SemanticsRole;
-use flui_view::environment::GestureArenaScope;
+use flui_semantics::{SemanticsRole, Toggled};
+use flui_view::environment::{GestureArenaScope, PlatformConvention};
 
 // ============================================================================
 // Opening and closing
@@ -153,42 +154,71 @@ impl Presenter {
             return;
         };
         self.session.close_current();
-        let anchor = self.anchor_in_overlay(&navigator, request.position());
-        let anchor = self.offset_anchor(anchor);
+        let anchor = AnchorRect::new(self.anchor_rect(&navigator, request.position()));
+        let _ = self.show(&navigator, anchor, |close| {
+            let style = self.style.clone();
+            MenuPanel::new(request.items(), self.direction, style, close).boxed()
+        });
+    }
+
+    /// Push the route of a menu that hangs from `anchor`, whose page `page`
+    /// makes, given what closes it. Whether the menu is open.
+    pub(crate) fn show(
+        &self,
+        navigator: &NavigatorHandle,
+        anchor: AnchorRect,
+        page: impl FnOnce(CloseMenu) -> BoxedView,
+    ) -> bool {
         let menu = Rc::new(OpenMenu {
             navigator: navigator.clone(),
             route: Cell::new(None),
         });
-        let panel = MenuPanel {
-            items: request.items().into(),
-            direction: self.direction,
-            style: self
-                .style
-                .clone()
-                .unwrap_or_else(|| Rc::new(MenuStyle::new())),
+        let close = Rc::new({
+            let (session, menu) = (Rc::clone(&self.session), Rc::clone(&menu));
+            move || session.close(&menu)
+        });
+        let page = MenuPage {
             session: Rc::clone(&self.session),
             menu: Rc::clone(&menu),
+            page: page(close),
         };
         // Flutter 3.50.1's `showMenu` names its barrier
         // `MaterialLocalizations.menuDismissLabel`. The route reads the string
         // where it builds the barrier, so a menu that is never opened reads no
         // localizations.
-        let route =
-            PopupRoute::<()>::new(move |_ctx, _animation, _secondary| panel.clone().boxed())
-                .anchored(anchor, menu_placement(), self.direction)
-                .barrier_dismissible(true)
-                .barrier_name(BarrierName::DismissMenu)
-                .transition_duration(Duration::ZERO)
-                .reverse_transition_duration(Duration::ZERO)
-                .named(self.name);
-        // The session takes the menu once its route is pushed: a push that
-        // panics or is refused leaves no open menu behind, and a close that
-        // runs during the push finds none to close.
-        if let Some(route) = navigator.push_identified(route) {
-            menu.route.set(Some(route));
-            let outgoing = self.session.replace(Some(menu));
-            drop(outgoing);
+        let route = PopupRoute::<()>::new(move |_ctx, _animation, _secondary| page.clone().boxed())
+            .hung_from(anchor, menu_placement(), self.direction)
+            .barrier_dismissible(true)
+            .barrier_name(BarrierName::DismissMenu)
+            .transition_duration(Duration::ZERO)
+            .reverse_transition_duration(Duration::ZERO)
+            .named(self.name);
+        // The session has the menu before the push, which moves the focus:
+        // where a listener of the application panics then, the route is on the
+        // screen, and its page names it to the session as it mounts.
+        let outgoing = self.session.replace(Some(Rc::clone(&menu)));
+        drop(outgoing);
+        let Some(route) = navigator.push_identified(route) else {
+            self.session.closed(&menu);
+            return false;
+        };
+        menu.route.set(Some(route));
+        if !self.session.is_current(&menu) {
+            // A listener closed it during the push.
+            let _ = navigator.remove_route(route);
+            return false;
         }
+        true
+    }
+
+    /// The rectangle a menu opened at `pointer`, or else at the area, hangs
+    /// from, in the overlay's space.
+    pub(crate) fn anchor_rect(
+        &self,
+        navigator: &NavigatorHandle,
+        pointer: Option<Offset<f64>>,
+    ) -> Rect {
+        self.offset_anchor(self.anchor_in_overlay(navigator, pointer))
     }
 
     /// The anchor the menu hangs from, `offset` applied: moved by `dx`
@@ -296,6 +326,9 @@ pub struct MenuStyle {
     hover: Option<Color>,
     item_radius: Option<BorderRadius>,
     label: TextStyle,
+    key: TextStyle,
+    disabled: Color,
+    separator: Color,
 }
 
 impl Default for MenuStyle {
@@ -317,6 +350,9 @@ impl MenuStyle {
             hover: None,
             item_radius: None,
             label: TextStyle::default().with_color(MENU_LABEL),
+            key: TextStyle::default().with_color(MENU_KEY),
+            disabled: MENU_DISABLED,
+            separator: MENU_SEPARATOR,
         }
     }
 
@@ -387,10 +423,60 @@ impl MenuStyle {
         };
         self
     }
+
+    /// The style of the key an item shows at its trailing edge. A style
+    /// without a fill keeps the menu's grey, as for [`label`](Self::label).
+    #[must_use]
+    pub fn key(mut self, style: TextStyle) -> Self {
+        self.key = if style.fill().is_some() {
+            style
+        } else {
+            style.with_color(MENU_KEY)
+        };
+        self
+    }
+
+    /// The colour of an item's label, mark and key while its command cannot
+    /// run.
+    #[must_use]
+    pub fn disabled(mut self, color: Color) -> Self {
+        self.disabled = color;
+        self
+    }
+
+    /// The colour of the line between two groups of items.
+    #[must_use]
+    pub fn separator(mut self, color: Color) -> Self {
+        self.separator = color;
+        self
+    }
+}
+
+/// The label's, the mark's and the key's styles of one item.
+struct RowText {
+    label: TextStyle,
+    key: TextStyle,
+}
+
+impl MenuStyle {
+    /// The styles of an item that is `enabled` or not.
+    fn text(&self, enabled: bool) -> RowText {
+        let shown = |style: &TextStyle| {
+            if enabled {
+                style.clone()
+            } else {
+                style.clone().with_color(self.disabled)
+            }
+        };
+        RowText {
+            label: shown(&self.label),
+            key: shown(&self.key),
+        }
+    }
 }
 
 /// `insets` with each side that is not finite and positive made zero.
-fn room(insets: EdgeInsets) -> EdgeInsets {
+pub(crate) fn room(insets: EdgeInsets) -> EdgeInsets {
     insets.map(|side| {
         if side.is_finite() && *side > 0.0 {
             *side
@@ -400,21 +486,177 @@ fn room(insets: EdgeInsets) -> EdgeInsets {
     })
 }
 
-/// The menu's page: the panel of items, which its route places.
+/// An item of an open menu, with whether its command can run. That is asked
+/// as the menu opens, before the menu takes the focus, or by a menu bar
+/// before the bar took it: a text field asked
+/// while the focus is in the menu answers for a field without it, and the
+/// focus is back in the field before the command is performed. After that the
+/// action is asked when it says that it changed, and when its item is chosen
+/// while it cannot run, for an action that says nothing.
+struct ShownItem {
+    item: MenuItem,
+    enabled: Cell<bool>,
+    asker: Asker,
+    /// The row that shows the item, once it is built.
+    row: RefCell<Option<RebuildHandle>>,
+    /// The listener on the action's signal, for as long as the menu is open.
+    changes: Cell<Option<Subscription>>,
+}
+
+impl ShownItem {
+    fn of(item: &MenuItem) -> Rc<Self> {
+        let shown = Rc::new(Self {
+            item: item.clone(),
+            enabled: Cell::new(false),
+            asker: Asker::default(),
+            row: RefCell::new(None),
+            changes: Cell::new(None),
+        });
+        // The listener stands before the first answer, so no change falls
+        // between the two.
+        if let Some(changes) = item.enablement_changes() {
+            let told = Rc::downgrade(&shown);
+            shown.changes.set(Some(changes.listen(Rc::new(move || {
+                if let Some(shown) = told.upgrade() {
+                    shown.ask();
+                }
+            }))));
+        }
+        shown.ask_by(MenuItem::opens_enabled);
+        shown
+    }
+
+    /// Ask the action, and build the row again if it answers otherwise.
+    fn ask(&self) {
+        self.ask_by(MenuItem::is_enabled);
+    }
+
+    fn ask_by(&self, question: fn(&MenuItem) -> bool) {
+        let Some(enabled) = self.asker.ask(|| question(&self.item)) else {
+            return;
+        };
+        if self.enabled.replace(enabled) != enabled
+            && let Some(row) = &*self.row.borrow()
+        {
+            row.schedule(RebuildReason::StateChange);
+        }
+    }
+
+    /// Whether choosing the item performs its command.
+    fn can_run(&self) -> bool {
+        if !self.enabled.get() {
+            self.ask();
+        }
+        self.enabled.get()
+    }
+}
+
+impl std::ops::Deref for ShownItem {
+    type Target = MenuItem;
+
+    fn deref(&self) -> &MenuItem {
+        &self.item
+    }
+}
+
+impl fmt::Debug for ShownItem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ShownItem")
+            .field("item", &self.item)
+            .field("enabled", &self.enabled.get())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Closes the menu a page belongs to.
+pub(crate) type CloseMenu = Rc<dyn Fn()>;
+
+/// A menu's page, which its route places: it tells the session that the menu
+/// is gone, however its route left.
 #[derive(Clone, StatefulView)]
-struct MenuPanel {
-    items: Rc<[MenuItem]>,
-    /// The area's reading direction, which the overlay need not share.
-    direction: TextDirection,
-    style: Rc<MenuStyle>,
+struct MenuPage {
+    session: Rc<MenuSession>,
+    menu: Rc<OpenMenu>,
+    page: BoxedView,
+}
+
+struct MenuPageState {
     session: Rc<MenuSession>,
     menu: Rc<OpenMenu>,
 }
 
-struct MenuPanelState {
+impl StatefulView for MenuPage {
+    type State = MenuPageState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        if self.menu.route.get().is_none() {
+            let page = PageHandle::get_of(ctx);
+            self.menu.route.set(page.map(|page| page.route()));
+        }
+        MenuPageState {
+            session: Rc::clone(&self.session),
+            menu: Rc::clone(&self.menu),
+        }
+    }
+}
+
+impl ViewState<MenuPage> for MenuPageState {
+    fn dispose(&mut self) {
+        self.session.closed(&self.menu);
+    }
+
+    fn build(&self, view: &MenuPage, _ctx: &dyn BuildContext) -> impl IntoView {
+        view.page.clone()
+    }
+}
+
+/// The panel of a menu's items.
+#[derive(Clone, StatefulView)]
+pub(crate) struct MenuPanel {
+    #[view(key)]
+    key: ValueKey<usize>,
+    items: Rc<[Rc<ShownItem>]>,
+    /// The area's reading direction, which the overlay need not share.
+    direction: TextDirection,
+    style: Rc<MenuStyle>,
+    close: CloseMenu,
+    /// Whether the first item takes the focus as the panel is built.
+    enters: bool,
+}
+
+impl MenuPanel {
+    /// The panel of `items`, asked now whether they can run.
+    pub(crate) fn new(
+        items: &[MenuItem],
+        direction: TextDirection,
+        style: Option<Rc<MenuStyle>>,
+        close: CloseMenu,
+    ) -> Self {
+        Self {
+            key: ValueKey::new(0),
+            items: items.iter().map(ShownItem::of).collect(),
+            direction,
+            style: style.unwrap_or_else(|| Rc::new(MenuStyle::new())),
+            close,
+            enters: false,
+        }
+    }
+
+    /// The panel as the `nth` a page shows, one after the other.
+    pub(crate) fn nth(mut self, nth: usize) -> Self {
+        self.key = ValueKey::new(nth);
+        self
+    }
+
+    /// The panel with the focus on its first item, for a menu a key opened.
+    pub(crate) fn entered(mut self, enters: bool) -> Self {
+        self.enters = enters;
+        self
+    }
+}
+
+pub(crate) struct MenuPanelState {
     nodes: Rc<[Rc<FocusNode>]>,
-    session: Rc<MenuSession>,
-    menu: Rc<OpenMenu>,
 }
 
 impl StatefulView for MenuPanel {
@@ -427,51 +669,59 @@ impl StatefulView for MenuPanel {
                 .iter()
                 .map(|_| FocusNode::with_debug_label("menu item"))
                 .collect(),
-            session: Rc::clone(&self.session),
-            menu: Rc::clone(&self.menu),
         }
     }
 }
 
 impl ViewState<MenuPanel> for MenuPanelState {
-    /// The page goes when its route does, however it was closed.
-    fn dispose(&mut self) {
-        self.session.closed(&self.menu);
-    }
-
     fn build(&self, view: &MenuPanel, ctx: &dyn BuildContext) -> impl IntoView {
         let min_target =
             GestureArenaScope::settings_or_default_of(ctx).min_target_for(PointerKind::Touch);
+        let platform = PlatformConvention::of(ctx);
+        let marks = view.items.iter().any(|item| item.mark().is_some());
+        let choices: Rc<[Choose]> = view
+            .items
+            .iter()
+            .map(|item| {
+                Choose(Rc::new({
+                    let (item, close) = (Rc::clone(item), Rc::clone(&view.close));
+                    // The menu closes before the command runs, so a command
+                    // that fails leaves no menu open behind it. A command
+                    // that cannot run now leaves the menu as it is.
+                    move |ctx: &mut EventContext<'_>| {
+                        if item.can_run() {
+                            close();
+                            let _ = item.perform(ctx);
+                        }
+                    }
+                }))
+            })
+            .collect();
         let rows: Vec<BoxedView> = view
             .items
             .iter()
             .zip(self.nodes.iter())
-            .map(|(item, node)| {
-                let choose = Choose(Rc::new({
-                    let (item, session, menu) = (
-                        item.clone(),
-                        Rc::clone(&view.session),
-                        Rc::clone(&view.menu),
-                    );
-                    // The menu closes before the command runs, so a command
-                    // that fails leaves no menu open behind it.
-                    move |ctx: &mut EventContext<'_>| {
-                        session.close(&menu);
-                        let _ = item.perform(ctx);
-                    }
-                }));
-                MenuRow {
-                    label: Rc::from(item.label()),
+            .zip(choices.iter())
+            .enumerate()
+            .flat_map(|(place, ((item, node), choose))| {
+                let line = item.starts_group().then(|| separator(view.style.separator));
+                let row = MenuRow {
+                    key: item.key().map(|key| key.label(platform).into()),
+                    item: Rc::clone(item),
+                    marks,
                     node: Rc::clone(node),
                     direction: view.direction,
                     min_target,
                     style: Rc::clone(&view.style),
-                    choose,
-                }
-                .boxed()
+                    choose: choose.clone(),
+                    enters: view.enters && place == 0,
+                };
+                line.into_iter().chain([row.boxed()])
             })
             .collect();
-        let column = Column::new(rows).main_axis_size(MainAxisSize::Min);
+        let column = Column::new(rows)
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Stretch);
         let sized = match view.style.width {
             Some(width) => ConstrainedBox::new(BoxConstraints::tight_for(Some(width), None))
                 .child(
@@ -486,8 +736,11 @@ impl ViewState<MenuPanel> for MenuPanelState {
                 )
                 .boxed(),
         };
-        let mut keys =
-            Shortcuts::new(Actions::new(sized).action(MoveFocus(Rc::clone(&self.nodes))));
+        let mut keys = Shortcuts::new(
+            Actions::new(sized)
+                .action(MoveFocus(Rc::clone(&self.nodes)))
+                .action(ChooseByKey(choices)),
+        );
         for (key, step) in [
             (NamedKey::ArrowDown, MenuStep::Next),
             (NamedKey::ArrowUp, MenuStep::Previous),
@@ -496,10 +749,46 @@ impl ViewState<MenuPanel> for MenuPanelState {
         ] {
             keys = keys.shortcut(SingleActivator::named(key), step);
         }
+        // The keys the items show perform them here too: the menu holds the
+        // focus, so they do not reach the page. After the menu's own keys.
+        for (index, item) in view.items.iter().enumerate() {
+            for key in item.keys() {
+                keys = keys.shortcut(key.clone(), ChooseNth(index));
+            }
+        }
+        // A letter goes to the next item that begins with it.
+        let (items, nodes) = (Rc::clone(&view.items), Rc::clone(&self.nodes));
+        let keys = Focus::new(keys)
+            .can_request_focus(false)
+            .debug_label("menu letters")
+            .on_key_event(move |_ctx, event| {
+                let Some(typed) = typed(event) else {
+                    return KeyEventResult::Ignored;
+                };
+                let focused = nodes.iter().position(|node| node.has_focus());
+                let labels = items.iter().map(|item| item.label());
+                let Some(next) = begins_with(labels, focused, typed) else {
+                    return KeyEventResult::Ignored;
+                };
+                let _ = nodes[next].request_focus();
+                KeyEventResult::Handled
+            });
         Semantics::new()
             .container(true)
             .role(SemanticsRole::Menu)
-            .child(keys)
+            .child(Directionality::new(view.direction, keys))
+    }
+}
+
+/// The character `event` types with no modifier that makes a chord of it.
+fn typed(event: &KeyEvent) -> Option<&str> {
+    let chord = [Modifiers::CONTROL, Modifiers::ALT, Modifiers::META];
+    let is_chord = chord.iter().any(|&key| event.modifiers.contains(key));
+    match &event.key {
+        Key::Character(typed) if matches!(event.state, KeyState::Down(_)) && !is_chord => {
+            Some(typed.as_str())
+        }
+        _ => None,
     }
 }
 
@@ -508,20 +797,50 @@ impl ViewState<MenuPanel> for MenuPanelState {
 /// make a label vanish on the menu's.
 const MENU_SURFACE: Color = Color::WHITE;
 const MENU_LABEL: Color = Color::BLACK;
+/// On the white surface: 5.7 to 1 for a key, 3 to 1 for an item that cannot
+/// run, which must still be read to be known.
+const MENU_KEY: Color = Color::rgb(0x66, 0x66, 0x66);
+const MENU_DISABLED: Color = Color::rgb(0x94, 0x94, 0x94);
+const MENU_SEPARATOR: Color = Color::rgb(0xD9, 0xD9, 0xD9);
+
+/// The room between an item's label and its key.
+const KEY_GAP: f64 = 24.0;
+/// The room a mark takes before the labels of a menu that has one.
+const MARK_WIDTH: f64 = 20.0;
+
+/// The line between two groups of items. It is no item: neither the focus
+/// nor assistive technology stops at it.
+fn separator(color: Color) -> BoxedView {
+    Padding::symmetric(0.0, 4.0)
+        .child(
+            ConstrainedBox::new(BoxConstraints::tight_for(None, Some(1.0)))
+                .child(ColoredBox::new(color)),
+        )
+        .boxed()
+}
 
 /// One item: a focusable row labelled by its command, chosen by a tap, the
 /// activation keys or assistive technology's click, and painted in the
-/// style's hover colour under a mouse pointer. The menu is a route of the
+/// style's hover colour under a mouse pointer. While its command cannot run
+/// it is dimmed and does nothing, and the focus still reaches it, so the
+/// keyboard and a screen reader find what is there. The menu is a route of the
 /// navigator's overlay, outside the area's subtree, so its label reads in
 /// the area's `direction`, not the overlay's.
 #[derive(Clone, StatefulView)]
 struct MenuRow {
-    label: Rc<str>,
+    item: Rc<ShownItem>,
+    /// The key that performs the command, as the menu writes it.
+    key: Option<Rc<str>>,
+    /// Whether an item of the menu has a mark, so that every label leaves
+    /// room for one.
+    marks: bool,
     node: Rc<FocusNode>,
     direction: TextDirection,
     min_target: f64,
     style: Rc<MenuStyle>,
     choose: Choose,
+    /// Whether the row takes the focus as it is built.
+    enters: bool,
 }
 
 struct MenuRowState {
@@ -532,15 +851,50 @@ impl StatefulView for MenuRow {
     type State = MenuRowState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        self.item.row.replace(Some(ctx.rebuild_handle()));
         MenuRowState {
             hovered: ctx.signal(false),
         }
     }
 }
 
+impl MenuRow {
+    /// The mark, the label and the key. An item of a menu without marks and
+    /// with no key of its own is its label alone.
+    fn content(&self, text: RowText) -> BoxedView {
+        let words = |words: &str, direction: TextDirection, style: TextStyle| {
+            Text::new(words.to_owned())
+                .direction(direction)
+                .style(style)
+        };
+        let label = Align::new(AlignmentDirectional::CENTER_START.resolve(self.direction))
+            .child(words(self.item.label(), self.direction, text.label.clone()));
+        if !self.marks && self.key.is_none() {
+            return label.boxed();
+        }
+        let mut parts: Vec<BoxedView> = Vec::with_capacity(4);
+        if self.marks {
+            let mark = (self.item.mark() == Some(true))
+                .then(|| words("\u{2713}", TextDirection::Ltr, text.label).boxed());
+            let room = ConstrainedBox::new(BoxConstraints::tight_for(Some(MARK_WIDTH), None));
+            parts.push(match mark {
+                Some(mark) => room.child(Center::new().child(mark)).boxed(),
+                None => room.boxed(),
+            });
+        }
+        parts.push(Expanded::new(label).boxed());
+        if let Some(key) = &self.key {
+            parts.push(ConstrainedBox::new(BoxConstraints::tight_for(Some(KEY_GAP), None)).boxed());
+            parts.push(words(key, TextDirection::Ltr, text.key).boxed());
+        }
+        Row::new(parts).boxed()
+    }
+}
+
 impl ViewState<MenuRow> for MenuRowState {
     fn build(&self, view: &MenuRow, ctx: &dyn BuildContext) -> impl IntoView {
         let style = &view.style;
+        let enabled = view.item.enabled.get();
         let height = if let Some(height) = style.item_height {
             BoxConstraints::new(0.0, f64::INFINITY, height, height)
         } else {
@@ -551,17 +905,10 @@ impl ViewState<MenuRow> for MenuRowState {
             };
             BoxConstraints::new(0.0, f64::INFINITY, side, f64::INFINITY)
         };
-        let label = Padding::new(style.item_padding).child(
-            Align::new(AlignmentDirectional::CENTER_START.resolve(view.direction)).child(
-                ExcludeSemantics::new().child(
-                    Text::new(view.label.to_string())
-                        .direction(view.direction)
-                        .style(style.label.clone()),
-                ),
-            ),
-        );
+        let label = Padding::new(style.item_padding)
+            .child(ExcludeSemantics::new().child(view.content(style.text(enabled))));
         let content = match style.hover {
-            Some(color) if self.hovered.get(ctx) => ConstrainedBox::new(height)
+            Some(color) if self.hovered.get(ctx) && enabled => ConstrainedBox::new(height)
                 .child(
                     DecoratedBox::new(
                         BoxDecoration::with_color(color).set_border_radius(style.item_radius),
@@ -574,6 +921,7 @@ impl ViewState<MenuRow> for MenuRowState {
         let focus = Actions::new(
             Focus::new(FocusRing::new(content))
                 .focus_node(Rc::clone(&view.node))
+                .autofocus(view.enters)
                 .debug_label("menu item"),
         )
         .action::<ActivateIntent>(view.choose.clone())
@@ -594,18 +942,27 @@ impl ViewState<MenuRow> for MenuRowState {
         } else {
             row.boxed()
         };
-        Semantics::new()
-            .container(true)
-            .role(SemanticsRole::MenuItem)
-            .label(&*view.label)
-            .child(row)
+        let mut semantics = Semantics::new().container(true).label(view.item.label());
+        semantics = match view.item.mark() {
+            Some(on) => semantics
+                .role(SemanticsRole::MenuItemCheckbox)
+                .toggled(Toggled::from_bool(on)),
+            None => semantics.role(SemanticsRole::MenuItem),
+        };
+        if let Some(key) = &view.key {
+            semantics = semantics.keyboard_shortcut(&**key);
+        }
+        if !enabled {
+            semantics = semantics.enabled(false);
+        }
+        semantics.child(row)
     }
 }
 
 impl fmt::Debug for MenuRow {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MenuRow")
-            .field("label", &self.label)
+            .field("item", &self.item)
             .finish_non_exhaustive()
     }
 }
@@ -641,6 +998,25 @@ impl Action<ActivationPressIntent> for Choose {
         _ctx: &mut EventContext<'_>,
         _intent: &ActivationPressIntent,
     ) -> ActionOutcome {
+        ActionOutcome::Performed
+    }
+}
+
+/// Chooses the item of this place in the menu.
+#[derive(Clone, Copy, Debug)]
+struct ChooseNth(usize);
+
+impl Intent for ChooseNth {}
+
+/// Chooses an item of the open menu by its key.
+struct ChooseByKey(Rc<[Choose]>);
+
+impl Action<ChooseNth> for ChooseByKey {
+    fn invoke(&self, ctx: &mut EventContext<'_>, nth: &ChooseNth) -> ActionOutcome {
+        let Some(choose) = self.0.get(nth.0) else {
+            return ActionOutcome::NotPerformed;
+        };
+        (choose.0)(ctx);
         ActionOutcome::Performed
     }
 }

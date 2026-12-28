@@ -25,10 +25,13 @@
 //! - [`poisoned`]: a frame drawn again without the entry whose recording panicked
 //! - [`textures`]: per-slot external texture staging, flush containment, and painter lending
 
-use std::{any::Any, cell::Cell, marker::PhantomData, sync::Arc};
+use std::{cell::Cell, marker::PhantomData, sync::Arc};
 
 use flui_foundation::{
-    FrameStamp, geometry::DeviceSize, memory::MemoryPressureLevel, panic::FirstPanic,
+    FrameStamp,
+    geometry::DeviceSize,
+    memory::MemoryPressureLevel,
+    panic::{CaughtPanic, FirstPanic},
 };
 use flui_layer::{DamageRegion, Scene, TextureUpdates};
 use flui_platform::{DisplayColor, DisplayConnection, SettledFrames, SubpixelOrder, SurfaceTarget};
@@ -45,7 +48,7 @@ use crate::{
     executor::{PresentOutcome, RedrawOwed},
     executor::{RasterBackend, SlotConfig, SlotId, SlotTarget},
     frame::painter_reports::PainterReports,
-    gpu_context::pipeline_warmup::PipelineWarmup,
+    gpu_context::pipeline_warmup::{PipelineWarmup, WarmUpExtent},
     painter::FramePainter,
     pipelines::registered::ProgramTable,
     resources::external_textures::KeptTextures,
@@ -97,6 +100,7 @@ pub struct GpuContext {
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
     can_mipmap_wide: bool,
+    warm_up_extent: WarmUpExtent,
     recipe: DeviceRecipe,
     domain: Arc<DeviceDomain>,
     rebuilding: bool,
@@ -272,12 +276,14 @@ impl GpuContext {
         recipe: DeviceRecipe,
     ) -> Self {
         let can_mipmap_wide = crate::resources::mipmap::can_mipmap_wide_images(&adapter);
+        let warm_up_extent = WarmUpExtent::of(&adapter.get_info());
         let domain = DeviceDomain::new(Arc::new(device), Arc::new(queue));
         install_device_diagnostics(&domain, None);
         Self {
             instance,
             adapter,
             can_mipmap_wide,
+            warm_up_extent,
             recipe,
             domain,
             rebuilding: false,
@@ -448,6 +454,7 @@ impl GpuContext {
         let SlotRecord {
             mut target,
             textures,
+            textures_of,
             timestamps,
             unread_counters,
             scene_images,
@@ -458,6 +465,12 @@ impl GpuContext {
             formats: _,
         } = record;
         scope_answers.close();
+        if let Some(kept) = textures_of
+            .and_then(|owner| self.slots.get_mut(owner))
+            .and_then(|record| record.textures.as_mut())
+        {
+            kept.forget_slot(slot);
+        }
         // The scene images retire through the ledger, the painter's or the one
         // a torn painter left, after the submissions that may read them.
         match self.painter.as_mut() {
@@ -521,9 +534,9 @@ impl GpuContext {
     }
 
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn transient_scratch_bytes(&mut self) -> Option<(usize, usize)> {
+    pub(crate) fn transient_scratch_bytes(&self) -> Option<(usize, usize)> {
         self.painter
-            .as_deref_mut()
+            .as_deref()
             .map(FramePainter::transient_scratch_bytes)
     }
 
@@ -927,7 +940,7 @@ pub(super) fn offscreen_texture(
 impl RasterBackend for GpuContext {
     fn attach(&mut self, slot: SlotId, target: SlotTarget, config: SlotConfig) -> Result<()> {
         match target {
-            SlotTarget::Window(surface) => self.attach_window(slot, surface, config),
+            SlotTarget::Window(surface) => self.attach_window(slot, surface, config)?,
             SlotTarget::Offscreen { size, format } => {
                 self.attach_offscreen(slot, device_extent(size)?, format)?;
                 if let Some(record) = self.slots.get_mut(slot) {
@@ -940,9 +953,12 @@ impl RasterBackend for GpuContext {
                     self.warm_slot(slot);
                 }
                 self.refresh_slot_memory();
-                Ok(())
             }
         }
+        if let Some(record) = self.slots.get_mut(slot) {
+            record.textures_of = config.textures_of;
+        }
+        Ok(())
     }
 
     fn resize(&mut self, slot: SlotId, size: DeviceSize) -> Result<()> {
@@ -1048,7 +1064,7 @@ impl RasterBackend for GpuContext {
         (self.slots.get(slot)).and_then(|record| record.target.owes_redraw())
     }
 
-    fn take_left_out_panic(&mut self, slot: SlotId) -> Option<Box<dyn Any + Send>> {
+    fn take_left_out_panic(&mut self, slot: SlotId) -> Option<CaughtPanic> {
         self.take_slot_left_out_panic(slot)
     }
 

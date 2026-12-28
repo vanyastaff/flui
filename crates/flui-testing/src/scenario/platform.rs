@@ -11,12 +11,18 @@ use std::panic::Location;
 use std::time::Duration;
 
 use flui_animation::MotionOverride;
+use flui_foundation::PopupId;
 use flui_foundation::geometry::DevicePixelRatio;
+use flui_interaction::ids::InputSurface;
+use flui_platform::popup::{PopupArea, PopupEvent, PopupShow};
 use flui_platform::{
     Cursor, DragDropEvent, InsetCurve, KeyboardPlacement, PlatformInput, SoftKeyboard,
     SystemNotice, SystemPreferences, WindowExecutionState, WindowInsets,
 };
+use flui_runtime::presentation::{PointerResampling, PointerResamplingError};
+use flui_semantics::platform::AccessibilityActionListener;
 use flui_view::CloseReason;
+use flui_view::navigation::{NavigationIntent, NavigationRefused, OpenUrlRefused};
 
 use super::headless::Headless;
 use super::target::Target;
@@ -219,6 +225,52 @@ where
         })
     }
 
+    /// The user goes back with the system's own gesture or button (Android's Back, a browser's),
+    /// answering whether the window took it: where it did not, the system leaves the application.
+    /// The page it pops is built by the next frame.
+    #[track_caller]
+    pub fn system_back(&mut self) -> bool {
+        self.query("platform.system_back", |host| {
+            host.simulate_system_back(host.primary_window())
+        })
+    }
+
+    /// Whether the window has told the platform that it takes the next Back, which decides whose
+    /// preview a predictive Back shows.
+    #[track_caller]
+    pub fn handles_back(&mut self) -> bool {
+        self.query("platform.handles_back", |host| {
+            host.window().system_navigation_state().handles_back
+        })
+    }
+
+    /// Hand `intent` to the window's URL owner, the outermost `Router` of its tree, as the
+    /// platform does for its own navigation (ADR-0330 §5). The next frame builds what it changed.
+    ///
+    /// # Errors
+    ///
+    /// [`NavigationRefused`]: the tree has no `Router`, the window closed, or the Router refused.
+    #[track_caller]
+    pub fn navigate(&mut self, intent: NavigationIntent) -> Result<(), NavigationRefused> {
+        self.query("platform.navigate", |host| {
+            host.navigate(host.primary_window(), intent)
+        })
+    }
+
+    /// Open `url` in the running application, as a click on a link in another program does. The
+    /// next frame builds the page it leads to.
+    ///
+    /// # Errors
+    ///
+    /// [`OpenUrlRefused`]: the application does not [declare](super::TestWindow::opens) the URL,
+    /// or its Router refused the page.
+    #[track_caller]
+    pub fn open_url(&mut self, url: &str) -> Result<(), OpenUrlRefused> {
+        self.query("platform.open_url", |host| {
+            host.open_url(host.primary_window(), url)
+        })
+    }
+
     /// The [`Cursor`] the window last asked the platform to display.
     #[track_caller]
     pub fn cursor(&mut self) -> Cursor {
@@ -236,6 +288,98 @@ where
     pub fn primary_selection(&mut self) -> ScriptedPrimarySelection {
         self.query("platform.primary_selection", |host| {
             host.primary_selection()
+        })
+    }
+
+    /// Whether the window keeps its screen on, as the platform was last told.
+    #[track_caller]
+    pub fn keeps_screen_on(&mut self) -> bool {
+        self.query("platform.keeps_screen_on", |host| {
+            host.window().keeps_screen_on()
+        })
+    }
+
+    /// Hand the window one raw `input` event, as its host does for an event of the system: a key
+    /// with the layout, the locks and the composition state the test gives it, a pointer sample
+    /// at a time of its own. No frame runs and the pointer or key is not let go at the test's
+    /// end. A test of what the user does acts through the [`Tester`]; this is for what those
+    /// verbs cannot say.
+    #[track_caller]
+    pub fn deliver(&mut self, input: PlatformInput) -> &mut Self {
+        self.report("platform.deliver", |host| host.dispatch(input))
+    }
+
+    /// The popups of the window on surfaces of their own, in the order they opened, each as it
+    /// was last asked for. Empty where the window system
+    /// [offers no such surfaces](super::TestWindow::popups).
+    #[track_caller]
+    pub fn popups(&mut self) -> Vec<PopupShow> {
+        self.query("platform.popups", |host| host.window().popups())
+    }
+
+    /// Change the area around the window its popups may go to, as when the window comes to
+    /// another monitor or a dock takes a part of this one. The next frame reads it.
+    #[track_caller]
+    pub fn set_popup_area(&mut self, area: PopupArea) -> &mut Self {
+        self.report("platform.set_popup_area", |host| {
+            host.set_popup_area(host.primary_window(), area);
+        })
+    }
+
+    /// Report what the window system made of `popup`: it gave it a place, or took it off the
+    /// screen. A popup the window does not show has nothing to report.
+    #[track_caller]
+    pub fn report_popup(&mut self, popup: PopupId, event: PopupEvent) -> &mut Self {
+        self.report("platform.report_popup", |host| {
+            host.report_popup(host.primary_window(), popup, event);
+        })
+    }
+
+    /// Hand `popup` one raw `input` event, a pointer's in the coordinates of the popup's own
+    /// surface; otherwise as [`Self::deliver`]. A popup that has not been placed yet, or has
+    /// gone, takes none.
+    #[track_caller]
+    pub fn deliver_to_popup(&mut self, popup: PopupId, input: PlatformInput) -> &mut Self {
+        self.report("platform.deliver_to_popup", |host| {
+            host.dispatch_on(InputSurface::Popup(popup), input);
+        })
+    }
+
+    /// Set how the window's presentation times its pointer moves.
+    ///
+    /// # Errors
+    ///
+    /// [`PointerResamplingError`]: a pointer is down in the window and `policy` is not the one
+    /// it went down under.
+    #[track_caller]
+    pub fn set_pointer_resampling(
+        &mut self,
+        policy: PointerResampling,
+    ) -> Result<(), PointerResamplingError> {
+        self.query("platform.set_pointer_resampling", |host| {
+            host.set_pointer_resampling(host.primary_window(), policy)
+        })
+    }
+
+    /// Where the platform's accessibility adapter sends what assistive technology asks for: any
+    /// thread may call it, also after the window has gone, and the window's next frame applies
+    /// the request. [`Tester::semantics_action`] addresses a node by a find and waits for the
+    /// answer; this is for what an adapter does and that verb cannot, a stale node included.
+    #[track_caller]
+    pub fn accessibility_listener(&mut self) -> AccessibilityActionListener {
+        self.query("platform.accessibility_listener", |host| {
+            host.accessibility_action_listener()
+                .expect("BUG: a window registers its accessibility listener as it opens")
+        })
+    }
+
+    /// Whether the window has told the platform that a text field takes input, which shows a
+    /// phone's keyboard and turns an input method on.
+    #[track_caller]
+    pub fn takes_text(&mut self) -> bool {
+        self.query("platform.takes_text", |host| {
+            let calls = host.window().ime_allowed_calls();
+            calls.is_some_and(|calls| calls.last() == Some(&true))
         })
     }
 

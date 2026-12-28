@@ -91,6 +91,11 @@ pub(crate) enum NativeFate {
 }
 
 impl Retirement {
+    /// The native retirement starts: a target reads that the window is gone.
+    pub(crate) fn start(&self) {
+        self.0.retired.store(true, Ordering::SeqCst);
+    }
+
     /// Whether the window's native retirement has started.
     pub(crate) fn is_retired(&self) -> bool {
         self.0.retired.load(Ordering::SeqCst)
@@ -224,12 +229,12 @@ enum Delivery {
     Surface(SurfaceChange),
     BackRequested,
     #[cfg_attr(
-        not(target_arch = "wasm32"),
+        not(any(target_arch = "wasm32", test)),
         expect(dead_code, reason = "constructed by the web history adapter on wasm32")
     )]
     LocationRequested(String),
     #[cfg_attr(
-        not(test),
+        any(not(test), target_arch = "wasm32"),
         expect(
             dead_code,
             reason = "constructed once Android API 34+ OnBackAnimationCallback lands in classes.dex (docs/gaps.md)"
@@ -246,6 +251,9 @@ enum Delivery {
     /// ([`WindowDelivery::diagnose`]); said also after `closed`, as it is no
     /// obligation of the handler.
     Diagnostic(Diagnostic),
+    /// Work of the host on what the handler holds (`WindowDelivery::between_methods`).
+    #[cfg(any(windows, target_os = "macos", all(test, not(target_arch = "wasm32"))))]
+    HostWork(Box<dyn FnOnce()>),
 }
 
 /// Run by a queued clear once the handler is let go (Win32 orders its
@@ -684,7 +692,7 @@ impl WindowDelivery {
     }
 
     fn clear_with(&self, retired: Option<RetirementNotice>) {
-        self.retiring.0.retired.store(true, Ordering::SeqCst);
+        self.retiring.start();
         self.drain(Delivery::Clear(retired));
     }
 
@@ -748,6 +756,15 @@ impl WindowDelivery {
             .pending
             .push_back(Delivery::Diagnostic(Box::new(diagnostic)));
         let _asked = self.ask_for_owner_turn();
+    }
+
+    /// Run `work` with no method of the handler running: now, or once the one that runs returned.
+    /// A host whose messages arrive inside a method too (one that opened a modal dialog of the
+    /// system) changes there what the handler holds, which it could not let go of meanwhile. What
+    /// `work` has to tell the handler follows it.
+    #[cfg(any(windows, target_os = "macos", all(test, not(target_arch = "wasm32"))))]
+    pub(crate) fn between_methods(&self, work: impl FnOnce() + 'static) {
+        self.drain(Delivery::HostWork(Box::new(work)));
     }
 
     /// Ask for the owner turns that deliver what a read queues; `wake`
@@ -827,6 +844,11 @@ impl WindowDelivery {
         }
         if let Delivery::Diagnostic(diagnostic) = delivery {
             contain_owner_callback(diagnostic);
+            return None;
+        }
+        #[cfg(any(windows, target_os = "macos", all(test, not(target_arch = "wasm32"))))]
+        if let Delivery::HostWork(work) = delivery {
+            work();
             return None;
         }
         if self.closed.get() {
@@ -984,6 +1006,8 @@ impl WindowDelivery {
             Delivery::Popup(id, event) => {
                 call(&self.handler(), |handler| handler.popup(id, event)).or_resume(());
             }
+            #[cfg(any(windows, target_os = "macos", all(test, not(target_arch = "wasm32"))))]
+            Delivery::HostWork(_) => unreachable!("BUG: the work of the host ran above"),
             Delivery::Clear(_) | Delivery::Diagnostic(_) => {
                 unreachable!("BUG: a clear or a diagnostic was delivered above")
             }
@@ -1211,7 +1235,7 @@ impl WindowDelivery {
     /// Deliver a platform-shell location traversal request (browser Forward or
     /// history dropdown jump, ADR-0546) in the window's causal FIFO.
     #[cfg_attr(
-        not(target_arch = "wasm32"),
+        not(any(target_arch = "wasm32", test)),
         expect(dead_code, reason = "called by the web history adapter on wasm32")
     )]
     pub(crate) fn dispatch_location_requested(&self, location: String) {
@@ -1221,7 +1245,7 @@ impl WindowDelivery {
     /// Deliver a live predictive-back gesture update (Android 14+
     /// `OnBackAnimationCallback`, ADR-0547) in the window's causal FIFO.
     #[cfg_attr(
-        not(test),
+        any(not(test), target_arch = "wasm32"),
         expect(
             dead_code,
             reason = "called once Android API 34+ OnBackAnimationCallback lands in classes.dex (docs/gaps.md)"

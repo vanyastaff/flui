@@ -986,7 +986,7 @@ fn a_lane_that_panics_as_it_drops_ends_its_worker_quietly() {
 fn a_request_reaches_an_app_that_is_still_sending() {
     // More than a socket or a pipe buffers in each direction.
     const LATE: usize = 256;
-    const TEXT: usize = 4 << 20;
+    const TEXT: usize = 1_000_000;
     let late = json!({ "id": 9999, "result": { "text": "x".repeat(32 << 10) } });
     let agent = ScriptedAgent::start(
         &[method::WindowList::NAME, method::ElementPerformAction::NAME],

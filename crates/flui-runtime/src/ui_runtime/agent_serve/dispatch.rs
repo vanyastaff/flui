@@ -25,7 +25,7 @@ pub(in crate::ui_runtime) struct Dispatching(());
 
 /// The kind of hold a row's words name.
 macro_rules! kind {
-    (leaves nothing) => {
+    (leaves nothing $(needs $authority:ident)?) => {
         hold::Nothing
     };
     ($verb:ident input) => {
@@ -45,6 +45,9 @@ macro_rules! kind {
     };
     ($verb:ident overlay) => {
         hold::Overlay
+    };
+    ($verb:ident dialog) => {
+        hold::Dialog
     };
 }
 
@@ -166,6 +169,14 @@ impl UiRuntime {
             reply.send(Err(
                 AgentError::NotDriver { method: M::NAME }.into_error(window)
             ));
+            report.invoked += 1;
+            return;
+        }
+        if !M::UNDER_A_DIALOG
+            && let Some(dialog) = self.dialog_over(state)
+        {
+            // The system keeps a person from the window too (ADR-0558 §3).
+            reply.send(Err(AgentError::UnderADialog { dialog }.into_error(window)));
             report.invoked += 1;
             return;
         }

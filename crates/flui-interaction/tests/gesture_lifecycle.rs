@@ -18,6 +18,7 @@ use std::{
 
 use flui_foundation::ManualClock;
 use flui_foundation::geometry::Offset;
+use flui_foundation::testing::goals::{Goal, Goals};
 use flui_interaction::events::{
     PointerButton, PointerEvent, PointerKind, make_down_event_for_id_with_button,
     make_move_event_for_id, make_up_event_for_id, make_up_event_for_id_with_button,
@@ -1174,6 +1175,30 @@ fn secondary_button_starts_no_drag_and_no_long_press() {
     lane.send(&right(at(0.0, 0.0)));
     lane.frames(600);
     assert_eq!(presses.get(), 0, "a right-button hold is not a long press");
+}
+
+/// Red-check: leave the press out of one of the three details.
+#[test]
+fn drag_details_name_the_press_of_their_contact() {
+    let mut lane = Lane::new();
+    let mint = flui_foundation::IdMint::<flui_foundation::PressId>::new();
+    let press = mint.next().expect("a fresh mint");
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let (d, s, e) = (Rc::clone(&heard), Rc::clone(&heard), Rc::clone(&heard));
+    let drag = DragGestureRecognizer::builder(lane.arena.clone(), DragAxis::Horizontal)
+        .on_down(move |details| d.borrow_mut().push(("down", details.press)))
+        .on_start(move |details| s.borrow_mut().push(("start", details.press)))
+        .on_end(move |details| e.borrow_mut().push(("end", details.press)))
+        .build();
+    lane.join(&drag);
+    let PointerEvent::Down(begins) = down(id(1), at(0.0, 0.0), PointerKind::Touch) else {
+        unreachable!("a down builder builds a down")
+    };
+    lane.send(&PointerEvent::Down(begins.with_press(press)));
+    lane.send(&motion(id(1), at(80.0, 0.0), PointerKind::Touch));
+    lane.send(&up(id(1), at(80.0, 0.0), PointerKind::Touch));
+    let named = ["down", "start", "end"].map(|phase| (phase, Some(press)));
+    assert_eq!(*heard.borrow(), named);
 }
 
 fn drag_reports_the_device_kind_from_its_down() {
@@ -2560,18 +2585,103 @@ impl Model {
     }
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
-
-    #[test]
-    fn arena_settles_every_member_exactly_once(ops in proptest::collection::vec(op_strategy(), 1..60)) {
+#[test]
+fn arena_settles_every_member_exactly_once() {
+    let goals = Goals::new();
+    let seen = ArenaGoals::of(&goals);
+    let config = ProptestConfig {
+        cases: 256,
+        ..ProptestConfig::default()
+    };
+    proptest!(config, |(ops in proptest::collection::vec(op_strategy(), 1..60))| {
         let mut model = Model::new();
         for op in &ops {
             model.apply(op);
+            seen.after(&model, op);
         }
         model.finish();
         model.check()?;
+        seen.at_the_end(&model);
         model.check_reuse()?;
+    });
+}
+
+/// The contests the random operations have to come to.
+struct ArenaGoals {
+    contested: Goal,
+    eager: Goal,
+    withdrawn: Goal,
+    held: Goal,
+    abandoned: Goal,
+    won_in_panic: Goal,
+    lost_in_panic: Goal,
+    won_reentering: Goal,
+    lost_reentering: Goal,
+}
+
+impl ArenaGoals {
+    fn of(goals: &Goals) -> Self {
+        Self {
+            contested: goals.must("several members stayed in to the end and one won"),
+            eager: goals.must("a member took an open arena"),
+            withdrawn: goals.must("a member withdrew from a contest others stayed in"),
+            held: goals.must("a hold kept a contest open past its sweep"),
+            abandoned: goals.must("a contest was abandoned undecided"),
+            won_in_panic: goals.must("a member panicked as it won"),
+            lost_in_panic: goals.must("a member panicked as it lost to another"),
+            won_reentering: goals.must("a member reentered the arena as it won"),
+            lost_reentering: goals.must("a member reentered the arena as it lost"),
+        }
+    }
+
+    fn after(&self, model: &Model, op: &Op) {
+        let undecided = |sequence: &&Sequence| {
+            let mut members = sequence.members.iter();
+            members.any(|&member| model.verdicts(member).is_empty())
+        };
+        let on = |sequence: &&Sequence, pointer| {
+            let first = sequence.members.first();
+            first.is_some_and(|&member| model.entries[member].pointer() == id(pointer))
+        };
+        let mut sequences = model.sequences.iter();
+        match *op {
+            Op::Sweep(pointer) if model.current[Model::slot(pointer)].is_none() => {
+                let mut left = sequences.filter(|it| on(it, pointer) && !it.abandoned);
+                self.held.reach_if(left.any(|it| undecided(&it)));
+            }
+            Op::Accept(..) => self.eager.reach_if(sequences.any(|sequence| {
+                let mut members = sequence.members.iter();
+                !sequence.closed
+                    && members.any(|&it| model.verdicts(it) == [GestureDisposition::Accepted])
+            })),
+            _ => {}
+        }
+    }
+
+    fn at_the_end(&self, model: &Model) {
+        for sequence in &model.sequences {
+            let kept = |member: &&usize| !model.withdrawn[**member];
+            let stayed = sequence.members.iter().filter(kept).count();
+            let won = |member| model.verdicts(member) == [GestureDisposition::Accepted];
+            let is_won = sequence.members.iter().any(|&member| won(member));
+            self.contested.reach_if(stayed > 1 && is_won);
+            self.withdrawn
+                .reach_if(stayed > 0 && stayed < sequence.members.len());
+            self.abandoned
+                .reach_if(sequence.abandoned && stayed > 1 && !is_won);
+            for &member in &sequence.members {
+                let lost = !won(member) && is_won && !model.withdrawn[member];
+                match model.members[member].kind {
+                    MemberKind::Plain => {}
+                    MemberKind::PanicOnAccept => self.won_in_panic.reach_if(won(member)),
+                    MemberKind::PanicOnReject => self.lost_in_panic.reach_if(lost),
+                    MemberKind::Reentrant => {
+                        self.won_reentering.reach_if(won(member));
+                        self.lost_reentering.reach_if(lost);
+                    }
+                }
+            }
+        }
     }
 }
 

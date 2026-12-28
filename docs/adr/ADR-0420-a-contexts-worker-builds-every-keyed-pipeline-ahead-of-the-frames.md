@@ -370,7 +370,7 @@ Failure paths:
   `orders_still_waiting_when_the_context_goes_are_not_built`,
   `a_context_that_goes_while_a_set_is_built_is_handed_nothing`,
   `a_lost_device_ends_the_key_space_under_way`, `a_dropped_warm_up_ends_its_worker`.
-- `crates/flui-engine/src/gpu_context/tests.rs`:
+- `crates/flui-engine/src/gpu_context/tests/pipelines.rs`:
   `a_device_rebuild_drops_the_warm_up_under_way_and_orders_the_new_devices`,
   `a_library_lost_with_a_torn_painter_is_ordered_and_answered_again`,
   `a_saved_pipeline_cache_seeds_the_next_context`, the warm-up tests ADR-0305 names, which stand,

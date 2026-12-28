@@ -495,7 +495,7 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
                 "DrawBoxShadow side={} rrect={} offset=({},{}) sigma={} color={}",
                 match side {
                     BoxShadowSide::Outer => "outer".to_owned(),
-                    BoxShadowSide::Inset { spread } => format!("inset spread={}", f(*spread)),
+                    BoxShadowSide::Inset { spread, .. } => format!("inset spread={}", f(*spread)),
                 },
                 fmt_rrect(cmd.payload(*silhouette)),
                 f(offset.dx),
@@ -600,7 +600,7 @@ fn write_layer(out: &mut String, tree: &LayerTree, id: LayerId, depth: usize) {
             let _ = writeln!(
                 out,
                 "ClipRRect rrect={} clip={}",
-                fmt_rrect(c.clip_rrect()),
+                fmt_rrect(&c.clip_rrect()),
                 fmt_clip(c.clip_behavior()),
             );
         }

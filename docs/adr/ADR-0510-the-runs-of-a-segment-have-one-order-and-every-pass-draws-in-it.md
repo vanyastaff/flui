@@ -13,6 +13,7 @@
   §2 (the depth steps one run may count)
 - **Revised:** 2026-12-24: §4 says what a stretch of plain draws costs and saves, measured on two cards
   for a larger `MAX_PLAIN_AREA`; §5, neighbours that no scissor cuts share one
+- **Revised:** 2026-12-28: §2, a run is joined by its own form, not by that of its chain (ADR-0489)
 - **Sources:** `google/skia@0442877 src/gpu/graphite/geom/BoundsManager.h`;
   `servo/webrender@e1c924e webrender/src/batch.rs:341`
   (`AlphaBatchList::set_params_and_get_batch`)
@@ -80,17 +81,17 @@ second time is one box around all it held. WebRender's `AlphaBatchList` looks ba
 
 ### §2 A joined run holds draws under different clips
 
-A draw carries its scissor and the slot it names, so two runs join when each is under a chain of the
-form `Unclipped`, `Scissor` or `Slot` (`cut_alike`). The joined run keeps the chain of a draw with a
-slot, which tells a pass to ask its draws for theirs. A shadow has no slot, and a chain of the form
-`Mask` is read through a binding, so those join only under their own chain.
+A draw carries its scissor and the slot it names, so two runs join when the form of each
+(`RecordedRun::form`, ADR-0489) is `Unclipped`, `Scissor` or `Slot` (`cut_alike`). The joined run keeps
+the chain of a draw with a slot, which tells a pass to ask its draws for theirs. A shadow has no slot,
+and a run of the form `Mask` reads one through a binding, so those join only under their own chain.
 
 ### §3 The early-Z pass draws the runs as they lie
 
 `EarlyZState::lay_out` (`replay/flush/early_z.rs`) gives each run, and each rectangle of a run, the
 next depth, and draws the opaque rectangles front to back first and the rest in the order of their
 runs. An opaque rectangle is cut by its scissor on the CPU: both lie on whole pixels, so it hides
-what is under it inside a viewport as it does outside. A circle, a gradient and a shadow draw once a
+what is under it inside a viewport as it does outside. A gradient and a shadow draw once a
 scissor, and no longer send the segment to the ordered pass for having one.
 
 ### §4 A pass splits a run by whether its draws name a slot

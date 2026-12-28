@@ -1,5 +1,5 @@
 //! Per-instance GPU data for the instanced pipelines: `RectInstance`,
-//! `EllipticalRectInstance`, `CircleInstance`, `ArcInstance`,
+//! `EllipticalRectInstance`, `ArcInstance`,
 //! `TextureInstance` and `GlyphInstance`, and
 //! `InstanceBatch<T>`, the growable run of one kind that a segment holds.
 //!
@@ -15,7 +15,7 @@ use crate::record::{
     texel_read::TexelRead,
 };
 use bytemuck::{Pod, Zeroable};
-use flui_foundation::geometry::{Point, Rect};
+use flui_foundation::geometry::Rect;
 use flui_painting::styling::Color;
 use flui_platform::SubpixelOrder;
 
@@ -227,6 +227,57 @@ impl RectInstance {
             shape_flags: 0,
             stroke_width: 0.0,
         }
+    }
+
+    /// The ellipse the unit circle becomes under the column-major `columns` about `centre`, both
+    /// in device pixels: a box whose radius is half its side (ADR-0427 §1). `None` where the
+    /// ellipse does not pack in `f32`.
+    ///
+    /// Where `columns` keeps the circle a circle, whichever way it turns or mirrors it, the box is
+    /// the circle's own under the identity, which the early-Z pass draws. Elsewhere it is the unit
+    /// circle's under `columns`, whose field is the distance in the circle's own space.
+    #[must_use]
+    pub(crate) fn disc(columns: [f64; 4], centre: [f64; 2], color: Color) -> Option<Self> {
+        // How far a circle's two axes may part and it stay one: in device pixels, and for a
+        // circle under a pixel in radius as a share of it.
+        const ROUND: f64 = 1e-3;
+        let [a, b, c, d] = columns;
+        let turned = (a - d).abs().max((b + c).abs());
+        let mirrored = (a + d).abs().max((b - c).abs());
+        let round = ROUND * a.hypot(b).max(c.hypot(d)).min(1.0);
+        let (bounds, radius, transform, translate) = if turned.min(mirrored) <= round {
+            let radius = a.hypot(b);
+            let side = 2.0 * radius;
+            let bounds = [centre[0] - radius, centre[1] - radius, side, side];
+            (
+                bounds.map(|v| v as f32),
+                radius as f32,
+                [1.0, 0.0, 0.0, 1.0],
+                [0.0; 2],
+            )
+        } else {
+            (
+                [-1.0, -1.0, 2.0, 2.0],
+                1.0,
+                columns.map(|v| v as f32),
+                centre.map(|v| v as f32),
+            )
+        };
+        let is_packed = [bounds, transform]
+            .as_flattened()
+            .iter()
+            .all(|v| v.is_finite())
+            && translate.iter().all(|v| v.is_finite());
+        is_packed.then(|| Self {
+            bounds,
+            color: color.to_rgba_f32_array(),
+            corner_radii: [radius; 4],
+            transform,
+            transform_translate: translate,
+            clip_id: 0,
+            shape_flags: 0,
+            stroke_width: 0.0,
+        })
     }
 
     /// Get wgpu vertex buffer layout for instance data (84 bytes).
@@ -459,130 +510,16 @@ impl EllipticalRectInstance {
     }
 }
 
-/// Instance data for a circle or ellipse rendered via the affine instanced SDF path.
-///
-/// ## Layout and affine design
-///
-/// Mirrors [`RectInstance`]: the vertex shader applies `device = M * local + t` where:
-/// - `M` is the 2×2 linear part stored column-major in `transform`:
-///   `[a, b, c, d]` → x-column `(a, b)`, y-column `(c, d)`.
-/// - `t` is the translation stored in `transform_translate.xy`.
-/// - `local` is `unit_pos * radius + [cx, cy]`, where `unit_pos ∈ [-1,1]²`
-///   and `[cx, cy]` is the local-space center from `center_radius.xy`.
-///
-/// ## Baked fast path (axis-aligned SrcOver circles)
-///
-/// [`CircleInstance::new`] produces `transform = diag(sx, sy)`,
-/// `transform_translate = [cx_dev, cy_dev, 0, 0]`, and `center_radius = [0, 0, r, 0]`.
-/// The vertex shader computes `local = unit_pos * radius` (origin-centered) then
-/// `device = diag(sx,sy)*local + center_dev`. The device center lives in the
-/// translation so the scale never multiplies it — matching the pre-affine path,
-/// which added `center` directly and scaled only `normalized_pos * radius`.
-/// (Putting the center inside `local` would double-scale it under any non-unit
-/// CTM scale, e.g. HiDPI DPR>1.)
-///
-/// ## Affine path (rotated circles, ellipses, ovals under a general transform)
-///
-/// [`CircleInstance::with_affine_transform`] uses `center_radius = [0,0,1,0]`
-/// (unit circle at origin). `transform` encodes `M_world * diag(rx, ry)`:
-///   - circle of radius `r` at center `c` under `M_w + t_w`:
-///     `linear = [M_w.a*r, M_w.b*r, M_w.c*r, M_w.d*r]`,
-///     `translate = M_w * c + t_w`.
-///   - ellipse with semi-axes `(rx, ry)`:
-///     `linear = [M_w.a*rx, M_w.b*rx, M_w.c*ry, M_w.d*ry]`.
-///
-/// The SDF fragment evaluates `length(unit_pos) - 1.0`, which is 0 at the unit-circle
-/// edge; `fwidth` gives ~1-device-px AA at any radius, scale, or rotation.
-#[repr(C)]
-#[derive(Copy, Clone, Debug, Pod, Zeroable)]
-pub(crate) struct CircleInstance {
-    /// Radius in `.z`; `.xy` is unused (the center lives in `transform_translate`).
-    pub center_radius: [f32; 4],
-
-    /// Color `[r, g, b, a]` in linear 0-1 range.
-    pub color: [f32; 4],
-
-    /// 2x2 linear part of the affine transform, column-major `[a, b, c, d]`.
-    pub transform: [f32; 4],
-
-    /// Translation part of the affine transform `[tx, ty]` (device center).
-    pub transform_translate: [f32; 2],
-
-    /// Index into the segment's `@group(2)` `clip_table` (`0` = unclipped).
-    pub clip_id: u32,
-
-    /// Explicit padding to 64-byte stride.
-    pub _pad: u32,
-}
-
-impl CircleInstance {
-    /// Create a circle instance (baked fast path).
-    #[must_use]
-    pub(crate) fn new(center: Point<f64>, radius: f32, color: Color, scale_xy: [f32; 2]) -> Self {
-        Self {
-            center_radius: [0.0, 0.0, radius, 0.0],
-            color: color.to_rgba_f32_array(),
-            transform: [scale_xy[0], 0.0, 0.0, scale_xy[1]],
-            transform_translate: [(center.x as f32), (center.y as f32)],
-            clip_id: 0,
-            _pad: 0,
-        }
-    }
-
-    /// Create a circle or ellipse instance for the full-affine SDF path.
-    #[must_use]
-    pub(crate) fn with_affine_transform(
-        linear_cols: [f32; 4],
-        color: Color,
-        translation: [f32; 2],
-    ) -> Self {
-        Self {
-            center_radius: [0.0, 0.0, 1.0, 0.0],
-            color: color.to_rgba_f32_array(),
-            transform: linear_cols,
-            transform_translate: translation,
-            clip_id: 0,
-            _pad: 0,
-        }
-    }
-
-    /// Attaches a segment `ClipTable` slot index (`0` = unclipped).
-    #[must_use]
-    pub(crate) const fn with_clip_id(mut self, clip_id: u32) -> Self {
-        self.clip_id = clip_id;
-        self
-    }
-
-    /// Get wgpu vertex buffer layout for instance data (64 bytes).
-    #[must_use]
-    pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
-        const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
-            2 => Float32x4,
-            3 => Float32x4,
-            4 => Float32x4,
-            5 => Float32x2,
-            6 => Uint32,
-        ];
-
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: ATTRIBUTES,
-        }
-    }
-}
-
 /// Instance data for an arc (pie sector) rendered via the affine instanced SDF path.
 ///
 /// ## Layout and affine design
 ///
-/// Mirrors [`CircleInstance`]'s affine path: the vertex shader applies
+/// The vertex shader applies
 /// `device = M * local + t` where:
 /// - `M` is the 2×2 linear part stored column-major in `transform`:
 ///   `[a, b, c, d]` → x-column `(a, b)`, y-column `(c, d)`.
 /// - `t` is the translation stored in `transform_translate.xy` — the device
-///   **center**, added AFTER M so the linear part never scales it (the same
-///   contract as circles).
+///   **center**, added AFTER M so the linear part never scales it.
 /// - `local` is `unit_pos` (origin-centered unit disk; the radius is folded into M).
 ///
 /// ## Single (affine) path
@@ -1373,30 +1310,6 @@ impl CompactRoundedRectInstance {
     }
 }
 
-/// Ultra-compact 32-byte uniform circle for Early-Z Pass 2
-/// (2× smaller than 64-byte `CircleInstance`).
-#[repr(C)]
-#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct CompactCircleInstance {
-    /// `[cx, cy, device_radius, depth_z]`
-    pub(crate) center_radius_z: [f32; 4],
-    pub(crate) color: [f32; 4],
-}
-
-impl CompactCircleInstance {
-    pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
-        const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
-            2 => Float32x4,
-            3 => Float32x4,
-        ];
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: ATTRIBUTES,
-        }
-    }
-}
-
 /// Compact 60-byte axis-aligned glyph for early-Z pass 2, with its clip
 /// slot and packed scissor (ADR-0427 §3).
 #[repr(C)]
@@ -1506,5 +1419,68 @@ impl<T> InstanceBatch<T> {
 impl<T> Default for InstanceBatch<T> {
     fn default() -> Self {
         Self::new(1024) // Default: 1024 instances per batch
+    }
+}
+
+#[cfg(test)]
+mod disc_tests {
+    use flui_painting::styling::Color;
+
+    use super::RectInstance;
+
+    const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+
+    /// A map that keeps a circle one leaves a box in device pixels, which the early-Z pass draws.
+    #[test]
+    fn a_circle_turned_or_mirrored_is_a_box_of_the_device() {
+        let (sin, cos) = 0.7_f64.sin_cos();
+        let maps = [
+            ("scaled", [20.0, 0.0, 0.0, 20.0]),
+            ("turned", [20.0 * cos, 20.0 * sin, -20.0 * sin, 20.0 * cos]),
+            ("a quarter turn", [0.0, 20.0, -20.0, 0.0]),
+            ("half a turn", [-20.0, 0.0, 0.0, -20.0]),
+            ("mirrored", [-20.0, 0.0, 0.0, 20.0]),
+            (
+                "mirrored and turned",
+                [20.0 * cos, 20.0 * sin, 20.0 * sin, -20.0 * cos],
+            ),
+        ];
+        for (name, columns) in maps {
+            let disc = RectInstance::disc(columns, [100.0, 50.0], Color::RED).expect(name);
+            assert_eq!(disc.transform, IDENTITY, "{name}");
+            assert_eq!(disc.transform_translate, [0.0; 2], "{name}");
+            assert_eq!(disc.bounds, [80.0, 30.0, 40.0, 40.0], "{name}");
+            assert_eq!(disc.corner_radii, [20.0; 4], "{name}");
+        }
+    }
+
+    #[test]
+    fn an_oval_is_the_unit_circle_under_its_map() {
+        for columns in [
+            [20.0, 0.0, 0.0, 10.0],
+            [20.0, 0.0, 0.0, 20.01],
+            [20.0, 0.0, 5.0, 20.0],
+        ] {
+            let disc = RectInstance::disc(columns, [100.0, 50.0], Color::RED).expect("it packs");
+            assert_eq!(disc.bounds, [-1.0, -1.0, 2.0, 2.0], "{columns:?}");
+            assert_eq!(disc.corner_radii, [1.0; 4], "{columns:?}");
+            assert_eq!(disc.transform, columns.map(|v| v as f32), "{columns:?}");
+            assert_eq!(disc.transform_translate, [100.0, 50.0], "{columns:?}");
+        }
+    }
+
+    #[test]
+    fn a_disc_past_f32_is_refused() {
+        for (columns, centre) in [
+            ([1e39, 0.0, 0.0, 1e39], [0.0, 0.0]),
+            ([1e39, 0.0, 0.0, 1.0], [0.0, 0.0]),
+            ([1.0, 0.0, 0.0, 1.0], [1e39, 0.0]),
+            ([1.0, 0.0, 0.0, 2.0], [0.0, 1e39]),
+        ] {
+            assert!(
+                RectInstance::disc(columns, centre, Color::RED).is_none(),
+                "{columns:?} about {centre:?}"
+            );
+        }
     }
 }

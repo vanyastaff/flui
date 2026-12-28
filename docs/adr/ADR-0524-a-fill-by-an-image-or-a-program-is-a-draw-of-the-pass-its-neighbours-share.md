@@ -2,6 +2,8 @@
 
 - **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-24
+- **Revised:** 2026-12-28: an anti-aliased path is covered by its tiles (ADR-0555), and the triangles are
+  what is left
 - **Supersedes:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
   §1 only, and only its rule that a shader fill is a composite with a pass of its own
 - **Related:** [ADR-0489](ADR-0489-a-draw-under-one-rounded-clip-is-cut-by-the-slot-it-carries-in-every-pass.md)
@@ -48,7 +50,8 @@ Chosen option: 2.
 
 A fill is a `ShaderFill` in an arena of its segment (`record/command_ir/shader_fills.rs`), named by a
 `DrawRun::ShaderFill`, so the order of runs, the joining of runs, a kept recording and its splice hold for
-it as for the rest. What it covers is a rounded box, or a range of the segment's meshes.
+it as for the rest. What it covers is a rounded box, the tiles of a path (ADR-0555) or a range of the
+segment's meshes.
 
 Two bind groups part what changes from what does not. The textures and samplers are group 1, made once
 and kept while the images stand (`ImageBindings`); a program's group is admitted as two prepared objects,
@@ -66,7 +69,7 @@ at an offset. So a frame that repeats creates nothing.
 | `Stepped` | a stroke whose triangles overlap (ADR-0481) | one with a depth attachment, beside other such strokes |
 | `Own` | one whose blend keeps its coverage apart or reads the target, and a program that masks a layer | passes of its own, over the pixels it covers |
 
-A fill is never drawn at four samples: its coverage is computed for a box, and a twin of each program's
+A fill is never drawn at four samples: its shader computes the coverage of a box and of a path's tiles, and a twin
 pipeline would double what an application waits for. So a pass that is at four samples for the edges of
 its neighbours ends before a fill and opens again after it. Nor is a fill drawn in the early-Z pass; a
 segment that holds one is drawn in paint order.
@@ -78,7 +81,7 @@ for a fill, the masked content for a mask (ADR-0467 §3).
 ### §3 The clip and the box
 
 A fill reads its slot in every pass, one that keeps its coverage apart too: the slot is folded into the
-coverage it writes. It takes a mask only under a chain of the form `Mask` (ADR-0489).
+coverage it writes. It takes a mask only in a run of the form `Mask` (ADR-0489).
 
 A box is fitted to the device grid, a program's as an image's. A program's `uv` spans the box as it was
 recorded, which its uniform holds beside the fitted one (`uv_box`), so a card that snaps to a pixel does
@@ -97,8 +100,8 @@ what it is told (`DrawSegment::record_fills`).
 - Good, because the modes that keep coverage apart leave the corners of a box as they stood.
 - Bad, because each fill is still a draw, with a block of the ring: 224 bytes for an image, and for a
   program 464 and the uniforms it was given.
-- Bad, because the mesh of a path filled by an image or a program has no smoothed edge at one sample, as it
-  had none before ([gaps](../gaps.md)).
+- Bad, because the triangles of a path that is not tiles, one that shares its edges or that the tiles refuse,
+  have no smoothed edge at one sample ([gaps](../gaps.md#a-path-as-tiles-what-is-left)).
 - Bad, because a program's edges in a stretch of paths in triangles part that stretch's four-sample pass.
 
 ### Confirmation
@@ -110,7 +113,7 @@ what it is told (`DrawSegment::record_fills`).
   hold §3; `a_shaders_stroke_covers_once_between_two_fills` and
   `a_program_masks_a_layer_as_a_gradient_does_without_a_copy` hold §2's other two rows, and
   `a_program_reads_zero_past_its_own_uniforms` the block of §1.
-- `a_recording_spliced_after_another_prefix_equals_one_recorded_there` (`src/tests/version_readback.rs`)
+- `a_recording_spliced_after_another_prefix_equals_one_recorded_there` (`src/tests/version_readback/recordings.rs`)
   splices recordings that hold fills, one of them into a rounded clip and out of one, and
   `a_frame_admits_what_its_draws_bind`
   (`src/tests/memory_ledger.rs`) holds what their groups are admitted as.

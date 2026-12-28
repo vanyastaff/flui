@@ -497,6 +497,8 @@ impl UiRuntime {
         // reclaimed once per notice by the host, not once per runtime.
         let mut first = FirstPanic::new();
         if let flui_platform::HostNotice::MemoryPressure(level) = notice {
+            // What left the trees goes first: it holds texts and images the caches below count.
+            first.contain(|| self.free_all_retired());
             // `None` while a measurement has the context lent: it is
             // mid-layout, and the next notice reclaims it.
             first.contain(|| {
@@ -560,11 +562,19 @@ impl UiRuntime {
         for presentation in self.presentations.iter() {
             begin_close(presentation, &mut failure);
         }
+        self.tell_closed_dialogs(&mut failure);
         self.reconcile_lifecycle_after_failure(
             Vec::new(),
             failure,
             SiblingFailures::start(&self.lifecycle_passes, None),
         );
+    }
+
+    /// The dialog of a window that closes ended with it: an agent hears that before its lease ends.
+    fn tell_closed_dialogs(&self, failure: &mut FirstPanic) {
+        if let Some(agent) = self.agent_side.get() {
+            failure.contain(|| agent.dialogs_changed(self));
+        }
     }
 
     /// Begin closing presentation `id` alone: it is told it is detached and
@@ -577,6 +587,7 @@ impl UiRuntime {
     ) {
         if let Some(presentation) = self.presentations.get(id) {
             begin_close(presentation, &mut failure);
+            self.tell_closed_dialogs(&mut failure);
             self.reconcile_lifecycle_after_failure(
                 Vec::new(),
                 failure,
@@ -924,12 +935,13 @@ impl UiRuntime {
                     // close so the active TransitionRoute settles cleanly back
                     // to 1.0 and later `Started` events are not blocked
                     // (ADR-0547 §1).
-                    if presentation.predictive_back_active.replace(None).is_some() {
+                    if let Some((_, root_id)) = presentation.predictive_back_active.replace(None) {
                         let slot = presentation.url_owner.clone();
                         self.contain_step_of(&mut first_panic, &mut siblings, presentation, || {
                             let _ = self.enter(|_| {
-                                slot.predictive_back(
-                                    flui_view::navigation::PredictiveBackEvent::Cancelled,
+                                slot.predictive_back_for(
+                                    root_id,
+                                    flui_view::__runtime::PredictiveBackEvent::Cancelled,
                                 )
                             });
                         });

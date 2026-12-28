@@ -1048,6 +1048,12 @@ fn every_text_field_of_the_wire_is_redacted_or_named_as_kept() {
         "dead",
         "modifiers",
         "named",
+        // The bytes of a file an answer gives, which every trace replaces with their digest, the digest of
+        // what an application saved, and the kinds of file it offers.
+        "contents",
+        "extensions",
+        "mime_types",
+        "sha256",
         // The names of the events an app tells of.
         "events",
         // What an app says of its build: FLUI's version and the processor it was built for.
@@ -1180,12 +1186,13 @@ fn collect_choices(schema: &serde_json::Value, found: &mut Vec<Vec<serde_json::V
 }
 
 /// The definitions of a handle's schema.
-const HANDLES: [&str; 5] = [
+const HANDLES: [&str; 6] = [
     "WindowId",
     "ElementId",
     "ElementRef",
     "TrailEntryId",
     "InspectHandle",
+    "DialogId",
 ];
 
 /// Whether a property's schema is a handle, alone, optional or in a list.

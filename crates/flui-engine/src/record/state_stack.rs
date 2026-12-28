@@ -15,7 +15,7 @@ use std::cell::Cell;
 use flui_foundation::geometry::{self, Offset, Point, RRect, Rect};
 
 use crate::pixel_space::RootRect;
-use crate::record::clip_chain::{ClipForm, ClipOp, held_pixels};
+use crate::record::clip_chain::{ClipForm, ClipLinks, ClipOp, held_pixels};
 use crate::record::clip_geometry::{ValidatedAffine, ValidatedClip};
 use crate::record::clip_slot::ClipSlot;
 use crate::record::ctm::Ctm;
@@ -52,6 +52,9 @@ pub(crate) struct GpuStateStack {
     /// The slot of the innermost clip no scissor holds around a draw recorded now,
     /// [`ClipSlot::NONE`] without one ([`Self::active_clip`]).
     sdf_clip: ClipSlot,
+
+    /// Whether a clip in force moves by a motion track ([`Self::hold_clip_links`]).
+    clip_moves: bool,
 
     /// Whether a scissor, an SDF clip, a clip link or a clip group was
     /// installed since [`Self::take_clip_opened`] last read it: a chunk that
@@ -93,6 +96,7 @@ struct SavedState {
     transform: Ctm,
     scissor: crate::record::command_ir::ScissorRect,
     sdf_clip: ClipSlot,
+    clip_moves: bool,
 }
 
 impl GpuStateStack {
@@ -106,6 +110,7 @@ impl GpuStateStack {
             transform: self.ctm,
             scissor: self.current_scissor,
             sdf_clip: self.sdf_clip,
+            clip_moves: self.clip_moves,
         });
         self.current_scissor = None;
         self.sdf_clip = ClipSlot::NONE;
@@ -129,6 +134,7 @@ impl GpuStateStack {
             self.current_clip_chain = parent.clip_chain;
             self.current_scissor = parent.scissor;
             self.sdf_clip = parent.sdf_clip;
+            self.clip_moves = parent.clip_moves;
         }
     }
 
@@ -182,9 +188,21 @@ impl GpuStateStack {
             op,
             hard,
             budget,
-            &mut self.clip_pool,
+            ClipLinks {
+                pool: &mut self.clip_pool,
+                moves: self.clip_moves,
+            },
         )?;
         Ok(affine)
+    }
+
+    /// Keeps every link of the clips recorded until the `restore` of the scope in force, those that
+    /// repeat the one above them too, for a clip that a motion track moves. A tick damages what the
+    /// clip shows otherwise (ADR-0530); were a link left out as the clip comes to stand where a clip
+    /// above or below it does, a slot would cut what a mask did at the tick before, and at corners
+    /// that no damage holds.
+    pub(crate) const fn hold_clip_links(&mut self) {
+        self.clip_moves = true;
     }
 
     pub(crate) fn recycle_frame_clips(&mut self) {
@@ -212,6 +230,7 @@ impl GpuStateStack {
             ctm: Ctm::IDENTITY,
             current_scissor: None,
             sdf_clip: ClipSlot::NONE,
+            clip_moves: false,
             clip_opened: false,
             cut_asked: Cell::new(false),
             floor: 0,
@@ -229,6 +248,7 @@ impl GpuStateStack {
                 transform: self.ctm,
                 scissor: self.current_scissor,
                 sdf_clip: self.sdf_clip,
+                clip_moves: self.clip_moves,
             },
             floor: self.floor,
         }
@@ -256,6 +276,7 @@ impl GpuStateStack {
         self.ctm = mark.state.transform;
         self.current_scissor = mark.state.scissor;
         self.sdf_clip = mark.state.sdf_clip;
+        self.clip_moves = mark.state.clip_moves;
         self.floor = mark.floor;
     }
 
@@ -272,6 +293,7 @@ impl GpuStateStack {
         self.clip_groups.clear();
         self.current_scissor = None;
         self.sdf_clip = ClipSlot::NONE;
+        self.clip_moves = false;
         // Identity is the construction-time value. Reset to the same initial
         // value so no cross-frame CTM leak can occur.
         self.ctm = Ctm::IDENTITY;
@@ -327,6 +349,7 @@ impl GpuStateStack {
             transform: self.ctm,
             scissor: self.current_scissor,
             sdf_clip: self.sdf_clip,
+            clip_moves: self.clip_moves,
         });
     }
 
@@ -354,6 +377,7 @@ impl GpuStateStack {
         self.ctm = saved.transform;
         self.current_scissor = saved.scissor;
         self.sdf_clip = saved.sdf_clip;
+        self.clip_moves = saved.clip_moves;
 
         #[cfg(debug_assertions)]
         tracing::trace!("GpuStateStack::restore: depth={}", self.saved.len());
@@ -458,14 +482,6 @@ impl GpuStateStack {
     pub(crate) fn apply_transform(&self, point: Point<f64>) -> Point<f64> {
         let p = *self.ctm.draw() * glam::dvec4(point.x, point.y, 0.0, 1.0);
         Point::new(p.x, p.y)
-    }
-
-    /// `true` when the current transform has no rotation or skew component.
-    ///
-    /// When `false`, rects must be tessellated rather than instanced.
-    pub(crate) fn is_axis_aligned(&self) -> bool {
-        let m = self.current_transform();
-        m.x_axis.y.abs() < 1e-6 && m.y_axis.x.abs() < 1e-6
     }
 
     /// Maximum basis-vector length of the CTM's 2D linear part.

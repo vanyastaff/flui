@@ -20,13 +20,15 @@ use rustc_hash::FxHashMap;
 use super::blocker::{BlockerCallback, BlockerId, BlockerPredicate};
 use super::guard::{NavigationCause, Redirects};
 use super::handle::RouterError;
+use super::parked::ParkedRoutes;
 use super::recheck::Recheck;
 use super::routable::Routable;
 use super::router::{Editing, RouterRetiredValues, RouterShared};
-use super::run::{EntryKey, RunKey, RunPlacement, RunRecord};
+use super::run::{EntryKey, PageContent, RecordId, RunKey, RunPlacement, RunRecord, Slot};
 use super::stack_core::StackCore;
 use crate::navigator::awaited_result::AwaitedResult;
 use crate::navigator::page_stack::PageStack;
+use crate::navigator::pop_scope::PartScopes;
 use crate::navigator::route::AnyResult;
 use crate::navigator::{NavigatorObserver, PageHandle};
 
@@ -72,6 +74,9 @@ pub(super) trait RunRouter {
 
     /// The route of each entry of `run`, bottom to top, parked ones included.
     fn routes_in(&self, run: RunKey) -> Vec<RouteValue>;
+
+    /// See [`RouterShared::parked_routes`].
+    fn parked_in(&self, run: RunKey) -> (Vec<ParkedRoutes>, usize);
 
     /// The route of the bottom entry of `run`, a parked one included.
     fn bottom_of(&self, run: RunKey) -> Option<RouteValue>;
@@ -143,6 +148,16 @@ pub(super) trait RunRouter {
     /// See [`RouterShared::seed_run`].
     fn seed_run(&self, run: RunKey);
 
+    /// The slots of `run`, as its `Branches` builds from them: a sync that
+    /// finds the same asks for no build.
+    fn slots_built(&self, run: RunKey) -> Vec<Slot>;
+
+    /// See [`RouterShared::slot_content`].
+    fn slot_content(&self, within: RunKey, run: RunKey) -> Option<PageContent>;
+
+    /// Keep the scopes of the shells the `Branches` that shows `run` mounts.
+    fn keep_parts(&self, run: RunKey, parts: Vec<(RecordId, Weak<PartScopes>)>);
+
     /// See [`RouterShared::release_placement`].
     fn release_placement(&self, placement: &dyn RunPlacement);
 }
@@ -162,6 +177,10 @@ impl<R: Routable> RunRouter for RouterShared<R> {
     fn routes_in(&self, run: RunKey) -> Vec<RouteValue> {
         let held = self.entries_in(run).into_iter();
         held.map(|entry| entry.route as RouteValue).collect()
+    }
+
+    fn parked_in(&self, run: RunKey) -> (Vec<ParkedRoutes>, usize) {
+        self.parked_routes(Some(run))
     }
 
     fn bottom_of(&self, run: RunKey) -> Option<RouteValue> {
@@ -291,6 +310,24 @@ impl<R: Routable> RunRouter for RouterShared<R> {
         Self::seed_run(self, run);
     }
 
+    fn slots_built(&self, run: RunKey) -> Vec<Slot> {
+        let slots = self.slots_in(run);
+        if let Some(record) = self.runs.borrow_mut().get_mut(&run) {
+            record.slots.clone_from(&slots);
+        }
+        slots
+    }
+
+    fn slot_content(&self, within: RunKey, run: RunKey) -> Option<PageContent> {
+        Self::slot_content(self, within, run)
+    }
+
+    fn keep_parts(&self, run: RunKey, parts: Vec<(RecordId, Weak<PartScopes>)>) {
+        if let Some(record) = self.runs.borrow_mut().get_mut(&run) {
+            record.parts = parts;
+        }
+    }
+
     fn release_placement(&self, placement: &dyn RunPlacement) {
         Self::release_placement(self, placement);
     }
@@ -339,6 +376,6 @@ impl<T: Routable> NestedValue for T {
     }
 
     fn is_root(&self) -> bool {
-        self.__is_root_route() || self.to_path() == RoutePath::root()
+        self.to_path() == RoutePath::root()
     }
 }

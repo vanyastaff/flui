@@ -31,6 +31,7 @@ mod creation_site;
 mod frame_partitions;
 mod gesture_alternatives;
 mod gesture_settings;
+mod inline_content;
 mod interactive_viewer;
 mod keep_screen_on;
 mod keyboard_focus;
@@ -72,6 +73,7 @@ mod animated_rest;
 mod animated_size;
 #[path = "back_gesture.rs"]
 mod back_gesture;
+mod back_order;
 #[path = "back_root.rs"]
 mod back_root;
 #[expect(
@@ -214,6 +216,12 @@ mod localizations;
 mod media_query_fields;
 #[path = "menu_anchor.rs"]
 mod menu_anchor;
+#[path = "menu_bar.rs"]
+mod menu_bar;
+#[path = "menu_entries.rs"]
+mod menu_entries;
+#[path = "menu_page_actions.rs"]
+mod menu_page_actions;
 #[path = "modal_barrier.rs"]
 mod modal_barrier;
 #[path = "modal_route.rs"]
@@ -272,6 +280,7 @@ mod router;
 mod router_guard;
 #[path = "router_nextgen.rs"]
 mod router_nextgen;
+mod router_refusals;
 mod run_back;
 mod run_depth;
 mod run_popups;
@@ -311,6 +320,8 @@ mod selection_area_input;
 )]
 #[path = "selection_area_menu.rs"]
 mod selection_area_menu;
+#[path = "selection_area_nested.rs"]
+mod selection_area_nested;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"

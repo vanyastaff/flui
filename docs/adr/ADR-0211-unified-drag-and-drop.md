@@ -14,6 +14,8 @@
   12's type only: `TransferActions` is the contract's own flag set, not a `bitflags` type,
   because a Stable signature names no upstream type outside ADR-0089 §2; `COPY`, `MOVE`, `LINK`
   and the set algebra stay.
+- **Superseded-by:** [ADR-0446](ADR-0446-a-window-is-opened-through-a-context-capability-and-closes-with-its-owner.md), decision 4's `WindowPolicy::Shared`
+  sentence: windows share state through an app-scope signal graph (ADR-0266 §5).
 - **Related:** [ADR-0312](ADR-0312-drag-and-drop-owns-the-transfer-transport-and-the-clipboard-stays-plain-text.md)
   (the transport these sessions run on, which states this record's concurrent offers, OS-only
   `DragDropEvent` and Web target in its §2 and §5),
@@ -47,7 +49,7 @@ at the drop, and winit 0.31 has no outgoing DnD on X11
    the session through a `Sequenced` arena branch (ADR-0208).
 2. **In-window first.** A drag inside its window runs on pointer capture with ordinary pointer
    events, so touch, pen and other fingers keep working. It escalates to the OS session when the
-   pointer leaves the window **and** either `outside_app` is non-empty or the source runtime has
+   pointer leaves the window, of which its popups are part (ADR-0536), **and** either `outside_app` is non-empty or the source runtime has
    another open presentation; an escalation with empty `outside_app` offers only the private
    identity representation, so only that runtime's targets accept it. Such an identity-only OS
    session advertises the `within_app` actions to the OS as its allowed operations (an empty
@@ -176,15 +178,15 @@ at the drop, and winit 0.31 has no outgoing DnD on X11
 15. **Failures.** A release whose receivers panic still ends the session, cancelled (a source
     that moves keeps its item), with its cursor and capture released, and the first panic then
     propagates. A drag reports its end to the `on_drag_end` of the build that started it.
-16. **An OS drag hovers the tree on screen.** While a window does not show its current tree (a
+16. **An OS drag hovers a tree the screen has caught up with.** While a window does not show its current tree (a
     frame of it is painted and not yet presented, ADR-0305 §4), an enter or a move of an OS drag
     that reaches it is held as its pointer input is: `DragOwner::hold` admits the offer and keeps
     the actions the source permits, and the hover's last position waits, one per hover, with its
-    spring-loading and autoscroll paused. The commit of the frame that shows the tree moves each
-    held hover there (`DragOwner::release_next_held`, one hover at a time so each hover's
-    failures keep their order), after the held pointer input, and an enter or a move delivered
-    once the window is committed moves the held hovers first, so receivers answer from the tree
-    the user sees; the OS keeps the answer it was last given meanwhile. A drop and a leave are
+    spring-loading and autoscroll paused. The commit of the tree it was held at, or of a later
+    one (ADR-0305 §4), moves each held hover (`DragOwner::release_next_held`, one hover at a time
+    so each hover's failures keep their order), after the held pointer input, and an enter or a move
+    delivered once the window is committed moves the held hovers first, so receivers answer in the
+    order the events came; the OS keeps the answer it was last given meanwhile. A drop and a leave are
     not held, because the OS has acted on them: the backend resolved the drop from the cached
     answer, so while the window does not show its tree the drop lands at once, with no hit test
     at its position, on the receiver that accepted the last delivered move, the one whose answer

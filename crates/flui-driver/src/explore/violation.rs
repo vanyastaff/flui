@@ -190,7 +190,8 @@ pub(super) enum Refused {
     Missed,
     /// Its element is there, in plain view and enabled, and a pointer aimed at it reaches nothing.
     FellThrough,
-    /// The app ended as an app does: its last window closed, or it exited with code 0.
+    /// The app ended as an app does: its last window closed, or it exited with code 0. Or it asks a
+    /// person something in a dialog, which the exploration does not answer.
     Left,
     /// Something is wrong with the app.
     Wrong(Violation),
@@ -219,7 +220,12 @@ pub(super) fn refused(error: Error, driver: &mut Driver) -> Refused {
                 Refused::Wrong(Violation::Ended { exit, message })
             }
         }
-        Error::ShuttingDown { .. } => Refused::Left,
+        // Or a dialog is over the window: a person answers it, and the steps end there.
+        Error::ShuttingDown { .. }
+        | Error::NotActionable {
+            failed: Some(ActionabilityCheck::Unblocked),
+            ..
+        } => Refused::Left,
         Error::Timeout {
             awaited: Awaited::App,
             message,

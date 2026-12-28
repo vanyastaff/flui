@@ -7,6 +7,7 @@ use flui_foundation::{Listenable, ListenerCallback, ListenerObserver, Subscripti
 use flui_view::navigation::{RouteParseError, RoutePath};
 
 use super::recheck::Recheck;
+use super::restore::ParkedRun;
 use super::routable::Routable;
 use super::stack_core::StackCore;
 use crate::navigator::awaited_result::awaited;
@@ -87,6 +88,8 @@ impl<R: Routable> RouterHandle<R> {
     ///
     /// # Errors
     ///
+    /// [`RouterError::Blocked`] when an active
+    /// [`NavigationBlocker`](super::NavigationBlocker) blocks the edit;
     /// [`RouterError::Disposed`] once the router has unmounted or the run has
     /// left, [`RouterError::NotCurrent`] while another entry is above the run,
     /// and [`RouterError::DuringBuild`] while its UI runtime builds.
@@ -135,7 +138,9 @@ impl<R: Routable> RouterHandle<R> {
     /// # Errors
     ///
     /// [`RouterError::ResultType`] when `route` returns another type than `T`;
-    /// the guard is then not asked.
+    /// the guard and blockers are then not asked.
+    /// [`RouterError::Blocked`] when an active
+    /// [`NavigationBlocker`](super::NavigationBlocker) blocks the edit;
     /// [`RouterError::Disposed`] once the router has unmounted or the run has
     /// left, [`RouterError::NotCurrent`] while another entry is above the run,
     /// and [`RouterError::DuringBuild`] while its UI runtime builds.
@@ -165,6 +170,8 @@ impl<R: Routable> RouterHandle<R> {
     ///
     /// # Errors
     ///
+    /// [`RouterError::Blocked`] when an active
+    /// [`NavigationBlocker`](super::NavigationBlocker) blocks the edit;
     /// [`RouterError::Disposed`] once the router has unmounted or the run has
     /// left, [`RouterError::NotCurrent`] while another entry is above the run,
     /// and [`RouterError::DuringBuild`] while its UI runtime builds.
@@ -184,6 +191,8 @@ impl<R: Routable> RouterHandle<R> {
     ///
     /// # Errors
     ///
+    /// [`RouterError::Blocked`] when an active
+    /// [`NavigationBlocker`](super::NavigationBlocker) blocks the pop;
     /// [`RouterError::Disposed`] once the router has unmounted or the run has
     /// left, [`RouterError::NotCurrent`] while another entry is above the run,
     /// and [`RouterError::DuringBuild`] while its UI runtime builds,
@@ -207,6 +216,8 @@ impl<R: Routable> RouterHandle<R> {
     ///
     /// [`RouterError::ResultType`] when what is on top returns another type
     /// than `T`; it stays, and `value` is dropped.
+    /// [`RouterError::Blocked`] when an active
+    /// [`NavigationBlocker`](super::NavigationBlocker) blocks the pop;
     /// [`RouterError::Disposed`] once the router has unmounted or the run has
     /// left, [`RouterError::NotCurrent`] while another entry is above the run,
     /// and [`RouterError::DuringBuild`] while its UI runtime builds,
@@ -219,11 +230,13 @@ impl<R: Routable> RouterHandle<R> {
     /// [`Routable::back_stack`] and reconcile the current stack to it.
     ///
     /// The pages both stacks share from the bottom stay mounted with their
-    /// state. When the new stack is a prefix of the current one, the pages
-    /// above it pop with their exit transitions. Otherwise the pages above the
-    /// shared part are removed, the new pages beneath the new top are added
-    /// without a transition, and only the new top runs its entrance. A page below the point where the stacks diverge is
-    /// rebuilt from scratch, so its state is not kept.
+    /// state, and entries that match the same page while differing only in
+    /// `#[query]` fields update their route value in place without remounting
+    /// or running a transition (ADR-0548 §2). When the new stack is a prefix
+    /// of the current one, the pages above it pop with their exit transitions.
+    /// Otherwise the pages above the shared part are removed, the new pages
+    /// beneath the new top are added without a transition, and only the new
+    /// top runs its entrance.
     ///
     /// A handle of a run reads `location` as a child location (`/privacy`, not
     /// `/settings/privacy`) and reconciles the run's entries alone, under the
@@ -232,7 +245,9 @@ impl<R: Routable> RouterHandle<R> {
     /// # Errors
     ///
     /// [`RouterError::Parse`] when `location` does not parse or matches no
-    /// route (the stack is then unchanged), [`RouterError::Disposed`] once the
+    /// route (the stack is then unchanged), [`RouterError::Blocked`] when an
+    /// active [`NavigationBlocker`](super::NavigationBlocker) blocks a
+    /// stack-changing edit, [`RouterError::Disposed`] once the
     /// router has unmounted or the run has left, [`RouterError::NotCurrent`]
     /// while another entry is above the run, and
     /// [`RouterError::DuringBuild`] while its UI runtime builds.
@@ -312,6 +327,21 @@ impl<R: Routable> RouterHandle<R> {
     #[must_use]
     pub fn stack(&self) -> Vec<R> {
         self.core.stack()
+    }
+
+    /// The stacks of the branches that a `#[nest("…", branches)]` run of
+    /// [`stack`](Self::stack) does not show, each with those parked inside it:
+    /// what an application saves beside the stack, to reopen with
+    /// [`Restore::park`](super::Restore::park).
+    ///
+    /// A handle of a run answers for the branched runs inside it, by their place
+    /// in its own stack.
+    ///
+    /// Two runs that a page dismissed from between them left side by side reopen
+    /// as one, and what is parked in the upper of them is refused then.
+    #[must_use]
+    pub fn parked(&self) -> Vec<ParkedRun<R>> {
+        self.core.parked()
     }
 
     /// Subscribe `ctx` to rebuild whenever this router's stack commits a

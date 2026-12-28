@@ -29,7 +29,8 @@
 - **Superseded-by:** [ADR-0526](ADR-0526-an-agent-does-an-operation-with-some-fields-of-its-intent-set-otherwise.md)
   for the clause of §2 that the node's own description reads no bound action only: a control that performs an intent takes its
   switch from the action the intent finds.
-- **Revised:** 2026-12-23: §4 lets a state build no child, for a render object that takes none.
+- **Revised:** 2026-12-23: §4 lets a state build no child, for a render object that takes none, and
+  several, for one that takes them.
 
 ## Context and problem statement
 
@@ -126,7 +127,7 @@ that carries the behaviour alone: a `RenderListener` (always present: where the 
 its pointer targets), an optional `RenderMouseRegion`, an optional `RenderSemanticsAnnotations`
 and an optional `FocusRingStyle` painted as a foreground. The views that configure those objects
 configure the parts (`Listener` by its `ConfiguredView`, `Semantics` alike), and the
-object forwards each question of `RenderBox` to the part that answers it, so no rule of a wrapper
+object answers each question from the part that knows, so no rule of a wrapper
 is written twice. A part that is absent registers nothing, describes nothing and paints nothing.
 The object publishes its identity into a `SubtreeAnchor` while mounted, which is how its focus
 node is measured. The element's state holds what the wrappers' states hold: the `FocusNode` and
@@ -248,6 +249,7 @@ pub trait RenderViewState<V: StatefulRenderView>: 'static {
     fn update_render_object(&self, view: &V, ctx: &RenderObjectContext<'_>, object: &mut V::RenderObject) -> RenderUpdateImpact;
     fn provide(&self, view: &V, ctx: &dyn BuildContext, values: &mut Provided<'_>) {}   // §5
     fn child(&self, view: &V, ctx: &dyn BuildContext) -> impl Into<Child> { Child::empty() }
+    fn children(&self, view: &V, ctx: &dyn BuildContext) -> ChildViews { /* the one of `child` */ }
     fn deactivate(&mut self) {}
     fn activate(&mut self) {}
     fn dispose(&mut self) {}
@@ -271,13 +273,15 @@ registered for it (ADR-0027). `did_unmount_render_object` unregisters them from 
 after the state's `dispose`, and for an element whose state never initialized, so a target
 registered at any point is released on every way out.
 
-A build runs `update_render_object`, `provide` and `child`, in that order, so the child mounts
+A build runs `update_render_object`, `provide` and `children`, in that order, so a child mounts
 under what is published and next to an object that is already configured. A state change that
 affects the render object schedules the element through its rebuild handle; the reconciler skips
 a child whose view is equal to the one it holds. A change that only repaints goes to the render
 object through a handle the state gave it in `update_render_object`, and schedules no element.
-The state builds one child or none: the node of §1 is a single-child box, and a text owns a
-paragraph that has no child. A user that needs several brings the change with it.
+The element asks `children` alone. By default it answers the one child of `child`, or none, which
+is what a state writes whose render object takes a single child, as the node of §1, or none. A
+state whose render object takes several answers `children` instead, as a text does for the widgets
+among its words (ADR-0452 §8).
 
 ### §5 An element publishes values to its subtree
 

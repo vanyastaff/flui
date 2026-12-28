@@ -11,7 +11,7 @@
 //! | `RenderErrorBox` | `harness_render_error_box_*` | yes | — | — | yes | — |
 //! | `RenderCustomPaint` | `harness_custom_paint_*` | yes | yes | yes | yes | order, paint size, poison |
 //! | `RenderImage` | `harness_image_*` | yes | — | yes | yes | intrinsics before the image resolves |
-//! | `RenderParagraph` | `harness_paragraph_*` | yes | — | yes | yes | semantics runs |
+//! | `RenderParagraph` | `harness_paragraph_*` | yes | yes | yes | yes | queries with inline children, shown children, semantics runs |
 //! | `RenderIcon` | `harness_icon_*` | yes | — | yes | yes | — |
 //! | `RenderEditable` | `harness_editable_*` | yes | yes | yes | yes | — |
 //! | `RenderPadding` | `harness_padding_*` | yes | yes | — | yes | queries |
@@ -28,9 +28,11 @@
 //! | `RenderOffstage` | `harness_offstage_*` | yes | yes | — | yes | — |
 //! | `RenderOpacity` | `harness_opacity_*`, `harness_sliver_opacity_*`, `harness_static_opacity_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | box and sliver, queries, compositing, pass-through |
 //! | `RenderVisibility` | `harness_visibility_*` | yes | — | yes | yes | queries |
-//! | `RenderAnimatedOpacity` | `harness_animated_opacity_*` | yes | yes | yes | yes | tick dirty-marking |
+//! | `RenderAnimatedOpacity` | `harness_animated_opacity_*`, `harness_sliver_animated_opacity_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | tick dirty-marking, track, both trees |
 //! | `RenderAnimatedBackdropBlur` | `harness_animated_backdrop_blur_*` | yes | yes | yes | yes | tick dirty-marking, track, group |
 //! | `RenderAnimatedBlur` | `harness_animated_blur_*` | yes | yes | yes | yes | tick dirty-marking, track |
+//! | `RenderAnimatedClipRRect` | `harness_animated_clip_*` | yes | yes | yes | yes | tick dirty-marking, track |
+//! | `RenderAnimatedClipRSuperellipse` | `harness_animated_clip_*` | yes | yes | yes | yes | tick dirty-marking, track |
 //! | `RenderAnimatedTransform` | `harness_animated_transform_*` | yes | yes | yes | yes | tick dirty-marking, cached sample |
 //! | `RenderAnimatedAlign` | `harness_animated_align_*` | yes | yes | — | yes | tick relayout, queries, refused sample |
 //! | `RenderAnimatedInset` | `harness_animated_inset_*` | yes | yes | yes | yes | tick relayout, queries, shown clip |
@@ -110,7 +112,6 @@
 //! | `RenderSliverMainAxisGroup` | `harness_sliver_main_axis_group_*` | yes | — | — | yes | — |
 //! | `RenderSliverCrossAxisGroup` | `harness_sliver_cross_axis_group_*` | yes | yes | yes | — | axes, tracks |
 //! | `RenderSliverOffstage` | `harness_sliver_offstage_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | — | yes | pass-through, dropped correction |
-//! | `RenderSliverAnimatedOpacity` | `harness_sliver_animated_opacity_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | tick dirty-marking, pass-through |
 //! | `RenderSliverLayoutBuilder` | `harness_sliver_layout_builder_*`, `harness_sliver_constraints_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | no | yes | published constraints, pass-through |
 //! | `RenderSliverFractionalPadding` | `harness_sliver_fractional_padding_*` | yes | yes | no | yes | viewport fraction, refused fraction |
 //! | `RenderViewport` | `harness_viewport_*` | yes | — | — | yes | — |
@@ -197,6 +198,8 @@ mod grid;
 mod icon;
 #[path = "harness/image_paint.rs"]
 mod image_paint;
+#[path = "harness/inline_children.rs"]
+mod inline_children;
 #[path = "harness/layout_geometry.rs"]
 mod layout_geometry;
 #[path = "harness/lazy_demand.rs"]
@@ -233,6 +236,8 @@ mod sliver_testing;
 mod sticky_rows;
 #[path = "harness/tap_region.rs"]
 mod tap_region;
+#[path = "harness/text_leaders.rs"]
+mod text_leaders;
 #[path = "harness/toolbar_pages.rs"]
 mod toolbar_pages;
 #[path = "harness/transform_motion.rs"]
@@ -273,7 +278,7 @@ use flui_painting::{
     typography::{TextSpan, TextStyle},
 };
 use flui_rendering::constraints::AxisDirection;
-use flui_rendering::layout::{Mounted, Render, Targets};
+use flui_rendering::layout::{Mounted, Render, Targets, Through};
 use flui_rendering::lazy::IndexBand;
 use flui_rendering::parent_data::TableCellVerticalAlignment;
 use flui_rendering::{
@@ -347,6 +352,8 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderAnimatedOpacity",
     "RenderAnimatedBackdropBlur",
     "RenderAnimatedBlur",
+    "RenderAnimatedClipRRect",
+    "RenderAnimatedClipRSuperellipse",
     "RenderAnimatedTransform",
     "RenderAnimatedAlign",
     "RenderAnimatedInset",
@@ -425,7 +432,6 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderSliverVariedExtentList",
     "RenderTreeSliver",
     "RenderSliverOffstage",
-    "RenderSliverAnimatedOpacity",
     "RenderSliverLayoutBuilder",
     "RenderSliverFractionalPadding",
     "RenderViewport",
@@ -1533,6 +1539,11 @@ fn harness_listener_passes_layout_through_and_attaches_handler() {
     );
 }
 
+/// A control hit all over its box, with its pointer part alone.
+fn interactive() -> RenderInteractive {
+    RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque))
+}
+
 /// One hit entry of a `RenderInteractive` answers both dispatch paths: the
 /// pointer target for contacts and the mouse target for tracking.
 fn harness_interactive_carries_its_pointer_and_mouse_targets_on_one_entry() {
@@ -1558,12 +1569,9 @@ fn harness_interactive_carries_its_pointer_and_mouse_targets_on_one_entry() {
     });
 
     let mouse = RenderMouseRegion::new().with_target(Some(mouse_target));
-    let mut interactive = RenderInteractive::new(
-        RenderListener::new(HitTestBehavior::Opaque)
-            .with_targets(Targets::NONE.with_pointer(Some(pointer_target.clone()))),
-    );
-    interactive.set_mouse(Some(mouse));
-
+    let pointer = RenderListener::new(HitTestBehavior::Opaque)
+        .with_targets(Targets::NONE.with_pointer(Some(pointer_target.clone())));
+    let interactive = Mounted::new(RenderInteractive::new(pointer).with_mouse(Some(mouse)));
     // The child fills a quarter of the box; an opaque control is hit over
     // all of it.
     let run = RenderTester::mount(
@@ -1624,8 +1632,10 @@ fn harness_interactive_behavior_decides_the_hit_outside_its_child() {
             box_node(RenderStack::new())
                 .child(box_node(RenderColoredBox::red(80.0, 80.0)).label("behind"))
                 .child(
-                    box_node(RenderInteractive::new(RenderListener::new(behavior)))
-                        .label("interactive"),
+                    box_node(Mounted::new(RenderInteractive::new(RenderListener::new(
+                        behavior,
+                    ))))
+                    .label("interactive"),
                 ),
         )
         .with_constraints(loose(200.0))
@@ -1651,24 +1661,25 @@ fn harness_interactive_describes_one_semantics_configuration() {
     configuration.set_role(SemanticsRole::Button);
     configuration.set_enabled(Some(true));
 
-    let mut interactive = RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque));
-    let mut named = |container| {
-        interactive.set_semantics(Some(
+    let named = |container| {
+        RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque)).with_semantics(Some(
             RenderSemanticsAnnotations::from_configuration(configuration.clone())
                 .with_container(container),
         ))
     };
-    assert_eq!(named(true), flui_rendering::RenderUpdateImpact::SEMANTICS);
+    let mut control = Mounted::new(interactive());
+    let mut update = |container| control.update(&mut named(container));
+    assert_eq!(update(true), flui_rendering::RenderUpdateImpact::SEMANTICS);
     assert_eq!(
-        named(false),
+        update(false),
         flui_rendering::RenderUpdateImpact::SEMANTICS,
         "the part is configured as the object it is",
     );
-    assert_eq!(named(false), flui_rendering::RenderUpdateImpact::NONE);
-    assert_eq!(named(true), flui_rendering::RenderUpdateImpact::SEMANTICS);
+    assert_eq!(update(false), flui_rendering::RenderUpdateImpact::NONE);
+    assert_eq!(update(true), flui_rendering::RenderUpdateImpact::SEMANTICS);
 
     let run = RenderTester::mount(
-        box_node(interactive)
+        box_node(control)
             .label("interactive")
             .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0)))),
     )
@@ -1691,12 +1702,8 @@ fn harness_interactive_describes_one_semantics_configuration() {
         .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0))))
     };
     let trees = [
-        box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
-            box_node(RenderInteractive::new(RenderListener::new(
-                HitTestBehavior::Opaque,
-            )))
-            .child(labelled_child()),
-        ),
+        box_node(RenderAlign::new(Alignment::TOP_LEFT))
+            .child(box_node(Mounted::new(interactive())).child(labelled_child())),
         box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(labelled_child()),
     ]
     .map(|tree| {
@@ -1718,19 +1725,17 @@ fn harness_interactive_describes_one_semantics_configuration() {
 fn harness_interactive_listens_for_the_part_it_has() {
     let changed = ChangeNotifier::new();
     let mut run = RenderTester::mount(
-        box_node(RenderInteractive::new(RenderListener::new(
-            HitTestBehavior::Opaque,
-        )))
-        .label("interactive")
-        .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0)))),
+        box_node(Mounted::new(interactive()))
+            .label("interactive")
+            .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0)))),
     )
     .with_constraints(loose(200.0))
     .with_semantics_enabled()
     .run_frame();
     let node = run.id("interactive");
     let mut marks_with = |part: Option<RenderSemanticsAnnotations>| {
-        update_render_object::<RenderInteractive>(run.owner_mut(), node, |interactive| {
-            interactive.set_semantics(part)
+        update_render_object::<Mounted<RenderInteractive>>(run.owner_mut(), node, |shown| {
+            shown.update(&mut interactive().with_semantics(part))
         });
         run.pump();
         assert!(!run.owner().has_dirty_nodes(), "at rest");
@@ -1752,8 +1757,7 @@ fn harness_interactive_listens_for_the_part_it_has() {
 /// The ring is the last thing painted, inside the box, and only while shown.
 fn harness_interactive_paints_the_focus_ring_over_its_child() {
     let commands = |ring: Option<FocusRingStyle>| {
-        let mut interactive = RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque));
-        let _ = interactive.set_focus_ring(ring);
+        let interactive = Mounted::new(interactive().with_focus_ring(ring));
         let run = RenderTester::mount(
             box_node(interactive).child(box_node(RenderColoredBox::blue(40.0, 40.0))),
         )
@@ -1769,15 +1773,11 @@ fn harness_interactive_paints_the_focus_ring_over_its_child() {
         "the child paints first, then the inner band and the outer band over its outer part"
     );
 
-    let mut interactive = RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque));
-    assert_eq!(
-        interactive.set_focus_ring(Some(FocusRingStyle::BUILT_IN)),
-        flui_rendering::RenderUpdateImpact::PAINT,
-    );
-    assert_eq!(
-        interactive.set_focus_ring(Some(FocusRingStyle::BUILT_IN)),
-        flui_rendering::RenderUpdateImpact::NONE,
-    );
+    let mut shown = Mounted::new(interactive());
+    let mut ringed =
+        || shown.update(&mut interactive().with_focus_ring(Some(FocusRingStyle::BUILT_IN)));
+    assert_eq!(ringed(), flui_rendering::RenderUpdateImpact::PAINT);
+    assert_eq!(ringed(), flui_rendering::RenderUpdateImpact::NONE);
 }
 
 /// A control that takes presses is cut out of a window's move area while it is shown: not under a
@@ -1797,7 +1797,7 @@ fn harness_interactive_claims_presses_for_the_input_regions() {
                     .child(
                         box_node(Mounted::new(follower))
                             .child(
-                                box_node(RenderInteractive::new(listener))
+                                box_node(Mounted::new(RenderInteractive::new(listener)))
                                     .child(box_node(RenderColoredBox::green(20.0, 20.0))),
                             )
                             .with_stack_parent_data(
@@ -1836,14 +1836,12 @@ fn harness_interactive_preserves_child_baselines() {
                 .with_text_baseline(TextBaseline::Alphabetic),
         )
         .child(
-            box_node(RenderInteractive::new(RenderListener::new(
-                HitTestBehavior::Opaque,
-            )))
-            .label("interactive")
-            .child(box_node(SizedBaselineProbe {
-                box_size: Size::new(100.0, 50.0),
-                alphabetic_offset: Some(40.0),
-            })),
+            box_node(Mounted::new(interactive()))
+                .label("interactive")
+                .child(box_node(SizedBaselineProbe {
+                    box_size: Size::new(100.0, 50.0),
+                    alphabetic_offset: Some(40.0),
+                })),
         )
         .child(
             box_node(SizedBaselineProbe {
@@ -1866,7 +1864,9 @@ fn harness_interactive_preserves_child_baselines() {
 /// `set_anchor` gives it: from its mount on, no longer in an anchor another one
 /// replaced, and in none once it is removed.
 #[track_caller]
-fn publishes_its_identity_while_mounted<T: RenderBox>(
+fn publishes_its_identity_while_mounted<
+    T: flui_rendering::RenderObject<flui_rendering::protocol::BoxProtocol>,
+>(
     mut object: T,
     set_anchor: fn(&mut T, Option<SubtreeAnchor>),
 ) {
@@ -1900,10 +1900,10 @@ fn publishes_its_identity_while_mounted<T: RenderBox>(
 
 /// The control's owner measures it through its anchor.
 fn harness_interactive_publishes_its_identity_into_its_anchor() {
-    publishes_its_identity_while_mounted(
-        RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque)),
-        RenderInteractive::set_anchor,
-    );
+    publishes_its_identity_while_mounted(Mounted::new(interactive()), |shown, anchor| {
+        let impact = shown.update(&mut interactive().with_anchor(anchor));
+        assert_eq!(impact, flui_rendering::RenderUpdateImpact::NONE);
+    });
 }
 
 /// A selection area and a text's links read the glyphs through the paragraph's
@@ -3077,37 +3077,6 @@ fn harness_editable_paints_the_selection_behind_the_glyphs() {
         "the highlight must precede the glyphs it sits behind, got \
          highlight at {highlight} and glyphs at {glyphs}; commands: {commands:#?}"
     );
-}
-
-/// A field publishes the caret under the start link while its selection is
-/// collapsed, and both ends of a selection under their links, as a
-/// paragraph does; without links it pushes no leader.
-///
-/// Red-check: publish both ends whatever the selection (the collapsed
-/// field pushes two leaders).
-fn harness_editable_publishes_its_selection_ends_for_handles() {
-    let leaders = |selection: Option<std::ops::Range<usize>>, links: bool| {
-        let (start, end) = if links {
-            (Some(LayerLink::new()), Some(LayerLink::new()))
-        } else {
-            (None, None)
-        };
-        let mut editable = RenderEditable::new("edit me", TextStyle::default(), TextDirection::Ltr)
-            .with_caret_byte_offset(4)
-            .with_selection(selection);
-        let _ = editable.set_selection_handles(start, end);
-        let run = RenderTester::mount(box_node(editable))
-            .with_constraints(loose(160.0))
-            .run_frame();
-        run.structure()
-            .iter()
-            .filter(|layer| **layer == "Leader")
-            .count()
-    };
-    assert_eq!(leaders(None, true), 1, "the caret alone");
-    assert_eq!(leaders(Some(4..4), true), 1, "a collapsed selection");
-    assert_eq!(leaders(Some(0..4), true), 2, "both ends of a selection");
-    assert_eq!(leaders(Some(0..4), false), 0, "no links, no leaders");
 }
 
 // ------------------------------------------------------------------------
@@ -4348,8 +4317,12 @@ fn harness_container_childless_fills_bounded_and_collapses_unbounded() {
 
 /// A container whose decoration has a border, with a padding of 2, over a 20 by 10 child.
 fn bordered_container() -> TreeNode {
-    let border =
-        flui_painting::styling::Border::all(BorderSide::new(Color::BLUE, 1.0, BorderStyle::Solid));
+    container_with_side(BorderSide::new(Color::BLUE, 1.0, BorderStyle::Solid))
+}
+
+/// The same container with `side` on each of its sides.
+fn container_with_side(side: BorderSide) -> TreeNode {
+    let border = flui_painting::styling::Border::all(side);
     box_node(
         RenderContainer::new()
             .with_decoration(BoxDecoration::new().set_border(Some(border)))
@@ -4417,6 +4390,15 @@ fn harness_container_insets_its_child_by_its_resolved_border() {
             (width - (child_width + 2.0 * inset)).abs() < 1e-9,
             "ratio {ratio}: the intrinsic width {width} over a child of {child_width}"
         );
+    }
+
+    // Of a border centred on the edge the half inside insets the child, of one around none.
+    for (align, inset) in [(0.5, 4.0), (1.0, 2.0)] {
+        let side = BorderSide::new(Color::BLUE, 4.0, BorderStyle::Solid).with_stroke_align(align);
+        let run = RenderTester::mount(container_with_side(side))
+            .with_constraints(loose(200.0))
+            .run_frame();
+        assert_eq!(run.offset(run.id("child")), Offset::new(inset, inset));
     }
 }
 
@@ -4844,8 +4826,7 @@ fn ticking_controller(ms: u64, value: f64) -> AnimationController {
     controller
 }
 
-/// Wraps `controller` in a [`ProxyAnimation<f64>`] — the composed-animation
-/// shape `RenderAnimatedOpacity::new` now takes. `controller` is an
+/// `controller` behind a [`ProxyAnimation<f64>`], whose parent a test can replace. `controller` is an
 /// `Arc`-backed shared handle, so the caller's own clone keeps driving the
 /// SAME underlying state the proxy wraps (`controller.set_value` after this
 /// call is still observed).
@@ -4854,17 +4835,34 @@ fn animation_from(controller: &AnimationController) -> ProxyAnimation<f64> {
     ProxyAnimation::new(parent)
 }
 
+/// A fade by `opacity`, for a box tree or a sliver tree.
+fn fading(
+    opacity: ProxyAnimation<f64>,
+    always_include_semantics: bool,
+) -> Mounted<RenderAnimatedOpacity> {
+    Mounted::new(
+        RenderAnimatedOpacity::new(Rc::new(opacity))
+            .with_always_include_semantics(always_include_semantics),
+    )
+}
+
+/// What a box answers once its tracks have settled at `at`.
+fn settled_at<T: Render<Children = Through>>(
+    node: &mut Mounted<T>,
+    at: flui_layer::TrackTime,
+) -> RenderUpdateImpact {
+    flui_rendering::RenderObject::<flui_rendering::protocol::BoxProtocol>::track_settled(node, at)
+}
+
 fn harness_animated_opacity_owner_release_releases_its_animation_parent() {
     for sliver in [false, true] {
         let parent = Rc::new(flui_animation::ConstantAnimation::new(0.5));
         let witness = Rc::downgrade(&parent);
         let animation = ProxyAnimation::new(parent);
         let root = if sliver {
-            viewport(sliver_node(RenderSliverAnimatedOpacity::new(
-                animation, false,
-            )))
+            viewport(sliver_node(fading(animation, false)))
         } else {
-            box_node(RenderAnimatedOpacity::new(animation, false))
+            box_node(fading(animation, false))
         };
         let run = RenderTester::mount(root)
             .with_size(Size::new(100.0, 100.0))
@@ -4886,11 +4884,8 @@ fn harness_animated_opacity_paint_alpha_tracks_controller_value_at_0_partial_255
         let expect_layer = value > 0.0 && value < 1.0;
         let controller = ticking_controller(100, value);
         let mut run = RenderTester::mount(
-            box_node(RenderAnimatedOpacity::new(
-                animation_from(&controller),
-                false,
-            ))
-            .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
+            box_node(fading(animation_from(&controller), false))
+                .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
         )
         .with_constraints(loose(200.0))
         .run_frame();
@@ -4929,11 +4924,14 @@ fn harness_animated_opacity_states_its_fade() {
 
     fn change(
         run: &mut FrameRun,
-        of: impl Fn(&mut RenderAnimatedOpacity) -> RenderUpdateImpact,
+        of: impl Fn(&mut Mounted<RenderAnimatedOpacity>) -> RenderUpdateImpact,
     ) -> RenderUpdateImpact {
-        let id = run.only::<RenderAnimatedOpacity>().expect("one").render;
+        let id = run
+            .only::<Mounted<RenderAnimatedOpacity>>()
+            .expect("one")
+            .render;
         let impact = Cell::new(RenderUpdateImpact::NONE);
-        update_render_object::<RenderAnimatedOpacity>(run.owner_mut(), id, |node| {
+        update_render_object::<Mounted<RenderAnimatedOpacity>>(run.owner_mut(), id, |node| {
             impact.set(of(node));
             impact.get()
         });
@@ -4950,12 +4948,10 @@ fn harness_animated_opacity_states_its_fade() {
     };
 
     let controller = ticking_controller(100, 0.0);
+    let opacity = Rc::new(animation_from(&controller));
+    let stated = |track| RenderAnimatedOpacity::new(opacity.clone()).with_track(track);
     let mut run = RenderTester::mount(
-        box_node(RenderAnimatedOpacity::new(
-            animation_from(&controller),
-            false,
-        ))
-        .child(box_node(RenderColoredBox::red(40.0, 40.0))),
+        box_node(Mounted::new(stated(None))).child(box_node(RenderColoredBox::red(40.0, 40.0))),
     )
     .with_constraints(loose(200.0))
     .run_frame();
@@ -4965,7 +4961,7 @@ fn harness_animated_opacity_states_its_fade() {
 
     let out = fade(1.0, 0.0);
     assert_eq!(
-        change(&mut run, |node| node.set_track(Some(out))),
+        change(&mut run, |node| node.update(&mut stated(Some(out)))),
         Impact::PAINT
     );
     assert_eq!(
@@ -4977,7 +4973,7 @@ fn harness_animated_opacity_states_its_fade() {
     assert_eq!(alphas(&run, TrackTime::REST), [0.0]);
     let _ = change(&mut run, |node| {
         assert!(
-            !RenderBox::visits_child_for_semantics(node, 0, Size::ZERO),
+            !flui_rendering::RenderObject::<flui_rendering::protocol::BoxProtocol>::visits_child_for_semantics(node, 0, Size::ZERO),
             "semantics read the sample, not the fade that is drawn"
         );
         Impact::NONE
@@ -4985,32 +4981,32 @@ fn harness_animated_opacity_states_its_fade() {
 
     let away = fade(0.5, 0.8);
     assert_eq!(
-        change(&mut run, |node| node.set_track(Some(away))),
+        change(&mut run, |node| node.update(&mut stated(Some(away)))),
         Impact::COMPOSITED_LAYER_UPDATE
     );
     assert_eq!(alphas(&run, start), [0.5]);
-    let settle = |node: &mut RenderAnimatedOpacity| node.track_settled(TrackTime::REST);
+    let settle = |node: &mut Mounted<RenderAnimatedOpacity>| settled_at(node, TrackTime::REST);
     assert_eq!(
         change(&mut run, settle),
         Impact::NONE,
         "a rest the sample does not hold stays drawn"
     );
 
-    let _ = change(&mut run, |node| node.set_track(Some(out)));
+    let _ = change(&mut run, |node| node.update(&mut stated(Some(out))));
     assert_eq!(
-        change(&mut run, |node| node.track_settled(mid)),
+        change(&mut run, |node| settled_at(node, mid)),
         Impact::NONE,
         "still on its way"
     );
     assert_eq!(change(&mut run, settle), Impact::PAINT);
     assert_eq!(run.paint().pictures(), 0, "gone at rest");
     assert_eq!(
-        change(&mut run, |node| node.set_track(Some(out))),
+        change(&mut run, |node| node.update(&mut stated(Some(out)))),
         Impact::NONE,
         "the settled fade stated again"
     );
     assert_eq!(
-        change(&mut run, |node| node.set_track(None)),
+        change(&mut run, |node| node.update(&mut stated(None))),
         Impact::NONE,
         "the settled fade taken back"
     );
@@ -5031,11 +5027,14 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
 
     fn change(
         run: &mut FrameRun,
-        of: impl Fn(&mut RenderAnimatedBlur) -> RenderUpdateImpact,
+        of: impl Fn(&mut Mounted<RenderAnimatedBlur>) -> RenderUpdateImpact,
     ) -> RenderUpdateImpact {
-        let id = run.only::<RenderAnimatedBlur>().expect("one").render;
+        let id = run
+            .only::<Mounted<RenderAnimatedBlur>>()
+            .expect("one")
+            .render;
         let impact = Cell::new(RenderUpdateImpact::NONE);
-        update_render_object::<RenderAnimatedBlur>(run.owner_mut(), id, |node| {
+        update_render_object::<Mounted<RenderAnimatedBlur>>(run.owner_mut(), id, |node| {
             impact.set(of(node));
             impact.get()
         });
@@ -5055,11 +5054,12 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
         .bounds(flui_animation::ValueRange::try_new(-100.0, 100.0).expect("a range"))
         .build();
     controller.set_value(3.0).expect("no build is running");
-    let sigma = animation_from(&controller);
+    let sigma = Rc::new(animation_from(&controller));
+    let stated = |track| RenderAnimatedBlur::new(sigma.clone()).with_track(track);
     let mut run = RenderTester::mount(
         box_node(RenderFlex::row()).child(
             box_node(Mounted::new(RenderRepaintBoundary)).child(
-                box_node(RenderAnimatedBlur::new(sigma.clone()))
+                box_node(Mounted::new(stated(None)))
                     .label("blur")
                     .child(box_node(RenderColoredBox::red(40.0, 30.0)).label("child")),
             ),
@@ -5079,14 +5079,24 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
 
     sigma.set_parent(Rc::new(flui_animation::ConstantAnimation::new(f64::NAN)));
     run.pump();
-    let kept = run.read(run.id("blur"), RenderAnimatedBlur::sigma);
+    let kept = run.read(run.id("blur"), |blur: &Mounted<RenderAnimatedBlur>| {
+        blur.configuration().sigma()
+    });
     assert_eq!(
         kept.expect("mounted"),
         5.0,
         "a refused value keeps the last"
     );
     sigma.set_parent(Rc::new(controller));
-    assert_eq!(RenderAnimatedBlur::new(held(f64::NAN)).sigma(), 0.0);
+    let unread = RenderTester::mount(
+        box_node(Mounted::new(RenderAnimatedBlur::new(Rc::new(held(
+            f64::NAN,
+        )))))
+        .child(box_node(RenderColoredBox::red(40.0, 30.0))),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    assert_eq!(filters(&unread, start), [blur(0.0)], "none was usable yet");
     let child = run.id("child");
     assert!(run.hit(39.0, 29.0).contains(&child));
     assert!(!run.hit(41.0, 29.0).contains(&child), "the halo is not hit");
@@ -5096,7 +5106,7 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
     let painted = |run: &FrameRun| run.owner().counters().nodes_painted;
     let before = painted(&run);
     assert_eq!(
-        change(&mut run, |node| node.set_track(Some(clears))),
+        change(&mut run, |node| node.update(&mut stated(Some(clears)))),
         Impact::COMPOSITED_LAYER_UPDATE
     );
     let started = painted(&run);
@@ -5107,9 +5117,9 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
         [blur(8.5)],
         "the layer carries the track"
     );
-    let settle = |node: &mut RenderAnimatedBlur| node.track_settled(TrackTime::REST);
+    let settle = |node: &mut Mounted<RenderAnimatedBlur>| settled_at(node, TrackTime::REST);
     assert_eq!(
-        change(&mut run, |node| node.track_settled(start)),
+        change(&mut run, |node| settled_at(node, start)),
         Impact::NONE,
         "still on its way"
     );
@@ -5119,23 +5129,23 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
     assert!(rested > started, "the paint holds for the sample again");
     assert_eq!(filters(&run, start), [blur(5.0)], "the sample alone");
     assert_eq!(
-        change(&mut run, |node| node.set_track(Some(clears))),
+        change(&mut run, |node| node.update(&mut stated(Some(clears)))),
         Impact::NONE,
         "the settled track stated again"
     );
     assert_eq!(
-        change(&mut run, |node| node.set_track(None)),
+        change(&mut run, |node| node.update(&mut stated(None))),
         Impact::NONE,
         "the settled track taken back"
     );
     let near = track(6.0, 5.0);
-    for stated in [Some(near), None] {
-        let _ = change(&mut run, |node| node.set_track(stated));
+    for track in [Some(near), None] {
+        let _ = change(&mut run, |node| node.update(&mut stated(track)));
         assert_eq!(painted(&run), rested, "a motion inside one step");
     }
 
     let away = track(5.0, 9.0);
-    let _ = change(&mut run, |node| node.set_track(Some(away)));
+    let _ = change(&mut run, |node| node.update(&mut stated(Some(away))));
     assert_eq!(filters(&run, TrackTime::REST), [blur(9.0)]);
     assert_eq!(
         change(&mut run, settle),
@@ -5144,19 +5154,206 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
     );
 }
 
+/// The value `of` makes of a number.
+#[derive(Clone, Debug)]
+struct Made<V>(fn(f64) -> V);
+
+impl<V: Clone + 'static> flui_animation::Animatable for Made<V> {
+    type Value = V;
+
+    fn transform(&self, t: f64) -> V {
+        (self.0)(t)
+    }
+}
+
+/// A clip follows its animation, or a track in its place until it rests, by updates of the layer
+/// and of what semantics is hidden; a value that is not finite is not taken, and what is cut off is
+/// not hit unless the clip cuts nothing.
+fn harness_animated_clip_states_its_sample_and_its_track() {
+    use flui_animation::Animatable as _;
+    use flui_foundation::geometry::{Corners, EdgeInsets, Edges, RRect};
+    use flui_layer::{ClipMotion, CubicBezier, CubicBezierTrack, LayerTree, TrackTime};
+    use flui_objects::{AnimatedClipShape, InsetClip, RenderAnimatedClip};
+    use flui_rendering::RenderUpdateImpact as Impact;
+    use flui_rendering::testing::inspect::{clip_rrects_at, clip_superellipses_at};
+
+    fn check<S: AnimatedClipShape>(
+        cut_by: fn(Rc<dyn Animation<InsetClip>>, Clip) -> RenderAnimatedClip<S>,
+        shown: fn(&LayerTree, TrackTime) -> Vec<S>,
+    ) {
+        fn change<S: AnimatedClipShape>(
+            run: &mut FrameRun,
+            of: impl FnOnce(&mut Mounted<RenderAnimatedClip<S>>) -> Impact,
+        ) -> Impact {
+            let id = run.id("clip");
+            let impact = Cell::new(Impact::NONE);
+            update_render_object::<Mounted<RenderAnimatedClip<S>>>(run.owner_mut(), id, |node| {
+                impact.set(of(node));
+                impact.get()
+            });
+            run.pump();
+            impact.get()
+        }
+        let layer = Impact::COMPOSITED_LAYER_UPDATE;
+        let start = TrackTime::from_nanos(2_000_000_000);
+        let whole = Duration::from_millis(100);
+        // The value moves the lower side as far in as the corners are round.
+        let card = |by| {
+            let rect = Rect::from_xywh(0.0, 0.0, 40.0, 30.0 - by);
+            S::like(RRect::from_rect_circular(rect, by))
+        };
+        let moved = |from, to| {
+            let track = |from, to| {
+                CubicBezierTrack::try_new(CubicBezier::LINEAR, start, whole, from, to)
+                    .expect("a track")
+                    .into()
+            };
+            let still = track(0.0, 0.0);
+            let insets = Edges::new(still, still, track(from, to), still);
+            Some(ClipMotion::new(insets, Corners::all(track(from, to))))
+        };
+        let controller = AnimationController::builder(whole)
+            .bounds(flui_animation::ValueRange::try_new(-100.0, 100.0).expect("a range"))
+            .build();
+        controller.set_value(10.0).expect("no build is running");
+        let value = Made(|by| InsetClip {
+            insets: EdgeInsets::new(0.0, 0.0, by, 0.0),
+            radii: Corners::all(by),
+        });
+        let value: Rc<dyn Animation<InsetClip>> =
+            Rc::new(value.animate(Rc::new(controller.clone())));
+        let stated = |track, behavior| cut_by(Rc::clone(&value), behavior).with_track(track);
+        let mut run = RenderTester::mount(
+            box_node(RenderFlex::row()).child(
+                box_node(Mounted::new(RenderRepaintBoundary)).child(
+                    box_node(Mounted::new(stated(None, Clip::AntiAlias)))
+                        .label("clip")
+                        .child(box_node(RenderColoredBox::red(40.0, 30.0)).label("child")),
+                ),
+            ),
+        )
+        .with_constraints(loose(200.0))
+        .run_frame();
+        let shapes = |run: &FrameRun, at| shown(run.layer_tree().expect("a painted frame"), at);
+        let child = run.id("child");
+        assert_eq!(run.box_geometry(run.id("clip")), Size::new(40.0, 30.0));
+        assert_eq!(shapes(&run, start), [card(10.0)]);
+        assert!(!run.hit(1.0, 1.0).contains(&child), "cut off");
+        assert!(run.hit(20.0, 1.0).contains(&child));
+        assert!(!run.hit(41.0, 15.0).contains(&child));
+        assert!(
+            !run.hit(20.0, 25.0).contains(&child),
+            "under the lower side"
+        );
+        for (radius, drawn) in [(-4.0, 0.0), (5.0, 5.0)] {
+            controller.set_value(radius).expect("no build is running");
+            run.pump();
+            assert_eq!(shapes(&run, start), [card(drawn)], "a sample of {radius}");
+        }
+
+        let cut = |track, behavior| {
+            let mut next = stated(track, behavior);
+            move |node: &mut Mounted<RenderAnimatedClip<S>>| node.update(&mut next)
+        };
+        assert_eq!(
+            change(&mut run, cut(None, Clip::None)),
+            layer | Impact::SEMANTICS
+        );
+        assert!(run.hit(0.0, 0.0).contains(&child), "nothing is cut");
+        assert_eq!(
+            change(&mut run, cut(None, Clip::HardEdge)),
+            layer | Impact::SEMANTICS
+        );
+        assert_eq!(change(&mut run, cut(None, Clip::AntiAlias)), layer);
+        assert_eq!(change(&mut run, cut(None, Clip::AntiAlias)), Impact::NONE);
+
+        let closes = moved(15.0, 5.0);
+        let state = |track: &Option<ClipMotion>| cut(track.clone(), Clip::AntiAlias);
+        assert_eq!(change(&mut run, state(&closes)), layer);
+        let half = start.saturating_add(whole / 2);
+        assert_eq!(
+            shapes(&run, half),
+            [card(10.0)],
+            "the layer carries the track"
+        );
+        assert!(
+            run.hit(1.6, 1.6).contains(&child),
+            "a hit meets the shape at rest"
+        );
+        let _ = change(&mut run, cut(closes.clone(), Clip::None));
+        assert_eq!(shapes(&run, half), [card(5.0)], "nothing to move");
+        let _ = change(&mut run, cut(closes.clone(), Clip::AntiAlias));
+        assert_eq!(shapes(&run, half), [card(10.0)], "the same motion");
+        assert_eq!(
+            change::<S>(&mut run, |node| settled_at(node, start)),
+            Impact::NONE
+        );
+        assert_eq!(
+            run.owner_mut().settle_tracks(start.saturating_add(whole)),
+            1
+        );
+        run.pump();
+        assert_eq!(shapes(&run, start), [card(5.0)], "the sample at rest");
+        assert_eq!(
+            change(&mut run, state(&closes)),
+            Impact::NONE,
+            "the settled track stated again"
+        );
+
+        assert_eq!(change(&mut run, state(&moved(5.0, 12.0))), layer);
+        assert_eq!(
+            change::<S>(&mut run, |node| settled_at(node, TrackTime::REST)),
+            Impact::NONE,
+            "a track that rests at another shape stays"
+        );
+        let told = Cell::new(None);
+        let _ = change::<S>(&mut run, |node| {
+            let node = &*node;
+            told.set(flui_rendering::RenderObject::<
+                flui_rendering::protocol::BoxProtocol,
+            >::describe_approximate_paint_clip(
+                node, 0, Size::new(40.0, 30.0)
+            ));
+            Impact::NONE
+        });
+        assert_eq!(
+            told.get(),
+            Some(Rect::from_xywh(0.0, 0.0, 40.0, 18.0)),
+            "semantics hide what the shape at rest cuts off"
+        );
+        assert_eq!(change(&mut run, state(&None)), layer);
+        assert_eq!(shapes(&run, TrackTime::REST), [card(5.0)]);
+
+        for (lower, radius, impact) in [(5.0, 9.0, layer), (8.0, 9.0, layer | Impact::SEMANTICS)] {
+            let value = InsetClip {
+                insets: EdgeInsets::new(0.0, 0.0, lower, 0.0),
+                radii: Corners::all(radius),
+            };
+            let value = Rc::new(flui_animation::ConstantAnimation::new(value));
+            let mut next = cut_by(value, Clip::AntiAlias);
+            let marked = change(&mut run, |node| node.update(&mut next));
+            assert_eq!(marked, impact, "to {lower} and {radius}");
+        }
+    }
+    check(RenderAnimatedClipRRect::new, clip_rrects_at);
+    check(RenderAnimatedClipRSuperellipse::new, clip_superellipses_at);
+}
+
 /// Glass follows its animation, or a track in its place until it rests, through paints of its
 /// boundary; at zero no backdrop is read but in a group, and the group is the one stated last.
 fn harness_animated_backdrop_blur_states_its_sample_and_its_track() {
-    use flui_layer::{BackdropGroupKey, CubicBezier, CubicBezierTrack, Layer, TrackTime};
+    use flui_layer::{
+        BackdropGroupKey, CubicBezier, CubicBezierTrack, Layer, MotionTrack, TrackTime,
+    };
     use flui_painting::paint::{FilterLength, ImageFilter, TileMode};
     use flui_rendering::RenderUpdateImpact as Impact;
     use flui_rendering::testing::inspect::backdrop_filters_at;
 
     type Glass = RenderAnimatedBackdropBlur;
-    fn change(run: &mut FrameRun, of: impl Fn(&mut Glass) -> Impact) -> Impact {
+    fn change(run: &mut FrameRun, of: impl Fn(&mut Mounted<Glass>) -> Impact) -> Impact {
         let id = run.id("glass");
         let impact = Cell::new(Impact::NONE);
-        update_render_object::<Glass>(run.owner_mut(), id, |node| {
+        update_render_object::<Mounted<Glass>>(run.owner_mut(), id, |node| {
             impact.set(of(node));
             impact.get()
         });
@@ -5173,10 +5370,16 @@ fn harness_animated_backdrop_blur_states_its_sample_and_its_track() {
         .bounds(flui_animation::ValueRange::try_new(-100.0, 100.0).expect("a range"))
         .build();
     controller.set_value(3.0).expect("no build is running");
+    let sigma = Rc::new(animation_from(&controller));
+    let stated = |track: Option<MotionTrack>, group: Option<&BackdropGroupKey>| {
+        Glass::new(sigma.clone())
+            .with_track(track)
+            .with_group(group.cloned())
+    };
     let mut run = RenderTester::mount(
         box_node(RenderFlex::row()).child(
             box_node(Mounted::new(RenderRepaintBoundary)).child(
-                box_node(Glass::new(animation_from(&controller)))
+                box_node(Mounted::new(stated(None, None)))
                     .label("glass")
                     .child(box_node(RenderColoredBox::red(40.0, 30.0)).label("child")),
             ),
@@ -5200,7 +5403,7 @@ fn harness_animated_backdrop_blur_states_its_sample_and_its_track() {
     let clears = CubicBezierTrack::try_new(CubicBezier::LINEAR, start, whole, 8.0, 0.0);
     let clears = Some(clears.expect("a track").into());
     assert_eq!(
-        change(&mut run, |node| node.set_track(clears)),
+        change(&mut run, |node| node.update(&mut stated(clears, None))),
         Impact::PAINT
     );
     let half = start.saturating_add(whole / 2);
@@ -5211,7 +5414,7 @@ fn harness_animated_backdrop_blur_states_its_sample_and_its_track() {
     );
 
     let key = BackdropGroupKey::new();
-    let grouped = |node: &mut Glass| node.set_group(Some(key.clone()));
+    let grouped = |node: &mut Mounted<Glass>| node.update(&mut stated(clears, Some(&key)));
     assert_eq!(change(&mut run, grouped), Impact::PAINT);
     let tree = run.layer_tree().expect("a painted frame");
     assert!(tree.iter().any(|(_, node)| match node.layer() {
@@ -5221,7 +5424,7 @@ fn harness_animated_backdrop_blur_states_its_sample_and_its_track() {
     assert_eq!(change(&mut run, grouped), Impact::NONE, "the same group");
 
     assert_eq!(
-        change(&mut run, |node| node.track_settled(start)),
+        change(&mut run, |node| settled_at(node, start)),
         Impact::NONE
     );
     assert_eq!(
@@ -5234,18 +5437,41 @@ fn harness_animated_backdrop_blur_states_its_sample_and_its_track() {
         [blur(0.0)],
         "clear at rest, and the group still reads its backdrop here"
     );
-    assert_eq!(change(&mut run, |node| node.set_group(None)), Impact::PAINT);
+    assert_eq!(
+        change(&mut run, |node| node.update(&mut stated(clears, None))),
+        Impact::PAINT
+    );
     assert!(filters(&run, start).is_empty(), "alone, it reads none");
     assert_eq!(
-        change(&mut run, |node| node.set_track(clears)),
+        change(&mut run, |node| node.update(&mut stated(clears, None))),
         Impact::NONE,
         "the settled track stated again"
+    );
+
+    let later = start.saturating_add(whole * 2);
+    let frosts = CubicBezierTrack::try_new(CubicBezier::LINEAR, later, whole, 0.0, 8.0);
+    let frosts = Some(frosts.expect("a track").into());
+    assert_eq!(
+        change(&mut run, |node| node.update(&mut stated(frosts, None))),
+        Impact::PAINT
+    );
+    assert_eq!(filters(&run, later.saturating_add(whole)), [blur(8.0)]);
+    assert_eq!(
+        change(&mut run, |node| node.update(&mut stated(None, None))),
+        Impact::PAINT
+    );
+    assert!(
+        filters(&run, later.saturating_add(whole)).is_empty(),
+        "a track taken off leaves the sample"
     );
 
     // A motion that never blurs is no track to wait for the rest of.
     let clear = CubicBezierTrack::try_new(CubicBezier::LINEAR, start, whole, -5.0, 0.0);
     let clear = Some(clear.expect("a track").into());
-    assert_eq!(change(&mut run, |node| node.set_track(clear)), Impact::NONE);
+    assert_eq!(
+        change(&mut run, |node| node.update(&mut stated(clear, None))),
+        Impact::NONE
+    );
     controller.set_value(5.0).expect("no build is running");
     run.pump();
     assert_eq!(filters(&run, start), [blur(5.0)]);
@@ -5262,18 +5488,11 @@ fn harness_animated_opacity_semantics_follow_accepted_visibility() {
             .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0))));
             let opacity = if sliver {
                 viewport(
-                    sliver_node(RenderSliverAnimatedOpacity::new(
-                        animation_from(&controller),
-                        always_include,
-                    ))
-                    .child(sliver_node(RenderSliverToBoxAdapter::new()).child(child)),
+                    sliver_node(fading(animation_from(&controller), always_include))
+                        .child(sliver_node(RenderSliverToBoxAdapter::new()).child(child)),
                 )
             } else {
-                box_node(RenderAnimatedOpacity::new(
-                    animation_from(&controller),
-                    always_include,
-                ))
-                .child(child)
+                box_node(fading(animation_from(&controller), always_include)).child(child)
             };
             let mut run = RenderTester::mount(opacity)
                 .with_size(Size::new(100.0, 100.0))
@@ -5567,18 +5786,11 @@ fn exercise_opacity_completion(wake_failure: bool, sliver: bool) {
                 100.0, 100.0,
             ))))
             .child(viewport(
-                sliver_node(RenderSliverAnimatedOpacity::new(
-                    animation_from(&controller),
-                    false,
-                ))
-                .child(fixed_extent_list(40.0, vec![content])),
+                sliver_node(fading(animation_from(&controller), false))
+                    .child(fixed_extent_list(40.0, vec![content])),
             ))
         } else {
-            box_node(RenderAnimatedOpacity::new(
-                animation_from(&controller),
-                false,
-            ))
-            .child(content)
+            box_node(fading(animation_from(&controller), false)).child(content)
         };
         let mut run = RenderTester::mount(
             box_node(RenderFlex::row())
@@ -5604,6 +5816,8 @@ fn exercise_opacity_completion(wake_failure: bool, sliver: bool) {
         }
         .expect("start the actual opacity run");
         controller.tick_at(Duration::ZERO);
+        // The first tick asks for a read of its own, which must not stand in for the last.
+        run.pump();
         if wake_failure {
             let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
             run.owner_mut().set_on_need_visual_update(move || {
@@ -8911,7 +9125,7 @@ fn harness_clip_rsuperellipse_hit_tests_the_drawn_curve() {
         .expect("a painted frame")
         .iter()
         .filter_map(|(_, node)| match node.layer() {
-            flui_layer::Layer::ClipSuperellipse(layer) => Some(*layer.clip_superellipse()),
+            flui_layer::Layer::ClipSuperellipse(layer) => Some(layer.clip_superellipse()),
             _ => None,
         })
         .collect();
@@ -12585,22 +12799,19 @@ fn harness_sliver_opacity_alpha_zero_emits_no_opacity_layer() {
     exercise_static_opacity_updates(true);
 }
 
-// ── RenderSliverAnimatedOpacity ──────────────────────────────────────────
+// ── RenderAnimatedOpacity in a sliver tree ─────────────────────────────────────────────────────────────────────────
 
 fn harness_sliver_animated_opacity_paint_alpha_tracks_controller_value_at_0_partial_255() {
     for value in [0.0, 1e-17, 0.0025, 0.005, 0.5, 1.0 - f64::EPSILON, 1.0] {
         let expect_layer = value > 0.0 && value < 1.0;
         let controller = ticking_controller(100, value);
         let mut run = RenderTester::mount(viewport(
-            sliver_node(RenderSliverAnimatedOpacity::new(
-                animation_from(&controller),
-                false,
-            ))
-            .label("opacity")
-            .child(fixed_extent_list(
-                30.0,
-                vec![box_node(RenderColoredBox::red(300.0, 1000.0))],
-            )),
+            sliver_node(fading(animation_from(&controller), false))
+                .label("opacity")
+                .child(fixed_extent_list(
+                    30.0,
+                    vec![box_node(RenderColoredBox::red(300.0, 1000.0))],
+                )),
         ))
         .with_size(Size::new(300.0, 100.0))
         .run_frame();
@@ -16532,6 +16743,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     grid,
     icon,
     image_paint,
+    inline_children,
     layout_geometry,
     lazy_demand,
     live_paint,
@@ -16550,6 +16762,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     sliver_testing,
     sticky_rows,
     tap_region,
+    text_leaders,
     toolbar_pages,
     transform_motion,
     tree_sliver,
@@ -17295,7 +17508,8 @@ fn render_object_types_match_exports() {
     exported.retain(|name| {
         !matches!(
             *name,
-            "RenderClip"
+            "RenderAnimatedClip"
+                | "RenderClip"
                 | "RenderPhysicalClip"
                 | "RenderSliverClip"
                 | "RenderSliverFloatingExtentHeader"
@@ -17460,8 +17674,9 @@ fn harness_sliver_cross_axis_group_allocates_tracks_in_both_physical_axes() {
                 .label(label),
             )
         };
-        let track =
-            |allocation| ParentDataSeed::SliverCrossAxis(SliverCrossAxisParentData { allocation });
+        let track = |allocation| {
+            ParentDataSeed::SliverCrossAxis(SliverCrossAxisParentData::new(allocation))
+        };
         let group = sliver_node(RenderSliverCrossAxisGroup::new())
             .label("group")
             .child(
@@ -17710,9 +17925,9 @@ fn harness_sliver_cross_axis_group_refuses_unrepresentable_tracks_and_missing_co
     use flui_rendering::view::{ScrollPosition, ViewportOffset};
     let missing = sliver_node(RenderSliverCrossAxisGroup::new()).child(
         sliver_node(RenderSliverToBoxAdapter::new())
-            .with_parent_data_seed(ParentDataSeed::SliverCrossAxis(SliverCrossAxisParentData {
-                allocation: SliverCrossAxisAllocation::Content,
-            }))
+            .with_parent_data_seed(ParentDataSeed::SliverCrossAxis(
+                SliverCrossAxisParentData::new(SliverCrossAxisAllocation::Content),
+            ))
             .child(box_node(RenderSizedBox::new(Some(10.0), Some(10.0)))),
     );
     let mut position = ScrollPosition::fixed(17.0);
@@ -18575,10 +18790,6 @@ fn family_text_and_image() {
                 harness_editable_direction_relays_out_and_describes_again,
             ),
             (
-                "editable_publishes_its_selection_ends_for_handles",
-                harness_editable_publishes_its_selection_ends_for_handles,
-            ),
-            (
                 "editable_composing_underline_is_the_span_underline_of_its_bytes",
                 harness_editable_composing_underline_is_the_span_underline_of_its_bytes,
             ),
@@ -19055,6 +19266,10 @@ fn family_semantics() {
                 harness_animated_backdrop_blur_states_its_sample_and_its_track,
             ),
             (
+                "animated_clip_states_its_sample_and_its_track",
+                harness_animated_clip_states_its_sample_and_its_track,
+            ),
+            (
                 "animated_opacity_states_its_fade",
                 harness_animated_opacity_states_its_fade,
             ),
@@ -19499,6 +19714,10 @@ fn family_shown() {
             (
                 "single_child_viewport_hits_and_publishes_a_child_only_where_it_paints",
                 shown::harness_single_child_viewport_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
+                "paragraph_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_paragraph_hits_and_publishes_a_child_only_where_it_paints,
             ),
             (
                 "first_that_fits_hits_and_publishes_a_child_only_where_it_paints",
@@ -20337,6 +20556,84 @@ fn family_tree_sliver() {
 }
 
 #[test]
+fn family_inline_children() {
+    run_family(
+        "inline_children",
+        &[
+            (
+                "paragraph_places_an_inline_child_on_its_line",
+                inline_children::harness_paragraph_places_an_inline_child_on_its_line,
+            ),
+            (
+                "paragraph_aligns_an_inline_child_to_the_baseline",
+                inline_children::harness_paragraph_aligns_an_inline_child_to_the_baseline,
+            ),
+            (
+                "paragraph_lays_each_inline_child_out_once",
+                inline_children::harness_paragraph_lays_each_inline_child_out_once,
+            ),
+            (
+                "paragraph_drops_a_truncated_inline_child_from_paint_hits_and_semantics",
+                inline_children::harness_paragraph_drops_a_truncated_inline_child_from_paint_hits_and_semantics,
+            ),
+            (
+                "paragraph_places_a_child_after_a_truncated_one",
+                inline_children::harness_paragraph_places_a_child_after_a_truncated_one,
+            ),
+            (
+                "paragraph_places_a_child_after_a_fixed_placeholder",
+                inline_children::harness_paragraph_places_a_child_after_a_fixed_placeholder,
+            ),
+            (
+                "paragraph_orders_inline_children_right_to_left_in_rtl",
+                inline_children::harness_paragraph_orders_inline_children_right_to_left_in_rtl,
+            ),
+            (
+                "paragraph_places_inline_children_in_mixed_direction_text",
+                inline_children::harness_paragraph_places_inline_children_in_mixed_direction_text,
+            ),
+            (
+                "paragraph_moves_an_inline_child_with_justified_text",
+                inline_children::harness_paragraph_moves_an_inline_child_with_justified_text,
+            ),
+            (
+                "paragraph_intrinsics_include_inline_children",
+                inline_children::harness_paragraph_intrinsics_include_inline_children,
+            ),
+            (
+                "paragraph_dry_layout_includes_inline_children",
+                inline_children::harness_paragraph_dry_layout_includes_inline_children,
+            ),
+            (
+                "paragraph_bounds_a_child_by_its_own_width_when_it_does_not_wrap",
+                inline_children::harness_paragraph_bounds_a_child_by_its_own_width_when_it_does_not_wrap,
+            ),
+            (
+                "paragraph_refuses_children_that_differ_from_its_placeholders",
+                inline_children::harness_paragraph_refuses_children_that_differ_from_its_placeholders,
+            ),
+            (
+                "paragraph_shows_no_child_after_a_failed_layout",
+                inline_children::harness_paragraph_shows_no_child_after_a_failed_layout,
+            ),
+            (
+                "paragraph_without_inline_children_lays_out_as_before",
+                inline_children::harness_paragraph_without_inline_children_lays_out_as_before,
+            ),
+            (
+                "paragraph_highlights_a_selected_inline_child_over_it",
+                inline_children::harness_paragraph_highlights_a_selected_inline_child_over_it,
+            ),
+("paragraph_reads_a_link_by_its_words", inline_children::harness_paragraph_reads_a_link_by_its_words),
+("paragraph_reads_the_widget_of_a_link_whose_words_are_cut", inline_children::harness_paragraph_reads_the_widget_of_a_link_whose_words_are_cut),
+("paragraph_reads_its_children_by_the_box_that_clips_them", inline_children::harness_paragraph_reads_its_children_by_the_box_that_clips_them),
+("paragraph_reads_the_children_of_a_silenced_text", inline_children::harness_paragraph_reads_the_children_of_a_silenced_text),
+("paragraph_reads_a_routed_link_that_says_nothing", inline_children::harness_paragraph_reads_a_routed_link_that_says_nothing),
+        ],
+    );
+}
+
+#[test]
 fn family_paragraph_overflow() {
     run_family(
         "paragraph_overflow",
@@ -20376,6 +20673,47 @@ fn family_paragraph_overflow() {
             (
                 "paragraph_predicts_its_layout_in_a_low_box",
                 paragraph_overflow::harness_paragraph_predicts_its_layout_in_a_low_box,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_text_leaders() {
+    run_family(
+        "text_leaders",
+        &[
+            (
+                "paragraph_publishes_a_range_with_its_parts",
+                text_leaders::harness_paragraph_publishes_a_range_with_its_parts,
+            ),
+            (
+                "paragraph_ends_a_range_by_the_direction_of_its_runs",
+                text_leaders::harness_paragraph_ends_a_range_by_the_direction_of_its_runs,
+            ),
+            (
+                "paragraph_places_a_range_on_its_graphemes",
+                text_leaders::harness_paragraph_places_a_range_on_its_graphemes,
+            ),
+            (
+                "paragraph_publishes_what_its_box_shows_of_a_range",
+                text_leaders::harness_paragraph_publishes_what_its_box_shows_of_a_range,
+            ),
+            (
+                "paragraph_places_a_range_whatever_stands_beside_it",
+                text_leaders::harness_paragraph_places_a_range_whatever_stands_beside_it,
+            ),
+            (
+                "paragraph_keeps_the_parts_a_layout_leaves_equal",
+                text_leaders::harness_paragraph_keeps_the_parts_a_layout_leaves_equal,
+            ),
+            (
+                "editable_moves_its_places_with_its_scroll",
+                text_leaders::harness_editable_moves_its_places_with_its_scroll,
+            ),
+            (
+                "text_measures_its_places_once_per_layout",
+                text_leaders::harness_text_measures_its_places_once_per_layout,
             ),
         ],
     );
@@ -21106,11 +21444,8 @@ fn render_flow_caches_semantics_replay_and_releases_painted_borrow_in_hit_test()
     reason = "RenderTable::with_column_widths takes std HashMap"
 )]
 fn render_table_relayout_allocates_zero_heap_and_handles_infinite_flex_tracks() {
-    use flui_foundation::testing::heap::HeapCounts;
-
-    let last_layout = Rc::new(Cell::new(HeapCounts::default()));
-    let last_dry_layout = Rc::new(Cell::new(HeapCounts::default()));
-    let last_dry_baseline = Rc::new(Cell::new(HeapCounts::default()));
+    let meter = flui_rendering::testing::BoxLayoutHeapMeter::default();
+    let last_layout = Rc::clone(&meter.layout);
 
     let mut table = box_node(
         RenderTable::new(4)
@@ -21141,16 +21476,9 @@ fn render_table_relayout_allocates_zero_heap_and_handles_infinite_flex_tracks() 
         }
     }
 
-    let mut run = RenderTester::mount(
-        box_node(flui_rendering::testing::BoxLayoutHeapMeter {
-            layout: Rc::clone(&last_layout),
-            dry_layout: Rc::clone(&last_dry_layout),
-            dry_baseline: Rc::clone(&last_dry_baseline),
-        })
-        .child(table),
-    )
-    .with_constraints(table_tight_width_loose_height(300.0, 800.0))
-    .run_frame();
+    let mut run = RenderTester::mount(box_node(meter).child(table))
+        .with_constraints(table_tight_width_loose_height(300.0, 800.0))
+        .run_frame();
 
     run.owner_mut()
         .set_root_constraints(Some(table_tight_width_loose_height(340.0, 800.0)));
@@ -21198,7 +21526,19 @@ fn render_paragraph_selection_and_handles_repaint_without_plain_text_allocations
     let mut paragraph =
         RenderParagraph::new(TextSpan::new(text), TextDirection::Ltr).with_wrap(false);
     let _ = paragraph.set_selection_color(Color::BLUE);
-    let _ = paragraph.set_selection_handles(Some(LayerLink::new()), Some(LayerLink::new()));
+    let links = [LayerLink::new(), LayerLink::new()];
+    let select = |p: &mut RenderParagraph, range: Option<std::ops::Range<usize>>| {
+        let leaders = range.clone().map(|range| {
+            use flui_painting::typography::TextPosition;
+            let ends = [
+                TextPosition::downstream(range.start),
+                TextPosition::upstream(range.end),
+            ];
+            let caret = |end: usize| TextLeader::new(links[end], AnchoredText::Caret(ends[end]));
+            [caret(0), caret(1)]
+        });
+        p.set_leaders(leaders.as_ref().map_or(&[], |both| both.as_slice())) | p.set_selection(range)
+    };
     let mut run = RenderTester::mount(box_node(paragraph).label("para"))
         .with_constraints(BoxConstraints::new(0.0, 200_000.0, 0.0, 200.0))
         .run_frame();
@@ -21208,27 +21548,27 @@ fn render_paragraph_selection_and_handles_repaint_without_plain_text_allocations
         flui_rendering::testing::update_render_object::<RenderParagraph>(
             run.owner_mut(),
             para,
-            |p| p.set_selection(range),
+            |p| select(p, range),
         );
         run.pump();
     }
 
     let before_plain = HeapCounts::now();
     flui_rendering::testing::update_render_object::<RenderParagraph>(run.owner_mut(), para, |p| {
-        let _ = p.set_selection(None);
+        let _ = select(p, None);
         flui_rendering::RenderUpdateImpact::PAINT
     });
     run.pump();
     let without_selection = HeapCounts::now().since(before_plain);
 
     flui_rendering::testing::update_render_object::<RenderParagraph>(run.owner_mut(), para, |p| {
-        p.set_selection(Some(1..6))
+        select(p, Some(1..6))
     });
     run.pump();
 
     let before_selected = HeapCounts::now();
     flui_rendering::testing::update_render_object::<RenderParagraph>(run.owner_mut(), para, |p| {
-        p.set_selection(Some(2..7))
+        select(p, Some(2..7))
     });
     run.pump();
     let with_selection = HeapCounts::now().since(before_selected);
@@ -21256,7 +21596,7 @@ fn a_paragraph_without_links_or_a_selection_keeps_nothing_for_them() {
             | paragraph.set_selectable(None)
             | paragraph.set_selection(None)
             | paragraph.set_selection_color(paragraph.selection_color())
-            | paragraph.set_selection_handles(None, None)
+            | paragraph.set_leaders(&[])
     });
     assert_eq!(heap.allocations, 0);
     assert_eq!(impact, flui_rendering::RenderUpdateImpact::NONE);
@@ -21280,8 +21620,6 @@ fn a_paragraph_without_links_or_a_selection_keeps_nothing_for_them() {
 
 #[test]
 fn render_list_body_actual_baseline_matches_dry_baseline_and_layouts_allocate_zero_heap() {
-    use flui_foundation::testing::heap::HeapCounts;
-
     // 1. Horizontal `LeftToRight` and reverse-vertical `BottomToTop` actual baselines must agree
     //    with `compute_dry_baseline`.
     for (direction, root_constraints, dry_constraints, first_base, second_base, expected) in [
@@ -21340,19 +21678,11 @@ fn render_list_body_actual_baseline_matches_dry_baseline_and_layouts_allocate_ze
                                        c1: BoxConstraints,
                                        c2: BoxConstraints,
                                        c3: BoxConstraints| {
-        let last_layout = Rc::new(Cell::new(HeapCounts::default()));
-        let last_dry_layout = Rc::new(Cell::new(HeapCounts::default()));
-        let last_dry_baseline = Rc::new(Cell::new(HeapCounts::default()));
-        let mut run = RenderTester::mount(
-            box_node(flui_rendering::testing::BoxLayoutHeapMeter {
-                layout: Rc::clone(&last_layout),
-                dry_layout: Rc::clone(&last_dry_layout),
-                dry_baseline: Rc::clone(&last_dry_baseline),
-            })
-            .child(subject),
-        )
-        .with_constraints(c1)
-        .run_frame();
+        let meter = flui_rendering::testing::BoxLayoutHeapMeter::default();
+        let last_layout = Rc::clone(&meter.layout);
+        let mut run = RenderTester::mount(box_node(meter).child(subject))
+            .with_constraints(c1)
+            .run_frame();
         for next in [c2, c3] {
             run.owner_mut().set_root_constraints(Some(next));
             run.pump_frames(1);
@@ -21405,9 +21735,8 @@ fn render_list_body_actual_baseline_matches_dry_baseline_and_layouts_allocate_ze
 
 #[test]
 fn sliver_band_steady_scroll_allocates_zero_heap() {
-    use flui_foundation::testing::heap::HeapCounts;
-
-    let last_layout = Rc::new(Cell::new(HeapCounts::default()));
+    let meter = flui_rendering::testing::SliverLayoutHeapMeter::default();
+    let last_layout = Rc::clone(&meter.last_layout);
     let mut list = sliver_node(RenderSliverList::new(100, 40.0)).label("list");
     for index in 0..24 {
         list = list.child(
@@ -21416,10 +21745,7 @@ fn sliver_band_steady_scroll_allocates_zero_heap() {
             ),
         );
     }
-    let meter = sliver_node(flui_rendering::testing::SliverLayoutHeapMeter {
-        last_layout: Rc::clone(&last_layout),
-    })
-    .child(list);
+    let meter = sliver_node(meter).child(list);
 
     let mut run = RenderTester::mount(viewport(meter))
         .with_size(Size::new(300.0, 200.0))

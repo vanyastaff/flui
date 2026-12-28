@@ -54,7 +54,7 @@
 //! - `serde`: Enables serialization support for foundation types
 //! - `creation-site`: Keeps creation sites (`CreationSite`) in release builds
 //! - `testing`: Test support (`testing::CountingWaker`, `testing::panicking_waker`,
-//!   `testing::heap`, `testing::seam`)
+//!   `testing::goals`, `testing::heap`, `testing::schedules`, `testing::seam`)
 //! - `dhat`: `testing::heap::CountingAllocator` forwards to DHAT's allocator
 //!
 //! ## Architecture
@@ -197,6 +197,8 @@ pub mod memory;
 // What an application asks of a window's presentation and what it was granted (ADR-0462).
 mod present;
 mod text;
+// Values that left a tree and wait to be destroyed (ADR-0541 §2).
+mod retired;
 // Input sequence identity and its owner-local mint (ADR-0207 §4)
 mod sequence;
 // Tickets that match an asynchronous answer to its request (ADR-0287 §5).
@@ -278,6 +280,7 @@ pub use raster_counters::{
 };
 pub use raster_phases::{PhaseTime, RasterPhases};
 pub use rebuild_reason::{RebuildReason, RebuildReasons};
+pub use retired::{Retired, RetiredMark};
 pub use sequence::{
     AtomicIdMint, DragSessionId, FrameCallbackId, IdExhausted, IdMint, InputSequenceId, ListenerId,
     MintedId, PopupId, PressId,

@@ -689,6 +689,13 @@ impl LaidOut {
         })
     }
 
+    /// The removed views and render objects whose destructors panicked since the last take
+    /// ([`HeadlessHost::take_destructor_panics`](crate::host::HeadlessHost::take_destructor_panics)):
+    /// one not taken fails the next pump.
+    pub fn take_destructor_panics(&mut self) -> Vec<crate::host::DestructorPanicSeen> {
+        self.host.take_destructor_panics()
+    }
+
     /// The owner-local post-frame handle the UI runtime installed on this tree's
     /// `BuildOwner`, so a test can `schedule` a callback that captures
     /// the (`!Send`) [`PipelineCell`] on its owning thread.
@@ -1199,8 +1206,8 @@ impl LaidOut {
             if let Some(render) = node.downcast_render_object::<Mounted<RenderOpacity>>() {
                 return render.configuration().opacity();
             }
-            if let Some(render) = node.downcast_render_object::<RenderAnimatedOpacity>() {
-                return render.opacity();
+            if let Some(render) = node.downcast_render_object::<Mounted<RenderAnimatedOpacity>>() {
+                return render.configuration().opacity();
             }
             panic!("render node should be a RenderOpacity or RenderAnimatedOpacity");
         })

@@ -41,6 +41,8 @@ impl Transport for Silent {
         (Vec::new(), 0)
     }
 
+    fn keep_events_at_most(&mut self, _room: usize) {}
+
     fn clock(&self) -> Duration {
         Duration::ZERO
     }
@@ -190,6 +192,8 @@ impl Transport for Going {
     fn take_events(&mut self) -> (Vec<flui_protocol::events::Event>, u64) {
         (Vec::new(), 0)
     }
+
+    fn keep_events_at_most(&mut self, _room: usize) {}
 
     fn clock(&self) -> Duration {
         Duration::ZERO

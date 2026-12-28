@@ -1,10 +1,17 @@
 //! A draw that its clip holds whole asks nothing of it, and looks as one that asks.
 
-use super::{clip_frames::Stage, *};
+use super::{
+    clip_frames::Stage,
+    external_texture::{external_descriptor, external_pixels},
+    *,
+};
 use crate::{
-    record::command_ir::DrawItem,
+    record::{
+        clip_chain::ClipForm, clip_slot::ClipSlot, clip_table::MAX_SEGMENT_CLIPS,
+        command_ir::DrawItem,
+    },
     resources::external_textures::{ExternalAlpha, ExternalSampling},
-    tests::support::{Numbers, renderer_or_skip, shaped_paragraph},
+    tests::support::{Numbers, path_around, renderer_or_skip, shaped_paragraph},
 };
 use flui_foundation::geometry::{Offset, Point, RRect, RSuperellipse, Radius};
 use flui_layer::{DamageRegion, FullReason, SceneBuilder};
@@ -29,6 +36,13 @@ fn farthest(one: &[u8], other: &[u8]) -> (u8, usize, usize) {
     away.map(|(at, (a, b))| (a.abs_diff(*b), at / 4 % width, at / 4 / width))
         .max()
         .expect("a frame has pixels")
+}
+
+/// How many pixels of one frame are more than `levels` away from the other's in some channel.
+fn pixels_apart(one: &[u8], other: &[u8], levels: u8) -> usize {
+    let away = |(a, b): (&u8, &u8)| a.abs_diff(*b) > levels;
+    let pixels = one.chunks(4).zip(other.chunks(4));
+    pixels.filter(|(a, b)| a.iter().zip(*b).any(away)).count()
 }
 
 /// What the draws of an image, of a program and of a text show.
@@ -75,8 +89,8 @@ const KINDS: u32 = 21;
 /// The kind whose coverage is kept apart from its colour, at four samples a pixel.
 const KEPT_APART: u32 = KINDS;
 
-/// One draw at random of any kind, within the frame or across its clip.
-fn draw_any(painter: &mut FramePainter, random: &mut Numbers, contents: &Contents) {
+/// One draw at random of the first `kinds`, within the frame or across its clip.
+fn draw_any(painter: &mut FramePainter, random: &mut Numbers, kinds: u32, contents: &Contents) {
     let byte = |random: &mut Numbers| random.below(256) as u8;
     let color = Color::rgba(
         byte(random),
@@ -86,7 +100,7 @@ fn draw_any(painter: &mut FramePainter, random: &mut Numbers, contents: &Content
     );
     let mut place = |bound: u32| f64::from(random.below(bound * 4)) / 4.0;
     let area = Rect::from_xywh(place(130), place(90), 3.0 + place(60), 3.0 + place(50));
-    draw(painter, random.below(KINDS), area, color, contents);
+    draw(painter, random.below(kinds), area, color, contents);
 }
 
 /// The draw number `kind` over `area`: a shape, a shader, a shadow, an image, a text or a layer.
@@ -209,7 +223,7 @@ fn a_draw_its_clip_holds_looks_as_one_that_asks_for_the_clip() {
                         painter.rotate(-turn);
                         painter.translate(Offset::new(-80.0, -60.0));
                         for _ in 0..8 {
-                            draw_any(painter, &mut random, &contents);
+                            draw_any(painter, &mut random, KINDS, &contents);
                         }
                         painter.restore();
                     }
@@ -233,7 +247,7 @@ fn a_draw_its_clip_holds_looks_as_one_that_asks_for_the_clip() {
 /// A draw its rounded clip holds is drawn with the work of one under no clip, whatever its kind
 /// is: in the passes, with the pipelines and in the groups of that one, and through no mask.
 ///
-/// Red-check: leave `DrawSegment::uncut_held_draws` out, and a rectangle takes the pipeline
+/// Red-check: leave `DrawSegment::name_what_cuts` out, and a rectangle takes the pipeline
 /// that reads slots.
 #[test]
 fn a_draw_its_clip_holds_takes_the_work_of_one_under_no_clip() {
@@ -332,11 +346,11 @@ fn draws_that_share_a_scissor_look_as_under_their_own() {
     );
 }
 
-/// Pictures, frames, gradients and names that each fill a rounded clip of their own take the
+/// Pictures, circles, frames, gradients and names that each fill a rounded clip of their own take the
 /// calls of ones under no clip, whose twelve take one, but for what the names' pages add.
 ///
 /// Red-check: leave `DrawSegment::share_scissors` out, and the last column is the calls of each
-/// kind: a box and a letter carry their scissors where early-Z draws them.
+/// kind: a box, a circle among them, and a letter carry their scissors where early-Z draws them.
 #[test]
 fn draws_that_fill_a_clip_each_take_one_call() {
     let mut stage = Stage::new(SIZE);
@@ -365,7 +379,7 @@ fn draws_that_fill_a_clip_each_take_one_call() {
     };
     for (kind, apart) in [
         (2, 12),
-        (3, 12),
+        (3, 1),
         (5, 12),
         (8, 12),
         (9, 12),
@@ -484,4 +498,182 @@ fn a_gradient_its_clip_holds_keeps_its_coverage_apart_without_a_mask() {
     };
     assert_eq!(masks(4.0, 4.0), 0, "the clip holds the gradient");
     assert_eq!(masks(60.0, 25.0), 1, "a corner cuts the gradient");
+}
+
+/// Clips to `area` by a shape at random, which may be `turned`: a rounded box, a rounded
+/// superellipse or a rectangle, with a hard edge or a smooth one.
+fn clip_any(painter: &mut FramePainter, random: &mut Numbers, area: Rect<f64>, turned: bool) {
+    let corner = f64::from(random.below(96)) / 4.0;
+    let clip = [Clip::AntiAlias, Clip::AntiAlias, Clip::HardEdge][random.below(3) as usize];
+    let turn = [0.0, 0.2, -0.1][random.below(3) as usize * usize::from(turned)];
+    let (x, y) = (area.center().x, area.center().y);
+    painter.translate(Offset::new(x, y));
+    painter.rotate(turn);
+    let about = Rect::from_xywh(area.left() - x, area.top() - y, area.width(), area.height());
+    match random.below(4) {
+        0 => {
+            let corner = Radius::circular(corner);
+            let shape = RSuperellipse::from_rect_and_corners(about, corner, corner, corner, corner);
+            painter.clip_rsuperellipse(shape, clip);
+        }
+        1 => painter.clip_rect(about, clip),
+        _ => painter.clip_rrect(RRect::from_rect_circular(about, corner), clip),
+    }
+    painter.rotate(-turn);
+    painter.translate(Offset::new(-x, -y));
+}
+
+/// Frames of draws of every kind under two and three clips, one in another, look as through masks.
+///
+/// Red-check: have `what_cuts` answer the first shape that cuts a draw though another does too, and
+/// draws show past the corner of the other.
+#[test]
+fn draws_under_nested_rounded_clips_look_as_through_a_mask() {
+    let mut stage = Stage::new(SIZE);
+    let contents = Contents::new(&mut stage);
+    for seed in 1..=60 {
+        let mut frame = |masked: bool| {
+            let mut random = Numbers::new(seed);
+            stage
+                .frame(|painter| {
+                    for _ in 0..3 {
+                        painter.save();
+                        if masked {
+                            painter.clip_path(&path_around());
+                        }
+                        let turned = random.below(3) == 0;
+                        let mut area = Rect::from_ltrb(6.0, 5.0, 153.25, 116.5);
+                        for _ in 0..2 + random.below(2) {
+                            clip_any(painter, &mut random, area, turned);
+                            let mut side = || f64::from(random.below(64)) / 2.0;
+                            area = Rect::from_ltrb(
+                                area.left() + side(),
+                                area.top() + side() / 2.0,
+                                area.right() - side(),
+                                area.bottom() - side() / 2.0,
+                            );
+                        }
+                        // What a turned clip leaves off the grid has sides of its own, which an
+                        // image and a triangle smooth by the samples of the pass alone.
+                        let kinds = if turned { 13 } else { KINDS + 1 };
+                        for _ in 0..9 {
+                            draw_any(painter, &mut random, kinds, &contents);
+                        }
+                        painter.restore();
+                    }
+                })
+                .expect("the frame renders")
+        };
+        let (masked, named) = (frame(true), frame(false));
+        // A mask samples a side to within 16 levels, a slot gives its area. A hard side that passes
+        // a pixel's centre by less than the grid of a mask is on either side of it.
+        let apart = pixels_apart(&masked.pixels, &named.pixels, 16);
+        let worst = farthest(&masked.pixels, &named.pixels);
+        assert!(apart <= 1, "seed {seed}: {apart} pixels off, {worst:?}");
+    }
+}
+
+/// A dialog of rounded cards, each with a picture that fills it, a box and a name, and a faded card
+/// and a blended group among them, is drawn without a mask: the dialog's corners cut none of it.
+///
+/// Red-check: leave `DrawSegment::name_what_cuts` out, or have `composite_group_texture` ask the
+/// form of the chain alone, and masks are cut.
+#[test]
+fn rounded_cards_in_a_rounded_dialog_take_no_mask() {
+    let mut stage = Stage::new(SIZE);
+    let contents = Contents::new(&mut stage);
+    let rendered = stage
+        .frame(|painter| {
+            let dialog = Rect::from_ltrb(2.0, 2.0, 158.0, 118.0);
+            painter.clip_rrect(RRect::from_rect_circular(dialog, 16.0), Clip::AntiAlias);
+            for at in 0..12 {
+                let (column, row) = (f64::from(at % 4), f64::from(at / 4));
+                let card = Rect::from_xywh(column * 36.0 + 9.0, row * 36.0 + 7.0, 33.0, 33.0);
+                painter.save();
+                painter.clip_rrect(RRect::from_rect_circular(card, 9.0), Clip::AntiAlias);
+                for (kind, area) in [(13, card), (0, card.inflate(0.0, -12.0)), (8, card)] {
+                    draw(
+                        painter,
+                        kind,
+                        area,
+                        Color::rgba(20, 90, 200, 140),
+                        &contents,
+                    );
+                }
+                let mode = [BlendMode::SrcOver, BlendMode::Screen][usize::from(at == 5)];
+                if at == 5 || at == 6 {
+                    let layer = Paint::fill(Color::rgba(0, 0, 0, 120)).with_blend_mode(mode);
+                    painter.save_layer(Some(card), &layer);
+                    draw(painter, 0, card, Color::RED, &contents);
+                    painter.restore_layer();
+                }
+                painter.restore();
+            }
+        })
+        .expect("the frame renders");
+    assert_eq!(rendered.work.clip_masks, 0);
+}
+
+/// Each draw of a run names the shape that cuts it, of two one in the other, and none where both
+/// hold it. A draw at a corner of both leaves the run to a mask, and so does a full table.
+///
+/// Red-check: ask the shapes of the whole run alone, and it keeps its mask.
+#[test]
+fn a_draw_names_the_one_of_two_shapes_that_cuts_it() {
+    let named_beside = |held: usize, areas: &[Rect<f64>]| {
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
+        let mut painter = FramePainter::with_shared_device(device, queue, READBACK_FORMAT, SIZE);
+        painter.begin_frame().expect("a frame begins");
+        let outer = Rect::from_ltrb(4.0, 4.0, 124.0, 116.0);
+        let inner = Rect::from_ltrb(24.0, 4.0, 156.0, 116.0);
+        for at in 0..held {
+            let other = Rect::from_xywh(200.0 + at as f64, 0.0, 30.0, 30.0);
+            let slot = ClipSlot::rrect(RRect::from_rect(other), &glam::DMat4::IDENTITY, false);
+            let table = &mut painter.current_segment.clip_table;
+            let _ = table.intern(slot.expect("a square has a slot"));
+        }
+        for shape in [outer, inner] {
+            painter.clip_rrect(RRect::from_rect_circular(shape, 12.0), Clip::AntiAlias);
+        }
+        for &area in areas {
+            painter.draw_rect(area, &Paint::fill(Color::RED));
+        }
+        painter.finish_current_segment();
+        painter.segment_pool.join_runs(&mut painter.draw_order);
+        let [DrawItem::Segment(segment)] = &painter.draw_order[..] else {
+            panic!("one segment holds them");
+        };
+        let sides = segment.rect_batch.instances.iter().map(|draw| {
+            let slot = segment.clip_table.get(draw.clip_id)?;
+            Some(slot.upright_box().left())
+        });
+        let names = sides.collect::<Vec<_>>();
+        (segment.runs[0].form, names, segment.clip_table.len())
+    };
+    let form_and_names = |areas: &[Rect<f64>]| {
+        let (form, names, _) = named_beside(0, areas);
+        (form, names)
+    };
+    let of_the_inner = Rect::from_xywh(24.0, 4.0, 20.0, 9.0);
+    let of_the_outer = Rect::from_xywh(100.0, 4.0, 30.0, 9.0);
+    let within = Rect::from_xywh(50.0, 40.0, 30.0, 30.0);
+    let of_both = Rect::from_xywh(20.0, 4.0, 110.0, 9.0);
+    assert_eq!(
+        form_and_names(&[of_the_inner, of_the_outer, within]),
+        (ClipForm::Slot, vec![Some(24.0), Some(4.0), None])
+    );
+    assert_eq!(
+        form_and_names(&[within, of_both]),
+        (ClipForm::Mask, vec![None, None])
+    );
+    assert_eq!(form_and_names(&[within]), (ClipForm::Scissor, vec![None]));
+    // Entry 0 is no clip, so one is left where the draws ask for two.
+    let held = MAX_SEGMENT_CLIPS - 2;
+    assert_eq!(
+        named_beside(held, &[of_the_inner, of_the_outer]),
+        (ClipForm::Mask, vec![None, None], held + 1),
+        "a table without room for both takes neither"
+    );
+    let (form, names, _) = named_beside(held, &[of_the_inner, within]);
+    assert_eq!((form, names), (ClipForm::Slot, vec![Some(24.0), None]));
 }

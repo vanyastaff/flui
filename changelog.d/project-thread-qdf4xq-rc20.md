@@ -12,8 +12,6 @@
   `InlineBoxSpec` for a caller that shapes a paragraph itself. `TextLayoutError` gains `PlaceholderCount`,
   `InvalidPlaceholderSize`, `InvalidPlaceholderBaseline` and `InvalidPlaceholderOffset`. `PlaceholderSpan::TEXT` is
   the character a placeholder is in a text.
-- **`flui-painting`**: no widget measures a child for a placeholder yet. A `RichText` or a `RenderParagraph` whose text
-  holds a `PlaceholderSpan::measured` fails its layout with `PlaceholderCount`; `PlaceholderSpan::fixed` works there.
 - **`flui-painting`**: `text_boundaries::line_break_between`, whether a line may end between two characters by
   UAX #14.
 

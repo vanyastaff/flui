@@ -152,7 +152,7 @@ fn resolve_at_depth(
     // that keeps a perspective a lower layer gives, and no depth, since every
     // layer on it is taken by what it makes of the plane (ADR-0437).
     let mut hide_when_clipped = follower.leader_clip() == LeaderClip::Hide;
-    let anchor = follower.leader_anchor().along_size(leader.size());
+    let anchor = follower.anchor_point(leader);
     let mut leader_chain = Matrix4::IDENTITY;
     for id in tree.ancestors(leader_id) {
         if id == common_ancestor {
@@ -188,7 +188,7 @@ fn resolve_at_depth(
     }
 
     let follower_from_ancestor = invert(&follower_chain).ok_or(Unresolved::Hidden)?;
-    let linked = follower.linked_offset(leader.size());
+    let linked = follower.linked_offset(leader);
     let transform =
         follower_from_ancestor * leader_chain * Matrix4::translation(linked.dx, linked.dy, 0.0);
     // A singular leader chain (a zero scale) collapses the follower: nothing

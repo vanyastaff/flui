@@ -6,29 +6,28 @@ use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
-use flui_foundation::{LayerId, RenderId, SurfaceGeneration};
+use flui_foundation::testing::goals::Goals;
+use flui_foundation::{LayerId, RenderId, SurfaceGeneration, TextDirection};
 use flui_layer::Effect;
 use flui_layer::{
     BackdropFilterLayer, BackdropGroupKey, BoundaryContent, Chunk, ClipRectLayer, Closures,
     ColorFilterLayer, ContentToken, ContentVersion, DamageMode, DamageRect, DamageRegion, Entry,
     FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerDiffer, LayerLink, LayerNode,
-    LeaderClip, LeaderLayer, OffsetLayer, OpacityLayer, PictureLayer, Placement, Region,
-    SceneNodeId, SceneOp, SceneOwner, SceneVersion, ShaderMaskLayer, StampedNode, StampedTree,
-    SurfaceKey, TransformLayer, close_over, resolve_follower_transform,
+    LeaderClip, LeaderLayer, LeaderPart, LeaderParts, OffsetLayer, OpacityLayer, PictureLayer,
+    Placement, Region, SceneNodeId, SceneOp, SceneOwner, SceneVersion, ShaderMaskLayer,
+    StampedNode, StampedTree, SurfaceKey, TransformLayer, close_over, resolve_follower_transform,
 };
 use flui_painting::paint::{
     BlendMode, BlurStyle, Clip, ColorFilter, ColorMatrix, FilterLength, ImageFilter, ImageSampling,
     ImageTransform, MaskFilter, TileMode,
 };
 use flui_painting::styling::Color;
+use flui_painting::typography::TextBox;
 use flui_painting::{Canvas, paint::Paint};
 
 use crate::scene_cull::{address, subtree_meets};
 
-pub(crate) const SURFACE: SurfaceKey = SurfaceKey {
-    size: (800, 600),
-    generation: SurfaceGeneration::ZERO,
-};
+pub(crate) const SURFACE: SurfaceKey = SurfaceKey::new((800, 600), SurfaceGeneration::ZERO);
 
 fn paint(rect: Rect<f64>) -> flui_painting::DisplayList {
     let mut canvas = Canvas::new();
@@ -2230,7 +2229,8 @@ pub(crate) fn patch_damage_covers_diff_damage() {
 /// through its own chain, as it equals the damage of an effect update read
 /// from what the versions share.
 pub(crate) fn shared_chain_reads_damage_as_each_entry_read_alone() {
-    let mut damaged = 0_u32;
+    let goals = Goals::new();
+    let damaged = goals.must("a patch damaged a region, so a chunk was landed");
     for case in 0..2_000_u64 {
         let seed = 0x6A09_E667_F3BC_C909 ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         let run = |unshared: bool| {
@@ -2250,16 +2250,12 @@ pub(crate) fn shared_chain_reads_damage_as_each_entry_read_alone() {
         };
         let (shared, alone) = (run(false), run(true));
         assert_eq!(shared, alone, "case {case} (seed {seed:#x})");
-        damaged += u32::from(
+        damaged.reach_if(
             shared
                 .iter()
                 .any(|damage| matches!(damage, DamageRegion::Region(_))),
         );
     }
-    assert!(
-        damaged > 0,
-        "no case damaged a region, so no chunk was landed"
-    );
 }
 
 /// A node under a clip whose fractional edge covers a pixel in part is
@@ -3422,4 +3418,60 @@ pub(crate) fn warm_layer_differ_over_200_boundaries_allocates_zero_heap() {
         counts.allocations, 0,
         "warm LayerDiffer::diff over 200 boundaries must allocate 0 heap blocks, got {counts:?}"
     );
+}
+
+/// A range that ends elsewhere inside the same rectangle moves the follower
+/// at its end, and both places are damaged; the same parts published again in
+/// another `Arc` damage nothing.
+pub(crate) fn a_range_that_ends_elsewhere_damages_the_follower_at_its_end() {
+    let link = LayerLink::new();
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let (leader, follower) = (writer.mint_node(), writer.mint_node());
+    let ending = |x: f64| {
+        let at = |x| TextBox::new(Rect::from_xywh(x, 0.0, 0.0, 10.0), TextDirection::Ltr);
+        let mut content = BoundaryContent::builder();
+        content.push_effect(
+            Effect::from(
+                LeaderLayer::new(link, Size::new(200.0, 10.0)).with_parts(Arc::new(
+                    LeaderParts::new(at(0.0), at(x), Box::new([at(0.0), at(x)])),
+                )),
+            ),
+            RenderId::new(1),
+            0,
+        );
+        content.finish()
+    };
+    writer.push(publish(leader, ending(50.0)));
+    let version = writer.next_content_version().expect("a version");
+    let mut following = BoundaryContent::builder();
+    following.push_effect(
+        Effect::from(FollowerLayer::new(link).with_leader_part(LeaderPart::End)),
+        RenderId::new(2),
+        0,
+    );
+    following.chunk(chunk(2, version, Rect::from_xywh(0.0, 0.0, 20.0, 20.0)));
+    writer.push(publish(follower, following.finish()));
+    let mut top = BoundaryContent::builder();
+    top.slot(leader);
+    top.slot(follower);
+    writer.push(publish(root, top.finish()));
+    owner.apply(SURFACE).expect("a follower at the range's end");
+
+    let mut writer = owner.writer();
+    writer.push(publish(leader, ending(50.0)));
+    owner.apply(SURFACE).expect("the same range");
+    assert_eq!(owner.patch_damage(), DamageRegion::Unchanged);
+
+    let mut writer = owner.writer();
+    writer.push(publish(leader, ending(120.0)));
+    owner.apply(SURFACE).expect("the range ends elsewhere");
+    let damage = rects(owner.patch_damage());
+    for place in [
+        covering(50.0, 0.0, 70.0, 20.0),
+        covering(120.0, 0.0, 140.0, 20.0),
+    ] {
+        assert!(covered(&damage, place), "{place:?} in {damage:?}");
+    }
 }

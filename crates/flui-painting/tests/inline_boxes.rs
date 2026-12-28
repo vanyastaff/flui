@@ -3,7 +3,7 @@
 
 use flui_foundation::TextDirection;
 
-use flui_foundation::geometry::{Offset, Rect};
+use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_foundation::testing::heap::HeapCounts;
 use flui_painting::parley_text::{InlineBoxSpec, ParagraphSpec};
 use flui_painting::styling::{Color, LinearGradient};
@@ -12,8 +12,8 @@ use flui_painting::testing::{
 };
 use flui_painting::typography::{
     FontWeight, InlineSpan, PlaceholderAlignment, PlaceholderDimensions, PlaceholderOrdinal,
-    PlaceholderSpan, TextAlign, TextBaseline, TextDecoration, TextOverflow, TextPosition, TextSpan,
-    TextStyle,
+    PlaceholderSpan, TextAlign, TextBaseline, TextDecoration, TextDecorationSkipInk, TextOverflow,
+    TextPosition, TextSpan, TextStyle,
 };
 use flui_painting::{
     DrawOp, GlyphFill, LongTextPainter, TextConstraints, TextContext, TextLayoutError,
@@ -48,11 +48,7 @@ fn measured() -> PlaceholderSpan {
 }
 
 const fn sized(width: f64, height: f64) -> PlaceholderDimensions {
-    PlaceholderDimensions {
-        width,
-        height,
-        baseline_offset: None,
-    }
+    PlaceholderDimensions::new(Size::new(width, height))
 }
 
 fn lay_out(
@@ -319,14 +315,11 @@ fn a_line_is_as_tall_as_the_boxes_it_shows() {
             .placeholders(&tall)
             .layout(
                 &mut cut,
-                TextConstraints {
-                    max_height: if limited_by_height {
-                        plain
-                    } else {
-                        f64::INFINITY
-                    },
-                    ..TextConstraints::of_width(0.0, 100.0)
-                },
+                TextConstraints::of_width(0.0, 100.0).with_max_height(if limited_by_height {
+                    plain
+                } else {
+                    f64::INFINITY
+                }),
             )
             .expect("lays out");
         assert_eq!(cut.placeholder_rects(), [None]);
@@ -357,10 +350,7 @@ fn every_placeholder_alignment_places_its_box_against_its_span() {
         let painter = laid_out(
             text,
             WIDE,
-            &[PlaceholderDimensions {
-                baseline_offset,
-                ..sized(10.0, HEIGHT)
-            }],
+            &[sized(10.0, HEIGHT).with_baseline_offset(baseline_offset)],
         );
         let rect = only_rect(&painter);
         // From the baseline, down.
@@ -402,10 +392,7 @@ fn a_baseline_placeholder_sits_on_the_baseline() {
         let painter = laid_out(
             root("Agx").with_child(measured()),
             WIDE,
-            &[PlaceholderDimensions {
-                baseline_offset: Some(own),
-                ..sized(20.0, height)
-            }],
+            &[sized(20.0, height).with_baseline_offset(own)],
         );
         let rect = only_rect(&painter);
         assert!(
@@ -684,10 +671,7 @@ fn a_placeholder_size_that_is_not_finite_is_refused() {
         })) => bad.baseline_offset.is_some_and(|given| same(offset, given)),
         _ => false,
     };
-    let with_baseline = |offset| PlaceholderDimensions {
-        baseline_offset: Some(offset),
-        ..sized(1.0, 1.0)
-    };
+    let with_baseline = |offset| sized(1.0, 1.0).with_baseline_offset(offset);
     for bad in [
         sized(f64::NAN, 1.0),
         sized(1.0, f64::INFINITY),
@@ -968,10 +952,7 @@ fn a_layout_asked_again_with_other_boxes_is_laid_out_again() {
     assert!(near(painter.width(), width + 30.0));
     assert!(painter.height() > height + 70.0);
     // A box that only its baseline moves.
-    let lower = PlaceholderDimensions {
-        baseline_offset: Some(45.0),
-        ..sized(50.0, 90.0)
-    };
+    let lower = sized(50.0, 90.0).with_baseline_offset(45.0);
     lay_out(&mut painter, &mut context, WIDE, &[lower]).expect("lays out");
     assert!(near(only_rect(&painter).top() + 45.0, baseline(&painter)));
 }
@@ -1170,10 +1151,7 @@ fn a_box_below_the_baseline_leaves_the_ideographic_baseline_at_the_foot_of_the_t
     let foot = |painter: &TextPainter| {
         painter.compute_distance_to_actual_baseline(TextBaseline::Ideographic) - baseline(painter)
     };
-    let hanging = |under: f64| PlaceholderDimensions {
-        baseline_offset: Some(5.0),
-        ..sized(10.0, 5.0 + under)
-    };
+    let hanging = |under: f64| sized(10.0, 5.0 + under).with_baseline_offset(5.0);
     let words = " and words that go on past the line";
     // The span with the lowest text on the line is another than the root.
     let plain = || styled("ag", 12.0).with_child(styled("ag", 24.0));
@@ -1263,6 +1241,50 @@ fn a_cut_line_is_as_tall_as_the_span_a_box_stands_alone_in() {
             cut.height(),
             whole.height()
         );
+    }
+}
+
+/// How far a span reaches is read from its font and not from a box in it: a box an ellipsis hides
+/// leaves the line as tall as the box it shows of the same span makes it, and that box where it
+/// stands. A box 100 000 px tall does so however it is aligned. One that hangs from the top of its
+/// text does at any height; one aligned otherwise puts the baseline Parley sets the line on as far
+/// down as it is tall, where `f32` is no finer than 1/16 px at a million.
+#[test]
+fn a_hidden_box_leaves_the_reach_of_its_span_to_its_font() {
+    let measure = |alignment, hidden: f64| {
+        let large = TextStyle::new().with_font_size(40.0);
+        let boxes = TextSpan::with_children(vec![
+            InlineSpan::from(PlaceholderSpan::measured(alignment)),
+            InlineSpan::from(measured()),
+        ])
+        .with_style(large);
+        let mut cut = painter(styled("a ", 12.0).with_child(boxes))
+            .with_max_lines(Some(1))
+            .with_overflow(TextOverflow::StartEllipsis);
+        let sizes = [sized(100.0, hidden), sized(6.0, 6.0)];
+        lay_out(&mut cut, &mut context(), 80.0, &sizes).expect("lays out");
+        let &[None, Some(shown)] = cut.placeholder_rects() else {
+            panic!("premise: the first box is hidden");
+        };
+        [cut.height(), baseline(&cut), shown.top(), shown.bottom()]
+    };
+    let any_height = &[1e5, 1e6, 1e7, 1e8][..];
+    for (alignment, heights) in [
+        (PlaceholderAlignment::Top, any_height),
+        (PlaceholderAlignment::Baseline, &[1e5]),
+        (PlaceholderAlignment::AboveBaseline, &[1e5]),
+        (PlaceholderAlignment::BelowBaseline, &[1e5]),
+        (PlaceholderAlignment::Middle, &[1e5]),
+        (PlaceholderAlignment::Bottom, &[1e5]),
+    ] {
+        let low = measure(alignment, 6.0);
+        for &tall in heights {
+            let cut = measure(alignment, tall);
+            assert!(
+                cut.iter().zip(low).all(|(&cut, low)| near(cut, low)),
+                "{alignment:?}, {tall} tall: {cut:?} and {low:?}"
+            );
+        }
     }
 }
 
@@ -1360,48 +1382,21 @@ fn spec<'a>(
     boxes: &'a [InlineBoxSpec],
     width: f32,
 ) -> ParagraphSpec<'a> {
-    ParagraphSpec {
-        spans,
-        inline_boxes: boxes,
-        default_style: None,
-        font_size: 16.0,
-        font_weight_adjustment: 0,
-        max_width: Some(width),
-        min_width: 0.0,
-        text_align: TextAlign::Start,
-        line_height: None,
-        direction: TextDirection::Ltr,
-        max_lines: None,
-        wrap: true,
-        overflow: TextOverflow::Visible,
-        max_height: None,
-    }
-}
-
-/// A box of `width` by `height` at byte `offset`, its bottom on the baseline.
-const fn at_byte(offset: usize, width: f32, height: f32) -> InlineBoxSpec {
-    InlineBoxSpec {
-        offset,
-        width,
-        height,
-        baseline_offset: None,
-        alignment: PlaceholderAlignment::Baseline,
-    }
+    ParagraphSpec::new(spans, 16.0, TextDirection::Ltr)
+        .inline_boxes(boxes)
+        .max_width(width)
 }
 
 /// A paragraph built by hand is refused where one of its boxes is none a line can hold.
 #[test]
 fn a_paragraph_spec_with_a_box_no_line_can_hold_is_refused() {
     let spans = [("a\u{FFFC}".to_owned(), None)];
-    let lower = InlineBoxSpec {
-        baseline_offset: Some(-1.0),
-        ..at_byte(1, 1.0, 1.0)
-    };
+    let lower = InlineBoxSpec::new(1, 1.0, 1.0).baseline_offset(-1.0);
     for bad in [
-        at_byte(1, f32::NAN, 1.0),
-        at_byte(1, 1.0, -1.0),
+        InlineBoxSpec::new(1, f32::NAN, 1.0),
+        InlineBoxSpec::new(1, 1.0, -1.0),
         lower,
-        at_byte(0, 1.0, 1.0),
+        InlineBoxSpec::new(0, 1.0, 1.0),
     ] {
         let boxes = [bad];
         let shaped = context().shape(&spec(&spans, &boxes, 100.0));
@@ -1451,13 +1446,11 @@ fn a_geometry_past_f32_is_refused() {
                 .with_font_size(16.0),
         ),
     )];
-    let cut = ParagraphSpec {
-        default_style: Some(&style),
-        font_size: 1e38,
-        max_lines: Some(1),
-        overflow: TextOverflow::Ellipsis,
-        ..spec(&spans, &[], 10.0)
-    };
+    let cut = ParagraphSpec::new(&spans, 1e38, TextDirection::Ltr)
+        .default_style(&style)
+        .max_width(10.0)
+        .max_lines(1)
+        .overflow(TextOverflow::Ellipsis);
     let shaped = context.shape(&cut);
     assert!(
         matches!(shaped, Err(TextLayoutError::NonFiniteGeometry)),
@@ -1609,7 +1602,7 @@ fn paragraph(
     let boxes = joined
         .match_indices('\u{FFFC}')
         .zip(sizes)
-        .map(|((offset, _), &(width, height))| at_byte(offset, width, height))
+        .map(|((offset, _), &(width, height))| InlineBoxSpec::new(offset, width, height))
         .collect();
     (spans, boxes)
 }
@@ -1691,16 +1684,14 @@ fn a_cut_line_is_as_tall_as_what_it_shows() {
     let mut context = context();
     let mut height = |pieces: &[(&str, TextStyle)], sizes: &[(f32, f32)], cut: bool| {
         let (spans, boxes) = paragraph(pieces, sizes);
-        let spec = ParagraphSpec {
-            max_lines: cut.then_some(1),
-            overflow: if cut {
+        let spec = spec(&spans, &boxes, 80.0)
+            .max_lines(cut.then_some(1))
+            .overflow(if cut {
                 TextOverflow::Ellipsis
             } else {
                 TextOverflow::Visible
-            },
-            wrap: cut,
-            ..spec(&spans, &boxes, 80.0)
-        };
+            })
+            .wrap(cut);
         context.shape(&spec).expect("lays out").metrics().height
     };
     for (name, pieces, sizes, shown, shown_sizes) in rows {
@@ -1736,12 +1727,10 @@ fn a_cut_line_stands_on_the_box_of_the_first_text() {
     ];
     for (name, pieces) in rows {
         let (spans, _) = paragraph(&pieces, &[]);
-        let cut = ParagraphSpec {
-            font_size: 30.0,
-            max_lines: Some(2),
-            overflow: TextOverflow::Ellipsis,
-            ..spec(&spans, &[], 38.0)
-        };
+        let cut = ParagraphSpec::new(&spans, 30.0, TextDirection::Ltr)
+            .max_width(38.0)
+            .max_lines(2)
+            .overflow(TextOverflow::Ellipsis);
         let height = context().shape(&cut).expect("lays out").metrics().height;
         assert!(near(height, 12.0 + 14.4), "{name}: {height}");
     }
@@ -1752,11 +1741,9 @@ fn a_cut_line_stands_on_the_box_of_the_first_text() {
 #[test]
 fn a_cut_text_keeps_a_line_that_is_lower_once_it_is_the_last() {
     let (spans, boxes) = paragraph(&[("aa\nbbbb□\ncc", size(16.0))], &[(60.0, 100.0)]);
-    let cut = ParagraphSpec {
-        overflow: TextOverflow::Ellipsis,
-        max_height: Some(40.0),
-        ..spec(&spans, &boxes, 100.0)
-    };
+    let cut = spec(&spans, &boxes, 100.0)
+        .overflow(TextOverflow::Ellipsis)
+        .max_height(40.0);
     let height = context().shape(&cut).expect("lays out").metrics().height;
     assert!(near(height, 38.4), "two lines: {height}");
 }
@@ -1787,11 +1774,9 @@ fn a_first_line_cut_at_a_hard_break_leaves_its_own_hidden_text_out() {
         ("\nshort", size(16.0)),
     ];
     let (spans, boxes) = paragraph(&pieces, &[(5.0, 5.0)]);
-    let cut = ParagraphSpec {
-        wrap: false,
-        overflow: TextOverflow::Ellipsis,
-        ..spec(&spans, &boxes, 100.0)
-    };
+    let cut = spec(&spans, &boxes, 100.0)
+        .wrap(false)
+        .overflow(TextOverflow::Ellipsis);
     let metrics = context().shape(&cut).expect("lays out").metrics();
     let under = metrics.ideographic_baseline - metrics.alphabetic_baseline;
     assert!(under < 8.0, "{under} under the baseline");
@@ -1805,12 +1790,11 @@ fn a_cut_right_to_left_line_is_as_tall_as_the_boxes_it_shows() {
     let mut sizes = vec![(10.0, 10.0); 20];
     sizes[0] = (10.0, 100.0);
     let (spans, boxes) = paragraph(&pieces, &sizes);
-    let cut = ParagraphSpec {
-        direction: TextDirection::Rtl,
-        max_lines: Some(1),
-        overflow: TextOverflow::Ellipsis,
-        ..spec(&spans, &boxes, 80.0)
-    };
+    let cut = ParagraphSpec::new(&spans, 16.0, TextDirection::Rtl)
+        .inline_boxes(&boxes)
+        .max_width(80.0)
+        .max_lines(1)
+        .overflow(TextOverflow::Ellipsis);
     let height = context().shape(&cut).expect("lays out").metrics().height;
     assert!(height > 100.0, "{height}");
 }
@@ -1887,45 +1871,27 @@ fn a_size_the_laid_out_lines_answer_is_not_cached() {
 #[test]
 fn a_box_of_a_new_size_each_time_keeps_nothing() {
     let spans = [(format!("{PROSE}\u{FFFC}"), None)];
-    let first = at_byte(PROSE.len(), 20.0, 10.0);
+    let first = InlineBoxSpec::new(PROSE.len(), 20.0, 10.0);
     let others = [
         (
             "widths",
             [
-                InlineBoxSpec {
-                    width: 30.0,
-                    ..first
-                },
-                InlineBoxSpec {
-                    width: 40.0,
-                    ..first
-                },
+                InlineBoxSpec::new(first.offset, 30.0, first.height),
+                InlineBoxSpec::new(first.offset, 40.0, first.height),
             ],
         ),
         (
             "heights",
             [
-                InlineBoxSpec {
-                    height: 30.0,
-                    ..first
-                },
-                InlineBoxSpec {
-                    height: 40.0,
-                    ..first
-                },
+                InlineBoxSpec::new(first.offset, first.width, 30.0),
+                InlineBoxSpec::new(first.offset, first.width, 40.0),
             ],
         ),
         (
             "alignments",
             [
-                InlineBoxSpec {
-                    alignment: PlaceholderAlignment::Top,
-                    ..first
-                },
-                InlineBoxSpec {
-                    alignment: PlaceholderAlignment::Middle,
-                    ..first
-                },
+                first.alignment(PlaceholderAlignment::Top),
+                first.alignment(PlaceholderAlignment::Middle),
             ],
         ),
     ];
@@ -1999,7 +1965,7 @@ fn words_cut_apart_stay_counted_when_a_box_changes_its_size() {
     let [whole, cut] = [1000.0, 40.0].map(|first| {
         let mut context = context();
         let mut kept_after = |width: f32, boxed: f32| {
-            let boxes = [at_byte(30, boxed, 10.0)];
+            let boxes = [InlineBoxSpec::new(30, boxed, 10.0)];
             // A layout is kept from its second shaping on.
             for _ in 0..2 {
                 drop(
@@ -2042,7 +2008,7 @@ fn a_cut_text_of_two_alike_spans_is_counted_as_one_span_is() {
 fn an_underline_runs_through_a_written_character_beside_boxes() {
     let underlined = TextStyle::new()
         .with_font_size(SIZE)
-        .with_decoration(TextDecoration::UNDERLINE);
+        .with_decoration(TextDecoration::UNDERLINE.with_skip_ink(TextDecorationSkipInk::None));
     let text = TextSpan::styled("aa", underlined)
         .with_child(measured())
         .with_child(TextSpan::new("bb\u{FFFC}cc"))

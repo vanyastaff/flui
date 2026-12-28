@@ -66,12 +66,9 @@ pub(super) fn constraints_to_scroll_window(c: &SliverConstraints) -> ScrollWindo
     let cache_before = (-c.cache_origin).max(0.0);
     let cache_after =
         (c.remaining_cache_extent + c.cache_origin - c.remaining_paint_extent).max(0.0);
-    ScrollWindow {
-        offset: c.scroll_offset,
-        main_extent: c.remaining_paint_extent,
-        cache_before,
-        cache_after,
-    }
+    ScrollWindow::new(c.scroll_offset, c.remaining_paint_extent)
+        .with_cache_before(cache_before)
+        .with_cache_after(cache_after)
 }
 
 /// Truncates a band whose end came from an unbounded main axis.
@@ -325,12 +322,7 @@ fn takes_room(v: &Virtualizer, index: usize) -> bool {
 /// A window of no extent at `offset`, for asking the index which item covers
 /// a point.
 pub(super) fn point(offset: f64) -> ScrollWindow {
-    ScrollWindow {
-        offset,
-        main_extent: 0.0,
-        cache_before: 0.0,
-        cache_after: 0.0,
-    }
+    ScrollWindow::new(offset, 0.0)
 }
 
 /// The first item at or after `index` and before `last` that takes room, or

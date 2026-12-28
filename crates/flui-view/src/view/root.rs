@@ -199,18 +199,11 @@ impl ElementBase for RootRenderElement {
     fn unmount(&mut self, _element_owner: &mut crate::ElementOwner<'_>) {
         // Detach from PipelineOwner's RenderTree
         if let (Some(pipeline_owner), Some(render_id)) = (&self.pipeline_owner, self.render_id) {
-            // `remove` cascades by default, bringing the whole RenderTree
-            // subtree down with the root element. The non-cascading
-            // variant (`remove_shallow`) would orphan descendants in the
-            // slab instead.
-
-            pipeline_owner.with_mut(|owner| {
-                owner.set_root_id(None);
-                // Dispose protocol: the owner evicts the subtree's dirty
-                // entries before freeing the slots (a Drop impl cannot —
-                // it has no &mut PipelineOwner).
-                owner.remove_render_object(render_id);
-            });
+            // The removal cascades: the whole render tree comes down with the root element.
+            // It goes through the cell, so what it takes out waits to be freed with neither
+            // tree borrowed (ADR-0541 §2).
+            pipeline_owner.with_mut(|owner| owner.set_root_id(None));
+            let _removed = pipeline_owner.remove_render_object(render_id);
         }
         self.render_id = None;
 

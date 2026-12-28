@@ -63,8 +63,8 @@ use std::collections::VecDeque;
 use std::num::NonZeroU64;
 use std::rc::{Rc, Weak};
 
-use flui_foundation::AtomicIdMint;
 use flui_foundation::geometry::Bounds;
+use flui_foundation::{AtomicIdMint, IdMint};
 use flui_platform::ImeEvent;
 use flui_platform::PlatformTextInput;
 use flui_platform::text::store::{
@@ -340,26 +340,15 @@ impl TextStoreObserver for PushStatusObserver {
     }
 }
 
-/// Retire the independent client owners separately, in the client's field
+/// Retire an unadmitted client's owners separately, in the client's field
 /// order (store, then session callback), under the retirement of `calls`.
-/// With `gate`, a failure their destruction parks there (a store dropped
-/// while it settles a grant) is taken too.
-fn retire_client_owners(
-    client: TextInputClient,
-    calls: &mut OwnerCalls,
-    gate: Option<&CommitGate>,
-) {
+fn retire_client_owners(client: TextInputClient, calls: &mut OwnerCalls) {
     let TextInputClient {
         store,
         on_session_start,
     } = client;
-    if let Some(gate) = gate {
-        calls.retire_parking(gate, store);
-        calls.retire_parking(gate, on_session_start);
-    } else {
-        calls.retire(store);
-        calls.retire(on_session_start);
-    }
+    calls.retire(store);
+    calls.retire(on_session_start);
 }
 
 /// Retire a client a closed owner rejected, one owner at a time (store, then
@@ -431,10 +420,15 @@ fn close_retire<T>(gate: &CommitGate, failure: &mut ClosePanic, value: T) {
     close_host_call(gate, failure, || drop(value));
 }
 
-fn retire_stores(stores: Vec<Rc<dyn TextStore>>, calls: &mut OwnerCalls, gate: &CommitGate) {
-    for store in stores {
-        calls.retire_parking(gate, store);
-    }
+/// A composition the host is still to end.
+#[derive(Clone)]
+struct PutOff {
+    /// Tells this request from a later one of the same store.
+    ticket: u64,
+    store: Weak<dyn TextStore>,
+    /// The store the host serves the platform in its place ([`TextStoreHost::commits_through`]). It may stand in for
+    /// `store` only while the host serves it or owes it: what is written past it goes uncounted.
+    through: Weak<dyn TextStore>,
 }
 
 struct OwnerState {
@@ -442,19 +436,31 @@ struct OwnerState {
     active: Option<AttachedClient>,
     /// Successful admissions supersede older in-progress attaches; reservations do not.
     last_admitted: Option<ClientToken>,
-    /// Stores replaced or detached while the frame transaction was open.
-    /// A grant they queued then was the platform's answer to them, so it
-    /// runs at the anchor that closes this frame, not whenever the field is
-    /// next focused.
+    /// Stores replaced or detached while the frame transaction was open, or
+    /// retained while the owner is withdrawn until `close_with_mode`.
+    /// A grant they queued during a frame was the platform's answer to them,
+    /// so it runs at the anchor that closes this frame, not whenever the field
+    /// is next focused.
     retired: Vec<Rc<dyn TextStore>>,
+    /// Session-start callbacks retained while the owner is withdrawn so their
+    /// user captures drop only under `close_with_mode` or `Drop`.
+    retired_callbacks: Vec<Rc<dyn Fn()>>,
     /// Stores the owner owes a run: grants waited in them once a composition's end was asked for in them, or once
     /// the host stopped serving them, and one may be the commit. They wait behind the shut gate, or behind a
     /// grant that was running on the store. Oldest first. The anchor runs them; a close runs them too, since no
-    /// anchor follows it, while it cancels every other store's queued grants.
+    /// anchor follows it, and one the host still owes a commit, while it cancels every other store's queued grants.
     completing: Vec<Rc<dyn TextStore>>,
+    /// Compositions the host has not ended yet: it answered [`CompositionEnd::Deferred`], and does so once the
+    /// platform's call in progress returns. A window closed inside that call takes no lock by then, so the close
+    /// commits them in place. An anchor that finds the store composing nothing forgets it, and so does a later
+    /// completion that ends there; a composition begun before either passes for the one put off.
+    put_off: Vec<PutOff>,
+    /// The ticket of the last composition put off.
+    last_put_off: u64,
     /// Pull host operations not yet applied, oldest first.
     host_ops: VecDeque<HostOp>,
-    /// Whether the last focus the host applied named a store.
+    /// Whether the host may still hold a focused store: set before focusing
+    /// one and cleared only once `focus_store(None)` returns without unwinding.
     host_focused: bool,
     /// Whether a push platform's `set_ime_allowed(true)` completed since the
     /// platform was last disabled. An attach enables the platform while it
@@ -462,9 +468,48 @@ struct OwnerState {
     /// replacing or not; the call is idempotent. A pull host has no enable:
     /// every attach queues its focus, so a failed one is already retried.
     platform_enabled: bool,
+    /// Whether the push platform may still have IME enabled: set before
+    /// `set_ime_allowed(true)` and cleared only once `set_ime_allowed(false)`
+    /// returns without unwinding on the same enable epoch, so close and `Drop`
+    /// retry disabling if a detach's `set_ime_allowed(false)` unwound.
+    platform_may_be_enabled: bool,
+    /// Mints monotonic epochs for push-platform enable/disable transitions.
+    enable_epochs: IdMint<NonZeroU64>,
+    /// Current push-platform enable/disable epoch, so an older
+    /// `set_ime_allowed` returning after a reentrant change cannot overwrite
+    /// `platform_enabled` or `platform_may_be_enabled`.
+    platform_enable_epoch: Option<NonZeroU64>,
+}
+
+impl PutOff {
+    /// What to commit the composition of `store` through.
+    fn through(&self, store: &Rc<dyn TextStore>) -> Rc<dyn TextStore> {
+        self.through.upgrade().unwrap_or_else(|| Rc::clone(store))
+    }
 }
 
 impl OwnerState {
+    /// The host puts the end of the composition in `store` off, which a caller who cannot wait commits through
+    /// `through`.
+    fn put_off(&mut self, store: &Rc<dyn TextStore>, through: &Rc<dyn TextStore>) {
+        self.last_put_off += 1;
+        let owed = PutOff {
+            ticket: self.last_put_off,
+            store: Rc::downgrade(store),
+            through: Rc::downgrade(through),
+        };
+        self.ended(store);
+        self.put_off.push(owed);
+    }
+
+    /// The host ended the composition in `store`, or left it to be committed in place.
+    fn ended(&mut self, store: &Rc<dyn TextStore>) {
+        self.put_off.retain(|known| {
+            known.store.strong_count() > 0
+                && !std::ptr::addr_eq(known.store.as_ptr(), Rc::as_ptr(store))
+        });
+    }
+
     /// `client` stops being the active one; keep its store for the anchor
     /// if it may still hold grants queued behind the frame.
     fn retire(&mut self, client: &AttachedClient, transaction_open: bool) {
@@ -529,10 +574,16 @@ impl TextInputOwner {
                 active: None,
                 last_admitted: None,
                 retired: Vec::new(),
+                retired_callbacks: Vec::new(),
                 completing: Vec::new(),
+                put_off: Vec::new(),
+                last_put_off: 0,
                 host_ops: VecDeque::new(),
                 host_focused: false,
                 platform_enabled: false,
+                platform_may_be_enabled: false,
+                enable_epochs: IdMint::new(),
+                platform_enable_epoch: None,
             }),
         })
     }
@@ -574,8 +625,12 @@ impl TextInputOwner {
         }
     }
 
+    fn lifecycle(&self) -> OwnerLifecycle {
+        self.state.borrow().lifecycle
+    }
+
     fn ensure_open(&self) -> Result<(), TextInputError> {
-        if self.state.borrow().lifecycle == OwnerLifecycle::Open {
+        if self.lifecycle() == OwnerLifecycle::Open {
             Ok(())
         } else {
             Err(TextInputError::Closed)
@@ -609,7 +664,7 @@ impl TextInputOwner {
         // cannot destroy the backend during its unwind.
         if let Err(error) = self.ensure_supported() {
             let mut calls = OwnerCalls::new();
-            retire_client_owners(client, &mut calls, None);
+            retire_client_owners(client, &mut calls);
             calls.resume();
             return Err(error);
         }
@@ -701,11 +756,22 @@ impl TextInputOwner {
         let focus = self.is_pull().then(|| Rc::clone(&client.store));
         let pushed = platform.as_ref().map(|_| Rc::clone(&client.store));
         let transaction_open = self.is_transaction_open();
-        let (enable_platform, replaced) = {
+        let (enable_platform, enable_epoch, replaced) = {
             let mut state = self.state.borrow_mut();
             let replaced = state.active.replace(AttachedClient { token, client });
             state.last_admitted = Some(token);
             let enable_platform = platform.is_some() && !state.platform_enabled;
+            let enable_epoch = if enable_platform {
+                let epoch = state
+                    .enable_epochs
+                    .next()
+                    .expect("BUG: fewer than 2^64 - 1 text-input enable transitions");
+                state.platform_enable_epoch = Some(epoch);
+                state.platform_may_be_enabled = true;
+                Some(epoch)
+            } else {
+                None
+            };
             if let Some(replaced) = &replaced {
                 state.retire(replaced, transaction_open);
                 if focus.is_some() {
@@ -721,18 +787,23 @@ impl TextInputOwner {
                     state.host_ops.push_back(HostOp::Left(left));
                 }
             }
-            (enable_platform, replaced)
+            (enable_platform, enable_epoch, replaced)
         };
 
         if enable_platform
             && let Some(platform) = &platform
             && calls.run(|| platform.set_ime_allowed(true)).is_some()
         {
-            // Enabled, unless the platform's call detached the last client
-            // (which disabled it) or closed the owner.
+            // Enabled only if no newer enable attempt, detach, or close
+            // superseded this call while it ran.
             let mut state = self.state.borrow_mut();
-            state.platform_enabled =
-                state.lifecycle == OwnerLifecycle::Open && state.active.is_some();
+            if state.lifecycle == OwnerLifecycle::Open
+                && state.active.is_some()
+                && enable_epoch.is_some()
+                && state.platform_enable_epoch == enable_epoch
+            {
+                state.platform_enabled = true;
+            }
         }
         // A push platform reads no store, so it is told the incoming field's
         // status here and hears of each change through the store's observer,
@@ -752,7 +823,7 @@ impl TextInputOwner {
             }
             // The platform's call may have detached the client, leaving this
             // clone the store's last owner.
-            calls.retire_parking(&self.gate, store);
+            self.retire_store(store, &mut calls);
         }
         // Callback captures and custom stores may reenter through this owner.
         // Both owner state and platform enablement are committed first, and
@@ -764,7 +835,7 @@ impl TextInputOwner {
             release_platform(platform, &mut calls);
         }
         if let Some(replaced) = replaced {
-            retire_client_owners(replaced.client, &mut calls, Some(&self.gate));
+            self.retire_client(replaced.client, &mut calls);
         }
         // The host hears of the focus after the retirement, in the order the
         // owner's state changed. A failure already parked for this owner's
@@ -791,7 +862,7 @@ impl TextInputOwner {
         client: TextInputClient,
         mut calls: OwnerCalls,
     ) -> Result<ClientToken, TextInputError> {
-        retire_client_owners(client, &mut calls, Some(&self.gate));
+        self.retire_client(client, &mut calls);
         self.apply_host_ops(&mut calls, HostTurn::Behind);
         if self.ensure_open().is_ok() {
             if let Some(payload) = calls.into_failure() {
@@ -814,32 +885,51 @@ impl TextInputOwner {
         let pull = self.is_pull();
 
         let transaction_open = self.is_transaction_open();
-        let detached = {
+        let (detached, disable_epoch) = {
             let mut state = self.state.borrow_mut();
             let active = state.active.take_if(|client| client.token == token);
+            let mut disable_epoch = None;
             if let Some(active) = &active {
                 state.retire(active, transaction_open);
                 state.platform_enabled = false;
+                if platform.is_some() {
+                    let epoch = state
+                        .enable_epochs
+                        .next()
+                        .expect("BUG: fewer than 2^64 - 1 text-input enable transitions");
+                    state.platform_enable_epoch = Some(epoch);
+                    disable_epoch = Some(epoch);
+                }
                 if pull {
                     let left = Rc::clone(&active.client.store);
                     state.host_ops.push_back(HostOp::Focus(None));
                     state.host_ops.push_back(HostOp::Left(left));
                 }
             }
-            active
+            (active, disable_epoch)
         };
 
         if let Some(detached) = detached {
             let mut calls = OwnerCalls::new();
-            calls.run(|| {
-                if let Some(platform) = &platform {
-                    platform.set_ime_allowed(false);
+            let disabled = calls
+                .run(|| {
+                    if let Some(platform) = &platform {
+                        platform.set_ime_allowed(false);
+                    }
+                })
+                .is_some();
+            if disabled && let Some(disable_epoch) = disable_epoch {
+                let mut state = self.state.borrow_mut();
+                if state.lifecycle != OwnerLifecycle::Closed
+                    && state.platform_enable_epoch == Some(disable_epoch)
+                {
+                    state.platform_may_be_enabled = false;
                 }
-            });
+            }
             if let Some(platform) = platform {
                 release_platform(platform, &mut calls);
             }
-            retire_client_owners(detached.client, &mut calls, Some(&self.gate));
+            self.retire_client(detached.client, &mut calls);
             // A failure already parked stays for this owner's next turn, as
             // one the retirement did not park does.
             self.apply_host_ops(&mut calls, HostTurn::Behind);
@@ -930,7 +1020,7 @@ impl TextInputOwner {
                 self.tell_field_status(token, &store, &platform, &mut calls);
                 release_platform(platform, &mut calls);
             }
-            calls.retire_parking(&self.gate, store);
+            self.retire_store(store, &mut calls);
             calls.resume();
         });
     }
@@ -1042,7 +1132,7 @@ impl TextInputOwner {
         // store, gate open or not: the store is then owed its anchor, or the close, whichever comes
         // first.
         self.end_composition(&store, calls);
-        calls.retire_parking(&self.gate, store);
+        self.retire_store(store, calls);
     }
 
     /// End the composition of `store` in place, and owe the store a run of what waits in it then: the
@@ -1074,7 +1164,17 @@ impl TextInputOwner {
         }
         calls.run_parking(&self.gate, || {
             if is_open {
-                let _deferred = complete_through(host, &store);
+                if let Some(through) = complete_through(host, &store) {
+                    if self.ensure_open().is_ok() {
+                        self.state.borrow_mut().put_off(&store, &through);
+                    } else {
+                        // Closed or withdrawn from inside the host's call: it is asked for nothing more, and a
+                        // close has taken what was put off before.
+                        commit_in_place(&*through);
+                    }
+                } else {
+                    self.state.borrow_mut().ended(&store);
+                }
             } else {
                 // What ran ahead closed this owner or withdrew it, and a host is asked for nothing more then.
                 commit_in_place(&*store);
@@ -1082,8 +1182,60 @@ impl TextInputOwner {
         });
         self.owe_what_waits(&store, calls);
         // A host call that detached the client left this clone the store's last owner.
-        calls.retire_parking(&self.gate, store);
+        self.retire_store(store, calls);
         None
+    }
+
+    /// Retire `store` through `calls`, unless the owner was withdrawn meanwhile:
+    /// a withdrawn owner holds stores in `state.retired` so `close_with_mode`
+    /// retires them under close-mode containment.
+    fn retire_store(&self, store: Rc<dyn TextStore>, calls: &mut OwnerCalls) {
+        {
+            let mut state = self.state.borrow_mut();
+            if state.lifecycle == OwnerLifecycle::Withdrawn {
+                let is_active = state
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| Rc::ptr_eq(&active.client.store, &store));
+                if !is_active {
+                    push_unique(&mut state.retired, store);
+                }
+                return;
+            }
+        }
+        calls.retire_parking(&self.gate, store);
+    }
+
+    /// Retire `client`'s independent owners (store, then session callback),
+    /// holding non-active owners while withdrawn until `close_with_mode`.
+    fn retire_client(&self, client: TextInputClient, calls: &mut OwnerCalls) {
+        let TextInputClient {
+            store,
+            on_session_start,
+        } = client;
+        self.retire_store(store, calls);
+        if let Some(callback) = on_session_start {
+            {
+                let mut state = self.state.borrow_mut();
+                if state.lifecycle == OwnerLifecycle::Withdrawn {
+                    let is_active = state
+                        .active
+                        .as_ref()
+                        .and_then(|active| active.client.on_session_start.as_ref())
+                        .is_some_and(|active| Rc::ptr_eq(active, &callback));
+                    if !is_active
+                        && !state
+                            .retired_callbacks
+                            .iter()
+                            .any(|queued| Rc::ptr_eq(queued, &callback))
+                    {
+                        state.retired_callbacks.push(callback);
+                    }
+                    return;
+                }
+            }
+            calls.retire_parking(&self.gate, callback);
+        }
     }
 
     fn run_ahead(&self, store: &dyn TextStore, calls: &mut OwnerCalls) {
@@ -1107,8 +1259,9 @@ impl TextInputOwner {
         let mut state = self.state.borrow_mut();
         if state.lifecycle == OwnerLifecycle::Closed {
             // The store's own code closed this owner meanwhile, and the close opened the gate before the commit
-            // was recorded: it runs now.
+            // was recorded: it runs now, inside `self.serving` so `ensure_serving` admits the store's locks.
             drop(state);
+            let _serving = Counted::enter(&self.serving);
             self.run_ahead(&**store, calls);
         } else {
             push_unique(&mut state.completing, Rc::clone(store));
@@ -1145,8 +1298,8 @@ impl TextInputOwner {
                 let Some(op) = state.host_ops.pop_front() else {
                     return;
                 };
-                if let HostOp::Focus(store) = &op {
-                    state.host_focused = store.is_some();
+                if let HostOp::Focus(Some(_)) = &op {
+                    state.host_focused = true;
                 }
                 (op, host)
             };
@@ -1157,11 +1310,20 @@ impl TextInputOwner {
                 }
                 match op {
                     HostOp::Focus(store) => {
-                        calls.run_parking(&self.gate, || host.focus_store(store));
+                        let unfocusing = store.is_none();
+                        let completed = calls
+                            .run_parking(&self.gate, || host.focus_store(store))
+                            .is_some();
+                        if unfocusing && completed {
+                            let mut state = self.state.borrow_mut();
+                            if state.lifecycle != OwnerLifecycle::Closed {
+                                state.host_focused = false;
+                            }
+                        }
                     }
                     HostOp::Left(store) => {
                         self.owe_what_waits(&store, calls);
-                        calls.retire_parking(&self.gate, store);
+                        self.retire_store(store, calls);
                     }
                     HostOp::Complete(store) => {
                         if let Some(store) = self.end_composition_through(&*host, store, calls) {
@@ -1171,7 +1333,7 @@ impl TextInputOwner {
                     }
                     HostOp::ShowKeyboard(store) => {
                         calls.run_parking(&self.gate, || host.show_keyboard(&store));
-                        calls.retire_parking(&self.gate, store);
+                        self.retire_store(store, calls);
                     }
                 }
             }
@@ -1209,6 +1371,10 @@ impl TextInputOwner {
     }
 
     fn dispatch_entered(&self, event: &ImeEvent) {
+        if self.lifecycle() == OwnerLifecycle::Withdrawn {
+            // Parked failures stay in the gate for `close_with_mode`.
+            return;
+        }
         let mut calls = OwnerCalls::new();
         // A failure parked by a grant before this dispatch (one the platform
         // requested directly) is this turn's to report, on every path, and it
@@ -1233,7 +1399,7 @@ impl TextInputOwner {
             }
             // A grant or callback that detached the client left this clone its
             // last owner, and its destruction may settle a grant of its own.
-            retire_client_owners(client, &mut calls, Some(&self.gate));
+            self.retire_client(client, &mut calls);
         }
         calls.resume();
     }
@@ -1289,9 +1455,10 @@ impl TextInputOwner {
     }
 
     fn run_deferred_grants_entered(&self) -> usize {
-        if self.is_transaction_open() {
-            // Nothing could run, and the retired stores wait for the anchor
-            // that closes this transaction.
+        if self.is_transaction_open() || self.lifecycle() == OwnerLifecycle::Withdrawn {
+            // Nothing could run: retired stores and parked failures wait for
+            // the anchor that closes this transaction, or for `close_with_mode`
+            // once the owner has been withdrawn.
             return 0;
         }
         // An owner failure parked since the last turn came before anything
@@ -1300,8 +1467,34 @@ impl TextInputOwner {
         calls.take_parked(&self.gate);
         self.apply_host_ops(&mut calls, HostTurn::Own);
         let ran = self.run_store_grants(&mut calls);
+        self.forget_what_ended(&mut calls);
         calls.resume();
         ran
+    }
+
+    /// Forget the compositions the host had put off and has ended since. A store that cannot say, as one inside a
+    /// grant, is asked again at the next anchor.
+    fn forget_what_ended(&self, calls: &mut OwnerCalls) {
+        if self.ensure_open().is_err() {
+            return;
+        }
+        let put_off = self.state.borrow().put_off.clone();
+        for owed in put_off {
+            if self.ensure_open().is_err() {
+                break;
+            }
+            let Some(store) = owed.store.upgrade() else {
+                continue;
+            };
+            let composes = calls.run_parking(&self.gate, || {
+                store.read_now(|session| session.composition().is_some())
+            });
+            if let Some(Ok(false)) = composes {
+                let mut state = self.state.borrow_mut();
+                state.put_off.retain(|known| known.ticket != owed.ticket);
+            }
+            self.retire_store(store, calls);
+        }
     }
 
     /// The store half of [`Self::run_deferred_grants`], inside its `calls`.
@@ -1331,7 +1524,7 @@ impl TextInputOwner {
             run_through_failures(&*stores[index], |run| {
                 let count = calls.run_parking(&self.gate, run);
                 ran += count.unwrap_or(0);
-                count.is_some()
+                count.is_some() || self.is_transaction_open() || self.ensure_open().is_err()
             });
             if self.is_transaction_open() || self.ensure_open().is_err() {
                 // A store may have a tail behind a newly shut gate, and later
@@ -1340,25 +1533,64 @@ impl TextInputOwner {
                 break;
             }
         }
+        match self.lifecycle() {
+            OwnerLifecycle::Withdrawn => {
+                // A grant withdrew the owner mid-loop: keep every store for
+                // `close_with_mode` without querying `pending_grants` or
+                // dropping user-owned stores early.
+                self.retain_pending_stores(&mut stores, 0);
+                return ran;
+            }
+            OwnerLifecycle::Closed => {
+                for store in stores {
+                    self.retire_store(store, calls);
+                }
+                return ran;
+            }
+            OwnerLifecycle::Open => {}
+        }
         // Grants still wait in a store that goes on failing, and in one with a grant that runs now, whose code
         // this anchor was called from. The others ran to completion: a commit they owed is done.
-        let (mut waiting, mut stores): (Vec<_>, Vec<_>) = stores
-            .into_iter()
-            .partition(|store| self.waits(&**store, calls));
+        let mut waiting = Vec::new();
+        let mut done = Vec::new();
+        let mut remaining = stores.into_iter();
+        while let Some(store) = remaining.next() {
+            if self.waits(&*store, calls) {
+                waiting.push(store);
+            } else {
+                done.push(store);
+            }
+            match self.lifecycle() {
+                OwnerLifecycle::Withdrawn => {
+                    let mut all = done;
+                    all.append(&mut waiting);
+                    all.extend(remaining);
+                    self.retain_pending_stores(&mut all, 0);
+                    return ran;
+                }
+                OwnerLifecycle::Closed => {
+                    done.extend(remaining);
+                    break;
+                }
+                OwnerLifecycle::Open => {}
+            }
+        }
         self.state
             .borrow_mut()
             .completing
-            .retain(|owed| !stores.iter().any(|ran| Rc::ptr_eq(ran, owed)));
+            .retain(|owed| !done.iter().any(|ran| Rc::ptr_eq(ran, owed)));
         self.retain_pending_stores(&mut waiting, 0);
         // Closed by a store meanwhile, the owner took none of them.
-        stores.append(&mut waiting);
-        retire_stores(stores, calls, &self.gate);
+        done.append(&mut waiting);
+        for store in done {
+            self.retire_store(store, calls);
+        }
         ran
     }
 
     fn retain_pending_stores(&self, stores: &mut Vec<Rc<dyn TextStore>>, from: usize) {
         let mut state = self.state.borrow_mut();
-        if state.lifecycle == OwnerLifecycle::Open {
+        if state.lifecycle != OwnerLifecycle::Closed {
             // The active store is not requeued: the next anchor runs it as the
             // active client, and listing it twice would run its grants twice.
             // Each dropped handle is a clone the active slot or the queue
@@ -1393,7 +1625,7 @@ impl TextInputOwner {
     /// The close is the presentation's last turn: it ends a frame
     /// transaction still open, so the completions queued in it commit, through
     /// the host or in place, before their stores are retired. A store that
-    /// owes such a commit runs its queued grants first, in request order; the
+    /// owes such a commit, or one the host had put off, runs its queued grants first, in request order; the
     /// grants every other store queued behind the frame are cancelled.
     pub fn close(&self) {
         self.close_with_mode(CloseMode::Ordinary);
@@ -1409,18 +1641,35 @@ impl TextInputOwner {
 
     fn close_with_mode_entered(&self, mode: CloseMode) {
         let mut failure = ClosePanic::for_close(mode, self.close_mode.clone());
-        let (retired, completing, active, host_ops, host_focused) = {
+        let (
+            retired,
+            retired_callbacks,
+            completing,
+            mut put_off,
+            active,
+            host_ops,
+            host_focused,
+            disable_platform,
+        ) = {
             let mut state = self.state.borrow_mut();
             if state.lifecycle == OwnerLifecycle::Closed {
                 return;
             }
             state.lifecycle = OwnerLifecycle::Closed;
+            state.platform_enabled = false;
+            state.platform_enable_epoch = None;
+            let active = state.active.take();
+            let disable_platform =
+                active.is_some() || std::mem::replace(&mut state.platform_may_be_enabled, false);
             (
                 std::mem::take(&mut state.retired),
+                std::mem::take(&mut state.retired_callbacks),
                 std::mem::take(&mut state.completing),
-                state.active.take(),
+                std::mem::take(&mut state.put_off),
+                active,
                 std::mem::take(&mut state.host_ops),
                 std::mem::replace(&mut state.host_focused, false),
+                disable_platform,
             )
         };
         // The close is this presentation's last turn, so it ends a frame
@@ -1435,23 +1684,23 @@ impl TextInputOwner {
         // accepted before it. Every other store's queued grants are
         // cancelled with it below. After a failure the rest are retired, as
         // the rest of a failed close is.
-        let serving = Counted::enter(&self.serving);
         for store in completing {
+            // One the host put off is committed right behind what the store runs, whatever fails there.
+            let owed = (put_off.iter())
+                .position(|owed| std::ptr::addr_eq(owed.store.as_ptr(), Rc::as_ptr(&store)))
+                .map(|at| put_off.remove(at));
             if !failure.preserving() {
-                run_through_failures(&*store, |run| {
-                    close_host_call(&self.gate, &mut failure, run).is_some()
-                });
+                self.commit_at_close(&store, &mut failure, || Some(owed?.through(&store)));
             }
             close_retire(&self.gate, &mut failure, store);
         }
-        drop(serving);
         let backend = self.backend.replace(TextInputBackend::Unsupported);
         match &backend {
-            TextInputBackend::Push(platform) if active.is_some() => {
+            TextInputBackend::Push(platform) if disable_platform => {
                 close_host_call(&self.gate, &mut failure, || platform.set_ime_allowed(false));
             }
             TextInputBackend::Pull(host) => {
-                self.close_host(&**host, host_ops, host_focused, &mut failure);
+                self.close_host(&**host, host_ops, put_off, host_focused, &mut failure);
             }
             _ => {}
         }
@@ -1470,6 +1719,9 @@ impl TextInputOwner {
         for store in retired {
             close_retire(&self.gate, &mut failure, store);
         }
+        for callback in retired_callbacks {
+            close_retire(&self.gate, &mut failure, callback);
+        }
         // A failure a store parked for this presentation's next turn came
         // before the close; this is that turn. One a call of the close parked
         // and then returned came before the close's later failures; one a
@@ -1481,7 +1733,28 @@ impl TextInputOwner {
         failure.finish();
     }
 
-    /// The pull host's part of a close: the queued operations run in order
+    /// End the composition of `store` as this owner closes: what the store owes from before runs first, each
+    /// failure of it contained, and then the store `ask` answers, if any, is committed in place. Nothing follows
+    /// a close, so nothing is owed for a commit left queued.
+    fn commit_at_close(
+        &self,
+        store: &Rc<dyn TextStore>,
+        failure: &mut ClosePanic,
+        ask: impl FnOnce() -> Option<Rc<dyn TextStore>>,
+    ) {
+        let _serving = Counted::enter(&self.serving);
+        run_through_failures(&**store, |run| {
+            close_host_call(&self.gate, failure, run).is_some()
+        });
+        close_host_call(&self.gate, failure, || {
+            if let Some(through) = ask() {
+                commit_in_place(&*through);
+            }
+        });
+    }
+
+    /// The pull host's part of a close: the compositions it had put off are
+    /// committed in place, then the queued operations run in order
     /// (a close commits what the user typed, in the store it was asked for,
     /// after the focus changes queued before it), and a host left focused on
     /// a store is told `None`. After a failure the rest are retired, not
@@ -1492,10 +1765,21 @@ impl TextInputOwner {
         &self,
         host: &dyn TextStoreHost,
         ops: VecDeque<HostOp>,
+        put_off: Vec<PutOff>,
         mut focused: bool,
         failure: &mut ClosePanic,
     ) {
         let _call = Counted::enter(&self.host_depth);
+        // What was put off was asked for before what still waits.
+        for owed in put_off {
+            let Some(store) = owed.store.upgrade() else {
+                continue;
+            };
+            if !failure.preserving() {
+                self.commit_at_close(&store, failure, || Some(owed.through(&store)));
+            }
+            close_retire(&self.gate, failure, store);
+        }
         for op in ops {
             if failure.preserving() {
                 close_retire(&self.gate, failure, op);
@@ -1510,18 +1794,8 @@ impl TextInputOwner {
                         .is_none_or(|()| names_store);
                 }
                 HostOp::Complete(store) => {
-                    // As in `end_composition_through`, but that nothing follows: a host that defers it is not
-                    // waited for, and nothing is owed for a commit left queued.
-                    let serving = Counted::enter(&self.serving);
-                    run_through_failures(&*store, |run| {
-                        close_host_call(&self.gate, failure, run).is_some()
-                    });
-                    close_host_call(&self.gate, failure, || {
-                        if let Some(through) = complete_through(host, &store) {
-                            commit_in_place(&*through);
-                        }
-                    });
-                    drop(serving);
+                    // A host that defers it is not waited for.
+                    self.commit_at_close(&store, failure, || complete_through(host, &store));
                     close_retire(&self.gate, failure, store);
                 }
                 // A closing presentation shows no keyboard: the field's
@@ -1597,7 +1871,7 @@ impl TextInputOwner {
         calls.take_parked(&self.gate);
         let performed = calls.run_parking(&self.gate, || store.perform_edit_command(command));
         // The command may have detached the client and left this clone the store's last owner.
-        calls.retire_parking(&self.gate, store);
+        self.retire_store(store, &mut calls);
         calls.resume();
         performed == Some(true)
     }
@@ -1605,16 +1879,32 @@ impl TextInputOwner {
 
 impl std::fmt::Debug for TextInputOwner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let state = self.state.borrow();
-        f.debug_struct("TextInputOwner")
-            .field("lifecycle", &state.lifecycle)
-            .field("transaction_open", &!self.gate.is_open())
-            .field(
-                "active_token",
-                &state.active.as_ref().map(|client| client.token),
+        #[derive(Debug)]
+        enum BackendKind {
+            Push,
+            Pull,
+            Unsupported,
+        }
+
+        let (lifecycle, active_token, queued_host_ops) = {
+            let state = self.state.borrow();
+            (
+                state.lifecycle,
+                state.active.as_ref().map(|client| client.token),
+                state.host_ops.len(),
             )
-            .field("backend", &*self.backend.borrow())
-            .field("queued_host_ops", &state.host_ops.len())
+        };
+        let backend = match *self.backend.borrow() {
+            TextInputBackend::Push(_) => BackendKind::Push,
+            TextInputBackend::Pull(_) => BackendKind::Pull,
+            TextInputBackend::Unsupported => BackendKind::Unsupported,
+        };
+        f.debug_struct("TextInputOwner")
+            .field("lifecycle", &lifecycle)
+            .field("transaction_open", &!self.gate.is_open())
+            .field("active_token", &active_token)
+            .field("backend", &backend)
+            .field("queued_host_ops", &queued_host_ops)
             .finish_non_exhaustive()
     }
 }
@@ -1623,10 +1913,15 @@ impl Drop for TextInputOwner {
     fn drop(&mut self) {
         let mut failure = ClosePanic::for_close(CloseMode::Ordinary, self.close_mode.clone());
         let state = self.state.get_mut();
-        let disable = state.lifecycle != OwnerLifecycle::Closed && state.active.is_some();
+        let disable = state.lifecycle != OwnerLifecycle::Closed
+            && (state.active.is_some()
+                || std::mem::replace(&mut state.platform_may_be_enabled, false));
         state.lifecycle = OwnerLifecycle::Closed;
+        state.platform_enabled = false;
+        state.platform_enable_epoch = None;
         let active = state.active.take();
         let retired = std::mem::take(&mut state.retired);
+        let retired_callbacks = std::mem::take(&mut state.retired_callbacks);
         let completing = std::mem::take(&mut state.completing);
         let host_ops = std::mem::take(&mut state.host_ops);
         let host_focused = std::mem::replace(&mut state.host_focused, false);
@@ -1665,6 +1960,9 @@ impl Drop for TextInputOwner {
         }
         for store in retired {
             close_retire(&self.gate, &mut failure, store);
+        }
+        for callback in retired_callbacks {
+            close_retire(&self.gate, &mut failure, callback);
         }
         if let Some(parked) = self.gate.take_failure() {
             failure.keep_earlier(parked);

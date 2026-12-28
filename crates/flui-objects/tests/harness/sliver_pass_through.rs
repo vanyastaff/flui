@@ -1,7 +1,7 @@
 //! Rows of the slivers that pass layout through to one child
 //! (`crates/flui-objects/src/sliver/pass_through.rs`): `RenderSliverSemanticsAnnotations`,
 //! `RenderIgnorePointer`, a sliver `RenderOpacity`, `RenderSliverOffstage`,
-//! `RenderSliverAnimatedOpacity`, `RenderSliverConstrainedCrossAxis`, `RenderSliverClipRect`,
+//! `RenderAnimatedOpacity`, `RenderSliverConstrainedCrossAxis`, `RenderSliverClipRect`,
 //! `RenderSliverClipRRect`, `RenderDecoratedSliver`, `RenderSliverLayoutBuilder` and
 //! `RenderSubtreeAnchor`. The rows of what each adds stay in the root's families; the rows
 //! here hold what they share: a childless one takes no extent, and one that does not gate its
@@ -12,14 +12,14 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use flui_animation::{ConstantAnimation, ProxyAnimation};
+use flui_animation::ConstantAnimation;
 use flui_foundation::geometry::Size;
 use flui_objects::{
-    RenderColoredBox, RenderDecoratedSliver, RenderIgnorePointer, RenderOpacity,
-    RenderSliverAnimatedOpacity, RenderSliverClipRRect, RenderSliverClipRect,
-    RenderSliverConstrainedCrossAxis, RenderSliverLayoutBuilder, RenderSliverOffstage,
-    RenderSliverSemanticsAnnotations, RenderSliverToBoxAdapter, RenderSubtreeAnchor,
-    RenderViewport, SliverBuildInput, SliverConstraintsCell, SubtreeAnchor,
+    RenderAnimatedOpacity, RenderColoredBox, RenderDecoratedSliver, RenderIgnorePointer,
+    RenderOpacity, RenderSliverClipRRect, RenderSliverClipRect, RenderSliverConstrainedCrossAxis,
+    RenderSliverLayoutBuilder, RenderSliverOffstage, RenderSliverSemanticsAnnotations,
+    RenderSliverToBoxAdapter, RenderSubtreeAnchor, RenderViewport, SliverBuildInput,
+    SliverConstraintsCell, SubtreeAnchor,
 };
 use flui_painting::styling::{BoxDecoration, Color};
 use flui_rendering::constraints::{AxisDirection, SliverGeometry};
@@ -64,12 +64,12 @@ fn passing_proxies() -> [(&'static str, TreeNode, bool); 13] {
             false,
         ),
         (
-            "RenderSliverAnimatedOpacity at 0.5",
+            "RenderAnimatedOpacity at 0.5",
             sliver_node(animated_opacity(0.5)),
             false,
         ),
         (
-            "RenderSliverAnimatedOpacity at 0",
+            "RenderAnimatedOpacity at 0",
             sliver_node(animated_opacity(0.0)),
             false,
         ),
@@ -134,10 +134,7 @@ fn childless_proxies() -> [(&'static str, TreeNode); 12] {
             "RenderSliverOffstage hidden",
             sliver_node(RenderSliverOffstage::hidden()),
         ),
-        (
-            "RenderSliverAnimatedOpacity",
-            sliver_node(animated_opacity(0.5)),
-        ),
+        ("RenderAnimatedOpacity", sliver_node(animated_opacity(0.5))),
         (
             "RenderSliverConstrainedCrossAxis",
             sliver_node(
@@ -167,11 +164,10 @@ fn childless_proxies() -> [(&'static str, TreeNode); 12] {
     ]
 }
 
-fn animated_opacity(alpha: f64) -> RenderSliverAnimatedOpacity {
-    RenderSliverAnimatedOpacity::new(
-        ProxyAnimation::new(Rc::new(ConstantAnimation::new(alpha))),
-        false,
-    )
+fn animated_opacity(alpha: f64) -> Mounted<RenderAnimatedOpacity> {
+    Mounted::new(RenderAnimatedOpacity::new(Rc::new(ConstantAnimation::new(
+        alpha,
+    ))))
 }
 
 /// A sliver layout builder publishing into a cell of its own; nothing reads the cell here.

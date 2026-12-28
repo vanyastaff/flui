@@ -277,8 +277,8 @@ impl RenderInvalidationHandle {
     /// It is NOT a drop-in replacement. A change that alters WHICH layers the
     /// node emits — an alpha crossing 0 or 255, a transform appearing — still
     /// needs a paint mark, because a node with no effect layer has no slot for
-    /// a patch to address. Both shipped callers carry that guard explicitly
-    /// (`RenderAnimatedOpacity` and its sliver twin); the paint phase refuses
+    /// a patch to address. The shipped caller carries that guard
+    /// (`RenderAnimatedOpacity`); the paint phase refuses
     /// such a graft as well, but reporting the truth here saves the frame a
     /// queue-then-refuse round trip.
     ///

@@ -1,8 +1,8 @@
 //! Multi-instance [`NavigationBlocker`] supporting N concurrent blockers across
 //! router navigation operations (`push`, `replace`, `go`, `pop`, System Back,
-//! `PageHandle` pops, and back gestures) with automatic cleanup on unmount and
-//! HMR (`TanStack#701`, `TanStack#834`, `TanStack#6393`, `react-router#10073`,
-//! `react-router#12182`).
+//! `PageHandle` pops/dismissals, and back gestures) with automatic cleanup on
+//! unmount and HMR (`TanStack#701`, `TanStack#834`, `TanStack#6393`,
+//! `react-router#10073`, `react-router#12182`).
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -15,7 +15,7 @@ use flui_view::element::ElementKind;
 use flui_view::handler::Handler;
 use flui_view::navigation::RoutePath;
 use flui_view::prelude::*;
-use flui_view::{BoxedView, EventContext, WriterSource};
+use flui_view::{BoxedView, EventContext, EventOutcome, WriterSource};
 
 use crate::interaction::hidden_scope::HiddenScope;
 use crate::navigator::PageHandle;
@@ -60,16 +60,16 @@ pub enum BlockerDecision {
     Block,
 }
 
-/// Information passed to a [`NavigationBlocker`] predicate and `on_blocked`
-/// callback before a navigation edit commits.
+/// Details of an attempted navigation edit passed to a [`NavigationBlocker`]
+/// predicate and `on_blocked` callback before the edit commits.
 #[derive(Debug, Clone, Copy)]
-pub struct BlockerContext<'a> {
+pub struct BlockedNavigation<'a> {
     from: Option<&'a RoutePath>,
     to: Option<&'a RoutePath>,
     cause: BlockerCause,
 }
 
-impl<'a> BlockerContext<'a> {
+impl<'a> BlockedNavigation<'a> {
     pub(super) const fn new(
         from: Option<&'a RoutePath>,
         to: Option<&'a RoutePath>,
@@ -97,11 +97,11 @@ impl<'a> BlockerContext<'a> {
     }
 }
 
-pub(super) type BlockerPredicate = Rc<dyn Fn(&BlockerContext<'_>) -> BlockerDecision>;
+pub(super) type BlockerPredicate = Rc<dyn Fn(&BlockedNavigation<'_>) -> BlockerDecision>;
 /// Unbound `on_blocked` hook recorded through [`Handler`] (ADR-0496 §1).
-type UnboundBlockerCallback = Rc<dyn Fn(&mut EventContext<'_>, &BlockerContext<'_>)>;
+type UnboundBlockerCallback = Rc<dyn Fn(&mut EventContext<'_>, &BlockedNavigation<'_>)>;
 /// Bound `on_blocked` callback invoked through its widget's [`WriterSource`].
-pub(super) type BlockerCallback = Rc<dyn Fn(&BlockerContext<'_>)>;
+pub(super) type BlockerCallback = Rc<dyn Fn(&BlockedNavigation<'_>)>;
 
 /// Live blocker entry stored on `RouterShared::blockers`.
 #[derive(Clone)]
@@ -109,7 +109,8 @@ pub(super) struct RegisteredBlocker {
     pub(super) id: BlockerId,
     pub(super) predicate: Rc<RefCell<BlockerPredicate>>,
     pub(super) on_blocked: Rc<RefCell<Option<BlockerCallback>>>,
-    /// Enclosing page, if any: covered pages (`!page.is_current()`) are skipped.
+    /// Enclosing page or popup, if any: one another page covers is skipped
+    /// (unless targeted by `PageHandle::dismiss`), and one under a popup is not.
     pub(super) page: Rc<RefCell<Option<PageHandle>>>,
     /// Whether this blocker sits inside a [`HiddenScope`] (e.g. a parked branch).
     pub(super) hidden: Rc<Cell<bool>>,
@@ -119,11 +120,20 @@ pub(super) struct RegisteredBlocker {
 ///
 /// Unlike single-blocker designs, any number of `NavigationBlocker<R>` widgets
 /// may be mounted concurrently anywhere under a `Router<R>`. Every blocker on
-/// the active page (outside hidden/parked subtrees) is consulted synchronously
-/// before the router mutates its stack; if any returns
-/// [`BlockerDecision::Block`], the edit returns
+/// the active page (outside hidden/parked subtrees, and regardless of open
+/// pageless popups) is consulted synchronously before the router mutates its
+/// stack; if any returns [`BlockerDecision::Block`], the edit returns
 /// [`RouterError::Blocked`](super::RouterError::Blocked) (or refuses the pop)
 /// and each blocking widget's `on_blocked` callback runs outside all borrows.
+///
+/// It is for work a user would lose by an edit, one made under an open dialog
+/// included; a popup of a plain navigator around the `Router` covers it, as a
+/// page does. [`RouterHandle::recheck`](super::RouterHandle::recheck) does not
+/// ask it: an entry the guard no longer admits leaves. A page that only asks
+/// before a Back takes a [`PopScope`](crate::PopScope), which is asked first
+/// and holds no edit of a [`RouterHandle`](super::RouterHandle); who may enter
+/// an entry is [`Router::guard`](super::Router::guard)'s to say, asked last.
+///
 /// Each blocker unregisters automatically in `dispose`, leaving zero stale
 /// state across unmounts or hot reloads.
 pub struct NavigationBlocker<R: Routable> {
@@ -192,11 +202,11 @@ impl<R: Routable> NavigationBlocker<R> {
     }
 
     /// Block navigation edits dynamically based on the attempted
-    /// [`BlockerContext`].
+    /// [`BlockedNavigation`].
     #[must_use]
     pub fn when_fn(
         mut self,
-        predicate: impl Fn(&BlockerContext<'_>) -> BlockerDecision + 'static,
+        predicate: impl Fn(&BlockedNavigation<'_>) -> BlockerDecision + 'static,
     ) -> Self {
         let prev = self.predicate.withdraw();
         drop(prev);
@@ -205,14 +215,18 @@ impl<R: Routable> NavigationBlocker<R> {
     }
 
     /// Callback invoked outside all router borrows whenever this blocker
-    /// blocks a navigation edit.
+    /// blocks a navigation edit. Receives `&mut EventContext<'_>` so the
+    /// handler may mutate signals (for example, opening a confirmation state).
     #[must_use]
     #[track_caller]
-    pub fn on_blocked(mut self, callback: impl Fn(&BlockerContext<'_>) + 'static) -> Self {
+    pub fn on_blocked<O: EventOutcome>(
+        mut self,
+        callback: impl for<'a> Fn(&mut EventContext<'_>, &BlockedNavigation<'a>) -> O + 'static,
+    ) -> Self {
         let handler = Handler::new(callback);
         self.on_blocked = Some(Rc::new(
-            move |ctx: &mut EventContext<'_>, blocker_ctx: &BlockerContext<'_>| {
-                handler.enter(ctx)(blocker_ctx);
+            move |ctx: &mut EventContext<'_>, blocked: &BlockedNavigation<'_>| {
+                handler.enter(ctx)(ctx, blocked).report();
             },
         ));
         self
@@ -238,8 +252,8 @@ fn bind_on_blocked(
     callback.map(|cb| {
         let cb = Terminal::new(Rc::clone(cb));
         let writer = Terminal::new(WriterSource::clone(writer));
-        Rc::new(move |blocker_ctx: &BlockerContext<'_>| {
-            writer.write(|ctx| cb(ctx, blocker_ctx));
+        Rc::new(move |blocked: &BlockedNavigation<'_>| {
+            writer.write(|ctx| cb(ctx, blocked));
         }) as BlockerCallback
     })
 }
@@ -285,29 +299,36 @@ impl<R: Routable> fmt::Debug for NavigationBlockerState<R> {
 impl<R: Routable> NavigationBlockerState<R> {
     fn sync_scope(&mut self, ctx: &dyn LifecycleContext) {
         let next_page = PageHandle::of(ctx);
-        let prev_page = self.page.replace(next_page);
-        drop(prev_page);
-        self.hidden.set(HiddenScope::is_hidden(ctx));
-
+        let next_hidden = HiddenScope::is_hidden(ctx);
         let next_core = ctx.depend_on::<RouterScope<R>, _>(RouterScope::core);
+
+        // Commit `page`, `hidden`, and `mounted` BEFORE dropping `prev_mounted`
+        // or `prev_page` (whose `CapturedThemes` data may run user `Drop`, ADR-0287).
+        let prev_page = self.page.replace(next_page);
+        self.hidden.set(next_hidden);
+
         let same_core = match (&self.mounted, &next_core) {
             (Some(mounted), Some(core)) => Rc::ptr_eq(&mounted.core, core),
             (None, None) => true,
             _ => false,
         };
-        if same_core {
-            return;
-        }
-        drop(self.mounted.take());
-        if let Some(core) = next_core {
-            let id = core.register_blocker(
-                Rc::clone(&self.predicate),
-                Rc::clone(&self.on_blocked),
-                Rc::clone(&self.page),
-                Rc::clone(&self.hidden),
-            );
-            self.mounted = Some(MountedBlocker { core, id });
-        }
+        let prev_mounted = if same_core {
+            None
+        } else {
+            let old = self.mounted.take();
+            if let Some(core) = next_core {
+                let id = core.register_blocker(
+                    Rc::clone(&self.predicate),
+                    Rc::clone(&self.on_blocked),
+                    Rc::clone(&self.page),
+                    Rc::clone(&self.hidden),
+                );
+                self.mounted = Some(MountedBlocker { core, id });
+            }
+            old
+        };
+        drop(prev_mounted);
+        drop(prev_page);
     }
 }
 

@@ -2,12 +2,14 @@
 //! [`Tester`](super::Tester) mounts its view in.
 
 use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets};
-use flui_platform::{InvalidInsets, TargetPlatform, WindowInsets};
+use flui_platform::popup::PopupArea;
+use flui_platform::{InvalidInsets, SoftKeyboard, TargetPlatform, WindowInsets};
 use flui_protocol::geometry::LogicalInsets;
 use flui_protocol::session::Placement;
 use flui_protocol::window::Environment;
 use flui_runtime::agent::wire_platform;
 use flui_runtime::owner_turn::CloseRequestHandler;
+use flui_view::navigation::OpenDeclarations;
 
 use crate::host::{AppRegistrations, HeadlessWindow};
 use flui_platform::testing::MemoryStorage;
@@ -207,11 +209,19 @@ impl Default for WindowSpec {
 #[derive(Clone)]
 pub struct TestWindow {
     spec: WindowSpec,
+    /// The soft keyboard the window opens under ([`TestWindow::keyboard`]).
+    keyboard: SoftKeyboard,
     /// Whether the window plays a browser's page ([`TestWindow::in_browser`]).
     pub(crate) in_browser: bool,
     pub(crate) storage: WindowStorage,
     pub(crate) registrations: AppRegistrations,
     pub(crate) close_request_handler: Option<CloseRequestHandler>,
+    /// What the application declares it opens ([`TestWindow::opens`]).
+    pub(crate) declarations: OpenDeclarations,
+    /// The URL the platform launched it with ([`TestWindow::launched_with`]).
+    pub(crate) launch_url: Option<String>,
+    /// Where the window's popups go ([`TestWindow::popups`]).
+    popups: Option<PopupArea>,
 }
 
 impl std::fmt::Debug for TestWindow {
@@ -219,11 +229,15 @@ impl std::fmt::Debug for TestWindow {
         let (overrides, plugins) = self.registrations.counts();
         f.debug_struct("TestWindow")
             .field("spec", &self.spec)
+            .field("keyboard", &self.keyboard)
             .field("in_browser", &self.in_browser)
             .field("storage", &self.storage)
             .field("overrides", &overrides)
             .field("plugins", &plugins)
             .field("close_request_handler", &self.close_request_handler)
+            .field("declarations", &self.declarations)
+            .field("launch_url", &self.launch_url)
+            .field("popups", &self.popups)
             .finish()
     }
 }
@@ -246,10 +260,14 @@ impl TestWindow {
     pub const fn new(spec: WindowSpec) -> Self {
         Self {
             spec,
+            keyboard: WindowInsets::ZERO.keyboard(),
             in_browser: false,
             storage: WindowStorage::Fresh,
             registrations: AppRegistrations::new(),
             close_request_handler: None,
+            declarations: OpenDeclarations::new(),
+            launch_url: None,
+            popups: None,
         }
     }
 
@@ -260,7 +278,7 @@ impl TestWindow {
         let spec = &self.spec;
         let mut headless = HeadlessWindow::new(spec.width, spec.height)
             .with_scale_factor(spec.scale)
-            .with_insets(spec.insets)
+            .with_insets(spec.insets.with_keyboard(self.keyboard))
             .with_text_input();
         if let Some(platform) = spec.platform {
             headless = headless.with_platform(platform);
@@ -270,6 +288,9 @@ impl TestWindow {
         }
         if let Some(handler) = self.close_request_handler.clone() {
             headless = headless.with_close_request_handler(handler);
+        }
+        if let Some(area) = self.popups.clone() {
+            headless = headless.with_popups(area);
         }
         headless
     }
@@ -286,6 +307,36 @@ impl TestWindow {
     #[must_use]
     pub fn close_request_handler(mut self, handler: CloseRequestHandler) -> Self {
         self.close_request_handler = Some(handler);
+        self
+    }
+
+    /// Declare the URL schemes and the domains the application opens, as its package does: a URL
+    /// outside them is refused.
+    #[must_use]
+    pub fn opens(mut self, declarations: OpenDeclarations) -> Self {
+        self.declarations = declarations;
+        self
+    }
+
+    /// Launch the application with `url`, as a click on a link in another program does: its
+    /// `Router` opens on that URL's page in the first frame.
+    /// [`TestPlatform::open_url`](super::TestPlatform::open_url) opens one in an application that
+    /// runs.
+    ///
+    /// The mount panics when the application does not [declare](Self::opens) the URL.
+    #[must_use]
+    pub fn launched_with(mut self, url: impl Into<String>) -> Self {
+        self.launch_url = Some(url.into());
+        self
+    }
+
+    /// Open the window where the window system shows popups on surfaces of their own, within
+    /// `area` around it: a menu near the edge opens past it (ADR-0536).
+    /// [`TestPlatform::popups`](super::TestPlatform::popups) is what it shows. Without this a
+    /// popup stays inside its window.
+    #[must_use]
+    pub fn popups(mut self, area: PopupArea) -> Self {
+        self.popups = Some(area);
         self
     }
 
@@ -311,6 +362,15 @@ impl TestWindow {
         provider: impl flui_platform::capability::CapabilityProvider<C>,
     ) -> Self {
         self.registrations.capability::<C, _>(provider);
+        self
+    }
+
+    /// Open the window with `keyboard` already up, as a page opened while the user types is:
+    /// the first frame is laid out over it. [`TestPlatform`](super::TestPlatform) moves the
+    /// keyboard of a window that is open.
+    #[must_use]
+    pub const fn keyboard(mut self, keyboard: SoftKeyboard) -> Self {
+        self.keyboard = keyboard;
         self
     }
 

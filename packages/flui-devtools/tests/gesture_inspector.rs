@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_devtools::{ContestReport, GestureInspector, InspectedMember, MemberReport, Verdict};
+use flui_protocol::geometry::LogicalPoint;
 use flui_sdk::foundation::ManualClock;
 use flui_sdk::foundation::geometry::Offset;
 use flui_sdk::interaction::{
@@ -20,6 +21,9 @@ use flui_testing::recording::{
     Privacy, RecordingReader, RecordingWriter, ReplayableRecording, record,
 };
 use flui_testing::replay::{PointerScript, TouchScript};
+use flui_testing::scenario::gesture::tap_at;
+use flui_testing::scenario::tree::nodes_below_window;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 use flui_devtools::{GestureInspectorOverlay, GestureOverlayController};
 use flui_sdk::foundation::RebuildReason;
@@ -371,23 +375,19 @@ impl Fixture {
         }
     }
 
-    fn host(&self) -> HeadlessHost {
-        let mut host = HeadlessHost::new(HeadlessWindow::new(200, 200));
-        host.attach(&Root {
+    fn mounted(&self) -> Tester {
+        let root = Root {
             fixture: self.clone(),
-        })
-        .expect("attach");
-        host.enable_semantics();
-        let _ = host.pump(Duration::from_millis(16));
-        host
+        };
+        Tester::mount_in(root, TestWindow::new(WindowSpec::new(200, 200)))
     }
 
-    fn mount(&self, host: &mut HeadlessHost, mounted: bool) {
+    fn mount(&self, t: &mut Tester, mounted: bool) {
         self.mounted.set(mounted);
         if let Some(rebuild) = &*self.rebuild.borrow() {
             rebuild.schedule(RebuildReason::StateChange);
         }
-        let _ = host.pump(Duration::from_millis(16));
+        t.pump();
     }
 }
 
@@ -430,87 +430,85 @@ impl ViewState<Root> for RootState {
     }
 }
 
-/// Every label assistive technology reads in the host's window.
-fn labels(host: &HeadlessHost) -> Vec<String> {
-    host.published_a11y_tree(host.primary_window())
-        .map_or_default(|tree| {
-            tree.nodes()
-                .filter_map(|node| node.label().map(str::to_owned))
-                .collect()
-        })
+/// Every name assistive technology reads in the window.
+fn labels(t: &mut Tester) -> Vec<String> {
+    nodes_below_window(&t.snapshot())
+        .into_iter()
+        .filter_map(|node| node.name.clone())
+        .collect()
 }
 
-fn contest_headers(host: &HeadlessHost) -> Vec<String> {
-    labels(host)
+fn contest_headers(t: &mut Tester) -> Vec<String> {
+    labels(t)
         .into_iter()
         .filter(|label| label.starts_with("contest for pointer"))
         .collect()
 }
 
-fn tap(host: &mut HeadlessHost, x: f64, y: f64) {
-    host.run_script(&PointerScript::tap(Offset::new(x, y)));
-    let _ = host.pump(Duration::from_millis(16));
+fn tap(t: &mut Tester, x: f64, y: f64) {
+    t.perform(&tap_at(LogicalPoint::new(x, y)));
+    t.pump();
 }
 
 fn the_overlay_draws_each_contest_by_its_pointer_then_fades_it() {
     let fixture = Fixture::new(true);
-    let mut host = fixture.host();
-    tap(&mut host, 50.0, 60.0);
+    let mut t = fixture.mounted();
+    tap(&mut t, 50.0, 60.0);
 
     // With no double tap the detector's tap joins the arena uncomposed; the
     // long press, released before its timeout, withdraws and the tap wins.
+    let headers = contest_headers(&mut t);
+    assert_eq!(headers.len(), 1, "{headers:?}");
+    assert!(
+        headers[0].ends_with(", sequence 1, won by #1"),
+        "{headers:?}"
+    );
     assert_eq!(
-        labels(&host),
+        labels(&mut t),
         [
-            "contest for pointer 1, sequence 1, won by #1",
+            headers[0].as_str(),
             "#1 TapArenaMember, won",
             "#2 LongPressGestureRecognizer, rejected (Withdrew)",
         ]
     );
-    let headers = contest_headers(&host);
-    let tree = host
-        .published_a11y_tree(host.primary_window())
-        .expect("a published tree");
-    let header = tree
-        .find_by_label(&headers[0])
-        .expect("one header for the contest");
-    let bounds = tree.window_bounds(&header).expect("the header is laid out");
+    let bounds = t.rect(&find::text(&headers[0]));
     assert!(
-        (55.0..80.0).contains(&bounds.x0) && (65.0..90.0).contains(&bounds.y0),
+        (55.0..80.0).contains(&bounds.x) && (65.0..90.0).contains(&bounds.y),
         "the contest is drawn by the point its contact went down: {bounds:?}"
     );
 
     for _ in 0..4 {
-        let _ = host.pump(Duration::from_millis(500));
+        t.pump_for(Duration::from_millis(500));
     }
     assert_eq!(
-        contest_headers(&host),
+        contest_headers(&mut t),
         Vec::<String>::new(),
         "a settled contest fades out"
     );
+    t.finish();
 }
 
 fn toggling_hides_the_overlay_without_rebuilding_the_app() {
     let fixture = Fixture::new(true);
-    let mut host = fixture.host();
-    tap(&mut host, 50.0, 50.0);
-    assert_eq!(contest_headers(&host).len(), 1);
+    let mut t = fixture.mounted();
+    tap(&mut t, 50.0, 50.0);
+    assert_eq!(contest_headers(&mut t).len(), 1);
     let builds = fixture.app_builds.get();
 
     fixture.controller.set_shown(false);
-    let _ = host.pump(Duration::from_millis(16));
-    assert_eq!(contest_headers(&host), Vec::<String>::new());
+    t.pump();
+    assert_eq!(contest_headers(&mut t), Vec::<String>::new());
     assert!(
         !fixture.controller.is_observing(),
         "hidden, it observes nothing"
     );
 
     fixture.controller.toggle();
-    let _ = host.pump(Duration::from_millis(16));
+    t.pump();
     assert!(fixture.controller.is_observing());
-    tap(&mut host, 50.0, 50.0);
+    tap(&mut t, 50.0, 50.0);
     assert_eq!(
-        contest_headers(&host).len(),
+        contest_headers(&mut t).len(),
         1,
         "shown again, it draws the contests made since"
     );
@@ -519,20 +517,21 @@ fn toggling_hides_the_overlay_without_rebuilding_the_app() {
         builds,
         "toggling rebuilds the overlay's layer, never the app"
     );
+    t.finish();
 }
 
 fn the_overlay_observes_only_while_mounted_and_shown() {
     let fixture = Fixture::new(false);
-    let mut host = fixture.host();
+    let mut t = fixture.mounted();
     assert!(
         !fixture.controller.is_observing(),
         "mounted hidden, no observer is registered"
     );
     fixture.controller.set_shown(true);
-    let _ = host.pump(Duration::from_millis(16));
+    t.pump();
     assert!(fixture.controller.is_observing());
 
-    fixture.mount(&mut host, false);
+    fixture.mount(&mut t, false);
     assert!(
         !fixture.controller.is_observing(),
         "unmounting releases the observer"
@@ -544,20 +543,21 @@ fn the_overlay_observes_only_while_mounted_and_shown() {
         "an unmounted overlay ignores its controller"
     );
 
-    fixture.mount(&mut host, true);
+    fixture.mount(&mut t, true);
     assert!(
         fixture.controller.is_observing(),
         "remounted shown, it observes"
     );
+    t.finish();
 }
 
 fn a_replaced_controller_hands_the_overlay_to_the_new_one() {
     let fixture = Fixture::new(true);
-    let mut host = fixture.host();
+    let mut t = fixture.mounted();
     assert!(fixture.controller.is_observing());
     let replacement = GestureOverlayController::new(false);
     *fixture.replacement.borrow_mut() = Some(replacement.clone());
-    fixture.mount(&mut host, true);
+    fixture.mount(&mut t, true);
     assert!(
         !fixture.controller.is_observing() && !replacement.is_observing(),
         "the old controller's observer is released, and the new one is hidden"
@@ -565,14 +565,15 @@ fn a_replaced_controller_hands_the_overlay_to_the_new_one() {
 
     fixture.controller.toggle();
     fixture.controller.toggle();
-    let _ = host.pump(Duration::from_millis(16));
+    t.pump();
     assert!(
         !fixture.controller.is_observing(),
         "the old controller no longer drives the overlay"
     );
     replacement.set_shown(true);
-    let _ = host.pump(Duration::from_millis(16));
+    t.pump();
     assert!(replacement.is_observing(), "the new controller shows it");
-    tap(&mut host, 50.0, 50.0);
-    assert_eq!(contest_headers(&host).len(), 1);
+    tap(&mut t, 50.0, 50.0);
+    assert_eq!(contest_headers(&mut t).len(), 1);
+    t.finish();
 }

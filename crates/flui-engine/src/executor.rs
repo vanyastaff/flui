@@ -51,6 +51,7 @@ use flui_foundation::{
     IdMint, MonotonicClock, SurfaceGeneration,
     geometry::DeviceSize,
     panic::{FirstPanic, discard_payload},
+    sync::crossing,
 };
 use flui_layer::{FullReason, ResyncReason, SceneSnapshot, TrackTime};
 
@@ -188,6 +189,8 @@ struct ExecutorSlot {
     /// Whether the slot presents to a window's surface, which only its owner
     /// can replace.
     window: bool,
+    /// The slot whose external textures it draws, where not its own ([`SlotConfig::textures_of`]).
+    textures_of: Option<SlotId>,
     /// The frame the slot draws again at each tick while its tracks move (ADR-0439 §3).
     tracked: Option<tracks::TrackedScene>,
     /// What the window shows of a moving scene; `None` for one at rest or with no track, and
@@ -448,10 +451,10 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 .ask_backend(&mut first, || self.backend.reclaim(level));
         }
         while self.shared.work_goes_on()
-            && let Some(message) = self
-                .lifecycle
-                .as_ref()
-                .and_then(|queue| queue.try_recv().ok())
+            && let Some(message) = self.lifecycle.as_ref().and_then(|queue| {
+                crossing();
+                queue.try_recv().ok()
+            })
         {
             outcome.commands += 1;
             outcome.settled += match message {
@@ -653,6 +656,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         // Every send that saw the executor running has queued its command by
         // now, and every later one answers `Gone`: draining the queue answers
         // every command a send accepted.
+        crossing();
         let queue = self.lifecycle.take();
         for message in queue.iter().flat_map(Receiver::try_iter) {
             let inbox = match message {
@@ -682,6 +686,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             };
             settled += close(&inbox, &mut first);
         }
+        crossing();
         drop(queue);
         // A dead executor still takes its slots down here, the one backend
         // call it makes after the call it died during: the surfaces go with
@@ -742,6 +747,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 full_redraw: Some(FullReason::FirstFrame),
                 warned_size: None,
                 window,
+                textures_of: config.textures_of,
                 tracked: None,
                 tracks_seen: None,
                 rest_told: None,

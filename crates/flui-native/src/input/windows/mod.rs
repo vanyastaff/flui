@@ -29,6 +29,8 @@ pub mod direct_manipulation;
 mod history;
 pub mod keys;
 #[cfg(windows)]
+mod popups;
+#[cfg(windows)]
 mod raw;
 
 #[cfg(windows)]
@@ -59,7 +61,7 @@ use windows::Win32::{
 
 use crate::input::assembly::NativeContact;
 #[cfg(windows)]
-use crate::input::assembly::{Assembled, ContactRegistry};
+use crate::input::assembly::{Assembled, ContactRegistry, NativeSurface};
 #[cfg(windows)]
 use crate::owner::windows::control::OwnerPreferences;
 #[cfg(windows)]
@@ -70,10 +72,14 @@ use crate::owner::windows::{
 #[cfg(windows)]
 use crate::owner::{window_delivery::WindowDelivery, windows::AppHooks};
 #[cfg(windows)]
-use flui_foundation::geometry::DevicePixelRatio;
+use flui_foundation::PopupId;
+#[cfg(windows)]
+use flui_foundation::geometry::{DevicePixelRatio, Point};
 #[cfg(windows)]
 use flui_platform::input::keyboard::Modifiers;
 
+#[cfg(windows)]
+use self::raw::Origin;
 #[cfg(windows)]
 use keystroke_queue::{
     drain_dead_char, drain_translated_chars, restore_translated_sys_chars,
@@ -205,6 +211,8 @@ struct InputWindow {
     /// no code, with the key each was pressed as, so its repeats and release
     /// carry that key.
     pressed_as: RefCell<crate::input::keys::PressedAs<(u16, bool)>>,
+    /// The presses of its keys, which no window system names.
+    key_presses: RefCell<crate::input::presses::Presses<()>>,
     /// Physical keys held down whose press an input method took
     /// (`VK_PROCESSKEY`): their release is no key either.
     keys_taken_by_input_method: RefCell<raw::HeldKeys>,
@@ -216,6 +224,8 @@ struct InputWindow {
     /// pixels, for a device that reports positions (a remote session, a
     /// tablet in mouse mode); cleared when a lock begins.
     raw_absolute: Cell<Option<(i32, i32)>>,
+    /// The popups of the window on the screen, whose input is the window's too.
+    popups: RefCell<Vec<popups::PopupInput>>,
     /// Whether the window is destroyed: a callback can close it, and a later
     /// window can take its handle.
     gone: Cell<bool>,
@@ -249,10 +259,21 @@ impl InputWindow {
             touchpad: direct_manipulation::TouchpadSlot::default(),
             pending_high_surrogate: Cell::new(None),
             pressed_as: RefCell::default(),
+            key_presses: RefCell::default(),
             keys_taken_by_input_method: RefCell::default(),
+            popups: RefCell::default(),
             gone: Cell::new(false),
             locked: Cell::new(false),
             raw_absolute: Cell::new(None),
+        }
+    }
+
+    /// How a legacy mouse message of `time` for the window itself reads.
+    fn read_at(&self, time: u64) -> raw::ReadAt {
+        raw::ReadAt {
+            origin: Origin::WINDOW,
+            scale: self.scale_factor(),
+            time,
         }
     }
 
@@ -527,6 +548,29 @@ impl WindowInputs for InputWindows {
         let registry = input.registry.try_borrow().ok()?;
         registry.pen_contact(device).map(|contact| contact.0)
     }
+
+    fn popup_opened(&self, window: WindowRef, id: PopupId, hwnd: HWND, corner: Point<i32>) {
+        if let Some(input) = self.of(window) {
+            input.popup_opened(id, hwnd, corner);
+        }
+    }
+
+    fn popup_closed(&self, window: WindowRef, hwnd: HWND) {
+        if let Some(input) = self.of(window) {
+            input.popup_closed(hwnd);
+        }
+    }
+
+    fn popup_message(
+        &self,
+        window: WindowRef,
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Option<LRESULT> {
+        self.of(window)?.popup_message(hwnd, msg, wparam, lparam)
+    }
 }
 
 #[cfg(windows)]
@@ -632,8 +676,7 @@ impl InputWindows {
                             is_down,
                             wparam,
                             lparam,
-                            ctx.scale_factor(),
-                            time,
+                            ctx.read_at(time),
                         );
                         for event in events {
                             if ctx.registry.borrow().delivers(&event) {
@@ -700,6 +743,7 @@ impl InputWindows {
                             lparam,
                             ctx.message_clock.message_time(),
                             &ctx.registry,
+                            raw::SURFACE,
                         );
                         for cancel in cancels {
                             ctx.delivery.dispatch_input(cancel);
@@ -714,6 +758,11 @@ impl InputWindows {
                 }
 
                 WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+                    if let Some(ctx) = ctx
+                        && let Some(popup) = ctx.popup_under(lparam)
+                    {
+                        return ctx.popup_message(popup, msg, wparam, lparam);
+                    }
                     if let Some(ctx) = ctx {
                         use crate::input::assembly::WheelAxis;
                         let axis = if msg == WM_MOUSEWHEEL {
@@ -728,8 +777,7 @@ impl InputWindows {
                             axis,
                             wparam,
                             lparam,
-                            ctx.scale_factor(),
-                            time,
+                            ctx.read_at(time),
                         );
                         if let Some(event) = event {
                             ctx.delivery.dispatch_input(event);
@@ -1069,7 +1117,7 @@ mod keystroke_queue {
 #[cfg(windows)]
 impl InputWindow {
     /// `input` of the key `(scan_code, extended)`, its key the key-down's when
-    /// its scancode names no code (`KeyEvent`'s contract).
+    /// its scancode names no code (`KeyEvent`'s contract), and with the press it is of.
     fn settle_pressed_as(
         &self,
         scan_code: u16,
@@ -1080,14 +1128,27 @@ impl InputWindow {
             // Scan code 0 names no key: the layout has the virtual key a
             // program sent on none (`VK_PACKET`).
             flui_platform::PlatformInput::Keyboard(event) => {
-                flui_platform::PlatformInput::Keyboard(
-                    self.pressed_as
-                        .borrow_mut()
-                        .settle((scan_code != 0).then_some((scan_code, extended)), event),
-                )
+                let key = (scan_code != 0).then_some((scan_code, extended));
+                let event = self.pressed_as.borrow_mut().settle(key, event);
+                flui_platform::PlatformInput::Keyboard(match key {
+                    Some(key) => self.press_of_key(key, event),
+                    None => event,
+                })
             }
             other => other,
         }
+    }
+
+    /// `event` of `key`, with the press it is of (`Presses::of_key`).
+    fn press_of_key(
+        &self,
+        (scan_code, extended): (u16, bool),
+        event: flui_platform::input::keyboard::KeyEvent,
+    ) -> flui_platform::input::keyboard::KeyEvent {
+        let key = u32::from(scan_code) | u32::from(extended) << 16;
+        // None is minted while a message is decoded around this one.
+        let minted = || self.registry.try_borrow_mut().ok()?.key_pressed();
+        (self.key_presses.borrow_mut()).of_key(key, event, (), |()| true, minted)
     }
 
     /// Record whether the mouse is over the window, raising the hover change
@@ -1116,19 +1177,9 @@ impl InputWindow {
             return;
         }
         let time = self.message_clock.message_time();
-        let mut leave = TRACKMOUSEEVENT {
-            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-            dwFlags: tracking,
-            hwndTrack: hwnd,
-            dwHoverTime: 0,
-        };
-        // SAFETY: `leave` is a stack local with `cbSize` set, read by the call
-        // and not kept; `hwnd` is the window the message was sent to. A window
-        // whose leave cannot be tracked keeps its hover until the next leave.
-        let _ = unsafe { TrackMouseEvent(&raw mut leave) };
+        track_leave(hwnd, tracking);
         self.set_hovered(true);
-        let events =
-            raw::mouse_move_input(&self.registry, wparam, lparam, self.scale_factor(), time);
+        let events = raw::mouse_move_input(&self.registry, wparam, lparam, self.read_at(time));
         for event in events {
             if self.registry.borrow().delivers(&event) {
                 self.delivery.dispatch_input(event);
@@ -1190,12 +1241,17 @@ impl InputWindow {
 
         self.caption_hover.set(None);
         let inputs = match pointer {
-            caption::CaptionPointer::Mouse => {
-                raw::mouse_leave_input(&self.registry, self.message_clock.message_time())
-            }
-            caption::CaptionPointer::Pointer(raw) => {
-                self.pointer_input(hwnd, WM_POINTERLEAVE, raw, raw::is_mouse_pointer(raw))
-            }
+            caption::CaptionPointer::Mouse => raw::mouse_leave_input(
+                &self.registry,
+                raw::SURFACE,
+                self.message_clock.message_time(),
+            ),
+            caption::CaptionPointer::Pointer(raw) => self.pointer_input(
+                hwnd,
+                Origin::WINDOW,
+                WM_POINTERLEAVE,
+                (raw, raw::is_mouse_pointer(raw)),
+            ),
         };
         for input in inputs {
             if self.registry.borrow().delivers(&input) {
@@ -1206,15 +1262,22 @@ impl InputWindow {
 
     /// The input `message` of pointer `raw` makes, read before any callback
     /// runs; `mouse` when it is the mouse's.
-    fn pointer_input(&self, hwnd: HWND, message: u32, raw: u32, mouse: bool) -> Assembled {
+    fn pointer_input(
+        &self,
+        hwnd: HWND,
+        origin: Origin,
+        message: u32,
+        pointer: (u32, bool),
+    ) -> Assembled {
         let window = raw::pointer::PointerWindow {
             hwnd,
+            origin,
             scale: self.scale_factor(),
             clock: &self.message_clock,
             registry: &self.registry,
         };
         let mut reads = self.pointer_reads.take();
-        let inputs = reads.input(window, message, (raw, mouse));
+        let inputs = reads.input(window, message, pointer);
         self.pointer_reads.set(reads);
         inputs
     }
@@ -1231,7 +1294,7 @@ impl InputWindow {
         // hover is read from the cursor once its input is delivered.
         let hover =
             (mouse && message != WM_POINTERCAPTURECHANGED).then_some(message != WM_POINTERLEAVE);
-        let inputs = self.pointer_input(hwnd, message, raw, mouse);
+        let inputs = self.pointer_input(hwnd, Origin::WINDOW, message, (raw, mouse));
         // The hover is settled before any of the message's input reaches user
         // code: a callback that pumps messages may see the cursor come back,
         // and nothing written after it may undo that.
@@ -1366,27 +1429,34 @@ impl InputWindow {
 
         let device = raw::native_device(lparam);
         let time = EventTime::from_nanos(self.message_clock.message_time());
-        let mut inputs = Vec::new();
+        let mut inputs: Vec<(NativeSurface, PlatformInput)> = Vec::new();
         if wparam.0 == PDC_REMOVAL as usize {
             let (ended, removed) = self.registry.borrow_mut().remove_device(device, time);
-            inputs.extend(ended.into_iter().map(|(_, input)| input));
-            inputs.extend(
-                removed.map(|change| PlatformInput::Pointer(PointerEvent::DeviceRemoved(change))),
-            );
+            inputs.extend(ended);
+            inputs.extend(removed.map(|change| {
+                (
+                    raw::SURFACE,
+                    PlatformInput::Pointer(PointerEvent::DeviceRemoved(change)),
+                )
+            }));
         } else if wparam.0 == PDC_ARRIVAL as usize
             && let Some(kind) = raw::native_device_kind(HANDLE(lparam.0 as *mut core::ffi::c_void))
         {
             let added = self.registry.borrow_mut().add_device(device, kind, time);
-            inputs.extend(
-                added.map(|change| PlatformInput::Pointer(PointerEvent::DeviceAdded(change))),
-            );
+            inputs.extend(added.map(|change| {
+                (
+                    raw::SURFACE,
+                    PlatformInput::Pointer(PointerEvent::DeviceAdded(change)),
+                )
+            }));
         }
-        for input in inputs {
-            self.delivery.dispatch_input(input);
+        for (surface, input) in inputs {
+            self.deliver_on(surface, input);
         }
     }
 
-    /// End every open pointer sequence and touchpad manipulation as
+    /// End every key press and every open pointer sequence of the window itself (a popup's ends with its popup) and its
+    /// touchpad manipulation as
     /// `FocusLost`: the window lost focus or was minimised, so the releases
     /// may never reach it. What still arrives for an ended contact is an
     /// orphan and delivers nothing.
@@ -1396,6 +1466,7 @@ impl InputWindow {
 
         // The touchpad first: its manipulation ends through the registry.
         self.cancel_touchpad(hwnd);
+        self.key_presses.borrow_mut().keyboard_left(|()| true);
         let time = EventTime::from_nanos(self.message_clock.message_time());
         let cancels =
             self.registry
@@ -1405,6 +1476,20 @@ impl InputWindow {
             self.delivery.dispatch_input(cancel);
         }
     }
+}
+
+/// Ask for the message that says the mouse left the area `tracking` names of `hwnd`, the window of
+/// the message being handled. One whose leave cannot be tracked keeps its hover until the next.
+#[cfg(windows)]
+fn track_leave(hwnd: HWND, tracking: TRACKMOUSEEVENT_FLAGS) {
+    let mut leave = TRACKMOUSEEVENT {
+        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: tracking,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    // SAFETY: `leave` is a stack local with `cbSize` set, read by the call and not kept.
+    let _ = unsafe { TrackMouseEvent(&raw mut leave) };
 }
 
 /// Whether the cursor is over `hwnd`'s client area, the window on top there;

@@ -15,6 +15,14 @@ use serde_json::json;
 
 use crate::trace::{counter, flat_screen, record, trace_dir};
 
+/// The rows of the trace in `dir` but the first, which says when it began: a
+/// time that has any four digits once in a while.
+fn rows_after_the_first(dir: &std::path::Path) -> String {
+    let rows = std::fs::read_to_string(dir.join("trace.jsonl")).expect("the rows");
+    let (_, rows) = rows.split_once('\n').expect("a row after the first");
+    rows.to_owned()
+}
+
 /// A capture shows the text a trace redacts, so a trace that keeps neither text nor captures
 /// holds none, and the result of the command that took one says how many it left out.
 #[test]
@@ -212,7 +220,7 @@ fn text_put_where_the_protocol_has_none_is_redacted() {
         }
         Ok(())
     });
-    let rows = std::fs::read_to_string(dir.join("trace.jsonl")).expect("the rows");
+    let rows = rows_after_the_first(&dir);
     for text in ["hunter2", "4711"] {
         assert!(!rows.contains(text), "{rows}");
     }
@@ -314,7 +322,7 @@ fn a_number_an_inspected_node_reports_is_redacted() {
         json!(REDACTED),
         "the trace says a field was left out"
     );
-    let rows = std::fs::read_to_string(dir.join("trace.jsonl")).expect("the rows");
+    let rows = rows_after_the_first(&dir);
     for text in ["4711", "hunter2"] {
         assert!(!rows.contains(text), "{rows}");
     }
@@ -434,4 +442,66 @@ fn a_text_the_caller_locates_by_is_kept_in_full_and_as_a_bare_string() {
     assert_eq!(kept, locators);
     let rows = std::fs::read_to_string(dir.join("trace.jsonl")).expect("the rows");
     assert!(!rows.contains("hunter2"), "{rows}");
+}
+
+/// A file given to an application is written down by its length and its digest, by a trace that keeps
+/// text as by one that does not, and its name only where text is kept.
+#[test]
+fn a_file_a_dialog_was_given_is_kept_by_its_digest() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let rows = |name: &str, options: fn(TraceOptions) -> TraceOptions| {
+        let agent = ScriptedAgent::start(
+            &["window.list", "dialog.answer"],
+            Box::new(|name, params| match name {
+                "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
+                _ if params.pointer("/answer/folder/name").is_some() => Reply::Result(json!({})),
+                // As serde does, in the words of what it could not read.
+                _ => Reply::Error(ErrorObject::new(
+                    ErrorCode::InvalidArgument,
+                    format!("dialog.answer's parameters are malformed: {params}"),
+                )),
+            }),
+        )
+        .expect("the stand-in binds its endpoint");
+        let mut driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(10))
+            .expect("the driver attaches");
+        let dir = trace_dir(&root, name);
+        record(
+            &mut driver,
+            &dir,
+            options(TraceOptions::new(&dir)),
+            |driver| {
+                let window = driver.main_window()?.id();
+                let file = json!({ "name": "hunter2.txt", "contents": "aGVsbG8=" });
+                let answer = json!({ "folder": { "name": "f", "files": [file] } });
+                let params = json!({ "window": window, "dialog": "d1", "answer": answer });
+                driver.call_value("dialog.answer", params)?;
+                // Written otherwise, or not an answer at all: no form of it keeps the bytes.
+                let listed = json!({ "files": [["hunter2.txt", "aGVsbG8="]] });
+                let both = json!({ "files": [], "folder": { "files": ["aGVsbG8="] } });
+                for odd in [
+                    json!({ "window": window, "dialog": "d1", "answer": listed }),
+                    json!({ "window": window, "dialog": "d1", "answer": both }),
+                    json!({ "window": window, "file": "aGVsbG8=" }),
+                    json!(["aGVsbG8="]),
+                ] {
+                    let _ = driver.call_value("dialog.answer", odd);
+                }
+                Ok(())
+            },
+        );
+        std::fs::read_to_string(dir.join("trace.jsonl")).expect("the rows")
+    };
+    let hello = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+    let kept = rows("kept", |options| options.keep_text(true));
+    let redacted = rows("redacted", |options| options);
+    for trace in [&kept, &redacted] {
+        assert!(!trace.contains("aGVsbG8="), "{trace}");
+        assert!(
+            trace.contains(hello) && trace.contains(r#""bytes":5"#),
+            "{trace}"
+        );
+    }
+    assert!(kept.contains("hunter2.txt"), "{kept}");
+    assert!(!redacted.contains("hunter2"), "{redacted}");
 }

@@ -5,11 +5,12 @@
 use flui_foundation::geometry::Rect;
 use flui_layer::GroupComposite;
 use flui_painting::paint::BlendMode;
+use smallvec::SmallVec;
 
 use crate::record::command_ir::{
     DrawItem, DrawRun, DrawSegment, GroupClip, LayerFilterChain, ScissorRect, ScissorRegion,
 };
-use crate::record::ink::{PixelBox, circle_bounds, sdf_box_bounds, transform_quad_aabb};
+use crate::record::ink::{PixelBox, sdf_box_bounds, transform_quad_aabb};
 
 fn items_recording_ok(items: &[DrawItem]) -> bool {
     items.iter().all(|item| match item {
@@ -56,7 +57,7 @@ pub(super) struct OpacityGroup<'a> {
 /// multiplying the alpha directly into every instance's alpha when the layer
 /// holds at most 64 pairwise-disjoint `Rect`/`Circle`/`Glyph` draws contained
 /// within `composite_bounds` and whole in any `composite_clip`, which is upright
-/// rectangles or is cut by one slot.
+/// rectangles and shapes that each have a slot.
 pub(super) fn try_elide_opacity_segment(
     segment: &mut DrawSegment,
     group: OpacityGroup<'_>,
@@ -90,34 +91,33 @@ pub(super) fn try_elide_opacity_segment(
         return false;
     }
 
-    let (allowed, slot) = match composite_clip {
-        None => (composite_bounds, None),
-        Some(clip) if clip.chain.is_unclipped() => (composite_bounds, None),
+    let (allowed, shapes) = match composite_clip {
+        None => (composite_bounds, SmallVec::new()),
+        Some(clip) if clip.chain.is_unclipped() => (composite_bounds, SmallVec::new()),
         Some(clip) => {
-            let (interior, slot) = match (clip.chain.axis_aligned_interior(), clip.chain.slot()) {
-                (Some(interior), _) => (interior, None),
-                // A scissor holds what the slot leaves of the chain.
-                (None, slot @ Some(_)) => match clip.chain.root_pixels() {
-                    Ok(Some(pixels)) => (pixels, slot),
+            let (interior, shapes) = match clip.chain.axis_aligned_interior() {
+                Some(interior) => (interior, SmallVec::new()),
+                // A scissor holds what the shapes leave of the chain.
+                None => match (clip.chain.shapes(), clip.chain.root_pixels()) {
+                    (Some(shapes), Ok(Some(pixels))) => (pixels, shapes),
                     _ => return false,
                 },
-                (None, None) => return false,
             };
             let allowed = composite_bounds.intersect(&interior);
-            (allowed.unwrap_or(Rect::ZERO), slot)
+            (allowed.unwrap_or(Rect::ZERO), shapes)
         }
     };
 
     if !segment.runs.iter().all(|r| {
         matches!(
             r.kind,
-            DrawRun::Rect(_) | DrawRun::Circle(_) | DrawRun::Glyph(_) | DrawRun::GradientGlyph(_)
+            DrawRun::Rect(_) | DrawRun::Glyph(_) | DrawRun::GradientGlyph(_)
         )
     }) {
         return false;
     }
 
-    let total = segment.rect_batch.len() + segment.circle_batch.len() + segment.glyph_batch.len();
+    let total = segment.rect_batch.len() + segment.glyph_batch.len();
     if total == 0 {
         return true;
     }
@@ -140,7 +140,9 @@ pub(super) fn try_elide_opacity_segment(
             || clip_aabb[1] < cb_top
             || clip_aabb[2] > cb_right
             || clip_aabb[3] > cb_bottom
-            || slot.is_some_and(|slot| !slot.holds(PixelBox::from(clip_aabb).rounded_out()))
+            || shapes
+                .iter()
+                .any(|shape| !shape.holds(PixelBox::from(clip_aabb).rounded_out()))
         {
             return false;
         }
@@ -178,20 +180,6 @@ pub(super) fn try_elide_opacity_segment(
         }
     }
 
-    for inst in &segment.circle_batch.instances {
-        let Some((raw_aabb, ink_aabb)) = circle_bounds(
-            inst.transform_translate,
-            inst.transform,
-            inst.center_radius[2],
-            true,
-        ) else {
-            return false;
-        };
-        if !push_checked(raw_aabb, ink_aabb) {
-            return false;
-        }
-    }
-
     for inst in &segment.glyph_batch.instances {
         let Some(raw_aabb) = transform_quad_aabb(
             inst.dst_rect,
@@ -219,15 +207,11 @@ pub(super) fn try_elide_opacity_segment(
     for inst in &mut segment.rect_batch.instances {
         inst.color[3] *= opacity;
     }
-    for inst in &mut segment.circle_batch.instances {
-        inst.color[3] *= opacity;
-    }
     for inst in &mut segment.glyph_batch.instances {
         inst.color[3] *= opacity;
     }
     if let Some(parent) = parent_scissor {
         clamp_scissors(&mut segment.rect_scissors, parent);
-        clamp_scissors(&mut segment.circle_scissors, parent);
         clamp_scissors(&mut segment.glyph_scissors, parent);
     }
     true
@@ -296,12 +280,44 @@ mod tests {
                 _ => None,
             })
             .expect("reintegrated segment must be present");
-        assert_eq!(segment.rect_batch.len(), 1);
-        assert_eq!(segment.circle_batch.len(), 1);
+        assert_eq!(segment.rect_batch.len(), 2);
         assert_eq!(segment.glyph_batch.len(), 1);
         assert!((segment.rect_batch.instances[0].color[3] - 0.5).abs() < 1e-5);
-        assert!((segment.circle_batch.instances[0].color[3] - (200.0 / 255.0) * 0.5).abs() < 1e-4);
+        assert!((segment.rect_batch.instances[1].color[3] - (200.0 / 255.0) * 0.5).abs() < 1e-4);
         assert!((segment.glyph_batch.instances[0].color[3] - 0.4).abs() < 1e-5);
+    }
+
+    /// Red-check: ask the innermost shape alone, and the layer the outer one cuts is elided.
+    #[test]
+    fn a_layer_under_two_rounded_clips_elides_where_both_hold_its_draws() {
+        let elides = |area: Rect<f64>| {
+            let mut painter = noop_painter();
+            painter.begin_frame().expect("begin_frame");
+            for shape in [
+                Rect::from_ltrb(10.0, 10.0, 130.0, 130.0),
+                Rect::from_ltrb(30.0, 10.0, 200.0, 130.0),
+            ] {
+                painter.clip_rrect(
+                    flui_foundation::geometry::RRect::from_rect_circular(shape, 20.0),
+                    flui_painting::paint::Clip::AntiAlias,
+                );
+            }
+            painter.save_layer(None, &Paint::fill(Color::BLACK).with_opacity(0.5));
+            painter.draw_rect(area, &Paint::fill(Color::RED));
+            painter.restore_layer();
+            !painter
+                .draw_order
+                .iter()
+                .any(|item| matches!(item, DrawItem::OpacityLayer(_)))
+        };
+        assert!(
+            elides(Rect::from_ltrb(60.0, 40.0, 90.0, 90.0)),
+            "both hold it"
+        );
+        let of_the_outer = Rect::from_ltrb(100.0, 10.0, 130.0, 40.0);
+        assert!(!elides(of_the_outer), "the outer clip cuts a corner of it");
+        let of_the_inner = Rect::from_ltrb(30.0, 10.0, 60.0, 40.0);
+        assert!(!elides(of_the_inner), "the inner clip cuts a corner of it");
     }
 
     #[test]

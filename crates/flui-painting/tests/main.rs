@@ -456,6 +456,8 @@ mod placeholder_spans;
 mod shape_cache;
 #[path = "shapes_contract.rs"]
 mod shapes_contract;
+#[path = "skip_ink.rs"]
+mod skip_ink;
 #[path = "text_boundaries.rs"]
 mod text_boundaries;
 #[path = "text_context.rs"]
@@ -1956,6 +1958,26 @@ fn decoration_contract() {
                 decoration_unit::decoration_image_filter_quality_propagates_to_display_list,
             ),
             (
+                "a_border_stands_where_its_alignment_says",
+                decoration_unit::a_border_stands_where_its_alignment_says,
+            ),
+            (
+                "each_side_of_a_border_has_its_own_alignment",
+                decoration_unit::each_side_of_a_border_has_its_own_alignment,
+            ),
+            (
+                "a_border_around_a_small_box_may_be_wider_than_it",
+                decoration_unit::a_border_around_a_small_box_may_be_wider_than_it,
+            ),
+            (
+                "a_side_that_fades_in_keeps_its_alignment",
+                decoration_unit::a_side_that_fades_in_keeps_its_alignment,
+            ),
+            (
+                "a_rounded_box_cuts_its_image",
+                decoration_unit::a_rounded_box_cuts_its_image,
+            ),
+            (
                 "a_decoration_stays_in_the_bounds_it_states",
                 decoration_unit::a_decoration_stays_in_the_bounds_it_states,
             ),
@@ -2093,6 +2115,49 @@ fn text_context_contract() {
             (
                 "a_face_registered_after_the_fork_shapes_in_every_ui_runtime",
                 text_context::a_face_registered_after_the_fork_shapes_in_every_ui_runtime,
+            ),
+        ],
+    );
+}
+
+/// Underlines and overlines leave the glyphs that cross them free (ADR-0552).
+#[test]
+fn skip_ink_contract() {
+    use skip_ink as si;
+    run_cases(
+        "skip_ink",
+        &[
+            (
+                "an_underline_leaves_the_ink_that_crosses_it_free",
+                si::an_underline_leaves_the_ink_that_crosses_it_free,
+            ),
+            (
+                "a_line_is_whole_where_it_is_asked_to_be",
+                si::a_line_is_whole_where_it_is_asked_to_be,
+            ),
+            (
+                "letters_that_are_all_tails_keep_a_line",
+                si::letters_that_are_all_tails_keep_a_line,
+            ),
+            (
+                "a_thick_line_runs_on_under_letters_without_a_tail",
+                si::a_thick_line_runs_on_under_letters_without_a_tail,
+            ),
+            (
+                "a_line_runs_on_under_scripts_set_close_to_it",
+                si::a_line_runs_on_under_scripts_set_close_to_it,
+            ),
+            (
+                "every_style_leaves_a_tail_free",
+                si::every_style_leaves_a_tail_free,
+            ),
+            (
+                "a_long_text_breaks_its_lines_as_a_short_one_does",
+                si::a_long_text_breaks_its_lines_as_a_short_one_does,
+            ),
+            (
+                "leaving_glyphs_free_switches_at_the_midpoint",
+                si::leaving_glyphs_free_switches_at_the_midpoint,
             ),
         ],
     );

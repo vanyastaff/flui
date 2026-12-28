@@ -92,6 +92,7 @@ impl GpuContext {
             #[cfg(not(target_arch = "wasm32"))]
             self.pipeline_store.clone(),
             self.can_mipmap_wide,
+            self.warm_up_extent,
         )
     }
 
@@ -166,9 +167,9 @@ impl GpuContext {
         }
         let mut caught = FirstPanic::new();
         caught.contain(|| order(self));
-        if let Some(payload) = caught.into_payload() {
-            crate::pipelines::discard_logged(
-                payload,
+        if let Some(caught) = caught.into_caught() {
+            crate::error::log_contained(
+                caught,
                 "warming a slot's pipelines panicked; its frames build what was not reached",
             );
         }

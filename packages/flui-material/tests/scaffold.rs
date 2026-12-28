@@ -60,49 +60,29 @@ pub fn body_is_positioned_below_the_app_bar_with_no_padding() {
     t.finish();
 }
 
-/// The window the tester builds has a safe area and no keyboard (`WindowSpec`), so this test
-/// stays on the widget harness until a window can open its keyboard.
-#[expect(
-    deprecated,
-    reason = "ADR-0400: the scenario tester's window has no keyboard inset to place the button above"
-)]
+/// The button stands above the keyboard: from the bottom of what the keyboard leaves
+/// (800 - 300 = 500), its height and the margin up, never from the bottom of the window.
 pub fn floating_action_button_floats_above_the_keyboard() {
-    use crate::common::{lay_out, offset, size, tight};
-    use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
+    use flui_platform::{KeyboardPlacement, SoftKeyboard};
 
-    let media_query = MediaQueryData {
-        view_insets: EdgeInsets::new(0.0, 0.0, 300.0, 0.0),
-        ..MediaQueryData::default()
-    };
-    let laid = lay_out(
+    let keyboard = SoftKeyboard::try_at_rest(KeyboardPlacement::Docked {
+        inset: EdgeInsets::new(0.0, 0.0, 300.0, 0.0),
+    })
+    .expect("a docked keyboard");
+    let mut t = Tester::mount_in(
         Theme::new(
             ThemeData::light(),
-            MediaQuery::new(
-                media_query,
-                Scaffold::new()
-                    .body(SizedBox::new(10.0, 10.0))
-                    .floating_action_button(SizedBox::new(56.0, 56.0)),
-            ),
+            Scaffold::new()
+                .body(SizedBox::new(10.0, 10.0))
+                .floating_action_button(labelled_box("Add", 56.0, 56.0)),
         ),
-        tight(400.0, 800.0),
+        window().keyboard(keyboard),
     );
-
-    let layout = laid
-        .try_find_by_render_type("RenderCustomMultiChildLayoutBox")
-        .expect("Scaffold must mount exactly one CustomMultiChildLayout");
-    let fab = laid.child(layout, 1);
-
-    assert_eq!(laid.size(fab), size(56.0, 56.0));
-    // content_bottom = scaffold_height(800) - min_insets.bottom(300) = 500.
-    // x = width(400) - margin(16) - min_insets.right(0) - fab_width(56) = 328.
-    // y = content_bottom(500) - fab_height(56) - margin(16) = 428.
     assert_eq!(
-        laid.offset(fab),
-        offset(328.0, 428.0),
-        "the FAB must be positioned from content_bottom (which already subtracts the \
-         keyboard height), never from the scaffold's raw size.height — a raw-height \
-         computation would place it at y = 800 - 56 - 16 = 728, under the keyboard",
+        t.rect(&find::text("Add")),
+        LogicalRect::new(328.0, 428.0, 56.0, 56.0)
     );
+    t.finish();
 }
 
 /// The colour and glyph size `text`'s paragraph was painted with.
