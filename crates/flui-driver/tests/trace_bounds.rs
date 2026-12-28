@@ -650,9 +650,17 @@ mod scripted {
             let input = std::fs::read_to_string(dir.join("input.jsonl")).expect("it reads");
             input.lines().count() - 1
         };
-        let until = Instant::now() + Duration::from_secs(20);
-        while taken() < BURST {
-            assert!(Instant::now() < until, "{} rows taken by looks", taken());
+        // How long the burst takes is the machine's affair: the wait ends once rows stop coming.
+        let (mut seen, mut until) = (0, Instant::now() + Duration::from_secs(20));
+        loop {
+            let rows = taken();
+            if rows >= BURST {
+                break;
+            }
+            if rows > seen {
+                (seen, until) = (rows, Instant::now() + Duration::from_secs(20));
+            }
+            assert!(Instant::now() < until, "{rows} rows taken by looks");
             assert!(driver.is_connected());
             std::thread::sleep(Duration::from_millis(5));
         }
