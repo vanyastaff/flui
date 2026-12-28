@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use flui_foundation::FrameEpoch;
 use flui_foundation::geometry::DeviceSize;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_layer::ScenePublication;
 use flui_runtime::sink::SubmitVerdict;
-use parking_lot::Mutex;
 use smallvec::SmallVec;
 
 use crate::wake::LoopWake;
@@ -19,14 +19,14 @@ pub(crate) const FRAMES_ALIVE: usize = 2;
 /// thread had them. It holds no more than [`FRAMES_ALIVE`]: a frame that ended frees its place
 /// only when a turn takes its verdict from here.
 pub(crate) struct FrameLink {
-    ended: Mutex<SmallVec<[(FrameEpoch, SubmitVerdict); FRAMES_ALIVE]>>,
+    ended: CrossThreadMutex<SmallVec<[(FrameEpoch, SubmitVerdict); FRAMES_ALIVE]>>,
     wake: Arc<LoopWake>,
 }
 
 impl FrameLink {
     pub(crate) fn new(wake: Arc<LoopWake>) -> Self {
         Self {
-            ended: Mutex::new(SmallVec::new()),
+            ended: CrossThreadMutex::new(SmallVec::new()),
             wake,
         }
     }
