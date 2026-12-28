@@ -434,7 +434,14 @@ fn a_field_hears_the_systems_own_requests_and_events() {
     t.pump();
     assert!(!t.platform().takes_text());
 
-    t.tap(&find::id("input"));
+    let field = t.read(&find::id("input")).id;
+    listener(ActionRequest {
+        action: Action::Focus,
+        target_tree: TreeId::ROOT,
+        target_node: NodeId(field.as_u64()),
+        data: None,
+    });
+    t.pump();
     assert!(t.platform().takes_text(), "the field has the focus");
     t.platform()
         .deliver(PlatformInput::Keyboard(KeyEvent::new(

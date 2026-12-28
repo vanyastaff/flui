@@ -171,6 +171,7 @@ fn back_without_focus_enters_the_last_activated_local_router() {
     settle(&mut t);
     assert_eq!(stack(&outer), [AppRoute::Home]);
     assert!(!t.platform().system_back());
+    t.finish();
 }
 
 /// A page keeps which of its Routers was touched last while another page
@@ -205,6 +206,7 @@ fn a_page_uncovered_sends_back_where_it_went_before() {
     settle(&mut t);
     assert_eq!(stack(&left), [SideRoute::First], "touched last");
     assert_eq!(stack(&right), [SideRoute::First, SideRoute::Second]);
+    t.finish();
 }
 
 #[test]
@@ -239,6 +241,7 @@ fn back_enters_the_focused_local_router_of_two() {
     settle(&mut t);
     assert_eq!(stack(&left), [SideRoute::First]);
     assert_eq!(stack(&right), [SideRoute::First, SideRoute::Second]);
+    t.finish();
 }
 
 /// How a test hides the Router it builds.
@@ -326,6 +329,7 @@ fn a_hidden_router_takes_no_back_until_shown(hiding: Hiding) {
     assert!(t.platform().system_back(), "{hiding:?}: shown again");
     settle(&mut t);
     assert_eq!(stack(&inner), [SideRoute::First], "{hiding:?}");
+    t.finish();
 }
 
 #[test]
@@ -397,6 +401,7 @@ fn selecting_a_tab_activates_its_local_router() {
     settle(&mut t);
     assert_eq!(stack(&left), [SideRoute::First]);
     assert_eq!(stack(&right), [SideRoute::First, SideRoute::Second]);
+    t.finish();
 }
 
 #[test]
@@ -439,6 +444,7 @@ fn a_home_navigator_moved_by_the_app_builder_stays_the_back_root() {
     assert!(t.platform().system_back());
     settle(&mut t);
     assert_eq!(stack(&inner), [SideRoute::First]);
+    t.finish();
 }
 
 /// A Router built in a page that opens on `First` under `Second`.
@@ -479,6 +485,7 @@ fn back_before_any_activation_enters_the_last_mounted_local_router() {
     settle(&mut t);
     assert_eq!(stack(&left), [SideRoute::First, SideRoute::Second]);
     assert_eq!(stack(&right), [SideRoute::First]);
+    t.finish();
 }
 
 #[test]
@@ -498,6 +505,7 @@ fn a_home_app_takes_back_through_its_root_navigator() {
         !t.platform().system_back(),
         "the home page is the last: the Back leaves the application"
     );
+    t.finish();
 }
 
 #[test]
@@ -547,6 +555,7 @@ fn a_second_back_root_waits_until_the_first_leaves() {
     assert!(t.platform().system_back(), "the second root took over");
     settle(&mut t);
     assert_eq!(stack(&second), [AppRoute::Home]);
+    t.finish();
 }
 
 #[test]
@@ -593,6 +602,7 @@ fn a_home_navigator_outliving_a_global_keyed_layout_keeps_its_pages_and_back() {
     assert!(t.platform().system_back());
     settle(&mut t);
     assert_eq!(stack(&inner), [SideRoute::First]);
+    t.finish();
 }
 
 /// Its child, under a global key.

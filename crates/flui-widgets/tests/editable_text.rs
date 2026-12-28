@@ -581,6 +581,7 @@ pub(crate) mod native_actions {
         let mut independent = Fixture::new();
         independent.set_text("independent");
         assert_eq!(independent.controller.borrow().text(), "independent");
+        independent.t.finish();
         fixture.t.finish();
     }
 

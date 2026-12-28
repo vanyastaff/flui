@@ -2322,6 +2322,7 @@ dependencies = [
  "flui-layer",
  "flui-objects",
  "flui-painting",
+ "flui-platform",
  "flui-protocol",
  "flui-rendering",
  "flui-sdk",
