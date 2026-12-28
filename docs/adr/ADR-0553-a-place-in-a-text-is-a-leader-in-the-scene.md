@@ -1,6 +1,6 @@
 # ADR-0553: A place in a text is a leader in the scene, which an overlay follows and an observer reads
 
-- **Status:** Proposed (2026-12-28)
+- **Status:** Accepted (2026-12-28)
 - **Date:** 2026-12-28
 - **Related:** [ADR-0276](ADR-0276-a-follower-takes-its-leaders-full-transform-and-may-hide-with-its-clips.md)
   (how a follower takes its leader's transform and clips, which §4 extends by the part of the leader),
@@ -172,10 +172,10 @@ It reads a `LeaderWatch`. The callback runs from the post-frame lane with no bor
 
 It may write signals, and what it changes is built in the next frame. A callback whose write leaves
 the text where it is hears nothing more, and no frame is asked for. One that moves its own text each
-time it hears of a move does not converge, and is reported as any window that never settles. A
-mounted text scrolled out of view keeps its geometry, since a paint keeps a subtree that holds a
-leader, and `clip` says that nothing of it shows.
-
+time it hears of a move does not converge, and is reported as any window that never settles; in a
+debug build the report names the line that minted the anchor, which `TextAnchor` keeps there, and not
+the window alone. A mounted text scrolled out of view keeps its geometry, since a paint keeps a
+subtree that holds a leader, and `clip` says that nothing of it shows.
 `LeaderGeometry` stays the `Copy` value its readers take. The watch holds the parts beside it, in
 `LeaderWatch::parts()`, and compares both.
 
@@ -227,7 +227,7 @@ Each row is a test the change that builds the section brings.
 | §4, no build | `Frame::report` of a scroll and of a new alignment: no element above the text's own is built |
 | §4, turned, scaled and clipped texts | rows of `flui-layer`'s `follower_resolution` for each `LeaderPart`, on a leader with parts and on one without, the oracle and the `Hide` test included |
 | §5, delivery | an observer mounted after its text hears once; `None` on a cut range; another anchor; the same rectangle with other fragments; a `Caret` |
-| §5, convergence | a scenario whose callback writes the place to a signal settles; a frame that moves nothing calls nothing |
+| §5, convergence | a scenario whose callback writes the place to a signal settles; a frame that moves nothing calls nothing; one whose callback moves its own text is reported with the line of its anchor |
 | §6, the field's scroll | a scroll inside a field of many lines moves the follower and computes no box |
 | §6, no allocation | a row of the warm-frame allocation tests: a colour change over an anchored range |
 | §6, size | the `size_of::<RenderParagraph>()` assertion of `paragraph.rs`, unchanged |
