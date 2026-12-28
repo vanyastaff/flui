@@ -99,8 +99,8 @@ struct Placer {
     effects: PaintEffects,
     /// The part of its paint extent, from its leading edge, that takes hits.
     hit_extent: Option<f64>,
-    /// Whether it clips its children to the window's size from its own corner.
-    clips: bool,
+    /// What it clips its children to.
+    clip: Option<Rect>,
 }
 
 impl Placer {
@@ -109,7 +109,7 @@ impl Placer {
             place,
             effects: PaintEffects::NONE,
             hit_extent: None,
-            clips: false,
+            clip: None,
         }
     }
 }
@@ -155,9 +155,8 @@ impl RenderSliver for Placer {
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
-        if self.clips {
-            let window = Rect::from_origin_size(Point::ZERO, WINDOW);
-            ctx.with_clip_rect(window, Clip::HardEdge, PaintContext::paint_children);
+        if let Some(clip) = self.clip {
+            ctx.with_clip_rect(clip, Clip::HardEdge, PaintContext::paint_children);
         } else {
             ctx.paint_children();
         }
@@ -993,10 +992,10 @@ fn long_run(brought_in: bool) -> Vec<Place> {
         .collect()
 }
 
-/// A sliver that places [`long_run`] and clips where `clips` says so.
-fn long_sliver(brought_in: bool, clips: bool) -> TreeNode {
+/// A sliver that places [`long_run`] under `clip`.
+fn long_sliver(brought_in: bool, clip: Option<Rect>) -> TreeNode {
     let mut run = Placer::new(placing(long_run(brought_in), false));
-    run.clips = clips;
+    run.clip = clip;
     sliver_node(run)
         .label("placer")
         .children((0..80).map(|index| box_node(Tile::new(index))))
@@ -1015,7 +1014,7 @@ fn drawn_of_long_run(rig: &Rig) -> Vec<(u8, Vec<Rect>)> {
 #[test]
 fn a_block_of_hidden_children_is_not_stepped_over_when_a_transform_brings_one_in() {
     let mount = |brought_in| {
-        let sliver = long_sliver(brought_in, false);
+        let sliver = long_sliver(brought_in, None);
         Rig::mount(viewport(AxisDirection::TopToBottom, sliver))
     };
     let [plain, brought_in] = [false, true].map(|brought_in| drawn_of_long_run(&mount(brought_in)));
@@ -1050,11 +1049,13 @@ fn a_block_of_hidden_children_is_not_stepped_over_when_a_transform_brings_one_in
 /// Red-check: let a block learn the reach of a child under a transform.
 #[test]
 fn a_block_learned_where_nothing_shows_holds_no_child_under_a_transform() {
+    // It hides every place of the run and shows where the transform draws.
+    let beside = Rect::from_ltrb(60.0, 0.0, 200.0, 100.0);
     let outer = |at: f64| placing([Place::At(Offset::new(0.0, at))], true);
     let mount = |at: f64| {
         let outer = sliver_node(Placer::new(outer(at)))
             .label("outer")
-            .child(long_sliver(true, true));
+            .child(long_sliver(true, Some(beside)));
         Rig::mount(viewport(AxisDirection::TopToBottom, outer))
     };
     let expected = drawn_of_long_run(&mount(0.0));
