@@ -84,7 +84,7 @@ impl TextFollower {
 
     /// The point of that part the child hangs from, the bottom start by default. At an end of the
     /// place its start and end are those of the script the end stands in, and on the whole place
-    /// those of the ambient [`Directionality`](crate::Directionality).
+    /// those of the ambient [`Directionality`].
     #[must_use]
     pub fn leader_point(mut self, point: AlignmentDirectional) -> Self {
         self.leader_point = point;
