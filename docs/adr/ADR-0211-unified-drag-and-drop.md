@@ -49,7 +49,7 @@ at the drop, and winit 0.31 has no outgoing DnD on X11
    the session through a `Sequenced` arena branch (ADR-0208).
 2. **In-window first.** A drag inside its window runs on pointer capture with ordinary pointer
    events, so touch, pen and other fingers keep working. It escalates to the OS session when the
-   pointer leaves the window **and** either `outside_app` is non-empty or the source runtime has
+   pointer leaves the window, of which its popups are part (ADR-0536), **and** either `outside_app` is non-empty or the source runtime has
    another open presentation; an escalation with empty `outside_app` offers only the private
    identity representation, so only that runtime's targets accept it. Such an identity-only OS
    session advertises the `within_app` actions to the OS as its allowed operations (an empty
