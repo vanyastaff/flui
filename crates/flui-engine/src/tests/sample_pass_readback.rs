@@ -873,7 +873,7 @@ fn a_refused_early_z_depth_leaves_the_boxes_to_the_ordered_route() {
 /// that holds those two and not the depth beside them, as it does in a frame
 /// without the boxes (ADR-0461 §4).
 ///
-/// Red-check: admit the depth through `take` and the frame is refused.
+/// Red-check: admit the depth through `take` and the path draws at one sample.
 #[test]
 fn a_granted_early_z_depth_refuses_no_later_pass() {
     let Some((device, queue)) =
@@ -1450,34 +1450,6 @@ fn a_refused_seed_scratch_draws_the_pass_at_one_sample() {
         "the path is not drawn over the image it loads"
     );
     assert_eq!(pixels.last(), Some(&[255; 4]), "the loaded image is lost");
-}
-
-/// A device whose prepared objects are spent refuses a loading pass its four
-/// samples, not the frame its pass.
-#[test]
-fn a_pass_with_no_objects_for_its_scratch_draws_at_one_sample() {
-    use crate::device::domain::{MAX_PREPARED_OBJECTS, PreparedCost};
-
-    let Some(mut opener) = opener("a scratch past the device's objects") else {
-        return;
-    };
-    let (texture, view) = crate::tests::support::create_sampleable_target(
-        &opener.device,
-        "a loading target",
-        SIZE,
-        SIZE,
-        FORMAT,
-    );
-    opener
-        .resources
-        .reserve_prepared(PreparedCost::objects(MAX_PREPARED_OBJECTS))
-        .expect("precondition: an idle device has its objects");
-    let (samples, work) = opener.open_empty(
-        crate::device::RenderTarget::sampleable(&view, &texture),
-        wgpu::LoadOp::Load,
-    );
-    assert_eq!(samples, crate::device::samples::Samples::One);
-    assert_eq!((work.sample_downgrades, work.texture_creations), (1, 0));
 }
 
 /// The texture a frame creates before it unwinds is not reported by a later

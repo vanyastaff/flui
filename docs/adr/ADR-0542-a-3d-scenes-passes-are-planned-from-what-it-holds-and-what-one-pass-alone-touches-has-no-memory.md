@@ -103,6 +103,7 @@ caller chooses none. The accumulation pass and the composite can be had only fro
 - **The ledger charges an attachment its bytes whether or not the GPU backs it,** as it does for the 2D passes. Charging
   none where the adapter says a transient attachment saves memory (`AdapterInfo::transient_saves_memory`) was weighed and
   left out: on Vulkan the answer says only that some memory type is allocated lazily, not that this image takes none.
+- **A browser is asked first.** WebGPU got `GPUTextureUsage.TRANSIENT_ATTACHMENT` later than its first releases: Chrome has it
   since 146, Firefox since 157, and Safari has none
   ([GPUTexture.json](https://github.com/mdn/browser-compat-data/blob/main/api/GPUTexture.json)). A browser refuses a texture
   whose usage has a bit it does not know

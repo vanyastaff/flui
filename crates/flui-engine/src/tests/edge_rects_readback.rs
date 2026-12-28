@@ -532,6 +532,76 @@ fn a_refused_scratch_draws_its_edges_at_one_sample() {
     );
 }
 
+/// A rect that loads needs two scratches, one it is seeded from and one it
+/// resolves into. A limit that holds its attachment and one of them grants
+/// neither, and the edges are drawn aliased over the image.
+#[test]
+fn a_loading_rect_is_granted_both_its_scratches_or_none() {
+    // The 65,536 B attachment of a 64x64 rect and 16,384 B a scratch: four
+    // budgets hold one scratch beside it, then both.
+    for (budget, granted) in [(22 * 1024, false), (24 * 1024, true)] {
+        let Some(mut bench) = Bench::new("the scratches of a loading edge rect") else {
+            return;
+        };
+        *bench.painter.edge_policy_mut() = pinned(EdgeShape::Rects);
+        bench.painter.memory_mut().set_explicit_budget(Some(budget));
+        let work = bench.frame(wgpu::LoadOp::Load, &|painter| {
+            wedge_at(
+                painter,
+                8.0,
+                8.0,
+                &Paint::fill(Color::BLUE).with_shared_edges(true),
+            );
+        });
+        assert_eq!(
+            (
+                work.multisample_passes,
+                work.sample_downgrades,
+                work.texture_creations
+            ),
+            if granted { (1, 0, 3) } else { (0, 1, 0) },
+            "a budget of {budget}"
+        );
+        let pixels = bench.pixels();
+        assert_eq!(pixels[(24 * SIZE + 20) as usize], [0, 0, 255, 255]);
+        assert_eq!(
+            pixels[(220 * SIZE + 220) as usize],
+            [0; 4],
+            "the image it loads, which nothing has drawn into"
+        );
+    }
+}
+
+/// A partial frame whose rect the ledger refuses four samples is drawn at one,
+/// over the background its damage is cleared to.
+#[test]
+fn a_partial_frame_refused_its_samples_is_drawn_at_one() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let mut capture = renderer.retained_capture((SIZE, SIZE)).expect("a capture");
+    capture.require_intermediate();
+    *capture.edge_policy_mut() = pinned(EdgeShape::Whole);
+    capture
+        .render_scene(&window_scene(Color::BLACK))
+        .expect("a full frame");
+    capture.memory_mut().set_explicit_budget(Some(64 * 1024));
+    capture.mark_dirty(Rect::from_xywh(64.0, 64.0, 430.0, 430.0));
+    capture
+        .render_scene(&window_scene(Color::BLUE))
+        .expect("a partial frame is drawn, short of memory or not");
+    assert!(matches!(
+        capture.last_plan(),
+        Some(crate::frame::damage::FramePlan::RetainedPartial(_))
+    ));
+    let work = capture.counters().gpu;
+    assert_eq!((work.multisample_passes, work.sample_downgrades), (0, 1));
+    let rgba = capture.read_rgba().expect("a readback");
+    let pixels = rgba.as_chunks::<4>().0;
+    assert_eq!(pixels[(430 * SIZE + 432) as usize], [0, 0, 255, 255]);
+    assert_eq!(pixels[(200 * SIZE + 200) as usize], [240, 240, 240, 255]);
+}
+
 /// A pass of more triangles than are worth searching draws whole, until the
 /// path is drawn from its resident mesh, whose box is known.
 #[test]

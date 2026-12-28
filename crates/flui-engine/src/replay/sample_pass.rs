@@ -198,8 +198,8 @@ enum Downgrade {
     Format,
     /// The pass loads and the target has no texture it can copy from.
     SeedSource,
-    /// The memory ledger's hard limit, or the device's objects, refuse the
-    /// attachments and scratches (ADR-0551 §1).
+    /// The memory ledger's hard limit refuses the pass's attachments and
+    /// scratches (ADR-0551 §1).
     HardLimit,
 }
 

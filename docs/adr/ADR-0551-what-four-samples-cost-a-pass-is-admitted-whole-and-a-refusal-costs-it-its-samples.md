@@ -54,15 +54,16 @@ attachments the cache lacks and the scratches the layer pool holds no idle textu
 then asks the device's domain for the scratches' objects, and only then takes anything. It answers
 
 - the attachments, with room admitted for the scratches the pass acquires next;
-- `AttachmentRefused`, where the hard limit or the domain's object limit does not hold them. The pass
-  draws at one sample and `GpuWork::sample_downgrades` counts it, over the whole target and over a rect
-  alike;
-- an error for the rest: `Error::GpuBackpressure`, which the next frame retries, `Error::DeviceLost`
-  and `Error::PreparedResourceOverflow`.
+- `AttachmentRefused`, where the hard limit does not hold them. The pass draws at one sample and
+  `GpuWork::sample_downgrades` counts it, over the whole target and over a rect alike;
+- an error for what the device's domain refuses: `Error::GpuBackpressure`, which the next frame retries,
+  `Error::DeviceLost`, and `Error::PreparedResourceLimit` where the frame has spent the domain's
+  objects. That frame is lost at one sample too: its submission asks for an object more.
 
 ### Consequences
 
-- Good, because a window whose memory is short draws every frame.
+- Good, because no frame is lost for the memory of its four samples. A clip mask, a filter or a layer that
+  the hard limit refuses still loses its frame.
 - Good, because a refused pass leaves no texture behind it.
 - Good, because the callers hold no rule about the refusal, and the next texture four samples need is
   one more entry in the request.
@@ -75,13 +76,15 @@ then asks the device's domain for the scratches' objects, and only then takes an
 
 ### Confirmation
 
-- `a_refused_seed_scratch_draws_the_pass_at_one_sample`,
-  `a_pass_with_no_objects_for_its_scratch_draws_at_one_sample` and
+- `a_refused_seed_scratch_draws_the_pass_at_one_sample` and
   `the_seed_scratch_is_reserved_once_per_scratch_the_pool_creates`
   (`crates/flui-engine/src/tests/sample_pass_readback.rs`): the frame is drawn, no texture is made, and
   passes that share a scratch are asked for it once.
-- `a_refused_scratch_draws_its_edges_at_one_sample`
-  (`crates/flui-engine/src/tests/edge_rects_readback.rs`): the same over a rect.
+- `a_refused_scratch_draws_its_edges_at_one_sample`,
+  `a_loading_rect_is_granted_both_its_scratches_or_none` and
+  `a_partial_frame_refused_its_samples_is_drawn_at_one`
+  (`crates/flui-engine/src/tests/edge_rects_readback.rs`): the same over a rect, one that loads and so
+  needs two scratches, and the rect of a partial frame.
 
 ## Pros and cons of the options
 

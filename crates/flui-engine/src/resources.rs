@@ -462,14 +462,16 @@ impl GpuResources {
     /// ([`Self::take_pass_attachments`]), and room for the single-sample
     /// `scratches` it is seeded from and resolves into, for as many as the
     /// layer pool holds no idle texture and so creates. The ledger's hard
-    /// limit, and the device's objects for the scratches, answer for the whole
-    /// at once, so a refusal takes nothing and the pass draws at one sample.
+    /// limit answers for the whole at once, so a refusal takes nothing and the
+    /// pass draws at one sample.
     ///
     /// # Errors
     ///
-    /// [`Error::PreparedResourceOverflow`], and the device domain's
+    /// The device domain's refusal of the scratches' objects:
+    /// [`Error::PreparedResourceLimit`], [`Error::PreparedResourceOverflow`],
     /// [`Error::GpuBackpressure`] and [`Error::DeviceLost`].
     ///
+    /// [`Error::PreparedResourceLimit`]: crate::error::Error::PreparedResourceLimit
     /// [`Error::PreparedResourceOverflow`]: crate::error::Error::PreparedResourceOverflow
     /// [`Error::GpuBackpressure`]: crate::error::Error::GpuBackpressure
     /// [`Error::DeviceLost`]: crate::error::Error::DeviceLost
@@ -480,7 +482,7 @@ impl GpuResources {
         scratches: pass_attachments::SampleScratches,
     ) -> crate::error::Result<Result<[wgpu::TextureView; N], pass_attachments::AttachmentRefused>>
     {
-        use crate::{device::samples::Samples, error::Error};
+        use crate::device::samples::Samples;
 
         let idle = self
             .layer_texture_pool
@@ -504,18 +506,7 @@ impl GpuResources {
         }
         if created > 0 {
             // A texture and its view each.
-            match self.reserve_prepared(crate::device::domain::PreparedCost::objects(2 * created)) {
-                Ok(()) => {}
-                Err(Error::PreparedResourceLimit {
-                    requested, limit, ..
-                }) => {
-                    return Ok(Err(pass_attachments::AttachmentRefused {
-                        requested: requested as u64,
-                        limit: limit as u64,
-                    }));
-                }
-                Err(error) => return Err(error),
-            }
+            self.reserve_prepared(crate::device::domain::PreparedCost::objects(2 * created))?;
             self.memory
                 .admit("multisample scratch bytes", scratch_bytes)?;
         }
