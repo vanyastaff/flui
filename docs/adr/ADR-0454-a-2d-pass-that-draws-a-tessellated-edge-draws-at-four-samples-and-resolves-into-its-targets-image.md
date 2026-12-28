@@ -439,7 +439,9 @@ pass at either count. Their quads reach 1.5 device px past the shape
 (`fringe_device` in `shaders/rect_instanced.wgsl` and `shaders/rect_rounded_z.wgsl`), where the analytic
 coverage is already 0. Every sample of a pixel whose coverage is above 0 lies inside the quad, so
 the sample mask is full there and an edge is not smoothed twice. Alpha-to-coverage stays off: it
-would quantise analytic coverage to five levels. The sides of an image are covered the same way
+would quantise analytic coverage to five levels. The smooth sides of an image are covered the same way, and its
+hard ones, those of an atlas sprite and of a paint without anti-aliasing, take the sample mask's coverage in a
+`Four` pass
 ([ADR-0559](ADR-0559-a-picture-between-pixels-covers-its-sides-in-its-own-draw.md)).
 
 ### §7 What goes

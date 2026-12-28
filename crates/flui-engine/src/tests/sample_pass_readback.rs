@@ -60,8 +60,8 @@ enum Compare {
     /// nearest point, at most 0.4 of a pixel away, and it has at most half
     /// the samples (`include/path_coverage.wgsl`).
     Tiles,
-    /// The interior only: an image quad's edge takes the sample mask's
-    /// coverage in a four-sample pass.
+    /// The interior only, of a glyph: its outermost pixels may differ where the pass has four
+    /// samples.
     Interior,
 }
 
