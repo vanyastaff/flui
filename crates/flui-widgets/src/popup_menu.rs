@@ -10,6 +10,8 @@
 //! The menu is a panel of rows, one per command, each labelled by its
 //! command, drawn as a [`MenuStyle`] says: plain unless the caller gives one.
 
+mod submenus;
+
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
@@ -30,13 +32,14 @@ use flui_rendering::pipeline::PipelineCell;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, RebuildHandle, RebuildReason};
 
+use crate::anchored_box::AnchoredBox;
 use crate::interaction::{
     Action, ActionOutcome, Actions, ActivateIntent, ActivationPressIntent, Asker,
-    ButtonActivateIntent, Focus, FocusRing, GestureDetector, Intent, MenuItem, MenuPresenter,
-    MenuRequest, MouseRegion, Shortcuts, SingleActivator, begins_with,
+    ButtonActivateIntent, Focus, FocusRing, GestureDetector, Intent, LineShows, Menu, MenuItem,
+    MenuLine, MenuPresenter, MenuRequest, MouseRegion, Shortcuts, SingleActivator, begins_with,
 };
 use crate::localization::{BoxedWidgetsLocalizations, Directionality};
-use crate::navigator::anchored_page::AnchorRect;
+use crate::navigator::anchored_page::{AnchorRect, PageAnchor};
 use crate::navigator::modal_route::BarrierName;
 use crate::navigator::{NavigatorHandle, PageHandle, PopupRoute, RouteId};
 use crate::surface_point::surface_point_in_root;
@@ -45,8 +48,12 @@ use crate::{
     IntrinsicWidth, NoFit, Padding, PlacementAlignment, PlacementSide, PopupOrigin, PopupPlacement,
     Row, SelectionMenu, SelectionPopup, Semantics, Text, ToolbarItems, ToolbarPlacementWatch,
 };
-use flui_semantics::{SemanticsRole, Toggled};
+use flui_foundation::RenderId;
+use flui_semantics::{HasPopup, SemanticsRole, Toggled};
 use flui_view::environment::{GestureArenaScope, PlatformConvention};
+
+pub(crate) use submenus::Submenus;
+use submenus::{Opener, SubmenuLayer};
 
 // ============================================================================
 // Opening and closing
@@ -155,19 +162,20 @@ impl Presenter {
         };
         self.session.close_current();
         let anchor = AnchorRect::new(self.anchor_rect(&navigator, request.position()));
-        let _ = self.show(&navigator, anchor, |close| {
+        let _ = self.show(&navigator, anchor, |close, submenus| {
             let style = self.style.clone();
-            MenuPanel::new(request.items(), self.direction, style, close).boxed()
+            MenuPanel::new(request.menu(), self.direction, style, close, submenus).boxed()
         });
     }
 
     /// Push the route of a menu that hangs from `anchor`, whose page `page`
-    /// makes, given what closes it. Whether the menu is open.
+    /// makes, given what closes it and where its submenus open. Whether the
+    /// menu is open.
     pub(crate) fn show(
         &self,
         navigator: &NavigatorHandle,
         anchor: AnchorRect,
-        page: impl FnOnce(CloseMenu) -> BoxedView,
+        page: impl FnOnce(CloseMenu, &Rc<Submenus>) -> BoxedView,
     ) -> bool {
         let menu = Rc::new(OpenMenu {
             navigator: navigator.clone(),
@@ -177,17 +185,21 @@ impl Presenter {
             let (session, menu) = (Rc::clone(&self.session), Rc::clone(&menu));
             move || session.close(&menu)
         });
+        let submenus = Submenus::new(navigator.clone(), self.owner.clone());
         let page = MenuPage {
             session: Rc::clone(&self.session),
             menu: Rc::clone(&menu),
-            page: page(close),
+            page: page(close, &submenus),
         };
+        let mut anchor = PageAnchor::new(anchor, menu_placement(), self.direction);
+        let of = anchor.popup.clone();
+        anchor.beside = Some(SubmenuLayer { submenus, of }.boxed());
         // Flutter 3.50.1's `showMenu` names its barrier
         // `MaterialLocalizations.menuDismissLabel`. The route reads the string
         // where it builds the barrier, so a menu that is never opened reads no
         // localizations.
         let route = PopupRoute::<()>::new(move |_ctx, _animation, _secondary| page.clone().boxed())
-            .hung_from(anchor, menu_placement(), self.direction)
+            .hung_from(anchor)
             .barrier_dismissible(true)
             .barrier_name(BarrierName::DismissMenu)
             .transition_duration(Duration::ZERO)
@@ -255,39 +267,40 @@ impl Presenter {
                 .and_then(|owner| surface_point_in_root(owner, &self.anchor, at))
                 .or(Some(at))
                 .map(|at| Rect::from_ltwh(at.dx, at.dy, 0.0, 0.0)),
-            None => owner.and_then(|owner| {
-                let area = self.anchor.get()?;
-                owner
-                    .try_with_layout(|owner| {
-                        let size = owner.box_size(area)?;
-                        let root = owner.root_id()?;
-                        let transform = owner.transform_to(area, root)?;
-                        Some(transform.transform_rect(&Rect::from_ltwh(
-                            0.0,
-                            0.0,
-                            size.width,
-                            size.height,
-                        )))
-                    })
-                    .flatten()
-            }),
+            None => owner.and_then(|owner| rect_in_root(owner, &self.anchor)),
         };
         let Some(in_root) = in_root else {
             return Rect::from_ltwh(0.0, 0.0, 0.0, 0.0);
         };
-        let in_overlay = owner.zip(overlay).and_then(|(owner, overlay)| {
-            owner
-                .try_with_layout(|owner| {
-                    let corner =
-                        |x: f64, y: f64| owner.global_to_local(overlay, Point::new(x, y), None);
-                    let top_left = corner(in_root.left(), in_root.top())?;
-                    let bottom_right = corner(in_root.right(), in_root.bottom())?;
-                    Some(Rect::from_points(top_left, bottom_right))
-                })
-                .flatten()
-        });
+        let in_overlay = owner.zip(overlay);
+        let in_overlay =
+            in_overlay.and_then(|(owner, overlay)| rect_in_overlay(owner, overlay, in_root));
         in_overlay.unwrap_or(in_root)
     }
+}
+
+/// The bounds of what `shown` is on, in the root's coordinates.
+fn rect_in_root(owner: &PipelineCell, shown: &SubtreeAnchor) -> Option<Rect> {
+    let area = shown.get()?;
+    owner
+        .try_with_layout(|owner| {
+            let size = owner.box_size(area)?;
+            let transform = owner.transform_to(area, owner.root_id()?)?;
+            Some(transform.transform_rect(&Rect::from_ltwh(0.0, 0.0, size.width, size.height)))
+        })
+        .flatten()
+}
+
+/// `in_root` in the coordinates of `overlay`.
+fn rect_in_overlay(owner: &PipelineCell, overlay: RenderId, in_root: Rect) -> Option<Rect> {
+    owner
+        .try_with_layout(|owner| {
+            let corner = |x: f64, y: f64| owner.global_to_local(overlay, Point::new(x, y), None);
+            let top_left = corner(in_root.left(), in_root.top())?;
+            let bottom_right = corner(in_root.right(), in_root.bottom())?;
+            Some(Rect::from_points(top_left, bottom_right))
+        })
+        .flatten()
 }
 
 // ============================================================================
@@ -593,6 +606,17 @@ impl StatefulView for MenuPage {
             let page = PageHandle::get_of(ctx);
             self.menu.route.set(page.map(|page| page.route()));
         }
+        // The menu was closed before its page was built, when nobody knew its
+        // route: a listener of the application panicked during the push.
+        if !self.session.is_current(&self.menu)
+            && let Some(route) = self.menu.route.get()
+            && let Some(frame) = ctx.post_frame_handle()
+        {
+            let navigator = self.menu.navigator.clone();
+            let _ = frame.schedule(move |_: &_| {
+                let _ = navigator.remove_route(route);
+            });
+        }
         MenuPageState {
             session: Rc::clone(&self.session),
             menu: Rc::clone(&self.menu),
@@ -610,35 +634,104 @@ impl ViewState<MenuPage> for MenuPageState {
     }
 }
 
-/// The panel of a menu's items.
-#[derive(Clone, StatefulView)]
-pub(crate) struct MenuPanel {
-    #[view(key)]
-    key: ValueKey<usize>,
-    items: Rc<[Rc<ShownItem>]>,
+/// What the panels of one menu and of its submenus have in common.
+#[derive(Clone)]
+struct PanelLook {
     /// The area's reading direction, which the overlay need not share.
     direction: TextDirection,
     style: Rc<MenuStyle>,
     close: CloseMenu,
-    /// Whether the first item takes the focus as the panel is built.
+}
+
+/// What one line of a panel shows.
+#[derive(Clone)]
+enum RowOf {
+    /// The item at this place of the panel's items.
+    Item(usize),
+    Submenu(Rc<Opener>),
+}
+
+struct PanelLine {
+    starts_group: bool,
+    node: Rc<FocusNode>,
+    of: RowOf,
+}
+
+/// The panel of a menu's lines.
+#[derive(Clone, StatefulView)]
+pub(crate) struct MenuPanel {
+    #[view(key)]
+    key: ValueKey<usize>,
+    /// The items of the whole menu, whose keys perform them from any panel.
+    items: Rc<[Rc<ShownItem>]>,
+    lines: Rc<[PanelLine]>,
+    look: PanelLook,
+    /// Whether the first line takes the focus as the panel is built.
     enters: bool,
+    submenus: Rc<Submenus>,
+    /// Its place among the open menus: the root's is 0.
+    depth: usize,
+    place: SubtreeAnchor,
 }
 
 impl MenuPanel {
-    /// The panel of `items`, asked now whether they can run.
+    /// The panel of `menu`, whose items are asked now whether they can run.
     pub(crate) fn new(
-        items: &[MenuItem],
+        menu: &Menu,
         direction: TextDirection,
         style: Option<Rc<MenuStyle>>,
         close: CloseMenu,
+        submenus: &Rc<Submenus>,
     ) -> Self {
-        Self {
-            key: ValueKey::new(0),
-            items: items.iter().map(ShownItem::of).collect(),
+        let items = menu.items.iter().map(ShownItem::of).collect();
+        let look = PanelLook {
             direction,
             style: style.unwrap_or_else(|| Rc::new(MenuStyle::new())),
             close,
+        };
+        Self::of_lines(&menu.lines, &items, look, 0, submenus)
+    }
+
+    /// The panel of `lines` of the menu that has `items`.
+    fn of_lines(
+        lines: &[MenuLine],
+        items: &Rc<[Rc<ShownItem>]>,
+        look: PanelLook,
+        depth: usize,
+        submenus: &Rc<Submenus>,
+    ) -> Self {
+        let place = SubtreeAnchor::new();
+        let lines = lines.iter().map(|line| {
+            let (node, of) = match &line.shows {
+                LineShows::Item(at) => (FocusNode::with_debug_label("menu item"), RowOf::Item(*at)),
+                LineShows::Submenu(label, lines) => {
+                    let opener = Rc::new(Opener::new(
+                        Rc::clone(label),
+                        Rc::clone(lines),
+                        Rc::clone(items),
+                        depth,
+                        look.clone(),
+                        place.clone(),
+                        Rc::clone(submenus),
+                    ));
+                    (Rc::clone(&opener.node), RowOf::Submenu(opener))
+                }
+            };
+            PanelLine {
+                starts_group: line.starts_group,
+                node,
+                of,
+            }
+        });
+        Self {
+            key: ValueKey::new(0),
+            items: Rc::clone(items),
+            lines: lines.collect(),
+            look,
             enters: false,
+            submenus: Rc::clone(submenus),
+            depth,
+            place,
         }
     }
 
@@ -648,28 +741,99 @@ impl MenuPanel {
         self
     }
 
-    /// The panel with the focus on its first item, for a menu a key opened.
+    /// The panel with the focus on its first line, for a menu a key opened.
     pub(crate) fn entered(mut self, enters: bool) -> Self {
         self.enters = enters;
         self
     }
+
+    /// Give the focus to the first line of the panel, which is shown.
+    fn enter(&self) {
+        if let Some(line) = self.lines.first() {
+            let _ = line.node.request_focus();
+        }
+    }
+
+    fn has_focus(&self) -> bool {
+        self.lines.iter().any(|line| line.node.has_focus())
+    }
+
+    /// Whether the pointer's way over the panel matters: only a submenu opens
+    /// and closes by it.
+    fn follows_pointer(&self) -> bool {
+        let has_submenu = |line: &PanelLine| matches!(line.of, RowOf::Submenu(_));
+        self.depth > 0 || self.lines.iter().any(has_submenu)
+    }
+
+    /// The label of `line`.
+    fn label<'a>(&'a self, line: &'a PanelLine) -> &'a str {
+        match &line.of {
+            RowOf::Item(at) => self.items[*at].label(),
+            RowOf::Submenu(opener) => &opener.label,
+        }
+    }
+
+    /// A key the panel's own shortcuts left: one that opens or closes a
+    /// submenu, or a letter, which goes to the next line that begins with it.
+    fn key(&self, event: &KeyEvent) -> KeyEventResult {
+        if let Some(typed) = typed(event) {
+            let focused = self.lines.iter().position(|line| line.node.has_focus());
+            let labels = self.lines.iter().map(|line| self.label(line));
+            let Some(next) = begins_with(labels, focused, typed) else {
+                return KeyEventResult::Ignored;
+            };
+            self.submenus.close_from(self.depth);
+            let _ = self.lines[next].node.request_focus();
+            return KeyEventResult::Handled;
+        }
+        let held = [
+            Modifiers::CONTROL,
+            Modifiers::ALT,
+            Modifiers::META,
+            Modifiers::SHIFT,
+        ];
+        if !matches!(event.state, KeyState::Down(_))
+            || held.iter().any(|&key| event.modifiers.contains(key))
+        {
+            return KeyEventResult::Ignored;
+        }
+        let (into, out) = match self.look.direction {
+            TextDirection::Ltr => (NamedKey::ArrowRight, NamedKey::ArrowLeft),
+            TextDirection::Rtl => (NamedKey::ArrowLeft, NamedKey::ArrowRight),
+        };
+        let Key::Named(key) = event.key else {
+            return KeyEventResult::Ignored;
+        };
+        if key == into {
+            let mut focused = self.lines.iter().filter(|line| line.node.has_focus());
+            if let Some(RowOf::Submenu(opener)) = focused.next().map(|line| &line.of) {
+                opener.open(true);
+                return KeyEventResult::Handled;
+            }
+        } else if key == NamedKey::Escape && self.submenus.has_open(self.depth) {
+            self.submenus.close_from(self.depth);
+            return KeyEventResult::Handled;
+        } else if (key == out || key == NamedKey::Escape)
+            && let Some(of) = self.depth.checked_sub(1)
+        {
+            self.submenus.close_from(of);
+            return KeyEventResult::Handled;
+        }
+        if key == into || key == out {
+            self.submenus.spare_arrow()
+        } else {
+            KeyEventResult::Ignored
+        }
+    }
 }
 
-pub(crate) struct MenuPanelState {
-    nodes: Rc<[Rc<FocusNode>]>,
-}
+pub(crate) struct MenuPanelState;
 
 impl StatefulView for MenuPanel {
     type State = MenuPanelState;
 
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        MenuPanelState {
-            nodes: self
-                .items
-                .iter()
-                .map(|_| FocusNode::with_debug_label("menu item"))
-                .collect(),
-        }
+        MenuPanelState
     }
 }
 
@@ -678,13 +842,22 @@ impl ViewState<MenuPanel> for MenuPanelState {
         let min_target =
             GestureArenaScope::settings_or_default_of(ctx).min_target_for(PointerKind::Touch);
         let platform = PlatformConvention::of(ctx);
-        let marks = view.items.iter().any(|item| item.mark().is_some());
+        let PanelLook {
+            direction,
+            style,
+            close,
+        } = &view.look;
+        let marks = view.lines.iter().any(|line| match line.of {
+            RowOf::Item(at) => view.items[at].mark().is_some(),
+            RowOf::Submenu(_) => false,
+        });
+        let follows_pointer = view.follows_pointer();
         let choices: Rc<[Choose]> = view
             .items
             .iter()
             .map(|item| {
                 Choose(Rc::new({
-                    let (item, close) = (Rc::clone(item), Rc::clone(&view.close));
+                    let (item, close) = (Rc::clone(item), Rc::clone(close));
                     // The menu closes before the command runs, so a command
                     // that fails leaves no menu open behind it. A command
                     // that cannot run now leaves the menu as it is.
@@ -697,48 +870,56 @@ impl ViewState<MenuPanel> for MenuPanelState {
                 }))
             })
             .collect();
-        let rows: Vec<BoxedView> = view
-            .items
-            .iter()
-            .zip(self.nodes.iter())
-            .zip(choices.iter())
-            .enumerate()
-            .flat_map(|(place, ((item, node), choose))| {
-                let line = item.starts_group().then(|| separator(view.style.separator));
-                let row = MenuRow {
-                    key: item.key().map(|key| key.label(platform).into()),
-                    item: Rc::clone(item),
-                    marks,
-                    node: Rc::clone(node),
-                    direction: view.direction,
-                    min_target,
-                    style: Rc::clone(&view.style),
-                    choose: choose.clone(),
-                    enters: view.enters && place == 0,
-                };
-                line.into_iter().chain([row.boxed()])
-            })
-            .collect();
-        let column = Column::new(rows)
+        let rows = view.lines.iter().enumerate().flat_map(|(place, line)| {
+            let separator = line.starts_group.then(|| separator(style.separator));
+            let (shows, tail, choose, tap) = match &line.of {
+                RowOf::Item(at) => {
+                    let item = Rc::clone(&view.items[*at]);
+                    let key = item.key().map(|key| key.label(platform).into());
+                    let choose = choices[*at].clone();
+                    (RowShows::Item(item), key, choose.clone(), choose)
+                }
+                RowOf::Submenu(opener) => {
+                    let open = |enters| {
+                        let opener = Rc::clone(opener);
+                        Choose(Rc::new(move |_ctx: &mut EventContext<'_>| {
+                            opener.open(enters);
+                        }))
+                    };
+                    let arrow = submenus::arrow(*direction).into();
+                    let shows = RowShows::Submenu(Rc::clone(opener));
+                    (shows, Some(arrow), open(true), open(false))
+                }
+            };
+            let row = MenuRow {
+                shows,
+                tail,
+                marks,
+                node: Rc::clone(&line.node),
+                direction: *direction,
+                min_target,
+                style: Rc::clone(style),
+                choose,
+                tap,
+                enters: view.enters && place == 0,
+                pointed: follows_pointer.then(|| (Rc::clone(&view.submenus), view.depth)),
+            };
+            separator.into_iter().chain([row.boxed()])
+        });
+        let column = Column::new(rows.collect::<Vec<BoxedView>>())
             .main_axis_size(MainAxisSize::Min)
             .cross_axis_alignment(CrossAxisAlignment::Stretch);
-        let sized = match view.style.width {
+        let surface = DecoratedBox::new(style.surface.clone())
+            .child(Padding::new(style.padding).child(column));
+        let sized = match style.width {
             Some(width) => ConstrainedBox::new(BoxConstraints::tight_for(Some(width), None))
-                .child(
-                    DecoratedBox::new(view.style.surface.clone())
-                        .child(Padding::new(view.style.padding).child(column)),
-                )
+                .child(surface)
                 .boxed(),
-            None => IntrinsicWidth::new()
-                .child(
-                    DecoratedBox::new(view.style.surface.clone())
-                        .child(Padding::new(view.style.padding).child(column)),
-                )
-                .boxed(),
+            None => IntrinsicWidth::new().child(surface).boxed(),
         };
         let mut keys = Shortcuts::new(
             Actions::new(sized)
-                .action(MoveFocus(Rc::clone(&self.nodes)))
+                .action(MoveFocus(view.clone()))
                 .action(ChooseByKey(choices)),
         );
         for (key, step) in [
@@ -756,27 +937,23 @@ impl ViewState<MenuPanel> for MenuPanelState {
                 keys = keys.shortcut(key.clone(), ChooseNth(index));
             }
         }
-        // A letter goes to the next item that begins with it.
-        let (items, nodes) = (Rc::clone(&view.items), Rc::clone(&self.nodes));
+        let panel = view.clone();
         let keys = Focus::new(keys)
             .can_request_focus(false)
-            .debug_label("menu letters")
-            .on_key_event(move |_ctx, event| {
-                let Some(typed) = typed(event) else {
-                    return KeyEventResult::Ignored;
-                };
-                let focused = nodes.iter().position(|node| node.has_focus());
-                let labels = items.iter().map(|item| item.label());
-                let Some(next) = begins_with(labels, focused, typed) else {
-                    return KeyEventResult::Ignored;
-                };
-                let _ = nodes[next].request_focus();
-                KeyEventResult::Handled
-            });
-        Semantics::new()
+            .debug_label("menu keys")
+            .on_key_event(move |_ctx, event| panel.key(event));
+        let panel = Semantics::new()
             .container(true)
             .role(SemanticsRole::Menu)
-            .child(Directionality::new(view.direction, keys))
+            .child(Directionality::new(*direction, keys));
+        if !follows_pointer {
+            return panel.boxed();
+        }
+        let (submenus, place, depth) = (Rc::clone(&view.submenus), view.place.clone(), view.depth);
+        let followed = MouseRegion::new()
+            .on_hover(move |_ctx, _source, at| submenus.moved(&place, depth, at))
+            .child(panel);
+        AnchoredBox::new(view.place.clone(), followed).boxed()
     }
 }
 
@@ -826,11 +1003,15 @@ fn separator(color: Color) -> BoxedView {
 /// keyboard and a screen reader find what is there. The menu is a route of the
 /// navigator's overlay, outside the area's subtree, so its label reads in
 /// the area's `direction`, not the overlay's.
+///
+/// A line with a submenu is such a row too: it opens the submenu, says so to
+/// assistive technology, and is highlighted while the submenu is open.
 #[derive(Clone, StatefulView)]
 struct MenuRow {
-    item: Rc<ShownItem>,
-    /// The key that performs the command, as the menu writes it.
-    key: Option<Rc<str>>,
+    shows: RowShows,
+    /// What stands at its end: the key that performs the command, as the menu
+    /// writes it, or the arrow to a submenu.
+    tail: Option<Rc<str>>,
     /// Whether an item of the menu has a mark, so that every label leaves
     /// room for one.
     marks: bool,
@@ -838,9 +1019,50 @@ struct MenuRow {
     direction: TextDirection,
     min_target: f64,
     style: Rc<MenuStyle>,
+    /// What the activation keys do.
     choose: Choose,
+    /// What a tap does.
+    tap: Choose,
     /// Whether the row takes the focus as it is built.
     enters: bool,
+    /// Who is told of the pointer on the row, of the panel at which depth.
+    pointed: Option<(Rc<Submenus>, usize)>,
+}
+
+#[derive(Clone)]
+enum RowShows {
+    Item(Rc<ShownItem>),
+    Submenu(Rc<Opener>),
+}
+
+impl RowShows {
+    fn label(&self) -> &str {
+        match self {
+            Self::Item(item) => item.label(),
+            Self::Submenu(opener) => &opener.label,
+        }
+    }
+
+    fn mark(&self) -> Option<bool> {
+        match self {
+            Self::Item(item) => item.mark(),
+            Self::Submenu(_) => None,
+        }
+    }
+
+    fn is_enabled(&self) -> bool {
+        match self {
+            Self::Item(item) => item.enabled.get(),
+            Self::Submenu(_) => true,
+        }
+    }
+
+    fn opener(&self) -> Option<&Rc<Opener>> {
+        match self {
+            Self::Item(_) => None,
+            Self::Submenu(opener) => Some(opener),
+        }
+    }
 }
 
 struct MenuRowState {
@@ -851,7 +1073,11 @@ impl StatefulView for MenuRow {
     type State = MenuRowState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        self.item.row.replace(Some(ctx.rebuild_handle()));
+        let row = match &self.shows {
+            RowShows::Item(item) => &item.row,
+            RowShows::Submenu(opener) => &opener.row,
+        };
+        drop(row.replace(Some(ctx.rebuild_handle())));
         MenuRowState {
             hovered: ctx.signal(false),
         }
@@ -859,22 +1085,23 @@ impl StatefulView for MenuRow {
 }
 
 impl MenuRow {
-    /// The mark, the label and the key. An item of a menu without marks and
-    /// with no key of its own is its label alone.
+    /// The mark, the label and the tail. An item of a menu without marks and
+    /// with nothing at its end is its label alone.
     fn content(&self, text: RowText) -> BoxedView {
         let words = |words: &str, direction: TextDirection, style: TextStyle| {
             Text::new(words.to_owned())
                 .direction(direction)
                 .style(style)
         };
-        let label = Align::new(AlignmentDirectional::CENTER_START.resolve(self.direction))
-            .child(words(self.item.label(), self.direction, text.label.clone()));
-        if !self.marks && self.key.is_none() {
+        let label = Align::new(AlignmentDirectional::CENTER_START.resolve(self.direction)).child(
+            words(self.shows.label(), self.direction, text.label.clone()),
+        );
+        if !self.marks && self.tail.is_none() {
             return label.boxed();
         }
         let mut parts: Vec<BoxedView> = Vec::with_capacity(4);
         if self.marks {
-            let mark = (self.item.mark() == Some(true))
+            let mark = (self.shows.mark() == Some(true))
                 .then(|| words("\u{2713}", TextDirection::Ltr, text.label).boxed());
             let room = ConstrainedBox::new(BoxConstraints::tight_for(Some(MARK_WIDTH), None));
             parts.push(match mark {
@@ -883,9 +1110,9 @@ impl MenuRow {
             });
         }
         parts.push(Expanded::new(label).boxed());
-        if let Some(key) = &self.key {
+        if let Some(tail) = &self.tail {
             parts.push(ConstrainedBox::new(BoxConstraints::tight_for(Some(KEY_GAP), None)).boxed());
-            parts.push(words(key, TextDirection::Ltr, text.key).boxed());
+            parts.push(words(tail, TextDirection::Ltr, text.key).boxed());
         }
         Row::new(parts).boxed()
     }
@@ -894,7 +1121,8 @@ impl MenuRow {
 impl ViewState<MenuRow> for MenuRowState {
     fn build(&self, view: &MenuRow, ctx: &dyn BuildContext) -> impl IntoView {
         let style = &view.style;
-        let enabled = view.item.enabled.get();
+        let enabled = view.shows.is_enabled();
+        let is_open = view.shows.opener().is_some_and(|opener| opener.is_open());
         let height = if let Some(height) = style.item_height {
             BoxConstraints::new(0.0, f64::INFINITY, height, height)
         } else {
@@ -908,14 +1136,16 @@ impl ViewState<MenuRow> for MenuRowState {
         let label = Padding::new(style.item_padding)
             .child(ExcludeSemantics::new().child(view.content(style.text(enabled))));
         let content = match style.hover {
-            Some(color) if self.hovered.get(ctx) && enabled => ConstrainedBox::new(height)
-                .child(
-                    DecoratedBox::new(
-                        BoxDecoration::with_color(color).set_border_radius(style.item_radius),
+            Some(color) if (self.hovered.get(ctx) && enabled) || is_open => {
+                ConstrainedBox::new(height)
+                    .child(
+                        DecoratedBox::new(
+                            BoxDecoration::with_color(color).set_border_radius(style.item_radius),
+                        )
+                        .child(label),
                     )
-                    .child(label),
-                )
-                .boxed(),
+                    .boxed()
+            }
             _ => ConstrainedBox::new(height).child(label).boxed(),
         };
         let focus = Actions::new(
@@ -927,30 +1157,52 @@ impl ViewState<MenuRow> for MenuRowState {
         .action::<ActivateIntent>(view.choose.clone())
         .action::<ButtonActivateIntent>(view.choose.clone())
         .action::<ActivationPressIntent>(view.choose.clone());
-        let tap = Rc::clone(&view.choose.0);
+        let tap = Rc::clone(&view.tap.0);
         let row = GestureDetector::new()
             .behavior(HitTestBehavior::Opaque)
             .on_tap(move |ctx| tap(ctx))
             .child(focus);
-        let row = if style.hover.is_some() {
+        let row = if style.hover.is_some() || view.pointed.is_some() {
             let (enter, leave) = (self.hovered, self.hovered);
+            let (pointed, left) = (view.pointed.clone(), view.pointed.clone());
+            let opener = view.shows.opener().map(Rc::clone);
             MouseRegion::new()
-                .on_enter(move |ctx, _source, _at| enter.set(ctx, true))
-                .on_exit(move |ctx, _source, _at| leave.set(ctx, false))
+                .on_enter(move |ctx, _source, _at| {
+                    let set = enter.set(ctx, true);
+                    if let Some((submenus, depth)) = &pointed {
+                        submenus.pointed(*depth, opener.as_ref());
+                    }
+                    set
+                })
+                .on_exit(move |ctx, _source, _at| {
+                    let set = leave.set(ctx, false);
+                    if let Some((submenus, ..)) = &left {
+                        submenus.left();
+                    }
+                    set
+                })
                 .child(row)
                 .boxed()
         } else {
             row.boxed()
         };
-        let mut semantics = Semantics::new().container(true).label(view.item.label());
-        semantics = match view.item.mark() {
+        let row = match view.shows.opener() {
+            Some(opener) => AnchoredBox::new(opener.place.clone(), row).boxed(),
+            None => row,
+        };
+        let mut semantics = Semantics::new().container(true).label(view.shows.label());
+        semantics = match view.shows.mark() {
             Some(on) => semantics
                 .role(SemanticsRole::MenuItemCheckbox)
                 .toggled(Toggled::from_bool(on)),
             None => semantics.role(SemanticsRole::MenuItem),
         };
-        if let Some(key) = &view.key {
-            semantics = semantics.keyboard_shortcut(&**key);
+        match (&view.shows, &view.tail) {
+            (RowShows::Submenu(_), _) => {
+                semantics = semantics.has_popup(HasPopup::Menu).expanded(is_open);
+            }
+            (RowShows::Item(_), Some(key)) => semantics = semantics.keyboard_shortcut(&**key),
+            (RowShows::Item(_), None) => {}
         }
         if !enabled {
             semantics = semantics.enabled(false);
@@ -962,7 +1214,7 @@ impl ViewState<MenuRow> for MenuRowState {
 impl fmt::Debug for MenuRow {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MenuRow")
-            .field("item", &self.item)
+            .field("label", &self.shows.label())
             .finish_non_exhaustive()
     }
 }
@@ -1032,23 +1284,26 @@ enum MenuStep {
 
 impl Intent for MenuStep {}
 
-/// Moves the focus between the items, wrapping at either end.
-struct MoveFocus(Rc<[Rc<FocusNode>]>);
+/// Moves the focus between the lines, wrapping at either end. A submenu the
+/// pointer opened beside another line closes.
+struct MoveFocus(MenuPanel);
 
 impl Action<MenuStep> for MoveFocus {
     fn invoke(&self, _ctx: &mut EventContext<'_>, step: &MenuStep) -> ActionOutcome {
-        let count = self.0.len();
+        let lines = &self.0.lines;
+        let count = lines.len();
         if count == 0 {
             return ActionOutcome::NotPerformed;
         }
-        let focused = self.0.iter().position(|node| node.has_focus());
+        let focused = lines.iter().position(|line| line.node.has_focus());
         let target = match (step, focused) {
             (MenuStep::First, _) | (MenuStep::Next, None) => 0,
             (MenuStep::Last, _) | (MenuStep::Previous, None) => count - 1,
             (MenuStep::Next, Some(index)) => (index + 1) % count,
             (MenuStep::Previous, Some(index)) => (index + count - 1) % count,
         };
-        let _ = self.0[target].request_focus();
+        self.0.submenus.close_from(self.0.depth);
+        let _ = lines[target].node.request_focus();
         ActionOutcome::Performed
     }
 }
@@ -1057,16 +1312,14 @@ impl fmt::Debug for MenuPanel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MenuPanel")
             .field("items", &self.items)
-            .field("direction", &self.direction)
+            .field("depth", &self.depth)
             .finish_non_exhaustive()
     }
 }
 
 impl fmt::Debug for MenuPanelState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MenuPanelState")
-            .field("items", &self.nodes.len())
-            .finish_non_exhaustive()
+        f.write_str("MenuPanelState")
     }
 }
 

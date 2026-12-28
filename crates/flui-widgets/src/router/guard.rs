@@ -10,7 +10,7 @@ use flui_view::navigation::RoutePath;
 
 use super::handle::RouterError;
 use super::opening::{OpeningRoute, unrestored};
-use super::parked::of_one_branch;
+use super::parked::{of_one_branch, opening_of_one_branch};
 use super::routable::Routable;
 use super::router::{RouterRetiredValues, RouterShared, stack_of};
 use super::run::RunKey;
@@ -290,7 +290,7 @@ impl<R: Routable> RouterShared<R> {
         cause: NavigationCause,
         floor: impl FnOnce() -> Vec<R>,
     ) -> Vec<OpeningRoute<R>> {
-        let opening = of_one_branch::<R, _>(opening);
+        let opening = opening_of_one_branch(opening);
         let Some(guard) = self.guard() else {
             return opening;
         };
@@ -311,7 +311,7 @@ impl<R: Routable> RouterShared<R> {
                     tracing::debug!(?cause, %refused, "a Router opens on its floor");
                 }
             }
-            of_one_branch::<R, _>(unrestored(floor()))
+            unrestored(of_one_branch::<R, R>(floor()))
         });
         match self.open_guarded(&guard, std::mem::take(&mut floor.0), NavigationCause::Floor) {
             Ok(admitted) => admitted,
@@ -373,7 +373,7 @@ impl<R: Routable> RouterShared<R> {
                     let top = stack.0.last();
                     let at = || top.map_or_else(RoutePath::root, |top| top.route.to_path());
                     redirects.follow(at, to.to_path())?;
-                    stack = RetiredValues(of_one_branch::<R, _>(unrestored(stack_of(&to))));
+                    stack = RetiredValues(unrestored(of_one_branch::<R, R>(stack_of(&to))));
                 }
             }
         }

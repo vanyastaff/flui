@@ -15,14 +15,15 @@ use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::{HitMetadata, HitTestBehavior};
 use flui_layer::{CubicBezier, CubicBezierTrack, Layer, TrackTime};
 use flui_objects::{
-    RenderColoredBox, RenderParagraph, RenderSliverToBoxAdapter, RenderStack, RenderViewport,
+    RenderColoredBox, RenderInputRegion, RenderParagraph, RenderSliverToBoxAdapter, RenderStack,
+    RenderViewport,
 };
 use flui_painting::paint::{BlendMode, ColorFilter, Paint};
 use flui_painting::styling::Color;
 use flui_painting::typography::TextSpan;
 use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::constraints::{AxisDirection, BoxConstraints, SliverGeometry};
-use flui_rendering::input_regions::InputRegionKind;
+use flui_rendering::input_regions::{InputRegion, InputRegionKind};
 use flui_rendering::layout::{
     Boundary, Hit, Hooks, Line, Mounted, Render, RenderConfig, Source, SubtreeAnchor, Targets,
     Through, Watched,
@@ -365,6 +366,125 @@ fn a_node_that_fills_takes_all_the_room_until_it_has_a_child() {
         assert_eq!(run.box_geometry(surface), size);
         assert_eq!(run.dry_layout(surface, constraints), size);
     }
+}
+
+/// An area by itself that takes every hit in it and around it, unless it is `away`.
+#[derive(Debug, RenderConfig, Inspect)]
+struct Stall {
+    #[affects(paint)]
+    away: bool,
+}
+
+impl Render for Stall {
+    type Children = Through;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
+        .offstage(|stall| stall.away)
+        .adds_regions(|shown, regions| {
+            let own = Rect::from_origin_size(Point::ZERO, shown.size);
+            regions.add(InputRegionKind::SystemGestureExclusion, own);
+        })
+        .claims_presses(|_| true)
+        .effects(|_| PaintEffects::NONE.with_opacity(PaintOpacity::new(0.5)))
+        .fills_without_child()
+        .hit(|_| Hit::ABSORB)
+        .hit_area(|shown, _| {
+            Some(Rect::from_origin_size(Point::ZERO, shown.size).inflate(9.0, 9.0))
+        });
+}
+
+/// Offstage, a box lays its child out as it would be shown, and takes the least room itself: in a
+/// layout, in a dry one and in its intrinsic sizes, with a child and without. It has no line of
+/// text, and no hook of a hit test brings it back.
+#[test]
+fn an_offstage_box_is_out_of_the_picture_with_its_child_laid_out() {
+    let constraints = BoxConstraints::new(10.0, 200.0, 5.0, 100.0);
+    let least = Size::new(10.0, 5.0);
+    let stall = |away| box_node(Mounted::new(Stall { away })).label("stall");
+    let line = || {
+        let text = RenderParagraph::new(TextSpan::new("line"), TextDirection::Ltr);
+        box_node(text).label("line")
+    };
+    let mut shown = RenderTester::mount(stall(false).child(line()))
+        .with_constraints(constraints)
+        .run_layout();
+    let of_line = shown.box_geometry(shown.id("line"));
+    let id = shown.id("stall");
+    assert_eq!(shown.box_geometry(id), of_line);
+    assert!(shown.max_intrinsic_width(id, 90.0) > 0.0);
+    assert!(
+        shown
+            .dry_baseline(id, constraints, TextBaseline::Alphabetic)
+            .is_some()
+    );
+    assert_eq!(shown.hit(2.0, 2.0), [id]);
+
+    for (tree, child) in [
+        (stall(true).child(line()), Some(of_line)),
+        (stall(true), None),
+    ] {
+        let mut run = RenderTester::mount(tree)
+            .with_constraints(constraints)
+            .run_layout();
+        let id = run.id("stall");
+        assert_eq!(run.box_geometry(id), least);
+        if let Some(size) = child {
+            assert_eq!(run.box_geometry(run.id("line")), size);
+        }
+        assert_eq!(run.dry_layout(id, constraints), least);
+        assert_eq!(
+            [
+                run.min_intrinsic_width(id, 90.0),
+                run.max_intrinsic_width(id, 90.0),
+                run.min_intrinsic_height(id, 90.0),
+                run.max_intrinsic_height(id, 90.0),
+            ],
+            [0.0; 4]
+        );
+        assert_eq!(
+            run.dry_baseline(id, constraints, TextBaseline::Alphabetic),
+            None
+        );
+        assert_eq!(run.hit(2.0, 2.0), []);
+    }
+
+    let answers = |away| {
+        let node = Mounted::new(Stall { away });
+        let node: &dyn RenderObject<BoxProtocol> = &node;
+        (
+            node.hit_slop_area(least, PointerKind::Touch).is_some(),
+            node.blocks_hit_slop(),
+            node.forwards_baseline_to_only_child(),
+            node.paint_effects(least).opacity.map(PaintOpacity::alpha),
+            node.excludes_semantics_subtree(),
+        )
+    };
+    assert_eq!(answers(false), (true, true, true, Some(0.5), false));
+    assert_eq!(answers(true), (false, false, false, None, true));
+}
+
+/// Offstage, a box adds no input region of its own and takes no press out of the area it stands
+/// in, also where its constraints leave it its whole size.
+#[test]
+fn an_offstage_box_says_nothing_of_the_window() {
+    let kinds = |away| {
+        let bar = RenderInputRegion::new(InputRegionKind::WindowMove);
+        let run = RenderTester::mount(
+            box_node(Mounted::new(bar)).child(box_node(Mounted::new(Stall { away }))),
+        )
+        .with_size(Size::new(40.0, 20.0))
+        .run_frame();
+        let regions = run.owner().input_regions();
+        regions.iter().map(InputRegion::kind).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        kinds(false),
+        [
+            InputRegionKind::WindowMove,
+            InputRegionKind::SystemGestureExclusion,
+            InputRegionKind::WindowContent,
+        ]
+    );
+    assert_eq!(kinds(true), [InputRegionKind::WindowMove]);
 }
 
 /// In a sliver tree the node reports its child's geometry and is hit where the child is.

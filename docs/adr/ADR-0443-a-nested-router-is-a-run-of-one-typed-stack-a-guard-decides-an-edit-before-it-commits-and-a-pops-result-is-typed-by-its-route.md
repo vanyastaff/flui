@@ -176,7 +176,8 @@ bullet and §5 stand. Of ADR-0262 §6 it supersedes the
 constructor `Router::from_stack` and `RouterError::EmptyStack`: a restore opens over the Router's
 floor (`Router::new(floor, page).restore(Restore::new(stack))`, §5), so a restored stack is never
 the value a refusal falls back to, and an empty one changes nothing instead of failing.
-`RouterHandle::stack`, the application's codec and its fallback stand; the stack carried is the
+`RouterHandle::stack`, the application's codec and its fallback stand, and `RouterHandle::save` (§4)
+reads what is saved; the stack carried is the
 flat one, nested entries included.
 
 ### §1. `#[nest]` composes a child route type into the parent's path
@@ -540,26 +541,46 @@ enum TabRoute {
   its last entry is the Router's own: it asks the pages in the slot and the scopes in the slot's
   shell, takes the entry off the stack
   and completes its result (`a_pop_goes_back_to_the_shell_below_in_the_branch`).
-- **Restoration carries the parked runs as untrusted input.**
+- **Restoration carries the run starts and the parked runs as untrusted input.**
 
 ```rust
-pub struct Restore<R> { /* stack: Vec<R>, parked: Vec<ParkedRun<R>> */ }
+pub struct Restore<R> { /* stack: Vec<R>, run_starts: Vec<RunStart>, parked: Vec<ParkedRun<R>> */ }
 impl<R: Routable> Restore<R> {
     pub fn new(stack: Vec<R>) -> Self;
+    /// Open `stack[start.at()]`, and what is above it, in a run of its own.
+    pub fn start_run(&mut self, start: RunStart) -> Result<(), RunStartError>;
     /// Attach a parked run to the branched run of depth `run.depth()` whose bottom entry is
     /// `stack[run.at()]`.
     pub fn park(&mut self, run: ParkedRun<R>) -> Result<(), ParkedRunError>;
+    pub fn stack(&self) -> &[R];
+    pub fn run_starts(&self) -> &[RunStart];
+    pub fn parked(&self) -> &[ParkedRun<R>];
 }
-pub struct ParkedRun<R> { /* at: usize, depth: usize, entries: Vec<R>, parked: Vec<ParkedRun<R>> */ }
+pub struct RunStart { /* at: usize, depth: usize */ }
+impl RunStart {
+    pub const fn new(at: usize, depth: usize) -> Self;
+    pub const fn at(&self) -> usize;
+    pub const fn depth(&self) -> usize;
+}
+pub struct ParkedRun<R> { /* at, depth, entries: Vec<R>, run_starts, parked: Vec<ParkedRun<R>> */ }
 impl<R: Routable> ParkedRun<R> {
     pub fn new(at: usize, depth: usize, entries: Vec<R>) -> Self;
+    /// `Restore::start_run` for `self.entries()`, at a depth below this run's.
+    pub fn start_run(&mut self, start: RunStart) -> Result<(), RunStartError>;
     /// Attach a run parked inside this one: its branched run's bottom entry is
     /// `self.entries()[run.at()]`, at a depth below this run's.
     pub fn park(&mut self, run: ParkedRun<R>) -> Result<(), ParkedRunError>;
     pub fn at(&self) -> usize;
     pub fn depth(&self) -> usize;
     pub fn entries(&self) -> &[R];
+    pub fn run_starts(&self) -> &[RunStart];
     pub fn parked(&self) -> &[ParkedRun<R>];
+}
+#[non_exhaustive]
+pub enum RunStartError {
+    NotOneRun { at: usize, depth: usize }, // `at` and the entry below it are in no run of `depth`
+    Started { at: usize },                 // a second start for one entry
+    AfterPark,                             // a run is parked already
 }
 #[non_exhaustive]
 pub enum ParkedRunError {
@@ -570,8 +591,24 @@ pub enum ParkedRunError {
     BranchParked { branch: usize },  // a second run for one branch of one branched run
 }
 impl<R: Routable> Router<R> { pub fn restore(self, restore: Restore<R>) -> Self; }
-impl<R: Routable> RouterHandle<R> { pub fn parked(&self) -> Vec<ParkedRun<R>>; }
+impl<R: Routable> RouterHandle<R> { pub fn save(&self) -> Restore<R>; }
 ```
+
+  `RouterHandle::save` reads the stack, its run starts and what is parked in one moment, before
+  any code of a route runs, and `Router::restore` takes the answer as it is, so an application
+  that reopens in its own process has nothing to put together. One that writes it down reads the
+  three parts of it.
+
+  A **run start** names an entry that is in a run of its own although its variants and prefixes
+  continue those of the entry below. `PageHandle::dismiss` of a page from between two runs leaves
+  two so, each with its shell and its tabs. The routes read as one run then, which shows one
+  branch and would hide the entries of the other, so the stack alone does not say it. `at` is the
+  entry's place and `depth` that of the outermost run it starts; the runs inside start with it.
+  `save` lists a start only where the routes do not show one, so a stack saved without starts
+  opens as its routes read. Whether a start fits is judged by the entry and the one below it, so
+  starts go in in any order; what is parked is placed by the runs they make, so a start after a
+  `park` is refused as `AfterPark`. Where another entry above hides the one a start names, the first
+  entry shown above it takes the start over if it is in the run that starts, and it is dropped if not.
 
   A parked run names its branched run by its **parent**, the sequence that holds that run's bottom
   entry, and two numbers: `at`, the index of that entry in the parent, and `depth`, the branched
@@ -593,10 +630,9 @@ impl<R: Routable> RouterHandle<R> { pub fn parked(&self) -> Vec<ParkedRun<R>>; }
   does not admit, a redirect counting as a refusal, as in `recheck`, and one with none left is
   dropped. A restored parked run is dropped with its branched run, the runs parked inside it
   included, if the mount's guard pass admits no entry of that run or redirects the stack.
-  `RouterHandle::parked` answers the same tree, with each top-level `at` taken from the current
-  flat stack and each nested `at` from its parent's entries, so a stored restore point
-  round-trips, runs of one variant and prefix that a dismissed page between them left side by side
-  apart: a stack holds no boundary between them, so they reopen as one run (`docs/gaps.md`).
+  `Restore::parked` of what `save` read answers the same tree, with each top-level `at` taken from
+  the flat stack and each nested `at` from its parent's entries, so a stored restore point
+  round-trips.
 
 ### §5. A guard decides an edit before it commits
 
@@ -980,7 +1016,12 @@ pub enum PopOutcome { Popped, Refused }
   `a_restored_parked_run_is_refused_by_kind` (rows: no branched run at `at`, no entry, mixed
   variants, the active branch, a branch parked twice; each attached by `Restore::park` and by
   `ParkedRun::park`), `a_parked_run_fits_the_runs_the_router_opens_on` and
-  `a_restored_parked_run_is_cut_before_a_page_of_it_is_built`.
+  `a_restored_parked_run_is_cut_before_a_page_of_it_is_built`. Run starts:
+  `two_runs_side_by_side_restore_as_two`, `two_runs_side_by_side_in_a_parked_run_restore_as_two`,
+  `a_stack_saved_without_run_starts_opens_as_one_run`, `a_run_start_is_refused_by_kind`,
+  `a_run_start_leaves_the_runs_outside_it_whole`, `a_run_start_in_a_branch_not_opened_is_dropped`,
+  `the_lower_run_ends_where_the_upper_starts` and
+  `a_run_starts_with_the_first_entry_the_router_opens`.
 - §5, `crates/flui-widgets/tests/router_guard.rs` and its module `recheck`: `a_guard_redirect_keeps_the_edits_kind`,
   `a_refused_push_leaves_the_stack_and_answers_refused`, `a_deep_link_is_guarded_entry_by_entry`,
   `a_go_redirect_guards_each_entry_its_target_adds`,
@@ -1232,8 +1273,8 @@ The order of building, one pull request each, each with its tests and the record
    `crates/flui-widgets/ARCHITECTURE.md` ("A Router page's result is typed, owner-local and always
    delivered", which states the `TypeMismatch` after the pop).
 5. Branches: `#[nest(…, branches)]`, parked runs, `Branches` with its slots under `RunScope` and
-   the hidden scope, `ParkedRun` with the runs parked inside it, `Restore::park`, `ParkedRun::park`
-   and `ParkedRunError`.
+   the hidden scope, `ParkedRun` with the runs parked inside it, `Restore::park`, `ParkedRun::park`,
+   `ParkedRunError`, `Restore::start_run` and `RouterHandle::save`.
 
 Revisit the choice of R1 over R3 if a refused `push_for_result` reaches an application's users
 rather than its tests, and §3's activation order if an application with two local Routers side by

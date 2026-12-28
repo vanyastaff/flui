@@ -286,8 +286,8 @@ pub use router::{
     AdaptiveRouterScene, BlockedNavigation, BlockerCause, BlockerDecision, Branches, BranchesState,
     Guard, LinkMode, ListDetailStrategy, Navigation, NavigationBlocker, NavigationBlockerState,
     NavigationCause, Nested, Outlet, OutletState, ParkedRun, ParkedRunError, Recheck, Restore,
-    Routable, RouteLink, Router, RouterError, RouterHandle, RouterState, Scene, SceneStrategy,
-    SinglePaneStrategy,
+    Routable, RouteLink, Router, RouterError, RouterHandle, RouterState, RunStart, RunStartError,
+    Scene, SceneStrategy, SinglePaneStrategy,
 };
 // What `#[derive(Routable)]` expands to calls of, and the types the hidden
 // `Routable` methods name: no semver guarantee.
@@ -362,8 +362,10 @@ pub use swipe::{
 };
 pub use text::{
     AnimatedDefaultTextStyle, CaretHandle, DefaultSelectionControls, DefaultSelectionStyle,
-    DefaultTextStyle, DotHandles, EditableText, EditableTextState, FieldLines, HandleInfo,
-    HandleSide, InlineContent, InlineContentBuilder, LinkedText, LongPressSelection, MagnifierInfo,
+    DefaultTextStyle, DotHandles, EditRangeError, EditableText, EditableTextState,
+    EditingPlaceholder, EditingSegment, EditingSnapshot, EditingText, FieldLines, HandleInfo,
+    HandleSide, InlineContent, InlineContentBuilder, InsertPlaceholderError, LinkedText,
+    LongPressSelection, MagnifierInfo, PlaceholderContent, PlaceholderHandle, PlaceholderId,
     PlainMagnifier, PopupOrigin, RawTextField, RawTextFieldState, RichText, SelectError,
     SelectedText, SelectionArea, SelectionChange, SelectionChangeCause, SelectionContainer,
     SelectionController, SelectionHandles, SelectionInput, SelectionMagnifier, SelectionMenu,
@@ -374,10 +376,10 @@ pub use text::{
 };
 pub use transitions::{
     AlignTransition, AlignTransitionState, AnimatedBuilder, AnimatedBuilderState,
-    DecoratedBoxTransition, DecoratedBoxTransitionState, FadeTransition, PositionedTransition,
-    PositionedTransitionState, RotationTransition, RotationTransitionState, ScaleTransition,
-    ScaleTransitionState, SizeTransition, SizeTransitionState, SlideTransition,
-    SlideTransitionState, SliverFadeTransition,
+    DecoratedBoxTransition, FadeTransition, PositionedTransition, PositionedTransitionState,
+    RotationTransition, RotationTransitionState, ScaleTransition, ScaleTransitionState,
+    SizeTransition, SizeTransitionState, SlideTransition, SlideTransitionState,
+    SliverFadeTransition,
 };
 pub use value_listenable_builder::{ValueListenableBuilder, ValueListenableBuilderState};
 // The interactive-state vocabulary a widget's visual properties can vary

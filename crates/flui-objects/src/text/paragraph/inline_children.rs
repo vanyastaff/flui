@@ -1,42 +1,22 @@
-//! What a paragraph does with its inline children: the boxes its painter breaks the lines
-//! around, their places, and what is painted for them (ADR-0452 §5).
+//! The inline children of a paragraph: the placeholders of its spans they fill, and what is
+//! painted for them (ADR-0452 §5).
+
+use std::ops::Range;
 
 use flui_foundation::Variable;
-use flui_foundation::geometry::{Offset, Rect, Size};
+use flui_foundation::geometry::Rect;
 use flui_painting::paint::Paint;
 use flui_painting::typography::{
-    InlineSpan, PlaceholderAlignment, PlaceholderDimensions, PlaceholderSize, PlaceholderSpan,
+    InlineSpan, PlaceholderAlignment, PlaceholderSize, PlaceholderSpan,
     TextBaseline as PainterBaseline,
 };
-use flui_rendering::RenderResult;
-use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::{BoxLayoutContext, PaintContext};
 use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::traits::TextBaseline;
 use smallvec::SmallVec;
-use std::ops::Range;
 
 use super::RenderParagraph;
-
-/// The boxes of a text's inline children, in the order of its measured placeholders.
-pub(super) type InlineBoxes = SmallVec<[PlaceholderDimensions; 4]>;
-
-/// What an inline child is measured under in a paragraph whose lines break at `max_width`, or
-/// that may be so wide where they do not break.
-pub(super) fn child_constraints(max_width: f64) -> BoxConstraints {
-    BoxConstraints::new(0.0, max_width, 0.0, f64::INFINITY)
-}
-
-/// The boxes a text's width is asked with: `width_of` each of its `count` inline children. A
-/// height and a baseline do not enter a width.
-pub(super) fn boxes_of_widths(
-    count: usize,
-    mut width_of: impl FnMut(usize) -> RenderResult<f64>,
-) -> RenderResult<InlineBoxes> {
-    (0..count)
-        .map(|slot| Ok(PlaceholderDimensions::new(Size::new(width_of(slot)?, 0.0))))
-        .collect()
-}
+use crate::text::inline_children;
 
 /// The measured placeholders of `text`, each with the byte of its character, in the order of the
 /// children that fill them.
@@ -46,34 +26,21 @@ fn measured(text: &InlineSpan) -> impl Iterator<Item = (usize, &PlaceholderSpan)
 }
 
 impl RenderParagraph {
-    /// The boxes of `count` inline children. `measure` answers the size of the child at a slot,
-    /// with its distance to the baseline it is asked for: only a placeholder aligned by its
-    /// baseline asks.
-    ///
-    /// A child beyond the text's placeholders is measured too, so the painter refuses the
-    /// measurement with both numbers.
-    pub(super) fn inline_boxes(
-        &self,
-        count: usize,
-        mut measure: impl FnMut(usize, Option<TextBaseline>) -> RenderResult<(Size, Option<f64>)>,
-    ) -> RenderResult<InlineBoxes> {
-        if count == 0 {
-            return Ok(InlineBoxes::new());
-        }
-        let mut placeholders = self.painter.text().into_iter().flat_map(measured);
-        (0..count)
-            .map(|slot| {
-                let baseline = placeholders
-                    .next()
-                    .filter(|(_, own)| own.alignment == PlaceholderAlignment::Baseline)
-                    .map(|(_, own)| match own.baseline {
+    /// The baseline each inline child is asked for: none but one whose placeholder is aligned by
+    /// its baseline.
+    pub(super) fn child_baselines(&self) -> impl Iterator<Item = Option<TextBaseline>> {
+        self.painter
+            .text()
+            .into_iter()
+            .flat_map(measured)
+            .map(|(_, placeholder)| {
+                (placeholder.alignment == PlaceholderAlignment::Baseline).then_some(
+                    match placeholder.baseline {
                         PainterBaseline::Alphabetic => TextBaseline::Alphabetic,
                         PainterBaseline::Ideographic => TextBaseline::Ideographic,
-                    });
-                let (size, baseline_offset) = measure(slot, baseline)?;
-                Ok(PlaceholderDimensions::new(size).with_baseline_offset(baseline_offset))
+                    },
+                )
             })
-            .collect()
     }
 
     /// Puts each inline child where the lines just laid out have its placeholder, and records
@@ -86,45 +53,21 @@ impl RenderParagraph {
             return;
         }
         let rects = self.painter.placeholder_rects();
-        for (slot, rect) in rects.iter().enumerate() {
-            if let Some(rect) = rect {
-                ctx.position_child(slot, Offset::new(rect.left(), rect.top()));
-            }
-        }
-        self.inline_parts.commit(ctx, rects);
+        inline_children::place_children(ctx, &mut self.inline_parts, rects);
     }
 
     /// The bytes of the character of each inline child that is shown, in text order.
     fn shown_children(&self) -> impl Iterator<Item = Range<usize>> {
-        self.painter
-            .text()
-            .into_iter()
-            .flat_map(measured)
-            .enumerate()
-            .filter(|&(slot, _)| self.inline_parts.shows(slot))
-            .map(|(_, (byte, _))| byte..byte + PlaceholderSpan::TEXT.len())
+        let characters = self.painter.text().into_iter().flat_map(measured);
+        inline_children::shown_characters(&self.inline_parts, characters.map(|(byte, _)| byte))
     }
 
     /// The parts of `range` that no shown inline child stands in, in text order: what is
     /// highlighted behind the glyphs.
     pub(super) fn between_children(&self, range: Range<usize>) -> SmallVec<[Range<usize>; 4]> {
-        let mut parts = SmallVec::new();
-        let mut from = range.start;
         // A paragraph with no children is not asked for its placeholders.
-        if self.embeds_children() {
-            for child in self.shown_children() {
-                if range.contains(&child.start) {
-                    if from < child.start {
-                        parts.push(from..child.start);
-                    }
-                    from = child.end;
-                }
-            }
-        }
-        if from < range.end {
-            parts.push(from..range.end);
-        }
-        parts
+        let children = self.embeds_children().then(|| self.shown_children());
+        inline_children::between_children(range, children.into_iter().flatten())
     }
 
     /// Paints the shown inline children in the order of the text, then the highlight over each

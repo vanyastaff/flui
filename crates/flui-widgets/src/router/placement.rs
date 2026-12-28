@@ -168,11 +168,13 @@ impl<R: Routable> RouterShared<R> {
     /// each `#[nest]` variant on the way down the value: those of `held`, the
     /// run of `below` while `route` is the same variants with the same
     /// printed prefixes, and new runs, added to `started`, from there on.
+    /// From the depth `starts` on they are new in any case.
     pub(super) fn runs_for(
         &self,
         route: &R,
         below: Option<&RouterEntry<R>>,
         held: &[RunKey],
+        starts: Option<usize>,
         started: &mut StartedRuns,
     ) -> RunPath {
         let mut runs = RunPath::new();
@@ -183,9 +185,11 @@ impl<R: Routable> RouterShared<R> {
         while let Some(child) = value.child() {
             let depth = runs.len();
             let theirs = below.and_then(|below| below.runs.get(depth).copied());
-            let continued = match held.get(depth) {
-                Some(&run) => theirs == Some(run),
-                None => under.is_some_and(|under| value.continues(under)),
+            let continued = if let Some(&run) = held.get(depth) {
+                theirs == Some(run)
+            } else {
+                let apart = starts.is_some_and(|starts| depth + 1 >= starts);
+                !apart && under.is_some_and(|under| value.continues(under))
             };
             under = under.filter(|_| continued).and_then(NestedValue::child);
             let run = held.get(depth).copied().or(theirs.filter(|_| continued));

@@ -21,6 +21,15 @@ use crate::record::pixel_shift::split_translation;
 /// `f32` at 16 384 pixels (ADR-0425 §1).
 const TIE_REACH: f64 = 1.0 / 512.0;
 
+/// The steps of a device pixel a chunk's translation settles on ([`Ctm::settled`]): 2^20.
+///
+/// A step holds the last bits two `f64` sums that name one place differ by, 2^-29 of a pixel at
+/// the farthest translation a recording is kept at. It is no wider than that needs: a fit under
+/// the settled translation and one under the exact translation, two chunks' of one edge or a
+/// clip's above a chunk, land a pixel apart where the half step carries the edge across the point
+/// [`fit`] turns at.
+const SETTLED_PARTS: f64 = 1_048_576.0;
+
 /// A device coordinate on its boundary: the nearest one; from [`TIE_REACH`] below a half
 /// upward, the next one. NaN stays NaN and infinities stay infinite.
 pub(crate) fn fit(x: f64) -> f64 {
@@ -204,6 +213,31 @@ impl Ctm {
                 }
             }
         }
+    }
+
+    /// `self` with its translation on the [`SETTLED_PARTS`] lattice, the matrix and the grid
+    /// alike: what a chunk is recorded and keyed under. A transform that is not affine, whose
+    /// translation is divided by a depth, stays as it is.
+    ///
+    /// The steps of the lattice repeat in every pixel, so a move by whole pixels keeps the
+    /// fraction's bits, which the composed translation does not where the scale or an offset has
+    /// no finite binary form.
+    pub(crate) fn settled(self) -> Self {
+        let m = self.draw.to_cols_array();
+        if [m[3], m[7], m[11]] != [0.0; 3] || m[15] != 1.0 {
+            return self;
+        }
+        let settle = |x: f64| (x * SETTLED_PARTS + 0.5).floor() / SETTLED_PARTS;
+        let mut settled = self;
+        let offset = if let Grid::Direct { rest, carry } = &mut settled.grid {
+            rest.offset = rest.offset.map(settle);
+            [rest.offset[0] + carry[0], rest.offset[1] + carry[1]]
+        } else {
+            [settle(m[12]), settle(m[13])]
+        };
+        settled.draw.w_axis.x = offset[0];
+        settled.draw.w_axis.y = offset[1];
+        settled
     }
 
     /// The matrix a draw is mapped by: the composed transform, with each moving translation
@@ -397,6 +431,25 @@ mod tests {
             "a restore returns the grid it found"
         );
         assert_eq!(*scoped.draw(), *ctm.draw());
+    }
+
+    /// The end of one chunk and the top of the next are one boundary, the first fitted within its
+    /// chunk and the second from a translation that settled, just below the point a fit turns at too.
+    #[test]
+    fn a_settled_chunk_meets_the_one_above_it() {
+        for edge in [100.498, 40.4979, 33.4977, 12.5, 7.3] {
+            for ratio in [1.0, 1.25, 2.625] {
+                let mut above = Ctm::IDENTITY;
+                above.concat(&scale(ratio, ratio), Motion::AtRest);
+                let mut below = above;
+                below.concat(&translation(0.0, edge / ratio), Motion::AtRest);
+                assert_eq!(
+                    frame(&above.settled()).fit(1, edge / ratio),
+                    frame(&below.settled()).fit(1, 0.0),
+                    "at {edge} device pixels, ratio {ratio}"
+                );
+            }
+        }
     }
 
     /// `scale × (a + b)` and `scale × a + scale × b` land on one boundary on either side of a

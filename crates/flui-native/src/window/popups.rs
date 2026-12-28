@@ -250,13 +250,18 @@ fn leave(host: &impl PopupHost, failure: &mut FirstPanic) {
     }
 }
 
-/// Popup `id` goes for `why`, which its owner hears.
+/// Popup `id` goes for `why`, which its owner hears, after those that belong to it.
 pub(crate) fn dismiss(
     host: &impl PopupHost,
     id: PopupId,
     why: PopupDismissal,
     failure: &mut FirstPanic,
 ) {
+    loop {
+        let child = host.popups().asked.borrow().last_on(id);
+        let Some(child) = child else { break };
+        dismiss(host, child, why, failure);
+    }
     take(host, id, failure);
     let event = PopupEvent::Dismissed(why);
     let told = host.popups().asked.borrow_mut().report(id, &event);
