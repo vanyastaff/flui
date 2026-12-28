@@ -1938,7 +1938,7 @@ fn a_lent_scene_the_device_refused_counts_in_the_slots_run() {
     assert_eq!(
         held.location()
             .map(|location| std::path::Path::new(location.file())
-                .ends_with("crates/flui-engine/src/testing.rs")),
+                .ends_with("crates/flui-engine/src/testing/scripted_slots.rs")),
         cfg!(debug_assertions).then_some(true),
         "the held panic keeps the scripted backend's line"
     );

@@ -1357,7 +1357,7 @@ The changes that build each section rewrite these, by path:
   filtered result without one…"). The engine cuts that composite by the scissor
   (`save_layer_impl`), so the comment states a renderer `main` does not have, and it goes with
   the arm's `clipped = false` (§6).
-- `crates/flui-engine/src/tests/damage_readback.rs`:
+- `crates/flui-engine/src/tests/damage_readback/layer_effects.rs`:
   `a_change_in_a_shrunk_blurs_halo_matches_a_full_frame`. Its comment says the renderer blurs
   "with the filter's sigma in physical pixels whatever the transform", and it expects a halo of
   the renderer's kernel of that sigma under a transform that shrinks to a quarter. The expectation
