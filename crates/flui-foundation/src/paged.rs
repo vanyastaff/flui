@@ -69,6 +69,10 @@ impl<T> PagedVec<T> {
     pub fn push(&mut self, value: T) {
         let mut page = match self.pages.last_mut() {
             Some(last) if last.len() < PAGE => {
+                if last.len() == last.capacity() {
+                    let doubled = last.len().max(2) * 2;
+                    last.reserve_exact(doubled.min(PAGE) - last.len());
+                }
                 last.push(value);
                 self.len += 1;
                 return;
