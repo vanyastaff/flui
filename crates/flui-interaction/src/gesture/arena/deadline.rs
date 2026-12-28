@@ -544,6 +544,11 @@ impl DeadlineRegistry {
                                 query_retry(now)
                             });
                         }
+                    } else {
+                        // A published deadline completed without publishing a
+                        // new revision: clear the elapsed timestamp so the
+                        // runtime stops waking and re-polling it.
+                        source.observation.set(Observation::Observed(None));
                     }
                 }
             }

@@ -15,11 +15,13 @@
 //! # Algorithm
 //!
 //! The tracker keeps a 20-slot circular buffer of `(time, position)` samples.
-//! Least squares and impulse walk backwards from the newest sample, stopping when either the
-//! horizon (100 ms) is exceeded or the gap between consecutive samples
-//! exceeds 40 ms (the pointer is considered stationary). For the least-
-//! squares flavour, the surviving samples are fed to `LeastSquaresSolver`
-//! which fits a quadratic polynomial in time and reports its derivative at
+//! All four estimators collect their contiguous window by sorting the buffer
+//! chronologically and walking backwards from the chronologically latest sample,
+//! stopping when either the horizon (100 ms) is exceeded or the gap between
+//! consecutive samples exceeds 40 ms (the pointer is considered stationary).
+//! For the least-squares flavour, the surviving samples are fed to
+//! `LeastSquaresSolver`, which fits a quadratic polynomial in time anchored at
+//! `t = 0` on the chronologically latest sample and reports its derivative at
 //! `t = 0` as the velocity. When the samples carry fewer than three distinct
 //! timestamps (moves drained in one frame share one) the quadratic is
 //! rank-deficient and a straight line is fitted instead, so a moving pointer
@@ -44,11 +46,11 @@
 //!
 //! # Stop detection
 //!
-//! The "pointer stopped" gate compares the newest sample's time with the
-//! time of the query. [`VelocityTracker::estimate_at`] and
-//! [`VelocityTracker::velocity_at`] take that time from the caller — the
-//! same clock that stamped the samples, so virtual clocks, replays and
-//! tests are deterministic.
+//! The "pointer stopped" gate compares the chronologically latest sample's time
+//! in the active window with the time of the query.
+//! [`VelocityTracker::estimate_at`] and [`VelocityTracker::velocity_at`] take
+//! that time from the caller, on the same clock that stamped the samples, so
+//! virtual clocks, replays and tests are deterministic.
 //!
 //! # Example
 //!
@@ -348,22 +350,32 @@ impl VelocityTracker {
     /// The velocity estimate as of `now`, on the clock that stamped the
     /// samples.
     ///
-    /// When `now` is 40 ms or more after the newest sample's time, the
-    /// pointer has stopped and the estimate is zero with full confidence.
-    /// A `now` before the newest sample (a query racing a late sample) is
-    /// treated as "still moving". Returns `None` if the tracker has no
-    /// samples. The result is finite and its speed is at most
+    /// When `now` is 40 ms or more after the chronologically latest sample in
+    /// the active window, the pointer has stopped and the estimate is zero
+    /// with full confidence. A `now` before that latest sample (a query racing
+    /// a late sample) is treated as "still moving". Returns `None` if the
+    /// tracker has no samples. The result is finite and its speed is at most
     /// [`DEFAULT_MAX_FLING_VELOCITY`].
     ///
     /// Takes `&mut self` to cache the buffer-pure estimate until the next
     /// sample or reset. The stop gate is checked on every query.
     #[must_use]
     pub fn estimate_at(&mut self, now: Instant) -> Option<VelocityEstimate> {
-        let newest = self.samples[self.index]?;
+        let latest = self.window_latest_time()?;
         let stopped = now
-            .checked_duration_since(newest.time)
+            .checked_duration_since(latest)
             .is_some_and(|gap| gap >= ASSUME_POINTER_STOPPED);
         self.estimate_unless_stopped(stopped)
+    }
+
+    /// Chronologically latest timestamp stored in the sample buffer (which
+    /// always anchors the end of [`Self::chronological_window`]).
+    fn window_latest_time(&self) -> Option<Instant> {
+        self.samples
+            .iter()
+            .flatten()
+            .map(|sample| sample.time)
+            .max()
     }
 
     /// The velocity as of `now`, on the clock that stamped the samples:
@@ -398,49 +410,55 @@ impl VelocityTracker {
         Some(fit)
     }
 
-    /// Walk the circular buffer back from the newest sample while the samples
-    /// represent continuous motion: within [`HORIZON`] of the newest sample
-    /// and no more than [`ASSUME_POINTER_STOPPED`] from their neighbour.
-    /// Distances are absolute, so an out-of-order sample is measured by how
-    /// far it is in time, not dropped at the boundary. `visit` receives each
-    /// accepted sample with its signed time relative to the newest one, in
-    /// milliseconds. Returns the newest sample, the oldest accepted one and
-    /// how many were accepted.
-    fn walk_window(
-        &self,
-        mut visit: impl FnMut(PointAtTime, f64),
-    ) -> Option<(PointAtTime, PointAtTime, usize)> {
-        let newest = self.samples[self.index]?;
-        let mut previous = newest;
-        let mut oldest = newest;
-        let mut n = 0usize;
-        let mut cursor = self.index;
-        // Bound the walk at one full lap — anything beyond that is stale.
-        for _ in 0..HISTORY_SIZE {
-            let Some(sample) = self.samples[cursor] else {
-                break;
-            };
-            let age = time_between(sample.time, newest.time);
-            let gap = time_between(previous.time, sample.time);
-            previous = sample;
+    /// Collect the contiguous motion window ending at the chronologically
+    /// latest sample in the buffer: samples within [`HORIZON`] of that latest
+    /// sample and within [`ASSUME_POINTER_STOPPED`] of their chronological
+    /// neighbor. Returned oldest-first, preserving arrival order for identical
+    /// timestamps.
+    fn chronological_window(&self) -> Option<([PointAtTime; HISTORY_SIZE], usize)> {
+        let anchor = self.samples[self.index]?;
+        let mut ordered = [anchor; HISTORY_SIZE];
+        let mut total = 0usize;
+        for step in 1..=HISTORY_SIZE {
+            let slot = (self.index + step) % HISTORY_SIZE;
+            if let Some(sample) = self.samples[slot] {
+                ordered[total] = sample;
+                total += 1;
+            }
+        }
+        // Stable insertion sort by timestamp (preserves arrival order on ties,
+        // O(N) on already-ordered streams, zero heap allocation).
+        for i in 1..total {
+            let key = ordered[i];
+            let mut j = i;
+            while j > 0 && ordered[j - 1].time > key.time {
+                ordered[j] = ordered[j - 1];
+                j -= 1;
+            }
+            ordered[j] = key;
+        }
+        let latest = ordered[total - 1];
+        let mut start = total - 1;
+        let mut previous = latest;
+        while start > 0 {
+            let candidate = ordered[start - 1];
+            let age = latest.time.duration_since(candidate.time);
+            let gap = previous.time.duration_since(candidate.time);
             if age > HORIZON || gap > ASSUME_POINTER_STOPPED {
                 break;
             }
-            oldest = sample;
-            visit(sample, signed_ms(sample.time, newest.time));
-            n += 1;
-            cursor = if cursor == 0 {
-                HISTORY_SIZE - 1
-            } else {
-                cursor - 1
-            };
+            previous = candidate;
+            start -= 1;
         }
-        Some((newest, oldest, n))
+        let n = total - start;
+        ordered.copy_within(start..total, 0);
+        Some((ordered, n))
     }
 
-    /// Compute the buffer-pure part of the velocity estimate: walk the
-    /// circular buffer back from the newest sample and run the least-squares
-    /// fit. Returns `None` only when the buffer is empty.
+    /// Compute the buffer-pure part of the velocity estimate: collect the
+    /// chronological motion window and run the least-squares fit with `t = 0`,
+    /// `offset`, and `duration` anchored to the chronological latest/earliest
+    /// samples in the window. Returns `None` only when the buffer is empty.
     ///
     /// This is a pure function of the sample buffer — it does not consult the
     /// time-dependent stationary gate, nor the memo cache — which is exactly
@@ -450,20 +468,17 @@ impl VelocityTracker {
     // and memoized queries.
     #[inline(never)]
     fn compute_estimate(&self) -> Option<VelocityEstimate> {
+        let (window, n) = self.chronological_window()?;
+        let chron_earliest = window[0];
+        let chron_latest = window[n - 1];
         let mut xs = [0.0f64; HISTORY_SIZE];
         let mut ys = [0.0f64; HISTORY_SIZE];
         let mut ts = [0.0f64; HISTORY_SIZE];
-        let mut n: usize = 0;
-        let mut earliest: Option<Instant> = None;
-        let mut latest: Option<Instant> = None;
-        let (newest, oldest, _) = self.walk_window(|sample, t_ms| {
-            earliest = Some(earliest.map_or(sample.time, |t| t.min(sample.time)));
-            latest = Some(latest.map_or(sample.time, |t| t.max(sample.time)));
-            ts[n] = t_ms;
-            xs[n] = sample.position.dx;
-            ys[n] = sample.position.dy;
-            n += 1;
-        })?;
+        for i in 0..n {
+            ts[i] = signed_ms(window[i].time, chron_latest.time);
+            xs[i] = window[i].position.dx;
+            ys[i] = window[i].position.dy;
+        }
         let ws = [1.0f64; HISTORY_SIZE]; // Uniform weights.
         let normalize = |values: &mut [f64]| {
             if !matches!(self.output, VelocityOutput::Measurement) {
@@ -480,8 +495,8 @@ impl VelocityTracker {
         };
         let x_scale = normalize(&mut xs[..n]);
         let y_scale = normalize(&mut ys[..n]);
-        let offset = finite_offset(newest.position, oldest.position);
-        let duration = time_between(newest.time, oldest.time);
+        let offset = finite_offset(chron_latest.position, chron_earliest.position);
+        let duration = chron_latest.time.duration_since(chron_earliest.time);
 
         // We were unable to gather enough samples to fit. Report zero
         // velocity with confidence 1.0 and the span we did see.
@@ -514,12 +529,8 @@ impl VelocityTracker {
         // with zero confidence so callers can still decide whether to spring
         // back based on position (e.g. overscroll), rather than silently
         // corrupting the simulation with NaN.
-        let span = match (earliest, latest) {
-            (Some(earliest), Some(latest)) => latest.duration_since(earliest),
-            _ => Duration::ZERO,
-        };
-        let total_span_ms = span.as_secs_f64() * 1000.0;
-        if span.is_zero() {
+        let total_span_ms = duration.as_secs_f64() * 1000.0;
+        if duration.is_zero() {
             // Enough samples, but they all carry one timestamp — the batched
             // drain. See the note at the sibling return above for why this is
             // reported rather than left silent.
@@ -578,26 +589,16 @@ impl VelocityTracker {
     /// makes no claim about fit quality); `duration` and `offset` are
     /// computed from the newest and oldest eligible samples.
     fn compute_weighted(&self, weights: [f64; 3]) -> Option<VelocityEstimate> {
-        // Collect window samples, sort chronologically (preserving arrival
-        // order for identical timestamps), coalesce same-timestamp duplicates,
-        // and take the four newest distinct instants (newest first).
-        let mut window: [Option<PointAtTime>; HISTORY_SIZE] = [None; HISTORY_SIZE];
-        let mut n = 0usize;
-        self.walk_window(|sample, _| {
-            if n < window.len() {
-                window[n] = Some(sample);
-                n += 1;
-            }
-        })?;
-        window[..n].reverse();
-        window[..n].sort_by_key(|s| s.expect("BUG: walk wrote window[0..n]").time);
-        let chron_oldest = window[0].expect("BUG: walk_window returned Some");
-        let chron_newest = window[n - 1].expect("BUG: walk_window returned Some");
+        // Collect chronological window samples (preserving arrival order on
+        // identical timestamps), coalesce same-timestamp duplicates, and take
+        // the four newest distinct instants (newest first).
+        let (window, n) = self.chronological_window()?;
+        let chron_oldest = window[0];
+        let chron_newest = window[n - 1];
 
         let mut dedup: [Option<PointAtTime>; HISTORY_SIZE] = [None; HISTORY_SIZE];
         let mut m = 0usize;
-        for slot in &window[..n] {
-            let s = slot.expect("BUG: walk wrote window[0..n]");
+        for &s in &window[..n] {
             if m > 0 && dedup[m - 1].expect("BUG: dedup[..m] populated").time == s.time {
                 dedup[m - 1] = Some(s);
             } else {
@@ -726,39 +727,9 @@ impl VelocityTracker {
 
     /// Buffer-pure impulse estimate; the caller applies the query-clock gate.
     fn compute_impulse(&self) -> Option<VelocityEstimate> {
-        let newest = self.samples[self.index]?;
-
-        // Walk backwards through the window (100 ms horizon / 40 ms gap),
-        // collecting chronological samples for the impulse integration.
-        let mut chron: [Option<PointAtTime>; HISTORY_SIZE] = [None; HISTORY_SIZE];
-        let mut n = 0usize;
-        let mut cursor = self.index;
-        let mut previous = newest;
-        for _ in 0..HISTORY_SIZE {
-            let Some(sample) = self.samples[cursor] else {
-                break;
-            };
-            let age = time_between(newest.time, sample.time);
-            let delta = time_between(previous.time, sample.time);
-            if age > HORIZON || delta > ASSUME_POINTER_STOPPED {
-                break;
-            }
-            previous = sample;
-            chron[n] = Some(sample);
-            n += 1;
-            cursor = if cursor == 0 {
-                HISTORY_SIZE - 1
-            } else {
-                cursor - 1
-            };
-        }
-
-        // Reverse into arrival order, then stably sort chronologically by time
-        // so out-of-order samples are not collapsed as zero-dt duplicates.
-        chron[..n].reverse();
-        chron[..n].sort_by_key(|s| s.expect("BUG: walk wrote chron[0..n]").time);
-        let oldest = chron[0].unwrap_or(newest);
-        let chron_newest = chron[n.saturating_sub(1)].unwrap_or(newest);
+        let (chron, n) = self.chronological_window()?;
+        let oldest = chron[0];
+        let chron_newest = chron[n - 1];
         if n < 2 {
             return Some(VelocityEstimate::new(
                 Offset::ZERO,
@@ -773,8 +744,7 @@ impl VelocityTracker {
         let mut dts: [f64; HISTORY_SIZE] = [0.0; HISTORY_SIZE];
         let mut m = 0usize;
         let mut last_time: Option<Instant> = None;
-        for slot in &chron[..n] {
-            let s = slot.expect("BUG: walk wrote chron[0..n]");
+        for &s in &chron[..n] {
             if let Some(prev_time) = last_time {
                 if s.time == prev_time {
                     // Same-timestamp duplicate: keep the newer position only.
