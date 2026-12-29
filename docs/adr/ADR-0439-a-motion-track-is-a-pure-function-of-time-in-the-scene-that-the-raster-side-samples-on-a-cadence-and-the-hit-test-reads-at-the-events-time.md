@@ -179,8 +179,11 @@ corners is that of the last lens at once.
 
 A `DecorationMotionLayer` draws the decoration a `DecorationTrack` has, the fill, gradient, border, corners and shadows of a
 box at once, in place of its subtree, whose one command draws nothing and tells how far any decoration of the motion
-reaches: a tick repaints that. A track sent on blends what it shows, still moving, into the new decoration by a weight that
-goes from one to zero, so a box turned midway goes on at the speed it had. Each blend is `BoxDecoration::lerp`, the one the
+reaches: a tick repaints that. A track sent on blends what it shows into the new decoration by a weight that goes from one to
+zero. What it shows goes on moving under that, so a box turned midway goes on at the speed it had, where all the decorations
+blend evenly (`BoxDecoration::blends_evenly_with`): the same fields set, in one shape, with gradients of one kind. Among others
+it is held as it stood: a blend of unlike ones switches at its half, and under another blend that would show as a flash of a
+decoration that was called off. Each blend is `BoxDecoration::lerp`, the one the
 tree animates by, so a motion looks the same whichever side draws it, with images, stops that differ and
 shapes among it. It blends six decorations at most; the ones before stand still, and little is left of them to see. A sum of runs, as a mesh has, would need every number of a
 decoration laid out in one list, and two decorations have different ones: another count of stops or shadows, a border on
@@ -393,7 +396,8 @@ end times the span, takes that slope away, so the value arrives with no velocity
   `motion::a_shimmer_sweeps_with_no_frame_of_the_tree` and
   `motion::a_shimmer_keeps_its_place_as_the_clock_changes_pace`: the motion without end (§1, §2).
 - `flui-layer` `a_decoration_shows_what_the_tree_would`, `a_moving_decoration_stays_in_its_reach` and
-  `a_decoration_sent_elsewhere_midway_keeps_its_place_and_speed`, `flui-engine`
+  `a_decoration_sent_elsewhere_midway_keeps_its_place_and_speed`,
+  `a_decoration_called_off_midway_switches_nothing_later`, `flui-engine`
   `a_tick_of_a_decoration_draws_what_a_full_frame_does`, and `flui-widgets`
   `moving_decoration::an_animated_decorated_box_states_its_motion_once`: a decoration in motion (§2).
 - `flui-runtime` `a_press_finds_the_tracks_where_the_last_frame_drew_them` and

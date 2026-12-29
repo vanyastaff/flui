@@ -2050,6 +2050,15 @@ pub(crate) fn a_fill_becomes_a_gradient_without_going_out() {
             .all(|color| near(color, one))
     );
 
+    // One that leaves some of the box bare goes out before the other comes in.
+    let band = LinearGradient::horizontal(sheen).tile_mode(TileMode::Decal);
+    let band = of(&Gradient::Linear(band));
+    let half = BoxDecoration::lerp(&band, &of(&sweep), 0.5);
+    assert!(
+        stops(&half).iter().all(|color| color.opacity() == 0.0),
+        "{half:?}"
+    );
+
     // With no colour on the other side there is nothing to come out of.
     let alone = stops(&BoxDecoration::lerp(
         &BoxDecoration::new(),

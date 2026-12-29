@@ -91,14 +91,48 @@ impl Gradient {
         }
     }
 
+    fn tiling(&self) -> TileMode {
+        match self {
+            Self::Linear(linear) => linear.tile_mode,
+            Self::Radial(radial) => radial.tile_mode,
+            Self::Sweep(sweep) => sweep.tile_mode,
+        }
+    }
+
+    /// Whether it colours every point, however far out: a cone between two circles may not.
+    pub(crate) fn covers_the_plane(&self) -> bool {
+        let is_cone = matches!(
+            self,
+            Self::Radial(radial) if radial.focal.is_some() || radial.focal_radius.is_some()
+        );
+        self.tiling() != TileMode::Decal && !is_cone
+    }
+
+    /// Whether [`Self::lerp`] between the two switches nothing on the way.
+    pub(crate) fn blends_evenly_with(&self, other: &Self) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+            && self.tiling() == other.tiling()
+            && self.ramp().blends_as(other.ramp())
+            && match (self, other) {
+                (Self::Radial(own), Self::Radial(other)) => {
+                    own.focal.is_some() == other.focal.is_some()
+                        && own.focal_radius.is_some() == other.focal_radius.is_some()
+                }
+                _ => true,
+            }
+    }
+
     /// `t` of the way between two gradients of different kinds: up to the half `a` evens out into the
-    /// colour between the middles of both, and from there `b` comes out of it. `None` for two of one
-    /// kind.
+    /// colour between the middles of both, clear where either leaves some of the plane bare, and from
+    /// there `b` comes out of it. `None` for two of one kind.
     pub(crate) fn through_one_color(a: &Self, b: &Self, t: f64) -> Option<Self> {
         if std::mem::discriminant(a) == std::mem::discriminant(b) {
             return None;
         }
-        let middle = Color::lerp(a.ramp().color_at(0.5), b.ramp().color_at(0.5), 0.5);
+        let mut middle = Color::lerp(a.ramp().color_at(0.5), b.ramp().color_at(0.5), 0.5);
+        if !a.covers_the_plane() || !b.covers_the_plane() {
+            middle = middle.with_alpha(0);
+        }
         if t < 0.5 {
             Self::lerp(a, &a.in_one_color(middle), 2.0 * t)
         } else {

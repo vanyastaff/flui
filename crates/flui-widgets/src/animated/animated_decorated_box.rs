@@ -23,7 +23,7 @@ use crate::animated::sent_motion::SentMotion;
 /// Under a [`spring`](MotionBuilder::spring), a cubic curve (the default) or a linear one the whole
 /// motion is stated once as a motion track (ADR-0439 §2): the raster side draws every frame of it, with
 /// none from this tree. A box sent to a third decoration midway goes on from what it shows, at the speed
-/// it has. Under another motion, or a clock slowed or paused, the tree moves the decoration, and a new
+/// it has where all of them [have the same parts](BoxDecoration::blends_evenly_with). Under another motion, or a clock slowed or paused, the tree moves the decoration, and a new
 /// target starts from the one shown, at rest.
 ///
 /// The box is laid out and hit as [`DecoratedBox`](crate::DecoratedBox)'s, by the decoration it goes to. That is the widget for a

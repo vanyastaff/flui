@@ -1400,6 +1400,7 @@ mod lens {
 }
 
 mod decoration {
+    use std::f64::consts::TAU;
     use std::time::Duration;
 
     use flui_foundation::geometry::{DevicePixelRatio, Offset, Rect};
@@ -1541,6 +1542,117 @@ mod decoration {
         assert_eq!(ends.decoration_at(after(1500)), rounded(0.0));
     }
 
+    /// All that a decoration is drawn from, as numbers: what is not there is the same as what does not
+    /// show.
+    fn look(shown: &BoxDecoration) -> Vec<f64> {
+        let premultiplied = |color: Color, share: f64| -> [f64; 4] {
+            let alpha = f64::from(color.opacity()) * share;
+            let [red, green, blue] = [color.red_f32(), color.green_f32(), color.blue_f32()]
+                .map(|part| f64::from(part) * alpha);
+            [red, green, blue, alpha]
+        };
+        let clear = [0.0_f64; 4];
+        // The fill at three points of a box from -1 to 1 either way.
+        let fill = [(-0.7, 0.2), (0.4, -0.8), (0.6, 0.5)].map(|(x, y): (f64, f64)| {
+            let color = match shown.gradient.as_deref() {
+                Some(Gradient::Linear(linear)) => {
+                    let (begin, end) = (linear.begin, linear.end);
+                    let (across, down) = (end.x - begin.x, end.y - begin.y);
+                    let along = (x - begin.x) * across + (y - begin.y) * down;
+                    linear.ramp.color_at(along / across.hypot(down).powi(2))
+                }
+                Some(Gradient::Sweep(sweep)) => {
+                    let turned = y.atan2(x).rem_euclid(TAU) - sweep.start_angle;
+                    sweep
+                        .ramp
+                        .color_at(turned / (sweep.end_angle - sweep.start_angle))
+                }
+                Some(other) => panic!("not among them: {other:?}"),
+                None => return shown.color.map_or(clear, |color| premultiplied(color, 1.0)),
+            };
+            premultiplied(color, 1.0)
+        });
+        let side = shown.border.and_then(|border| border.top);
+        let width = side.map_or(0.0, |side| side.width);
+        let edge = side.map_or(clear, |side| premultiplied(side.color, width.min(1.0)));
+        let corner = shown.border_radius.map_or(0.0, |radius| radius.top_left.x);
+        let shadow = shown.box_shadow.iter().flatten().next();
+        let fall = shadow.map_or([0.0; 3], |shadow| {
+            let seen = (shadow.offset.dy / 9.0).min(1.0);
+            let inner = if shadow.inset { seen } else { 0.0 };
+            [shadow.offset.dy, shadow.spread_radius, inner]
+        });
+        let is_round = f64::from(u8::from(shown.shape == BoxShape::Circle));
+        [is_round, width, corner]
+            .into_iter()
+            .chain(fill.into_iter().flatten())
+            .chain(edge)
+            .chain(fall)
+            .collect()
+    }
+
+    /// The most the look of `track` changes from one millisecond to the next within `span`.
+    fn widest_step(track: &DecorationTrack, span: std::ops::Range<u64>) -> f64 {
+        let looks = span.map(|at| look(&track.decoration_at(after(at))));
+        let looks: Vec<_> = looks.collect();
+        let steps = looks.windows(2).map(|pair| {
+            let far = pair[0]
+                .iter()
+                .zip(&pair[1])
+                .map(|(one, other)| (one - other).abs());
+            far.fold(0.0, f64::max)
+        });
+        steps.fold(0.0, f64::max)
+    }
+
+    /// Turned midway, a motion among decorations that have nothing in common switches what a motion to
+    /// the last of them switches, at half of it, and nothing as the one that was called off passes its
+    /// half or its end.
+    #[test]
+    fn a_decoration_called_off_midway_switches_nothing_later() {
+        let bordered = |color| {
+            let side = BorderSide::new(color, 8.0, BorderStyle::Solid);
+            BoxDecoration::new().set_border(Some(Border::all(side)))
+        };
+        let shadowed =
+            |shadow| BoxDecoration::with_color(Color::WHITE).set_box_shadow(Some(vec![shadow]));
+        let white = BoxDecoration::with_color(Color::WHITE);
+        let across = LinearGradient::horizontal([Color::RED, Color::BLUE]);
+        let down = LinearGradient::vertical([Color::BLUE, Color::GREEN]);
+        let sweep = SweepGradient::centered([Color::RED, Color::BLUE]);
+        let fall = Offset::new(0.0, 9.0);
+        let all = [
+            white.clone(),
+            white.set_shape(BoxShape::Circle),
+            BoxDecoration::with_gradient(Gradient::Linear(across)),
+            BoxDecoration::with_gradient(Gradient::Linear(down)),
+            BoxDecoration::with_gradient(Gradient::Sweep(sweep)),
+            bordered(Color::RED),
+            bordered(Color::BLUE),
+            shadowed(BoxShadow::new(Color::BLACK, fall, 4.0, 5.0)),
+            shadowed(BoxShadow::inner(Color::BLACK, fall, 4.0, 5.0)),
+        ];
+        let line = CubicBezier::LINEAR;
+        for first in 0..all.len() {
+            for second in 0..all.len() {
+                for third in 0..all.len() {
+                    let track = DecorationTrack::still(all[first].clone())
+                        .try_sent(all[second].clone(), after(0), fade(after(0), line))
+                        .and_then(|sent| {
+                            sent.try_sent(all[third].clone(), after(300), fade(after(300), line))
+                        })
+                        .expect("fades");
+                    // The half of the motion called off is at 500 and its end at 1000, the half of the
+                    // other at 800.
+                    for span in [300..790, 810..1298] {
+                        let step = widest_step(&track, span.clone());
+                        assert!(step < 0.05, "{first} {second} {third} in {span:?}: {step}");
+                    }
+                }
+            }
+        }
+    }
+
     /// Two that share no field, or each in its own way.
     fn decorations() -> (BoxDecoration, BoxDecoration) {
         let side = |width, outside| {
@@ -1575,6 +1687,7 @@ mod decoration {
         let linear = LinearGradient::horizontal([Color::RED, Color::BLUE]);
         let radial = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
         let spread = BoxShadow::new(Color::BLACK, Offset::ZERO, 0.0, 90.0);
+        let inner = BoxShadow::inner(Color::BLACK, Offset::new(0.0, 400.0), 4.0, 0.0);
         let all = [
             from,
             to,
@@ -1583,11 +1696,19 @@ mod decoration {
             BoxDecoration::with_gradient(Gradient::Radial(radial))
                 .set_box_shadow(Some(vec![spread]))
                 .set_shape(BoxShape::Circle),
+            BoxDecoration::new().set_box_shadow(Some(vec![inner])),
         ];
         let rect = Rect::from_xywh(10.3, 20.6, 300.0, 40.0);
         for ratio in [1.0, 1.5] {
             let ratio = DevicePixelRatio::try_new(ratio).expect("a ratio");
-            for (first, second, third) in [(0, 1, 2), (4, 0, 3), (2, 4, 1), (1, 0, 4), (3, 4, 0)] {
+            for (first, second, third) in [
+                (0, 1, 2),
+                (4, 0, 3),
+                (2, 4, 1),
+                (1, 0, 4),
+                (3, 4, 0),
+                (0, 5, 2),
+            ] {
                 let line = CubicBezier::LINEAR;
                 let track = DecorationTrack::still(all[first].clone())
                     .try_sent(all[second].clone(), after(0), fade(after(0), line))

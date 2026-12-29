@@ -387,7 +387,9 @@ where
     /// Extrapolation retains a bounded endpoint for painting when the resolved
     /// geometry cannot be represented at the actual box size.
     /// A gradient whose other side is filled with a color alone starts, or ends, in that color at
-    /// every stop, and one of another kind passes through a single color half way.
+    /// every stop, over what the gradient covers: a tiled-off or a cone gradient leaves the rest of the
+    /// box bare. One of another kind passes through a single color half way, or through nothing where
+    /// either leaves some of the box bare.
     /// A field set on only one side fades toward nothing: a lone
     /// color or gradient scales its alpha, a lone border, radius or shadow
     /// list scales its geometry (by `1 - t` for `a`'s, `t` for `b`'s). Images
@@ -512,6 +514,44 @@ where
             lerp_retained: LerpRetained::boxed(gradient_fallback, image_blend),
             shape,
         }
+    }
+
+    /// Whether a [`lerp`](Self::lerp) between the two moves every field evenly, with no switch on the
+    /// way: both have the same fields set, in the same shape, with gradients of one kind, tiling and
+    /// color space, sides of one style and place, and as many shadows, on the same side of the edge.
+    ///
+    /// Between such decorations a lerp may start from one that itself moves, as another lerp does.
+    ///
+    /// ```
+    /// use flui_painting::styling::{BoxDecoration, BoxShape, Color};
+    ///
+    /// let red = BoxDecoration::<f64>::with_color(Color::RED);
+    /// let blue = BoxDecoration::with_color(Color::BLUE);
+    /// assert!(red.blends_evenly_with(&blue));
+    /// assert!(!red.blends_evenly_with(&blue.set_shape(BoxShape::Circle)));
+    /// ```
+    #[must_use]
+    pub fn blends_evenly_with(&self, other: &Self) -> bool {
+        let sides = |of: &Self| {
+            let border = of.border?;
+            let drawn = |side: Option<crate::styling::BorderSide<T>>| {
+                side.map(|side| (side.style, side.stroke_align, side.width <= T::zero()))
+            };
+            Some([border.top, border.right, border.bottom, border.left].map(drawn))
+        };
+        let insets = |of: &Self| {
+            let shadows = of.box_shadow.iter().flatten();
+            shadows.map(|shadow| shadow.inset).collect::<Vec<_>>()
+        };
+        self.shape == other.shape
+            && self.color.is_some() == other.color.is_some()
+            && match (&self.gradient, &other.gradient) {
+                (Some(own), Some(other)) => own.blends_evenly_with(other),
+                (None, None) => true,
+                _ => false,
+            }
+            && sides(self) == sides(other)
+            && insets(self) == insets(other)
     }
 
     /// The images this decoration paints, each with its share folded into its

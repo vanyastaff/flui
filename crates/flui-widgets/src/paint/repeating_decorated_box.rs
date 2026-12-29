@@ -154,7 +154,7 @@ impl ViewState<RepeatingDecoratedBox> for RepeatingDecoratedBoxState {
             && MediaQuery::motion_of(ctx) != Some(MotionPolicy::Reduce);
         let track = self.rounds.track().filter(|_| moves);
         let source: Rc<dyn Animation<BoxDecoration>> = if moves && track.is_none() {
-            Rc::new(Rounds(view.clone()).animate(Rc::clone(self.rounds.phase())))
+            Rc::new(Rounds::of(view).animate(Rc::clone(self.rounds.phase())))
         } else {
             Rc::new(ConstantAnimation::new(view.from.clone()))
         };
@@ -176,15 +176,22 @@ impl ViewState<RepeatingDecoratedBox> for RepeatingDecoratedBoxState {
     }
 }
 
-/// The decoration of a box at a phase of its rounds.
-struct Rounds(RepeatingDecoratedBox);
+/// The decoration of a box at a phase of its rounds: a track whose round takes a second.
+struct Rounds(DecorationTrack);
+
+impl Rounds {
+    fn of(view: &RepeatingDecoratedBox) -> Self {
+        let round = RepeatTrack::try_new(TrackTime::ZERO, Duration::from_secs(1), 0.0, 1.0)
+            .expect("BUG: a second is a period");
+        Self(view.track(round))
+    }
+}
 
 impl Animatable for Rounds {
     type Value = BoxDecoration;
 
     fn transform(&self, phase: f64) -> BoxDecoration {
-        let held = RepeatTrack::try_new(TrackTime::ZERO, Duration::from_secs(1), phase, phase)
-            .expect("BUG: a phase is finite");
-        self.0.track(held).decoration_at(TrackTime::ZERO)
+        let passed = Duration::try_from_secs_f64(phase).unwrap_or_default();
+        self.0.decoration_at(TrackTime::ZERO.saturating_add(passed))
     }
 }

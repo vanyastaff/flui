@@ -69,10 +69,11 @@ impl DecorationMotionLayer {
 
     /// The bounds of all it draws at any time.
     ///
-    /// Each number of a border or an outer shadow stays between those of the decorations the motion
+    /// Each number of a border or a shadow stays between those of the decorations the motion
     /// blends, and what lies outside the box is made of several, so the most of each counts. The
-    /// border and the shadows take the shape of the box or lie within it. An image is drawn where the
-    /// decoration that holds it has it.
+    /// border and the shadows take the shape of the box or lie within it. An inner shadow counts where
+    /// there is an outer one, which it may be half the way. An image is drawn where the decoration that
+    /// holds it has it.
     #[must_use]
     pub fn reach(&self) -> Rect<f64> {
         let borders = self.track.ends().filter_map(|end| end.border);
@@ -87,13 +88,14 @@ impl DecorationMotionLayer {
 
         let (mut spread, mut blur) = (0.0, 0.0);
         let (mut before, mut past) = (Offset::<f64>::ZERO, Offset::<f64>::ZERO);
-        let shadows = self.track.ends().filter_map(|end| end.box_shadow.as_ref());
-        for shadow in shadows.flatten() {
+        let shadows = || self.track.ends().filter_map(|end| end.box_shadow.as_ref());
+        let is_cast = shadows().flatten().any(|shadow| !shadow.inset);
+        for shadow in shadows().flatten().filter(|_| is_cast) {
             let Some(sigma) = BlurSigma::from_blur_radius(shadow.blur_radius) else {
                 continue;
             };
             let is_finite = shadow.offset.is_finite() && shadow.spread_radius.is_finite();
-            if shadow.inset || !is_finite {
+            if !is_finite {
                 continue;
             }
             let Offset { dx, dy } = shadow.offset;

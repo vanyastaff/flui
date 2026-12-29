@@ -10,10 +10,12 @@ use super::{MotionTrack, RepeatTrack, TrackError, TrackTime};
 /// A [`BoxDecoration`] that moves (ADR-0439 §2): its fill, its gradient, its border, its corners and its
 /// shadows at once.
 ///
-/// Sent to another decoration ([`Self::try_sent`]) it blends from the one it shows, which goes on
-/// moving under the blend, so nothing jumps and nothing stops where it is turned midway. Each step of it is a
-/// [`BoxDecoration::lerp`], and so is a motion the UI thread runs: both show the same between any two
-/// decorations.
+/// Sent to another decoration ([`Self::try_sent`]) it blends from the one it shows, so nothing jumps
+/// where it is turned midway. The one it shows goes on moving under the blend, and nothing stops
+/// either, where all of them [blend evenly](BoxDecoration::blends_evenly_with). Among others it is held
+/// as it stands: a circle on its way to a rectangle would turn into one at half of a motion that was
+/// called off. Each step of it is a [`BoxDecoration::lerp`], and so is a motion the UI thread runs: both
+/// show the same between any two decorations.
 ///
 /// It can also go from one decoration to another without end, round after round
 /// ([`Self::repeating`]) or there and back ([`Self::swaying`]).
@@ -91,6 +93,11 @@ impl First {
         }
     }
 
+    fn ends(&self) -> impl Iterator<Item = &BoxDecoration> {
+        let there = self.leaves.iter().map(|way| &*way.to);
+        [&self.decoration].into_iter().chain(there)
+    }
+
     fn at(&self, at: TrackTime) -> BoxDecoration {
         match &self.leaves {
             Some(Endless { to, .. }) => {
@@ -154,10 +161,18 @@ impl DecorationTrack {
         let fade = fade.into();
         check_fade(&fade, at)?;
         let (first, under_way) = self.under_way(at);
-        let kept = under_way.len().min(Self::MOST_RUNS - 1);
+        let goes_on = match first {
+            Some(reached) => reached.blends_evenly_with(&decoration),
+            None => (self.0.first.ends()).all(|end| end.blends_evenly_with(&decoration)),
+        } && (under_way.iter()).all(|run| run.to.blends_evenly_with(&decoration));
+        let kept = if goes_on {
+            under_way.len().min(Self::MOST_RUNS - 1)
+        } else {
+            0
+        };
         let (folded, kept) = under_way.split_at(under_way.len() - kept);
         let first = match first {
-            None if folded.is_empty() => self.0.first.clone(),
+            None if goes_on && folded.is_empty() => self.0.first.clone(),
             Some(reached) if folded.is_empty() => First::still(reached.clone()),
             _ => First::still(self.blended(first, folded, at)),
         };
@@ -241,9 +256,7 @@ impl DecorationTrack {
 
     /// Every decoration it blends: at any time it shows one of them or something between them.
     pub(crate) fn ends(&self) -> impl Iterator<Item = &BoxDecoration> {
-        let First { decoration, leaves } = &self.0.first;
-        let there = leaves.iter().map(|way| &*way.to);
         let sent = self.0.runs.iter().map(|run| &run.to);
-        [decoration].into_iter().chain(there).chain(sent)
+        self.0.first.ends().chain(sent)
     }
 }
