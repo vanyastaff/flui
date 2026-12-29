@@ -2162,6 +2162,7 @@ dependencies = [
  "flui-rendering",
  "flui-testing",
  "glam",
+ "half",
  "hashbrown 0.17.2",
  "image",
  "js-sys",

@@ -234,6 +234,15 @@ fn on_the_grid(glyph: &GlyphInstance) -> Option<PixelBox> {
 }
 
 impl DrawSegment {
+    /// Gives each letter drawn in one colour `rgb`, its alpha kept.
+    pub(crate) fn colour_letters(&mut self, rgb: [f32; 3]) {
+        for glyph in &mut self.glyph_batch.instances {
+            if glyph.is_in_its_own_colour() {
+                glyph.color[..3].copy_from_slice(&rgb);
+            }
+        }
+    }
+
     /// Has each glyph of the segment whose part on `target` lies in `place` and under nothing of
     /// `mixed` take stripes of `order`, and leaves in `place` what the segment's draws make of
     /// it.
@@ -247,7 +256,7 @@ impl DrawSegment {
         let own_mixed: SmallVec<[(usize, PixelBox); 2]> = self.mixing_runs().collect();
         for index in 0..self.runs.len() {
             let recorded = &self.runs[index];
-            let (kind, form) = (recorded.kind.clone(), recorded.clip.form());
+            let (kind, form) = (recorded.kind.clone(), recorded.form);
             match &kind {
                 DrawRun::Rect(range) => {
                     // A mask leaves a part of the box that nothing here tells.

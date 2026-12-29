@@ -76,14 +76,29 @@ fn yuv_hlg_linear(encoded: vec3<f32>, lum_weights: vec3<f32>) -> vec3<f32> {
     return scene * gain;
 }
 
+// The places of the chroma plane read for a pixel of a source whose luma is read in `near`, the
+// first and the last of its texel centres: half a chroma texel inside the source, where the filter
+// takes nothing of the chroma beside it, and the middle of a source narrower than that.
+fn chromaWithin(near: vec4<f32>) -> vec4<f32> {
+    let luma_texel = 1.0 / vec2<f32>(textureDimensions(texture_view));
+    let chroma_texel = 1.0 / vec2<f32>(textureDimensions(chroma_view));
+    let inset = 0.5 * (chroma_texel - luma_texel);
+    let middle = 0.5 * (near.xy + near.zw);
+    return vec4<f32>(min(near.xy + inset, middle), max(near.zw - inset, middle));
+}
+
 fn sample_yuv(in: VertexOutput) -> vec4<f32> {
     // Both planes are sampled at the luma plane's coordinates: a normalized
     // coordinate names the same place in each, and the sampler's filter
-    // upsamples the chroma.
+    // upsamples the chroma. Each is read inside the source alone, which a pixel of a smooth side may
+    // lie past.
     let uv_dx = dpdx(in.uv);
     let uv_dy = dpdy(in.uv);
-    let luma = textureSampleGrad(texture_view, texture_sampler, in.uv, uv_dx, uv_dy).r;
-    let chroma = textureSampleGrad(chroma_view, texture_sampler, in.uv, uv_dx, uv_dy).rg;
+    let at = clamp(in.uv, in.near.xy, in.near.zw);
+    let luma = textureSampleGrad(texture_view, texture_sampler, at, uv_dx, uv_dy).r;
+    let within = chromaWithin(in.near);
+    let chroma_at = clamp(in.uv, within.xy, within.zw);
+    let chroma = textureSampleGrad(chroma_view, texture_sampler, chroma_at, uv_dx, uv_dy).rg;
     let sample = vec4<f32>(luma, chroma, 1.0);
     let nonlinear = clamp(
         vec3<f32>(
@@ -121,5 +136,5 @@ fn sample_yuv(in: VertexOutput) -> vec4<f32> {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    return fold_clip(sample_yuv(in), in);
+    return fold_coverage(sample_yuv(in), in);
 }

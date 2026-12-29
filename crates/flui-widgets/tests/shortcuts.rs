@@ -784,6 +784,17 @@ pub(crate) mod activator_tests {
             "Russian layout, Cmd+С on the C key"
         );
         assert!(
+            SingleActivator::character("c")
+                .alt()
+                .matches(&on("с", Code::KeyC, Modifiers::ALT)),
+            "Russian layout, Alt+С on the C key"
+        );
+        for (typed, code, letter) in [("‡", Code::KeyA, "a"), ("ç", Code::KeyC, "c")] {
+            let chord = SingleActivator::character(letter).alt();
+            let option = on(typed, code, Modifiers::ALT);
+            assert!(!chord.matches(&option), "Option types {typed} on a Mac");
+        }
+        assert!(
             SingleActivator::character("5").control().matches(&on(
                 "٥",
                 Code::Digit5,

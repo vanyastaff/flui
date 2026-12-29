@@ -22,6 +22,7 @@
 //! A goal is marked by what the case shows, never by what the test meant to
 //! set up: a count of the cases made for it says nothing about the code.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::panic::Location;
@@ -32,7 +33,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// drops.
 ///
 /// # Panics
-/// Dropping it panics when a goal was missed, naming each. Not while another
+/// Dropping it panics when a goal was missed, naming each. A case that fails has to
+/// panic before that, not return its failure past the goals. Not while another
 /// panic unwinds: that one says more.
 #[derive(Debug)]
 #[must_use = "the goals are checked when this drops, so it has to outlive the cases"]
@@ -48,7 +50,7 @@ pub struct Goal(Arc<Reached>);
 
 #[derive(Debug)]
 struct Reached {
-    what: &'static str,
+    what: Cow<'static, str>,
     wanted: u64,
     times: AtomicU64,
 }
@@ -70,16 +72,16 @@ impl Goals {
     /// A goal at least one case has to reach. `what` says what happened, as in
     /// "a frame was taken over".
     #[must_use = "a goal nobody marks is missed"]
-    pub fn must(&self, what: &'static str) -> Goal {
+    pub fn must(&self, what: impl Into<Cow<'static, str>>) -> Goal {
         self.must_times(1, what)
     }
 
     /// A goal to reach `wanted` times, for a state that a single case does not
     /// say enough about.
     #[must_use = "a goal nobody marks is missed"]
-    pub fn must_times(&self, wanted: u64, what: &'static str) -> Goal {
+    pub fn must_times(&self, wanted: u64, what: impl Into<Cow<'static, str>>) -> Goal {
         let goal = Goal(Arc::new(Reached {
-            what,
+            what: what.into(),
             wanted,
             times: AtomicU64::new(0),
         }));
@@ -111,7 +113,7 @@ impl Drop for Goals {
         for Goal(goal) in self.goals.get_mut() {
             let times = goal.times.load(Ordering::Relaxed);
             if times < goal.wanted {
-                let (what, wanted) = (goal.what, goal.wanted);
+                let (what, wanted) = (&goal.what, goal.wanted);
                 let _written = write!(missed, "\n- {what}: {times} of {wanted}");
             }
         }

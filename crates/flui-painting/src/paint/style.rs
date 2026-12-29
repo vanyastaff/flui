@@ -171,7 +171,8 @@ pub struct Paint {
     /// Blend mode.
     pub blend_mode: BlendMode,
 
-    /// Anti-aliasing enabled.
+    /// Whether an edge between pixels is smooth: a pixel it cuts is drawn by the part covered. Two
+    /// shapes or images that share such an edge leave a part of what is under them along it.
     pub anti_alias: bool,
 
     /// Draws a filled path so that fills that share an edge leave no seam

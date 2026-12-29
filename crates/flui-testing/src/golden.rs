@@ -28,10 +28,10 @@
 
 use std::path::{Path, PathBuf};
 
-use flui_painting::pixels::{GoldenFrame, GoldenRun, GoldenStore, write_png};
+use flui_painting::pixels::{GoldenFrame, GoldenRun, write_png};
 
 pub use flui_layer::testing::{RasterAdapter, Rasterize, RasterizeError};
-pub use flui_painting::pixels::{GoldenError, Held, HoldFailure};
+pub use flui_painting::pixels::{GoldenError, GoldenStore, Held, HoldFailure};
 
 /// A crate's reference frames and the renderer that draws the frames held against them.
 pub struct Goldens {
@@ -101,7 +101,7 @@ impl Goldens {
     ) -> Result<&dyn Rasterize, Result<Held, HoldFailure>> {
         match &self.renderer {
             Ok(renderer) => Ok(renderer.as_ref()),
-            Err(reason) => Err(self.run.without_renderer(name, reason)),
+            Err(reason) => Err(self.run.without_renderer(&self.store, name, reason)),
         }
     }
 
@@ -116,10 +116,10 @@ impl Goldens {
     ) -> Result<Held, HoldFailure> {
         let fail = |error: GoldenError| HoldFailure::new(format!("{name}: {error}"));
         let frame = GoldenFrame::try_new(name, size.0, size.1, rgba).map_err(fail)?;
-        let store = GoldenStore::open(&self.store).map_err(fail)?;
         let adapter = self
             .run
             .adapter(adapter.name, adapter.driver_info, adapter.backend);
+        let store = self.run.store(&self.store, &adapter).map_err(fail)?;
         self.run.hold(&store, &adapter, &frame)
     }
 }

@@ -9,14 +9,16 @@ use std::time::Duration;
 
 use flui_foundation::TextDirection;
 use flui_interaction::focus::FocusNode;
+use flui_platform::TargetPlatform;
 use flui_platform::input::keyboard::NamedKey;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::locator::{Locator, StateFilter};
 use flui_protocol::wire::{ActionName, Role};
-use flui_testing::scenario::gesture::tap_at;
+use flui_testing::scenario::gesture::{Gesture, Keys, Pointer, Wheel, tap_at};
 use flui_testing::scenario::{Find, HeldPointer, TestWindow, Tester, WindowSpec, find};
 use flui_testing::widgets::SharedSignal;
 use flui_view::BoxedView;
+use flui_view::environment::PlatformConvention;
 use flui_view::prelude::*;
 use flui_widgets::{
     Actions, CallbackAction, Column, CopySelectionTextIntent, Directionality, EditableText,
@@ -46,6 +48,10 @@ struct Live {
 
 /// Two panes that save each their own, below a bar with File, Edit and Tools.
 fn mount(direction: TextDirection) -> Live {
+    mount_on(TargetPlatform::Linux, direction)
+}
+
+fn mount_on(platform: TargetPlatform, direction: TextDirection) -> Live {
     let log: Log = Rc::default();
     let right_shown = SharedSignal::new(true);
     let command = |key: &str| SingleActivator::character(key);
@@ -102,7 +108,7 @@ fn mount(direction: TextDirection) -> Live {
         )
         .boxed()
     });
-    live(app, log, right_shown)
+    live(PlatformConvention::new(platform, app), log, right_shown)
 }
 
 fn live(app: impl IntoView, log: Log, right_shown: SharedSignal<bool>) -> Live {
@@ -412,6 +418,140 @@ fn the_strip_is_worked_by_the_keyboard() {
     live.press(&["F10"]);
     assert!(live.works_in("Left"), "F10 leaves too");
     assert_eq!(live.log(), [""; 0]);
+    live.t.finish();
+}
+
+/// On Windows Alt pressed for its own sake goes into the strip and out of it.
+/// Held for a chord, for the wheel or for a press it does not, nor elsewhere.
+#[test]
+fn alt_tapped_goes_to_the_strip_on_windows() {
+    let mut live = mount_on(TargetPlatform::Windows, TextDirection::Ltr);
+    live.press(&["Tab", "Alt"]);
+    assert!(live.focused("File"));
+    live.press(&["Alt"]);
+    assert!(live.works_in("Left"), "and back");
+    live.press(&["Alt", "ArrowDown"]);
+    assert_eq!(live.entries(), ["Save", "Quit"]);
+    live.press(&["Alt"]);
+    assert_eq!(
+        live.entries(),
+        [""; 0],
+        "with a menu open it leaves as well"
+    );
+    assert!(live.works_in("Left"));
+
+    live.press(&["Alt+x", "Alt+Shift", "Control+Alt"]);
+    assert!(live.works_in("Left"), "held for something else");
+    let pause = Duration::from_millis(10);
+    let held = || Keys::new().down("Alt").hold(pause).up("Alt");
+    let at = LogicalPoint::new(60.0, 200.0);
+    let turned = Wheel::at(at).hold(pause).scroll(0.0, 10.0);
+    let gesture = Gesture::new().keys(held()).wheel(turned).build();
+    live.t.perform(&gesture);
+    live.settle();
+    assert!(live.works_in("Left"), "the wheel turned with it");
+    let mouse = || Pointer::mouse(at);
+    let first = || Keys::new().hold(pause).down("Alt");
+    for (name, pointer, keys) in [
+        (
+            "tapped while the button is held",
+            mouse().down().hold(pause).hold(pause).hold(pause).up(),
+            first().up("Alt"),
+        ),
+        (
+            "the button let go meanwhile",
+            mouse().down().hold(pause).up(),
+            first().hold(pause).up("Alt"),
+        ),
+        (
+            "the button pressed meanwhile",
+            mouse().hold(pause).hold(pause).down().up(),
+            first().hold(pause).hold(pause).up("Alt"),
+        ),
+    ] {
+        live.t
+            .perform(&Gesture::new().pointer(pointer).keys(keys).build());
+        live.settle();
+        assert!(!live.focused("File"), "{name}");
+    }
+    live.press(&["Alt"]);
+    assert!(live.focused("File"), "the next tap is one again");
+    live.press(&["Alt"]);
+    live.t.finish();
+
+    let mut live = mount(TextDirection::Ltr);
+    live.press(&["Tab", "Alt"]);
+    assert!(live.works_in("Left"));
+    live.t.finish();
+}
+
+/// A menu closes, and the strip lets go, as the user goes to another window.
+#[test]
+fn the_strip_lets_go_as_the_user_leaves_the_window() {
+    let mut live = mount(TextDirection::Ltr);
+    for keys in [&["Tab", "F10"][..], &["F10", "ArrowDown"]] {
+        live.press(keys);
+        assert!(!live.works_in("Left"));
+        live.t.platform().set_window_focused(false);
+        live.settle();
+        assert_eq!(live.entries(), [""; 0]);
+        live.t.platform().set_window_focused(true);
+        live.settle();
+        assert!(live.works_in("Left"), "after {keys:?}");
+    }
+    live.t.finish();
+}
+
+/// Alt with a letter opens the title that begins with it, and leaves a menu
+/// the pointer opened as it is, with the focus on its first entry.
+#[test]
+fn alt_with_a_letter_opens_the_title() {
+    for platform in [TargetPlatform::Windows, TargetPlatform::Linux] {
+        let mut live = mount_on(platform, TextDirection::Ltr);
+        live.press(&["Tab", "Alt+e"]);
+        assert_eq!(live.entries(), ["Undo", "Undo all"]);
+        assert!(live.focused("Undo"));
+        live.press(&["Alt+t"]);
+        assert_eq!(live.entries(), ["Quit now"], "from one menu to another");
+        live.press(&["Escape", "Escape"]);
+        assert!(live.works_in("Left"), "back to where the user was");
+        live.press(&["Alt+x"]);
+        assert_eq!(live.entries(), [""; 0], "no title begins with it");
+        assert!(live.works_in("Left"));
+        live.t.finish();
+    }
+    let mut live = mount(TextDirection::Ltr);
+    live.tap(&item("File"));
+    assert!(live.focused("Save"));
+    live.press(&["Alt+f"]);
+    assert!(live.focused("Save"));
+    live.point_at("Edit");
+    assert!(live.focused("Undo"), "the pointer opened it");
+    live.press(&["Alt+e"]);
+    assert!(live.focused("Undo"));
+    live.t.finish();
+    let mut live = mount_on(TargetPlatform::MacOS, TextDirection::Ltr);
+    live.press(&["Tab", "Alt+e"]);
+    assert_eq!(live.entries(), [""; 0], "Option types there");
+    live.t.finish();
+}
+
+/// A command that has the key of a title is performed, and no menu opens.
+#[test]
+fn a_command_is_before_the_title_of_its_letter() {
+    let log: Log = Rc::default();
+    let saved = Rc::clone(&log);
+    let key = SingleActivator::character("e").alt();
+    let bar = MenuBar::new(Text::new("Page"))
+        .file([GestureCommand::new("Save", Save).key(key).into()])
+        .edit([GestureCommand::new("Undo", Undo).into()]);
+    let app = Actions::new(bar).action(CallbackAction::new(move |_ctx, _: &Save| {
+        saved.borrow_mut().push("saved");
+    }));
+    let mut live = live(WidgetsApp::new(app), log, SharedSignal::new(true));
+    live.press(&["Alt+e"]);
+    assert_eq!(live.log(), ["saved"]);
+    assert_eq!(live.entries(), [""; 0]);
     live.t.finish();
 }
 
@@ -739,4 +879,99 @@ fn a_panic_as_a_menu_opens_leaves_a_menu_that_closes() {
     assert_eq!(live.entries(), [""; 0]);
     live.t
         .finish_unchecked("the application's own panic is in the log");
+}
+
+/// A held key performs what its first press did, or nothing: not a later
+/// command that asked for the same key.
+#[test]
+fn a_held_key_is_not_a_later_commands() {
+    let log: Log = Rc::default();
+    let save = SingleActivator::character("s").control();
+    let write = |word: &'static str| {
+        let log = Rc::clone(&log);
+        move || log.borrow_mut().push(word)
+    };
+    let bar = MenuBar::new(Text::new("Page"))
+        .file([GestureCommand::new("Save", Save)
+            .key(save.clone().allow_repeats(false))
+            .into()])
+        .menu(
+            "Tools",
+            [GestureCommand::new("Undo", Undo).key(save).into()],
+        );
+    let (saved, undone) = (write("saved"), write("undone"));
+    let app = Actions::new(bar)
+        .action(CallbackAction::new(move |_ctx, _: &Save| saved()))
+        .action(CallbackAction::new(move |_ctx, _: &Undo| undone()));
+    let mut live = live(
+        WidgetsApp::new(app),
+        Rc::clone(&log),
+        SharedSignal::new(true),
+    );
+    let held = Gesture::new()
+        .keys(
+            Keys::new()
+                .down("Control")
+                .down("s")
+                .down("s")
+                .up("s")
+                .up("Control"),
+        )
+        .build();
+    live.t.perform(&held);
+    live.settle();
+    assert_eq!(live.log(), ["saved"]);
+    live.t.finish();
+}
+
+/// A key performs the entry that shows it, also where a key of its own or a
+/// refused one of an earlier entry covers it.
+#[test]
+fn a_key_is_kept_from_a_later_entry_only_by_one_that_is_bound() {
+    let log: Log = Rc::default();
+    let save = SingleActivator::character("s").control();
+    let either = || SingleActivator::character_ignoring_shift("s").control();
+    let write = |word: &'static str| {
+        let log = Rc::clone(&log);
+        move || log.borrow_mut().push(word)
+    };
+    let (saved, undone, quit) = (write("saved"), write("undone"), write("quit"));
+    let both = GestureCommand::new("Save", Save)
+        .key(save.clone())
+        .key(either());
+    let refused = GestureCommand::new("Undo", Undo).key(either());
+    let shifted = GestureCommand::new("Quit now", Quit).key(save.clone().shift());
+    for (entries, heard) in [
+        (vec![both.into()], "saved"),
+        (
+            vec![
+                GestureCommand::new("Save", Save).key(save).into(),
+                refused.into(),
+                shifted.into(),
+            ],
+            "quit",
+        ),
+    ] {
+        let app = Actions::new(MenuBar::new(Text::new("Page")).file(entries))
+            .action(CallbackAction::new({
+                let saved = saved.clone();
+                move |_ctx, _: &Save| saved()
+            }))
+            .action(CallbackAction::new({
+                let undone = undone.clone();
+                move |_ctx, _: &Undo| undone()
+            }))
+            .action(CallbackAction::new({
+                let quit = quit.clone();
+                move |_ctx, _: &Quit| quit()
+            }));
+        let mut live = live(
+            WidgetsApp::new(app),
+            Rc::clone(&log),
+            SharedSignal::new(true),
+        );
+        live.press(&["Control+Shift+s"]);
+        assert_eq!(live.log(), [heard]);
+        live.t.finish();
+    }
 }

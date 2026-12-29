@@ -1,15 +1,19 @@
 //! Offscreen pass elision for zero-alpha destination-preserving layers and
-//! plain `SrcOver` opacity layers whose recorded primitives are
-//! pairwise-disjoint and whole in the clip the layer is composited under.
+//! for `SrcOver` layers, plain or tinted in one colour, whose recorded
+//! primitives are pairwise-disjoint and whole in the clip the layer is
+//! composited under.
 
 use flui_foundation::geometry::Rect;
 use flui_layer::GroupComposite;
 use flui_painting::paint::BlendMode;
+use smallvec::SmallVec;
 
 use crate::record::command_ir::{
-    DrawItem, DrawRun, DrawSegment, GroupClip, LayerFilterChain, ScissorRect, ScissorRegion,
+    DrawItem, DrawRun, DrawSegment, GroupClip, LayerFilter, LayerFilterChain, ScissorRect,
+    ScissorRegion,
 };
 use crate::record::ink::{PixelBox, sdf_box_bounds, transform_quad_aabb};
+use crate::record::instancing::GlyphInstance;
 
 fn items_recording_ok(items: &[DrawItem]) -> bool {
     items.iter().all(|item| match item {
@@ -43,7 +47,54 @@ pub(super) struct OpacityGroup<'a> {
     pub(super) composite_clip: Option<&'a GroupClip>,
     pub(super) offscreen_items: &'a [DrawItem],
     pub(super) composite_bounds: Rect<f64>,
+    /// What the scissor in force or the edges of the target cut, in whole pixels: they cut the
+    /// content spliced into the parent as they cut the layer.
+    pub(super) clip_bounds: Rect<f64>,
     pub(super) parent_scissor: ScissorRect,
+}
+
+/// The colour that `filters` give all that is drawn in place of its own: the source of one
+/// [`BlendMode::SrcIn`], which keeps the alpha it covers.
+fn tint_of(filters: &LayerFilterChain) -> Option<[f32; 4]> {
+    match filters.as_slice() {
+        &[
+            LayerFilter::Mode {
+                color,
+                blend_mode: BlendMode::SrcIn,
+            },
+        ] => Some(color),
+        _ => None,
+    }
+}
+
+/// Draws the letters of `segment`, and of the segments among `items`, in the colour a tint is to give
+/// them. A letter is weighed by the contrast of its own colour, so in a target it has the weight it
+/// has without one, and the tint then changes nothing of its colour.
+pub(super) fn weigh_letters_by_tint(
+    segment: &mut DrawSegment,
+    items: &mut [DrawItem],
+    filters: &LayerFilterChain,
+) {
+    let Some([r, g, b, _]) = tint_of(filters) else {
+        return;
+    };
+    segment.colour_letters([r, g, b]);
+    colour_letters(items, [r, g, b]);
+}
+
+/// Gives the letters among `items` the colour `rgb`, those of a group that gives them none of its
+/// own with them.
+fn colour_letters(items: &mut [DrawItem], rgb: [f32; 3]) {
+    for item in items {
+        match item {
+            DrawItem::Segment(segment) => segment.colour_letters(rgb),
+            DrawItem::OpacityLayer(group) if group.filters.is_empty() => {
+                colour_letters(&mut group.items, rgb);
+                group.final_segment.colour_letters(rgb);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Attempts to elide an opacity offscreen layer.
@@ -52,11 +103,14 @@ pub(super) struct OpacityGroup<'a> {
 /// transparent source composite an identity regardless of filters, clips or
 /// child items, and drop on the first check without splicing.
 ///
-/// Non-zero `SrcOver` layers without filters or nested items elide by
-/// multiplying the alpha directly into every instance's alpha when the layer
-/// holds at most 64 pairwise-disjoint `Rect`/`Circle`/`Glyph` draws contained
-/// within `composite_bounds` and whole in any `composite_clip`, which is upright
-/// rectangles or is cut by one slot.
+/// Non-zero `SrcOver` layers without nested items, and without filters or with
+/// one that gives a colour ([`tint_of`]), elide by multiplying the alpha
+/// directly into every instance's alpha, in that colour, when the layer
+/// holds at most 64 pairwise-disjoint `Rect`/`Circle`/`Glyph` draws, or any
+/// number that may overlap where all are given one opaque colour, contained
+/// within `composite_bounds`, save past the sides `clip_bounds` cuts, and whole in any
+/// `composite_clip`, which is upright
+/// rectangles and shapes that each have a slot.
 pub(super) fn try_elide_opacity_segment(
     segment: &mut DrawSegment,
     group: OpacityGroup<'_>,
@@ -70,6 +124,7 @@ pub(super) fn try_elide_opacity_segment(
         composite_clip,
         offscreen_items,
         composite_bounds,
+        clip_bounds,
         parent_scissor,
     } = group;
 
@@ -81,32 +136,42 @@ pub(super) fn try_elide_opacity_segment(
         return composite.is_hidden();
     }
 
+    let tint = tint_of(filters);
     // An isolated group has a target of its own because something in it reads that target.
     if composite.is_isolated()
         || composite.blend() != BlendMode::SrcOver
-        || !filters.is_empty()
+        || !(filters.is_empty() || tint.is_some())
         || !offscreen_items.is_empty()
     {
         return false;
     }
 
-    let (allowed, slot) = match composite_clip {
-        None => (composite_bounds, None),
-        Some(clip) if clip.chain.is_unclipped() => (composite_bounds, None),
+    let (allowed, shapes) = match composite_clip {
+        None => (composite_bounds, SmallVec::new()),
+        Some(clip) if clip.chain.is_unclipped() => (composite_bounds, SmallVec::new()),
         Some(clip) => {
-            let (interior, slot) = match (clip.chain.axis_aligned_interior(), clip.chain.slot()) {
-                (Some(interior), _) => (interior, None),
-                // A scissor holds what the slot leaves of the chain.
-                (None, slot @ Some(_)) => match clip.chain.root_pixels() {
-                    Ok(Some(pixels)) => (pixels, slot),
+            let (interior, shapes) = match clip.chain.axis_aligned_interior() {
+                Some(interior) => (interior, SmallVec::new()),
+                // A scissor holds what the shapes leave of the chain.
+                None => match (clip.chain.shapes(), clip.chain.root_pixels()) {
+                    (Some(shapes), Ok(Some(pixels))) => (pixels, shapes),
                     _ => return false,
                 },
-                (None, None) => return false,
             };
             let allowed = composite_bounds.intersect(&interior);
-            (allowed.unwrap_or(Rect::ZERO), slot)
+            (allowed.unwrap_or(Rect::ZERO), shapes)
         }
     };
+    // Ink that a partial frame's scissor or the target's edge cuts is cut the same without the layer,
+    // so a frame elides the layers that a frame of the whole surface does.
+    let open = |side: f64, cut: f64, past: f64| if side == cut { past } else { side };
+    let cut = clip_bounds;
+    let holds = Rect::from_ltrb(
+        open(allowed.left(), cut.left(), f64::NEG_INFINITY),
+        open(allowed.top(), cut.top(), f64::NEG_INFINITY),
+        open(allowed.right(), cut.right(), f64::INFINITY),
+        open(allowed.bottom(), cut.bottom(), f64::INFINITY),
+    );
 
     if !segment.runs.iter().all(|r| {
         matches!(
@@ -117,19 +182,34 @@ pub(super) fn try_elide_opacity_segment(
         return false;
     }
 
+    // A colour image has no colour of its instance to replace, and a gradient more than one.
+    if tint.is_some()
+        && !(segment.glyph_batch.instances.iter()).all(GlyphInstance::is_in_its_own_colour)
+    {
+        return false;
+    }
+
     let total = segment.rect_batch.len() + segment.glyph_batch.len();
     if total == 0 {
         return true;
     }
-    if total > MAX_DISJOINT_INSTANCES || allowed.width() <= 0.0 || allowed.height() <= 0.0 {
+    let opacity = composite.alpha() as f32;
+    // Source-over is associative, so ink of one opaque colour may lie on itself: a word whose
+    // letters touch is the same drawn letter by letter. Through a colour that lets anything
+    // through, the overlap would show twice.
+    let overlaps = tint.is_some_and(|[.., alpha]| alpha * opacity >= 1.0);
+    if (total > MAX_DISJOINT_INSTANCES && !overlaps)
+        || allowed.width() <= 0.0
+        || allowed.height() <= 0.0
+    {
         return false;
     }
 
     let has_group_clip = composite_clip.is_some_and(|c| !c.chain.is_unclipped());
-    let cb_left = allowed.left() as f32;
-    let cb_top = allowed.top() as f32;
-    let cb_right = allowed.right() as f32;
-    let cb_bottom = allowed.bottom() as f32;
+    let cb_left = holds.left() as f32;
+    let cb_top = holds.top() as f32;
+    let cb_right = holds.right() as f32;
+    let cb_bottom = holds.bottom() as f32;
 
     let mut boxes = [[0.0f32; 4]; MAX_DISJOINT_INSTANCES];
     let mut count = 0usize;
@@ -140,9 +220,14 @@ pub(super) fn try_elide_opacity_segment(
             || clip_aabb[1] < cb_top
             || clip_aabb[2] > cb_right
             || clip_aabb[3] > cb_bottom
-            || slot.is_some_and(|slot| !slot.holds(PixelBox::from(clip_aabb).rounded_out()))
+            || shapes
+                .iter()
+                .any(|shape| !shape.holds(PixelBox::from(clip_aabb).rounded_out()))
         {
             return false;
+        }
+        if overlaps {
+            return true;
         }
         let aabb = [
             ink_aabb[0].min(raw_aabb[0] - AA_FRINGE_PX),
@@ -201,12 +286,15 @@ pub(super) fn try_elide_opacity_segment(
         }
     }
 
-    let opacity = composite.alpha() as f32;
+    let shown = |[r, g, b, a]: [f32; 4]| match tint {
+        Some([r, g, b, tint]) => [r, g, b, a * tint * opacity],
+        None => [r, g, b, a * opacity],
+    };
     for inst in &mut segment.rect_batch.instances {
-        inst.color[3] *= opacity;
+        inst.color = shown(inst.color);
     }
     for inst in &mut segment.glyph_batch.instances {
-        inst.color[3] *= opacity;
+        inst.color = shown(inst.color);
     }
     if let Some(parent) = parent_scissor {
         clamp_scissors(&mut segment.rect_scissors, parent);
@@ -218,7 +306,10 @@ pub(super) fn try_elide_opacity_segment(
 #[cfg(all(test, feature = "testing"))]
 mod tests {
     use flui_foundation::geometry::{Point, Rect};
-    use flui_painting::{paint::Paint, styling::Color};
+    use flui_painting::{
+        paint::{BlendMode, Paint},
+        styling::Color,
+    };
 
     use crate::{painter::FramePainter, record::command_ir::DrawItem};
 
@@ -283,6 +374,173 @@ mod tests {
         assert!((segment.rect_batch.instances[0].color[3] - 0.5).abs() < 1e-5);
         assert!((segment.rect_batch.instances[1].color[3] - (200.0 / 255.0) * 0.5).abs() < 1e-4);
         assert!((segment.glyph_batch.instances[0].color[3] - 0.4).abs() < 1e-5);
+    }
+
+    /// Boxes and glyphs take the colour of a tint with no target of its own, and keep their own
+    /// alpha; what has no one colour to replace, a colour image or a gradient, and ink that touches
+    /// are filtered in one, as is a filter of another mode. Ink of one opaque colour may touch.
+    #[test]
+    fn a_tint_colours_boxes_and_glyphs_without_a_target() {
+        use crate::record::command_ir::{DrawRun, LayerFilter};
+        use crate::record::instancing::{GlyphInstance, GlyphPage, GlyphPageKind};
+
+        // The colours drawn, or `None` where the layer took a target.
+        let drawn = |mode, page: GlyphPageKind, second: f64, alpha: f32| {
+            let mut painter = noop_painter();
+            painter.begin_frame().expect("begin_frame");
+            let color = [0.25, 0.5, 0.75, alpha];
+            painter.save_layer_with_filter(
+                None,
+                LayerFilter::Mode {
+                    color,
+                    blend_mode: mode,
+                },
+            );
+            for (x, alpha) in [(10.0, 255), (second, 51)] {
+                painter.draw_rect(
+                    Rect::from_xywh(x, 10.0, 40.0, 40.0),
+                    &Paint::fill(Color::rgba(255, 255, 255, alpha)),
+                );
+            }
+            let _ = painter.current_segment.glyph_batch.add_budgeted(
+                &mut painter.current_segment.budget,
+                GlyphInstance::with_rgba(
+                    [180.0, 180.0, 20.0, 24.0],
+                    [0, 0],
+                    GlyphPage::new(page),
+                    [1.0, 1.0, 1.0, 0.8],
+                ),
+            );
+            painter
+                .current_segment
+                .record_run(DrawRun::Glyph(0..1), painter.state.clip_chain_ref());
+            painter.restore_layer();
+            let layered =
+                (painter.draw_order.iter()).any(|item| matches!(item, DrawItem::OpacityLayer(_)));
+            for item in &painter.draw_order {
+                if let DrawItem::OpacityLayer(layer) = item
+                    && (mode, page) == (BlendMode::SrcIn, GlyphPageKind::Mask)
+                {
+                    let letter = &layer.final_segment.glyph_batch.instances[0];
+                    assert_eq!(letter.color, [0.25, 0.5, 0.75, 0.8], "weighed as drawn");
+                }
+            }
+            (!layered).then(|| {
+                let segment = (painter.draw_order.iter())
+                    .find_map(|item| match item {
+                        DrawItem::Segment(segment) => Some(segment),
+                        _ => None,
+                    })
+                    .expect("the content went into the parent");
+                let boxes = segment.rect_batch.instances.iter().map(|inst| inst.color);
+                let glyphs = segment.glyph_batch.instances.iter().map(|inst| inst.color);
+                boxes.chain(glyphs).collect::<Vec<_>>()
+            })
+        };
+        let tinted = drawn(BlendMode::SrcIn, GlyphPageKind::Mask, 60.0, 0.5).expect("no target");
+        assert_eq!(tinted.len(), 3);
+        for (color, alpha) in tinted.iter().zip([0.5, 0.1, 0.4]) {
+            assert_eq!(color[..3], [0.25, 0.5, 0.75]);
+            assert!((color[3] - alpha).abs() < 1e-6, "{color:?}");
+        }
+        for (mode, page, second) in [
+            (BlendMode::SrcIn, GlyphPageKind::Color, 60.0),
+            (BlendMode::SrcIn, GlyphPageKind::Mask, 30.0),
+            (BlendMode::SrcAtop, GlyphPageKind::Mask, 60.0),
+        ] {
+            assert_eq!(drawn(mode, page, second, 0.5), None, "{mode:?} at {second}");
+        }
+        let opaque = drawn(BlendMode::SrcIn, GlyphPageKind::Mask, 30.0, 1.0).expect("no target");
+        assert!((opaque[1][3] - 0.2).abs() < 1e-6, "{opaque:?}");
+    }
+
+    /// A letter in a group that keeps a target of its own is weighed by the tint around the group.
+    ///
+    /// Red-check: colour the segments of the tinted layer alone, and the letter stays white.
+    #[test]
+    fn a_tint_weighs_the_letters_of_a_group_in_it() {
+        use crate::record::command_ir::{DrawRun, LayerFilter};
+        use crate::record::instancing::{GlyphInstance, GlyphPage, GlyphPageKind};
+
+        let mut painter = noop_painter();
+        painter.begin_frame().expect("begin_frame");
+        painter.save_layer_with_filter(
+            None,
+            LayerFilter::Mode {
+                color: [0.25, 0.5, 0.75, 0.5],
+                blend_mode: BlendMode::SrcIn,
+            },
+        );
+        painter.save_layer(None, &Paint::fill(Color::rgba(255, 255, 255, 128)));
+        for x in [10.0, 30.0] {
+            painter.draw_rect(
+                Rect::from_xywh(x, 10.0, 40.0, 40.0),
+                &Paint::fill(Color::WHITE),
+            );
+        }
+        let _ = painter.current_segment.glyph_batch.add_budgeted(
+            &mut painter.current_segment.budget,
+            GlyphInstance::with_rgba(
+                [180.0, 180.0, 20.0, 24.0],
+                [0, 0],
+                GlyphPage::new(GlyphPageKind::Mask),
+                [1.0, 1.0, 1.0, 0.8],
+            ),
+        );
+        painter
+            .current_segment
+            .record_run(DrawRun::Glyph(0..1), painter.state.clip_chain_ref());
+        painter.restore_layer();
+        painter.restore_layer();
+
+        let group = |items: &[DrawItem]| {
+            items
+                .iter()
+                .position(|item| matches!(item, DrawItem::OpacityLayer(_)))
+        };
+        let outer = group(&painter.draw_order).expect("the tint takes a target");
+        let DrawItem::OpacityLayer(outer) = &painter.draw_order[outer] else {
+            unreachable!()
+        };
+        let inner = group(&outer.items).expect("ink that touches keeps the group's target");
+        let DrawItem::OpacityLayer(inner) = &outer.items[inner] else {
+            unreachable!()
+        };
+        let letter = &inner.final_segment.glyph_batch.instances[0];
+        assert_eq!(letter.color, [0.25, 0.5, 0.75, 0.8]);
+    }
+
+    /// Red-check: ask the innermost shape alone, and the layer the outer one cuts is elided.
+    #[test]
+    fn a_layer_under_two_rounded_clips_elides_where_both_hold_its_draws() {
+        let elides = |area: Rect<f64>| {
+            let mut painter = noop_painter();
+            painter.begin_frame().expect("begin_frame");
+            for shape in [
+                Rect::from_ltrb(10.0, 10.0, 130.0, 130.0),
+                Rect::from_ltrb(30.0, 10.0, 200.0, 130.0),
+            ] {
+                painter.clip_rrect(
+                    flui_foundation::geometry::RRect::from_rect_circular(shape, 20.0),
+                    flui_painting::paint::Clip::AntiAlias,
+                );
+            }
+            painter.save_layer(None, &Paint::fill(Color::BLACK).with_opacity(0.5));
+            painter.draw_rect(area, &Paint::fill(Color::RED));
+            painter.restore_layer();
+            !painter
+                .draw_order
+                .iter()
+                .any(|item| matches!(item, DrawItem::OpacityLayer(_)))
+        };
+        assert!(
+            elides(Rect::from_ltrb(60.0, 40.0, 90.0, 90.0)),
+            "both hold it"
+        );
+        let of_the_outer = Rect::from_ltrb(100.0, 10.0, 130.0, 40.0);
+        assert!(!elides(of_the_outer), "the outer clip cuts a corner of it");
+        let of_the_inner = Rect::from_ltrb(30.0, 10.0, 60.0, 40.0);
+        assert!(!elides(of_the_inner), "the inner clip cuts a corner of it");
     }
 
     #[test]
@@ -377,9 +635,12 @@ mod tests {
                 .any(|item| matches!(item, DrawItem::OpacityLayer(_))),
             "bounds-cropping save_layer must preserve DrawItem::OpacityLayer"
         );
-        // Unclipped `save_layer(None, ..)` whose primitive extends past the
-        // `256x256` viewport exercises the `composite_bounds` crop rejection
-        // when `composite_clip` is `None`.
+    }
+
+    /// The edge of the target cuts a draw as it cuts its layer, so ink past it takes no target. The
+    /// ticks of `track_damage_readback` hold the same of a partial frame's scissor.
+    #[test]
+    fn ink_past_the_edge_of_the_target_takes_no_target() {
         let mut painter = noop_painter();
         painter.begin_frame().expect("begin_frame");
         painter.save_layer(None, &Paint::fill(Color::BLACK).with_opacity(0.5));
@@ -392,8 +653,8 @@ mod tests {
             painter
                 .draw_order
                 .iter()
-                .any(|item| matches!(item, DrawItem::OpacityLayer(_))),
-            "primitive extending past composite_bounds must preserve DrawItem::OpacityLayer"
+                .all(|item| matches!(item, DrawItem::Segment(_))),
+            "ink past the target's edge is cut there with no layer"
         );
     }
 
@@ -505,8 +766,8 @@ mod tests {
             }
         }
 
-        // A draw straddling the scroll clip boundary cannot splice without
-        // dropping the clip edge, so it keeps its offscreen layer.
+        // The clip stands on whole pixels, so its scissor cuts a draw across its edge as it cuts the
+        // layer.
         let mut straddling = Canvas::new();
         straddling.draw_rect(
             Rect::from_xywh(60.0, 48.0, 120.0, 40.0),
@@ -518,15 +779,17 @@ mod tests {
             opacity_id,
             Layer::from(PictureLayer::new(straddling.finish())),
         );
-        let (_, items, (declared, _)) = lower_scene_in_4k(&Scene::new(tree), None);
-        assert_eq!(
-            items
-                .iter()
-                .filter(|item| matches!(item, DrawItem::OpacityLayer(_)))
-                .count(),
-            1
-        );
-        assert!(declared > 0);
+        let (_painter, items, (declared, _)) = lower_scene_in_4k(&Scene::new(tree), None);
+        let [DrawItem::Segment(segment)] = &items[..] else {
+            panic!("one segment and no layer: {} items", items.len());
+        };
+        assert_eq!(declared, 0);
+        for region in &segment.rect_scissors {
+            assert_eq!(
+                region.scissor.map(crate::pixel_space::RootRect::bounds),
+                Some(scroll_rect)
+            );
+        }
     }
 
     /// A layer in a rounded clip is drawn without a target where the clip holds its draw, and

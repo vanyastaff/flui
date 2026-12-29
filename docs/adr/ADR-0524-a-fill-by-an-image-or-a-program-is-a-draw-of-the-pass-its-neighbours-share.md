@@ -81,7 +81,7 @@ for a fill, the masked content for a mask (ADR-0467 §3).
 ### §3 The clip and the box
 
 A fill reads its slot in every pass, one that keeps its coverage apart too: the slot is folded into the
-coverage it writes. It takes a mask only under a chain of the form `Mask` (ADR-0489).
+coverage it writes. It takes a mask only in a run of the form `Mask` (ADR-0489).
 
 A box is fitted to the device grid, a program's as an image's. A program's `uv` spans the box as it was
 recorded, which its uniform holds beside the fitted one (`uv_box`), so a card that snaps to a pixel does

@@ -11,16 +11,19 @@ use flui_foundation::geometry::{
 };
 use flui_layer::{
     BackdropFilterLayer, BlurTrack, BoundaryContent, Chunk, ClipMotion, ClipRRectLayer,
-    ClipSuperellipseLayer, ClipTrack, ContentBuilder, CubicBezier, CubicBezierTrack, DamageRegion,
-    Effect, FullReason, ImageFilterLayer, LayerClip, MotionTrack, OpacityLayer, RoundedShape,
-    Scene, SceneNodeId, SceneOp, SceneOwner, SceneWriter, Spring, SpringTrack, SurfaceKey,
-    TrackTime, TransformLayer, TransformTrack,
+    ClipSuperellipseLayer, ClipTrack, ColorFilterLayer, ColorTrack, ContentBuilder, CubicBezier,
+    CubicBezierTrack, DamageRegion, Effect, FullReason, ImageFilterLayer, LayerClip, MotionTrack,
+    OpacityLayer, RoundedShape, Scene, SceneNodeId, SceneOp, SceneOwner, SceneWriter, Spring,
+    SpringTrack, SurfaceKey, TrackTime, TransformLayer, TransformTrack,
 };
 use flui_painting::paint::{BlendMode, Clip, FilterLength, ImageFilter, Paint, TileMode};
+use flui_painting::typography::{TextSpan, TextStyle};
 use flui_painting::{Canvas, styling::Color};
 
 use crate::frame::damage::FramePlan;
 use crate::tests::retained_capture::RetainedCapture;
+use crate::tests::support::shaped_paragraph;
+use crate::tests::text_stripes_readback::roboto;
 
 /// Wide enough that a pass for each place costs less than one over all of them
 /// (`region_cost`): the ground between two places is then not drawn again, and a place left out shows.
@@ -388,6 +391,105 @@ fn a_tick_of_a_blur_draws_what_a_full_frame_does() {
             content.pop_effect();
         }
     });
+}
+
+/// The way from one colour to another.
+fn between(from: Color, to: Color) -> ColorTrack {
+    let [from, to] = [from, to].map(Color::to_premultiplied_oklab);
+    let way = |from: f32, to: f32| curve(f64::from(from), f64::from(to));
+    ColorTrack::new([
+        way(from.l, to.l),
+        way(from.a, to.a),
+        way(from.b, to.b),
+        way(from.alpha, to.alpha),
+    ])
+}
+
+/// What takes a colour that moves: a round card between pixels, one a map turns, a disc
+/// and, where no part of `color` shows through, a word whose letters touch.
+fn inked(writer: &mut SceneWriter<'_>, color: Color, word: bool) -> Arc<Chunk> {
+    let mut canvas = Canvas::new();
+    let ink = Paint::fill(color);
+    canvas.draw_rrect(
+        RRect::from_rect_circular(Rect::from_xywh(100.3, 100.6, 80.0, 40.0), 9.0),
+        &ink,
+    );
+    canvas.save();
+    canvas.translate(300.0, 120.0);
+    canvas.rotate(0.3);
+    canvas.draw_rect(Rect::from_xywh(0.0, 0.0, 60.0, 30.0), &ink);
+    canvas.restore();
+    canvas.draw_circle(Point::new(150.0, 260.5), 30.0, &ink);
+    if word {
+        let style = TextStyle::new().with_font_size(28.0);
+        let word = shaped_paragraph(&roboto(), TextSpan::styled("Lisbon", style));
+        canvas.draw_paragraph(&word, Offset::new(300.0, 240.0), color);
+    }
+    Arc::new(Chunk::new(
+        RenderId::new(12),
+        0,
+        writer.next_content_version().expect("a content version"),
+        canvas.finish(),
+    ))
+}
+
+/// A colour that moves, over a ground and to nothing, in ink that takes no target of its own: each tick
+/// is the frame that draws the same ink in the colour of that time, to the pixel.
+///
+/// Red-check: read `color_filter()` in place of `color_filter_at` where the dispatcher enters the
+/// layer, and nothing moves; leave the ink its own colour in `try_elide_opacity_segment`, and it
+/// is white.
+#[test]
+fn a_tick_of_a_colour_draws_its_ink_in_that_colour() {
+    for (from, to) in [
+        (Color::rgb(30, 90, 200), Color::rgb(250, 180, 40)),
+        (Color::rgba(200, 40, 90, 230), Color::rgba(200, 40, 90, 0)),
+    ] {
+        let color = between(from, to);
+        let word = to.is_opaque();
+        tick_to_rest(1, |content, writer| {
+            let tint = ColorFilterLayer::tint(color.clone());
+            content.push_effect(Effect::from(tint), RenderId::new(1), 0);
+            content.chunk(inked(writer, Color::WHITE, word));
+            content.pop_effect();
+        });
+
+        let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+            return;
+        };
+        let shown = |write: &dyn Fn(&mut ContentBuilder, &mut SceneWriter<'_>), at| {
+            let mut owner = SceneOwner::new();
+            let root = owner.current().root();
+            let _first = publish(&mut owner, root, write);
+            let scene = Scene::from_version(owner.current().clone());
+            let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+            draw(
+                &mut capture,
+                &scene,
+                DamageRegion::Full(FullReason::FirstFrame),
+                at,
+            );
+            capture.read_rgba().expect("readback")
+        };
+        for at in [0, 40, 250].map(after) {
+            let tinted = shown(
+                &|content, writer| {
+                    let tint = ColorFilterLayer::tint(color.clone());
+                    content.push_effect(Effect::from(tint), RenderId::new(1), 0);
+                    content.chunk(inked(writer, Color::WHITE, word));
+                    content.pop_effect();
+                },
+                at,
+            );
+            let drawn = shown(
+                &|content, writer| {
+                    let _ = content.chunk(inked(writer, color.color_at(at), word));
+                },
+                at,
+            );
+            assert!(tinted == drawn, "{at:?} from {from:?}");
+        }
+    }
 }
 
 /// A pane of glass over bars that clears or frosts, alone in its scene, one at the edge of the

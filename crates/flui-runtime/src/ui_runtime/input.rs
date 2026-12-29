@@ -242,6 +242,21 @@ fn pointer_pressed(event: &PointerEvent) -> bool {
     )
 }
 
+/// Whether `event` presses, lets go, scrolls or zooms, which a held modifier
+/// may go with.
+fn goes_with_a_key(event: &PointerEvent) -> bool {
+    matches!(
+        event,
+        PointerEvent::Down(_)
+            | PointerEvent::ButtonChange(_)
+            | PointerEvent::Up(_)
+            | PointerEvent::Scroll(_)
+            | PointerEvent::PanZoom(_)
+            | PointerEvent::TouchpadSwipe(_)
+            | PointerEvent::SmartZoom(_)
+    )
+}
+
 /// Whether `input` is a discrete act of the user: a key going down (not its
 /// repeat) or a pointer button pressed. Only these try a dropped frame before
 /// its backoff ends.
@@ -654,6 +669,11 @@ impl UiRuntime {
                 Applied::default()
             }
             PlatformInput::Pointer(pointer_event) => {
+                // Here and not as it is routed: a held one is routed after
+                // the keys that follow it.
+                if goes_with_a_key(&pointer_event) {
+                    presentation.focus_manager().interrupt_tap();
+                }
                 let should_hold_pointer = presentation.frame_commit_state()
                     != FrameCommitState::Committed
                     || !presentation.held_pointer_input().borrow().is_empty();
@@ -693,6 +713,9 @@ impl UiRuntime {
                 }
             }
             PlatformInput::PointerFrame(frame) => {
+                if frame.events().iter().any(goes_with_a_key) {
+                    presentation.focus_manager().interrupt_tap();
+                }
                 let should_hold_pointer = presentation.frame_commit_state()
                     != FrameCommitState::Committed
                     || !presentation.held_pointer_input().borrow().is_empty();
@@ -747,6 +770,10 @@ impl UiRuntime {
                 }
             }
             PlatformInput::Keyboard(keyboard_event) => {
+                // A key let go during a drag was held for the drag.
+                if presentation.gestures().active_pointer_count() > 0 {
+                    presentation.focus_manager().interrupt_tap();
+                }
                 let clock = presentation.clock();
                 clock.stamp_input_epoch(clock.now());
                 let mut handled = false;

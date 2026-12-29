@@ -73,7 +73,7 @@ pub use gesture_detector::{
 pub use hit_slop::{ContentShape, HitSlop};
 pub use listener::Listener;
 pub use menu_entry::MenuEntry;
-pub(crate) use menu_entry::{UnboundKeys, begins_with, menu_items};
+pub(crate) use menu_entry::{LineShows, Menu, MenuLine, UnboundKeys, begins_with, menu_items};
 pub use metadata::Metadata;
 pub use mouse_region::MouseRegion;
 pub use offstage::Offstage;
@@ -85,11 +85,11 @@ pub use raw_gesture_detector::{
     ContactAdmission, GestureRecognizerFactory, RawGestureDetector, RawGestureDetectorState,
     RecognizerContext,
 };
-pub(crate) use shortcuts::offer_text_chord;
 pub use shortcuts::{
     CallbackShortcuts, DefaultFocusTraversal, DefaultFocusTraversalState, ShortcutCallback,
     Shortcuts, ShortcutsState, SingleActivator,
 };
+pub(crate) use shortcuts::{latin_of_code, offer_text_chord};
 pub use system_gesture_exclusion::SystemGestureExclusion;
 pub use tap_region::{TapRegion, TapRegionScope, TapRegionState};
 pub use transformation_controller::TransformationController;

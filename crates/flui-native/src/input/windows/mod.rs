@@ -830,6 +830,17 @@ impl InputWindows {
                         // draining from there would take the outer keystroke's
                         // characters.
                         let owns_burst = InSendMessageEx(None) == ISMEX_NOSEND;
+                        // The default a system keydown may skip also lives in
+                        // the WM_SYSCHAR `TranslateMessage` queued for it:
+                        // `DefWindowProcW` turns Alt+Space's into the system
+                        // menu. Hold it before user code runs, since a
+                        // handler that pumps messages (a modal API) would
+                        // otherwise dispatch it before the result is known.
+                        let held = if owns_burst && msg == WM_SYSKEYDOWN {
+                            take_translated_sys_chars(hwnd)
+                        } else {
+                            Vec::new()
+                        };
                         let translated = if owns_burst {
                             let units = drain_translated_chars(hwnd);
                             // Half a character waits for the other half, which
@@ -851,18 +862,11 @@ impl InputWindows {
                         let stroke = (owns_burst && translated.is_none())
                             .then(|| drain_dead_char(hwnd, msg))
                             .flatten()
-                            .unwrap_or(raw::Keystroke::Text(translated));
-                        // The default a system keydown may skip also lives in
-                        // the WM_SYSCHAR `TranslateMessage` queued for it:
-                        // `DefWindowProcW` turns Alt+Space's into the system
-                        // menu. Hold it before user code runs, since a
-                        // handler that pumps messages (a modal API) would
-                        // otherwise dispatch it before the result is known.
-                        let held = if owns_burst && msg == WM_SYSKEYDOWN {
-                            take_translated_sys_chars(hwnd)
-                        } else {
-                            Vec::new()
-                        };
+                            .unwrap_or_else(|| {
+                                let units = held.iter().map(|(unit, _)| unit.0 as u16);
+                                let letter = || self::keys::letter_under_alt(units);
+                                raw::Keystroke::Text(translated.or_else(letter))
+                            });
 
                         // Dispatch keyboard event via per-window callback
                         use raw::key_down_event;

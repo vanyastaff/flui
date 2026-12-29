@@ -21,9 +21,12 @@ use flui_interaction::ids::PointerId;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_interaction::testing::input::KeyEventBuilder;
 use flui_painting::typography::TextSpan;
-use flui_platform::input::keyboard::{Code, Key, KeyPress, KeyState, NamedKey};
+use flui_platform::input::keyboard::{Code, Key, KeyPress, KeyState, Modifiers, NamedKey};
+use flui_platform::input::pointer::{
+    PointerButtons, PointerMove, PointerPosition, PointerSample, PointerSource,
+};
 use flui_platform::popup::{PopupArea, PopupDismissal, PopupEvent, PopupShow, WorkAreas};
-use flui_platform::{PlatformInput, WindowExtent, WindowMode};
+use flui_platform::{EventTime, PlatformInput, WindowExtent, WindowMode};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role;
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
@@ -34,7 +37,7 @@ use flui_view::{BoxedView, WindowHandle};
 use flui_widgets::{
     Actions, Align, CallbackAction, ContextMenuArea, DefaultTextStyle, Directionality, DragSlot,
     EditableText, GestureCommand, GestureDetector, Intent, LayoutBuilder, Listener, MenuAnchor,
-    MenuBar, Padding, PageHandle, PlacementSide, PopupPlacement, PopupRoute, RawButton,
+    MenuBar, MenuEntry, Padding, PageHandle, PlacementSide, PopupPlacement, PopupRoute, RawButton,
     SelectionArea, SelectionController, SizedBox, Stack, TapRegion, Text, TextEditingController,
     WidgetsApp,
 };
@@ -216,6 +219,29 @@ fn a_menu_bar_goes_from_title_to_title_on_one_popup() {
         rect(&edit).height() > rect(&file).height(),
         "with its entries"
     );
+    t.finish();
+}
+
+/// Alt with a letter of a layout without Latin ones opens the title by the
+/// key's place, unless a title begins with the letter itself.
+#[test]
+fn alt_on_a_cyrillic_layout_opens_the_latin_title() {
+    let command = |label: &str| GestureCommand::new(label, Export).into();
+    let bar = MenuBar::new(SizedBox::new(10.0, 10.0))
+        .file([command("Export")])
+        .menu("Окно", [command("Copy"), command("Cut")]);
+    let mut t = open(Directionality::new(TextDirection::Ltr, bar), Some(screen()));
+    // The key of F types "а", and that of J "о".
+    let lines = [(Code::KeyF, "а"), (Code::KeyJ, "о")].map(|(code, typed)| {
+        let event = KeyEventBuilder::new(code)
+            .key(Key::character(typed))
+            .modifiers(Modifiers::ALT)
+            .build();
+        t.platform().deliver(PlatformInput::Keyboard(event));
+        settle(&mut t);
+        rect(&shown(&mut t)).height()
+    });
+    assert!(lines[1] > lines[0], "one entry, then two: {lines:?}");
     t.finish();
 }
 
@@ -524,6 +550,118 @@ fn a_menu_the_compositor_places_waits_for_its_place() {
     assert_eq!(exports.get(), 1);
     assert!(shows_none(&mut t), "choosing closes the menu");
     t.finish();
+}
+
+/// A submenu is a popup of its menu's popup, beside its line, also after the
+/// window system moved the menu, and one dismissal of the menu ends both.
+///
+/// Red-check: ask for the submenu from the window's corner, or leave its anchor
+/// where the line was.
+#[test]
+fn a_submenu_stands_on_a_popup_of_its_menu() {
+    let command = |label: &str| GestureCommand::new(label, Export);
+    for area in [screen(), output()] {
+        let placed_by_system = area == output();
+        let anchor = MenuAnchor::new(|menu, _ctx| {
+            SizedBox::new(BUTTON.width(), BUTTON.height())
+                .child(RawButton::new(Text::new("Export")).on_pressed(move |ctx| menu.toggle(ctx)))
+        })
+        .item(command("Export CSV"))
+        .item(MenuEntry::submenu("More", [command("Export PDF").into()]));
+        let exports = Rc::new(Cell::new(0));
+        let count = Rc::clone(&exports);
+        let page = Actions::new(in_the_corner(anchor)).action(CallbackAction::new(
+            move |_ctx, _: &Export| count.set(count.get() + 1),
+        ));
+        let mut t = open(page, Some(area));
+        press_button(&mut t);
+        settle(&mut t);
+        let menu = shown(&mut t);
+        let size = menu.page.size.get();
+        let below = Rect::from_ltwh(0.0, 100.0, size.width, size.height);
+        if placed_by_system {
+            place(&mut t, &menu, below, PlacementSide::Below);
+        }
+        tap(&mut t, Some(menu.id), 20.0, size.height - 20.0);
+        settle(&mut t);
+        let popups = t.platform().popups();
+        let [_, submenu] = popups.as_slice() else {
+            panic!("a popup for each menu: {popups:?}");
+        };
+        assert_eq!(submenu.parent, Some(menu.id));
+        // The second of two lines, from as much above it as the panel has.
+        let line = size.height / 2.0 - 4.0;
+        let beside = Rect::from_ltwh(0.0, line, size.width, line + 4.0);
+        assert_eq!(submenu.page.anchor, beside, "from the menu's corner");
+        if placed_by_system {
+            let moved = below.translate(Vec2::new(60.0, 20.0));
+            place(&mut t, &menu, moved, PlacementSide::Below);
+            assert_eq!(t.platform().popups()[1], *submenu, "nothing is asked");
+            let right = Rect::from_ltwh(60.0 + size.width, 120.0 + line, 100.0, 56.0);
+            place(&mut t, submenu, right, PlacementSide::End);
+        } else {
+            let at = submenu.page.at.expect("placed in the frame");
+            assert_eq!(at, Point::new(size.width, 100.0 + line));
+        }
+        tap(&mut t, Some(submenu.id), 20.0, 20.0);
+        settle(&mut t);
+        assert_eq!(exports.get(), 1, "placed by the system: {placed_by_system}");
+        assert!(shows_none(&mut t), "choosing closes both");
+
+        // The mouse opens it as well, by its place on the menu's own surface.
+        press_button(&mut t);
+        settle(&mut t);
+        let menu = shown(&mut t);
+        if placed_by_system {
+            place(&mut t, &menu, below, PlacementSide::Below);
+        }
+        for x in [20.0, 21.0] {
+            let at = Point::new(x, size.height - 20.0);
+            let at = PointerPosition::try_new(at).expect("finite");
+            let moved = PointerEvent::Move(PointerMove::new(
+                PointerSource::new(
+                    PointerId::try_from(5_u64).expect("nonzero pointer"),
+                    PointerKind::Mouse,
+                ),
+                PointerButtons::NONE,
+                PointerSample::new(EventTime::from_nanos(0), at),
+            ));
+            t.platform()
+                .deliver_to_popup(menu.id, PlatformInput::Pointer(moved));
+            settle(&mut t);
+        }
+        assert_eq!(t.platform().popups().len(), 1, "not at once");
+        for _ in 0..16 {
+            t.pump_for(TICK);
+        }
+        let submenu = t.platform().popups()[1].id;
+        let gone = PopupEvent::Dismissed(PopupDismissal::PressOutside);
+        t.platform().report_popup(submenu, gone);
+        settle(&mut t);
+        assert_eq!(shown(&mut t).id, menu.id, "the menu stays");
+
+        tap(&mut t, Some(menu.id), 20.0, size.height - 20.0);
+        settle(&mut t);
+        assert_eq!(t.platform().popups().len(), 2);
+        t.platform().report_popup(menu.id, gone);
+        settle(&mut t);
+        assert!(shows_none(&mut t));
+
+        // Both go as the user leaves the window, though a press opened them.
+        press_button(&mut t);
+        settle(&mut t);
+        let menu = shown(&mut t);
+        if placed_by_system {
+            place(&mut t, &menu, below, PlacementSide::Below);
+        }
+        tap(&mut t, Some(menu.id), 20.0, size.height - 20.0);
+        settle(&mut t);
+        assert_eq!(t.platform().popups().len(), 2);
+        t.platform().set_window_focused(false);
+        settle(&mut t);
+        assert!(shows_none(&mut t));
+        t.finish();
+    }
 }
 
 /// A page `height` tall that fills what it is given, and what counts the

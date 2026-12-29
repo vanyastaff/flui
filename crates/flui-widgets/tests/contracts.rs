@@ -398,6 +398,7 @@ fn apple_text_keys() {
             ("editable_text_apple_keys::option_up_and_down_go_by_paragraph", crate::editable_text_apple_keys::option_up_and_down_go_by_paragraph),
             ("editable_text_apple_keys::control_and_a_letter_move_the_caret", crate::editable_text_apple_keys::control_and_a_letter_move_the_caret),
             ("editable_text_apple_keys::the_editing_chords_of_an_apple_field", crate::editable_text_apple_keys::the_editing_chords_of_an_apple_field),
+            ("editable_text_apple_keys::control_t_beside_a_placeholder", crate::editable_text_apple_keys::control_t_beside_a_placeholder),
             ("editable_text_apple_keys::a_read_only_field_takes_no_editing_chord", crate::editable_text_apple_keys::a_read_only_field_takes_no_editing_chord),
             ("editable_text_apple_keys::a_protected_field_keeps_nothing_it_takes_out", crate::editable_text_apple_keys::a_protected_field_keeps_nothing_it_takes_out),
             ("editable_text_apple_keys::what_encloses_the_field_gets_the_keys_it_has_no_use_for", crate::editable_text_apple_keys::what_encloses_the_field_gets_the_keys_it_has_no_use_for),
@@ -458,6 +459,7 @@ fn text_editing() {
             ("editable_text_platform_selection::a_field_leaves_its_selection_ui_to_a_platform_that_draws_it", crate::editable_text_platform_selection::a_field_leaves_its_selection_ui_to_a_platform_that_draws_it),
             ("editable_text_platform_selection::the_fields_own_handles_go_when_the_platform_takes_the_selection_ui", crate::editable_text_platform_selection::the_fields_own_handles_go_when_the_platform_takes_the_selection_ui),
             ("editable_text_platform_selection::a_control_over_the_field_keeps_its_press", crate::editable_text_platform_selection::a_control_over_the_field_keeps_its_press),
+            ("editable_text_platform_selection::a_button_of_a_chip_in_the_field_keeps_its_press", crate::editable_text_platform_selection::a_button_of_a_chip_in_the_field_keeps_its_press),
             ("editable_text_platform_selection::a_scroll_view_around_the_field_leaves_the_handles_their_reach", crate::editable_text_platform_selection::a_scroll_view_around_the_field_leaves_the_handles_their_reach),
             ("editable_text_platform_selection::a_control_an_ancestor_draws_beside_the_field_keeps_its_press", crate::editable_text_platform_selection::a_control_an_ancestor_draws_beside_the_field_keeps_its_press),
             ("editable_text_platform_selection::only_a_recognizer_that_would_take_the_press_keeps_it", crate::editable_text_platform_selection::only_a_recognizer_that_would_take_the_press_keeps_it),
@@ -1800,6 +1802,7 @@ fn animation_and_visibility() {
             ("implicit_animations::container_property_motion_settles_and_unmounts_independently", crate::implicit_animations::container_property_motion_settles_and_unmounts_independently),
             ("implicit_animations::container_refused_property_motion_preserves_the_admitted_goals", crate::implicit_animations::container_refused_property_motion_preserves_the_admitted_goals),
             ("implicit_animations::container_refused_transform_motion_preserves_the_admitted_matrix", crate::implicit_animations::container_refused_transform_motion_preserves_the_admitted_matrix),
+            ("implicit_animations::container_refused_colour_motion_preserves_the_admitted_goals", crate::implicit_animations::container_refused_colour_motion_preserves_the_admitted_goals),
             ("implicit_animations::an_absent_container_transform_owns_no_frame_registration", crate::implicit_animations::an_absent_container_transform_owns_no_frame_registration),
             ("implicit_animations::container_registry_migration_finishes_before_a_wake_failure", crate::implicit_animations::container_registry_migration_finishes_before_a_wake_failure),
             ("implicit_animations::align_registry_migration_finishes_before_a_wake_failure", crate::implicit_animations::align_registry_migration_finishes_before_a_wake_failure),
@@ -1910,6 +1913,10 @@ fn transitions_follow_the_painted_transform() {
             (
                 "transitions_swap_their_animation_in_place",
                 crate::transitions::swapping_the_animation_keeps_the_render_object,
+            ),
+            (
+                "a_decoration_transition_swaps_its_animation_in_place",
+                crate::transitions::swapping_the_decoration_keeps_the_render_object,
             ),
             (
                 "transition_unmounted_during_a_tick_marks_nothing",
@@ -2615,6 +2622,10 @@ fn motion_tracks() {
             (
                 "motion_tracks::a_clip_opens_with_no_frame_of_the_tree",
                 crate::motion_tracks::a_clip_opens_with_no_frame_of_the_tree,
+            ),
+            (
+                "motion_tracks::a_container_changes_its_colour_with_no_frame_of_the_tree",
+                crate::motion_tracks::a_container_changes_its_colour_with_no_frame_of_the_tree,
             ),
             (
                 "motion_tracks::a_run_that_does_not_move_with_the_clock_states_no_track",

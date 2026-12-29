@@ -94,7 +94,7 @@ impl SharedAtlas {
             adapter,
             device,
             queue,
-            DeviceRecipe::Offscreen(wgpu::Features::empty()),
+            DeviceRecipe::offscreen(wgpu::Features::empty()),
         );
         let refused = RefusedCalls::of(&context.domain);
         Self {
@@ -544,7 +544,7 @@ fn a_window_frame_that_presents_twice_closes_an_atlas_frame_per_pass() {
 fn adapter_context_or_skip(max_texture_dimension_2d: u32) -> Option<GpuContext> {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-    let recipe = DeviceRecipe::Offscreen(wgpu::Features::DUAL_SOURCE_BLENDING);
+    let recipe = DeviceRecipe::offscreen(wgpu::Features::DUAL_SOURCE_BLENDING);
     let adapter = match pollster::block_on(recipe.adapter(&instance, None)) {
         Ok(adapter) => adapter,
         Err(error) => {

@@ -25,20 +25,25 @@ use flui_scheduler::PostFrameHandle;
 use flui_semantics::{HasPopup, SemanticsRole};
 use flui_view::environment::PlatformConvention;
 use flui_view::prelude::*;
-use flui_view::{BoxedView, InheritedView, RebuildHandle, RebuildReason, impl_inherited_view};
+use flui_view::{
+    BoxedView, InheritedView, RebuildHandle, RebuildReason, WindowSubscription, impl_inherited_view,
+};
 
 use super::{BarMenu, MenuBar, MenuBarStyle};
 use crate::anchored_box::AnchoredBox;
 use crate::interaction::actions::{ActionChain, EnclosingActions, chain_at};
 use crate::interaction::page_actions::{PageMarkScope, PageMarks, ShownMarks};
 use crate::interaction::{
-    Focus, GestureCommand, Listener, MenuItem, MouseRegion, SingleActivator, UnboundKeys,
-    begins_with, menu_items,
+    Focus, GestureCommand, Listener, Menu, MenuItem, MouseRegion, SingleActivator, UnboundKeys,
+    begins_with, latin_of_code, menu_items,
 };
 use crate::localization::{BoxedWidgetsLocalizations, Directionality};
 use crate::navigator::anchored_page::AnchorRect;
 use crate::navigator::{Navigator, NavigatorHandle, PageRoute};
-use crate::popup_menu::{CloseMenu, MenuPanel, MenuSession, Presenter};
+use crate::popup_menu::{
+    CloseMenu, MenuPanel, MenuSession, Presenter, Submenus, as_the_user_leaves,
+};
+use crate::support::command_modifiers;
 use crate::{
     ColoredBox, Column, ExcludeSemantics, Expanded, Padding, Positioned, Semantics, Stack, Text,
     Wrap,
@@ -96,9 +101,13 @@ impl User {
     }
 }
 
+/// The keys bound to each command of each menu.
+type BoundKeys = Rc<[Box<[Vec<SingleActivator>]>]>;
+
 /// What the last build of the bar put together.
 struct Shown {
     menus: Rc<[BarMenu]>,
+    keys: BoundKeys,
     titles: Vec<Title>,
     /// The bindings at the bar's own place.
     chain: Option<ActionChain>,
@@ -121,6 +130,7 @@ struct Open {
     anchor: AnchorRect,
     page: Rc<OpenPage>,
     close: CloseMenu,
+    submenus: Rc<Submenus>,
     /// Whether it was opened from a title that had the focus, which Escape
     /// gives back.
     by_key: bool,
@@ -169,8 +179,9 @@ impl Bar {
         // The application's code answers: nothing is borrowed.
         let could_run = (0..menus.len())
             .map(|menu| {
-                let items = self.items(menu).unwrap_or_default();
-                items.iter().map(MenuItem::is_enabled).collect()
+                let menu = self.menu(menu);
+                let items = menu.iter().flat_map(|menu| menu.items.iter());
+                items.map(MenuItem::is_enabled).collect()
             })
             .collect();
         self.user.replace(Some(User {
@@ -246,25 +257,23 @@ impl Bar {
         }
     }
 
-    /// The items of the menu at `index`, which act where the user works.
-    fn items(&self, index: usize) -> Option<Rc<[MenuItem]>> {
-        let (menus, own, platform) = {
+    /// The menu at `index`, whose items act where the user works.
+    fn menu(&self, index: usize) -> Option<Menu> {
+        let (menus, own, keys) = {
             let shown = self.shown.borrow();
-            (Rc::clone(&shown.menus), shown.chain.clone(), shown.platform)
+            (
+                Rc::clone(&shown.menus),
+                shown.chain.clone(),
+                Rc::clone(&shown.keys),
+            )
         };
         let entries = &menus.get(index)?.entries;
-        // A key two menus have is the earlier one's.
-        let earlier = menus[..index].iter().flat_map(BarMenu::commands);
-        let taken: Vec<SingleActivator> = earlier
-            .flat_map(|command| command.bar_keys(platform))
-            .collect();
         let user = self.user_node();
         let at = user.as_ref().and_then(|node| chain_at(node));
 
-        let items = menu_items(entries.iter(), own.as_ref(), |command| {
-            let keys = command.bar_keys(platform);
-            keys.filter(|key| !taken.iter().any(|earlier| earlier.overlaps(key)))
-                .collect()
+        let nth = Cell::new(0);
+        let menu = menu_items(entries.iter(), own.as_ref(), |_command| {
+            keys[index][nth.replace(nth.get() + 1)].clone()
         });
         let before = self.has_focus().then(|| self.user.borrow().clone());
         let before = before.flatten();
@@ -275,7 +284,8 @@ impl Bar {
         let scope = user.as_ref().filter(|node| node.is_scope());
         let inside = scope.map_or_else(ShownMarks::default, |scope| pages.inside(scope));
         let commands = menus.get(index)?.commands().enumerate();
-        let items = items.iter().zip(commands).map(|(item, (entry, command))| {
+        let items = menu.items.iter().zip(commands);
+        let items = items.map(|(item, (entry, command))| {
             let mut item = item.clone();
             if let (Some(node), Some(at)) = (&user, &at) {
                 item = item.at_node(node, at);
@@ -296,7 +306,10 @@ impl Bar {
             }
             item
         });
-        Some(items.collect())
+        Some(Menu {
+            items: items.collect(),
+            lines: menu.lines,
+        })
     }
 
     fn title(&self, index: usize) -> Option<Title> {
@@ -323,24 +336,29 @@ impl Bar {
     /// puts the focus on its first entry.
     fn open(self: &Rc<Self>, index: usize, by_key: bool) {
         self.remember_user();
-        let (Some(items), Some(presenter)) = (self.items(index), self.presenter(index)) else {
+        let (Some(menu), Some(presenter)) = (self.menu(index), self.presenter(index)) else {
             return;
         };
         let rect = presenter.anchor_rect(&self.navigator, None);
-        let panel = |close| {
+        let panel = |close, submenus: &Rc<Submenus>| {
             let style = presenter.style.clone();
-            MenuPanel::new(&items, presenter.direction, style, close)
+            MenuPanel::new(&menu, presenter.direction, style, close, submenus)
                 .nth(index)
                 .entered(by_key)
         };
         let now = self.open.borrow().as_ref().and_then(|open| {
-            let now = (Rc::clone(&open.page), Rc::clone(&open.close));
+            let now = (
+                Rc::clone(&open.page),
+                Rc::clone(&open.close),
+                Rc::clone(&open.submenus),
+            );
             self.session.is_open().then_some(now)
         });
-        if let Some((page, close)) = now {
+        if let Some((page, close, submenus)) = now {
+            submenus.close_from(0);
             // The panel asks each action whether it can run, which is the
             // application's code: nothing is borrowed.
-            let next = panel(close);
+            let next = panel(close, &submenus);
             if let Some(open) = &mut *self.open.borrow_mut() {
                 open.index = index;
                 open.by_key |= by_key;
@@ -356,7 +374,8 @@ impl Bar {
         }
         let anchor = AnchorRect::new(rect);
         let bar = Rc::downgrade(self);
-        let is_open = presenter.show(&self.navigator, anchor.clone(), |close| {
+        let is_open = presenter.show(&self.navigator, anchor.clone(), |close, submenus| {
+            submenus.leave_arrows();
             // Chosen: the focus goes back to where the user works, and the
             // command is performed after that.
             let close: CloseMenu = Rc::new(move || {
@@ -367,7 +386,7 @@ impl Bar {
                 bar.give_back();
             });
             let page = Rc::new(OpenPage {
-                panel: RefCell::new(panel(Rc::clone(&close))),
+                panel: RefCell::new(panel(Rc::clone(&close), submenus)),
                 page: RefCell::new(None),
             });
             let next = Open {
@@ -375,6 +394,7 @@ impl Bar {
                 anchor,
                 page: Rc::clone(&page),
                 close,
+                submenus: Rc::clone(submenus),
                 by_key,
             };
             drop(self.open.replace(Some(next)));
@@ -450,14 +470,13 @@ impl Bar {
     }
 
     fn command_key(&self, ctx: &mut EventContext<'_>, event: &KeyEvent) -> KeyEventResult {
-        let (menus, platform) = {
+        let (keys, platform) = {
             let shown = self.shown.borrow();
-            (Rc::clone(&shown.menus), shown.platform)
+            (Rc::clone(&shown.keys), shown.platform)
         };
-        let place = menus.iter().enumerate().find_map(|(index, menu)| {
-            let mut keys = menu.commands().map(|command| command.bar_keys(platform));
-            let entry = keys.position(|mut keys| keys.any(|key| key.matches(event)))?;
-            Some((index, entry))
+        let place = keys.iter().enumerate().find_map(|(index, menu)| {
+            let hears = |keys: &Vec<SingleActivator>| keys.iter().any(|key| key.matches(event));
+            Some((index, menu.iter().position(hears)?))
         });
         let Some((index, entry)) = place else {
             return KeyEventResult::Ignored;
@@ -471,11 +490,11 @@ impl Bar {
         {
             return heard;
         }
-        let Some(items) = self.items(index) else {
+        let Some(menu) = self.menu(index) else {
             return KeyEventResult::Ignored;
         };
         let can_run = |item: &&MenuItem| item.opens_enabled() || item.is_enabled();
-        let Some(item) = items.get(entry).filter(can_run) else {
+        let Some(item) = menu.items.get(entry).filter(can_run) else {
             return KeyEventResult::Ignored;
         };
         if has_focus {
@@ -485,44 +504,79 @@ impl Bar {
         KeyEventResult::Handled
     }
 
-    fn strip_key(self: &Rc<Self>, event: &KeyEvent) -> KeyEventResult {
-        let KeyState::Down(press) = event.state else {
+    /// F10, and Alt tapped where the platform has that: into the strip, or out
+    /// of it.
+    fn enter_or_leave(&self) {
+        if self.open_index().is_some() || self.focused_title().is_some() {
+            self.leave();
+        } else {
+            self.enter(0);
+        }
+    }
+
+    /// Alt with a letter: opens the title that begins with it, as typed or, on
+    /// a layout without Latin letters, by the key's place.
+    fn open_by_letter(self: &Rc<Self>, event: &KeyEvent) -> KeyEventResult {
+        let Key::Character(typed) = &event.key else {
             return KeyEventResult::Ignored;
         };
-        let held = [
-            Modifiers::CONTROL,
-            Modifiers::ALT,
-            Modifiers::META,
-            Modifiers::SHIFT,
-        ];
-        if held.iter().any(|&key| event.modifiers.contains(key)) {
+        let place = (!typed.as_str().is_ascii()).then(|| latin_of_code(event.code));
+        let found = {
+            let shown = self.shown.borrow();
+            let begins = |letter: &str| {
+                let titles = shown.menus.iter().map(|menu| &*menu.title);
+                begins_with(titles, None, letter)
+            };
+            begins(typed.as_str()).or_else(|| begins(place??))
+        };
+        let Some(index) = found else {
+            return KeyEventResult::Ignored;
+        };
+        // One the pointer opened has the focus on its first entry as well.
+        if self.open_index() != Some(index) {
+            self.open(index, true);
+        }
+        KeyEventResult::Handled
+    }
+
+    fn strip_key(self: &Rc<Self>, event: &KeyEvent) -> KeyEventResult {
+        let platform = self.shown.borrow().platform;
+        let apple = matches!(platform, TargetPlatform::MacOS | TargetPlatform::iOS);
+        let shows_menus = !self.shown.borrow().menus.is_empty();
+        let KeyState::Down(press) = event.state else {
+            let opens = event.key == Key::Named(NamedKey::Alt)
+                && platform == TargetPlatform::Windows
+                && shows_menus
+                && self.focus.borrow().is_tap(event);
+            if !opens {
+                return KeyEventResult::Ignored;
+            }
+            self.enter_or_leave();
+            return KeyEventResult::Handled;
+        };
+        let held = command_modifiers(event.modifiers);
+        if held == Modifiers::ALT && !apple {
+            return self.open_by_letter(event);
+        }
+        if !held.is_empty() {
             return KeyEventResult::Ignored;
         }
         let (open, focused) = (self.open_index(), self.focused_title());
         if event.key == Key::Named(NamedKey::F10) {
-            let apple = matches!(
-                self.shown.borrow().platform,
-                TargetPlatform::MacOS | TargetPlatform::iOS
-            );
-            if apple || press == KeyPress::AutoRepeat || self.shown.borrow().menus.is_empty() {
+            if apple || press == KeyPress::AutoRepeat || !shows_menus {
                 return KeyEventResult::Ignored;
             }
-            if open.is_some() || focused.is_some() {
-                self.leave();
-            } else {
-                self.enter(0);
-            }
+            self.enter_or_leave();
             return KeyEventResult::Handled;
         }
-        let Some(at) = open.or(focused) else {
+        // The menus may be gone while the bar lets go of the open one.
+        let count = self.shown.borrow().menus.len();
+        let Some(at) = open.or(focused).filter(|&at| at < count) else {
             return KeyEventResult::Ignored;
         };
         match &event.key {
             Key::Named(key @ (NamedKey::ArrowLeft | NamedKey::ArrowRight)) => {
-                let (count, rtl) = {
-                    let shown = self.shown.borrow();
-                    (shown.menus.len(), shown.direction == TextDirection::Rtl)
-                };
+                let rtl = self.shown.borrow().direction == TextDirection::Rtl;
                 let forward = (*key == NamedKey::ArrowRight) != rtl;
                 let step = if forward { 1 } else { count - 1 };
                 let next = (at + step) % count;
@@ -560,6 +614,23 @@ impl Bar {
     }
 }
 
+/// The keys bound to each command of `menus` on `platform`, menu by menu. A
+/// key belongs to the first command that has it: no later one hears it, also
+/// where the first leaves its repeats.
+fn bound_keys(menus: &[BarMenu], platform: TargetPlatform) -> BoundKeys {
+    let mut taken: Vec<SingleActivator> = Vec::new();
+    let of_menus = menus.iter().map(|menu| {
+        let of_commands = menu.commands().map(|command| {
+            let free = |key: &SingleActivator| !taken.iter().any(|had| had.overlaps(key));
+            let bound: Vec<_> = command.bar_keys(platform).filter(free).collect();
+            taken.extend_from_slice(&bound);
+            bound
+        });
+        of_commands.collect()
+    });
+    of_menus.collect()
+}
+
 /// What a mounted [`MenuBar`] keeps.
 pub struct MenuBarState {
     bar: Rc<Bar>,
@@ -568,6 +639,7 @@ pub struct MenuBarState {
     watch: Subscription,
     unbound: UnboundKeys,
     post_frame: Option<PostFrameHandle>,
+    _window: Option<WindowSubscription>,
 }
 
 impl fmt::Debug for MenuBarState {
@@ -590,6 +662,7 @@ impl StatefulView for MenuBar {
             strip: ctx.rebuild_handle(),
             shown: RefCell::new(Shown {
                 menus: Rc::from([]),
+                keys: Rc::from([]),
                 titles: Vec::new(),
                 chain: None,
                 owner: ctx.pipeline_owner(),
@@ -606,7 +679,14 @@ impl StatefulView for MenuBar {
         let content = PageRoute::<()>::new(|_ctx, _animation, _secondary| ContentPage.boxed())
             .showing_host(move || shown.upgrade().is_some_and(|bar| bar.regain()));
         bar.navigator.seed_initial(content);
+        let left = Rc::downgrade(&bar);
+        let window = as_the_user_leaves(ctx, move || {
+            if let Some(bar) = left.upgrade().filter(|bar| bar.has_focus()) {
+                bar.leave();
+            }
+        });
         MenuBarState {
+            _window: window,
             watch: bar.watch_focus(),
             bar,
             keys: FocusNode::with_debug_label("MenuBar"),
@@ -666,6 +746,7 @@ impl ViewState<MenuBar> for MenuBarState {
         let chain = EnclosingActions::depend_on(ctx);
         let platform = PlatformConvention::of(ctx);
         let direction = Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr);
+        let keys = bound_keys(&menus, platform);
         let outgoing = {
             let mut shown = self.bar.shown.borrow_mut();
             let kept = menus.len().min(shown.titles.len());
@@ -679,19 +760,15 @@ impl ViewState<MenuBar> for MenuBarState {
             (
                 left_over,
                 std::mem::replace(&mut shown.menus, Rc::clone(&menus)),
+                std::mem::replace(&mut shown.keys, Rc::clone(&keys)),
                 std::mem::replace(&mut shown.chain, chain),
                 std::mem::replace(&mut shown.style, Rc::clone(&view.style)),
             )
         };
         drop(outgoing);
-        let mut taken: Vec<SingleActivator> = Vec::new();
-        let commands = menus.iter().flat_map(BarMenu::commands).map(|command| {
-            let free = |key: &SingleActivator| !taken.iter().any(|had| had.overlaps(key));
-            let bound: Vec<_> = command.bar_keys(platform).filter(free).collect();
-            taken.extend_from_slice(&bound);
-            (command, bound)
-        });
-        self.unbound.report(commands, platform);
+        let commands = menus.iter().flat_map(BarMenu::commands);
+        let bound = keys.iter().flatten().cloned();
+        self.unbound.report(commands.zip(bound), platform);
         let titles: Vec<BoxedView> = menus
             .iter()
             .enumerate()

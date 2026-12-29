@@ -127,6 +127,7 @@ pub use scroll_physics::{
     ScrollPhysicsParameter, SharedScrollPhysics,
 };
 pub use scroll_position_scope::ScrollPositionScope;
+pub(crate) use scrollable::ScrollReveal;
 use scrollable::wheel_axis_delta;
 pub use scrollable::{InvalidWheelScrollDistance, Scrollable, WheelScrollDistances};
 pub use scrollbar::{Scrollbar, ScrollbarOrientation, ScrollbarState};

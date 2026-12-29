@@ -66,9 +66,11 @@ pub use strip::MenuBarState;
 /// a command names, those that move the focus, activate, dismiss or type are
 /// not bound; a chord that edits text goes to the focused field first.
 ///
-/// F10 goes to the first title, the arrows go through titles and entries, a
-/// letter to the title or the entry that begins with it, and Escape goes back
-/// one step.
+/// F10 goes to the first title, and so does Alt tapped on Windows; again, or
+/// with a menu open, they leave. Alt with a letter opens the title that begins
+/// with it, except on Apple's systems. The arrows go through titles and
+/// entries, a letter to the title or the entry that begins with it, and Escape
+/// goes back one step.
 #[derive(Clone, StatefulView)]
 pub struct MenuBar {
     child: BoxedView,
@@ -241,8 +243,9 @@ impl MenuBar {
 }
 
 impl BarMenu {
+    /// Its commands, those of its submenus among them.
     fn commands(&self) -> impl Iterator<Item = &GestureCommand> + '_ {
-        self.entries.iter().filter_map(MenuEntry::command)
+        MenuEntry::commands(&self.entries).into_iter()
     }
 }
 

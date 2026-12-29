@@ -15,7 +15,9 @@ use std::{
 use flui_foundation::panic::{PanicRecovery, RecoveryScope};
 use flui_foundation::{Notifier, Subscription};
 use flui_platform::EventTime;
-use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
+use flui_platform::input::keyboard::{
+    Code, Key, KeyEvent, KeyPress, KeyState, Modifiers, NamedKey,
+};
 
 use crate::containment::{FirstPanic, catch, caught};
 use crate::focus::focus_scope::{
@@ -147,6 +149,9 @@ pub struct FocusManager {
     transitions: Cell<u64>,
     /// Held keys and the unit that received each key-down.
     key_ledger: RefCell<KeyLedger>,
+    /// The key of the last key-down, where no modifier was held with it and
+    /// nothing else was pressed since ([`Self::is_tap`]).
+    pressed_alone: RefCell<Option<KeyId>>,
     /// Set when a removal took the primary focus out of the tree; the primary
     /// stays on the removed node until [`Self::settle_orphaned_focus`].
     orphan: RefCell<Option<OrphanMarker>>,
@@ -241,6 +246,7 @@ impl FocusManager {
             traversal_transitions: Cell::new(0),
             transitions: Cell::new(0),
             key_ledger: RefCell::new(KeyLedger::default()),
+            pressed_alone: RefCell::new(None),
             orphan: RefCell::new(None),
         })
     }
@@ -353,7 +359,50 @@ impl FocusManager {
     /// shown until a key, traversal or assistive technology moves or uses
     /// focus again. The primary node's listeners hear the change.
     pub fn note_pointer_input(&self) {
+        self.interrupt_tap();
         self.set_modality(InputModality::Pointer);
+    }
+
+    /// The pointer did something a held key may go with, as a wheel turned
+    /// with Alt or a button let go: that key's release is no tap
+    /// ([`Self::is_tap`]).
+    pub fn interrupt_tap(&self) {
+        drop(self.pressed_alone.take());
+    }
+
+    /// Whether `event` ends a tap of its key: the release of a key that was
+    /// pressed with no modifier held, while nothing was heard of another key,
+    /// a pointer button or a wheel and the window stayed active. Asked as the
+    /// release is dispatched and not after, it tells Alt pressed for its own
+    /// sake, as Windows opens a menu bar by, from Alt held for something else.
+    #[must_use]
+    pub fn is_tap(&self, event: &KeyEvent) -> bool {
+        event.state == KeyState::Up && *self.pressed_alone.borrow() == Some(KeyId::of(event))
+    }
+
+    /// Note what `event` means for the tap under way.
+    fn follow_tap(&self, id: &KeyId, event: &KeyEvent) {
+        let alone = match event.state {
+            KeyState::Down(KeyPress::AutoRepeat) => return,
+            // Of a chord the system took (Alt+PrintScreen on Windows) only the
+            // other key's release comes.
+            KeyState::Up if self.is_tap(event) => return,
+            KeyState::Up => false,
+            KeyState::Down(KeyPress::First | KeyPress::Unpaired) => {
+                // A modifier's own key-down may count itself.
+                let with_another = [
+                    (Modifiers::ALT, NamedKey::Alt),
+                    (Modifiers::ALT_GRAPH, NamedKey::AltGraph),
+                    (Modifiers::CONTROL, NamedKey::Control),
+                    (Modifiers::META, NamedKey::Meta),
+                    (Modifiers::SHIFT, NamedKey::Shift),
+                ]
+                .into_iter()
+                .any(|(held, own)| event.modifiers.contains(held) && event.key != Key::Named(own));
+                !with_another && !key_ledger::is_ime_event(event)
+            }
+        };
+        drop(self.pressed_alone.replace(alone.then(|| id.clone())));
     }
 
     /// Forget which keys are held, for when the window loses activation:
@@ -364,6 +413,7 @@ impl FocusManager {
         if self.closed.get() {
             return;
         }
+        self.interrupt_tap();
         let presses = self.key_ledger.borrow_mut().forget();
         self.cancel_presses(presses);
     }
@@ -1136,7 +1186,11 @@ impl FocusManager {
     /// release never reach the walk. A first key-down other than a modifier
     /// makes focus visible ([`FocusNode::has_visible_focus`]).
     pub fn dispatch_key_event(&self, event: &KeyEvent) -> KeyEventResult {
-        self.dispatch_key(KeyId::of(event), event)
+        let result = self.dispatch_key(KeyId::of(event), event);
+        if self.is_tap(event) {
+            self.interrupt_tap();
+        }
+        result
     }
 
     /// Deliver a pointer's back button (X1) going down or up as the
@@ -1163,6 +1217,7 @@ impl FocusManager {
         if self.closed.get() {
             return KeyEventResult::Ignored;
         }
+        self.follow_tap(&id, event);
         self.settle_orphaned_focus();
 
         let registrations: SmallVec<[u64; 8]> = self
