@@ -24,7 +24,7 @@ use crate::{
     device::{
         RenderTarget,
         domain::PreparedCost,
-        samples::{PassDepth, SingleCoverage, StrokeDepth},
+        samples::{DepthUse, PassDepth, SingleCoverage},
     },
     error::{Error, Result},
     filters::program::{program_textures, resolve_program_slots},
@@ -123,7 +123,7 @@ pub(super) fn draws_over_a_region(fill: &ShaderFill) -> bool {
     keeps_coverage_apart(fill) || fill.blend.is_advanced()
 }
 
-/// The pipeline that draws `fill` in a pass of `stroke_depth`.
+/// The pipeline that draws `fill` in a pass of `depth_use`.
 ///
 /// # Errors
 /// [`Error::InvalidFragmentShader`] where the device refuses the program of the fill.
@@ -131,19 +131,19 @@ fn pipeline_of<'p>(
     pipelines: &'p mut PipelineSet,
     device: &'p wgpu::Device,
     fill: &ShaderFill,
-    stroke_depth: StrokeDepth,
+    depth_use: DepthUse,
 ) -> Result<&'p wgpu::RenderPipeline> {
     let (gpu, pipelines) = pipelines.fragment_programs_on(device);
     let (output, geometry) = (output_of(fill), fill.geometry.kind());
     let (program, program_use) = match &fill.paint {
         ShaderFillPaint::Image(_) => {
-            return Ok(pipelines.image_shader(gpu, output, geometry, stroke_depth));
+            return Ok(pipelines.image_shader(gpu, output, geometry, depth_use));
         }
         ShaderFillPaint::Gradient(_) => return Ok(pipelines.mesh_gradient(gpu, output)),
         ShaderFillPaint::Program { shader, .. } => (shader.program(), ProgramUse::Paint),
         ShaderFillPaint::Mask(shader) => (shader.program(), ProgramUse::Mask),
     };
-    let geometry = ProgramGeometry::from_kind(geometry, stroke_depth);
+    let geometry = ProgramGeometry::from_kind(geometry, depth_use);
     pipelines.fragment_program(gpu, program, output, geometry, program_use)
 }
 
@@ -164,9 +164,9 @@ impl GpuReplay {
         for fill in &segment.shader_fills {
             // A pass opens whatever its draws answer, so a fill the device has no pipeline for is
             // told here, before the segment draws any of itself.
-            let stroke_depth =
-                StrokeDepth::from_present(fill.single_coverage == SingleCoverage::Required);
-            if let Err(error) = pipeline_of(ctx.pipelines, ctx.device, fill, stroke_depth) {
+            let depth_use =
+                DepthUse::from_present(fill.single_coverage == SingleCoverage::Required);
+            if let Err(error) = pipeline_of(ctx.pipelines, ctx.device, fill, depth_use) {
                 tracing::warn!(?error, "a shader fill has no pipeline");
                 if !fill.is_mask() {
                     return Err(error);
@@ -354,7 +354,7 @@ impl GpuReplay {
             device,
             pipelines,
         } = open;
-        let stroke_depth = pass.stroke_depth();
+        let depth_use = pass.depth_use();
         let mut bound_pipeline = None;
         let mut bound_textures = None;
         let mut bound_vertices = None;
@@ -386,7 +386,7 @@ impl GpuReplay {
                     (tiles.drawn.clone(), FillVertices::Tiles(tiles))
                 }
             };
-            let pipeline = match pipeline_of(pipelines, device, fill, stroke_depth) {
+            let pipeline = match pipeline_of(pipelines, device, fill, depth_use) {
                 Ok(pipeline) => pipeline,
                 Err(error) => {
                     tracing::warn!(?error, "a shader fill has no pipeline in this pass");
@@ -404,7 +404,7 @@ impl GpuReplay {
             block.bind(2, pass);
             pass.set_scissor(scissor);
             if fill.single_coverage == SingleCoverage::Required {
-                pass.step_single_coverage(PassDepth::single_coverage(stroke_depth), *size);
+                pass.step_single_coverage(PassDepth::single_coverage(depth_use), *size);
             }
             match geometry {
                 FillVertices::None => pass.draw(drawn, 0..1),
@@ -521,7 +521,7 @@ impl GpuReplay {
             ctx.resources,
             "Shader Fill",
             load,
-            StrokeDepth::from_present(single_coverage == SingleCoverage::Required),
+            DepthUse::from_present(single_coverage == SingleCoverage::Required),
         );
         self.draw_fill_in(
             inputs,

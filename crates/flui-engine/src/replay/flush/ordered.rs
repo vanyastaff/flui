@@ -14,6 +14,7 @@ use super::run_clip::{reads_a_mask, run_clip};
 use super::{
     DrawRun, DrawSegment, GpuResources, GradientKind, MeshBuffers, OpenPass, ScissorRect,
     coverage::run_needs_portable,
+    early_z::OrdinaryInputs,
     path_meshes::{PreparedResidentMeshes, PreparedTess},
     scissor_texels,
     shader_fills::{PreparedFill, keeps_coverage_apart},
@@ -22,7 +23,7 @@ use crate::{
     device::{
         RenderTarget,
         encoder::CountedPass,
-        samples::{PassDepth, SingleCoverage, StrokeDepth},
+        samples::{DepthUse, PassDepth, SingleCoverage},
     },
     error::Result,
     pipelines::{runs::RunPipeline, variants::needs_portable},
@@ -936,7 +937,7 @@ fn check_coverage_blends(
 /// The runs of a segment that share one pass, and how that pass opens.
 struct PassRuns {
     runs: Range<usize>,
-    stroke_depth: StrokeDepth,
+    depth_use: DepthUse,
     /// A clear when the pass is the first to write its target, or the rect of
     /// a partial frame still waits for its clear.
     load: wgpu::LoadOp<wgpu::Color>,
@@ -970,18 +971,23 @@ impl GpuReplay {
         {
             ctx.clear_waiting_rect(target);
         }
-        let early_z_load = if ctx.partial_rect.is_some() {
+        let one_sample_load = if ctx.partial_rect.is_some() {
             wgpu::LoadOp::Load
         } else {
             initial_load
         };
-        if self.try_flush_segment_early_z(segment, ctx, target, early_z_load)? {
+        if self.try_flush_segment_early_z(segment, ctx, target, one_sample_load)? {
             return Ok(());
         }
         self.prepare_viewport_binding(ctx.device, ctx.pipelines, ctx.resources)?;
+        // Asked before anything of the segment is uploaded.
+        let occluder_depth = self.take_occluder_depth(segment, ctx);
         let (stop_binding, base_stop) = self.prepare_gradient_stops(segment, ctx)?;
         let glyph_gradient_binding = self.prepare_glyph_gradients(segment, ctx)?;
-        let buffers = self.upload_arenas(segment, base_stop, ctx);
+        // The compact instances of a pass with occluders spare the arenas they are made from.
+        let occluded =
+            occluder_depth.map(|depth| self.prepare_occluder_pass(segment, depth, base_stop, ctx));
+        let buffers = self.upload_arenas(segment, base_stop, occluded.is_some(), ctx);
         let tess = self.prepare_tessellated_geometry(segment, ctx)?;
         let resident_meshes =
             self.prepare_resident_meshes(segment, (stop_binding.as_ref(), base_stop), ctx)?;
@@ -1035,7 +1041,23 @@ impl GpuReplay {
             segment,
             std::mem::take(&mut self.clips.segment_bindings),
         );
-        let flushed = self.flush_prepared_runs(&inputs, &mut root, ctx, target, initial_load);
+        let flushed = match &occluded {
+            Some(pass) => self.bind_root_clip(&mut root, segment, 0, ctx).map(|()| {
+                self.draw_occluder_pass(
+                    segment,
+                    pass,
+                    stop_binding.as_ref(),
+                    Some(OrdinaryInputs {
+                        prepared: &inputs,
+                        bindings: root.per_run_from(0),
+                    }),
+                    ctx,
+                    target,
+                    one_sample_load,
+                );
+            }),
+            None => self.flush_prepared_runs(&inputs, &mut root, ctx, target, initial_load),
+        };
         self.finish_shader_fills(shader_fills);
         let masked = root.masked;
         root.bindings.clear();
@@ -1104,6 +1126,7 @@ impl GpuReplay {
         &mut self,
         segment: &DrawSegment,
         base_stop: u32,
+        occluded: bool,
         ctx: &mut ReplayContext<'_>,
     ) -> [Option<wgpu::Buffer>; 9] {
         let [linear_bytes, radial_bytes, sweep_bytes, glyph_bytes] =
@@ -1119,8 +1142,13 @@ impl GpuReplay {
             bytemuck::cast_slice(&segment.elliptical_rect_batch.instances),
             bytemuck::cast_slice(&segment.glyph_batch.instances),
         ];
-        arenas.map(|bytes| {
-            (!bytes.is_empty()).then(|| {
+        std::array::from_fn(|slot| {
+            let bytes = arenas[slot];
+            let is_drawn = !occluded
+                || self
+                    .early_z
+                    .draws_from_arena(segment, |run| arena_slot(run) == Some(slot));
+            (is_drawn && !bytes.is_empty()).then(|| {
                 ctx.resources
                     .buffer_pool_mut()
                     .acquire_vertex_buffer_with_belt(
@@ -1226,7 +1254,7 @@ impl GpuReplay {
         let has_paths = inputs.tess.is_some()
             || inputs.resident_meshes.is_some()
             || inputs.gradient_mesh.is_some();
-        let stroke_depth = StrokeDepth::from_present(
+        let depth_use = DepthUse::from_present(
             has_paths
                 && segment.runs[runs.clone()]
                     .iter()
@@ -1235,7 +1263,7 @@ impl GpuReplay {
         let start = runs.start;
         let pass_runs = PassRuns {
             runs,
-            stroke_depth,
+            depth_use,
             load: match ctx.partial_rect.as_deref() {
                 Some(rect) if rect.needs_clear => wgpu::LoadOp::Clear(rect.clear.wgpu()),
                 Some(_) => wgpu::LoadOp::Load,
@@ -1258,7 +1286,7 @@ impl GpuReplay {
                     },
                     PASS_LABEL,
                     rect.rect,
-                    stroke_depth,
+                    depth_use,
                     pass_runs.load,
                 )?
             {
@@ -1275,7 +1303,7 @@ impl GpuReplay {
                 ctx.resources,
                 PASS_LABEL,
                 wgpu::LoadOp::Load,
-                stroke_depth,
+                depth_use,
             )
         } else {
             target.begin_pass(
@@ -1287,7 +1315,7 @@ impl GpuReplay {
                 },
                 PASS_LABEL,
                 edges,
-                stroke_depth,
+                depth_use,
                 load,
             )?
         };
@@ -1476,7 +1504,7 @@ impl GpuReplay {
                 },
                 PASS_LABEL,
                 rect,
-                pass.stroke_depth,
+                pass.depth_use,
                 pass.load,
             ) {
                 Ok(Some(rect_pass)) => prepared.push(rect_pass),
@@ -1513,9 +1541,9 @@ impl GpuReplay {
                 ..*inputs
             };
             let depth = if refused {
-                pass.stroke_depth
+                pass.depth_use
             } else {
-                StrokeDepth::Absent
+                DepthUse::Absent
             };
             let open = OpenPass {
                 pass: target.begin_single_sample_pass_with_depth(
@@ -1605,6 +1633,33 @@ impl GpuReplay {
         bindings: Option<&[wgpu::BindGroup]>,
         mut open: OpenPass<'_, '_>,
     ) {
+        open.pass.set_viewport(open.size);
+        open.pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+        let mut state = QuadReplayState::default();
+        let start = runs.start;
+        let mut bound = start;
+        for index in runs {
+            let recorded = &inputs.segment.runs[index];
+            if let Some(bindings) = bindings
+                && bindings[index - start] != bindings[bound - start]
+            {
+                open.pass.set_bind_group(0, &bindings[index - start], &[]);
+                bound = index;
+            }
+            self.replay_run(inputs, recorded, &recorded.kind, &mut open, &mut state);
+        }
+    }
+
+    /// Draws `run`, all of `recorded` or a part of it, in `open` by the pipelines of its samples
+    /// and depth. `state` is what the runs before it in the pass left bound.
+    pub(super) fn replay_run(
+        &self,
+        inputs: &PreparedSegment<'_>,
+        recorded: &RecordedRun,
+        run: &DrawRun,
+        open: &mut OpenPass<'_, '_>,
+        state: &mut QuadReplayState,
+    ) {
         let PreparedSegment {
             segment,
             tess,
@@ -1616,110 +1671,87 @@ impl GpuReplay {
             effective_clip_table,
             ..
         } = *inputs;
-        open.pass.set_viewport(open.size);
-        open.pass.set_bind_group(0, &self.viewport_bind_group, &[]);
-        let mut state = QuadReplayState::default();
-        let start = runs.start;
-        let mut bound = start;
-        for index in runs {
-            let recorded = &segment.runs[index];
-            let run = &recorded.kind;
-            if let Some(bindings) = bindings
-                && bindings[index - start] != bindings[bound - start]
-            {
-                open.pass.set_bind_group(0, &bindings[index - start], &[]);
-                bound = index;
+        match run {
+            DrawRun::Tess(range) => {
+                if let Some(tess) = tess {
+                    self.replay_tessellated_geometry(
+                        segment,
+                        range.clone(),
+                        tess,
+                        inputs.triangles,
+                        open,
+                    );
+                    // Tessellation changes indices, vertex inputs, clip uniforms,
+                    // pipeline and scissor. The next quad must restore them all.
+                    *state = QuadReplayState::default();
+                }
             }
-            match run {
-                DrawRun::Tess(range) => {
-                    if let Some(tess) = tess {
-                        self.replay_tessellated_geometry(
-                            segment,
-                            range.clone(),
-                            tess,
-                            inputs.triangles,
-                            &mut open,
-                        );
-                        // Tessellation changes indices, vertex inputs, clip uniforms,
-                        // pipeline and scissor. The next quad must restore them all.
-                        state = QuadReplayState::default();
-                    }
+            DrawRun::ResidentMesh(range) => {
+                if let Some(resident) = resident_meshes {
+                    self.replay_resident_meshes(segment, range.clone(), resident, open);
+                    *state = QuadReplayState::default();
                 }
-                DrawRun::ResidentMesh(range) => {
-                    if let Some(resident) = resident_meshes {
-                        self.replay_resident_meshes(segment, range.clone(), resident, &mut open);
-                        state = QuadReplayState::default();
-                    }
+            }
+            DrawRun::PathTiles(range) => {
+                if let Some(tiles) = path_tiles {
+                    self.replay_resident_meshes(segment, range.clone(), tiles, open);
+                    *state = QuadReplayState::default();
                 }
-                DrawRun::PathTiles(range) => {
-                    if let Some(tiles) = path_tiles {
-                        self.replay_resident_meshes(segment, range.clone(), tiles, &mut open);
-                        state = QuadReplayState::default();
-                    }
+            }
+            DrawRun::ShaderFill(range) => {
+                self.replay_shader_fills(inputs, range.clone(), open);
+                // A fill binds what is its own at every slot but the clip's.
+                *state = QuadReplayState::default();
+            }
+            DrawRun::CachedImage(range) => {
+                if let Some(images) = cached_images {
+                    self.bind_images(
+                        10,
+                        &images.instance_buffer,
+                        effective_clip_table,
+                        &mut open.pass,
+                        state,
+                    );
+                    self.replay_cached_images_in_pass(segment, range.clone(), open);
                 }
-                DrawRun::ShaderFill(range) => {
-                    self.replay_shader_fills(inputs, range.clone(), &mut open);
-                    // A fill binds what is its own at every slot but the clip's.
-                    state = QuadReplayState::default();
+            }
+            DrawRun::ExternalImage(range) => {
+                if let Some(instances) = external_images_buffer {
+                    self.bind_images(9, instances, effective_clip_table, &mut open.pass, state);
+                    self.replay_external_images_in_pass(segment, range.clone(), open);
                 }
-                DrawRun::CachedImage(range) => {
-                    if let Some(images) = cached_images {
-                        self.bind_images(
-                            10,
-                            &images.instance_buffer,
-                            effective_clip_table,
-                            &mut open.pass,
-                            &mut state,
-                        );
-                        self.replay_cached_images_in_pass(segment, range.clone(), &mut open);
-                    }
-                }
-                DrawRun::ExternalImage(range) => {
-                    if let Some(instances) = external_images_buffer {
-                        self.bind_images(
-                            9,
-                            instances,
-                            effective_clip_table,
-                            &mut open.pass,
-                            &mut state,
-                        );
-                        self.replay_external_images_in_pass(segment, range.clone(), &mut open);
-                    }
-                }
-                DrawRun::Rect(_)
-                | DrawRun::EllipticalRect(_)
-                | DrawRun::Arc(_)
-                | DrawRun::Shadow(_)
-                | DrawRun::Glyph(_)
-                | DrawRun::PlacedGlyph(_)
-                | DrawRun::GradientGlyph(_)
-                | DrawRun::LinearGradient(_)
-                | DrawRun::RadialGradient(_)
-                | DrawRun::SweepGradient(_) => {
-                    let Some(slot) = arena_slot(run) else {
-                        continue;
-                    };
-                    let Some(buffer) = &buffers[slot] else {
-                        continue;
-                    };
-                    self.bind_instances(slot, buffer, &mut open.pass, &mut state);
-                    if let Some((kind, _)) = gradient_arena(run) {
-                        self.replay_gradient_run(inputs, kind, run, &mut open, &mut state);
-                    } else {
-                        let form = run_clip(open.device, segment, recorded);
-                        if form == ClipForm::Slot {
-                            for ClipStretch { draws, slots } in clip_stretches(segment, run) {
-                                let run = run.with_range(draws);
-                                self.replay_instanced_run(
-                                    inputs, &run, !slots, &mut open, &mut state,
-                                );
-                            }
-                            continue;
+            }
+            DrawRun::Rect(_)
+            | DrawRun::EllipticalRect(_)
+            | DrawRun::Arc(_)
+            | DrawRun::Shadow(_)
+            | DrawRun::Glyph(_)
+            | DrawRun::PlacedGlyph(_)
+            | DrawRun::GradientGlyph(_)
+            | DrawRun::LinearGradient(_)
+            | DrawRun::RadialGradient(_)
+            | DrawRun::SweepGradient(_) => {
+                let Some(slot) = arena_slot(run) else {
+                    return;
+                };
+                let Some(buffer) = &buffers[slot] else {
+                    return;
+                };
+                self.bind_instances(slot, buffer, &mut open.pass, state);
+                if let Some((kind, _)) = gradient_arena(run) {
+                    self.replay_gradient_run(inputs, kind, run, open, state);
+                } else {
+                    let form = run_clip(open.device, segment, recorded);
+                    if form == ClipForm::Slot {
+                        for ClipStretch { draws, slots } in clip_stretches(segment, run) {
+                            let run = run.with_range(draws);
+                            self.replay_instanced_run(inputs, &run, !slots, open, state);
                         }
-                        // Under no clip or a scissor its draws name no slot.
-                        let unclipped = form != ClipForm::Mask;
-                        self.replay_instanced_run(inputs, run, unclipped, &mut open, &mut state);
+                        return;
                     }
+                    // Under no clip or a scissor its draws name no slot.
+                    let unclipped = form != ClipForm::Mask;
+                    self.replay_instanced_run(inputs, run, unclipped, open, state);
                 }
             }
         }
@@ -1818,8 +1850,8 @@ impl GpuReplay {
             kind
         };
         if state.instanced_pipeline != Some(kind) {
-            let (samples, stroke_depth) = (pass.samples(), pass.stroke_depth());
-            pass.set_pipeline(pipelines.run_pipeline(device, kind, samples, stroke_depth));
+            let (samples, depth_use) = (pass.samples(), pass.depth_use());
+            pass.set_pipeline(pipelines.run_pipeline(device, kind, samples, depth_use));
             state.instanced_pipeline = Some(kind);
             state.gradient_pipeline = None;
         }
@@ -1889,7 +1921,7 @@ impl GpuReplay {
             ..
         } = open;
         let mesh = inputs.gradient_mesh;
-        let (samples, pass_depth) = (pass.samples(), pass.stroke_depth());
+        let (samples, pass_depth) = (pass.samples(), pass.depth_use());
         for (piece, run) in inputs.segment.gradient_spans(draw) {
             // A bounded pass lends its one-sample pass no mesh: the rects
             // draw it (ADR-0482).

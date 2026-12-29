@@ -395,7 +395,7 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
     draw_placed_texts(&mut canvas);
     canvas.draw_path(&path, &shaded);
     end_the_pass(&mut canvas);
-    // Each kind again inside a four-sample `StrokeDepth::Present` pass
+    // Each kind again inside a four-sample `DepthUse::Strokes` pass
     // (ADR-0481 §4), plus stroked ImageShader, FragmentProgram and isolated
     // stroke routes.
     let translucent_stroke =
@@ -436,7 +436,7 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
             .with_shared_edges(true)
             .with_blend_mode(mode);
         let at = Rect::from_xywh(0.25, 0.25, 12.5, 12.5);
-        // `translucent_stroke` opens a `StrokeDepth::Present` pass; `edge` hits
+        // `translucent_stroke` opens a `DepthUse::Strokes` pass; `edge` hits
         // `Shape(Opaque, Four, Passthrough)`.
         canvas.draw_path(&path, &translucent_stroke);
         canvas.draw_path(&path, &edge);
@@ -585,6 +585,61 @@ pub(super) fn everyday_scenes() -> [Scene; 4] {
     ]
 }
 
+/// A page and its cover, which hides enough for a pass with occluders.
+fn draw_covered_page(canvas: &mut Canvas) {
+    for color in [Color::WHITE, Color::RED] {
+        let whole = f64::from(SIDE);
+        canvas.draw_rect(Rect::from_xywh(0.0, 0.0, whole, whole), &Paint::fill(color));
+    }
+}
+
+/// On a covered page a turned box alone, and each kind of draw that has a twin for a pass with
+/// occluders, turned boxes that a rounded clip cuts among them.
+fn covered_scenes() -> [Scene; 2] {
+    let mut path = Path::new();
+    path.move_to(Point::new(2.0, 2.0));
+    path.line_to(Point::new(14.0, 3.0));
+    path.line_to(Point::new(7.0, 14.0));
+    path.close();
+    let glass = Paint::fill(Color::rgba(255, 0, 0, 128));
+    let at = Rect::from_xywh(0.25, 0.25, 12.5, 12.5);
+    let turned = |canvas: &mut Canvas| {
+        canvas.save();
+        canvas.rotate(0.1);
+        canvas.draw_rect(at, &glass);
+        canvas.restore();
+    };
+    let alone = picture(|canvas| {
+        draw_covered_page(canvas);
+        turned(canvas);
+    });
+    let every = picture(|canvas| {
+        draw_covered_page(canvas);
+        draw_placed_texts(canvas);
+        draw_everyday_kinds(canvas, true);
+        canvas.draw_path(&path, &glass);
+        canvas.draw_path(&path, &glass.clone().with_shader(gradients()[0].clone()));
+        canvas.draw_image(Image::from_rgba8(4, 4, vec![255; 64]), at, Some(&glass));
+        let walked = half_float_image(4, 4, &[255, 0, 0, 128].repeat(16));
+        canvas.draw_image(walked, at, Some(&glass));
+        canvas.draw_texture(NV12_STREAM, at, None, FilterQuality::Low, 1.0);
+        // Letters a mask cuts, and a turned box a rounded clip cuts.
+        canvas.save();
+        canvas.clip_rrect_with(
+            RRect::from_rect_circular(Rect::from_xywh(1.0, 1.0, 10.0, 10.0), 4.0),
+            ClipOp::Intersect,
+            Clip::AntiAlias,
+        );
+        turned(canvas);
+        canvas.restore();
+        canvas.save();
+        canvas.clip_path(&path);
+        draw_text(canvas, Offset::new(2.0, 2.0));
+        canvas.restore();
+    });
+    [alone, every]
+}
+
 /// A square under a layer of each filter: one colour filter of each kind and three in a row,
 /// a look-up table of one dimension and of three, a blur of each width of its kernel, a
 /// dilation and a scaling.
@@ -652,6 +707,7 @@ fn builds_of_every_scene(context: &mut GpuContext, slot: SlotId, program: &Fragm
         wide_mipmap_scene(),
     ];
     scenes.extend(everyday_scenes());
+    scenes.extend(covered_scenes());
     scenes
         .iter()
         .map(|scene| builds_of(context, slot, scene))

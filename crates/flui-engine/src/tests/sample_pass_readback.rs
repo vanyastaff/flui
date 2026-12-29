@@ -14,8 +14,8 @@ use flui_painting::{
 
 use crate::{
     device::encoder::FrameEncoder,
+    device::samples::OCCLUDER_DEPTH,
     painter::FramePainter,
-    pipelines::unit_quad::EARLY_Z_DEPTH,
     record::command_ir::DrawRun,
     replay::sample_pass::{PassGpu, RenderTargetPass as _, TessellatedEdges, serves_four_samples},
     resources::external_textures::{
@@ -482,7 +482,7 @@ fn every_run_kind_draws_in_a_four_sample_pass() {
         (SIZE, SIZE),
     );
     assert_eq!(
-        ez_painter.pass_attachments().entries_of(EARLY_Z_DEPTH),
+        ez_painter.pass_attachments().entries_of(OCCLUDER_DEPTH),
         0,
         "precondition: fresh painter holds no Early-Z depth attachment"
     );
@@ -511,7 +511,7 @@ fn every_run_kind_draws_in_a_four_sample_pass() {
         true,
     );
     assert_eq!(
-        ez_painter.pass_attachments().entries_of(EARLY_Z_DEPTH),
+        ez_painter.pass_attachments().entries_of(OCCLUDER_DEPTH),
         1,
         "early_z beside a path must engage Early-Z, which draws against a one-sample depth"
     );
@@ -724,7 +724,7 @@ impl Opener {
                     },
                     "sample pass test",
                     TessellatedEdges::Present,
-                    crate::device::samples::StrokeDepth::Absent,
+                    crate::device::samples::DepthUse::Absent,
                     load,
                 )
                 .expect("the pass opens");
@@ -868,7 +868,7 @@ fn a_refused_early_z_depth_leaves_the_boxes_to_the_ordered_route() {
             false,
         );
         assert_eq!(
-            painter.pass_attachments().entries_of(EARLY_Z_DEPTH),
+            painter.pass_attachments().entries_of(OCCLUDER_DEPTH),
             depths,
             "a budget of {budget} B"
         );
@@ -914,7 +914,7 @@ fn a_granted_early_z_depth_refuses_no_later_pass() {
         },
     );
     result.expect("the path's pass has the room it has without the boxes");
-    assert_eq!(painter.pass_attachments().entries_of(EARLY_Z_DEPTH), 1);
+    assert_eq!(painter.pass_attachments().entries_of(OCCLUDER_DEPTH), 1);
     assert_eq!((work.multisample_passes, work.sample_downgrades), (1, 0));
 }
 

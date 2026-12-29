@@ -28,7 +28,7 @@
   - [ADR-0481](ADR-0481-a-stroke-whose-blend-is-not-idempotent-tests-and-writes-a-monotonic-per-draw-depth-step-in-its-pass.md)
     for double-blended stroke overlaps only: §1's "no other variant" clause gains the `Depth16Unorm`
     pass pipelines, §3's `RenderTarget::begin_pass`, `CountedPass` and `PassAttachments` gain the
-    pass's `StrokeDepth` and `Samples`, and the Consequence on overlapping stroke triangles goes.
+    pass's `DepthUse` and `Samples`, and the Consequence on overlapping stroke triangles goes.
   - [ADR-0482](ADR-0482-a-four-sample-pass-is-bounded-to-the-rects-that-hold-its-edges-where-they-cost-less-than-its-target.md)
     for the area a `Four` pass covers only: the rejection of option 10, and §3's attachment of the
     target's size (of the damage rect's in a partial frame). A pass draws at four samples over up to

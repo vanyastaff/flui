@@ -100,6 +100,14 @@ impl Stage {
         self.frame(draw).expect("the frame renders")
     }
 
+    /// One frame whose every segment is left to the ordered pass, none to one with occluders.
+    pub(super) fn in_order(&mut self, draw: impl FnOnce(&mut FramePainter)) -> Rendered {
+        self.painter.replay.early_z.draws_in_order = true;
+        let frame = self.frame(draw).expect("the frame renders");
+        self.painter.replay.early_z.draws_in_order = false;
+        frame
+    }
+
     /// One frame over a black target, which may read the clip masks of the
     /// frames before it.
     pub(super) fn next_frame(

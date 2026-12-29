@@ -779,26 +779,6 @@ pub(crate) enum DrawRun {
 }
 
 impl DrawRun {
-    /// Whether an early-Z pass has a pipeline for this kind of run
-    /// (ADR-0427 §3).
-    pub(crate) fn has_early_z_pipeline(&self) -> bool {
-        match self {
-            Self::Rect(_) | Self::Shadow(_) | Self::LinearGradient(_) | Self::Glyph(_) => true,
-            Self::EllipticalRect(_)
-            | Self::Arc(_)
-            | Self::RadialGradient(_)
-            | Self::SweepGradient(_)
-            | Self::Tess(_)
-            | Self::ResidentMesh(_)
-            | Self::PathTiles(_)
-            | Self::CachedImage(_)
-            | Self::ExternalImage(_)
-            | Self::ShaderFill(_)
-            | Self::PlacedGlyph(_)
-            | Self::GradientGlyph(_) => false,
-        }
-    }
-
     /// Whether it draws glyphs of either arena.
     pub(crate) const fn is_of_glyphs(&self) -> bool {
         matches!(
@@ -875,19 +855,6 @@ pub(crate) struct CachedImageCheckpoint {
 }
 
 impl DrawSegment {
-    /// Whether what the segment holds lets an early-Z pass draw it: a
-    /// rectangle to test depth against, a pipeline for every kind of run, and
-    /// no gradient that blends or takes a mesh. The pass may still refuse it
-    /// for its clips or its transforms.
-    pub(crate) fn early_z_has_a_pipeline_for_all(&self) -> bool {
-        !self.rect_batch.is_empty()
-            && self.runs.iter().all(|run| run.kind.has_early_z_pipeline())
-            && self
-                .linear_gradient_runs
-                .iter()
-                .all(|run| run.blend == BlendMode::SrcOver && run.mesh.is_none())
-    }
-
     /// Whether a run of the segment draws glyphs in a gradient.
     pub(crate) fn draws_glyphs_in_gradients(&self) -> bool {
         self.runs
