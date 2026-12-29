@@ -215,7 +215,7 @@ fn read_payload(pasteboard: &NSPasteboard, ask: &ClipboardAsk) -> ClipboardPaylo
             && mime.essence() == "text/uri-list"
             // A list of several is one entry of the pasteboard as `write` leaves it, which no `NSURL`
             // reads: its bytes are taken below as they are.
-            && !holds_a_list(pasteboard)
+            && !holds_a_list(pasteboard, ask.limits())?
             && let Some(read) = read_urls(pasteboard, mime, ask.limits())?
         {
             return Ok(Some(read));
@@ -266,9 +266,17 @@ fn read_payload(pasteboard: &NSPasteboard, ask: &ClipboardAsk) -> ClipboardPaylo
 
 /// Whether the entry for files is a URI list whole, as a clipboard write of one leaves it, and not the
 /// one URL the system's own applications write.
-fn holds_a_list(pasteboard: &NSPasteboard) -> bool {
+///
+/// # Errors
+///
+/// [`ClipboardError::TooLarge`] past `limits`, before its bytes are copied.
+fn holds_a_list(pasteboard: &NSPasteboard, limits: TransferLimits) -> Result<bool, ClipboardError> {
     let uti = NSPasteboardType::from_str(uti_for_mime(&Mime::new("text/uri-list")));
-    (pasteboard.dataForType(&uti)).is_some_and(|data| data.to_vec().contains(&b'\n'))
+    let Some(data) = pasteboard.dataForType(&uti) else {
+        return Ok(false);
+    };
+    admit_payload_bytes(data.len() as u64, limits)?;
+    Ok(data.to_vec().contains(&b'\n'))
 }
 
 /// The files and links `pasteboard` holds, one for each of its items, as a URI list
@@ -604,6 +612,36 @@ mod tests {
             })),
             "a list of files copied here pastes back as it was"
         );
+    }
+
+    /// A read that reaches the pasteboard after its drop was concluded asks the source nothing, and
+    /// one after another drag took the pasteboard gives none of that drag's data.
+    #[test]
+    fn a_drop_is_read_until_it_is_concluded_or_another_drag_begins() {
+        let name = test_board("dropped");
+        let put = |text: &str| {
+            objc2::rc::autoreleasepool(|_pool| {
+                let pasteboard = resolve(Some(&name));
+                pasteboard.clearContents();
+                assert!(pasteboard.setString_forType(&NSString::from_str(text), &string_type()));
+                DroppedBoard::new(name.clone(), pasteboard.changeCount())
+            })
+        };
+        let read =
+            |board: &DroppedBoard| board.wait_for(ClipboardFormat::Text, TransferLimits::default());
+        let first = put("first");
+        assert_eq!(
+            read(&first),
+            Ok(Some(TransferPayload::Text("first".into())))
+        );
+        let second = put("second");
+        assert_eq!(read(&first), Ok(None), "the pasteboard is another drag's");
+        assert_eq!(
+            read(&second),
+            Ok(Some(TransferPayload::Text("second".into())))
+        );
+        second.conclude();
+        assert_eq!(read(&second), Ok(None), "nobody waits for it");
     }
 
     /// An expiring entry is cleared while the pasteboard still holds it, and
