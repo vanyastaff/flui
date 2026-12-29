@@ -2314,10 +2314,17 @@ fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
     }
 
     // A hit enters the child at its point where no plane holds it: on a mesh whose texture
-    // coordinates are one point, and past the edge of the surface, where the mesh shows the edge.
-    for (uv, expected) in [
-        ((|_| 0.5) as fn(f32) -> f32, (60.0, 30.0)),
-        (|uv| 2.0 * uv - 1.0, (0.0, 0.0)),
+    // coordinates are one point, and past the edge of the surface, where the mesh shows the edge: a
+    // tenth of a pixel past it is two units of a large child.
+    for (uv, surface, press, expected) in [
+        ((|_| 0.5) as fn(f32) -> f32, surface, 70.0, (60.0, 30.0)),
+        (|uv| 2.0 * uv - 1.0, surface, 70.0, (0.0, 0.0)),
+        (
+            |uv| 2.0 * uv - 1.0,
+            Size::new(1200.0, 600.0),
+            99.9,
+            (0.0, 0.0),
+        ),
     ] {
         use flui_painting::scene3d::{Mesh3d, MeshInstance3d, PbrMaterial};
         let quad = Mesh3d::quad(2.0, 2.0);
@@ -2335,15 +2342,15 @@ fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
         )
         .with_constraints(loose(200.0))
         .run_frame();
-        let path = run.hit_with_transforms(70.0, 70.0);
+        let path = run.hit_with_transforms(press, press);
         let (_, transform) = path
             .iter()
             .find(|(id, _)| *id == run.id("child"))
             .expect("the child is on the hit path");
         let local = flui_rendering::testing::inspect::localize_hit_point(
             transform.expect("a recorded transform"),
-            70.0,
-            70.0,
+            press,
+            press,
         )
         .expect("an invertible transform");
         assert!(

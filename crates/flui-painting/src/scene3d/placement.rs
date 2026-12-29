@@ -188,12 +188,10 @@ fn plane_of(mesh: &Mesh3d, triangle: usize, size: Size) -> Option<Matrix4> {
     // What a step of one in `u` and in `v` moves the position by.
     let along_u = [0, 1, 2].map(|axis| (ab[axis] * cv - ac[axis] * bv) / area);
     let along_v = [0, 1, 2].map(|axis| (ac[axis] * bu - ab[axis] * cu) / area);
-    let normal = cross(along_u, along_v);
     let mut plane = Matrix4::IDENTITY;
     for axis in 0..3 {
         plane.m[axis] = along_u[axis] / size.width;
         plane.m[4 + axis] = along_v[axis] / size.height;
-        plane.m[8 + axis] = normal[axis];
         plane.m[12 + axis] = a.1[axis] - along_u[axis] * a.0[0] - along_v[axis] * a.0[1];
     }
     Some(plane)
