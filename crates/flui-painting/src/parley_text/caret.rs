@@ -584,7 +584,7 @@ mod tests {
 
     use crate::parley_text::ParagraphSpec;
     use crate::text_layout::{FontCollection, TextContext};
-    use crate::typography::{TextOverflow, TextStyle};
+    use crate::typography::{Hyphens, TextOverflow, TextStyle};
     use flui_foundation::TextDirection;
 
     use crate::text_boundaries::word_segments;
@@ -623,6 +623,7 @@ mod tests {
                     max_lines: None,
                     wrap: true,
                     overflow: TextOverflow::Visible,
+                    hyphens: Hyphens::Manual,
                     max_height: None,
                 })
                 .expect("valid fixture shapes");

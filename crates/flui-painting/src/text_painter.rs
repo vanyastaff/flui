@@ -13,7 +13,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use crate::typography::{InlineSpan, TextAlign, TextBaseline, TextOverflow, TextStyle};
+use crate::typography::{Hyphens, InlineSpan, TextAlign, TextBaseline, TextOverflow, TextStyle};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 
@@ -111,6 +111,9 @@ pub struct TextPainter {
 
     /// What is left out where the box is too small, and what stands for it.
     pub(super) overflow: TextOverflow,
+
+    /// Whether a line that ends at a soft hyphen shows one.
+    pub(super) hyphens: Hyphens,
 
     /// The layout every query reads, once the text is laid out as it stands.
     pub(super) layout_cache: Option<TextLayoutCache>,
@@ -228,6 +231,7 @@ impl TextPainter {
             max_lines: None,
             wrap: true,
             overflow: TextOverflow::Visible,
+            hyphens: Hyphens::Manual,
             layout_cache: None,
             next_shaping: NextShaping::default(),
         }
@@ -289,6 +293,13 @@ impl TextPainter {
     #[must_use]
     pub fn with_overflow(mut self, overflow: TextOverflow) -> Self {
         self.set_overflow(overflow);
+        self
+    }
+
+    /// Sets whether a line that ends at a soft hyphen (U+00AD) shows one, as it does unset.
+    #[must_use]
+    pub fn with_hyphens(mut self, hyphens: Hyphens) -> Self {
+        self.set_hyphens(hyphens);
         self
     }
 
@@ -360,6 +371,13 @@ impl TextPainter {
     #[must_use]
     pub fn overflow(&self) -> TextOverflow {
         self.overflow
+    }
+
+    /// Whether a line that ends at a soft hyphen (U+00AD) shows one.
+    #[inline]
+    #[must_use]
+    pub fn hyphens(&self) -> Hyphens {
+        self.hyphens
     }
 
     // ===== Setters =====
@@ -498,6 +516,17 @@ impl TextPainter {
         if laid_out_alike {
             return Invalidation::Paint;
         }
+        self.mark_needs_layout();
+        Invalidation::Layout
+    }
+
+    /// Sets whether a line that ends at a soft hyphen (U+00AD) shows one. It ends there either way,
+    /// but where the hyphen has no room in the box.
+    pub fn set_hyphens(&mut self, hyphens: Hyphens) -> Invalidation {
+        if self.hyphens == hyphens {
+            return Invalidation::None;
+        }
+        self.hyphens = hyphens;
         self.mark_needs_layout();
         Invalidation::Layout
     }

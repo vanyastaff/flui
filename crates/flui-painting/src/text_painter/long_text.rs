@@ -29,7 +29,7 @@ use super::{
 };
 use crate::parley_text::{Dropped, InlineBoxSpec, ParagraphLayout, ParagraphSpec};
 use crate::text_layout::{FontsKey, TextContext, TextLayoutError};
-use crate::typography::{InlineSpan, TextAlign, TextOverflow, TextSpan, TextStyle};
+use crate::typography::{Hyphens, InlineSpan, TextAlign, TextOverflow, TextSpan, TextStyle};
 
 /// Lays out and paints a text of one style that may be long and is edited: what
 /// a field of many lines holds.
@@ -619,6 +619,7 @@ impl Shaper<'_> {
                 max_lines: None,
                 wrap: true,
                 overflow: TextOverflow::Visible,
+                hyphens: Hyphens::Manual,
                 max_height: None,
             },
             before.map(Dropped::Shaping).or_else(|| {

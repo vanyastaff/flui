@@ -121,6 +121,7 @@ impl TextPainter {
             max_lines: self.max_lines.map(|lines| lines as usize),
             wrap: self.wrap,
             overflow: self.overflow,
+            hyphens: self.hyphens,
             max_height: shaped.max_height,
         }
     }

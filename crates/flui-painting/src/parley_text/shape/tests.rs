@@ -1,4 +1,4 @@
-use crate::typography::{TextOverflow, TextStyle};
+use crate::typography::{Hyphens, TextOverflow, TextStyle};
 use flui_foundation::TextDirection;
 
 use super::{ParagraphLayout, ParagraphSpec};
@@ -23,6 +23,7 @@ fn shaped(text: &str, direction: TextDirection) -> ParagraphLayout {
             max_lines: None,
             wrap: true,
             overflow: TextOverflow::Visible,
+            hyphens: Hyphens::Manual,
             max_height: None,
         })
         .expect("valid fixture shapes")
@@ -107,6 +108,7 @@ fn a_glyph_the_named_family_lacks_measures_in_roboto_on_the_bundled_collection()
                 max_lines: None,
                 wrap: true,
                 overflow: TextOverflow::Visible,
+                hyphens: Hyphens::Manual,
                 max_height: None,
             })
             .expect("valid fixture shapes")
@@ -141,6 +143,7 @@ fn wrapped(max_lines: Option<usize>) -> ParagraphLayout {
             max_lines,
             wrap: true,
             overflow: TextOverflow::Visible,
+            hyphens: Hyphens::Manual,
             max_height: None,
         })
         .expect("valid fixture shapes")
@@ -196,6 +199,7 @@ fn the_last_line_is_left_out_and_taken_back() {
             max_lines: None,
             wrap: true,
             overflow: TextOverflow::Visible,
+            hyphens: Hyphens::Manual,
             max_height: None,
         })
         .expect("the fixture shapes");
@@ -240,6 +244,7 @@ fn content_widths_bound_every_break_width() {
             max_lines: None,
             wrap: true,
             overflow: TextOverflow::Visible,
+            hyphens: Hyphens::Manual,
             max_height: None,
         })
         .expect("valid fixture shapes")
