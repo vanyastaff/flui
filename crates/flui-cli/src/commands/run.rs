@@ -524,9 +524,11 @@ pub(super) struct DesktopBuild {
     /// The name of the target `selection` names, which names the executable the build reports
     /// for it.
     binary: String,
-    /// The features the run's mode turns on beyond the package's defaults
+    /// The features the build turns on beyond the package's defaults: those the target is not
+    /// built without (`required-features`), then those of the run's mode
     /// ([`FrameworkDependency::mode_features`](crate::build::framework::FrameworkDependency::mode_features)):
-    /// the agent's driver, or a release run's ceiling.
+    /// the agent's driver, or a release run's ceiling. The one-instance check and the reload
+    /// library read the build by them.
     features: Vec<String>,
 }
 
@@ -547,8 +549,15 @@ fn desktop_build(
         selection: selected.cargo_args(),
         binary: selected.name().to_owned(),
         features: selected
-            .framework()
-            .mode_features(mode, agent.and_then(Session::driver_feature)),
+            .required_features()
+            .iter()
+            .cloned()
+            .chain(
+                selected
+                    .framework()
+                    .mode_features(mode, agent.and_then(Session::driver_feature)),
+            )
+            .collect(),
     }
 }
 
@@ -3352,6 +3361,43 @@ mod tests {
                 device_selection_prefers_exact_id_then_name_then_unique_prefix,
             ),
         ]);
+    }
+
+    /// A binary that names `required-features` is built with them on, and cargo takes the command:
+    /// with the target alone it refuses ("requires the features").
+    #[test]
+    fn a_run_turns_on_the_features_its_target_requires() {
+        let project = tempfile::tempdir().expect("a temporary directory");
+        std::fs::create_dir_all(project.path().join("src")).expect("the directories");
+        std::fs::write(
+            project.path().join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
+             [workspace]\n[features]\nmaps = []\nsync = []\n\
+             [[bin]]\nname = \"app\"\npath = \"src/main.rs\"\n\
+             required-features = [\"maps\", \"sync\"]\n",
+        )
+        .expect("the manifest");
+        std::fs::write(
+            project.path().join("src/main.rs"),
+            "#[cfg(all(feature = \"maps\", feature = \"sync\"))]\nfn main() {}\n",
+        )
+        .expect("the binary");
+        let selected = super::run_selection(project.path()).expect("the binary cargo runs");
+        let build = super::desktop_build(&selected, false, None);
+        assert_eq!(build.features, ["maps", "sync"]);
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let mut check = std::process::Command::new(cargo);
+        check
+            .current_dir(project.path())
+            .env("CARGO_NET_OFFLINE", "true")
+            .arg("check");
+        super::with_build(&mut check, &build);
+        let output = check.output().expect("cargo check");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     /// A desktop run builds the binary plain `cargo run` would choose, and
