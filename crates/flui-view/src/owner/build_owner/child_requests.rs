@@ -2,6 +2,7 @@
 //! evicts what the object's region left and builds what the object wants.
 
 use super::BuildOwner;
+use crate::element::Lifecycle;
 use crate::element::child_manager::{ChildManager, Served, ServicePass};
 use crate::tree::ElementTree;
 use flui_foundation::RenderId;
@@ -9,18 +10,6 @@ use flui_foundation::panic::FirstPanic;
 use flui_rendering::pipeline::PipelineCell;
 use std::cell::RefCell;
 use std::rc::Rc;
-
-/// Which finalize step a service pass of the lazy hosts ends with: see
-/// [`BuildOwner::service_child_requests_between_passes`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ServiceFinalize {
-    /// Unmount the evicted children and verify the frame's `GlobalKey`
-    /// reservations (the post-`run_frame` call).
-    Frame,
-    /// Unmount the evicted children only; the ledger keeps accumulating
-    /// until the frame's own finalize (a fixpoint pass).
-    UnmountOnly,
-}
 
 /// What a service pass keeps between frames.
 #[derive(Debug, Default)]
@@ -71,30 +60,31 @@ impl BuildOwner {
         tree: &mut ElementTree,
         pipeline: &PipelineCell,
     ) -> bool {
-        self.service_child_requests_impl(tree, pipeline, ServiceFinalize::Frame, ServicePass::Build)
+        let mut failure = FirstPanic::new();
+        let worked = failure
+            .contain(|| self.service_child_requests_impl(tree, pipeline, ServicePass::Build));
+        // The end of the frame: the evicted children, and those of a host a reconcile removed.
+        // With nothing to unmount the `GlobalKey` declarations of the frame have their verdict still.
+        failure.contain(|| self.finalize_tree(tree));
+        failure.resume();
+        worked.unwrap_or(false)
     }
 
     /// [`Self::service_child_requests`] as run between two layout passes of
     /// the same frame's fixpoint.
     ///
-    /// Identical servicing, but the finalize step only unmounts the evicted
-    /// children: it does **not** verify (and so does not clear) the
-    /// `GlobalKey` reservation ledger. Verification is a per-*frame* verdict
-    /// (ADR-0050): two lazy slivers that both declare one key in the same
-    /// frame must be seen by one verification, and the fixpoint may service
-    /// them in different passes. The frame's post-`run_frame` call keeps
-    /// the full finalize.
+    /// Identical servicing with no finalize step: the fixpoint finalizes once,
+    /// after its last pass. Verification of the `GlobalKey` reservations is a
+    /// per-*frame* verdict (ADR-0050): two lazy slivers that both declare one
+    /// key in the same frame must be seen by one verification, and the fixpoint
+    /// may service them in different passes. So is the unmount of a child that
+    /// carries a key, which another host may take in a later pass.
     pub(crate) fn service_child_requests_between_passes(
         &mut self,
         tree: &mut ElementTree,
         pipeline: &PipelineCell,
     ) -> bool {
-        self.service_child_requests_impl(
-            tree,
-            pipeline,
-            ServiceFinalize::UnmountOnly,
-            ServicePass::Build,
-        )
+        self.service_child_requests_impl(tree, pipeline, ServicePass::Build)
     }
 
     /// Evict by the regions of the last layout pass and leave the wanted keys
@@ -116,12 +106,7 @@ impl BuildOwner {
         tree: &mut ElementTree,
         pipeline: &PipelineCell,
     ) -> bool {
-        self.service_child_requests_impl(
-            tree,
-            pipeline,
-            ServiceFinalize::UnmountOnly,
-            ServicePass::EvictOnly,
-        )
+        self.service_child_requests_impl(tree, pipeline, ServicePass::EvictOnly)
     }
 
     /// Whether a host of the last service pass left keys unbuilt at its cap: a
@@ -135,28 +120,17 @@ impl BuildOwner {
         &mut self,
         tree: &mut ElementTree,
         pipeline: &PipelineCell,
-        finalize: ServiceFinalize,
         pass: ServicePass,
     ) -> bool {
-        let finalize = |owner: &mut Self, tree: &mut ElementTree| match finalize {
-            ServiceFinalize::Frame => owner.finalize_tree(tree),
-            ServiceFinalize::UnmountOnly => owner.unmount_inactive_elements(tree).resume(),
-        };
         // Before any early return: this pass follows a layout, with or without a host to serve.
         self.keep_alive.clear_mark();
         self.lazy_service.left_unbuilt = false;
 
         let mut hosts = std::mem::take(&mut self.lazy_service.hosts);
         let mut failure = FirstPanic::new();
-        // `build_scope` does not call `finalize_tree`, so children whose host a reconcile removed
-        // are cleaned up here, whether or not a host is owed a service. Without this, those
-        // elements and their render nodes would stay until a pass that serves one.
-        if !self.inactive_elements.is_empty() {
-            failure.contain(|| finalize(self, tree));
-        }
         pipeline.with(|pipeline_owner| pipeline_owner.copy_pending_lazy_hosts(&mut hosts));
-        // A subscriber that panics here is held until the hosts ask again, as a destructor of the
-        // finalize is.
+        hosts.retain(|&id| !self.waits_out_of_tree(tree, id));
+        // A subscriber that panics here is held until the hosts ask again.
         if !hosts.is_empty() {
             failure.contain(|| {
                 tracing::debug!(
@@ -184,7 +158,9 @@ impl BuildOwner {
         for at in 0..hosts.len() {
             let id = hosts[at];
             // The service of an earlier host may have removed this one.
-            if !pipeline.with(|pipeline_owner| pipeline_owner.is_pending_lazy_host(id)) {
+            if !pipeline.with(|pipeline_owner| pipeline_owner.is_pending_lazy_host(id))
+                || self.waits_out_of_tree(tree, id)
+            {
                 continue;
             }
             // The registry's borrow ends here: a service registers and unregisters managers.
@@ -231,9 +207,21 @@ impl BuildOwner {
         mark_hosts_for_layout(pipeline, &hosts, &mut failure);
         self.keep_host_buffer(hosts);
         failure.resume();
-        // The evicted children, and those of a host removed on the way.
-        finalize(self, tree);
         worked > 0
+    }
+
+    /// Whether the lazy host at `id` left the tree and waits to be claimed or unmounted. It is owed
+    /// its service still, and has it where it is claimed: until then its render object is detached,
+    /// and the token of that batch would not hold a child built under it.
+    fn waits_out_of_tree(&self, tree: &ElementTree, id: RenderId) -> bool {
+        if self.inactive_elements.is_empty() {
+            return false;
+        }
+        let manager = self.child_manager_registry.borrow().get(&id).map(Rc::clone);
+        manager
+            .and_then(|manager| manager.borrow().host())
+            .and_then(|host| tree.get(host))
+            .is_some_and(|node| node.element().lifecycle() == Lifecycle::Inactive)
     }
 
     fn keep_host_buffer(&mut self, mut hosts: Vec<RenderId>) {

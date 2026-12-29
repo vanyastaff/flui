@@ -4658,6 +4658,9 @@ status icon keeps its state this way, which a closed window's runtime does not.
   first as its parent, or the compositor ends the connection. The compositor moves the keyboard and the
   seat's text input to the popup that grabs, and the seats read both as in its window; the caret is told
   from the popup's corner (`SeatText::popup_placed`).
+- **A drag over a popup is its window's** (ADR-0536 §6). The drag (`WaylandDrag::popup_placed`) keeps where
+  each popup's surface is on the content and tells the window a point of that; a popup that goes with a drag
+  over it tells the window the drag left, before the compositor does.
 - A shell before version 3 cannot place a popup again: there a window reports `PopupArea::Inside`, and
   menus stay in it.
 
@@ -5543,6 +5546,9 @@ that the window's press ends cancelled and its next click arrives whole, and
   the pointer the same way, and the menu goes.
 - **Keys stay the window's.** The focus does not move, and a key the grab reports on the popup goes to
   its parent window.
+- **A drag over a popup is its window's** (ADR-0536 §6). The popup says it is XDND aware
+  (`LoopDrag::popup_opened`), the answers to the source name the popup, and the window hears the point of its
+  content, past its edge too.
 - **An X window lives as long as its last holder** (`PopupWindow`): a popup that goes is unmapped at
   once and destroyed when the renderer let go of the surface, so a late present meets a live window.
 
@@ -5574,6 +5580,10 @@ that places popups itself shares (`window::popups`).
   another application is next under it the popup takes the press itself, as one outside, and what is
   there does not hear that press.
 - **A screen reader finds the page in the window's tree:** the popup hands `WM_GETOBJECT` to its window.
+- **A drag over a popup is its window's** (ADR-0536 §6). A popup shown is a drop target of its own
+  (`WindowStep::PopupOpened`, `DropTarget::for_popup`), which tells the window the point of its content; to OLE
+  a drag that crosses from one to the other leaves one target and enters another, so the window hears a new
+  offer. A popup hidden (`WindowStep::PopupHidden`) is revoked, and a drag over it leaves.
 - **The popup's window is destroyed with no method of the handler running**, since a renderer that draws
   inside one lets go of the surface only as the method returns.
 - **A renderer that did not let go keeps the popup's window.** `keep_past_close` records it, and the
