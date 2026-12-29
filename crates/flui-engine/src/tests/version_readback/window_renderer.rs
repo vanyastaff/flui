@@ -564,7 +564,9 @@ fn a_raster_record_says_what_each_scissor_cuts() {
     assert_eq!(scissors(&one).len(), 2, "{one}");
     assert_eq!(scissors(&one), scissors(&two));
     let mut sorted = [&one, &two].map(|text| text.lines().collect::<Vec<&str>>());
-    sorted.iter_mut().for_each(|lines| lines.sort_unstable());
+    for lines in &mut sorted {
+        lines.sort_unstable();
+    }
     assert_eq!(sorted[0], sorted[1], "the same lines, in another order");
     assert_ne!(one, two);
 }

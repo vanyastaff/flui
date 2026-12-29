@@ -203,13 +203,18 @@ fn write_spatial(record: &mut Record<'_>, depth: usize, spatial: &SpatialPlaceme
                 record.line(
                     depth,
                     format_args!(
-                        "mesh {:016x} {:?} base_color: {:?} metallic: {} roughness: {} emissive: {:?}",
+                        "mesh {:016x} {:?} base_color: {:?} metallic: {} roughness: {} emissive: {:?} \
+                         normal_scale: {} occlusion: {} {:?} double_sided: {}",
                         instance.mesh.content_hash(),
                         instance.transform,
                         material.base_color,
                         material.metallic,
                         material.roughness,
-                        material.emissive
+                        material.emissive,
+                        material.normal_scale,
+                        material.occlusion_strength,
+                        material.alpha_mode,
+                        material.double_sided
                     ),
                 );
             }
