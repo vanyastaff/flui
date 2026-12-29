@@ -427,6 +427,14 @@ pub(crate) trait WaylandDrag: DragTransport {
     /// a session it started ends cancelled.
     fn detach(&self, id: WindowId);
 
+    /// The popup of `window` on `surface` is on the screen, the corner of its surface at `corner`
+    /// of the window's content: a drag over it is told to the window, at a point of that content
+    /// (ADR-0536 §6).
+    fn popup_placed(&self, window: WindowId, surface: &WlSurface, corner: (f64, f64));
+
+    /// The popup on `surface` goes: a drag over it leaves the window.
+    fn popup_gone(&self, surface: &WlSurface);
+
     /// Answer the fetches that ended, tell the windows what the drags over
     /// them did since the last turn, and answer each drag's source.
     fn deliver(&self);
