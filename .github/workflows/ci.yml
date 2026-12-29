@@ -6,7 +6,7 @@ name: CI
 # something was merged since the last green one, and on a manual run: the nested,
 # feature-gated and compile-fail suites, wasm32, the platform typechecks, the
 # sizes, miri (ADR-0375, ADR-0484, ADR-0493); perf.yml holds the perf baselines
-# on request. This
+# over main every night and on request (ADR-0572). This
 # workflow compiles no other target for a pull request: what a change breaks there
 # shows in main's full lane, and nightly-platforms.yml runs each host's suites.
 # advisories.yml checks the RustSec database daily.

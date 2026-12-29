@@ -144,7 +144,8 @@ jobs:
           set -euo pipefail
           report="$RUNNER_TEMP/perf-moved.md"
           scenarios=()
-          : > "$report"
+          echo 'What `perf-counts` missed:' > "$report"
+          echo >> "$report"
           for file in "$RECORDS"/*.check; do
             if [ -s "$file" ]; then
               scenarios+=("$(basename "$file" .check)")
@@ -183,7 +184,11 @@ jobs:
             elif [ "${#scenarios[@]}" -gt 0 ]; then
               echo "No commit was searched for: none of the last 30 runs over main held the counts."
             else
-              echo "No scenario missed its counts: a file went unheld, which the run's log names."
+              if compgen -G "$RECORDS/*.check" > /dev/null; then
+                echo "No scenario missed its counts: a file went unheld, which the run's log names."
+              else
+                echo "No scenario was checked: the perf binaries did not build or run, as the run's log says."
+              fi
             fi
           } >> "$report"
 
@@ -311,6 +316,6 @@ jobs:
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
             A rise that was meant is blessed (docs/testing.md, "Phase counters and the perf
-            baseline"); any other is mended in the commit's area. What `perf-counts` missed:
+            baseline"); any other is mended in the commit's area.
 
             ${{ needs.perf-counts.outputs.moved }}

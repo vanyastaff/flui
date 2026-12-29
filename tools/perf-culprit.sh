@@ -13,8 +13,10 @@
 #                          FLUI_PERF_OUT naming an empty directory. The holder writes a
 #                          `<scenario>.check` there for each scenario it checked, the differences
 #                          it fails on and empty when it passes (flui_testing::perf). Its exit
-#                          status is not read: a commit that leaves no `.check` did not build or run,
-#                          or is older than that record, and the search goes around it.
+#                          status is not read. A scenario with no `.check` at a commit was not judged
+#                          there (the commit did not build, the scenario did not reach its hold, or
+#                          the commit is older than that record): the commit is never read as
+#                          clear of it, and the search goes around it.
 #   PERF_CULPRIT_MAX_RUNS  the runs the search may spend, 16 unless set; what is left unfound
 #                          then is reported with the range it was narrowed to.
 #
@@ -55,32 +57,48 @@ listed() {
   printf '%s' "$out"
 }
 
-# try <commit>: runs the check there unless it ran before. "$work/<commit>" then holds the scenarios
-# that miss there, and "$work/<commit>.unjudged" exists in its place when the check left no record.
+# try <commit>: runs the check there unless it ran before. "$work/<commit>.miss" then holds the
+# scenarios whose check failed there and "$work/<commit>.pass" those whose check passed, one a line.
+# A scenario in neither left no record at that commit: it was not judged there.
 try() {
   local commit=$1 out="$work/out" file
-  if [ -e "$work/$commit" ] || [ -e "$work/$commit.unjudged" ]; then return 0; fi
+  if [ -e "$work/$commit.miss" ]; then return 0; fi
   runs=$((runs + 1))
   echo "perf-culprit: run $runs at $(git log -1 --format='%h %s' "$commit")" >&2
   git checkout -q --detach "$commit"
   rm -rf "$out"
   mkdir "$out"
   FLUI_PERF_OUT="$out" bash -c "$PERF_CULPRIT_RUN" >&2 || true
-  if compgen -G "$out/*.check" > /dev/null; then
-    for file in "$out"/*.check; do
-      if [ -s "$file" ]; then basename "$file" .check; fi
-    done > "$work/$commit"
-  else
-    : > "$work/$commit.unjudged"
-  fi
+  : > "$work/$commit.miss"
+  : > "$work/$commit.pass"
+  for file in "$out"/*.check; do
+    if [ -s "$file" ]; then
+      basename "$file" .check >> "$work/$commit.miss"
+    elif [ -e "$file" ]; then
+      basename "$file" .check >> "$work/$commit.pass"
+    fi
+  done
 }
 
-# hits <commit>: the scenarios still sought that miss at a commit already tried, one a line.
-hits() {
+# sought <commit> <miss|pass>: the scenarios still sought that a commit already tried lists so.
+sought() {
   local name
   for name in "${remaining[@]}"; do
-    if grep -qxF -- "$name" "$work/$1"; then echo "$name"; fi
+    if grep -qxF -- "$name" "$work/$1.$2"; then echo "$name"; fi
   done
+}
+
+# verdict <commit>: what a commit already tried says of the scenarios still sought. `miss`: one of
+# them misses there. `clear`: each of them passed there. `unknown`: none misses and one left no record,
+# so the commit may hold that one's miss and bounds the search from neither side.
+verdict() {
+  if [ -n "$(sought "$1" miss)" ]; then
+    echo miss
+  elif [ "$(sought "$1" pass | wc -l)" -eq "${#remaining[@]}" ]; then
+    echo clear
+  else
+    echo unknown
+  fi
 }
 
 # found <scenario>...: they are reported, and sought no longer.
@@ -96,59 +114,69 @@ found() {
 }
 
 # The caller's run of <bad> is the first answer; the search does not repeat it.
-printf '%s\n' "${remaining[@]}" > "$work/$bad"
+printf '%s\n' "${remaining[@]}" > "$work/$bad.miss"
+: > "$work/$bad.pass"
 
 if [ "${#commits[@]}" -eq 0 ]; then
   echo "- with no commit since $(short "$good"): $(listed "${remaining[@]}")"
   exit 0
 fi
 
+# What the range can say of a scenario starts at a commit where its check passed.
 try "$good"
-if [ -e "$work/$good.unjudged" ]; then
-  echo "- not searched, the check left no record at $(short "$good"): $(listed "${remaining[@]}")"
-  exit 0
-fi
-mapfile -t older < <(hits "$good")
+mapfile -t older < <(sought "$good" miss)
 if [ "${#older[@]}" -gt 0 ]; then
   echo "- at $(short "$good") already: $(listed "${older[@]}")"
   found "${older[@]}"
 fi
+mapfile -t passed < <(sought "$good" pass)
+if [ "${#passed[@]}" -lt "${#remaining[@]}" ]; then
+  found "${passed[@]}"
+  echo "- not searched, the check left no record at $(short "$good"): $(listed "${remaining[@]}")"
+  remaining=("${passed[@]}")
+fi
 
-# `low` is the index of the last commit known to miss none of what is still sought, -1 for <good>;
-# `high` the index of the first known to miss some of it.
-low=-1
+# Each turn names the first commit at which some of what is still sought misses, and takes those
+# scenarios out. `low` is the index of the last commit known to be clear of what is sought, -1 for
+# <good>, and `high` the index of the first known to miss some of it. A turn starts from the whole
+# range again, since a commit may be clear of one scenario and say nothing of another; the answers of
+# earlier turns are kept, so it runs the check only at commits not tried yet.
 last=$((${#commits[@]} - 1))
 while [ "${#remaining[@]}" -gt 0 ]; do
+  low=-1
   high=$last
   spent=
   while :; do
     candidates=()
     for ((index = low + 1; index < high; index++)); do
-      if [ ! -e "$work/${commits[index]}.unjudged" ]; then candidates+=("$index"); fi
+      if [ ! -e "$work/${commits[index]}.miss" ] || [ "$(verdict "${commits[index]}")" != unknown ]; then
+        candidates+=("$index")
+      fi
     done
     if [ "${#candidates[@]}" -eq 0 ]; then break; fi
     middle=${candidates[${#candidates[@]} / 2]}
-    if [ ! -e "$work/${commits[middle]}" ] && [ "$runs" -ge "$max_runs" ]; then
+    if [ ! -e "$work/${commits[middle]}.miss" ] && [ "$runs" -ge "$max_runs" ]; then
       spent=1
       break
     fi
     try "${commits[middle]}"
-    if [ -e "$work/${commits[middle]}.unjudged" ]; then continue; fi
-    if [ -n "$(hits "${commits[middle]}")" ]; then high=$middle; else low=$middle; fi
+    case $(verdict "${commits[middle]}") in
+      miss) high=$middle ;;
+      clear) low=$middle ;;
+      unknown) ;;
+    esac
   done
 
-  if [ -n "$spent" ]; then
-    echo "- one of $((high - low)) commits, $(short "${commits[low + 1]}")..$(short "${commits[high]}")," \
-      "where the search spent its $max_runs runs: $(listed "${remaining[@]}")"
-    break
-  fi
-  mapfile -t here < <(hits "${commits[high]}")
+  # Only what misses at `high` is known to start in this range. The rest is sought on.
+  mapfile -t here < <(sought "${commits[high]}" miss)
   if [ "$((high - low))" -eq 1 ]; then
     echo "- $(git log -1 --format='%h %s' "${commits[high]}"): $(listed "${here[@]}")"
+  elif [ -n "$spent" ]; then
+    echo "- one of $((high - low)) commits, $(short "${commits[low + 1]}")..$(short "${commits[high]}")," \
+      "where the search spent its $max_runs runs: $(listed "${here[@]}")"
   else
     echo "- one of $((high - low)) commits, $(short "${commits[low + 1]}")..$(short "${commits[high]}")," \
       "the earlier of which left no record: $(listed "${here[@]}")"
   fi
   found "${here[@]}"
-  low=$high
 done

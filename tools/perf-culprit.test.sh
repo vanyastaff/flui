@@ -9,16 +9,18 @@ tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 failed=0
 
-# The check of a commit reads the commit's own file `state`: `broken` leaves no record, and any other
-# content is the scenarios that miss there. Each run adds a line to "$tmp/runs".
+# The check of a commit reads the commit's own file `state`: `broken` leaves no record, a name is a
+# scenario that misses there, `~name` one that leaves no record there, and each other scenario of `a`,
+# `b` and `c` passes. Each run adds a line to "$tmp/runs".
 cat > "$tmp/check" <<'CHECK'
 #!/usr/bin/env bash
 echo run >> "$RUNS"
 if grep -qx broken state; then exit 101; fi
-: > "$FLUI_PERF_OUT/held.check"
-while read -r name; do
-  if [ -n "$name" ]; then echo "count: rose 1 -> 2" > "$FLUI_PERF_OUT/$name.check"; fi
-done < state
+for name in a b c; do
+  if grep -qx -- "~$name" state; then continue; fi
+  : > "$FLUI_PERF_OUT/$name.check"
+  if grep -qx -- "$name" state; then echo "count: rose 1 -> 2" > "$FLUI_PERF_OUT/$name.check"; fi
+done
 [ ! -s state ]
 CHECK
 chmod +x "$tmp/check"
@@ -113,6 +115,35 @@ expect "a good commit that leaves no record" '- not searched, the check left no 
 history "${states[@]}"
 PERF_CULPRIT_MAX_RUNS=3 expect "a search out of runs" \
   '- one of 16 commits, H..H, where the search spent its 3 runs: `a`' 3 -- a
+
+# `a` starts to miss at c1 and leaves no record at c2, where `b` passes: c2 is not clear of `a`.
+history - a '~a' '~a' a,b
+expect "a commit that judged another scenario is not clear of this one" '- H c1: `a`
+- H c4: `b`' -- a b
+
+history - '~a' '~a' a
+expect "a scenario that left no record before it missed" \
+  '- one of 3 commits, H..H, the earlier of which left no record: `a`' -- a
+
+history '~a' - a,b
+expect "a scenario with no record at the good commit" '- not searched, the check left no record at H: `a`
+- H c2: `b`' -- a b
+
+# `a` misses from c5 and `b` from c60. Four runs narrow `a` to c1..c8, where `b` passed.
+states=(-)
+for number in $(seq 1 64); do
+  if [ "$number" -ge 60 ]; then
+    states+=(a,b)
+  elif [ "$number" -ge 5 ]; then
+    states+=(a)
+  else
+    states+=(-)
+  fi
+done
+history "${states[@]}"
+PERF_CULPRIT_MAX_RUNS=4 expect "out of runs, each scenario keeps the range known of it" \
+  '- one of 8 commits, H..H, where the search spent its 4 runs: `a`
+- one of 32 commits, H..H, where the search spent its 4 runs: `b`' 4 -- a b
 
 history -
 expect "no commit after the good one" '- with no commit since H: `a`' 0 -- a

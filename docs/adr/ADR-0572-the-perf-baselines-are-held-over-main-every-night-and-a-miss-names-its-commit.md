@@ -72,7 +72,8 @@ judged, never as passing.
 
 When `perf-counts` fails over main, the job runs `tools/perf-culprit.sh` between the last run over
 main whose `perf-counts` passed and its own commit, on its own warm build. The script runs the
-check at the middle commit that can be judged and halves the range on what the `.check` files say.
+check at the middle commit and halves the range on what the `.check` files say; a commit with no
+record of a scenario sought bounds the range from neither side.
 One run answers for every scenario sought, so several scenarios moved by several commits share
 the runs. It spends at most 16 runs and reports what it narrowed no further as a range. The
 instructions of `perf-gates` are reported without a search: a run there is a release build under
@@ -101,7 +102,8 @@ area or a bless that names the rise (ADR-0331).
 ### Confirmation
 
 - `tools/perf-culprit.test.sh`, run by the `checks` job: the first commit of one and of several
-  scenarios, a miss older than the range, commits that leave no record, the bound on runs.
+  scenarios, a miss older than the range, a commit with no record of a scenario, which is not read
+  as clear of it, the bound on runs and what is reported once they are spent.
 - `a_check_records_the_differences_it_fails_on` in `crates/flui-testing/src/perf/baseline.rs`.
 - `perf.yml`: the `schedule` trigger, the step "The commit that moved each count" and the `report`
   job, which actionlint and zizmor read in the `checks` job.
