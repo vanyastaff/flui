@@ -334,7 +334,8 @@ impl ClusterEnds {
 }
 
 /// The narrowest width of the text `of`, laid out as `layout`, whose narrowest and widest are `widths`
-/// with nothing drawn at a soft hyphen. The layout of a text with one is left with no line wrapped.
+/// with nothing drawn at a soft hyphen. The layout of a text that shows one is left with no line
+/// wrapped.
 pub(in crate::parley_text) fn narrowest_with_hyphens(
     layout: &mut Layout<Unpainted>,
     of: Hyphenated<'_>,

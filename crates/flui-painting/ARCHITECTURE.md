@@ -803,7 +803,7 @@ tests load them.
 
 **Choice:** [`TextPainter`](src/text_painter/measure.rs) min and max intrinsic widths are read off the
 shaping (`ParagraphLayout::content_widths`): the widest run no line may break in and the whole text on
-the lines its hard breaks give it; a part that ends at a soft hyphen counts with its hyphen. `max_lines` and the height of a box do not reach them. Where an
+the lines its hard breaks give it; a part that ends at a soft hyphen counts with the hyphen it shows. `max_lines` and the height of a box do not reach them. Where an
 ellipsis may stand for some of the text, the least width has room for it, or for the whole text where
 that is narrower. `layout`, `dry_size`, `intrinsic_height` and `dry_baseline` are cut as the layout is.
 
