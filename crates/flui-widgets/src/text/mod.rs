@@ -10,6 +10,7 @@ mod inline_content;
 mod linked_text;
 mod placeholder_press;
 mod primary_selection;
+mod replaced;
 mod rich_text;
 mod selection_area;
 mod selection_menu;
