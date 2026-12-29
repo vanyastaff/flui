@@ -44,7 +44,7 @@ fn items(count: usize) -> Vec<BoxedView> {
 
 /// Page buttons 10 wide, so a page of the 100-wide window holds two items.
 fn narrow_buttons(toolbar: ToolbarPages) -> ToolbarPages {
-    toolbar.page_button(|_step, _ctx| SizedBox::new(10.0, 20.0).boxed())
+    toolbar.page_button(|_step, _states, _ctx| SizedBox::new(10.0, 20.0).boxed())
 }
 
 /// `toolbar` at the top left of a window 100 wide.
@@ -75,10 +75,12 @@ fn shown(t: &mut Tester) -> Vec<String> {
 pub(crate) fn a_toolbar_s_page_buttons_step_between_its_pages() {
     let looks: Rc<std::cell::RefCell<Vec<ToolbarPageStep>>> = Rc::default();
     let built = Rc::clone(&looks);
-    let mut t = mount(ToolbarPages::new(items(5)).page_button(move |step, _ctx| {
-        built.borrow_mut().push(step);
-        SizedBox::new(10.0, 20.0).boxed()
-    }));
+    let mut t = mount(
+        ToolbarPages::new(items(5)).page_button(move |step, _states, _ctx| {
+            built.borrow_mut().push(step);
+            SizedBox::new(10.0, 20.0).boxed()
+        }),
+    );
     assert!(
         looks.borrow().contains(&ToolbarPageStep::Back)
             && looks.borrow().contains(&ToolbarPageStep::Next),
