@@ -811,10 +811,9 @@ mod tests {
         );
         let additional = unconstrained
             .frame()
-            .read::<RenderConstrainedBox, _>(
-                &find::role(Role::Button),
-                RenderConstrainedBox::additional_constraints,
-            )
+            .read::<Mounted<RenderConstrainedBox>, _>(&find::role(Role::Button), |node| {
+                node.configuration().additional_constraints()
+            })
             .expect("button constrained box");
         assert!(
             !additional.has_bounded_width() && !additional.has_bounded_height(),

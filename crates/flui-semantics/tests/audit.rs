@@ -127,7 +127,8 @@ fn window() -> Fixture {
 /// across, is judged by its size once revealed and reported only when that is
 /// under the minimum. A target a clip that does not scroll cuts, or a list's
 /// side cuts across its axis, is judged by what that clip leaves. A hidden
-/// element, a label and an element outside the window are not judged.
+/// element and a label are not judged; an element outside the window is unreachable and has no size
+/// to judge.
 #[test]
 fn each_rule_finds_the_elements_that_break_it_and_spares_their_twins() {
     let f = window();
@@ -139,6 +140,11 @@ fn each_rule_finds_the_elements_that_break_it_and_spares_their_twins() {
     let undersized = f
         .owner
         .audit_target_size(minimum, placement())
+        .expect("the published tree reads");
+
+    let unreachable = f
+        .owner
+        .audit_unreachable(placement(), |_| false)
         .expect("the published tree reads");
 
     type Row = (
@@ -165,6 +171,13 @@ fn each_rule_finds_the_elements_that_break_it_and_spares_their_twins() {
             vec![4, 11, 12, 14, 17],
             "under the platform's 44 px minimum target",
         ),
+        (
+            "a button past the edge of the window; not a row a list scrolls into view",
+            unreachable,
+            AuditRule::Unreachable,
+            vec![10],
+            "10 × 10 logical px at (500, 10), stands outside the window, and nothing scrolls it",
+        ),
     ];
     for (name, findings, rule, expected, detail) in table {
         let nodes: Vec<_> = findings.iter().map(|finding| finding.node).collect();
@@ -179,6 +192,64 @@ fn each_rule_finds_the_elements_that_break_it_and_spares_their_twins() {
             );
         }
     }
+}
+
+/// A control with no size or wholly past the window is unreachable. Spared: a row a list scrolls
+/// into view, though the list does not say that it clips; a scrollable of no size; a control a clip
+/// hides; one on a popup, which shows past the window.
+#[test]
+fn a_control_is_unreachable_only_where_nothing_shows_it() {
+    let mut f = Fixture::new();
+    f.add(None, 1, (0.0, 0.0, 400.0, 300.0), |c| c.set_label("Page"));
+    f.add(Some(1), 2, (500.0, 10.0, 48.0, 48.0), |c| {
+        button(c, Some("Away"));
+    });
+    f.add(Some(1), 3, (5.0, 5.0, 0.0, 0.0), |c| {
+        button(c, Some("Gone"));
+    });
+    f.add(Some(1), 4, (10.0, 100.0, 100.0, 50.0), |c| {
+        c.set_label("List");
+        c.set_scroll_position(0.0);
+    });
+    f.add(Some(4), 5, (10.0, 400.0, 100.0, 48.0), |c| {
+        button(c, Some("Row"));
+    });
+    f.add(Some(1), 6, (0.0, 0.0, 0.0, 0.0), |c| {
+        button(c, Some("Closed list"));
+        c.set_scroll_position(0.0);
+    });
+    f.add(Some(1), 7, (500.0, 10.0, 48.0, 48.0), |c| {
+        button(c, Some("Drawer"));
+        c.set_hidden(true);
+    });
+    f.add(Some(1), 8, (10.0, 320.0, 48.0, 48.0), |c| {
+        button(c, Some("Menu item"));
+    });
+    f.flush();
+
+    let popup = element(8);
+    let findings = f
+        .owner
+        .audit_unreachable(placement(), |element| {
+            flui_protocol::tree::ElementRef::new(popup.window, element) == popup
+        })
+        .expect("the published tree reads");
+    let nodes: Vec<_> = findings.iter().map(|finding| finding.node).collect();
+    assert_eq!(nodes, [element(2), element(3)], "{findings:#?}");
+    for (finding, detail) in findings
+        .iter()
+        .zip(["48 × 48 logical px at (500, 10)", "laid out with no size"])
+    {
+        assert!(finding.detail.contains(detail), "{}", finding.detail);
+    }
+
+    let read = |index| f.owner.read_element_at(element(index).element);
+    assert_eq!(read(2), Some(element(2).element), "an agent reads it");
+    assert_eq!(
+        read(7),
+        Some(element(1).element),
+        "a hidden one is named by what is above it"
+    );
 }
 
 /// A finding gives the extent it judged: a row scrolled partly out its whole

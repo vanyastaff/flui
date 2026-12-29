@@ -3,7 +3,7 @@
 use flui_foundation::CreationSite;
 use flui_objects::RenderIntrinsicWidth;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Sizes its child to the child's maximum intrinsic width.
 ///
@@ -18,8 +18,8 @@ pub struct IntrinsicWidth {
     /// Optional column-width quantum; intrinsic width is rounded up to the
     /// nearest multiple.
     step_width: Option<f64>,
-    /// Optional row-height quantum; the height passed to the intrinsic-width
-    /// query is rounded up to the nearest multiple before querying.
+    /// Optional row-height quantum; the height the child has a use for is rounded
+    /// up to the nearest multiple.
     step_height: Option<f64>,
     child: Child,
     site: CreationSite,
@@ -44,7 +44,7 @@ impl IntrinsicWidth {
         self
     }
 
-    /// Sets the row-height quantum (rounds height-for-width-query up to a multiple).
+    /// Gives the child the height it has a use for, rounded up to a multiple of `step_height`.
     #[must_use]
     pub fn step_height(mut self, step_height: f64) -> Self {
         self.step_height = Some(step_height);
@@ -66,26 +66,16 @@ impl Default for IntrinsicWidth {
     }
 }
 
-impl RenderView for IntrinsicWidth {
+impl ConfiguredView for IntrinsicWidth {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderIntrinsicWidth;
+    type Render = RenderIntrinsicWidth;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderIntrinsicWidth>,
+    ) -> RenderIntrinsicWidth {
         RenderIntrinsicWidth::new(self.step_width, self.step_height)
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_step_width(self.step_width);
-        impact |= render_object.set_step_height(self.step_height);
-        impact
     }
 
     flui_view::single_child_view_children!();

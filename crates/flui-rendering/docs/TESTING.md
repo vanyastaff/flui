@@ -195,11 +195,12 @@ Snapshot returned by `pump` / `advance_*` / `simulate`: `painted`, `structure`
 
 ```rust
 use flui_objects::{RenderColoredBox, RenderPadding};
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{RenderTester, Probe, box_node};
 use flui_foundation::geometry::{Offset, Size};
 
 let run = RenderTester::mount(
-    box_node(RenderPadding::all(5.0))
+    box_node(Mounted::new(RenderPadding::all(5.0)))
         .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
 )
 .with_size(Size::new(200.0, 200.0))
@@ -249,8 +250,8 @@ let child = run.id("child");
 
 run.simulate([0.0, 0.5, 1.0], |t, run| {
     let padding = 5.0 + 50.0 * t;
-    run.update::<RenderPadding>(pad, |p| {
-        p.set_padding(EdgeInsets::all(padding));
+    run.update::<Mounted<RenderPadding>>(pad, |node| {
+        let _ = node.update(&mut RenderPadding::all(padding));
     });
 });
 assert_eq!(run.offset(child), Offset::new(55.0, 55.0));
