@@ -347,10 +347,12 @@ fn the_cubic_of_a_filter_and_of_a_program_keeps_an_extended_colour() {
             flui_painting::paint::CubicResampler::MITCHELL,
         ),
     };
+    // A program's answer is held in `0..=1`, so this one maps the colours it read into it.
     let program = FragmentProgram::try_new(
-        "shows_its_image",
+        "halves_its_image",
         "fn flui_fragment(_fc: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {
-            return flui_image(0u, uv);
+            let color = flui_image(0u, uv);
+            return vec4<f32>(color.rgb * 0.5 + 0.25, color.a);
         }",
         0,
     )
@@ -390,6 +392,13 @@ fn the_cubic_of_a_filter_and_of_a_program_keeps_an_extended_colour() {
         painter.draw_rect(whole(), &paint);
     });
 
+    let programmed: Vec<[f32; 4]> = programmed
+        .into_iter()
+        .map(|[red, green, blue, alpha]| {
+            let [red, green, blue] = [red, green, blue].map(|channel| (channel - 0.25) * 2.0);
+            [red, green, blue, alpha]
+        })
+        .collect();
     for (route, drawn) in [("a filter", filtered), ("a program", programmed)] {
         let row = &drawn[(8 * SIZE) as usize..][..SIZE as usize];
         let last = row[13];
