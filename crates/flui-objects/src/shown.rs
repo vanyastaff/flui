@@ -449,7 +449,6 @@ impl Parts {
                     return;
                 }
             }
-            self.spill_first();
         }
         let parts = &mut self.spill().parts;
         if !parts.last_mut().is_some_and(|last| last.absorb(&part)) {

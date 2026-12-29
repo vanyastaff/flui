@@ -21567,6 +21567,7 @@ fn family_wheel() {
             ("wheel_paints_at_most_three_opacity_groups", wheel::harness_wheel_paints_at_most_three_opacity_groups),
             ("wheel_pulled_past_its_first_item_keeps_its_window", wheel::harness_wheel_pulled_past_its_first_item_keeps_its_window),
             ("wheel_without_items_has_no_extent_and_shows_nothing", wheel::harness_wheel_without_items_has_no_extent_and_shows_nothing),
+            ("wheel_under_a_box_paints_in_what_is_left_of_the_window", wheel::harness_wheel_under_a_box_paints_in_what_is_left_of_the_window),
             ("wheel_in_a_viewport_of_no_extent_keeps_its_place", wheel::harness_wheel_in_a_viewport_of_no_extent_keeps_its_place),
             ("wheel_window_is_every_item_in_sight", wheel::harness_wheel_window_is_every_item_in_sight),
             ("wheel_at_rest_draws_its_centre_item_under_no_scale", wheel::harness_wheel_at_rest_draws_its_centre_item_under_no_scale),

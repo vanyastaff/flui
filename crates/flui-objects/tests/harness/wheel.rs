@@ -13,9 +13,9 @@ use flui_foundation::Variable;
 use flui_foundation::geometry::{DevicePixelRatio, Matrix4, Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_objects::{
-    RenderColoredBox, RenderSliverWheel, RenderViewport, WheelConfig, WheelDiameterRatio,
-    WheelGeometry, WheelItemExtent, WheelMagnification, WheelOffAxisFraction, WheelOpacity,
-    WheelPerspective, WheelPose, WheelShape, WheelSqueeze,
+    RenderColoredBox, RenderSliverToBoxAdapter, RenderSliverWheel, RenderViewport, WheelConfig,
+    WheelDiameterRatio, WheelGeometry, WheelItemExtent, WheelMagnification, WheelOffAxisFraction,
+    WheelOpacity, WheelPerspective, WheelPose, WheelShape, WheelSqueeze,
 };
 use flui_painting::DrawOp;
 use flui_painting::styling::Color;
@@ -522,6 +522,12 @@ pub(super) fn harness_wheel_paints_at_most_three_opacity_groups() {
             [0.0_f64; 0]
         );
     }
+    // Every item in sight is drawn once, in a group or out of one.
+    let between = 10.25 * ITEM;
+    let run = shown(faded, 20, between);
+    for index in geometry(&faded).window(between, 20) {
+        assert_eq!(painted(&run, index).len(), 1, "item {index} is drawn once");
+    }
     // An item no one sees is still there for a hit and for a reader.
     faded.off_center_opacity = WheelOpacity::try_new(0.0).expect("in range");
     let run = shown(faded, 20, 10.0 * ITEM);
@@ -559,6 +565,32 @@ pub(super) fn harness_wheel_pulled_past_its_first_item_keeps_its_window() {
             assert_eq!(sliver.paint_extent, VIEW, "{axis:?}: {sliver:?}");
         }
     }
+}
+
+/// Under a box that takes a part of the window the wheel paints in the rest of it.
+pub(super) fn harness_wheel_under_a_box_paints_in_what_is_left_of_the_window() {
+    let axis = AxisDirection::TopToBottom;
+    let header = Size::new(CROSS, 100.0);
+    let items = [0, 1].map(|index| {
+        let leaf = box_node(RenderColoredBox::new([1.0; 4], Size::ZERO));
+        seen_child(LABELS[index], leaf).with_parent_data_seed(
+            ParentDataSeed::SliverMultiBoxAdaptor(SliverMultiBoxAdaptorParentData::new(index)),
+        )
+    });
+    let wheel = sliver_node(RenderSliverWheel::new(config(picker()), 2)).label("wheel");
+    let slivers = [
+        sliver_node(RenderSliverToBoxAdapter::new())
+            .child(box_node(RenderColoredBox::new([1.0; 4], header))),
+        wheel.children(items),
+    ];
+    let run = tester(axis, viewport(axis, 0.0, slivers)).run_frame();
+    let sliver = run.sliver_geometry(run.id("wheel"));
+    assert_eq!(
+        (sliver.paint_extent, sliver.layout_extent),
+        (VIEW - 100.0, VIEW - 100.0),
+        "{sliver:?}"
+    );
+    assert_eq!(sliver.scroll_extent, ITEM + VIEW, "{sliver:?}");
 }
 
 /// A wheel without items, or in a viewport of no extent, shows nothing, and items that come give it
@@ -796,6 +828,45 @@ fn a_slot_and_its_offset_answer_each_other() {
     assert_eq!(geometry.slot_at(1e300, slots), (1 << 31) - 1);
     assert_eq!(geometry.settled(ITEM + 0.2, 0.25), ITEM);
     assert_eq!(geometry.settled(ITEM + 0.3, 0.25), ITEM + 0.3);
+}
+
+/// A wheel has a geometry over a finite viewport and a finite extent across, and no other.
+#[test]
+fn a_wheel_has_no_geometry_without_a_finite_viewport() {
+    let shape = picker();
+    let over = |main: f64, cross: f64| WheelGeometry::try_new(&shape, extent(ITEM), main, cross);
+    assert!(over(VIEW, CROSS).is_some() && over(VIEW, 0.0).is_some());
+    for main in [f64::NAN, f64::INFINITY, 0.0, -1.0] {
+        assert!(over(main, CROSS).is_none(), "a viewport of {main}");
+    }
+    for cross in [f64::NAN, f64::INFINITY, -1.0] {
+        assert!(over(VIEW, cross).is_none(), "{cross} across");
+    }
+}
+
+/// An offset that is no number, or past every slot, shows nothing and gives no pose with a number
+/// missing in it.
+#[test]
+fn an_offset_that_is_no_number_shows_no_slot() {
+    let geometry = geometry(&config(picker()));
+    for offset in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(geometry.window(offset, 20), 0..0, "{offset}");
+        assert_eq!(geometry.pose(3, offset), None, "{offset}");
+    }
+}
+
+/// The window of a wheel that is all but flat is found from where its items meet the viewport's
+/// edges. A search over all that faces the viewer would walk some 10^11 slots here and not end.
+#[test]
+fn an_almost_flat_wheel_finds_its_window_at_once() {
+    let mut shape = WheelShape::default();
+    shape.diameter_ratio = WheelDiameterRatio::try_new(1e10).expect("in range");
+    shape.perspective = WheelPerspective::try_new(0.0).expect("in range");
+    let geometry = geometry(&config(shape));
+    let middle = 1_usize << 40;
+    let window = geometry.window(geometry.offset_of(middle), usize::MAX);
+    // Half of the viewport is 3.375 items, the half of the centre one among them.
+    assert_eq!(window, middle - 3..middle + 4);
 }
 
 /// A parameter outside its range is refused with the range in the message.
