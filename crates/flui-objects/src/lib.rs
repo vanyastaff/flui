@@ -89,7 +89,7 @@ pub use decoration_position::DecorationPosition;
 // --- flat re-exports (proxy) ---
 pub use proxy::{
     AnimatedClipShape, ClipShape, ClipSourceToken, ERROR_BOX_FALLBACK_EXTENT, InsetClip, LinkClaim,
-    LinkClaims, OvalClip, PathClip, RRectClip, RSuperellipseClip, RectClip,
+    LinkClaims, Movement, OvalClip, PathClip, RRectClip, RSuperellipseClip, RectClip,
     RenderAnimatedBackdropBlur, RenderAnimatedBlur, RenderAnimatedClip, RenderAnimatedClipRRect,
     RenderAnimatedClipRSuperellipse, RenderAnimatedDecoratedBox, RenderAnimatedMeshGradient,
     RenderAnimatedOpacity, RenderAnimatedTransform, RenderAnnotatedRegion, RenderBackdropFilter,
@@ -100,7 +100,7 @@ pub use proxy::{
     RenderNativeView, RenderOpacity, RenderOverPopups, RenderPaintAnchor, RenderPhysicalModel,
     RenderPhysicalShape, RenderPopup, RenderRepaintBoundary, RenderSemanticsAnnotations,
     RenderShaderMask, RenderShimmerMask, RenderSkeleton, RenderSubtreeAnchor, RenderVisibility,
-    ScrollItems, ScrolledItem, TransformMotion, ValueTrack,
+    Scaling, ScrollItems, ScrolledItem, Shifting, Sliding, Turning,
 };
 pub use proxy::{
     GatedCustomAction, RenderExcludeSemantics, RenderIndexedSemantics, RenderMergeSemantics,

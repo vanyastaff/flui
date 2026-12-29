@@ -1996,6 +1996,14 @@ fn transitions_follow_the_painted_transform() {
                 crate::transitions::swapping_the_decoration_keeps_the_render_object,
             ),
             (
+                "a_slide_that_stops_states_it",
+                crate::transitions::a_slide_that_stops_where_it_is_states_it,
+            ),
+            (
+                "a_reading_that_panics_leaves_the_transition",
+                crate::transitions::a_reading_that_panics_leaves_the_transition_where_it_was,
+            ),
+            (
                 "transition_unmounted_during_a_tick_marks_nothing",
                 crate::transitions::unmounted_transition_leaves_its_sibling_ticking,
             ),

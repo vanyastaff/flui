@@ -3,7 +3,7 @@
 
 use flui_foundation::geometry::{Lerp, Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
-use flui_rendering::layout::{Hooks, Presented, Render, RenderConfig, Through};
+use flui_rendering::layout::{Hooks, Presented, Render, RenderConfig, Sampled, Through};
 
 use crate::shown::seen_elsewhere;
 
@@ -39,6 +39,12 @@ impl TranslationFraction {
     #[must_use]
     pub fn resolve(&self, size: Size) -> Offset {
         Offset::new(size.width * self.dx, size.height * self.dy)
+    }
+}
+
+impl Sampled for TranslationFraction {
+    fn is_usable(&self) -> bool {
+        self.dx.is_finite() && self.dy.is_finite()
     }
 }
 

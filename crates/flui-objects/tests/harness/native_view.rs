@@ -223,7 +223,7 @@ pub(super) fn harness_native_view_has_the_presses_nothing_over_it_takes() {
         (
             "a button moved in from beside the view",
             vec![
-                box_node(RenderTransform::translate(-60.0, 0.0))
+                box_node(Mounted::new(RenderTransform::translate(-60.0, 0.0)))
                     .child(button(20.0, 10.0))
                     .with_stack_parent_data(at(100.0, 20.0)),
             ],
@@ -232,7 +232,7 @@ pub(super) fn harness_native_view_has_the_presses_nothing_over_it_takes() {
         (
             "a button grown past its box",
             vec![
-                box_node(RenderTransform::uniform_scale(3.0))
+                box_node(Mounted::new(RenderTransform::uniform_scale(3.0)))
                     .child(button(10.0, 10.0))
                     .with_stack_parent_data(at(45.0, 25.0)),
             ],

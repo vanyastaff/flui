@@ -20,14 +20,14 @@ use flui_rendering::RenderResult;
 use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::layout::{
-    BoxLayout, Cx, Hooks, KidsOf, Mounted, One, Reading, Render, RenderConfig, Room, Sampling,
-    Through, Tracked,
+    BoxLayout, Cx, Hooks, InMotion, KidsOf, Mounted, One, Reading, Render, RenderConfig, Room,
+    Sampling, Through, Tracked,
 };
 use flui_rendering::pipeline::{NotedLayouts, PipelineCell, PipelineOwner};
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::testing::inspect::opacity_alphas_at;
 use flui_rendering::testing::{Probe, RenderTester, SceneHost, box_node};
-use flui_rendering::traits::{PaintEffects, PaintOpacity, RenderObject};
+use flui_rendering::traits::{Motion, PaintEffects, PaintOpacity, RenderObject};
 
 /// An animation moved by hand, which counts who reads it and who listens.
 #[derive(Clone, Debug)]
@@ -41,6 +41,8 @@ struct DialState {
     listened: Cell<usize>,
     withdrawn: Cell<usize>,
     read_fails: Cell<bool>,
+    animating: Cell<bool>,
+    motion_fails: Cell<bool>,
 }
 
 impl Dial {
@@ -52,6 +54,8 @@ impl Dial {
             listened: Cell::new(0),
             withdrawn: Cell::new(0),
             read_fails: Cell::new(false),
+            animating: Cell::new(false),
+            motion_fails: Cell::new(false),
         }))
     }
 
@@ -101,7 +105,8 @@ impl Animation<f64> for Dial {
     }
 
     fn is_animating(&self) -> bool {
-        false
+        assert!(!self.0.motion_fails.get(), "the question fails");
+        self.0.animating.get()
     }
 }
 
@@ -770,4 +775,76 @@ fn a_part_reads_its_animations_and_settles_its_tracks() {
         RenderObject::<BoxProtocol>::track_settled(panel, TrackTime::REST)
     };
     assert_eq!(ask(&settle), (Impact::PAINT, [(2.0, false), (3.0, false)]));
+}
+
+/// Shows its child, and marks what a value says of whether a run holds it.
+#[derive(RenderConfig, Inspect)]
+struct Carried {
+    #[affects(semantics)]
+    #[inspect(skip)]
+    along: Tracked<InMotion<f64>>,
+}
+
+impl Render for Carried {
+    type Children = Through;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE;
+}
+
+/// A value and whether a run holds its animation are one reading: a run that ends with no new value,
+/// or with one that cannot be shown, changes it, and a panic in either question changes nothing.
+///
+/// Red-check: leave the motion out where the value cannot be shown.
+/// ```diff
+/// src/layout/tracked.rs
+/// -            shown.value.clone()
+/// +            return None;
+/// ```
+/// Red-check: read every value as one at rest.
+/// ```diff
+/// src/layout/tracked.rs
+/// -        let motion = Motion::when(source.is_animating());
+/// +        let motion = Motion::when(source.is_animating() && false);
+/// ```
+#[test]
+fn a_run_and_its_value_are_one_reading() {
+    let along = Dial::at(0.5);
+    along.0.animating.set(true);
+    let mut node = Mounted::new(Carried {
+        along: Tracked::new(Rc::new(along.clone())),
+    });
+    let read = |node: &mut Mounted<Carried>| {
+        let mut sampling = Sampling::before_layout();
+        let impact = catch(|| RenderObject::<BoxProtocol>::sample_animations(node, &mut sampling));
+        let raised = catch(|| sampling.finish()).is_err();
+        (
+            impact.unwrap_or(Impact::NONE),
+            raised,
+            *node.configuration().along.value(),
+        )
+    };
+    let of = |value, motion| InMotion { value, motion };
+    let moved = Impact::SEMANTICS;
+    assert_eq!(read(&mut node), (moved, false, of(0.5, Motion::Moving)));
+    assert_eq!(read(&mut node).0, Impact::NONE);
+
+    along.0.animating.set(false);
+    assert_eq!(read(&mut node), (moved, false, of(0.5, Motion::AtRest)));
+
+    along.0.animating.set(true);
+    let _ = read(&mut node);
+    along.0.value.set(f64::NAN);
+    along.0.animating.set(false);
+    assert_eq!(read(&mut node), (moved, false, of(0.5, Motion::AtRest)));
+
+    along.0.value.set(0.7);
+    along.0.animating.set(true);
+    for fails in [&along.0.motion_fails, &along.0.read_fails] {
+        fails.set(true);
+        assert_eq!(
+            read(&mut node),
+            (Impact::NONE, true, of(0.5, Motion::AtRest))
+        );
+        fails.set(false);
+    }
+    assert_eq!(read(&mut node), (moved, false, of(0.7, Motion::Moving)));
 }

@@ -198,7 +198,7 @@ fn a_blurred_row_far_from_its_clip_is_left_out() {
                 )),
             );
         }
-        let above = box_node(RenderTransform::new(above));
+        let above = box_node(Mounted::new(RenderTransform::new(above)));
         let mut stage = Stage::of(above.child(root), Strips::default());
         // Three rows start inside the clip. A blur of 1 is on the shortest step, 16 px and two
         // units: the row at 60 px is within it, and the one at 80 px is not.

@@ -325,7 +325,7 @@ different kinds of gap, not one undifferentiated "not yet":
   `hitTestSelf` exactly like the background one does.
 - **`transformAlignment` is additive.** It needs an
   `alignment: Option<Alignment>` field folded into the pivot the way
-  [`RenderTransform::effective_transform`] already combines one with its own
+  `RenderTransform` already combines one with its own
   base matrix, in the `transform` hook, which gives picture, hits and coordinates one matrix and
   knows the size.
 - **`isAntiAlias` is additive and narrow.** In the stack it is a
@@ -3240,9 +3240,9 @@ on a horizontal one, to the intent, so a key there moves the drag as it does onc
 focused the scrollable. At either end the intent is disabled and a key bubbles on. A swiped
 row builds its drag with the crate-private `AnchoredDrag::inside`, without a slider or
 alternatives, since the row's own alternatives perform its outcomes. The matrix row is
-`anchored_drag_with_anchor_controls` in `gesture_alternatives`. The child is translated by a `RenderAnimatedTransform` following a
-`TransformMotion::Translate` of the offset in logical pixels, so a move patches a transform
-layer and rebuilds nothing; the child sits in an opaque `Listener` and the scrollable defers
+`anchored_drag_with_anchor_controls` in `gesture_alternatives`. The child is translated by a
+`RenderAnimatedTransform<Shifting>` that follows the offset in logical pixels, so a move patches a transform layer and
+rebuilds nothing; the child sits in an opaque `Listener` and the scrollable defers
 hit-testing to it, so the drag is hit where the child is painted and the strip a drag
 uncovers reaches what lies under the drag. `offset_listenable` is the position's own
 listenable, which hears each move as the drag publishes it, before the frame that shows it.

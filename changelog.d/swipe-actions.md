@@ -11,7 +11,7 @@
   technology (its label, and a description of the current anchor as its value) and makes the
   drag a stop of focus traversal; `AnchoredDragController::offset_listenable` hears every move
   of the offset as it happens.
-- **`flui-objects`**: `TransformMotion::Translate`, a `RenderAnimatedTransform` translation by
+- **`flui-objects`**: `Shifting`, the movement of a `RenderAnimatedTransform` by
   an offset in logical pixels.
 
 ### Changed

@@ -82,6 +82,9 @@
   the picture, the hits, the coordinates and the semantics follow it. The hook `hit_child` narrows where
   the child of a box is asked, and `Laid::place_in` with `Shown::child_area` keeps the area a child is
   aligned in for it.
+- **`flui-rendering`**: `layout::Pose`, the answer of the hook `transform`: a `PaintTransform`, the
+  `TransformTrack` that draws it where there is one, and whether hits follow. `layout::InMotion`, a value in a
+  `Tracked` field with whether a run holds its animation, both one reading.
 - **`flui-rendering`**: `Cx::device_pixel_ratio`, the ratio in the body of a layout. A new ratio lays out
   the boxes whose body read it and no other.
 - **`flui-rendering`**: `layout::Stated`, a value in a field of a configuration with the motion track its
@@ -200,6 +203,14 @@
   `Arc` of one held elsewhere too, `with_transform` a matrix in the same way, and the other builders a value
   or an `Option`. Asked how high it is at an open width, a container whose constraints bound its width
   answers for that width, and answered for one line before.
+- **`flui-objects`**: `RenderTransform` is a configuration, mounted as
+  `Mounted::new(RenderTransform::rotation(0.5))` and changed by `Mounted::update`. `new` takes a `Matrix4` or an
+  `Arc` of one, `with_alignment` and `with_origin` a value or an `Option`, and neither clears the other.
+- **`flui-objects`**: `RenderAnimatedTransform` is a configuration of one kind of movement, `Sliding`, `Scaling`,
+  `Turning` or `Shifting`: `RenderAnimatedTransform::<Scaling>::new(animation)` takes the
+  `Rc<dyn Animation<f64>>` itself, and a track of another shape than the movement's does not compile. A tick is
+  read by the next frame.
+- **`flui-widgets`**: `SlideTransition`, `ScaleTransition` and `RotationTransition` have no state.
 - **`flui-rendering`**: `skip_paint` of a render object is given its size.
 - **`flui-rendering`**: `presented_nodes` places the box of a `RenderTransform` that is moved at rest where it
   is shown, as it does while the move is under way.
@@ -290,6 +301,11 @@
 - **`flui-objects`**: the switches that forced a layer: `set_always_needs_compositing` of
   `RenderOpacity`, its `needs_compositing` and
   `RenderTransform::set_needs_compositing`. No widget set them.
+- **`flui-objects`**: the setters of `RenderTransform` and of `RenderAnimatedTransform`, `without_alignment`, and
+  `RenderTransform::set_track` with its `track`: a motion is drawn by `RenderAnimatedTransform::with_track`.
+  `TransformMotion` and `ValueTrack`, in place of which stand the `Movement` of a `RenderAnimatedTransform` and
+  its `Track`.
+- **`flui-widgets`**: `SlideTransitionState`, `ScaleTransitionState` and `RotationTransitionState`.
 - **`flui-devtools`**: `Phase::Compositing`, which no span reports now.
 - **`flui-rendering`**: the layer of contexts below `LayoutContext` and `HitTestContext`:
   `RawBoxLayoutContext`, `RawSliverLayoutContext`, `RawBoxHitTestContext`, `RawSliverHitTestContext`,

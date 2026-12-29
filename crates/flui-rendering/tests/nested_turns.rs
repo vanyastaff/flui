@@ -10,6 +10,7 @@ use flui_objects::{RenderColoredBox, RenderFlow, RenderTransform};
 use flui_painting::styling::Color;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::delegates::{FlowDelegate, FlowPaintingContext};
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{FrameRun, Probe, TreeNode, box_node, inspect};
 
 use crate::kept_semantics::{page, published};
@@ -23,7 +24,7 @@ type Turn = fn(TreeNode) -> TreeNode;
 
 const TURNS: [(&str, Turn); 2] = [
     ("its own", |child| {
-        box_node(RenderTransform::new(turn())).child(child)
+        box_node(Mounted::new(RenderTransform::new(turn()))).child(child)
     }),
     ("a child's", |child| {
         box_node(RenderFlow::new(Rc::new(Turned))).child(child)
