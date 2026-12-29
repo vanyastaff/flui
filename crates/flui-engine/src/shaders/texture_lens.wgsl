@@ -44,7 +44,8 @@ fn onScreen(shape: ClipShape, gradient: vec2<f32>) -> vec2<f32> {
 
 // No corner of a pane is longer than half of a side (`record::lens`), so the corner a point belongs to is
 // that of the sides it is nearer to.
-fn rimAt(shape: ClipShape, bevel: f32, position: vec2<f32>) -> Rim {
+// `rim_width` is how wide the normals turn around a corner sharper than that.
+fn rimAt(shape: ClipShape, rim_width: f32, position: vec2<f32>) -> Rim {
     let at = shape.axes.xy * position.x + shape.axes.zw * position.y;
     let within_first = at - shape.first;
     let within_last = shape.last - at;
@@ -59,7 +60,8 @@ fn rimAt(shape: ClipShape, bevel: f32, position: vec2<f32>) -> Rim {
     var rim: Rim;
     rim.inside = min(within.x, within.y);
     let past = radii - within;
-    if (radii.x > 0.0 && all(past > vec2<f32>(0.0))) {
+    // Either radius may be below what a number of the shader holds.
+    if (all(radii > vec2<f32>(0.0)) && all(past > vec2<f32>(0.0))) {
         let corner = cornerNorm(past, radii, superellipse);
         // By the slope at the point itself, which on a corner longer than wide would tell more than a
         // side leaves, and break off where the corner ends.
@@ -67,9 +69,9 @@ fn rimAt(shape: ClipShape, bevel: f32, position: vec2<f32>) -> Rim {
         rim.inside = min(estimate, rim.inside);
     }
     // The normals of the shape itself break along the lines from its corners that no side is nearer
-    // to. Those of a shape whose corners are as round as the bevel is wide do not, and the two agree
+    // to. Those of a shape whose corners are as round as the rim is wide do not, and the two agree
     // along the sides.
-    let wide = min(max(radii, vec2<f32>(bevel)), half_size);
+    let wide = min(max(radii, vec2<f32>(rim_width)), half_size);
     let turned = max(wide - within, vec2<f32>(0.0));
     let slope = cornerNorm(turned, wide, superellipse).yz;
     let outward = onScreen(shape, select(-slope, slope, after));
@@ -140,7 +142,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let down = dpdy(in.uv);
     let lens = lensOf(in);
     let shape = clip_table.entries[min(u32(in.tint.w), CLIP_ENTRIES - 1u)];
-    let rim = rimAt(shape, lens.bevel, in.world_pos);
+    let rim = rimAt(shape, max(lens.bevel, lens.light_width), in.world_pos);
     let color = bentBackdrop(in, lens, rim, across, down);
     let light = rimLight(lens, rim);
     return (color * (1.0 - light) + vec4<f32>(light)) * imageCoverage(in, in.position.xy);

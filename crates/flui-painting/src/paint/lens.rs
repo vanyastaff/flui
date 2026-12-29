@@ -221,7 +221,7 @@ impl LensParts {
     /// `side`, before either is held to the pane.
     #[must_use]
     pub fn rim_over(&self, side: f64) -> (f64, f64) {
-        let bevel = (self.bevel).map_or_else(|| (0.2 * side).clamp(0.0, 20.0), FilterLength::get);
+        let bevel = (self.bevel).map_or_else(|| (0.2 * side).max(0.0).min(20.0), FilterLength::get);
         let depth = self.depth.map_or(1.8 * bevel, FilterLength::get);
         (bevel, depth)
     }

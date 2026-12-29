@@ -68,8 +68,11 @@ enum Weight {
 impl Weight {
     fn at(&self, at: TrackTime) -> f64 {
         match self {
-            Self::Track(track) => track.evaluate(at).value,
-            Self::Sway(rounds) => 0.5 - 0.5 * (TAU * rounds.evaluate(at).value).cos(),
+            Self::Track(track) => sample(track, at).value,
+            Self::Sway(rounds) => {
+                let share = rounds.evaluate(at).value.rem_euclid(1.0);
+                0.5 - 0.5 * (TAU * share).cos()
+            }
         }
     }
 
@@ -78,6 +81,23 @@ impl Weight {
             Self::Track(track) => track.settles_at(),
             Self::Sway(rounds) => rounds.settles_at(),
         }
+    }
+}
+
+/// `track` at `at`, within what the points of a mesh can be moved by: a curve may have controls so far
+/// out that its value is past what a number holds.
+fn sample(track: &MotionTrack, at: TrackTime) -> TrackSample {
+    let held = |number: f64| {
+        if number.is_nan() {
+            0.0
+        } else {
+            number.clamp(-1e9, 1e9)
+        }
+    };
+    let TrackSample { value, velocity } = track.evaluate(at);
+    TrackSample {
+        value: held(value),
+        velocity: held(velocity),
     }
 }
 
@@ -169,7 +189,7 @@ impl MeshTrack {
     ///
     /// # Errors
     /// [`TrackError::Grid`] where `mesh` has another number of columns or rows, and
-    /// [`TrackError::Fade`] for a `fade` that begins elsewhere than at one, rests elsewhere than at
+    /// [`TrackError::Fade`] for a `fade` that is elsewhere than at one at `at`, rests elsewhere than at
     /// zero, or never rests.
     pub fn try_sent(
         &self,
@@ -179,7 +199,7 @@ impl MeshTrack {
     ) -> Result<Self, TrackError> {
         let ways = ways(&mesh, &self.0.rest)?;
         let fade = fade.into();
-        let first = fade.evaluate(TrackTime::ZERO).value;
+        let first = fade.evaluate(at).value;
         if first != 1.0 || fade.rest() != 0.0 || fade.settles_at() == TrackTime::REST {
             return Err(TrackError::Fade);
         }
@@ -209,7 +229,7 @@ impl MeshTrack {
         let mut runs: Vec<Run> = sways.into_iter().chain(kept).cloned().collect();
         let samples: Vec<TrackSample> = (sent.iter())
             .map(|run| match &run.weight {
-                Weight::Track(track) => track.evaluate(at),
+                Weight::Track(track) => sample(track, at),
                 Weight::Sway(_) => TrackSample::default(),
             })
             .collect();
@@ -320,11 +340,14 @@ impl MeshTrack {
     #[must_use]
     pub fn mesh_at(&self, at: TrackTime) -> MeshGradient {
         let rest = &self.0.rest;
+        if at == TrackTime::REST {
+            return rest.clone();
+        }
         let weights = (self.0.runs.iter())
             .map(|run| (run.weight.at(at), &run.ways))
             .filter(|(weight, _)| *weight != 0.0)
             .collect::<Vec<_>>();
-        if at == TrackTime::REST || weights.is_empty() {
+        if weights.is_empty() {
             return rest.clone();
         }
         let moved: Vec<Way> = (0..rest.points().len())

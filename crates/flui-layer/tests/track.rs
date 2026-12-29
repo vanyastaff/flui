@@ -1124,6 +1124,39 @@ mod mesh {
         play("many of each", &mixed, 1.1);
     }
 
+    /// Numbers a track may hold and a mesh may not: it shows some mesh, and none of NaN.
+    #[test]
+    fn a_mesh_moved_by_huge_numbers_is_a_mesh() {
+        let moved = mesh(Color::BLUE, Point::new(0.7, 0.5));
+        let still = MeshTrack::still(mesh(Color::RED, Point::new(0.2, 0.5)));
+        let huge = RepeatTrack::try_new(after(0), SECOND, 0.0, 1e308).expect("a finite way");
+        let sways = still.try_swaying(&moved, huge).expect("one grid");
+        let _ = sways.mesh_at(after(500));
+
+        let steep = |out| {
+            let curve = CubicBezier::try_new(0.3, out, 0.6, -out).expect("finite controls");
+            let fade = CubicBezierTrack::try_new(curve, after(0), SECOND, 1.0, 0.0);
+            still.try_sent(moved.clone(), after(0), fade.expect("a fade"))
+        };
+        assert_eq!(steep(1e308), Err(TrackError::Fade), "no value at its start");
+        let sent = steep(1e300).expect("one grid");
+        for at in [100, 500, 900] {
+            let _ = sent.mesh_at(after(at));
+            let short =
+                CubicBezierTrack::try_new(CubicBezier::LINEAR, after(at), SECOND / 20, 1.0, 0.0);
+            let turned = sent
+                .try_sent(still.rest().clone(), after(at), short.expect("a fade"))
+                .expect("one grid");
+            let _ = turned.mesh_at(after(at + 25));
+            assert_eq!(turned.mesh_at(after(at + 50)), *still.rest());
+        }
+        // One that is under way already would jump.
+        assert_eq!(
+            still.try_sent(moved, after(500), self::fade(after(0))),
+            Err(TrackError::Fade)
+        );
+    }
+
     #[test]
     fn a_run_between_other_grids_or_without_an_end_is_refused() {
         let still = MeshTrack::still(mesh(Color::RED, Point::new(0.5, 0.5)));

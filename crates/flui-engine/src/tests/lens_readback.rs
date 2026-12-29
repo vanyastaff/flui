@@ -457,28 +457,34 @@ fn the_rim_that_faces_the_light_is_lit() {
         .from_angle(-std::f64::consts::FRAC_PI_2)
         .strength(UnitAmount::ONE)
         .width(FilterLength::new(4.0));
-    let lens = GlassLens::new(20.0).depth(FilterLength::ZERO);
-    let lit = shown(renderer, [Layer::from(pane(Some(lens.light(light))))]);
-    let plain = shown(
-        renderer,
-        [Layer::from(pane(Some(lens.light(RimLight::NONE))))],
-    );
-    let gain = |x: u32, y: u32| {
-        let at = (y * PAGE.0 + x) as usize;
-        let sum = |pixel: [u8; 4]| pixel.map(i32::from).iter().sum::<i32>();
-        sum(lit[at]) - sum(plain[at])
-    };
-    let mean = |over: &dyn Fn(u32) -> i32| (0..20).map(over).sum::<i32>() / 20;
-    let top = mean(&|n| gain(70 + n, 17));
-    let bottom = mean(&|n| gain(70 + n, 98));
-    let left = mean(&|n| gain(21, 48 + n));
-    assert!(top > 150, "{top} at the top");
-    assert!(
-        bottom > 40 && bottom < top * 3 / 4,
-        "{bottom} at the bottom"
-    );
-    assert!(left.abs() <= 3, "{left} at the left");
-    assert_eq!(gain(80, 60), 0);
+    // As wide with no bevel, on square corners.
+    for lens in [
+        GlassLens::new(20.0),
+        GlassLens::new(0.0).bevel(FilterLength::ZERO),
+    ] {
+        let lens = lens.depth(FilterLength::ZERO);
+        let lit = shown(renderer, [Layer::from(pane(Some(lens.light(light))))]);
+        let plain = shown(
+            renderer,
+            [Layer::from(pane(Some(lens.light(RimLight::NONE))))],
+        );
+        let gain = |x: u32, y: u32| {
+            let at = (y * PAGE.0 + x) as usize;
+            let sum = |pixel: [u8; 4]| pixel.map(i32::from).iter().sum::<i32>();
+            sum(lit[at]) - sum(plain[at])
+        };
+        let mean = |over: &dyn Fn(u32) -> i32| (0..20).map(over).sum::<i32>() / 20;
+        let top = mean(&|n| gain(70 + n, 17));
+        let bottom = mean(&|n| gain(70 + n, 98));
+        let left = mean(&|n| gain(21, 48 + n));
+        assert!(top > 150, "{top} at the top");
+        assert!(
+            bottom > 40 && bottom < top * 3 / 4,
+            "{bottom} at the bottom"
+        );
+        assert!(left.abs() <= 3, "{left} at the left");
+        assert_eq!(gain(80, 60), 0);
+    }
 }
 
 /// A pane turned with its layer bends the page along its own sides.
