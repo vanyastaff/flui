@@ -11,7 +11,7 @@
 use std::num::NonZeroU64;
 use std::panic::Location;
 
-use super::{Divergences, FrameCapture, Seam};
+use super::{CapturedImage, CapturedRenderer, Divergences, FrameCapture, Seam};
 use crate::scenario::{Headless, StepCapture, Target, TestError, Tester};
 
 /// What a [`Tester::recompute`] that held compared.
@@ -70,6 +70,7 @@ where
     /// # Errors
     ///
     /// [`TestError::Stale`] with the seams the two captures part at,
+    /// [`TestError::NotDrawn`] when the window's renderer gave no image of either frame,
     /// [`TestError::NotRecomputed`] when the window would present no frame for the reassemble
     /// (it is hidden) or its UI runtime refused the request (its command inbox is full), and the
     /// errors of [`try_settle`](Self::try_settle), which answer a closed window.
@@ -88,7 +89,7 @@ where
     ) -> Result<Recomputation, Refused> {
         let (step, _running) = self.begin("recompute", caller);
         drop(self.try_settle()?);
-        let settled = self.frame().capture_of_step(step.number());
+        let settled = self.captured(&step, CapturedImage::Kept)?;
         // A window that would present nothing is refused before the reassemble is sent: one
         // applied unseen would make the frame the window presents once shown a frame computed
         // whole, which the next recomputation would take for the settled one.
@@ -102,7 +103,9 @@ where
             return Err(Refused::Other(self.not_recomputed(&step)));
         }
         drop(self.try_settle()?);
-        let recomputed = self.frame().capture_of_step(step.number());
+        // The engine is recomputed with the tree: the image is the scene drawn whole by a renderer
+        // that kept nothing (ADR-0406 §5).
+        let recomputed = self.captured(&step, CapturedImage::FromNothing)?;
         // The frame the reassemble computes is presented in the turn that applies it: a mode the
         // rebuilt tree asks of its window reaches the UI runtime at the next turn, after it.
         let frames = NonZeroU64::new(
@@ -157,6 +160,22 @@ where
             let _ = (path, capture);
             StepCapture::NoFiles
         }
+    }
+
+    /// The window's capture under `step`, refused where its renderer holds no image to compare.
+    fn captured(
+        &mut self,
+        step: &crate::scenario::Step,
+        image: CapturedImage,
+    ) -> Result<FrameCapture, Refused> {
+        let capture = self.frame().capture_of_step(step.number(), image);
+        if let CapturedRenderer::Refused(reason) = &capture.taken_on().renderer {
+            return Err(Refused::Other(TestError::NotDrawn {
+                reason: reason.clone(),
+                diagnosis: Box::new(self.diagnosis(step, Vec::new(), Vec::new())),
+            }));
+        }
+        Ok(capture)
     }
 
     fn not_recomputed(&mut self, step: &crate::scenario::Step) -> TestError {

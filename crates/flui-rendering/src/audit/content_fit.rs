@@ -213,7 +213,7 @@ impl PipelineOwner {
     }
 
     /// `id`, or the first render object below it in tree order, that contributes a semantics node.
-    fn first_element_under(
+    pub(crate) fn first_element_under(
         &self,
         id: RenderId,
         with_nodes: &SlotSet<RenderId>,

@@ -19,7 +19,7 @@
 //! factor pair, not of `Clear`: `Clear`, `Src`, `SrcIn`, `SrcOut`, `Modulate`,
 //! `DstIn` and `DstAtop` all fail it, while `DstOut`, the other erase-by-alpha
 //! mode — passes, because `(Zero, OneMinusSrcAlpha)` has exactly the absorbing
-//! shape. `crate::pipelines::variants::coverage_must_not_fold` is the classification
+//! shape. `crate::shaders::keys::coverage_must_not_fold` is the classification
 //! under test; the exhaustive cross-check that it agrees with
 //! `blend_state_for`'s own factor table lives beside it.
 //!

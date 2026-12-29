@@ -38,7 +38,7 @@ mod shared_target;
 mod silhouette;
 
 pub(crate) use external::{
-    ExternalImage, ExternalSource, PlacedQuads, ShownBackdrop, ShownContent, ShownQuads,
+    ExternalImage, ExternalSource, Onto, PlacedQuads, ShownBackdrop, ShownContent, ShownQuads,
 };
 pub(crate) use filter::{
     BlurTerminal, ChainStep, FilterFrame, FilterOp, GammaDirection, ImageFilterPass,

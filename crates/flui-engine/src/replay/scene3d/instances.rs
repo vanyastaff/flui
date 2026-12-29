@@ -5,12 +5,12 @@ use std::num::NonZeroU64;
 
 use bytemuck::bytes_of;
 use flui_foundation::geometry::Matrix4;
-use flui_painting::scene3d::{MeshInstance3d, Scene3d};
+use flui_painting::scene3d::{AlphaMode, MeshInstance3d, PbrMaterial, Scene3d};
 
 use crate::resources::{GpuResources, image_range::ImageRangeBinding, texture_pool::PooledTexture};
 
 use super::{
-    batches::{BatchKey, InstanceBatcher},
+    batches::{BatchKey, InstanceBatcher, SurfaceKind},
     frame_data::FrameData,
     materials::{MaterialViews, mesh_instance, resolve_materials},
     resources::FallbackTextures,
@@ -83,16 +83,15 @@ impl SceneInstances {
                 self.batcher.skip();
                 continue;
             }
-            let translucent = inst.material.is_translucent();
-            let distance = (!translucent && material.may_be_translucent())
-                .then(|| distance_from_camera(view, inst));
+            let kind = surface_kind(&inst.material, material.may_be_translucent());
+            let distance = (kind == SurfaceKind::Painted).then(|| distance_from_camera(view, inst));
             let material = (self.batcher).material(material.binding(fallbacks, sdr_range));
             self.batcher.push(
                 BatchKey {
                     mesh: inst.mesh.id(),
-                    translucent,
+                    kind,
                     material,
-                    double_sided: inst.material.double_sided && !translucent,
+                    double_sided: inst.material.double_sided && kind != SurfaceKind::Translucent,
                 },
                 distance,
             );
@@ -136,6 +135,17 @@ impl SceneInstances {
     pub(super) fn release(&mut self) {
         self.materials.clear();
         self.batcher.clear();
+    }
+}
+
+/// How an instance of `material` is drawn, whose base colour `is_textured`.
+fn surface_kind(material: &PbrMaterial, is_textured: bool) -> SurfaceKind {
+    match material.alpha_mode {
+        _ if material.is_translucent() => SurfaceKind::Translucent,
+        AlphaMode::Cutout { .. } => SurfaceKind::Cutout,
+        AlphaMode::Opaque => SurfaceKind::Solid,
+        _ if is_textured => SurfaceKind::Painted,
+        _ => SurfaceKind::Solid,
     }
 }
 

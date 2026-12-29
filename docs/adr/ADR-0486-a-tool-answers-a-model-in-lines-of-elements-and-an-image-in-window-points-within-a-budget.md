@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-23)
 - **Date:** 2026-12-23
+- **Revised:** 2026-12-29 (§1: `LayoutReading` of [ADR-0582](ADR-0582-an-elements-place-is-answered-as-a-distance-and-whose-doing-it-is.md) is written as lines too)
 - **Revised:** 2026-12-23 (§1: an element's line and `Row::text` take the run its handle is of, ADR-0502)
 - **Supersedes:** [ADR-0421](ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md)
   §10 only for the output schema and the structured content of an answer that holds elements, the
@@ -73,7 +74,8 @@ Chosen options: 3, 7 and 9.
 
 ### §1. Elements are lines, within a budget
 
-An answer of the types `Tree`, `Matches`, `ActOutcome` and `WaitOutcome` is one text block. An
+An answer of the types `Tree`, `Matches`, `ActOutcome`, `WaitOutcome` and `LayoutReading` (whose lines
+are ADR-0582 §4's) is one text block. An
 element is the line the outline gives it, `- button "Save" [ref=e12] [actions=invoke]`, in every
 answer alike, and the handle in it is what the next call takes: `e12@7f2m`, with the mark of
 its run (ADR-0502). What an action or a wait says
@@ -154,7 +156,7 @@ only where the person granted it (ADR-0421 §9).
 ### Confirmation
 
 - `every_answer_that_holds_elements_is_written_as_lines` goes over the method table: a method whose
-  output is one of the four types, or the `Trail` of
+  output is one of the five types, or the `Trail` of
   [ADR-0496](ADR-0496-an-act-answers-with-the-application-code-that-ran-for-it-and-a-mark-is-a-line-a-developer-adds.md),
   has no output schema and has a text, and every other has a schema.
 - `elements_are_read_as_lines` holds each form, `elements_are_read_within_a_budget` the bound, what

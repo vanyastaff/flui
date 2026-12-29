@@ -44,7 +44,7 @@
 | FD20 | Performance: samples, `PerfReport`, budgets, `perf.expect` | partly | protocol types in `crates/flui-protocol/src/perf.rs`; the runtime's part moved to testing-platform TP2; per-target budgets and the driver's `perf.expect` are missing |
 | FD21 | Accessibility audit | partly | `crates/flui-runtime/src/ui_runtime/agent_audit.rs`, `crates/flui-semantics/src/audit.rs`; the runtime's part moved to testing-platform TP2; `audit.alternatives` in the driver and the `a11y-audit` scenario are missing |
 | FD22 | Exploration | done | `crates/flui-driver/src/explore.rs`, `tests/explore.rs`: the search, what must hold, shortening, a failure written as a test; `flui drive explore` (`crates/flui-cli/src/commands/drive/explore.rs`); `app.explore` of a run (`crates/flui-cli/src/agent/explorer.rs`), so `app_explore` through MCP |
-| FD23 | Layout facts, assertions and lint | partly | WCAG text contrast, overflowing content and cut text in `crates/flui-rendering/src/audit.rs`, unreachable controls in `crates/flui-semantics/src/audit.rs`, all by `audit.screen`; layout facts, `layout.expect`, `audit.text_scale` and the benchmark are missing |
+| FD23 | Layout facts, assertions and lint | partly | WCAG text contrast, overflowing content and cut text in `crates/flui-rendering/src/audit.rs`, unreachable controls in `crates/flui-semantics/src/audit.rs`, all by `audit.screen`; where an element stands and by whose doing in `layout.explain` (ADR-0582, `crates/flui-rendering/src/standing.rs`); `layout.expect`, the rules for an uneven gap and a label off centre, and `audit.text_scale` are missing |
 | FD24 | Layout snapshot and annotated capture | not started | no `layout.snapshot` |
 | FD25 | Parity coverage and `cargo xtask parity` | not started | no `parity` gate or `--parity` report |
 | FD26 | Self-contained: baseline review, reports, devices, `--repeat`, `--offline` | not started | no `report.write` or `baseline.accept` |
@@ -247,15 +247,15 @@ graph LR
   paints) was built with docs/plans/specs/testing-platform/tasks.md TP2 (ADR-0400 §5); the rest of
   this task stays open here.
 - **Changes:**
-  - `flui-rendering::inspect` gains geometry facts: window-logical box after transforms, clip,
-    parent layout kind and alignment;
+  - built: `layout.explain` (ADR-0582) in place of `layout.facts`, which would have listed every box:
+    it answers the distance between two things and whose doing it is;
   - `RenderParagraph` exposes ink bounds, line boxes, baselines, resolved style, alignment,
     ellipsis and line overflow, and painted colour as data;
   - the background colour beneath text comes from the scene's paints, and a text whose background
     they do not determine is not checked (ADR-0400 §5);
   - `flui-rendering::audit` holds the geometry rules: off centre, near-miss alignment, uneven gap,
     content with no room, cut text, outside window or safe area, WCAG contrast;
-  - `layout.facts`, `layout.expect` (the CLI and MCP method; the Rust handle `expect(..)` is
+  - `layout.expect` (the CLI and MCP method; the Rust handle `expect(..)` is
     replaced by `Tester` reads, ADR-0400),
     per-app thresholds and waivers for `audit.screen`;
   - `audit.screen`, and `checked` and `not_checked` in `Report` with the verdict clause;

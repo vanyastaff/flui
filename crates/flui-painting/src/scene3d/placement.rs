@@ -366,7 +366,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        scene3d::{Camera3d, LayerSurface, MeshSurfaceId, PbrMaterial},
+        scene3d::{AlphaMode, Camera3d, LayerSurface, MeshSurfaceId, PbrMaterial},
         styling::Color,
     };
 
@@ -411,7 +411,7 @@ mod tests {
             (plain(), Matrix4::rotation_y(1.0), true),
             (plain(), away, false),
             (plain().double_sided(true), away, true),
-            (plain().alpha_blend(true), away, true),
+            (plain().alpha_mode(AlphaMode::Blend), away, true),
             // A mirror turns the winding, so the face that is drawn is the other one.
             (plain(), away * Matrix4::scaling(-1.0, 1.0, 1.0), true),
             (plain(), Matrix4::scaling(-1.0, 1.0, 1.0), false),
@@ -767,7 +767,7 @@ mod tests {
         };
         let plain = || PbrMaterial::from_color(Color::WHITE, 0.5);
         assert!(!hit(plain()));
-        assert!(hit(plain().alpha_blend(true)));
+        assert!(hit(plain().alpha_mode(AlphaMode::Blend)));
         assert!(hit(PbrMaterial::from_color(
             Color::rgba(255, 255, 255, 128),
             0.5

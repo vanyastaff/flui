@@ -161,8 +161,10 @@ whose program is refused is withheld at replay: its quad draws nothing.
 The textures of the contents one segment draws are held until it does, which are as many texels as the
 attachment has pixels at most, or those of one content (of shadows the tiles are counted, whose sheet may
 leave as many empty, or 131 072); the content past that begins another segment. So
-does one whose shape has no room in the segment's table of clips. A content that a mask cuts, or that is
-mixed by another mode than `SrcOver`, keeps a composite pass of its own, and nothing is joined past it, nor
+does one whose shape has no room in the segment's table of clips. A content under any mode the blender mixes
+(ADR-0527) is drawn so. One that a mask cuts, one under a mode that reads what is under it, and one whose
+coverage such a mode cannot take through the blender (a smooth clip, a shadow, `BlendSources::needs_portable`)
+keep a composite pass of their own, and nothing is joined past it, nor
 past the end of a rect of a partial frame. The segment that ends a layer or a filter's input takes the
 quads that end its items. Segments with nothing between them, as a group that fades without a target
 leaves behind, are joined alike.
@@ -183,11 +185,11 @@ gallery's page of colour filters is 3 passes, in place of 57.
 
 **Layers that share no pixel share a target.** `record::layer_share` runs once the frame is recorded:
 the content of a layer is added to that of an earlier one (`DrawSegment::append`), whose target then
-holds the regions of both, and each keeps its filter, its opacity and its clip in a quad of its own (`LayerQuad`).
+holds the regions of both, and each keeps its filter, its opacity, its mode and its clip in a quad of its own (`LayerQuad`).
 It joins the latest of the 32 items before it that is a layer near enough: the target over both holds
 no more pixels than the two and 131 072 more, the price of a pass. Nothing between the two may draw
 where the later one does or read the target. A layer is left alone that holds items besides one
-segment, has a filter its quad does not apply, is cut by a mask, is mixed by another mode, holds a program that masks it (one
+segment, has a filter its quad does not apply, is cut by a mask, is under a mode that reads a copy, holds a program that masks it (one
 that is refused clears its whole target, ADR-0467 §3), or draws past its bounds inside the
 attachment or the rect, where a target of its own cuts what a shared one would show in a neighbour.
 At most half as many layers of one target may be cut by a shape as a segment's table of clips holds; of
