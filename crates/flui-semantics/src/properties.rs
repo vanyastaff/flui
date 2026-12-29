@@ -1,5 +1,5 @@
-//! Value types a configuration publishes or orders by: heading levels, text
-//! direction and sort keys, and the join of two labels a merge makes.
+//! Value types a configuration publishes: heading levels and text
+//! direction, and the join of two labels a merge makes.
 
 use smol_str::SmolStr;
 
@@ -80,59 +80,3 @@ pub(crate) fn join_strings(this: &SmolStr, other: &SmolStr) -> SmolStr {
 /// Giving up keyboard focus remains available: a blocked node can always be
 /// left. Activation, scrolling, text editing and custom actions are blocked.
 pub(crate) const UNBLOCKED_USER_ACTIONS_MASK: u64 = SemanticsAction::Blur.value();
-
-// ============================================================================
-// SemanticsSortKey
-// ============================================================================
-
-/// Sort key for ordering siblings within a semantics boundary.
-///
-/// Keyed content precedes unkeyed content. Unnamed groups precede named groups;
-/// group names sort lexically, then finite orders numerically. Equal keys keep
-/// declarative order. Assembly refuses non-finite orders before publication.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SemanticsSortKey {
-    order: f64,
-    name: Option<SmolStr>,
-}
-
-impl SemanticsSortKey {
-    /// A key in the unnamed group, at `order`.
-    #[must_use]
-    pub fn new(order: f64) -> Self {
-        Self { order, name: None }
-    }
-
-    /// A key in the group `name`, at `order` within it.
-    #[must_use]
-    pub fn named(order: f64, name: impl AsRef<str>) -> Self {
-        Self {
-            order,
-            name: Some(SmolStr::new(name)),
-        }
-    }
-
-    /// The order within the key's group.
-    #[must_use]
-    pub fn order(&self) -> f64 {
-        self.order
-    }
-
-    /// The group the key orders within; `None` is the unnamed group.
-    #[must_use]
-    pub fn name(&self) -> Option<&str> {
-        self.name.as_deref()
-    }
-}
-
-impl PartialOrd for SemanticsSortKey {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        self.name.partial_cmp(&other.name).and_then(|order| {
-            if order.is_eq() {
-                self.order.partial_cmp(&other.order)
-            } else {
-                Some(order)
-            }
-        })
-    }
-}

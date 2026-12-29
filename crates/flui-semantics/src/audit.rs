@@ -14,6 +14,7 @@
 //!   window with nothing to scroll it in.
 //! - [`SemanticsOwner::audit_no_keyboard`]: an interactive element that takes no focus and has no
 //!   keys elsewhere.
+//! - [`SemanticsOwner::audit_focus_order`]: a step of Tab back to what is read earlier.
 //!
 //! An element is interactive when it advertises an action that operates it
 //! (`invoke`, `toggle`, `set_value`, `select`, `expand`, `collapse`); focus and
@@ -53,6 +54,10 @@
 //! not: the element that names the key stands around it. WCAG 2.1.1 asks for
 //! a way to operate by keys, not for a stop of Tab.
 //!
+//! A step of Tab goes back where the element it lands on is read before the one it leaves (ADR-0575).
+//! The step out to an element that holds the one it leaves is none, nor one inside a selectable
+//! document, whose texts are read by where they are laid out.
+//!
 //! Two kinds of target are not judged, from what the tree publishes:
 //!
 //! - an inline link: a `link` beside text in the same parent (the regions a
@@ -73,12 +78,13 @@
 
 use accesskit::{NodeId, TreeId};
 use accesskit_consumer::{FilterResult, NodeRef, TreeState};
-use flui_foundation::RenderId;
 use flui_foundation::geometry::{Rect, Size};
+use flui_foundation::{FocusNodeId, RenderId};
 use flui_protocol::{
     audit::AuditFinding, audit::AuditRule, tree::ElementId, tree::ElementRef, tree::Node,
     wire::ActionName, wire::Role,
 };
+use rustc_hash::FxHashMap;
 
 use crate::agent::{
     AgentFilter, Placement, Published, WireReadError, element_id, popup_page_of, shown_bounds,
@@ -376,6 +382,78 @@ impl SemanticsOwner {
         })
     }
 
+    /// Every step of `traversal`, the nodes Tab visits in its order, that goes back in the reading
+    /// order: the element it lands on is read before the one it leaves (module docs). A node no
+    /// element stands for is passed over.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::audit_unnamed`].
+    pub fn audit_focus_order(
+        &self,
+        placement: Placement,
+        traversal: &[FocusNodeId],
+    ) -> Result<Vec<AuditFinding>, WireReadError> {
+        let filter = AgentFilter::of(self);
+        self.audit(|state, _| {
+            let mut read = FxHashMap::default();
+            for (place, node) in agent_nodes(state, filter).enumerate() {
+                if let Some(focus) = element_id(&node).and_then(|id| self.focus_node_of(id)) {
+                    read.entry(focus).or_insert((place, node));
+                }
+            }
+            let stops: Vec<_> = traversal
+                .iter()
+                .filter_map(|focus| read.get(focus))
+                .collect();
+            stops
+                .windows(2)
+                .filter_map(|step| {
+                    let &[&(from_place, from), &(to_place, to)] = step else {
+                        return None;
+                    };
+                    // What holds the element it leaves is read before it and stands around it.
+                    let holds = above(from).any(|above| above.id() == to.id());
+                    if to_place > from_place || holds {
+                        return None;
+                    }
+                    // A selectable document reads its texts by where they are laid out, and Tab
+                    // visits what is in it as it is declared (ADR-0575).
+                    let around = above(from).find(|a| above(to).any(|b| a.id() == b.id()))?;
+                    if element_id(&around).is_some_and(|id| self.reads_as_laid_out(id)) {
+                        return None;
+                    }
+                    let id = element_id(&to)?;
+                    Some(AuditFinding::new(
+                        AuditRule::FocusOrder,
+                        ElementRef::new(placement.window, id),
+                        format!(
+                            "Tab comes to {} after {}, which is read later: put the widgets in the order \
+                             they are shown in, or give one a `Semantics::reading_rank`",
+                            described(&to, id),
+                            described(&from, element_id(&from)?),
+                        ),
+                    ))
+                })
+                .collect()
+        })
+    }
+
+    /// Whether the children of `element` are read by where they are laid out.
+    fn reads_as_laid_out(&self, element: ElementId) -> bool {
+        self.node_of(element)
+            .and_then(|id| self.tree().get(id))
+            .is_some_and(|node| node.config().makes_document_selections())
+    }
+
+    /// The node of the focus tree `element` stands for.
+    fn focus_node_of(&self, element: ElementId) -> Option<FocusNodeId> {
+        self.tree()
+            .get(self.node_of(element)?)?
+            .config()
+            .focus_node()
+    }
+
     /// `element` when an agent reads it, else the nearest element above it that one does: a node a
     /// clip hides and a plain container are in the published tree and in no agent's snapshot.
     /// `None` when the tree holds no such element.
@@ -528,3 +606,23 @@ fn px(value: f64) -> String {
     let rounded = (value * 100.0).round() / 100.0;
     format!("{rounded}")
 }
+
+/// The nodes that hold `node`, the nearest first.
+fn above(node: NodeRef<'_>) -> impl Iterator<Item = NodeRef<'_>> {
+    std::iter::successors(node.parent(), NodeRef::parent)
+}
+
+/// `node`, the element `id`, as a finding names it: its role, and its name where it has one.
+fn described(node: &NodeRef<'_>, id: ElementId) -> String {
+    let wire = wire_node(node, id, false);
+    match wire.name.as_deref().filter(|name| !name.is_empty()) {
+        Some(name) => {
+            let quoted: String = name.chars().take(QUOTED_CHARS).collect();
+            format!("the {} \"{quoted}\"", role_name(wire.role))
+        }
+        None => format!("a {}", role_name(wire.role)),
+    }
+}
+
+/// How many characters of a name a finding quotes.
+const QUOTED_CHARS: usize = 40;

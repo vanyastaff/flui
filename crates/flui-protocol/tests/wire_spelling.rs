@@ -728,7 +728,7 @@ fn captures_perf_and_audits_report_what_they_measured() {
     let audit: AuditReport = round_trips(json!({
         "verdict": "cannot_verify",
         "checked": ["unnamed", "target_size"],
-        "not_checked": [{"rule": "focus_order", "reason": "no keyboard on this target"}],
+        "not_checked": [{"rule": "no_alternative", "reason": "this agent does not run it"}],
     }));
     assert_eq!(audit.verdict, Verdict::CannotVerify);
 }

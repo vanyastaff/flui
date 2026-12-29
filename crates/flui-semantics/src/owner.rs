@@ -1266,8 +1266,8 @@ impl SemanticsOwner {
     }
 
     /// The texts of the document that holds the text `anchor` names, as their
-    /// anchors in the order the last publication reads them, sort keys and
-    /// all: what an adapter's range over the document covers. `None` when no
+    /// anchors in the order the last publication reads them, by where they are laid
+    /// out: what an adapter's range over the document covers. `None` when no
     /// published text declares `anchor`, or no document holds it.
     #[must_use]
     pub fn document_texts(

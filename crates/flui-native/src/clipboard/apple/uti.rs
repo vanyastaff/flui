@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(apple_host, test))]
 use std::borrow::Cow;
 
 use flui_platform::{ClipboardFormat, transfer::data::Mime};
@@ -46,7 +46,7 @@ pub(crate) fn uti_for_mime(mime: &Mime) -> &str {
 /// The identifier under which a drag offers a media type the table does not know. An item of a drag
 /// takes identifiers alone, whose alphabet is letters, digits, dots and hyphens, so every other byte,
 /// and a capital, is a hyphen and its two hexadecimal digits.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(apple_host, test))]
 const MEDIA_TYPE_PREFIX: &str = "dev.flui.media-type.";
 
 /// The identifier an item of a drag offers `media_type` under, which [`media_type_of`] reads back.
@@ -71,7 +71,7 @@ pub(crate) fn item_type_of(media_type: &str) -> Cow<'static, str> {
 }
 
 /// The media type [`item_type_of`] wrote as `name`; `None` for any other name.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(apple_host, test))]
 fn media_type_in(name: &str) -> Option<String> {
     let mut bytes = name.strip_prefix(MEDIA_TYPE_PREFIX)?.bytes();
     let mut media_type = Vec::new();
@@ -89,7 +89,7 @@ fn media_type_in(name: &str) -> Option<String> {
 /// The media type the pasteboard type `name` carries: that of an identifier the table knows,
 /// one a drag of FLUI wrote ([`item_type_of`]), or
 /// `name` itself, which is one where an application wrote its own ([`uti_for_mime`]).
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(apple_host, test))]
 #[must_use]
 pub(crate) fn media_type_of(name: &str) -> Cow<'_, str> {
     if let Some((media_type, _)) = NAMED.iter().find(|(_, uti)| *uti == name) {

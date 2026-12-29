@@ -10,6 +10,7 @@ use std::rc::Rc;
 use flui_foundation::CreationSite;
 use flui_foundation::geometry::{Axis, Offset};
 use flui_foundation::{ChangeNotifier, TextDirection};
+use flui_interaction::focus::FocusNode;
 use flui_interaction::pointer::{InteractionDispatchError, LocalPayloadTarget};
 use flui_objects::{GatedCustomAction, RenderSemanticsAnnotations, SemanticsActionRoute};
 use flui_rendering::protocol::BoxProtocol;
@@ -65,6 +66,7 @@ pub struct Semantics {
     event_actions: EventActions,
     refresh: Vec<ChangeNotifier>,
     options: SemanticsOptions,
+    reading_rank: i32,
     scroll: Option<(
         flui_rendering::view::ScrollPosition,
         flui_foundation::geometry::AxisDirection,
@@ -83,6 +85,7 @@ impl std::fmt::Debug for Semantics {
             .field("event_actions", &self.event_actions)
             .field("refresh_sources", &self.refresh.len())
             .field("options", &self.options)
+            .field("reading_rank", &self.reading_rank)
             .field("child", &self.child)
             .finish_non_exhaustive()
     }
@@ -110,6 +113,7 @@ impl Semantics {
             event_actions: EventActions::default(),
             refresh: Vec::new(),
             options: SemanticsOptions::default(),
+            reading_rank: 0,
             scroll: None,
             scroll_items: None,
             child: Child::empty(),
@@ -167,6 +171,19 @@ impl Semantics {
     #[must_use]
     pub fn block_previous_siblings(mut self, blocking: bool) -> Self {
         self.configuration.set_blocks_previous_siblings(blocking);
+        self
+    }
+
+    /// Where this subtree is read among its siblings, the children of the same parent: a lower
+    /// rank first, equal ranks as they are declared. The rank of what is not ranked is 0.
+    ///
+    /// For content whose place among its siblings is its place in the paint order, such as a bar
+    /// declared last to be drawn over the page and read first. A screen reader and Tab follow it
+    /// alike (ADR-0575). Put it on the child itself: it says nothing about siblings of what
+    /// is inside it or around it. With nothing else set the subtree keeps the nodes it has.
+    #[must_use]
+    pub fn reading_rank(mut self, rank: i32) -> Self {
+        self.reading_rank = rank;
         self
     }
 
@@ -374,6 +391,13 @@ impl Semantics {
     #[must_use]
     pub fn focusable(mut self, focusable: bool) -> Self {
         self.configuration.set_focusable(focusable);
+        self
+    }
+
+    /// Name `node` of the focus tree as the one this node stands for.
+    #[must_use]
+    pub(crate) fn stands_for(mut self, node: &FocusNode) -> Self {
+        self.configuration.set_focus_node(node.id());
         self
     }
 
@@ -1407,6 +1431,7 @@ impl ConfiguredView for Semantics {
             .with_explicit_child_nodes(has(SemanticsOptions::EXPLICIT_CHILD_NODES))
             .with_exclude_semantics(has(SemanticsOptions::EXCLUDE_DESCENDANTS))
             .with_block_user_actions(has(SemanticsOptions::BLOCK_USER_ACTIONS))
+            .with_reading_rank(self.reading_rank)
             .with_scroll_source(self.scroll.clone())
             .with_scroll_items(self.scroll_items.clone())
             .with_custom_actions(

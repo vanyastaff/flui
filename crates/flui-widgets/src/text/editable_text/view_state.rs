@@ -38,10 +38,10 @@ impl ViewState<EditableText> for EditableTextState {
         // synchronously, and no listener may miss that edge.
         let parent = crate::__private::enclosing_focus_parent(ctx);
         self.parent = Some(Rc::clone(&parent));
-        let (rect_provider, rect_provider_registration) =
-            crate::__private::install_rect_provider(&self.focus_node, &self.anchor, ctx);
-        self.rect_provider = Some(rect_provider);
-        self.rect_provider_registration = Some(rect_provider_registration);
+        let (position, position_registration) =
+            crate::__private::install_position(&self.focus_node, &self.anchor, ctx);
+        self.position = Some(position);
+        self.position_registration = Some(position_registration);
 
         // 1b. The field's text store (ADR-0090), built before the key
         //     handler so a key edit can run the grants queued ahead of it.
@@ -448,10 +448,10 @@ impl ViewState<EditableText> for EditableTextState {
             replacement.set_can_request_focus(new_view.enabled);
             let replacement_key_handler_registration =
                 replacement.register_on_key_event(self.key_handler(&replacement));
-            let replacement_rect_provider_registration = self
-                .rect_provider
+            let replacement_position_registration = self
+                .position
                 .as_ref()
-                .map(|provider| replacement.register_rect_provider(Rc::clone(provider)));
+                .map(|provider| replacement.register_position(Rc::clone(provider)));
             let replacement_action_chain_registration = self
                 .focus_record
                 .as_ref()
@@ -511,12 +511,12 @@ impl ViewState<EditableText> for EditableTextState {
                 });
 
                 self.key_handler_registration.take();
-                self.rect_provider_registration.take();
+                self.position_registration.take();
                 self.action_chain_registration.take();
                 self.focus_node = replacement;
                 self.eligibility_listening = Some(self.eligibility_listener(&self.focus_node));
                 self.key_handler_registration = Some(replacement_key_handler_registration);
-                self.rect_provider_registration = replacement_rect_provider_registration;
+                self.position_registration = replacement_position_registration;
                 self.action_chain_registration = replacement_action_chain_registration;
                 let observed = std::mem::replace(
                     &mut *self.observed_focus_node.borrow_mut(),
@@ -802,11 +802,11 @@ impl ViewState<EditableText> for EditableTextState {
             .as_ref()
             .is_some_and(|attachment| attachment.is_attached());
         if owns_attachment {
-            self.rect_provider_registration.take();
+            self.position_registration.take();
             self.key_handler_registration.take();
             self.action_chain_registration.take();
         } else {
-            if let Some(registration) = self.rect_provider_registration.take() {
+            if let Some(registration) = self.position_registration.take() {
                 registration.relinquish();
             }
             if let Some(registration) = self.key_handler_registration.take() {

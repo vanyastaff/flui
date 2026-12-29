@@ -181,6 +181,7 @@ pub use flui_platform::input::pointer::{
     ScrollPrecision, ScrollUnit,
 };
 
+pub use flui_foundation::ReadingPlace;
 pub use flui_interaction::events::KeyEvent;
 pub use flui_interaction::events::keyboard::{
     Code, Key, KeyPress, KeyState, Location, Modifiers, NamedKey,
@@ -188,9 +189,9 @@ pub use flui_interaction::events::keyboard::{
 pub use flui_interaction::focus::{
     EntryTarget, FocusAttachment, FocusCause, FocusChangeCallback, FocusDetachOutcome,
     FocusDirection, FocusManager, FocusNode, FocusNodeChangeCallback, FocusNodeRegistration,
-    FocusRequestOutcome, FocusScopeNode, FocusTraversalOverrides, FocusTraversalPolicy,
-    FocusTreeError, GlobalKeyRegistration, GlobalKeyRegistrationError, KeyCancelHandler,
-    KeyEventHandler, KeyEventResult, ReadingOrderPolicy, RectProvider, ResolvedStep,
+    FocusPosition, FocusRequestOutcome, FocusScopeNode, FocusTraversalOverrides,
+    FocusTraversalPolicy, FocusTreeError, GlobalKeyRegistration, GlobalKeyRegistrationError,
+    KeyCancelHandler, KeyEventHandler, KeyEventResult, ReadingOrderPolicy, RectOnly, ResolvedStep,
     TraversalDirection, TraversalEdgeBehavior, TraversalEntry,
 };
 pub use flui_interaction::ids::FocusNodeId;
