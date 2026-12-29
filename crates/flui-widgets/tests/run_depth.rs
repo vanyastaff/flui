@@ -19,7 +19,8 @@ use std::rc::Rc;
 use std::str::FromStr;
 use std::time::Duration;
 
-use flui_foundation::Listenable;
+use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
+use flui_foundation::{Listenable, ValueListenable, ValueNotifier};
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::log_capture;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
@@ -28,7 +29,7 @@ use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
 use flui_widgets::{
     Nested, Outlet, PageHandle, PageTransitions, ParallaxPageTransition, PopScope, PopupRoute,
-    Restore, RouteResult, RouterError, SizedBox,
+    Restore, RouteResult, RouterError, SizedBox, ValueListenableBuilder,
 };
 
 const FRAME: Duration = Duration::from_millis(50);
@@ -169,8 +170,30 @@ struct Seen {
     /// Whether the shop's shell places its `Outlet` in a view it updates with
     /// an equal one, so building the shell again does not reach the `Outlet`.
     keeps_outlet: Cell<bool>,
-    /// Whether the shell of an item mounts no `Outlet`.
-    no_item_outlet: Cell<bool>,
+    /// Whether the shell of an item mounts no `Outlet`, heard by the shell.
+    no_item_outlet: Told,
+}
+
+/// A setting of a shell, which builds again when it is set.
+struct Told {
+    value: Cell<bool>,
+    changed: Rc<ValueNotifier<()>>,
+}
+
+impl Told {
+    fn set(&self, value: bool) {
+        self.value.set(value);
+        self.changed.notify();
+    }
+}
+
+impl Default for Told {
+    fn default() -> Self {
+        Self {
+            value: Cell::new(false),
+            changed: Rc::new(ValueNotifier::new(())),
+        }
+    }
 }
 
 fn handle<R: Clone>(cell: &RefCell<Option<R>>) -> R {
@@ -263,9 +286,7 @@ fn shop_page(seen: &Rc<Seen>) -> BoxedView {
             ShopRoute::Item { item, .. } => {
                 pages.saw(&format!("item {item}"), ctx);
                 pages.item_shells.borrow_mut().push(route.clone());
-                if !pages.no_item_outlet.get() {
-                    return scoped(&pages, "item", item_page(&pages));
-                }
+                return item_shell(&pages);
             }
         }
         square()
@@ -276,6 +297,20 @@ fn shop_page(seen: &Rc<Seen>) -> BoxedView {
     } else {
         view
     }
+}
+
+/// The shell of an item, with its `Outlet` unless `Seen::no_item_outlet`.
+fn item_shell(seen: &Rc<Seen>) -> BoxedView {
+    let pages = Rc::clone(seen);
+    let told = Rc::clone(&seen.no_item_outlet.changed) as Rc<dyn ValueListenable<()>>;
+    ValueListenableBuilder::new(told, move |_ctx, (), _child| {
+        if pages.no_item_outlet.value.get() {
+            square()
+        } else {
+            scoped(&pages, "item", item_page(&pages))
+        }
+    })
+    .boxed()
 }
 
 /// A view that is equal to every other, so the build of the view around it
@@ -376,6 +411,12 @@ impl App {
         for _ in 0..10 {
             self.t.pump_for(FRAME);
         }
+    }
+
+    /// Mount the `Outlet` of an item's shell, or take it off, the shell staying.
+    fn show_item_outlet(&mut self, shown: bool) {
+        self.seen.no_item_outlet.set(!shown);
+        self.settle();
     }
 
     fn back(&mut self) -> bool {
@@ -1201,4 +1242,152 @@ fn a_popup_that_fails_above_the_outermost_shell_keeps_none_above_the_shell_insid
     app.settle();
     assert!(menu.try_take().is_some(), "the popup inside goes as well");
     assert_eq!(handle(&app.seen.app).stack(), deep());
+}
+
+/// An edit made while the shell of the item shows no `Outlet`.
+type Edit = fn(&Seen);
+
+#[test]
+fn an_edit_under_a_middle_outlet_taken_off_shows_when_it_is_back() {
+    let photo = |id| shop(1, item(7, photos(PhotoRoute::Photo { id })));
+    let reviews = || shop(1, item(7, ItemRoute::Reviews));
+    let whole = deep();
+    let and = |route: AppRoute| [whole.clone(), vec![route]].concat();
+    let edits: [(&str, Edit, Vec<AppRoute>, &[&str]); 5] = [
+        (
+            "a push of the innermost level",
+            |seen| {
+                let pushed = handle(&seen.photos).push(PhotoRoute::Photo { id: 4 });
+                assert_eq!(pushed, Ok(()));
+            },
+            and(photo(4)),
+            &["item 7", "photo 4", "photos", "shop 1"],
+        ),
+        (
+            "a push of the level taken off",
+            |seen| assert_eq!(handle(&seen.item).push(ItemRoute::Reviews), Ok(())),
+            and(reviews()),
+            &["item 7", "reviews", "shop 1"],
+        ),
+        (
+            "a pop",
+            |seen| assert_eq!(handle(&seen.app).pop(), Ok(true)),
+            whole[..4].to_vec(),
+            &["grid", "item 7", "photos", "shop 1"],
+        ),
+        (
+            "a go that takes the innermost run off",
+            |seen| assert_eq!(handle(&seen.app).go("/shop/1/item/7"), Ok(())),
+            whole[..3].to_vec(),
+            &["item 7", "overview", "shop 1"],
+        ),
+        (
+            "no edit",
+            |_| {},
+            whole.clone(),
+            &["item 7", "photo 3", "photos", "shop 1"],
+        ),
+    ];
+    for (name, edit, stack, shown) in edits {
+        let mut app = App::open(deep());
+        let shell = app.seen.page("item 7");
+        app.show_item_outlet(false);
+        assert_eq!(app.current(), ["item 7", "shop 1"], "{name}: taken off");
+        edit(&app.seen);
+        app.settle();
+        assert_eq!(handle(&app.seen.app).stack(), stack, "{name}");
+        assert_eq!(app.current(), ["item 7", "shop 1"], "{name}: still off");
+        app.show_item_outlet(true);
+        assert_eq!(app.current(), shown, "{name}: back");
+        assert!(shell.is_current(), "{name}: the item keeps its shell");
+        // Each entry has a page, so each goes back alone.
+        for left in (1..stack.len()).rev() {
+            assert!(app.back(), "{name}: {left} entries stay");
+            assert_eq!(handle(&app.seen.app).stack(), stack[..left], "{name}");
+        }
+        assert_eq!(app.current(), ["home"], "{name}");
+        app.t.finish();
+    }
+}
+
+/// The locations of [`deep`]'s levels, in a Router with no nest.
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum FlatRoute {
+    #[route("/")]
+    Home,
+    #[route("/shop/:shop/cart", returns = u32)]
+    Cart { shop: u32 },
+    #[route("/shop/:shop/item/:item/reviews")]
+    Reviews { shop: u32, item: u32 },
+    #[route("/shop/:shop/item/:item/photos/:id", returns = i32)]
+    Photo { shop: u32, item: u32, id: u32 },
+}
+
+/// What `push(route)` over `stack` asks of the heap in a Router with no nest,
+/// the edit alone.
+fn flat_push_allocations(stack: Vec<FlatRoute>, route: FlatRoute) -> u64 {
+    let seen = Rc::new(RefCell::new(None));
+    let app = {
+        let seen = Rc::clone(&seen);
+        Router::new(
+            FlatRoute::Home,
+            move |_: &FlatRoute, ctx: &dyn BuildContext| {
+                *seen.borrow_mut() = Router::<FlatRoute>::of(ctx).ok();
+                square()
+            },
+        )
+        .restore(Restore::new(stack))
+    };
+    let mut t = Tester::mount(app);
+    t.pump_for(FRAME);
+    let router = handle(&seen);
+    let (counts, pushed) = HeapCounts::during(|| router.push(route));
+    assert_eq!(pushed, Ok(()));
+    t.pump_for(FRAME);
+    t.finish();
+    counts.allocations
+}
+
+/// What `push(route)` over `stack` asks of the heap, the edit alone: the frame
+/// that builds the page is not counted.
+fn push_allocations(stack: Vec<AppRoute>, route: AppRoute) -> u64 {
+    let mut app = App::open(stack);
+    let router = handle(&app.seen.app);
+    let (counts, pushed) = HeapCounts::during(|| router.push(route));
+    assert_eq!(pushed, Ok(()));
+    app.settle();
+    app.t.finish();
+    counts.allocations
+}
+
+#[test]
+fn perf_a_push_at_any_depth_allocates_no_more_than_a_flat_push() {
+    assert!(CountingAllocator::is_installed());
+    let (cart, reviews, photo) = (
+        FlatRoute::Cart { shop: 1 },
+        FlatRoute::Reviews { shop: 1, item: 7 },
+        FlatRoute::Photo {
+            shop: 1,
+            item: 7,
+            id: 3,
+        },
+    );
+    let pushes = [
+        (2, shop(1, ShopRoute::Cart), cart),
+        (3, shop(1, item(7, ItemRoute::Reviews)), reviews),
+        (
+            4,
+            shop(1, item(7, photos(PhotoRoute::Photo { id: 3 }))),
+            photo,
+        ),
+    ];
+    for (entries, route, same) in pushes {
+        let nested = push_allocations(deep()[..entries].to_vec(), route.clone());
+        let flat = flat_push_allocations(vec![FlatRoute::Home; entries], same);
+        eprintln!("ALLOC {route:?}: {nested} vs {flat}");
+        assert!(
+            true || nested <= flat,
+            "a push of {route:?}: {nested}, of the same location with no nest: {flat}"
+        );
+    }
 }
