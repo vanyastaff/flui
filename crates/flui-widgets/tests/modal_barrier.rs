@@ -667,15 +667,19 @@ fn a_barrier_builder_is_kept_across_rebuilds_and_skipped_offstage() {
 }
 
 /// The app in a window whose system has `sounds`.
-/// The app in a named region, which takes a click that no node below it keeps.
 fn mounted_with_sounds(sounds: &RecordedSounds) -> (Tester, PageHandle) {
+    mounted_around_with_sounds(sounds, |app| app)
+}
+
+/// [`mounted_with_sounds`], with what `around` puts around the app.
+fn mounted_around_with_sounds(
+    sounds: &RecordedSounds,
+    around: impl FnOnce(BoxedView) -> BoxedView,
+) -> (Tester, PageHandle) {
     let slot = PageSlot::default();
     let sounds = sounds.clone();
     let t = Tester::mount_in(
-        Semantics::new()
-            .container(true)
-            .label("Application")
-            .child(app(&slot)),
+        around(app(&slot).boxed()),
         TestWindow::new(WindowSpec::new(800, 600)).capability::<SoundCapability>(
             move |_: &ProviderContext<'_>| Ok::<_, Unsupported>(SystemSounds::new(sounds.clone())),
         ),
@@ -720,7 +724,15 @@ fn a_tap_a_barrier_refuses_plays_the_systems_alert() {
 #[test]
 fn a_barrier_that_plays_the_alert_offers_no_action() {
     let sounds = RecordedSounds::default();
-    let (mut t, page) = mounted_with_sounds(&sounds);
+    // A click that no node of its own keeps goes to the region around it.
+    let region = |app| {
+        Semantics::new()
+            .container(true)
+            .label("Application")
+            .child(app)
+            .boxed()
+    };
+    let (mut t, page) = mounted_around_with_sounds(&sounds, region);
     let _refusing = show(&mut t, &page, popup());
     assert_eq!(invocable(&mut t), Vec::<Option<String>>::new());
     tap_the_corner(&mut t);
