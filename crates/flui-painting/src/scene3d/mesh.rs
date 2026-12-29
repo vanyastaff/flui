@@ -5,7 +5,7 @@ use std::{num::NonZeroU64, sync::Arc};
 
 use flui_foundation::AtomicIdMint;
 
-use super::bvh::{MeshBvh, MeshHit, Ray3d};
+use super::bvh::{MeshBvh, MeshHit, Ray3d, Sides};
 
 static MESH_3D_MINT: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
 
@@ -211,21 +211,15 @@ impl Mesh3d {
             .intersect(&self.vertices, &self.indices, local_ray, cull_backfaces)
     }
 
-    /// [`Self::raycast`] past every point whose UV `is_there` refuses, for a mesh whose triangles wind
-    /// by `winding_sign`.
+    /// [`Self::raycast`] of one of `sides`, past every point whose UV `is_there` refuses.
     pub(super) fn raycast_where(
         &self,
         local_ray: Ray3d,
-        (cull_backfaces, winding_sign): (bool, f64),
+        sides: Sides,
         is_there: impl Fn([f32; 2]) -> bool,
     ) -> Option<MeshHit> {
-        self.bvh.intersect_where(
-            &self.vertices,
-            &self.indices,
-            local_ray,
-            (cull_backfaces, winding_sign),
-            is_there,
-        )
+        self.bvh
+            .intersect_where(&self.vertices, &self.indices, local_ray, sides, is_there)
     }
 
     /// Creates a centered `XY`-plane quad facing `+Z` (`[-w/2..w/2, -h/2..h/2, 0]`).

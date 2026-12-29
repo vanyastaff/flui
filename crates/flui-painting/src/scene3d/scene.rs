@@ -23,7 +23,7 @@ use crate::{
 
 use super::{
     alpha::AlphaMode,
-    bvh::{CardHit, SceneHit, moller_trumbore},
+    bvh::{CardHit, SceneHit, Sides, moller_trumbore},
     camera::{Camera3d, Projection3d},
     environment_map::EnvironmentMap,
     light::PunctualLight3d,
@@ -806,13 +806,14 @@ impl MeshInstance3d {
         let local_origin = inv_model.transform_point3(world_ray.origin);
         let local_tip = inv_model.transform_point3(world_ray.at(1.0));
         let local_ray = super::bvh::Ray3d::from_segment(local_origin, local_tip)?;
-        let cull_backfaces = self.material.culls_backs();
-        let winding_sign = if det >= 0.0 { 1.0 } else { -1.0 };
-        let local_hit =
-            self.mesh
-                .raycast_where(local_ray, (cull_backfaces, winding_sign), |uv| {
-                    self.material.is_there(uv)
-                })?;
+        let (winding_sign, sides) = match (det >= 0.0, self.material.culls_backs()) {
+            (true, true) => (1.0, Sides::Front),
+            (false, true) => (-1.0, Sides::MirroredFront),
+            (true, false) => (1.0, Sides::Both),
+            (false, false) => (-1.0, Sides::Both),
+        };
+        let is_there = |uv| self.material.is_there(uv);
+        let local_hit = self.mesh.raycast_where(local_ray, sides, is_there)?;
         let world_point = self
             .transform
             .transform_point3(local_ray.at(local_hit.distance));
@@ -1359,10 +1360,10 @@ impl CardScene3d {
 
         for (idx, card) in self.cards.iter().enumerate() {
             let corners = card.world_corners();
-            let cull = !card.double_sided;
-            let tri_a = moller_trumbore(ray, corners[0], corners[3], corners[2], cull)
+            let sides = Sides::unmirrored(!card.double_sided);
+            let tri_a = moller_trumbore(ray, corners[0], corners[3], corners[2], sides)
                 .map(|(t, bu, bv)| (t, f64::from(bv), f64::from(bu + bv)));
-            let tri_b = moller_trumbore(ray, corners[0], corners[2], corners[1], cull)
+            let tri_b = moller_trumbore(ray, corners[0], corners[2], corners[1], sides)
                 .map(|(t, bu, bv)| (t, f64::from(bu + bv), f64::from(bu)));
             let hit = match (tri_a, tri_b) {
                 (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
