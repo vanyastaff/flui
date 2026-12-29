@@ -23,7 +23,7 @@ mod protocol;
 mod sliver_protocol;
 
 pub use box_protocol::{BoxProtocol, ErasedBoxLayoutContext};
-pub(crate) use box_protocol::{DriverBoxLayoutContext, ErasedChildState};
+pub(crate) use box_protocol::{ChildStanding, DriverBoxLayoutContext, ErasedChildState};
 #[doc(hidden)]
 pub use child_rects::ChildRects;
 pub use erased_layout::ErasedLayoutContext;

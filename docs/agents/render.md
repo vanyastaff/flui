@@ -15,6 +15,7 @@ that needs a decision no accepted ADR makes does not land ahead of that ADR.
 | Need | Use | Not |
 |------|-----|-----|
 | A render object that lays its one child out in its own constraints, at its origin, and its view | a `#[derive(RenderConfig)]` struct whose `Render::Children` is `Through`, and a `ConfiguredView` (ADR-0521; `RenderOpacity` and `Opacity`) | a `RenderBox` or a `RenderSliver` with setters that answer an impact, or a twin for the other protocol; [the wrappers left](../gaps.md#accepted-adr-sections-not-built-yet) move by ADR-0521 §8 |
+| A box that gives its one child another room or place | the same with `Children = One<BoxProtocol>` and one `BoxLayout` body, which answers every question about its size too (`RenderPadding`, `RenderAlign`) | a `RenderBox` with a layout, a dry layout, a dry baseline and four intrinsics; [the boxes left](../gaps.md#accepted-adr-sections-not-built-yet) move by ADR-0521 §8 |
 
 ## Rules a reader holds
 

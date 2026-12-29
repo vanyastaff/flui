@@ -140,9 +140,9 @@ fn mount_loose(bar: impl IntoView, width: u32, max_height: u32) -> Tester {
 fn mounted_height(t: &mut Tester, constraints: BoxConstraints) -> f64 {
     let boxes: Vec<f64> = t
         .frame()
-        .read_all::<RenderConstrainedBox, BoxConstraints>(
-            RenderConstrainedBox::additional_constraints,
-        )
+        .read_all::<Mounted<RenderConstrainedBox>, BoxConstraints>(|node| {
+            node.configuration().additional_constraints()
+        })
         .into_iter()
         .filter(|(_, held)| *held == constraints)
         .map(|(laid_out, _)| laid_out.size.expect("a laid-out box").height)

@@ -9,6 +9,7 @@
 
 use flui_material::{Card, Dialog, FloatingActionButton, InkWell, Theme, ThemeData};
 use flui_objects::RenderConstrainedBox;
+use flui_rendering::layout::Mounted;
 use flui_sdk::geometry::Size;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::Color;
@@ -95,7 +96,7 @@ pub fn optional_child_is_a_builder_and_may_be_absent() {
         }
         let size = empty
             .frame()
-            .render_all::<RenderConstrainedBox>()
+            .render_all::<Mounted<RenderConstrainedBox>>()
             .first()
             .and_then(|fixture| fixture.size)
             .expect("the fixture's constrained box is laid out");

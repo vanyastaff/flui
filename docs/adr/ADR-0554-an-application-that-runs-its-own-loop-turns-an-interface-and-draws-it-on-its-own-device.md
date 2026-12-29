@@ -129,11 +129,12 @@ an embedded interface does not have: its display is the application's loop.
 `EmbeddedUi` is `!Send`: it stays on the thread that made it, as every `UiRuntime` does. `turn` takes
 `&mut self` and `input` too, so a callback of the interface cannot call back into either.
 
-`flui-embed` implements `PlatformWindow` for an interface with no window: its state is what the
-application said (size, scale, visible, focused), and window commands and popups are refused at
-admission, so a menu stays inside the interface. What the interface asks of its surroundings goes
-through the seams every host has: the cursor and the text-input target are read from `EmbeddedUi`
-after a turn, and the rest are capabilities the application registers
+`flui-embed` implements `PlatformWindow` for an interface with no window of its own: its state is what
+the application said (size, scale, visible, focused). The application's window is not the interface's to
+change, so `ctx.window()` answers `None` as in any tree without a window, and a menu stays inside the
+interface. What the interface asks of its surroundings goes through the seams every host has: the
+cursor and the text-input target are read from `EmbeddedUi` after a turn, and the rest are capabilities
+the application registers
 ([ADR-0152](ADR-0152-capability-seam-revised.md)); one it does not register answers the typed
 `Unsupported` it answers on any host.
 
@@ -147,8 +148,12 @@ a given start (`starting_at`), since today it starts at the instant it is made.
 - A `now` before the last one is taken as the last one. The clock never runs back and never panics
   for it.
 - Input carries an `EventTime`, the offset from the first `now`; `ui.event_time(instant)` makes one.
-  An event later than the clock is delivered as of the next turn's `now`.
-- Time stands still between turns.
+  A key is delivered when it is handed over, since the application asks at once whether it was used; a
+  pointer too, unless a frame is not on the screen yet: then the turn that hears of its end delivers it
+  (ADR-0305 §4).
+  One later than the last turn brings the clock to its own time first, so an application that collects
+  its input between two turns has a long press at its time all the same.
+- Between turns the clock moves only with the events.
 
 ### 4. A frame is a value that settles itself
 
@@ -235,7 +240,7 @@ handlers itself gives them to the watch, which cannot then be forgotten:
 
 ```rust
 let watch = DeviceWatch::install(&device, my_error, my_loss);
-let host_device = HostDevice { instance, adapter, device, queue, watch };
+let host_device = HostDevice::new(instance, adapter, device, queue, watch);
 ```
 
 `my_error` hears every error that is not the engine's, `my_loss` every loss. Where another part of the
@@ -250,10 +255,11 @@ watch.lost();
 ```
 
 `takes` answers whether the error is the engine's: raised by a call the engine makes, inside a frame, a
-constructor or `replace_device`, or on a thread it started (pipeline warm-up, the encode worker). Today's
-record (`FrameErrors`) knows one open frame on one thread of a device. It becomes a mark each such thread
-carries, so a frame's faults are found and classified on a borrowed device as ADR-0460 states, with no
-error scope. Two cases are the documentation's to state:
+constructor or `replace_device`, or on a thread it started (pipeline warm-up, the encode worker). Each
+such thread carries a mark, which names the device's watch and the record (`FrameErrors`) of the painter
+that is calling, so a frame's faults are found and classified on a borrowed device as ADR-0460 states,
+with no error scope, and two painters that draw from two threads read neither the other's. Two cases are
+the documentation's to state:
 
 - wgpu runs the callbacks of finished work inside `Queue::submit`. An error that an application's
   `map_async` or `on_submitted_work_done` callback raises there, while the engine submits, is counted as
@@ -281,12 +287,18 @@ again, `draw` answers `DeviceLost`. Accepted, the frame is a fault: nothing of i
 next one draws whole. A frame that is drawn pays nothing for this, an interface at rest submits
 nothing, and a loss while it rests is found by its next frame or by the watch.
 
+**A fault that repeats does not lose the device.** On a device of its own the engine answers the third
+fault in a row with a rebuild, twice at most (ADR-0460 §2). A lent device it cannot rebuild: it would
+only declare lost a device that works, the application would replace it and make its own scene again,
+and the next one would be refused the same work. So on a lent device the third fault fails its frame,
+as one past the rebuilds does, and the frames wait on the backoff until one is drawn.
+
 **In a browser** the errors of a frame arrive after it, on no thread of it, so the engine reads them
 from error scopes there, as it does on its own device (ADR-0460), and `takes` answers `false`.
 Submissions always answer `None` there and are not asked. A loss is a promise any number may wait on, so
 the engine waits on it beside the application and needs no callback passed on.
 
-- `try_new` checks the features and limits the engine needs and refuses with a typed error naming
+- `try_new` checks the limits the engine needs (WebGL2's, and no feature) and refuses with a typed error naming
   each one missing. It asks for no device of its own as a fallback.
 - A feature the engine only prefers is no refusal: without it the engine draws another way, as it does
   on an adapter that lacks it. The error and the documentation name the two lists apart.
@@ -320,14 +332,10 @@ it is the first thing an engine's author meets.
 - Bad, because a third host joins the runner and the test kit.
 - Neutral, because the crate stays `evolving` until two applications outside this repository use it.
 
-ADR-0083's "A public embedder API … is still designed separately" and its list of the runtime's
-dependents name this record in the change that adds the crate.
-
 ### Confirmation
 
 - The compiler: `EmbeddedUi` is `!Send`, `EmbeddedFrame` and `PaintLink` are `Send`
-  (`static_assertions`), `Turn` is `#[must_use]`, and a compile-fail case shows that a callback cannot
-  hold `EmbeddedUi` while `turn` runs.
+  (`static_assertions`), `Turn` is `#[must_use]`, and `turn` and `input` take `&mut self`.
 - Turn: `managed_and_embedded_runs_draw_the_same_scenes` (one script of input, resizes and times
   through `Headless` and through `EmbeddedUi`), `a_long_press_comes_due_while_two_frames_are_held`,
   `a_timeline_that_starts_in_the_past_delivers_a_double_tap`, `a_track_runs_to_rest_and_the_turns_stop`.
@@ -341,7 +349,8 @@ dependents name this record in the change that adds the crate.
 - Cost: `an_interface_at_rest_draws_nothing` (1000 turns with nothing due: no frame, no submission,
   no allocation by `CountingAllocator`) and `a_caret_draws_its_damage_alone`, by the engine's
   counters and a readback.
-- Device, on lavapipe with the application's own handlers installed:
+- Device, with the application's own handlers installed, on wgpu's no-op backend (it checks, refuses and
+  loses as any other):
   `an_error_of_the_application_is_not_a_frames_fault` and its reverse,
   `a_pipeline_refused_once_is_built_again`,
   `a_loss_no_callback_passed_on_is_answered_by_the_next_draw` and

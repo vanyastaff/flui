@@ -540,8 +540,8 @@ impl RasterBackend for StandInBackend {
             .collect::<Vec<(SlotId, EngineError)>>()
     }
 
-    fn can_request_devices(&self) -> bool {
-        true
+    fn device_request_refusal(&self) -> Option<flui_engine::DeviceRequestRefusal> {
+        None
     }
 
     /// The headless window waits on no frame: nothing to tell.

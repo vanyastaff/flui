@@ -140,7 +140,7 @@ API, while a `pub(crate)` seam is reachable *only* from a lib test. Two things a
   zero.
 
 Three versions must agree or the runner refuses to start: the locked `wasm-bindgen`,
-`wasm-bindgen-test` (pinned `=0.3.77` in flui-foundation — the unpinned `"0.3"` resolves to 0.3.78
+`wasm-bindgen-test` (pinned exactly in flui-foundation: an unpinned `"0.3"` resolves to its newest release
 and would bump the workspace lock as a side effect of adding a dev-dependency), and
 `wasm-bindgen-cli`, whose version is the one `wasm-bindgen` the lock resolves: the step reads it
 from `cargo metadata`, and the step fails
@@ -2094,7 +2094,7 @@ and caches none of it, and a format's key space holds more than a hundred.
 
 A scheduled `weekly.yml` workflow (Mondays, or manually via
 `workflow_dispatch`) builds and tests against a fresh `cargo update`, which
-moves every dependency to its newest compatible version at least 7 days old
+moves every dependency to its newest compatible version at least 3 days old
 (`.cargo/config.toml`): early warning for upstream semver breakage. It also runs clippy over the
 workspace in the release profile, which no pull request compiles, builds a created project for the
 desktop, tries [the breaks that tests name](#a-break-a-test-names), and checks the workspace on
