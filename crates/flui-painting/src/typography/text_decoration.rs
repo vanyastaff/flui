@@ -284,6 +284,19 @@ impl TextOverflow {
     }
 }
 
+/// Whether a line that ends at a soft hyphen (U+00AD) shows one. The line ends there either way.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+#[derive(flui_foundation::inspect::Inspect)]
+pub enum Hyphens {
+    /// The line ends with the hyphen of its face, and its box has room for it.
+    #[default]
+    Manual,
+    /// The line ends with its last letter, and nothing says that the word goes on.
+    Hidden,
+}
+
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 /// How the width of a text paragraph is measured.

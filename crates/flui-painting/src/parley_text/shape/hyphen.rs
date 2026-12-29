@@ -15,8 +15,16 @@ use super::breaking::longest_line;
 use super::display::{FaceTraits, synthesis_of};
 use super::{ParagraphLayout, Unpainted};
 use crate::text_boundaries::line_segmenter;
+use crate::typography::Hyphens;
 
 pub(in crate::parley_text) const SOFT_HYPHEN: char = '\u{ad}';
+
+/// A text, and whether its soft hyphens show where a line ends with one.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::parley_text) struct Hyphenated<'a> {
+    pub(in crate::parley_text) text: &'a str,
+    pub(in crate::parley_text) hyphens: Hyphens,
+}
 
 /// The hyphen that stands for a soft one.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,12 +36,16 @@ pub(in crate::parley_text) struct Hyphen {
 }
 
 impl Hyphen {
-    /// The hyphen `line`, a line of `text`, ends with; `None` where it ends otherwise, or its face
+    /// The hyphen `line`, a line of the text `of`, ends with; `None` where it ends otherwise, or its face
     /// has no hyphen.
-    pub(in crate::parley_text) fn ending(line: &Line<'_, Unpainted>, text: &str) -> Option<Self> {
-        if line.break_reason() != BreakReason::Regular {
+    pub(in crate::parley_text) fn ending(
+        line: &Line<'_, Unpainted>,
+        of: Hyphenated<'_>,
+    ) -> Option<Self> {
+        if of.hyphens == Hyphens::Hidden || line.break_reason() != BreakReason::Regular {
             return None;
         }
+        let text = of.text;
         let shown = text.get(line.text_range())?;
         if !shown.ends_with(SOFT_HYPHEN) {
             return None;
@@ -96,26 +108,26 @@ fn hyphen_of(run: &Run<'_, Unpainted>) -> Option<(u16, f32)> {
         .flatten()
 }
 
-/// Breaks `layout`, a layout of `text` broken in a box `width` wide with no room kept for a hyphen,
+/// Breaks `layout`, a layout of the text `of` broken in a box `width` wide with no room kept for a hyphen,
 /// so that each of its first `above` lines fits with the hyphen it ends with: a line whose hyphen
 /// leaves the box ends at the place before. Lines `aligned` in a box stand in it with their
 /// hyphens. Answers whether a hyphen ends a line, or did before.
 pub(super) fn fit_hyphens(
     layout: &mut Layout<Unpainted>,
-    text: &str,
+    of: Hyphenated<'_>,
     width: f32,
     above: usize,
     aligned: Option<(Alignment, f32)>,
 ) -> bool {
     let (mut hyphenated, mut leaves) = (false, false);
     for line in layout.lines().take(above) {
-        if let Some(hyphen) = Hyphen::ending(&line, text) {
+        if let Some(hyphen) = Hyphen::ending(&line, of) {
             hyphenated = true;
             leaves |= line.metrics().advance + hyphen.advance > width;
         }
     }
     if leaves || (hyphenated && aligned.is_some()) {
-        let mut ends = ClusterEnds::of(layout, text);
+        let mut ends = ClusterEnds::of(layout, of.text);
         while !ends.place(layout, width, above, aligned) {}
     }
     hyphenated
@@ -321,18 +333,18 @@ impl ClusterEnds {
     }
 }
 
-/// The narrowest width of `text`, laid out as `layout`, whose narrowest and widest are `widths`
+/// The narrowest width of the text `of`, laid out as `layout`, whose narrowest and widest are `widths`
 /// with nothing drawn at a soft hyphen. The layout of a text with one is left with no line wrapped.
 pub(in crate::parley_text) fn narrowest_with_hyphens(
     layout: &mut Layout<Unpainted>,
-    text: &str,
+    of: Hyphenated<'_>,
     (narrowest, widest): (f32, f32),
 ) -> f32 {
-    if !text.contains(SOFT_HYPHEN) {
+    if of.hyphens == Hyphens::Hidden || !of.text.contains(SOFT_HYPHEN) {
         return narrowest;
     }
     let (mut word, mut with_hyphens) = (0.0, narrowest);
-    for end in ClusterEnds::of(layout, text).ends {
+    for end in ClusterEnds::of(layout, of.text).ends {
         word += end.advance;
         if end.is_place {
             // Added up as the breaker does, so that a box as wide has room for the line.
@@ -347,22 +359,22 @@ impl ParagraphLayout {
     /// Whether a kept line ends with a hyphen, which its layout does not hold. Counted lines end
     /// with none.
     pub(super) fn ends_with_a_hyphen(&self) -> bool {
-        let (text, layout) = (&self.shaping.text, self.shaping.layout());
+        let (of, layout) = (self.shaping.hyphenated(), self.shaping.layout());
         layout
             .into_iter()
             .flat_map(Layout::lines)
             .take(self.kept())
-            .any(|line| Hyphen::ending(&line, text).is_some())
+            .any(|line| Hyphen::ending(&line, of).is_some())
     }
 
-    /// How wide what is seen of `line`, a line of `text`, is: the white space it ends with left
+    /// How wide what is seen of `line`, a line of the text `of`, is: the white space it ends with left
     /// out, and its hyphen included.
-    pub(super) fn visible_line_width(line: &Line<'_, Unpainted>, text: &str) -> f32 {
+    pub(super) fn visible_line_width(line: &Line<'_, Unpainted>, of: Hyphenated<'_>) -> f32 {
         let advance: f32 = line
             .runs()
             .map(|run| run.clusters().map(|cluster| cluster.advance()).sum::<f32>())
             .sum();
-        let hyphen = Hyphen::ending(line, text).map_or(0.0, |hyphen| hyphen.advance);
+        let hyphen = Hyphen::ending(line, of).map_or(0.0, |hyphen| hyphen.advance);
         advance - line.metrics().hanging_advance + hyphen
     }
 }

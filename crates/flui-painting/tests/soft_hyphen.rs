@@ -6,10 +6,10 @@
 use flui_foundation::TextDirection;
 use flui_painting::styling::Color;
 use flui_painting::typography::{
-    InlineSpan, PlaceholderAlignment, PlaceholderSpan, TextAlign, TextOverflow, TextPosition,
-    TextSpan, TextStyle,
+    Hyphens, InlineSpan, PlaceholderAlignment, PlaceholderSpan, TextAlign, TextOverflow,
+    TextPosition, TextSpan, TextStyle,
 };
-use flui_painting::{MeasuringCanvas, TextContext, TextPainter};
+use flui_painting::{Invalidation, MeasuringCanvas, TextContext, TextPainter};
 
 use super::text_rewrap::{everything, extent, fonts, keeping_nothing, painted, painter};
 
@@ -323,4 +323,74 @@ fn the_narrowest_width_has_room_for_a_box_beside_the_hyphen() {
     soft.layout(&mut ctx, 0.0, 500.0).expect("lays out");
     let narrowest = soft.min_intrinsic_width(&mut ctx).expect("measures");
     assert_eq!(narrowest, 50.0 + width_of("in\u{2010}", &mut ctx));
+}
+
+/// A text whose hyphens are hidden breaks at its soft hyphens as the words written apart do, in a
+/// box with no room for a hyphen.
+///
+/// Red-check: show the hyphen all the same.
+/// ```diff
+/// src/parley_text/shape/hyphen.rs
+/// -        if of.hyphens == Hyphens::Hidden || line.break_reason() != BreakReason::Regular {
+/// +        if line.break_reason() != BreakReason::Regular {
+/// ```
+#[test]
+fn a_hidden_hyphen_shows_nothing_and_takes_no_room() {
+    let mut ctx = TextContext::new(&fonts());
+    let parts = ["inter", "national", "isation"].map(|part| width_of(part, &mut ctx));
+    let widest = parts.into_iter().fold(0.0, f64::max);
+    for align in [TextAlign::Start, TextAlign::Center, TextAlign::End] {
+        let set = |text: &str| painter(TextSpan::new(text)).with_text_align(align);
+        let mut hidden = set("inter\u{ad}national\u{ad}isation").with_hyphens(Hyphens::Hidden);
+        let mut written = set("inter\nnational\nisation");
+        hidden.layout(&mut ctx, widest, widest).expect("lays out");
+        written.layout(&mut ctx, widest, widest).expect("lays out");
+        assert_eq!(inked(&hidden), inked(&written), "{align:?}");
+        let narrowest = hidden.min_intrinsic_width(&mut ctx).expect("measures");
+        assert_eq!(narrowest, widest);
+    }
+}
+
+/// Two texts that differ in their hyphens alone are laid out apart, by one context and by one
+/// painter that changes.
+///
+/// Red-check: find the text by all but its hyphens.
+/// ```diff
+/// src/parley_text/shape_cache.rs
+/// -            && *hyphens == spec.hyphens
+/// +            && (*hyphens == spec.hyphens || true)
+/// ```
+#[test]
+fn a_text_is_kept_apart_from_the_same_one_with_other_hyphens() {
+    let (fonts, mut measuring) = (fonts(), MeasuringCanvas::new());
+    let mut ctx = TextContext::new(&fonts);
+    let set = |hyphens| painter(TextSpan::new("inter\u{ad}national")).with_hyphens(hyphens);
+    let mut lay_out = |painter: &mut TextPainter| {
+        painter.layout(&mut ctx, 0.0, 62.0).expect("lays out");
+        let measured = extent(&mut measuring, painter);
+        (
+            inked(painter),
+            painter.min_intrinsic_width(&mut ctx),
+            measured,
+        )
+    };
+    let shown = lay_out(&mut set(Hyphens::Manual));
+    let hidden = lay_out(&mut set(Hyphens::Hidden));
+    assert_eq!(shown.0.len(), "inter-national".len());
+    assert_eq!(hidden.0.len(), "international".len());
+    assert!(shown.1.is_ok() && hidden.1.is_ok());
+
+    let mut changed = set(Hyphens::Manual);
+    for (hyphens, expected) in [
+        (Hyphens::Manual, &shown),
+        (Hyphens::Hidden, &hidden),
+        (Hyphens::Manual, &shown),
+    ] {
+        let impact = changed.set_hyphens(hyphens);
+        let told = lay_out(&mut changed);
+        assert_eq!(told.0, expected.0, "{hyphens:?} after {impact:?}");
+        assert_eq!(told.1.ok(), expected.1.as_ref().ok().copied());
+        assert_eq!(told.2, expected.2);
+        assert_eq!(changed.set_hyphens(hyphens), Invalidation::None);
+    }
 }
