@@ -11,15 +11,15 @@ use std::rc::Rc;
 
 use flui_animation::ConstantAnimation;
 use flui_foundation::Leaf;
-use flui_foundation::geometry::{Axis, EdgeInsets, RelativeRect, Size};
+use flui_foundation::geometry::{Axis, EdgeInsets, Offset, RelativeRect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_objects::{
-    AspectRatioFactor, FractionFactor, OverflowBoxFit, RenderAlign, RenderAnimatedInset,
-    RenderAnimatedSizeFactor, RenderAspectRatio, RenderBaseline, RenderConstrainedBox,
-    RenderConstrainedOverflowBox, RenderConstraintsTransformBox, RenderFittedBox,
-    RenderFractionalTranslation, RenderFractionallySizedBox, RenderIntrinsicHeight,
-    RenderIntrinsicWidth, RenderLimitedBox, RenderPadding, RenderRotatedBox,
-    RenderSizedOverflowBox, TranslationFraction,
+    AspectRatioFactor, CrossAxisAlignment, FractionFactor, OverflowBoxFit, RenderAlign,
+    RenderAnimatedInset, RenderAnimatedSizeFactor, RenderAspectRatio, RenderBaseline,
+    RenderColoredBox, RenderConstrainedBox, RenderConstrainedOverflowBox,
+    RenderConstraintsTransformBox, RenderFittedBox, RenderFlex, RenderFractionalTranslation,
+    RenderFractionallySizedBox, RenderIntrinsicHeight, RenderIntrinsicWidth, RenderLimitedBox,
+    RenderMask, RenderPadding, RenderRotatedBox, RenderSizedOverflowBox, TranslationFraction,
 };
 use flui_painting::paint::Clip;
 use flui_painting::{Alignment, BoxFit};
@@ -30,7 +30,7 @@ use flui_rendering::context::{
 };
 use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::BoxParentData;
-use flui_rendering::testing::{BoxQueryRun, RenderTester, TreeNode, box_node};
+use flui_rendering::testing::{BoxQueryRun, Probe, RenderTester, TreeNode, box_node};
 use flui_rendering::traits::{RenderBox, TextBaseline};
 
 const INF: f64 = f64::INFINITY;
@@ -131,45 +131,82 @@ fn answers(name: &str, node: impl Fn() -> TreeNode) -> String {
         ("words", node().child(box_node(Words))),
         ("nothing", node()),
     ] {
-        let mut run = RenderTester::mount(tree).run_mount();
-        let root = run.root();
-        let along: Vec<String> = [INF, 50.0]
-            .into_iter()
-            .map(|across| {
-                format!(
-                    "w {} {} h {} {}",
-                    run.min_intrinsic_width(root, across),
-                    run.max_intrinsic_width(root, across),
-                    run.min_intrinsic_height(root, across),
-                    run.max_intrinsic_height(root, across),
-                )
-            })
-            .collect();
-        let within: Vec<String> = [
-            BoxConstraints::UNCONSTRAINED,
-            BoxConstraints::new(0.0, 50.0, 0.0, INF),
-            BoxConstraints::new(0.0, 300.0, 0.0, 200.0),
-            BoxConstraints::new(150.0, 150.0, 0.0, 200.0),
-            BoxConstraints::new(60.0, 60.0, 60.0, 60.0),
-        ]
-        .into_iter()
-        .map(|constraints| {
-            let size = run.dry_layout(root, constraints);
-            let line = run
-                .dry_baseline(root, constraints, TextBaseline::Alphabetic)
-                .map_or_else(|| "-".to_owned(), |line| line.to_string());
-            format!("{}x{} {line}", size.width, size.height)
-        })
-        .collect();
-        writeln!(
-            lines,
-            "{name} over {over}: {} | {}",
-            along.join(" ; "),
-            within.join(" ; ")
-        )
-        .expect("a string takes every line");
+        writeln!(lines, "{name} over {over}: {}", answers_of(tree))
+            .expect("a string takes every line");
     }
     lines
+}
+
+/// The answers of the root of `tree`: its content sizes, then its size and its line within limits.
+fn answers_of(tree: TreeNode) -> String {
+    let mut run = RenderTester::mount(tree).run_mount();
+    let root = run.root();
+    let along: Vec<String> = [INF, 50.0]
+        .into_iter()
+        .map(|across| {
+            format!(
+                "w {} {} h {} {}",
+                run.min_intrinsic_width(root, across),
+                run.max_intrinsic_width(root, across),
+                run.min_intrinsic_height(root, across),
+                run.max_intrinsic_height(root, across),
+            )
+        })
+        .collect();
+    let within: Vec<String> = [
+        BoxConstraints::UNCONSTRAINED,
+        BoxConstraints::new(0.0, 50.0, 0.0, INF),
+        BoxConstraints::new(0.0, 300.0, 0.0, 200.0),
+        BoxConstraints::new(150.0, 150.0, 0.0, 200.0),
+        BoxConstraints::new(60.0, 60.0, 60.0, 60.0),
+    ]
+    .into_iter()
+    .map(|constraints| {
+        let size = run.dry_layout(root, constraints);
+        let line = run
+            .dry_baseline(root, constraints, TextBaseline::Alphabetic)
+            .map_or_else(|| "-".to_owned(), |line| line.to_string());
+        format!("{}x{} {line}", size.width, size.height)
+    })
+    .collect();
+    format!("{} | {}", along.join(" ; "), within.join(" ; "))
+}
+
+/// [`Words`] shown through a mask that would take 90 by 90 and has no line of text.
+fn masked_words() -> TreeNode {
+    box_node(Mounted::new(RenderMask))
+        .child(box_node(Words))
+        .child(box_node(RenderColoredBox::blue(90.0, 90.0)))
+}
+
+/// Before a layout a mask answers as its content alone does.
+#[test]
+fn a_mask_answers_about_its_size_as_its_content_does() {
+    assert_eq!(answers_of(masked_words()), answers_of(box_node(Words)));
+}
+
+/// After a layout the line of a mask is its content's: a row that aligns by the lines moves it as far
+/// down as it moves the content alone.
+#[test]
+fn a_mask_stands_on_the_line_of_its_content() {
+    for (named, words) in [("alone", box_node(Words)), ("masked", masked_words())] {
+        let lower = box_node(Mounted::new(RenderPadding::new(EdgeInsets::new(
+            10.0, 0.0, 0.0, 0.0,
+        ))));
+        let run = RenderTester::mount(
+            box_node(RenderFlex::row().with_cross_axis_alignment(CrossAxisAlignment::Baseline))
+                .child(lower.child(box_node(Words)).label("lower"))
+                .child(words.label("words")),
+        )
+        .with_constraints(BoxConstraints::loose(Size::new(400.0, 200.0)))
+        .run_frame();
+        assert_eq!(run.offset(run.id("lower")), Offset::ZERO, "{named}");
+        assert_eq!(
+            run.offset(run.id("words")),
+            Offset::new(100.0, 10.0),
+            "{named}"
+        );
+    }
 }
 
 #[test]

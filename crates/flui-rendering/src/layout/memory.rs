@@ -320,12 +320,10 @@ impl<M: Memory> Recall for Remembered<M> {
     #[expect(private_interfaces, reason = "as in the trait")]
     fn leave(&mut self, draft: Draft<M>) -> bool {
         let is_new = !draft.is_empty();
-        if !is_new {
-            self.has_asked = false;
-        }
         // What it replaces is dropped last, with the node complete.
         let _before = std::mem::replace(&mut self.draft, is_new.then(|| Box::new(draft)));
-        is_new && !std::mem::replace(&mut self.is_named, true)
+        // The frame may lay the node out again, so whether it asked for nothing is known at its end.
+        (is_new || self.has_asked) && !std::mem::replace(&mut self.is_named, true)
     }
 
     fn void_draft(&mut self) -> bool {
@@ -343,7 +341,11 @@ impl<M: Memory> Recall for Remembered<M> {
 
     fn take_draft(&mut self) -> Option<DueDraft> {
         self.is_named = false;
-        let mut draft = self.draft.take()?;
+        let Some(mut draft) = self.draft.take() else {
+            self.has_asked = false;
+            self.asked = 0;
+            return None;
+        };
         let proposal = draft.proposal.take();
         let is_void = draft.is_void;
         Some(DueDraft {

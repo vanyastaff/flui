@@ -25,7 +25,8 @@ struct Scene3dUniforms {
     light_view_proj: mat4x4<f32>,
     // xyz = world camera position, w = output encoding (0 = SDR Unorm sRGB-encoded, 1 = hardware sRGB linear, 2 = HDR Rgba16Float extended-sRGB)
     camera_pos: vec4<f32>,
-    // x = shadow map bound, y = directional lights drawn (0..4), z = punctual lights drawn (0..8)
+    // x = shadow map bound, y = directional lights drawn (0..4), z = punctual lights drawn (0..8),
+    // w = last level of `environment_map` (0 = the scene has none)
     counts: vec4<u32>,
     // The environment's radiance as nine SH coefficients times its intensity (`RadianceSh9`'s order).
     radiance_sh: array<vec4<f32>, 9>,
@@ -35,6 +36,7 @@ struct Scene3dUniforms {
     light_colors: array<vec4<f32>, 4>,
     punctual: array<PunctualLight, MAX_PUNCTUAL_LIGHTS>,
     // x = window headroom over SDR white (`1.0` with no presentation blit), read by `image_sample`.
+    // y = the intensity of `environment_map`.
     headroom: vec4<f32>,
 }
 
@@ -48,7 +50,10 @@ var shadow_sampler: sampler_comparison;
 @group(0) @binding(3)
 var dfg_table: texture_2d<f32>;
 @group(0) @binding(4)
-var dfg_sampler: sampler;
+var clamped_sampler: sampler;
+// The scene's surroundings, level `i` blurred by the lobe of roughness `i / counts.w` (ADR-0569).
+@group(0) @binding(5)
+var environment_map: texture_cube<f32>;
 
 @group(1) @binding(0)
 var mat_sampler: sampler;
@@ -268,7 +273,7 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
     var radiance = in.emissive.xyz;
     // The DFG table is read at an explicit level, so the read needs no
     // derivative and may follow the branches above.
-    let dfg = textureSampleLevel(dfg_table, dfg_sampler, vec2<f32>(nDotV, perceptual_roughness), 0.0).rg;
+    let dfg = textureSampleLevel(dfg_table, clamped_sampler, vec2<f32>(nDotV, perceptual_roughness), 0.0).rg;
 
     for (var i: u32 = 0u; i < 4u; i = i + 1u) {
         if (i >= scene_u.counts.y) {
@@ -306,16 +311,24 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
     }
 
     // Image-based light: diffuse from the irradiance at the normal, specular
-    // from the radiance around the reflection, blurred toward the irradiance
-    // as the lobe widens, scaled by the split-sum DFG terms (ADR-0435 §3).
+    // from the radiance around the reflection, blurred as the lobe widens,
+    // scaled by the split-sum DFG terms (ADR-0435 §3).
     let fr = f0 * dfg.x + vec3<f32>(dfg.y);
     let env_irradiance = evalRadianceSh(n, 2.0 / 3.0, 0.25);
     let r_dir = reflect(-v, n);
-    let env_reflected = evalRadianceSh(
-        r_dir,
-        mix(1.0, 2.0 / 3.0, alpha_roughness),
-        mix(1.0, 0.25, alpha_roughness),
-    );
+    var env_reflected: vec3<f32>;
+    if (scene_u.counts.w > 0u) {
+        // At an explicit level, so the read needs no derivative.
+        let level = perceptual_roughness * f32(scene_u.counts.w);
+        env_reflected = textureSampleLevel(environment_map, clamped_sampler, r_dir, level).rgb
+            * scene_u.headroom.y;
+    } else {
+        env_reflected = evalRadianceSh(
+            r_dir,
+            mix(1.0, 2.0 / 3.0, alpha_roughness),
+            mix(1.0, 0.25, alpha_roughness),
+        );
+    }
     let env_spec = env_reflected * fr;
     let env_diff = env_irradiance * diffuse_color * (vec3<f32>(1.0) - fr);
     radiance = radiance + env_diff + env_spec;

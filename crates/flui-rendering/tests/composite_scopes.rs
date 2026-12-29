@@ -4,9 +4,10 @@
 //! The fixture is `paint_reach`'s: a 100 x 50 window that clips its children, over 20 px rows it puts
 //! `pitch` apart.
 
+use flui_foundation::geometry::Rect;
 use flui_layer::{GroupComposite, Layer};
 use flui_objects::RenderInputRegion;
-use flui_painting::paint::BlendMode;
+use flui_painting::paint::{BlendMode, Clip};
 use flui_rendering::{
     input_regions::InputRegionKind,
     layout::Mounted,
@@ -228,4 +229,36 @@ fn a_mode_that_starts_reaching_past_its_content_repaints() {
         restate(&mut stage, node, stated(in_mode(0.5, mode)));
         assert_eq!(&scene(&mut stage), first, "{mode:?}");
     }
+}
+
+/// A clip that nothing was drawn in, one around another included, is no layer; one that something was
+/// drawn in is.
+#[test]
+fn an_empty_clip_is_no_layer() {
+    let clips = |draws: bool| {
+        let mut strips = Strips::default();
+        let row = drawn(move |ctx| {
+            let cut = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0);
+            ctx.with_clip_rect(cut, Clip::HardEdge, |ctx| {
+                ctx.with_clip_rect(cut, Clip::HardEdge, |ctx| {
+                    if draws {
+                        ctx.paint_child(0);
+                    }
+                });
+            });
+        });
+        let root = box_node(Window::new())
+            .label("window")
+            .child(row.child(strips.next()));
+        let mut stage = Stage::of(root, strips);
+        let tree = stage.tree();
+        tree.iter()
+            .filter(|(_, node)| matches!(node.layer(), Layer::ClipRect(_)))
+            .count()
+    };
+    assert_eq!(
+        (clips(false), clips(true)),
+        (1, 3),
+        "one of each is the window's"
+    );
 }

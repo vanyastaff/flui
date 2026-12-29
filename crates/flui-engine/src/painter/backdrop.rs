@@ -154,13 +154,10 @@ impl FramePainter {
 
     /// Whether `op`, of which `domain` can show, may be drawn before the open segment, which then goes
     /// on past it: `op` reads what stood under an earlier pane of its group and writes no pixel the
-    /// segment draws. A pane whose clips leave it no pixel captures nothing, so it is no earlier one.
+    /// segment draws.
     fn may_stand_under_the_open_segment(&mut self, op: &BackdropOp, domain: Rect<f64>) -> bool {
-        let captures = |earlier: &BackdropOp| {
-            op.is_in_the_group_of(earlier)
-                && (earlier.written().and_then(|shown| shown.intersect(&domain)))
-                    .is_some_and(|shown| !shown.is_empty())
-        };
+        let captures =
+            |earlier: &BackdropOp| op.is_in_the_group_of(earlier) && earlier.captures_in(domain);
         let is_led = self.replay_resources.frame_graph().joins_composites()
             && op.group.is_some()
             && (self.draw_order.iter().rev())

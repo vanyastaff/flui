@@ -29,7 +29,8 @@ pub(super) struct Scene3dUniforms {
     /// `xyz` the camera's world position, `w` the output encoding.
     pub(super) camera_pos: [f32; 4],
     /// `x` whether a shadow map is bound, `y` the directional lights drawn,
-    /// `z` the punctual lights drawn.
+    /// `z` the punctual lights drawn, `w` the last level of the environment map
+    /// (`0` where the light has none).
     pub(super) counts: [u32; 4],
     /// The environment's radiance coefficients times its intensity, `xyz`
     /// per coefficient in `RadianceSh9`'s order.
@@ -38,7 +39,7 @@ pub(super) struct Scene3dUniforms {
     pub(super) light_colors: [[f32; 4]; 4],
     pub(super) punctual: [GpuPunctualLight; flui_painting::scene3d::MAX_PUNCTUAL_LIGHTS],
     /// `x` the window's headroom over SDR white (`1.0` with no presentation blit),
-    /// read by `image_sample` (ADR-0477 §2).
+    /// read by `image_sample` (ADR-0477 §2), `y` the environment's intensity.
     pub(super) headroom: [f32; 4],
 }
 

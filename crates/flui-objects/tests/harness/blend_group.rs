@@ -159,13 +159,25 @@ pub(super) fn harness_blend_group_with_no_child_pushes_no_layer() {
 }
 
 fn mask() -> TreeNode {
-    box_node(RenderMask::new()).label("mask")
+    box_node(Mounted::new(RenderMask)).label("mask")
+}
+
+/// Over nothing there is no group and no clip either.
+pub(super) fn harness_mask_with_no_child_pushes_no_layer() {
+    let run = mounted(mask());
+    if run.layer_tree().is_some() {
+        assert_eq!(effects(&run), (vec![], vec![]));
+    }
 }
 
 /// The clip, the isolated group and the mask's group stand in that order, the clip at the box.
 pub(super) fn harness_mask_opens_a_clip_and_two_groups() {
     let shape = box_node(RenderColoredBox::blue(10.0, 10.0)).label("shape");
-    let run = mounted(box_node(RenderMask::new()).child(child()).child(shape));
+    let run = mounted(
+        box_node(Mounted::new(RenderMask))
+            .child(child())
+            .child(shape),
+    );
     assert_eq!(
         effects(&run),
         (
@@ -207,8 +219,8 @@ pub(super) fn harness_mask_shows_its_first_child_inside_its_box() {
     );
 }
 
-/// The mask takes the content's size whatever it asks for, and the object is the content's: its size,
-/// its intrinsic sizes and its place.
+/// The mask takes the content's size whatever it asks for, and the object is the content's: its size
+/// and its place.
 pub(super) fn harness_mask_lays_its_mask_out_at_the_size_of_its_content() {
     for shape in [
         RenderColoredBox::blue(10.0, 10.0),

@@ -521,7 +521,7 @@ fn a_masked_row_outside_a_clip_is_left_out() {
     let mut strips = Strips::default();
     let mut root = box_node(Window::new()).label("window");
     for _ in 0..4 {
-        let row = box_node(RenderMask::new()).child(strips.next());
+        let row = box_node(Mounted::new(RenderMask)).child(strips.next());
         root = root.child(row.child(strips.next()));
     }
     let mut stage = Stage::of(root, strips);

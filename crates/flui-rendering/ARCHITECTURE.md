@@ -180,6 +180,11 @@ question for an infinite width.
 - **One matrix shows a child elsewhere.** The hook `present` answers it over the place of the child, for
   the picture, the hits and the coordinates at once (`tests/presented_child.rs`). A plain move is a child
   offset without a layer, anything else the transform of the node's effects, inside its `clip`.
+- **Several children come once each, in their order.** `Many<BoxProtocol>` lends a body the iterator
+  `Kids`. They are painted in that order and hit in the reverse of it, whatever order the body places
+  them in; one it drops is hidden, and one the hook `only_drawn` names is painted and nothing else.
+- **A clip that never leaves is recorded in the picture** (`Hooks::clip_in_paint`). A layer's clip may
+  change without a paint, so a measure out of view cannot rely on it and draws what is inside.
 - **A child that decides no size is not asked.** `Kid::overlay` lays it over the box: a question about the
   size does not reach it, one about its line does.
 
