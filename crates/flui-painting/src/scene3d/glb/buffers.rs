@@ -7,7 +7,9 @@ use super::{
     json::{JsonObject, JsonValue},
 };
 
+const BYTE: u32 = 5120;
 const UNSIGNED_BYTE: u32 = 5121;
+const SHORT: u32 = 5122;
 const UNSIGNED_SHORT: u32 = 5123;
 const UNSIGNED_INT: u32 = 5125;
 const FLOAT: u32 = 5126;
@@ -100,6 +102,27 @@ impl<'a> Buffers<'a> {
             }
             _ => Err(GlbError::InvalidAccessor),
         }
+    }
+
+    /// Quaternions: floats, or integers whose largest is `1`.
+    pub(super) fn rotations(&self, at: usize) -> Result<Vec<[f32; 4]>, GlbError> {
+        let accessor = self.vertices(at, 4)?;
+        let (size, part): (usize, fn(&[u8]) -> f32) = match accessor.component_type {
+            FLOAT => return self.floats(at),
+            BYTE => (1, |part| {
+                (f32::from(part[0].cast_signed()) / 127.0).max(-1.0)
+            }),
+            UNSIGNED_BYTE => (1, |part| f32::from(part[0]) / 255.0),
+            SHORT => (2, |part| {
+                (f32::from(i16::from_le_bytes([part[0], part[1]])) / 32_767.0).max(-1.0)
+            }),
+            UNSIGNED_SHORT => (2, |part| {
+                f32::from(u16::from_le_bytes([part[0], part[1]])) / 65_535.0
+            }),
+            _ => return Err(GlbError::InvalidAccessor),
+        };
+        let read = |turn: &[u8]| std::array::from_fn(|at| part(&turn[at * size..]));
+        Ok(self.elements(accessor, size)?.map(read).collect())
     }
 
     /// The indices of a mesh.

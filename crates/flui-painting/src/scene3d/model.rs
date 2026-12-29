@@ -1,0 +1,200 @@
+//! A 3D model as its file describes it: nodes that hold each other, what each of them places, and the
+//! animations that move them (ADR-0588).
+
+use std::{sync::Arc, time::Duration};
+
+use flui_foundation::geometry::{Matrix4, UnitQuaternion};
+
+use super::scene::Scene3d;
+
+mod animation;
+mod light;
+
+pub(super) use animation::{Channel, Interpolation, Keys, Motion, Track};
+use light::PlacedLight;
+pub(super) use light::{NodeLight, Shape};
+
+/// A model with the nodes it is made of, for one that moves: [`Scene3d`] is what it shows at one moment.
+///
+/// A clone shares everything, so an application reads a file once and asks for a scene in each frame:
+///
+/// ```
+/// use std::time::Duration;
+/// use flui_painting::scene3d::{Model3d, Scene3d};
+///
+/// fn shown(model: &Model3d, since_start: Duration) -> Scene3d {
+///     match model.animation("Walk") {
+///         Some(walk) => walk.scene_at(since_start),
+///         None => model.scene(),
+///     }
+/// }
+/// ```
+#[derive(Clone, Debug)]
+pub struct Model3d {
+    parts: Arc<ModelParts>,
+}
+
+/// What a [`Model3d`] is made of.
+#[derive(Debug)]
+pub(super) struct ModelParts {
+    /// The scene without the lights of the model, its instances not yet put in their place.
+    pub(super) scene: Scene3d,
+    /// Each node after the one that holds it.
+    pub(super) nodes: Vec<Node>,
+    /// The node each instance of `scene` stands at.
+    pub(super) instance_nodes: Vec<usize>,
+    pub(super) lights: Vec<(usize, NodeLight)>,
+    pub(super) motions: Vec<Motion>,
+}
+
+/// A node of a model.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Node {
+    /// The node that holds this one, which stands before it in the model.
+    pub(super) parent: Option<usize>,
+    pub(super) place: Place,
+}
+
+/// Where a node stands in the space of the one that holds it.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Place {
+    /// As a matrix puts it, which no animation moves.
+    Fixed(Matrix4),
+    Posed(Pose),
+}
+
+/// A scale, then a rotation, then a translation.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Pose {
+    pub(super) translation: [f64; 3],
+    pub(super) rotation: UnitQuaternion,
+    pub(super) scale: [f64; 3],
+}
+
+impl Place {
+    fn matrix(&self) -> Matrix4 {
+        match *self {
+            Self::Fixed(matrix) => matrix,
+            Self::Posed(pose) => {
+                let [x, y, z] = pose.translation;
+                let [width, height, depth] = pose.scale;
+                let turned = Matrix4::translation(x, y, z) * Matrix4::from(pose.rotation);
+                turned * Matrix4::scaling(width, height, depth)
+            }
+        }
+    }
+}
+
+impl ModelParts {
+    /// The model with its nodes at `nodes`.
+    fn shown(&self, nodes: &[Node]) -> Scene3d {
+        let mut transforms = transforms(nodes);
+        for transform in &mut transforms {
+            if !is_drawable(transform) {
+                // It keeps its number among the instances, and nothing of it is drawn or met.
+                *transform = Matrix4::scaling(0.0, 0.0, 0.0);
+            }
+        }
+        let instances = self.instance_nodes.iter().map(|&node| transforms[node]);
+        let scene = self.scene.with_transforms(instances);
+        let placed = |(node, light): &(usize, NodeLight)| light.placed(&transforms[*node]);
+        light::lit(scene, self.lights.iter().filter_map(placed))
+    }
+}
+
+/// Where each of `nodes` stands in the scene.
+fn transforms(nodes: &[Node]) -> Vec<Matrix4> {
+    let mut transforms = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        let local = node.place.matrix();
+        transforms.push(match node.parent {
+            Some(parent) => transforms[parent] * local,
+            None => local,
+        });
+    }
+    transforms
+}
+
+/// Whether every number of `transform` is finite in the `f32` the shaders read.
+fn is_drawable(transform: &Matrix4) -> bool {
+    transform.m.iter().all(|part| (*part as f32).is_finite())
+}
+
+impl Model3d {
+    /// The model of `parts`. `None` where a node or a light stands, at rest, where the `f32` the shaders
+    /// read cannot say.
+    pub(super) fn try_new(mut parts: ModelParts) -> Option<Self> {
+        let at_rest = transforms(&parts.nodes);
+        let lights = parts.lights.iter();
+        let lights: Vec<PlacedLight> = lights
+            .filter_map(|(node, light)| light.placed(&at_rest[*node]))
+            .collect();
+        if !at_rest.iter().all(is_drawable) || !lights.iter().all(PlacedLight::is_finite) {
+            return None;
+        }
+        if !lights.is_empty() {
+            // A moment that leaves them no direction is dark, and not lit by the scene's own light.
+            parts.scene = parts.scene.with_lights(Vec::new());
+        }
+        Some(Self {
+            parts: Arc::new(parts),
+        })
+    }
+
+    /// The model at rest, as [`Scene3d::from_glb_bytes`] reads it.
+    #[must_use]
+    pub fn scene(&self) -> Scene3d {
+        self.parts.shown(&self.parts.nodes)
+    }
+
+    /// The animations of the model, in the order of its file.
+    pub fn animations(&self) -> impl ExactSizeIterator<Item = Animation3d<'_>> {
+        let model = &*self.parts;
+        let motions = model.motions.iter();
+        motions.map(move |motion| Animation3d { model, motion })
+    }
+
+    /// The first animation called `name`.
+    #[must_use]
+    pub fn animation(&self, name: &str) -> Option<Animation3d<'_>> {
+        self.animations().find(|one| one.name() == Some(name))
+    }
+}
+
+/// An animation of a [`Model3d`]: the scene it shows at each moment.
+#[derive(Clone, Copy, Debug)]
+pub struct Animation3d<'a> {
+    model: &'a ModelParts,
+    motion: &'a Motion,
+}
+
+impl<'a> Animation3d<'a> {
+    /// The name the file gives it.
+    #[must_use]
+    pub fn name(&self) -> Option<&'a str> {
+        self.motion.name.as_deref()
+    }
+
+    /// The time of its last key, counted from its start.
+    #[must_use]
+    pub fn duration(&self) -> Duration {
+        self.motion.duration
+    }
+
+    /// The model `time` after the animation starts. A part of the model that the animation does not move
+    /// is at rest, and one it moves stays at its last key once it is over: whether it starts again is
+    /// the caller's to say, by the time it asks for.
+    ///
+    /// The instances keep their numbers from one scene to the next. One an animation carries past the
+    /// numbers a shader has is not drawn while it is there.
+    #[must_use]
+    pub fn scene_at(&self, time: Duration) -> Scene3d {
+        let mut nodes = self.model.nodes.clone();
+        for channel in &self.motion.channels {
+            if let Place::Posed(pose) = &mut nodes[channel.node].place {
+                channel.track.pose(pose, time.as_secs_f64());
+            }
+        }
+        self.model.shown(&nodes)
+    }
+}

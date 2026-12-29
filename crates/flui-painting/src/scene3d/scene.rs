@@ -597,6 +597,16 @@ impl Scene3d {
         self.content_hash = OnceLock::new();
     }
 
+    /// This scene with its instances at `transforms`, one for each in their order.
+    pub(super) fn with_transforms(&self, transforms: impl Iterator<Item = Matrix4>) -> Self {
+        let mut moved = self.clone();
+        for (instance, transform) in moved.instances.iter_mut().zip(transforms) {
+            instance.transform = transform;
+        }
+        moved.changed();
+        moved
+    }
+
     /// The scene's content changed: it takes a new identity, and its content hash is
     /// computed again when next asked.
     fn changed(&mut self) {
