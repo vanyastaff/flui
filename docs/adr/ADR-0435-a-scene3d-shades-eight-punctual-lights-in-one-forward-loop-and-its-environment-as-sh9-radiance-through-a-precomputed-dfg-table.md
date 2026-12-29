@@ -2,6 +2,11 @@
 
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
+- **Superseded-by:**
+  [ADR-0569](ADR-0569-a-scene-reflects-an-environment-map-filtered-once-on-the-cpu-into-a-cube-of-one-level-for-each-roughness.md)
+  for §3 only (what a light with an environment map reflects),
+  [ADR-0573](ADR-0573-every-light-of-a-3d-scene-that-casts-a-shadow-draws-it-into-its-tiles-of-one-depth-atlas.md)
+  for §2 only (the shadows of point and spot lights)
 - **Related:** [ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md)
   (instanced batches and the scene's region of the frame buffer, which these uniforms open),
   [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
@@ -74,9 +79,8 @@ impl Scene3d { pub fn punctual_light(self, light: impl Into<PunctualLight3d>) ->
 ```
 
 The first eight in the order they were added are drawn. A point light is a spot whose cone passes
-everything (`cone = [0, 1]`), so the shader has one loop and no branch per kind. The uniforms
-grow from 304 to 944 bytes and the region stride from 512 to 1 024, every member a `vec4` or an
-array of them; the shadow pass still binds the first 128 bytes.
+everything (`cone = [0, 1]`), so the shader has one loop and no branch per kind. Every member of the
+uniforms is a `vec4` or an array of them; with the shadows of ADR-0573 they are 2 048 bytes.
 
 ### §2 Falloff and cone
 
@@ -84,7 +88,7 @@ A surface at distance `d` receives `I·(1 - (d²/range²)²)²₊ / max(d², 10�
 Karis's smooth window, which `KHR_lights_punctual` recommends), and a spot multiplies that by
 `t²`, `t = clamp(cos θ · scale + offset, 0, 1)` with `scale = 1/(cos inner - cos outer)` and
 `offset = -cos outer · scale`. The BRDF is the directional lights' (GGX, height-correlated Smith,
-Schlick). Point and spot lights cast no shadow.
+Schlick), and a light that asks for a shadow casts one (ADR-0573).
 
 ### §3 SH9 radiance and the DFG table
 
@@ -107,8 +111,8 @@ and uploaded once with the scene's fallback textures; its test integrates it aga
 - Good, because the hemisphere a scene has by default keeps the irradiance it had.
 - Bad, because a scene of more than eight point and spot lights drops the rest, and every
   fragment pays for all eight a scene names; a city of lamps needs option 2.
-- Bad, because SH9 holds only low frequencies: a smooth metal reflects a blurred environment, not
-  a sharp one, until option 6 is built.
+- Bad, because SH9 holds only low frequencies: a smooth metal under a light without an environment
+  map reflects a blurred environment (ADR-0569 gives a light a map).
 - Neutral, because the default environment's specular changes from the tuned factor to the
   split-sum result, and its diffuse is weighted by `1 - (F0·A + B)` in place of `1 - F(n·v)`.
 
@@ -157,8 +161,7 @@ and uploaded once with the scene's fallback textures; its test integrates it aga
 
 - Good, because it reflects a sharp environment on smooth surfaces.
 - Bad, because it needs a cubemap input and a prefilter pass per environment (offline in Bevy, a
-  runtime blur chain in three.js), which the warm-up worker would have to own; it is the next step,
-  sharing this ADR's table.
+  runtime blur chain in three.js). ADR-0569 builds it, over this ADR's table.
 
 ### 7. The analytic fit
 
@@ -169,5 +172,4 @@ and uploaded once with the scene's fallback textures; its test integrates it aga
 
 ## More information
 
-Revisit option 2 when a measured scene names more than eight point and spot lights; build option 6
-when an application supplies an environment cubemap.
+Revisit option 2 when a measured scene names more than eight point and spot lights.

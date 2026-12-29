@@ -1,8 +1,12 @@
 //! The kinds of children a render object has.
 
 use std::marker::PhantomData;
+use std::ops::Range;
+
+use flui_foundation::{Arity, Single, Variable};
 
 use super::box_layout::{Kid, Walk};
+use super::hooks::Line;
 use super::shown::{ChildPlace, ChildRecord};
 use crate::protocol::{BoxProtocol, Protocol};
 
@@ -16,16 +20,24 @@ mod sealed {
     message = "`{Self}` is not a kind of children",
     note = "`Render::Children` is `flui_rendering::layout::Through`, for one child laid out in the \
             node's own constraints at its origin, or `One<BoxProtocol>`, for one the node's \
-            `BoxLayout` lays out"
+            `BoxLayout` lays out, or `Many<BoxProtocol>`, for any number of them"
 )]
 pub trait Children: sealed::Sealed + 'static {
     /// What the node keeps of where its layout placed the child.
     #[doc(hidden)]
     type Record: ChildRecord;
 
+    /// How many children there may be, as [`Hooks::paint`](super::Hooks::paint) is lent them.
+    #[doc(hidden)]
+    type Arity: Arity;
+
     /// Whether the hooks know where the child lies.
     #[doc(hidden)]
     const KNOWS_PLACE: bool;
+
+    /// Where the line of a box is that says nothing of it.
+    #[doc(hidden)]
+    const LINE: Line;
 }
 
 /// The kinds of children a box may have.
@@ -60,8 +72,10 @@ pub enum Through {}
 impl sealed::Sealed for Through {}
 impl Children for Through {
     type Record = ();
+    type Arity = Single;
     // At the origin of the node.
     const KNOWS_PLACE: bool = true;
+    const LINE: Line = Line::Child;
 }
 impl InBox for Through {
     type Kids<'p> = Option<Kid<'p>>;
@@ -94,13 +108,17 @@ pub enum Kept {}
 impl<P: Protocol> sealed::Sealed for One<P, Forgotten> {}
 impl<P: Protocol> Children for One<P, Forgotten> {
     type Record = ();
+    type Arity = Single;
     const KNOWS_PLACE: bool = false;
+    const LINE: Line = Line::Child;
 }
 
 impl<P: Protocol> sealed::Sealed for One<P, Kept> {}
 impl<P: Protocol> Children for One<P, Kept> {
     type Record = ChildPlace;
+    type Arity = Single;
     const KNOWS_PLACE: bool = true;
+    const LINE: Line = Line::Child;
 }
 
 impl<K> InBox for One<BoxProtocol, K>
@@ -115,3 +133,53 @@ where
         (count > 0).then(|| Kid::new(walk, 0))
     }
 }
+
+/// Any number of children of the protocol `P`, which the node's layout lays out and places.
+///
+/// They are painted in their order and hit in the reverse of it, whatever order the layout placed
+/// them in. A box of them has no baseline until its [`Hooks::line`](super::Hooks::line) says that of
+/// the first is its own.
+#[derive(Debug)]
+pub struct Many<P>(PhantomData<P>);
+
+impl<P: Protocol> sealed::Sealed for Many<P> {}
+impl<P: Protocol> Children for Many<P> {
+    type Record = ();
+    type Arity = Variable;
+    const KNOWS_PLACE: bool = false;
+    const LINE: Line = Line::None;
+}
+
+impl InBox for Many<BoxProtocol> {
+    type Kids<'p> = Kids<'p>;
+    const PASSES_QUESTIONS_ON: bool = false;
+
+    #[expect(private_interfaces, reason = "as in the trait")]
+    fn lend<'p>(walk: &'p (dyn Walk + 'p), count: usize) -> Kids<'p> {
+        Kids {
+            walk,
+            slots: 0..count,
+        }
+    }
+}
+
+/// The children of a [`Many`], in their order. Each is given once.
+#[derive(Debug)]
+pub struct Kids<'p> {
+    walk: &'p (dyn Walk + 'p),
+    slots: Range<usize>,
+}
+
+impl<'p> Iterator for Kids<'p> {
+    type Item = Kid<'p>;
+
+    fn next(&mut self) -> Option<Kid<'p>> {
+        self.slots.next().map(|slot| Kid::new(self.walk, slot))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.slots.size_hint()
+    }
+}
+
+impl ExactSizeIterator for Kids<'_> {}

@@ -13,8 +13,10 @@ mod ahead;
 mod batches;
 mod bindings;
 mod dfg;
+mod environments;
 #[cfg(all(test, feature = "testing"))]
 pub(crate) use dfg::sample_dfg;
+mod card_batches;
 mod cards;
 mod frame_data;
 mod instances;
@@ -27,6 +29,8 @@ mod pbr;
 mod pipelines;
 mod recording;
 mod resources;
+mod shadow_atlas;
+mod shadows;
 mod uniforms;
 mod visibility;
 
@@ -54,7 +58,6 @@ use crate::{
     },
 };
 
-const SHADOW_MAP_SIZE: u32 = 1024;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// The WBOIT accumulation target: the weighted premultiplied colour summed in
 /// `rgb`, and in `a` how much of what is behind still shows.
@@ -172,7 +175,7 @@ impl GpuReplay {
                     card_surfaces,
                     cards,
                 },
-            ) => ResolvedImage::Pooled(self.render_card_scene3d_to_transient(
+            ) => ResolvedImage::Pooled(self.render_card_scene3d(
                 group,
                 card_surfaces,
                 cards,
@@ -253,6 +256,7 @@ impl GpuReplay {
                 route: crate::resources::texture_cache::TexelRoute::Sampled,
                 sampling: wgpu::FilterMode::Linear,
                 scissor: op.scissor,
+                bends: false,
             },
             None,
             ctx,

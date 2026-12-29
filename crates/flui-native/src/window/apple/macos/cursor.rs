@@ -18,8 +18,10 @@ use flui_foundation::geometry::DevicePixelRatio;
 use flui_platform::{Cursor, CursorError, CursorIcon, CursorImage, PlatformFailure};
 use objc2::AnyThread;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSBitmapFormat, NSBitmapImageRep, NSCursor, NSDeviceRGBColorSpace, NSImage};
+use objc2_app_kit::NSCursor;
 use objc2_foundation::{NSPoint, NSSize};
+
+use crate::owner::apple::macos::bitmap;
 
 /// The cursor a window shows while the pointer is over it. A clone shares the
 /// `NSCursor` it made.
@@ -176,24 +178,13 @@ pub(crate) fn blank_cursor() -> Result<Retained<NSCursor>, PlatformFailure> {
 /// image measured in points at the backing `scale`, with the hotspot measured
 /// likewise.
 ///
-/// The bitmap representation's initializer is the one step AppKit may refuse
-/// (`nullable` in `NSBitmapImageRep.h`), and its buffer the one pointer it may
-/// leave null; both are errors. `-[NSImage initWithSize:]` and
-/// `-[NSCursor initWithImage:hotSpot:]` are declared `nonnull`.
+/// The bitmap is the one step AppKit may refuse ([`bitmap::image`]), an error;
+/// `-[NSCursor initWithImage:hotSpot:]` is declared `nonnull`.
 fn image_cursor(
     image: &CursorImage,
     scale: DevicePixelRatio,
 ) -> Result<Retained<NSCursor>, PlatformFailure> {
-    let failed = |what: &str| PlatformFailure::Failed {
-        message: format!("AppKit made no {what} of the cursor image"),
-    };
     let (width, height) = (image.width(), image.height());
-    // At most 128 pixels a side (`CursorImage::MAX_SIDE`), so every count
-    // below is an `NSInteger`.
-    let integer = |count: usize| {
-        isize::try_from(count).expect("BUG: a cursor image's counts are at most 512")
-    };
-    let row = usize::from(width) * 4;
     let points = NSSize::new(
         scale.to_logical(f64::from(width)),
         scale.to_logical(f64::from(height)),
@@ -203,41 +194,16 @@ fn image_cursor(
         scale.to_logical(f64::from(x)),
         scale.to_logical(f64::from(y)),
     );
-    // SAFETY: the planes pointer is null, so the representation allocates its
-    // own buffer; `NSDeviceRGBColorSpace` is an AppKit constant, read on the
-    // main thread where AppKit is loaded.
-    let rep = unsafe {
-        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bitmapFormat_bytesPerRow_bitsPerPixel(
-            NSBitmapImageRep::alloc(),
-            std::ptr::null_mut(),
-            integer(usize::from(width)),
-            integer(usize::from(height)),
-            8,
-            4,
-            true,
-            false,
-            NSDeviceRGBColorSpace,
-            // The alpha is straight, as a `CursorImage`'s is.
-            NSBitmapFormat::AlphaNonpremultiplied,
-            integer(row),
-            32,
-        )
-    }
-    .ok_or_else(|| failed("bitmap"))?;
-    let data = rep.bitmapData();
-    if data.is_null() {
-        return Err(failed("bitmap buffer"));
-    }
-    // SAFETY: the representation allocated `row * height` bytes for the
-    // geometry it was given (one plane, four 8-bit samples, `row` bytes a
-    // row), which the copy fills exactly: a `CursorImage` holds four bytes per
-    // pixel. `rep` keeps the buffer alive across the copy.
-    unsafe {
-        std::ptr::copy_nonoverlapping(image.rgba().as_ptr(), data, image.rgba().len());
-    }
-    rep.setSize(points);
-    let ns_image = NSImage::initWithSize(NSImage::alloc(), points);
-    ns_image.addRepresentation(&rep);
+    let ns_image = bitmap::image(
+        image.rgba(),
+        (u32::from(width), u32::from(height)),
+        points,
+        // Straight, as a `CursorImage`'s is.
+        bitmap::Alpha::Straight,
+    )
+    .map_err(|what| PlatformFailure::Failed {
+        message: format!("AppKit made no {what} of the cursor image"),
+    })?;
     Ok(NSCursor::initWithImage_hotSpot(
         NSCursor::alloc(),
         &ns_image,

@@ -58,12 +58,15 @@ use super::inline_box::{self, InlineBoxSpec};
 use super::line_ends::LineEnds;
 use super::once_bool::OnceBool;
 use super::shape::{
-    KeptLine, Label, ParagraphLayout, ParagraphSpec, ShapedSpan, Unpainted, narrowest_with_hyphens,
+    Hyphenated, KeptLine, Label, ParagraphLayout, ParagraphSpec, ShapedSpan, Unpainted,
+    narrowest_with_hyphens,
 };
 use crate::display_list::{InkBox, PlacedGradient, ShapedParagraph};
 use crate::styling::Gradient;
 use crate::text_layout::TextLayoutError;
-use crate::typography::{SharedText, TextAlign, TextFill, TextOverflow, TextStyle};
+use crate::typography::{
+    Hyphens, SharedText, TextAlign, TextFill, TextLanguage, TextOverflow, TextStyle,
+};
 
 use charge::{Charge, KeptTotals};
 use kept_paragraph::KeptParagraph;
@@ -164,6 +167,8 @@ pub(super) struct Shaping {
     /// The text the layout holds, shared with every paragraph painted from the
     /// shaping.
     pub(super) text: Arc<str>,
+    /// Whether its soft hyphens show where a line ends with one.
+    pub(super) hyphens: Hyphens,
     /// One is held inline, as most text has.
     pub(super) spans: SmallVec<[ShapedSpan; 1]>,
     /// The narrowest and widest width of the text: `(min, max)`, with every soft
@@ -194,6 +199,14 @@ pub(super) struct Shaping {
 }
 
 impl Shaping {
+    /// The text, with whether its soft hyphens show.
+    pub(super) fn hyphenated(&self) -> Hyphenated<'_> {
+        Hyphenated {
+            text: &self.text,
+            hyphens: self.hyphens,
+        }
+    }
+
     /// A shaping of no text, to be made in `layout`.
     pub(super) fn over(layout: Box<Layout<Unpainted>>) -> Self {
         Self {
@@ -202,6 +215,7 @@ impl Shaping {
             room: 0,
             parted: 0,
             text: Arc::default(),
+            hyphens: Hyphens::Manual,
             spans: SmallVec::new(),
             content_widths: (0.0, 0.0),
             set_closer: false,
@@ -282,6 +296,7 @@ impl Shaping {
             has_broken,
             parted,
             text,
+            hyphens,
             content_widths,
             set_closer,
             steps_back,
@@ -294,6 +309,7 @@ impl Shaping {
         } = self;
         (*has_broken, *parted) = (false, 0);
         *text = Arc::default();
+        *hyphens = Hyphens::Manual;
         *content_widths = (0.0, 0.0);
         (*set_closer, *one_line_box) = (false, false);
         (*steps_back, *hard_white_space) = (OnceBool::new(), OnceBool::new());
@@ -326,7 +342,11 @@ impl Shaping {
             return Err(TextLayoutError::NonFiniteGeometry);
         }
         let (text, widths) = (Arc::clone(&self.text), (widths.min, widths.max));
-        let narrowest = narrowest_with_hyphens(self.layout_mut(), &text, widths);
+        let of = Hyphenated {
+            text: &text,
+            hyphens: self.hyphens,
+        };
+        let narrowest = narrowest_with_hyphens(self.layout_mut(), of, widths);
         self.content_widths = (narrowest, widths.1);
         Ok(true)
     }
@@ -451,7 +471,9 @@ struct TextKey {
     font_size: f32,
     font_weight_adjustment: i32,
     line_height: Option<f32>,
+    hyphens: Hyphens,
     direction: TextDirection,
+    language: Option<TextLanguage>,
 }
 
 /// What ends the lines of a shaped text and places them, beside the box.
@@ -482,7 +504,9 @@ impl TextKey {
             font_size,
             font_weight_adjustment,
             line_height,
+            hyphens,
             direction,
+            language,
             // Where they stand is told by the kept shaping, as the text is ([`KeptParagraph::is_of`]),
             // and their sizes by its layout ([`KeptParagraph::is_by`]).
             inline_boxes: _,
@@ -505,7 +529,9 @@ impl TextKey {
             font_size,
             font_weight_adjustment,
             line_height,
+            hyphens,
             direction,
+            language,
         }
     }
 
@@ -518,12 +544,16 @@ impl TextKey {
             font_size,
             font_weight_adjustment,
             line_height,
+            hyphens,
             direction,
+            language,
         } = self;
         font_size.to_bits() == spec.font_size.to_bits()
             && *font_weight_adjustment == spec.font_weight_adjustment
             && line_height.map(f32::to_bits) == spec.line_height.map(f32::to_bits)
             && *direction == spec.direction
+            && *hyphens == spec.hyphens
+            && *language == spec.language
             && shapes_alike(default_style.as_ref(), spec.default_style)
             && spans.len() == spec.spans.len()
             && spans
@@ -656,6 +686,8 @@ impl SpecHashes {
         hasher.write_i32(spec.font_weight_adjustment);
         hasher.write_u32(spec.line_height.map_or(u32::MAX, f32::to_bits));
         hasher.write_u8(spec.direction as u8);
+        spec.hyphens.hash(&mut hasher);
+        spec.language.hash(&mut hasher);
         let text = hasher.finish();
         LineRules::of(spec).hash(&mut hasher);
         for placed in spec.inline_boxes {
@@ -1120,7 +1152,7 @@ mod tests {
     use crate::styling::{Color, ColorStop, Gradient, LinearGradient};
     use crate::text_layout::{FontCollection, TextContext};
     use crate::typography::{
-        FontWeight, PlaceholderAlignment, PlaceholderDimensions, SharedText, TextAlign,
+        FontWeight, Hyphens, PlaceholderAlignment, PlaceholderDimensions, SharedText, TextAlign,
         TextOverflow, TextStyle,
     };
 
@@ -1135,10 +1167,12 @@ mod tests {
             min_width: 0.0,
             text_align: TextAlign::Start,
             line_height: None,
+            language: None,
             direction: TextDirection::Ltr,
             max_lines: None,
             wrap: true,
             overflow: TextOverflow::Visible,
+            hyphens: Hyphens::Manual,
             max_height: None,
         }
     }

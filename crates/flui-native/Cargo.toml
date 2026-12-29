@@ -228,6 +228,11 @@ objc2-app-kit = { workspace = true, features = [
     "NSWorkspace",
     "NSScreen",
     "NSPasteboard",
+    # Drops on a window (`drag::apple`).
+    "NSDragging",
+    "NSDraggingItem",
+    "NSDraggingSession",
+    "NSPasteboardItem",
     "NSGraphics",
     # The menu bar of standard menus (ADR-0535).
     "NSMenu",
@@ -541,6 +546,10 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSUserActivity",
     # An expiring clipboard item's expiration date.
     "NSDate",
+    # A drop: its items' providers and their loads.
+    "NSError",
+    "NSItemProvider",
+    "NSProgress",
 ] }
 objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "UIFont",
@@ -592,6 +601,10 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "UIViewController",
     "UIWindow",
     "UIPasteboard",
+    # Drops (`drag::apple::ios`).
+    "UIDragItem",
+    "UIDragSession",
+    "UIDropInteraction",
     "UIColor",
     # `UIUserInterfaceIdiom`: whether the device shows a pointer.
     "UIDevice",
@@ -1108,7 +1121,7 @@ allowed-dependents = ["flui-app"]
 
 # What the core's hosts need from the application's manifests (ADR-0307).
 [package.metadata.flui.declares]
-schema = 2
+schema = 4
 
 # Haptic patterns play on the Vibrator, which needs this install-time
 # permission; semantic feedback goes through the view without it
@@ -1125,6 +1138,13 @@ java = "android/java"
 # What R8 must keep of them in a minified Gradle release: the library reaches
 # them by name through JNI.
 proguard = "android/proguard-rules.pro"
+
+# The content provider that serves the pictures the application copied: not
+# exported, granting per URI, under `<application id>.flui.clips`
+# (`clipboard::android::copies`).
+[[package.metadata.flui.declares.android.providers]]
+class = "dev.flui.platform.FluiClips"
+authority = "flui.clips"
 
 # Apple's required-reason APIs the core calls on iOS and macOS. UIKit event
 # timestamps are placed on the frame clock through `systemUptime`

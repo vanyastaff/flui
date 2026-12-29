@@ -76,7 +76,7 @@ pub(super) struct Reading {
 }
 
 impl Reading {
-    /// The limit on a format that is not text.
+    /// The limit the read is held to.
     fn limits(&self) -> TransferLimits {
         match &self.want {
             Want::Text => TransferLimits::default().with_max_bytes(MAX_TEXT as u64),
@@ -84,16 +84,17 @@ impl Reading {
         }
     }
 
-    /// The most bytes read of `takes`. Text is held to the ask's own limit as
-    /// each reader is answered.
+    /// The most bytes read of `takes`.
     fn limit(&self, takes: &Takes) -> usize {
         match takes {
             Takes::Targets => MAX_TARGETS,
-            Takes::Text(_) => MAX_TEXT,
-            Takes::Html | Takes::Media(_) => {
-                usize::try_from(self.limits().max_bytes).unwrap_or(usize::MAX)
-            }
+            Takes::Text(_) => self.allowed().min(MAX_TEXT),
+            Takes::Html | Takes::Media(_) => self.allowed(),
         }
+    }
+
+    fn allowed(&self) -> usize {
+        usize::try_from(self.limits().max_bytes).unwrap_or(usize::MAX)
     }
 }
 
@@ -196,6 +197,12 @@ fn steps_of(want: &Want, atoms: &Atoms, named_atoms: Vec<xproto::Atom>) -> VecDe
             .next()
             .expect("BUG: a name is asked for each format that has one");
         steps.push_back(Step { target, takes });
+    }
+    if steps.len() == 1 {
+        // Nothing X11 has a name for was asked for: the owner's list would
+        // change nothing, and an owner that answers no request need not be
+        // waited for.
+        steps.clear();
     }
     steps
 }
@@ -344,9 +351,11 @@ impl Selection {
         };
         // An answer to this read names its target, its time (an owner that
         // ignores the time sends the server's current one) and its property.
-        let ours = reading
-            .time
-            .is_some_and(|time| event.time == time || event.time == CURRENT_TIME)
+        // Once its transfer is announced the property is its chunks'.
+        let ours = reading.incremental.is_none()
+            && reading
+                .time
+                .is_some_and(|time| event.time == time || event.time == CURRENT_TIME)
             && event.target == step.target
             && (event.property == NONE || event.property == destination);
         if !ours {
@@ -406,8 +415,11 @@ impl Selection {
             // another type or width are not that, whatever they decode to.
             return self.next_step(connection, window);
         }
-        if reply.bytes_after != 0 {
-            return self.past_limit(connection, window, whole_len(&reply));
+        // The request rounds the limit up to whole 32-bit units: a value a
+        // few bytes past it comes with nothing after it.
+        let len = whole_len(&reply);
+        if len > limit {
+            return self.past_limit(connection, window, len);
         }
         self.finish(reply.value);
         Ok(())
@@ -440,12 +452,15 @@ impl Selection {
         let Some(reading) = &self.reading else {
             return Ok(());
         };
-        let admitted = match reading.steps.front().map(|step| &step.takes) {
-            Some(Takes::Targets) | None => return self.next_step(connection, window),
-            Some(Takes::Text(_)) => admit_text(len),
-            Some(Takes::Html | Takes::Media(_)) => {
-                admit_payload_bytes(len as u64, reading.limits())
-            }
+        if matches!(
+            reading.steps.front().map(|step| &step.takes),
+            Some(Takes::Targets) | None
+        ) {
+            return self.next_step(connection, window);
+        }
+        let admitted = match &reading.want {
+            Want::Text => admit_text(len),
+            Want::Formats(ask) => admit_payload_bytes(len as u64, ask.limits()),
         };
         self.answer(Err(admitted.err().unwrap_or(ClipboardError::TooLarge)));
         Ok(())

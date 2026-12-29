@@ -11,7 +11,7 @@ an application as an image the element tree adopts
 The code patcher Subsecond was rejected
 ([ADR-0094](adr/ADR-0094-hot-reload-through-subsecond.md)). Scene plugins reload by `dlopen`
 beside it; the plugin boundary's invariants are in
-[`packages/flui-hot-reload/ARCHITECTURE.md`](../packages/flui-hot-reload/ARCHITECTURE.md).
+[`crates/flui-hot-reload/ARCHITECTURE.md`](../crates/flui-hot-reload/ARCHITECTURE.md).
 
 ## Target vs today
 
@@ -269,7 +269,7 @@ A `flui-app` application writes no such loop: it installs `ScenePluginHook` with
 
 ## See Also
 
-- [`packages/flui-hot-reload`](../packages/flui-hot-reload/src/lib.rs) — API and module docs
-- [`packages/flui-hot-reload/examples/scene_render.rs`](../packages/flui-hot-reload/examples/scene_render.rs) — reference host integration
+- [`crates/flui-hot-reload`](../crates/flui-hot-reload/src/lib.rs): API and module docs
+- [`crates/flui-hot-reload/examples/scene_render.rs`](../crates/flui-hot-reload/examples/scene_render.rs): reference host integration
 - [`examples/desktop_scene`](../examples/desktop_scene/) — reference plugin crate
-- [Architecture](architecture.md) — workspace tiers (hot-reload sits in pkg, an official package under packages/ on `flui-sdk` alone per ADR-0088 and ADR-0311 §6)
+- [Architecture](architecture.md): workspace tiers (hot-reload sits in pkg, an official package on `flui-sdk` alone per ADR-0088 and ADR-0311 §6)

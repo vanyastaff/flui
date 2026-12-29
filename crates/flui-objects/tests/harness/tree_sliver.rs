@@ -34,7 +34,7 @@ use flui_rendering::view::ScrollPosition;
 use flui_rendering::{RenderResult, RenderUpdateImpact};
 
 use super::lazy_demand::take_wanted;
-use super::sliver_testing::{FailingBox, Failure};
+use super::sliver_testing::{FailingBox, Failure, assert_refused_extent, reported};
 
 /// The rows a roster's revisions were asked for, in order.
 pub(super) type Asked = Rc<RefCell<Vec<usize>>>;
@@ -1170,7 +1170,9 @@ pub(super) fn harness_tree_sliver_refuses_a_non_finite_extent() {
         for count in [5, EAGER_EXTENT_LIMIT + 1] {
             let tree = Tree::flat(count, 50.0);
             tree.refusing().set(Some((2, refused)));
-            let run = frame(scrolled(0.0, tree_sliver(tree.revision(), 0.0, &[])));
+            let (run, log) =
+                reported(|| frame(scrolled(0.0, tree_sliver(tree.revision(), 0.0, &[]))));
+            assert_refused_extent(&log, "RenderTreeSliver", 2, refused, "mounted");
             let tree_id = run.id("tree");
             assert!(
                 run.owner().is_layout_poisoned(tree_id),
@@ -1191,7 +1193,8 @@ pub(super) fn harness_tree_sliver_refuses_a_non_finite_extent() {
         refusing.set(Some((2, refused)));
         tree.edit(2, 0, vec![(1, 50.0)]);
         let revision = tree.revision();
-        update(&mut run, |sliver| sliver.set_rows(revision));
+        let ((), log) = reported(|| update(&mut run, |sliver| sliver.set_rows(revision)));
+        assert_refused_extent(&log, "RenderTreeSliver", 2, refused, "an inserted row");
         assert!(
             run.owner().is_layout_poisoned(tree_id),
             "{refused}: the inserted row's refusal fails the layout"

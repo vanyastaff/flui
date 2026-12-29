@@ -1545,15 +1545,15 @@ fn every_runner_without_a_try_form_refuses_a_paint_panic() {
 #[test]
 fn a_failed_frame_keeps_its_paint_panics_in_its_run() {
     let switches = Switches::default();
-    let order = Rc::new(Cell::new(0.0_f64));
+    let refused = Rc::new(Cell::new(false));
     let mut run = RenderTester::mount(
         box_node(RenderFlex::row())
             .child(box_node(switches.trip()).label("trip"))
             .child(
-                box_node(Ordered {
-                    order: Rc::clone(&order),
+                box_node(Refusable {
+                    refused: Rc::clone(&refused),
                 })
-                .label("ordered"),
+                .label("refusable"),
             ),
     )
     .with_size(Size::new(100.0, 40.0))
@@ -1561,12 +1561,12 @@ fn a_failed_frame_keeps_its_paint_panics_in_its_run() {
     .try_run_frame()
     .expect("the first frame succeeds");
     let trip = run.id("trip");
-    let ordered = run.id("ordered");
+    let refusable = run.id("refusable");
 
     switches.arm(true);
-    order.set(f64::NAN);
+    refused.set(true);
     run.owner_mut().mark_needs_paint(trip);
-    run.owner_mut().mark_needs_semantics(ordered);
+    run.owner_mut().mark_needs_semantics(refusable);
     let failed = run.try_pump();
     assert!(
         failed.is_err(),
@@ -1578,28 +1578,29 @@ fn a_failed_frame_keeps_its_paint_panics_in_its_run() {
         "the failed frame's paint panic is in its run"
     );
 
-    order.set(0.0);
-    run.owner_mut().mark_needs_semantics(ordered);
+    refused.set(false);
+    run.owner_mut().mark_needs_semantics(refusable);
     let before = run.paint_panics().len();
     let _ = run.pump();
     assert_eq!(run.paint_panics().len(), before, "the next frame adds none");
 }
 
-/// A 20 by 20 leaf whose semantics node sorts by the order its test sets.
+/// A 20 by 20 leaf that lists one semantics region twice while `refused` is set, which the pass
+/// refuses.
 #[derive(Debug)]
-struct Ordered {
-    order: Rc<Cell<f64>>,
+struct Refusable {
+    refused: Rc<Cell<bool>>,
 }
 
-impl flui_foundation::inspect::Inspect for Ordered {
+impl flui_foundation::inspect::Inspect for Refusable {
     fn kind(&self) -> &'static str {
-        "Ordered"
+        "Refusable"
     }
 
     fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
 }
 
-impl RenderBox for Ordered {
+impl RenderBox for Refusable {
     type Arity = flui_foundation::Leaf;
     type ParentData = BoxParentData;
 
@@ -1612,13 +1613,16 @@ impl RenderBox for Ordered {
 
     fn paint(&self, _ctx: &mut PaintContext<'_, flui_foundation::Leaf>) {}
 
-    fn describe_semantics_configuration(
-        &self,
-        config: &mut flui_semantics::SemanticsConfiguration,
-    ) {
-        config.set_semantics_boundary(true);
-        config.set_label("ordered");
-        config.set_sort_key(flui_semantics::SemanticsSortKey::new(self.order.get()));
+    fn semantics_regions(&self, _size: Size) -> flui_semantics::SemanticsRegions {
+        let region = flui_semantics::SemanticsRegion::new(
+            flui_semantics::SemanticsRegionKey(1),
+            Rect::from_ltwh(0.0, 0.0, 20.0, 20.0),
+            flui_semantics::SemanticsConfiguration::new(),
+        );
+        flui_semantics::SemanticsRegions {
+            before_children: vec![region; if self.refused.get() { 2 } else { 1 }],
+            ..Default::default()
+        }
     }
 }
 

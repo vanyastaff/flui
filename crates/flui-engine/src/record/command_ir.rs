@@ -22,20 +22,24 @@ use crate::{
         PlacedGlyphInstance, RadialGradientInstance, RectInstance, ShadowInstance,
         SweepGradientInstance, TextureInstance,
     },
-    record::{run_order::RunOrder, vertex::Vertex},
+    record::{lens::PaneLens, run_order::RunOrder, vertex::Vertex},
     resources::{generation::Generation, texture_cache::TextureKey},
     shaders::keys::PipelineKey,
 };
 
+mod append;
 mod clip_slots;
 mod external;
 mod filter;
 mod parted;
 mod shader_fills;
 pub(crate) mod shared_scissors;
+mod shared_target;
 mod silhouette;
 
-pub(crate) use external::{ExternalImage, ExternalSource, ShownBackdrop};
+pub(crate) use external::{
+    ExternalImage, ExternalSource, PlacedQuads, ShownBackdrop, ShownContent, ShownQuads,
+};
 pub(crate) use filter::{
     BlurTerminal, ChainStep, FilterFrame, FilterOp, GammaDirection, ImageFilterPass,
     ImageFilterSpec, LayerFilter, LayerFilterChain, MorphOp, ProgramFilterPass, ProjectivePass,
@@ -43,9 +47,10 @@ pub(crate) use filter::{
 };
 
 pub(crate) use shader_fills::{
-    FillPass, MeshGradient, PlacedPath, ShaderFill, ShaderFillGeometry, ShaderFillPaint,
-    TexturedMeshVertex,
+    FillPass, GradientPatches, MeshGradient, PlacedPath, ShaderFill, ShaderFillGeometry,
+    ShaderFillPaint, TexturedMeshVertex,
 };
+pub(crate) use shared_target::{LayerQuad, OwnedQuad, SharedTarget};
 pub(crate) use silhouette::{Silhouette, TilePlacement};
 
 /// The stages an op was lowered to, in the frame graph that lowered it.
@@ -541,7 +546,7 @@ pub(crate) struct DrawSegment {
     pub(crate) external_images: crate::record::budget::BudgetVec<ExternalImage>,
     /// How many of the last of them are panes of glass its first run draws beneath the others
     /// ([`SealedSegment::show_beneath`]).
-    pub(crate) panes_beneath: usize,
+    pub(crate) shown_beneath: usize,
     /// Fills by image shaders and fragment programs.
     pub(crate) shader_fills: crate::record::budget::BudgetVec<ShaderFill>,
     /// The vertices of [`ShaderFillGeometry::TexturedMesh`].
@@ -552,6 +557,8 @@ pub(crate) struct DrawSegment {
     /// Whether a glyph takes the stripes of the display, so that all of the segment are drawn by
     /// the pipelines that know them: told once the frame is recorded (ADR-0528 §3).
     pub(crate) takes_stripes: bool,
+    /// What [`Self::draws_tessellated_edges`] is, once it was asked of the recorded segment.
+    pub(crate) has_edges: Option<bool>,
     /// Deduplicated per-segment SDF clip table (slot 0 = unclipped).
     pub(crate) clip_table: crate::record::clip_table::ClipTable,
     pub(crate) runs: crate::record::budget::BudgetVec<RecordedRun>,
@@ -601,6 +608,21 @@ pub(crate) struct SealedSegment(Box<DrawSegment>);
 impl SealedSegment {
     pub(crate) fn into_boxed(self) -> Box<DrawSegment> {
         self.0
+    }
+
+    /// [`DrawSegment::is_apart_from`].
+    pub(crate) fn is_apart_from(&mut self, pixels: PixelBox) -> bool {
+        self.0.is_apart_from(pixels)
+    }
+
+    /// [`DrawSegment::append`], once nothing is recorded into either any more.
+    pub(crate) fn append(&mut self, other: &Self) -> bool {
+        self.0.append(&other.0)
+    }
+
+    /// [`DrawSegment::draws_tessellated_edges`].
+    pub(crate) fn draws_tessellated_edges(&mut self) -> bool {
+        self.0.draws_tessellated_edges()
     }
 
     /// Has its draws read no clip that holds them whole, joins its runs and shares their scissors, which
@@ -847,6 +869,31 @@ impl DrawSegment {
         }
     }
 
+    /// Whether a pass of the segment, into which no path is recorded any more, opens at four samples: one
+    /// of its runs does [`Self::run_draws_tessellated_edges`]. Every batch is looked at once, however
+    /// often segments are appended ([`Self::append`]).
+    pub(crate) fn draws_tessellated_edges(&mut self) -> bool {
+        if let Some(known) = self.has_edges {
+            return known;
+        }
+        let is_mesh = |batch: &ResidentMeshBatch| {
+            batch.geometry == PathGeometry::Mesh && batch.instance_count > 0
+        };
+        let spans = [
+            &self.linear_gradient_runs,
+            &self.radial_gradient_runs,
+            &self.sweep_gradient_runs,
+        ];
+        let has_edges = (spans.iter()).any(|spans| spans.iter().any(|span| span.mesh.is_some()))
+            || self
+                .batches_with_edges(0..self.tess_batches.len())
+                .next()
+                .is_some()
+            || self.resident_mesh_batches.iter().any(is_mesh);
+        self.has_edges = Some(has_edges);
+        has_edges
+    }
+
     /// How the batches of `run` draw, which are all drawn alike until the frame joins its runs, for
     /// a run of
     /// [`Self::resident_mesh_batches`].
@@ -961,7 +1008,7 @@ impl DrawSegment {
             sweep_gradient_runs: crate::record::budget::BudgetVec::new(),
             cached_images: crate::record::budget::BudgetVec::new(),
             external_images: crate::record::budget::BudgetVec::new(),
-            panes_beneath: 0,
+            shown_beneath: 0,
             shader_fills: crate::record::budget::BudgetVec::new(),
             textured_mesh_vertices: crate::record::budget::BudgetVec::new(),
             textured_mesh_indices: crate::record::budget::BudgetVec::new(),
@@ -970,6 +1017,7 @@ impl DrawSegment {
             glyph_scissors: crate::record::budget::BudgetVec::new(),
             placed_glyph_scissors: crate::record::budget::BudgetVec::new(),
             takes_stripes: false,
+            has_edges: None,
             clip_table: crate::record::clip_table::ClipTable::default(),
             runs: crate::record::budget::BudgetVec::new(),
             parted: parted::PartedDraws::default(),
@@ -981,8 +1029,9 @@ impl DrawSegment {
     pub(crate) fn clear_for_reuse(&mut self, budget: crate::record::budget::RecordingBudget) {
         self.budget = budget;
         self.takes_stripes = false;
+        self.has_edges = None;
         self.parted.clear();
-        self.panes_beneath = 0;
+        self.shown_beneath = 0;
         self.clip_table.clear();
         self.record_error = None;
         let b = &mut self.budget;
@@ -1023,8 +1072,9 @@ impl DrawSegment {
     /// charging their retained capacities against a fresh default frame budget.
     pub(crate) fn clear_for_new_frame(&mut self) {
         self.takes_stripes = false;
+        self.has_edges = None;
         self.parted.clear();
-        self.panes_beneath = 0;
+        self.shown_beneath = 0;
         self.clip_table.clear();
         self.record_error = None;
         let retained = self.current_gradient_stops.clear_for_new_frame()
@@ -1599,12 +1649,22 @@ pub(crate) struct AdvancedShapeOp {
     pub(crate) stage: Option<StageId>,
 }
 
+/// How a segment shows a path shadow.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ShownShadow {
+    pub(crate) content: ShownContent,
+    /// The content of the shadow whose turn draws the tiles of all that share their passes.
+    pub(crate) sheet: ShownContent,
+    /// The root pixels it writes, whole ones; `None` where none.
+    pub(crate) output: Option<Rect<f64>>,
+}
+
 /// A path's drop shadow: its silhouette blurred by a Gaussian and composited
 /// tinted at its offset (ADR-0428), for a path no analytic shadow instance
 /// fits.
 ///
 /// CPU data only, like [`AdvancedShapeOp`]: the GPU passes and their textures
-/// are made at replay (`GpuReplay::render_path_shadow`).
+/// are made at replay (`GpuReplay::replay_path_shadows`).
 #[derive(Clone)]
 pub(crate) struct PathShadowOp {
     /// The shape the mask is cut from.
@@ -1621,6 +1681,9 @@ pub(crate) struct PathShadowOp {
     pub(crate) blur_style: flui_painting::paint::BlurStyle,
     /// Blend mode used when compositing the blurred tile onto the target.
     pub(crate) blend_mode: flui_painting::paint::BlendMode,
+    /// Where a segment draws its quad (`record::content_place`), so that its own turn draws the tiles
+    /// alone.
+    pub(crate) shown_as: Option<ShownShadow>,
     /// The scissor active when the shadow was recorded.
     pub(crate) scissor: ScissorRect,
     /// The clip the composite applies, `None` when the shadow was unclipped.
@@ -1670,6 +1733,21 @@ pub(crate) enum DrawItem {
     Spatial(crate::record::spatial::SpatialOp),
 }
 
+impl DrawItem {
+    /// Whether a segment draws what the item makes (`record::content_place`), so its own turn leaves the
+    /// attachment as it is.
+    pub(crate) fn is_shown_by_a_segment(&self) -> bool {
+        match self {
+            Self::OpacityLayer(layer) => layer.shown_as.is_some(),
+            Self::Filter(op) => op.shown_as.is_some(),
+            Self::PathShadow(op) => op.shown_as.is_some(),
+            Self::Segment(_) | Self::Backdrop(_) | Self::AdvancedShape(_) | Self::Spatial(_) => {
+                false
+            }
+        }
+    }
+}
+
 /// Backdrop input is independent of the output clip and damage write region.
 pub(crate) struct BackdropOp {
     pub(crate) clip: GroupClip,
@@ -1683,6 +1761,9 @@ pub(crate) struct BackdropOp {
     /// of the backdrop (ADR-0468); inline for the usual single step.
     pub(crate) chain: SmallVec<[ImageFilterPass; 1]>,
     pub(crate) blend: BlendMode,
+    /// How the pane bends what it shows, if it is one of glass. It is then drawn over what is there,
+    /// whatever `blend` says.
+    pub(crate) lens: Option<PaneLens>,
     /// Grouped filters read the backdrop where the first of them in an item
     /// list and pass stands.
     pub(crate) group: Option<flui_layer::BackdropGroupKey>,
@@ -1716,6 +1797,15 @@ impl BackdropOp {
                 written.intersect(&shown)
             })
             .filter(|written| !written.is_empty())
+    }
+
+    /// Whether the pane takes the backdrop its group shares, being the first of it, of an attachment
+    /// that holds `shown`: one that its clips leave no pixel of captures nothing, nor does one whose clip
+    /// replay refuses.
+    pub(crate) fn captures_in(&self, shown: Rect<f64>) -> bool {
+        self.clip.chain.root_pixels().is_ok()
+            && (self.written().and_then(|written| written.intersect(&shown)))
+                .is_some_and(|written| !written.is_empty())
     }
 }
 
@@ -1765,6 +1855,11 @@ pub(crate) struct PendingOpacityLayer {
     /// attached to the composite's `TextureInstance` in `flush_opacity_layer`,
     /// so the clip's coverage multiplies the finished group exactly once.
     pub(crate) composite_clip: Option<GroupClip>,
+    /// Its number where a segment draws its quads (`record::content_place`), so that its own turn draws
+    /// nothing into the attachment.
+    pub(crate) shown_as: Option<ShownContent>,
+    /// The target it draws in, once the frame is recorded, of a layer that may draw with others.
+    pub(crate) shared: Option<SharedTarget>,
     /// The frame graph stages the lowering declared for the layer
     /// (ADR-0429); `None` until the frame that replays it lowers it.
     pub(crate) stage: Option<StageId>,

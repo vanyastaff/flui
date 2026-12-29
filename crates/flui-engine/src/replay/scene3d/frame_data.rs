@@ -2,9 +2,10 @@
 //! into (ADR-0434).
 //!
 //! Each scene takes one region: its [`Scene3dUniforms`](super::uniforms::Scene3dUniforms)
-//! padded to `SCENE_UNIFORMS_STRIDE`, then one `MeshInstance` per drawn
+//! padded to `SCENE_UNIFORMS_STRIDE`, the matrix of each view its lights cast from,
+//! `SHADOW_VIEW_STRIDE` apart, then one `MeshInstance` per drawn
 //! instance in batch order. The region is written by one `queue.write_buffer`,
-//! bound as a dynamic-offset uniform at its start and as the instance vertex
+//! bound at dynamic offsets as uniforms and as the instance vertex
 //! buffer after it. The buffer persists across frames, so the bind groups
 //! that name it persist too; the cursor rewinds once per frame, after the
 //! frame's final submit, the seam where the uniform ring rewinds.

@@ -57,10 +57,12 @@ mod unbound_generics {
                 min_width: 0.0,
                 text_align: crate::typography::TextAlign::Start,
                 line_height: None,
+                language: None,
                 direction: TextDirection::Ltr,
                 max_lines: None,
                 wrap: true,
                 overflow: crate::typography::TextOverflow::Visible,
+                hyphens: crate::typography::Hyphens::Manual,
                 max_height: None,
             })
             .expect("valid fixture shapes")
@@ -341,10 +343,12 @@ fn a_source_that_panics_is_skipped_and_the_collection_stays_usable() {
             min_width: 0.0,
             text_align: crate::typography::TextAlign::Start,
             line_height: None,
+            language: None,
             direction: TextDirection::Ltr,
             max_lines: None,
             wrap: true,
             overflow: TextOverflow::Visible,
+            hyphens: crate::typography::Hyphens::Manual,
             max_height: None,
         })
         .expect("valid fixture shapes")
@@ -660,10 +664,12 @@ fn a_host_file_of_two_bolds_and_a_bold_italic_join_no_bundled_family() {
                 min_width: 0.0,
                 text_align: crate::typography::TextAlign::Start,
                 line_height: None,
+                language: None,
                 direction: TextDirection::Ltr,
                 max_lines: None,
                 wrap: true,
                 overflow: TextOverflow::Visible,
+                hyphens: crate::typography::Hyphens::Manual,
                 max_height: None,
             })
             .expect("valid fixture shapes")
@@ -750,10 +756,12 @@ fn a_host_face_joins_a_bundled_family_with_a_weight_it_lacks() {
                 min_width: 0.0,
                 text_align: crate::typography::TextAlign::Start,
                 line_height: None,
+                language: None,
                 direction: TextDirection::Ltr,
                 max_lines: None,
                 wrap: true,
                 overflow: TextOverflow::Visible,
+                hyphens: crate::typography::Hyphens::Manual,
                 max_height: None,
             })
             .expect("valid fixture shapes");
@@ -1066,10 +1074,12 @@ mod family_resolution {
                 min_width: 0.0,
                 text_align: crate::typography::TextAlign::Start,
                 line_height: None,
+                language: None,
                 direction: TextDirection::Ltr,
                 max_lines: None,
                 wrap: true,
                 overflow: crate::typography::TextOverflow::Visible,
+                hyphens: crate::typography::Hyphens::Manual,
                 max_height: None,
             })
             .expect("valid fixture shapes")
@@ -1116,5 +1126,83 @@ mod family_resolution {
             failed.is_empty(),
             "family_resolution: failing cases: {failed:?}"
         );
+    }
+}
+
+/// A Han character is drawn in a face of its text's language, and in the host's where the text says
+/// none or what it says leaves it to the host, however the collection learned of the host: built from
+/// it, fed from it, or told later that it changed.
+#[test]
+fn a_han_character_is_drawn_in_a_face_of_its_language() {
+    use crate::testing::font_file::font_drawing;
+    use crate::text_layout::fallback_tables::{HOST, Han, han};
+    use crate::text_layout::host::HostFonts;
+    use crate::text_layout::system_fallback::SystemFallback;
+    use crate::typography::TextLanguage;
+
+    const COUNTRY: char = '\u{56fd}';
+    let family = |language: Han| {
+        *han(HOST, language)
+            .first()
+            .expect("the platform tests run on names Han faces")
+    };
+    let host = |locale: &str| {
+        let mut db = fontdb::Database::new();
+        for language in Han::ALL {
+            db.load_font_data(font_drawing(COUNTRY, family(language), Vec::new()));
+        }
+        HostFonts::from_database(db, locale)
+    };
+    let face = |fonts: &FontCollection, language: Option<&str>, named: Option<Han>| {
+        let named = named.map(|named| TextStyle::new().with_font_family(family(named)));
+        let spans = [(SharedText::from(COUNTRY.to_string()), named)];
+        let language = language.map(|tag| tag.parse::<TextLanguage>().expect("a valid tag"));
+        let spec = ParagraphSpec::new(&spans, 16.0, TextDirection::Ltr).language(language);
+        let laid = TextContext::new(fonts).shape(&spec).expect("shapes");
+        let shaped = laid.to_shaped();
+        let run = shaped.runs().next().expect("one run");
+        assert_ne!(run.glyphs()[0].id, 0, "{language:?} draws the character");
+        run.face().key()
+    };
+    let check = |name: &str, fonts: &FontCollection, own: Han, rows: &[(Option<&str>, Han)]| {
+        for (tag, expected) in [(None, own), (Some("en"), own), (Some("fr-CA"), own)]
+            .iter()
+            .chain(rows)
+        {
+            let of = |named| face(fonts, None, Some(named));
+            let drawn = face(fonts, *tag, None);
+            let found = Han::ALL.into_iter().find(|named| of(*named) == drawn);
+            assert_eq!(found, Some(*expected), "{name}: {tag:?}");
+        }
+    };
+    let in_taiwan = [
+        (Some("ja-JP"), Han::Jp),
+        (Some("ko"), Han::Kr),
+        (Some("zh"), Han::Tw),
+        (Some("zh-Hant"), Han::Tw),
+        (Some("zh-CN"), Han::Sc),
+        (Some("zh-HK"), Han::Hk),
+    ];
+    let built = FontCollection::with_host_fonts(&host("zh-TW"));
+    check("built", &built, Han::Tw, &in_taiwan);
+
+    let (fonts, feed) = FontCollection::with_host_feed();
+    let mut order = feed.with_host(host("zh-TW")).run();
+    check("fed", &fonts, Han::Tw, &in_taiwan);
+
+    for (locale, own, chinese, traditional) in [
+        ("de-DE", Han::Sc, Han::Sc, Han::Tw),
+        ("zh-HK", Han::Hk, Han::Hk, Han::Hk),
+        ("ja-JP", Han::Jp, Han::Sc, Han::Tw),
+        ("zh-TW", Han::Tw, Han::Tw, Han::Tw),
+    ] {
+        assert!(order.set_system_fallback(&SystemFallback::none(locale)));
+        let rows = [
+            (Some("ja"), Han::Jp),
+            (Some("zh"), chinese),
+            (Some("zh-Hant"), traditional),
+            (Some("zh-Hans"), Han::Sc),
+        ];
+        check(locale, &fonts, own, &rows);
     }
 }

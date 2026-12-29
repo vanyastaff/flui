@@ -81,11 +81,9 @@ impl FallbackOrder {
         };
         let mut collection = inner.collection.clone();
         let order = resolve(system, &mut collection);
-        let changed = install_into(
-            &FallbackChain::platform(&system.locale),
-            &order,
-            &mut collection,
-        );
+        let chain = FallbackChain::platform(&system.locale);
+        let changed = install_into(&chain, &order, &mut collection);
+        let changed = inner.host_han.set(chain.own_han()) || changed;
         announce.announce = changed;
         drop(announce);
         self.locale.clone_from(&system.locale);

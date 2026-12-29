@@ -63,9 +63,10 @@ fn drawn(
 }
 
 /// A wheel without a fade is one pass whatever the turn: no pose costs an offscreen. With one, the
-/// items off the centre share a group and at most two more are on the way to it. A group costs two
-/// passes, its offscreen and the draw that puts it back, after the one that clears the page; the
-/// opaque item at the centre is drawn over them in a pass of its own.
+/// items off the centre share a group, drawn into an offscreen of its own, and at most two more on
+/// the way to it share a second. At rest the pass that clears the page draws the group and the opaque
+/// item over it. On the way the group is as large as the page, which is as much as one segment may
+/// hold, so the rest is drawn in one more pass.
 #[test]
 fn a_wheel_frame_opens_an_offscreen_for_its_fade_alone() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -75,17 +76,10 @@ fn a_wheel_frame_opens_an_offscreen_for_its_fade_alone() {
         let offset = (10.0 + f64::from(eighths) / 8.0) * ITEM;
         let (opaque, passes) = drawn(&renderer, 1.0, offset);
         assert_eq!(passes, 1, "{eighths}/8 of the way, no fade");
-        let (groups, items_over_them) = match eighths {
-            0 => (1, 1),
-            4 => (2, 0),
-            _ => (3, 0),
-        };
         let (faded, passes) = drawn(&renderer, 0.5, offset);
-        assert_eq!(
-            passes,
-            1 + 2 * groups + items_over_them,
-            "{eighths}/8 of the way: {groups} groups"
-        );
+        let offscreens = if eighths == 0 { 1 } else { 2 };
+        let on_the_page = if eighths == 0 { 1 } else { 2 };
+        assert_eq!(passes, offscreens + on_the_page, "{eighths}/8 of the way");
         // An item above the centre lets the white page through.
         assert_ne!(px(&opaque, 64, 30), WHITE, "precondition: an item is there");
         assert_ne!(

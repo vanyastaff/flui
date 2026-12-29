@@ -32,6 +32,7 @@
 //! | `RenderAnimatedBlur` | `harness_animated_blur_*` | yes | yes | yes | yes | tick dirty-marking, track |
 //! | `RenderAnimatedClipRRect` | `harness_animated_clip_*` | yes | yes | yes | yes | tick dirty-marking, track |
 //! | `RenderAnimatedClipRSuperellipse` | `harness_animated_clip_*` | yes | yes | yes | yes | tick dirty-marking, track |
+//! | `RenderAnimatedMeshGradient` | `harness_animated_mesh_gradient_*` | yes | yes | yes | yes | track, cut at its box |
 //! | `RenderAnimatedTransform` | `harness_animated_transform_*` | yes | yes | yes | yes | tick dirty-marking, cached sample |
 //! | `RenderAnimatedAlign` | `harness_animated_align_*` | yes | yes | no | yes | tick relayout, refused value |
 //! | `RenderAnimatedSizeFactor` | `harness_animated_size_factor_*` | yes | yes | no | yes | tick relayout, queries, overshoot |
@@ -59,6 +60,7 @@
 //! | `RenderBackdropFilter` | `harness_backdrop_filter_*` | yes | yes | yes | yes | — |
 //! | `RenderBlendGroup` | `harness_blend_group_*` | yes | yes | yes | yes | another composite patches |
 //! | `RenderMask` | `harness_mask_*`, `harness_a_mask*` | yes | yes | content | content | two children, the mask painted alone |
+//! | `RenderMeshGradient` | `harness_mesh_gradient_*` | yes | yes | yes | yes | cut at its box |
 //! | `RenderColorFiltered` | `harness_color_filtered_*`, `harness_a_filtered_*`, `harness_a_filter_with_no_child_*` | yes | yes | yes | yes | another filter patches |
 //! | `RenderImageFiltered` | `harness_image_filtered_*`, `harness_an_animated_filter_*`, `harness_a_filtered_*`, `harness_a_filter_with_no_child_*` | yes | yes | yes | yes | another filter patches, pivot in the box |
 //! | `RenderLeaderLayer` | `harness_leader_layer_*` | yes | yes | yes | yes | — |
@@ -213,6 +215,8 @@ mod layout_geometry;
 mod lazy_demand;
 #[path = "harness/live_paint.rs"]
 mod live_paint;
+#[path = "harness/mesh_gradient.rs"]
+mod mesh_gradient;
 #[path = "harness/one_child_boxes.rs"]
 mod one_child_boxes;
 #[path = "harness/overflow_bar.rs"]
@@ -364,6 +368,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderAnimatedBlur",
     "RenderAnimatedClipRRect",
     "RenderAnimatedClipRSuperellipse",
+    "RenderAnimatedMeshGradient",
     "RenderAnimatedTransform",
     "RenderAnimatedAlign",
     "RenderAnimatedSizeFactor",
@@ -388,6 +393,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderBackdropFilter",
     "RenderBlendGroup",
     "RenderMask",
+    "RenderMeshGradient",
     "RenderColorFiltered",
     "RenderImageFiltered",
     "RenderAnnotatedRegion",
@@ -2911,6 +2917,40 @@ fn harness_paragraph_in_another_size_changes_its_semantics_too() {
         paragraph.set_text(text(20.0)),
         RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS
     );
+}
+
+/// A weight adjustment past what a text keeps is the largest it keeps, and the same one again
+/// changes nothing.
+fn harness_a_weight_adjustment_past_the_largest_is_set_once() {
+    use flui_painting::typography::TextStyle;
+    use flui_rendering::RenderUpdateImpact;
+
+    let mut paragraph = RenderParagraph::new(TextSpan::new("words"), TextDirection::Ltr);
+    let mut field = RenderEditable::new("words", TextStyle::default(), TextDirection::Ltr);
+    for adjustment in [i32::MAX, i32::MIN] {
+        for (name, set) in [
+            (
+                "a paragraph",
+                paragraph.set_font_weight_adjustment(adjustment),
+            ),
+            ("a field", field.set_font_weight_adjustment(adjustment)),
+        ] {
+            assert_ne!(set, RenderUpdateImpact::NONE, "{name}: {adjustment}");
+        }
+        for (name, again) in [
+            (
+                "a paragraph",
+                paragraph.set_font_weight_adjustment(adjustment),
+            ),
+            ("a field", field.set_font_weight_adjustment(adjustment)),
+        ] {
+            assert_eq!(
+                again,
+                RenderUpdateImpact::NONE,
+                "{name}: {adjustment} again"
+            );
+        }
+    }
 }
 
 /// A paragraph's selection paints one box per selected line, behind the
@@ -16804,6 +16844,35 @@ fn harness_render_animated_size_follows_a_child_that_animates_itself() {
     }
 }
 
+/// A box whose motion changes its registry goes by the new one at its next resize, updated or not.
+fn harness_render_animated_size_goes_by_the_registry_its_motion_has() {
+    let (mut size, driver, _) = animated_size_motion();
+    let mut run = RenderTester::mount(
+        box_node(Mounted::new(RenderAnimatedSize::new(
+            size.handle(),
+            linear_run(),
+        )))
+        .label("root")
+        .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("child")),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    let mut resized = |extent: f64| {
+        run.update::<RenderColoredBox>(run.id("child"), |child| {
+            let _ = child.set_preferred_size(Size::new(extent, extent));
+        });
+        run.pump();
+        let shown = run.box_geometry(run.root()).width;
+        run.pump();
+        shown
+    };
+    size.rebind(None).expect("nothing is registered");
+    assert_eq!(resized(30.0), 30.0, "without a registry it lands at once");
+    size.rebind(Some(driver.vsync())).expect("a seat is free");
+    assert_eq!(resized(60.0), 30.0, "with one it is on its way");
+    assert!(driver.vsync().has_running());
+}
+
 /// A curve that panics while the owner is taken out for a motion change
 /// leaves the owner in place: the next resize still animates.
 fn harness_render_animated_size_keeps_its_owner_through_a_curve_panic() {
@@ -18049,6 +18118,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     layout_geometry,
     lazy_demand,
     live_paint,
+    mesh_gradient,
     one_child_boxes,
     overflow_bar,
     paragraph_overflow,
@@ -20044,6 +20114,10 @@ fn family_text_and_image() {
                 harness_paragraph_in_another_size_changes_its_semantics_too,
             ),
             (
+                "a_weight_adjustment_past_the_largest_is_set_once",
+                harness_a_weight_adjustment_past_the_largest_is_set_once,
+            ),
+            (
                 "paragraph_paints_its_selection_behind_the_glyphs",
                 harness_paragraph_paints_its_selection_behind_the_glyphs,
             ),
@@ -21871,6 +21945,7 @@ fn family_wheel() {
             ("wheel_paints_at_most_three_opacity_groups", wheel::harness_wheel_paints_at_most_three_opacity_groups),
             ("wheel_pulled_past_its_first_item_keeps_its_window", wheel::harness_wheel_pulled_past_its_first_item_keeps_its_window),
             ("wheel_without_items_has_no_extent_and_shows_nothing", wheel::harness_wheel_without_items_has_no_extent_and_shows_nothing),
+            ("wheel_under_a_box_paints_in_what_is_left_of_the_window", wheel::harness_wheel_under_a_box_paints_in_what_is_left_of_the_window),
             ("wheel_in_a_viewport_of_no_extent_keeps_its_place", wheel::harness_wheel_in_a_viewport_of_no_extent_keeps_its_place),
             ("wheel_window_is_every_item_in_sight", wheel::harness_wheel_window_is_every_item_in_sight),
             ("wheel_at_rest_draws_its_centre_item_under_no_scale", wheel::harness_wheel_at_rest_draws_its_centre_item_under_no_scale),
@@ -22163,6 +22238,10 @@ fn family_paragraph_overflow() {
                 paragraph_overflow::harness_paragraph_clips_the_blanks_that_show,
             ),
             (
+                "paragraph_places_a_cut_link_by_what_is_shown",
+                paragraph_overflow::harness_paragraph_places_a_cut_link_by_what_is_shown,
+            ),
+            (
                 "paragraph_opens_a_link_by_its_glyphs_alone",
                 paragraph_overflow::harness_paragraph_opens_a_link_by_its_glyphs_alone,
             ),
@@ -22413,6 +22492,10 @@ fn family_animation() {
             (
                 "render_animated_size_follows_a_child_that_animates_itself",
                 harness_render_animated_size_follows_a_child_that_animates_itself,
+            ),
+            (
+                "render_animated_size_goes_by_the_registry_its_motion_has",
+                harness_render_animated_size_goes_by_the_registry_its_motion_has,
             ),
             (
                 "render_animated_size_keeps_its_owner_through_a_curve_panic",
@@ -23338,6 +23421,10 @@ fn family_blend_group() {
                 blend_group::harness_blend_group_with_no_child_pushes_no_layer,
             ),
             (
+                "mask_with_no_child_pushes_no_layer",
+                blend_group::harness_mask_with_no_child_pushes_no_layer,
+            ),
+            (
                 "mask_opens_a_clip_and_two_groups",
                 blend_group::harness_mask_opens_a_clip_and_two_groups,
             ),
@@ -23401,6 +23488,31 @@ fn family_filters() {
             (
                 "a_filtered_nodes_effects_read_allocates_nothing",
                 filters::harness_a_filtered_nodes_effects_read_allocates_nothing,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_mesh_gradient() {
+    run_family(
+        "mesh_gradient",
+        &[
+            (
+                "mesh_gradient_fills_its_box_behind_its_child",
+                mesh_gradient::harness_mesh_gradient_fills_its_box_behind_its_child,
+            ),
+            (
+                "mesh_gradient_is_cut_at_its_box",
+                mesh_gradient::harness_mesh_gradient_is_cut_at_its_box,
+            ),
+            (
+                "mesh_gradient_paints_again_for_another_mesh",
+                mesh_gradient::harness_mesh_gradient_paints_again_for_another_mesh,
+            ),
+            (
+                "animated_mesh_gradient_states_its_mesh_and_its_track",
+                mesh_gradient::harness_animated_mesh_gradient_states_its_mesh_and_its_track,
             ),
         ],
     );

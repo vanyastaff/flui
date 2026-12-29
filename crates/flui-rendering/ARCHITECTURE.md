@@ -81,7 +81,7 @@ including a phase transition. The `hit_test_matrix` retains coordinate behavior.
 
 A subtree returns semantic fragments together with a preceding-sibling barrier.
 Assembly clears earlier contributions in presentation order before applying
-reading-order keys. Transparent wrappers forward the barrier; a formed boundary
+the reading ranks. Transparent wrappers forward the barrier; a formed boundary
 consumes its descendant barriers and forwards only its own directive. Filtered
 callback captures remain in the assembly operation's existing custody until the
 phase ends. A subtree whose barrier is not what it was is assembled together with
@@ -89,17 +89,15 @@ its siblings. `a_semantics_barrier_crosses_proxies_but_stops_at_its_boundary`
 checks published content, updates and stale platform action refusal through real
 widgets. See ADR-0226.
 
-### Reading-order keys are resolved before fragment folding
+### Siblings stand by their reading rank, then as declared
 
-Semantics assembly stably orders keyed sibling fragments by group name and
-finite numeric order before merging labels or forming explicit children.
-Unkeyed fragments follow keyed ones and retain their declarative order. Signed
-zeroes compare equally. A keyed subtree is always assembled with its siblings, in
-declarative order, so removing or equalizing keys cannot retain an
-obsolete sorted order. Non-finite keys reject the draft before identity
-reservation or publication. The widget consumer
-`semantics_sort_keys_reorder_published_siblings_after_local_updates` and rendering
-row `nonfinite_reading_order_is_refused_before_publication` pin these contracts.
+The walk puts what the children of a node contribute in the order of `RenderObject::reading_rank`,
+lowest first, and equal ranks by slot, after the barriers are resolved and before it merges labels or
+forms explicit children (ADR-0575). The rank compares the
+direct children of one parent, so a wrapper that forms no node cannot pass it on. A kept subtree
+stands only while its rank is the recorded one. `PipelineOwner::reading_place` walks up over the same
+ranks and slots, with semantics on or off, for Tab. The widget consumer
+`reading_ranks_reorder_published_siblings_after_local_updates` and `tests/reading_rank.rs` pin both.
 
 ### A wrapper of one passed-through child is its configuration
 
@@ -180,6 +178,11 @@ question for an infinite width.
 - **One matrix shows a child elsewhere.** The hook `present` answers it over the place of the child, for
   the picture, the hits and the coordinates at once (`tests/presented_child.rs`). A plain move is a child
   offset without a layer, anything else the transform of the node's effects, inside its `clip`.
+- **Several children come once each, in their order.** `Many<BoxProtocol>` lends a body the iterator
+  `Kids`. They are painted in that order and hit in the reverse of it, whatever order the body places
+  them in; one it drops is hidden, and one the hook `only_drawn` names is painted and nothing else.
+- **A clip that never leaves is recorded in the picture** (`Hooks::clip_in_paint`). A layer's clip may
+  change without a paint, so a measure out of view cannot rely on it and draws what is inside.
 - **A child that decides no size is not asked.** `Kid::overlay` lays it over the box: a question about the
   size does not reach it, one about its line does.
 
@@ -2019,7 +2022,7 @@ The paint walk mints each painted node's `TextSource` the same way and passes it
 `paint_raw` into its `PaintContext`, whose `text()` lends it only when the render object asks,
 so a render object can shape in paint what it draws. `CustomPainter::paint` receives a
 `CustomPaintContext` (`src/delegates/custom_paint_context.rs`) that `RenderCustomPaint` builds
-from its own `PaintContext`: the canvas, the size and the node's text loan. The painter's canvas is
+from its own `PaintContext`: the canvas, the size, the device pixel ratio and the node's text loan. The painter's canvas is
 taken from the recorder, in a save of its own, when it is first used, so one that bounds all it draws
 (`CustomPaintContext::draw_within`) costs a hidden row no canvas and no shaping. A painter that draws
 a chart label lays a `TextPainter` out through it, as Flutter's painter does in

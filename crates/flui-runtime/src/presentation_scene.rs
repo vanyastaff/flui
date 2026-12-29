@@ -701,6 +701,15 @@ impl SceneSlot {
         ReleasedContents::default()
     }
 
+    /// Has the next patch of this presentation's scene leave the nodes it publishes over stale
+    /// ([`SceneOwner::plant_stale_nodes`]). A frame that holds the scene takes no defect.
+    #[cfg(feature = "testing")]
+    pub(crate) fn plant_stale_scene(&self) {
+        if let Some(scene) = self.scene.borrow_mut().as_mut() {
+            scene.owner.plant_stale_nodes();
+        }
+    }
+
     /// The surface withheld `version`; see [`PresentationScene::held_retry`].
     /// `Err` while a frame holds the scene.
     pub(crate) fn owe(&self, version: SceneVersionId) -> Result<(), SceneLent> {

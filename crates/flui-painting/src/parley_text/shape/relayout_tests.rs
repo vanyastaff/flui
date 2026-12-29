@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::typography::{SharedText, TextAlign, TextOverflow, TextStyle};
+use crate::typography::{Hyphens, SharedText, TextAlign, TextOverflow, TextStyle};
 use flui_foundation::TextDirection;
 
 use parley::Layout;
@@ -25,10 +25,12 @@ fn spec(spans: &Spans, max_width: f32) -> ParagraphSpec<'_> {
         min_width: 0.0,
         text_align: TextAlign::Start,
         line_height: None,
+        language: None,
         direction: TextDirection::Ltr,
         max_lines: None,
         wrap: true,
         overflow: TextOverflow::Visible,
+        hyphens: Hyphens::Manual,
         max_height: None,
     }
 }
@@ -123,10 +125,12 @@ fn the_widest_line_is_the_widest_kept_line() {
                     min_width: width,
                     text_align,
                     line_height: None,
+                    language: None,
                     direction: TextDirection::Ltr,
                     max_lines,
                     wrap: true,
                     overflow: TextOverflow::Visible,
+                    hyphens: Hyphens::Manual,
                     max_height: None,
                 })
                 .expect("the fixture shapes");

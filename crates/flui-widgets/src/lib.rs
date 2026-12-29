@@ -170,11 +170,11 @@ pub use animated::{
     Animated, AnimatedAlign, AnimatedAlignState, AnimatedBackdropBlur, AnimatedBackdropBlurState,
     AnimatedBlur, AnimatedBlurState, AnimatedClip, AnimatedClipRRect, AnimatedClipRSuperellipse,
     AnimatedClipState, AnimatedContainer, AnimatedContainerState, AnimatedLerp, AnimatedLerpState,
-    AnimatedOpacity, AnimatedOpacityState, AnimatedPadding, AnimatedPaddingState,
-    AnimatedPositioned, AnimatedPositionedState, AnimatedRotation, AnimatedRotationState,
-    AnimatedScale, AnimatedScaleState, AnimatedSize, AnimatedSizeState, AnimatedSlide,
-    AnimatedSlideState, AnimatedState, ColorMotion, MotionBuilder, MotionScope, RepeatingMotion,
-    RotationPath, TickerMode, TickerModeState,
+    AnimatedMeshGradient, AnimatedMeshGradientState, AnimatedOpacity, AnimatedOpacityState,
+    AnimatedPadding, AnimatedPaddingState, AnimatedPositioned, AnimatedPositionedState,
+    AnimatedRotation, AnimatedRotationState, AnimatedScale, AnimatedScaleState, AnimatedSize,
+    AnimatedSizeState, AnimatedSlide, AnimatedSlideState, AnimatedState, ColorMotion,
+    MotionBuilder, MotionScope, RepeatingMotion, RotationPath, TickerMode, TickerModeState,
 };
 // `FutureBuilder`/`StreamBuilder` and their snapshot vocabulary are defined in
 // `flui-view` beside their element state; the catalog is their path.
@@ -278,8 +278,8 @@ pub use flui_platform::popup::{NoFit, Placed, PlacementAlignment, PlacementSide,
 pub use overlay::{AnchoredLayout, PlacementArea, PlacementMemory};
 pub use paint::{
     AnnotatedRegion, BackdropFilter, BackdropGroup, BackdropGroupState, BlendGroup, ColorFiltered,
-    ColoredBox, CustomPaint, DecoratedBox, IgnorePointer, ImageFiltered, Mask, Opacity,
-    RepaintBoundary,
+    ColoredBox, CustomPaint, DecoratedBox, DriftingMeshGradient, DriftingMeshGradientState,
+    IgnorePointer, ImageFiltered, Mask, MeshGradientBox, Opacity, RepaintBoundary,
 };
 pub use physical_model::{PhysicalModel, PhysicalShape};
 pub use reorderable::{
@@ -429,9 +429,9 @@ pub mod prelude {
         ImageProvider, IndexedSemantics, IndexedStack, InheritedTheme, InlineContent,
         InlineContentBuilder, Intent, IntrinsicHeight, IntrinsicWidth, KeepScreenOn, LayoutBuilder,
         LayoutId, LeaderPart, LimitedBox, LinkedText, ListBody, ListView, Listener, Localizations,
-        LocalizationsDelegate, Mask, MergeSemantics, MouseRegion, Nested, NextFocusAction,
-        NextFocusIntent, Offstage, Opacity, Outlet, OverflowBar, OverflowBox, Overlay,
-        OverlayEntry, OverlayEntryId, OverlayHandle, Padding, PageController, PageHandle,
+        LocalizationsDelegate, Mask, MergeSemantics, MeshGradientBox, MouseRegion, Nested,
+        NextFocusAction, NextFocusIntent, Offstage, Opacity, Outlet, OverflowBar, OverflowBox,
+        Overlay, OverlayEntry, OverlayEntryId, OverlayHandle, Padding, PageController, PageHandle,
         PageRoute, PageView, PanClaimRegion, PasteTextIntent, PhysicalModel, PhysicalShape,
         PopScope, PopupRoute, Positioned, PreferredSize, PreferredSizeView, PreviousFocusAction,
         PreviousFocusIntent, RawButton, RawTextField, RawTextFieldState, RawTextFormField,

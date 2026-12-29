@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::{Offset, Point, Rect, Size};
+use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_objects::{RenderCustomPaint, RenderFlex};
 use flui_painting::paint::Paint;
 use flui_painting::styling::Color;
@@ -183,7 +183,8 @@ fn a_painter_that_finds_the_context_lent_is_refused_as_busy() {
 #[test]
 fn a_context_without_text_refuses_the_loan() {
     let mut canvas = Canvas::new();
-    let mut ctx = CustomPaintContext::without_text(&mut canvas, Size::new(10.0, 10.0));
+    let mut ctx =
+        CustomPaintContext::without_text(&mut canvas, Size::new(10.0, 10.0), DevicePixelRatio::ONE);
     assert!(matches!(
         ctx.text(),
         Err(RenderError::TextContextUnavailable)

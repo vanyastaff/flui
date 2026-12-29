@@ -1,23 +1,26 @@
 //! Shaping a paragraph on a [`TextContext`], and laying it out again from an earlier layout.
 
 use std::borrow::Cow;
+use std::ops::Range;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock, OnceLock};
 
 use flui_foundation::TextDirection;
 use parley::style::{FontFeatures, FontWeight, LineHeight, OverflowWrap, StyleProperty};
 use parley::{Alignment, AlignmentOptions, BaseDirection};
+use smallvec::SmallVec;
 
 use super::bold_advance::{BoldAdvance, bold_advances};
 use super::breaking::{Kept, allocated, break_above, break_width, line_limit, placing_alignment};
 use super::cutting::Cutting;
 use super::family::{family, holds_exactly};
-use super::hyphen::{fit_hyphens, narrowest_with_hyphens};
+use super::hyphen::{Hyphenated, fit_hyphens, narrowest_with_hyphens};
 use super::kept_lines::KeptLines;
 use super::label::Label;
 use super::line_boxes::LineBoxes;
+use super::shifted::Shifted;
 use super::spec::{set_one_line_box, sets_closer, validate_request};
-use super::style_properties::{Strut, adjusted_weight, properties};
+use super::style_properties::{Strut, adjusted_weight, locale, properties};
 use super::validity::{validate_items, validate_lines};
 use super::widths::Moved;
 use super::{ParagraphLayout, ParagraphSpec, ShapedSpan, ShapingBuffers, Unpainted};
@@ -26,7 +29,7 @@ use crate::parley_text::inline_box;
 use crate::parley_text::shape_cache::{Held, Made, Shaping};
 use crate::parley_text::stable_widths::{StableWidths, break_lines};
 use crate::text_layout::{SPARE_SPAN_TEXT, TextContext, TextLayoutError};
-use crate::typography::{FontStyle, SharedText, TextAlign, TextOverflow, TextStyle};
+use crate::typography::{FontStyle, Hyphens, SharedText, TextAlign, TextOverflow, TextStyle};
 
 /// What stands for the text an ellipsis leaves out, in every script.
 static ELLIPSIS: LazyLock<SharedText> = LazyLock::new(|| "…".into());
@@ -278,9 +281,12 @@ impl TextContext {
         let kept = if let Some(cutting) = &mut cutting {
             let max_lines = line_limit(paragraph.max_lines);
             let text = Arc::clone(&shaped.text);
-            let text = &*text;
+            let text = Hyphenated {
+                text: &text,
+                hyphens: shaped.hyphens,
+            };
             cutting.set_height(paragraph.max_height);
-            let hard = cutting.cut_hard_lines(shaped.laid_out(), text, box_width, max_lines);
+            let hard = cutting.cut_hard_lines(shaped.laid_out(), text.text, box_width, max_lines);
             #[cfg(any(test, feature = "testing"))]
             {
                 self.rebroken += u64::from(hard.is_none() && !shaped_anew);
@@ -293,7 +299,7 @@ impl TextContext {
                 count: lines.kept,
                 dropped: lines.total > lines.kept,
                 reach: lines.reach,
-                text: cutting.kept_text(text, &lines),
+                text: cutting.kept_text(text.text, &lines),
                 stable_widths: lines.stable(box_width),
             }
         } else {
@@ -315,9 +321,12 @@ impl TextContext {
                 }
             };
             let text = Arc::clone(&shaped.text);
+            let of = Hyphenated {
+                text: &text,
+                hyphens: shaped.hyphens,
+            };
             // The widths beside this one were tried with no hyphen on a line.
-            let stable_widths = if fit_hyphens(shaped.layout_mut(), &text, width, usize::MAX, None)
-            {
+            let stable_widths = if fit_hyphens(shaped.layout_mut(), of, width, usize::MAX, None) {
                 StableWidths::only(width)
             } else {
                 stable_widths
@@ -338,7 +347,11 @@ impl TextContext {
             };
             let aligned = Some((alignment, alignment_width));
             let text = Arc::clone(&shaped.text);
-            break_above(shaped.layout_mut(), &text, width, above, aligned);
+            let of = Hyphenated {
+                text: &text,
+                hyphens: shaped.hyphens,
+            };
+            break_above(shaped.layout_mut(), of, width, above, aligned);
             #[cfg(any(test, feature = "testing"))]
             {
                 self.rebroken += 1;
@@ -348,7 +361,7 @@ impl TextContext {
         let cuts = cutting.as_ref().map_or(&[][..], |cutting| &cutting.lines);
         let mut lines = KeptLines::of(shaped.laid_out(), kept.count, cuts, kept.reach, line_height);
         if justified {
-            lines = lines.justified(shaped.laid_out(), &shaped.text, cuts);
+            lines = lines.justified(shaped.laid_out(), shaped.hyphenated(), cuts);
         }
         let layout = shaped.laid_out();
         lines = lines.at_the_foot_of_the_text(layout, cuts, || match &cutting {
@@ -417,6 +430,7 @@ impl TextContext {
             max_lines: None,
             wrap: false,
             overflow: TextOverflow::Visible,
+            hyphens: Hyphens::Manual,
             ..*paragraph
         })?;
         let width = ellipsis.reach();
@@ -511,6 +525,7 @@ impl TextContext {
                 });
             }
         }
+        let host_han = self.fonts.host_han();
         let collection = &mut self.font_ctx.collection;
         let default_family = family(collection, None);
         let default_family_name = ShapedFamily::of(collection, paragraph.default_style);
@@ -520,6 +535,7 @@ impl TextContext {
                 style,
                 None,
                 paragraph.font_weight_adjustment,
+                host_han,
                 &mut style_scratch,
             );
         }
@@ -543,6 +559,7 @@ impl TextContext {
                     style,
                     paragraph.default_style,
                     paragraph.font_weight_adjustment,
+                    host_han,
                     &mut style_scratch,
                 );
             }
@@ -566,6 +583,15 @@ impl TextContext {
             span_scratch.push((range, style_scratch.len()));
         }
 
+        // Read before the builder borrows the fonts.
+        let mut shifted: SmallVec<[(Range<usize>, Shifted); 2]> = SmallVec::new();
+        for (index, (_, style)) in spans.iter().enumerate() {
+            let (style, default) = (style.as_ref(), paragraph.default_style);
+            let size = shaped_size(style, paragraph);
+            if let Some(span) = Shifted::of(&mut self.font_ctx, style, default, size) {
+                shifted.push((span_scratch[index].0.clone(), span));
+            }
+        }
         // Unquantized: the layout is in logical pixels, and Parley's
         // quantization would round ascent, descent and the leading halves to
         // whole logical pixels, which at a device scale other than 1 is not
@@ -609,6 +635,9 @@ impl TextContext {
                 };
             push_root(default_family);
             push_root(StyleProperty::FontSize(paragraph.font_size));
+            if let Some(language) = paragraph.language {
+                push_root(locale(language, host_han));
+            }
             if let Some(weight) = adjusted_weight(
                 paragraph.default_style,
                 None,
@@ -648,6 +677,11 @@ impl TextContext {
             }
             taken = end;
         }
+        for (range, span) in shifted {
+            for property in span.properties() {
+                builder.push(property, range.clone());
+            }
+        }
         for advance in advances {
             builder.push(
                 StyleProperty::LetterSpacing(advance.letter_spacing),
@@ -672,10 +706,15 @@ impl TextContext {
             return Err(TextLayoutError::NonFiniteGeometry);
         }
         let of_text = (widths.min, widths.max);
-        let narrowest = narrowest_with_hyphens(into.layout_mut(), &text, of_text);
+        let hyphens = paragraph.hyphens;
+        let of = Hyphenated {
+            text: &text,
+            hyphens,
+        };
+        let narrowest = narrowest_with_hyphens(into.layout_mut(), of, of_text);
         into.layout_mut().break_all_lines(paragraph.shaped_width());
         into.forget();
-        into.text = text;
+        (into.text, into.hyphens) = (text, hyphens);
         into.content_widths = (narrowest, widths.max);
         into.set_closer = sets_closer(paragraph);
         into.one_line_box = set_one_line_box(paragraph);
@@ -705,6 +744,18 @@ pub(super) fn one_break_per_crlf(text: &str) -> Cow<'_, str> {
     } else {
         Cow::Borrowed(text)
     }
+}
+
+/// The size a span of `paragraph` styled `style` is set at.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a style's f64 size narrows to the f32 it is shaped at"
+)]
+fn shaped_size(style: Option<&TextStyle>, paragraph: &ParagraphSpec<'_>) -> f32 {
+    let set = |style: Option<&TextStyle>| style.and_then(TextStyle::font_size);
+    set(style)
+        .or_else(|| set(paragraph.default_style))
+        .map_or(paragraph.font_size, |size| size as f32)
 }
 
 /// What a span of `len` bytes styled `style` in `family` was shaped with.

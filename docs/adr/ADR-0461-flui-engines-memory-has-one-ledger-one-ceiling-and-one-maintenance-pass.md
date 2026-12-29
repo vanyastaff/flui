@@ -134,11 +134,11 @@ Each charge has one class:
 - **Pinned:** what the open frame reads, the layer textures the pool lends it, and what every
   frame binds, the glyph atlas's pages at their first size.
 - **Cache:** what a later frame reuses and could rebuild: recordings, paths, images, the glyph
-  pages' growth past their first size, colour LUTs, 3D meshes, the still 3D scenes' images each
+  pages' growth past their first size, colour LUTs, 3D meshes and environment maps, the still 3D scenes' images each
   window keeps (ADR-0473), the clip masks of the last draws (ADR-0499 §6).
 - **Transient:** what only saves an allocation: the buffer and uniform pools, the gradient-stop
   ramp texture, the layer texture pool's idle textures, the 3D
-  scenes' shadow map and the targets a later pass of a scene reads, and the idle attachments one pass alone touches.
+  scenes' shadow atlases and the targets a later pass of a scene reads, and the idle attachments one pass alone touches.
 - **Retained:** a window's committed target and its spare, charged by the slot's `RetainedTarget`
   through the painter's ledger when it makes them, and the offscreen slots' targets.
 
@@ -168,7 +168,7 @@ built in the middle of a turn, after a panicked one, stamps its entries with the
 (`FramePainter::begin_draw_at`), not with a tick of its own.
 
 Ages are counted in ticks: 120 for the layer texture pool's idle textures, the idle attachments one pass
-alone touches, the uniform ring and the path cache, 60 for the shadow map and the targets a later
+alone touches, the uniform ring and the path cache, 60 for the shadow atlases and the targets a later
 pass of a 3D scene reads, 8 for the clip masks, which a clip that moves makes anew in every draw; the
 other holders keep their entries until the budget or pressure needs them. An age bounds how long an
 entry no frame uses outlives its last use while the screen keeps drawing: 120 turns is two seconds at

@@ -61,12 +61,17 @@ impl StopEncoding {
     /// The stops of `ramp` themselves: its colour space in the low two bits and whether they are
     /// premultiplied above them.
     fn of_stops(ramp: &ColorRamp) -> Self {
-        let space = match ramp.color_space() {
+        Self::of_colors(ramp.color_space(), ramp.alpha())
+    }
+
+    /// Colours in `space`, weighed as `alpha` says.
+    pub(crate) const fn of_colors(space: GradientColorSpace, alpha: GradientAlpha) -> Self {
+        let space = match space {
             GradientColorSpace::Srgb => 0,
             GradientColorSpace::LinearSrgb => 1,
             GradientColorSpace::Oklab => 2,
         };
-        let premultiplied = match ramp.alpha() {
+        let premultiplied = match alpha {
             GradientAlpha::Straight => 0,
             GradientAlpha::Premultiplied => 1,
         };

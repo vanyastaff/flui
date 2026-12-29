@@ -1,5 +1,6 @@
 //! What a dialog is asked for, and what it answers.
 
+use flui_foundation::ShortSort as _;
 use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -1180,7 +1181,7 @@ impl<F> FolderListing<F> {
         if !is_name_in_folder(&name) {
             return None;
         }
-        files.sort_by(|(earlier, _), (later, _)| earlier.cmp_by_names(later));
+        files.sort_short_by(|(earlier, _), (later, _)| earlier.cmp_by_names(later));
         if files.windows(2).any(|pair| pair[0].0 == pair[1].0) {
             return None;
         }

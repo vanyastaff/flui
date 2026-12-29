@@ -106,6 +106,11 @@ impl Connection for Driver {
                 "a device audits through the test's own audit, not at its end",
             ),
             (
+                checks.semantics,
+                "semantics",
+                "a device holds no exact frame to compare what it published with",
+            ),
+            (
                 checks.drop_ledger,
                 "drop ledger",
                 "a device reads no drop ledger",

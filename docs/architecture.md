@@ -18,7 +18,7 @@ This page describes the architecture as it is. The decisions that set the target
 
 ## Layered Modular Workspace
 
-The crates under `crates/` and `packages/` and the `flui` facade form a strict directed acyclic graph (DAG). Dependencies flow downward only; circular dependencies are forbidden. Each crate exposes its public API exclusively through `lib.rs` (and an optional `prelude` module). Internal modules default to `pub(crate)`.
+The crates under `crates/` and the `flui` facade form a strict directed acyclic graph (DAG). Dependencies flow downward only; circular dependencies are forbidden. Each crate exposes its public API exclusively through `lib.rs` (and an optional `prelude` module). Internal modules default to `pub(crate)`.
 
 Each crate's manifest declares a tier, its kind and its order (`[package.metadata.flui] tier`, `tier-kind`, `order`); the root `[workspace.metadata.flui] tiers` names the tiers bottom to top. The diagram below is read from those manifests, grouped by tier, with each crate's `order` in brackets:
 
@@ -121,7 +121,7 @@ impl RenderBox for RenderCustomSingleChildLayoutBox {
 }
 ```
 
-A box of one child is moving to a second form, which has no arity and no `perform_layout`: a struct of what it is configured with, whose `Render::Children` names the kind of children and whose one `BoxLayout::layout` body lays the child out and answers every question about the size ([ADR-0521](adr/ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)). `RenderPadding` and `RenderAlign` are written so.
+A box of one child, or of several that it lays out in their order, is moving to a second form, which has no arity and no `perform_layout`: a struct of what it is configured with, whose `Render::Children` names the kind of children and whose one `BoxLayout::layout` body lays the children out and answers every question about the size ([ADR-0521](adr/ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)). `RenderPadding`, `RenderAlign` and, over two children, `RenderMask` are written so.
 
 ## ID Offset Pattern
 

@@ -38,23 +38,28 @@ impl GpuReplay {
             // A program filter pass failed closed (missing slot image or
             // pipeline failure): draw nothing for the content it covers
             // (ADR-0467 §3).
+            if let Some(content) = op.shown_as {
+                ctx.replay_resources.frame_graph_mut().withhold(content);
+            }
             return Ok(());
         };
 
-        let out_fb = op.output_fb();
+        if op.shown_as.is_some() {
+            return Ok(());
+        }
+
         let dst_rect = op.output_support;
-        let uv = [
-            ((dst_rect.left() - out_fb.origin.x as f64) / f64::from(out_fb.dim.0)) as f32,
-            ((dst_rect.top() - out_fb.origin.y as f64) / f64::from(out_fb.dim.1)) as f32,
-            ((dst_rect.right() - out_fb.origin.x as f64) / f64::from(out_fb.dim.0)) as f32,
-            ((dst_rect.bottom() - out_fb.origin.y as f64) / f64::from(out_fb.dim.1)) as f32,
-        ];
+        let holds = op.makes().map();
         self.composite_group_texture(
             &output.view,
             GroupCompositeSpec {
                 bounds: dst_rect,
-                uv,
-                foreground_sampling: wgpu::FilterMode::Nearest,
+                uv: holds.uv(dst_rect),
+                foreground_sampling: if holds.is_reduced() {
+                    wgpu::FilterMode::Linear
+                } else {
+                    wgpu::FilterMode::Nearest
+                },
                 opacity: 1.0,
                 tint: [1.0; 3],
                 mode: flui_painting::paint::BlendMode::SrcOver,

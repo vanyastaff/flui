@@ -1,5 +1,7 @@
 //! Node, resource, and pass descriptors for the declarative `RenderGraph`.
 
+use std::ops::Range;
+
 use smallvec::SmallVec;
 
 /// Virtual texture handle inside a [`super::RenderGraph`].
@@ -79,6 +81,7 @@ pub(crate) struct ColorWriteDecl {
 pub(crate) struct PassNode {
     pub(crate) label: &'static str,
     pub(crate) kind: PassKind,
-    pub(crate) reads: SmallVec<[TextureHandle; 4]>,
+    /// Its part of what the passes of the graph read.
+    pub(crate) reads: Range<usize>,
     pub(crate) color_writes: SmallVec<[ColorWriteDecl; 2]>,
 }

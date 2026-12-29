@@ -1,6 +1,7 @@
 //! `Scene3d` (`3D-in-2D` PBR viewport) and `CardScene3d` (`2D-in-3D`
 //! perspective `Mat4` cards with shared `Depth32Float` Z-testing and order-independent transparency).
 
+use flui_foundation::ShortSort as _;
 use std::{
     hash::{Hash, Hasher},
     num::NonZeroU64,
@@ -23,6 +24,7 @@ use crate::{
 use super::{
     bvh::{CardHit, SceneHit, moller_trumbore},
     camera::{Camera3d, Projection3d},
+    environment_map::EnvironmentMap,
     light::PunctualLight3d,
     mesh::Mesh3d,
     radiance::RadianceSh9,
@@ -318,7 +320,7 @@ pub struct DirectionalLight3d {
     pub color: [f32; 3],
     /// Luminous intensity multiplier (`>= 0.0`).
     pub intensity: f32,
-    /// Whether this light renders a `Depth32Float` PCF shadow map.
+    /// Whether surfaces this light would reach through another lie in its shadow.
     pub casts_shadows: bool,
 }
 
@@ -345,7 +347,7 @@ impl DirectionalLight3d {
         }
     }
 
-    /// Enables or disables directional shadow mapping.
+    /// Sets whether the light casts shadows.
     #[must_use]
     pub const fn shadows(mut self, casts_shadows: bool) -> Self {
         self.casts_shadows = casts_shadows;
@@ -369,15 +371,19 @@ impl DirectionalLight3d {
     }
 }
 
-/// Image-based ambient lighting: the radiance arriving from every direction
-/// as nine spherical-harmonic coefficients, scaled by `intensity`. The engine
-/// shades diffuse light from its irradiance and specular light from the
-/// split-sum DFG table (ADR-0435 §3).
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Image-based ambient lighting: the radiance arriving from every direction,
+/// scaled by `intensity`. The engine shades diffuse light from the irradiance
+/// of nine spherical-harmonic coefficients, and specular light from the
+/// [`EnvironmentMap`] where the light has one and from the coefficients
+/// otherwise, scaled by the split-sum DFG table (ADR-0435 §3, ADR-0569).
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct EnvironmentLight3d {
     /// Linear RGB radiance from every direction.
     pub radiance: RadianceSh9,
+    /// What surfaces reflect, each at its roughness. `None` reflects
+    /// `radiance`, which holds no edge a smooth metal could show.
+    pub reflection: Option<EnvironmentMap>,
     /// Ambient intensity multiplier (`>= 0.0`).
     pub intensity: f32,
 }
@@ -396,6 +402,7 @@ impl EnvironmentLight3d {
     pub fn new(sky_color: [f32; 3], ground_color: [f32; 3], intensity: f32) -> Self {
         Self {
             radiance: RadianceSh9::from_hemisphere(sky_color, ground_color),
+            reflection: None,
             intensity,
         }
     }
@@ -405,6 +412,18 @@ impl EnvironmentLight3d {
     pub const fn from_radiance(radiance: RadianceSh9, intensity: f32) -> Self {
         Self {
             radiance,
+            reflection: None,
+            intensity,
+        }
+    }
+
+    /// Lighting from the surroundings `map` holds, scaled by `intensity`:
+    /// a smooth metal mirrors them, a rougher one blurs them.
+    #[must_use]
+    pub fn from_map(map: EnvironmentMap, intensity: f32) -> Self {
+        Self {
+            radiance: *map.radiance(),
+            reflection: Some(map),
             intensity,
         }
     }
@@ -701,7 +720,7 @@ impl Scene3d {
     #[must_use]
     pub fn raycast_all(&self, viewport_pt: Point<f64>, viewport: Rect<f64>) -> Vec<SceneHit> {
         let mut hits: Vec<SceneHit> = self.hits(viewport_pt, viewport).collect();
-        hits.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+        hits.sort_short_by(|a, b| a.distance.total_cmp(&b.distance));
         hits
     }
 
@@ -840,6 +859,7 @@ impl ContentHasher {
                 self.f32s(&point.color);
                 self.f32(point.intensity);
                 self.f32(point.range);
+                self.0.write_u8(u8::from(point.casts_shadows));
             }
             PunctualLight3d::Spot(spot) => {
                 self.0.write_u8(1);
@@ -850,6 +870,7 @@ impl ContentHasher {
                 self.f32(spot.range);
                 self.f32(spot.inner_cone_angle);
                 self.f32(spot.outer_cone_angle);
+                self.0.write_u8(u8::from(spot.casts_shadows));
             }
         }
     }
@@ -908,6 +929,11 @@ impl ContentHasher {
         scene.clear_color.hash(&mut self.0);
         for coefficient in scene.environment.radiance.coefficients() {
             self.f32s(coefficient);
+        }
+        self.0
+            .write_u8(u8::from(scene.environment.reflection.is_some()));
+        if let Some(map) = &scene.environment.reflection {
+            self.0.write_u64(map.content_hash());
         }
         self.f32(scene.environment.intensity);
         self.0.write_usize(scene.lights.len());

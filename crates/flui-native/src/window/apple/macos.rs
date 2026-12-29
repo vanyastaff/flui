@@ -1202,7 +1202,7 @@ impl host::Window<MacOSLoop> for MacOSWindow {
                 .window_delivery(handler, crate::input::availability::macos()),
             Rc::clone(&owner.windows),
             windows,
-            owner.view_hooks,
+            owner.view_hooks.clone(),
         )?;
         Ok(window.show(owner))
     }
@@ -1384,10 +1384,8 @@ impl PlatformWindow for MacOSWindow {
         None
     }
 
-    /// AppKit starts no OS drag session from this window yet; its input
-    /// capabilities say so.
     fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
-        None
+        Some(content_view::FluiContentView::drag_source(&self.view))
     }
 
     /// None: the window's text position is a store host (`text_store_host`),

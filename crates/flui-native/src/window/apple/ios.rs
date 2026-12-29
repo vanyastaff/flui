@@ -53,6 +53,7 @@ use objc2_ui_kit::{
     UIWindowScene,
 };
 
+use crate::drag::apple::{DropTarget, UIKitDrops};
 use crate::host;
 use crate::host::{Host, WindowFacets, WindowPositions};
 use crate::host_window::HostWindow;
@@ -1626,6 +1627,8 @@ pub struct IOSWindow {
     pointer: Option<flui_platform::CapabilityAbsence>,
     /// The `UIPointerInteraction` installed on the view when `pointer.is_none()`.
     pointer_cursor: Option<crate::window::mobile_cursor::ios::uikit::PointerCursor>,
+    /// The `UIDropInteraction` installed on the view, whose delegate it keeps.
+    _drop_target: DropTarget,
     /// What this device leaves the window without: the pointer's lock and the
     /// screen's orientation.
     facts: SceneFacts,
@@ -1664,6 +1667,7 @@ impl IOSWindow {
         turn: &Rc<crate::owner::signal::OwnerTurnSlot>,
         displays: Arc<dyn HostDisplays>,
         touches: Box<dyn ViewTouches>,
+        drops: &Rc<UIKitDrops>,
         positions: &WindowPositions<ViewRef>,
         handler: SceneDelivery,
         SharedByWindows { locks, idle_timer }: &SharedByWindows,
@@ -1745,6 +1749,7 @@ impl IOSWindow {
         let pointer_cursor = pointer
             .is_none()
             .then(|| crate::window::mobile_cursor::ios::uikit::PointerCursor::install(&view, mtm));
+        let drop_target = DropTarget::install(&view, &delivery, drops, mtm);
         Self {
             facets,
             native: NativeOwner::new(
@@ -1764,6 +1769,7 @@ impl IOSWindow {
             id,
             pointer,
             pointer_cursor,
+            _drop_target: drop_target,
             facts,
             version,
             locks: Rc::clone(locks),
@@ -2418,6 +2424,7 @@ impl SceneWindows for IOSWindows {
         turn: &Rc<crate::owner::signal::OwnerTurnSlot>,
         displays: Arc<dyn HostDisplays>,
         touches: Box<dyn ViewTouches>,
+        drops: &Rc<UIKitDrops>,
         handler: SceneDelivery,
     ) -> Rc<dyn SceneWindow> {
         let window = Rc::new(IOSWindow::new(
@@ -2427,6 +2434,7 @@ impl SceneWindows for IOSWindows {
             turn,
             displays,
             touches,
+            drops,
             &self.positions,
             handler,
             self.shared(marker),

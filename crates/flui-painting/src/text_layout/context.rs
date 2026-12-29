@@ -293,10 +293,12 @@ mod tests {
                 min_width: 0.0,
                 text_align: crate::typography::TextAlign::Start,
                 line_height: None,
+                language: None,
                 direction: TextDirection::Ltr,
                 max_lines: None,
                 wrap: true,
                 overflow: TextOverflow::Visible,
+                hyphens: crate::typography::Hyphens::Manual,
                 max_height: None,
             })
             .expect("valid fixture shapes")

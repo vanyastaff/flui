@@ -43,7 +43,7 @@ mod tail;
 mod window;
 
 pub(crate) use self::admission::Admission;
-pub(crate) use self::capture::{ChunkRecording, SegmentMark};
+pub(crate) use self::capture::{ArenaBases, ChunkRecording, SegmentMark};
 pub(crate) use self::key::{
     AmbientKey, CachePolicy, ChunkOrigin, ChunkSlot, RasterKey, RecordingKey, ResourceEpoch,
 };

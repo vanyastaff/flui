@@ -1,5 +1,5 @@
-//! The debug check that a pass which kept subtrees of the last tree published what a walk of the
-//! whole tree gives.
+//! The debug check that the published semantics, the subtrees a pass kept included, are what a walk
+//! of the whole tree gives.
 
 use accesskit::{Affine, Node, NodeId, TreeUpdate};
 use flui_foundation::arena::FrameArena;
@@ -10,38 +10,93 @@ use rustc_hash::FxHashMap;
 
 use crate::storage::RenderTree;
 
+use super::super::PipelineOwner;
 use super::super::paint_poison::PaintPoison;
 use super::placing::{place, replace_tree};
 use super::regions::{AssemblyCallbacks, AssemblyRegions, RegionIdentities};
-use super::{Walk, assemble_semantics_tree, reconcile_collections};
+use super::{SemanticsError, Walk, assemble_semantics_tree, reconcile_collections};
 
 /// How far apart, in logical pixels, the two trees may put an edge: rounding, which each node above
 /// it adds to.
 const TOLERANCE: f64 = 1.0 / 4096.0;
 
+impl PipelineOwner {
+    /// Where the semantics tree the last frame published parts from a walk of the render tree as it
+    /// stands, naming the node; `None` where the two are one. They part where something the tree is
+    /// built from changed and marked nothing, which no pass can find: the pass that would compare
+    /// the two never runs.
+    ///
+    /// Nothing is compared, and the answer is `None`, while semantics are off, while a mark or an
+    /// invalidation waits for its frame, or where the full-walk check is off
+    /// ([`Self::set_semantics_full_walk_check`]).
+    #[must_use]
+    pub fn stale_semantics(&mut self) -> Option<String> {
+        let waits = self.semantics_root_vacated
+            || self.has_dirty_nodes()
+            || self.has_pending_invalidations();
+        if !self.semantics_enabled || waits || self.semantics_regions.skips_full_walk() {
+            return None;
+        }
+        let owner = self
+            .semantics_owner
+            .as_ref()
+            .filter(|owner| !owner.tree().is_empty())?;
+        let walk = walk_the_whole_tree(
+            &self.render_tree,
+            self.root_id,
+            owner,
+            &mut self.semantics_regions,
+            &self.paint_poison,
+        );
+        let refused = walk
+            .refused
+            .map(|refused| format!("a walk of the whole tree is refused now: {refused}"));
+        refused.or(walk.parted)
+    }
+}
+
+/// What a walk of the whole tree beside the owner's found.
+pub(super) struct FullWalk {
+    /// The handlers the walk met, for the pass to retire with its own.
+    pub(super) callbacks: AssemblyCallbacks,
+    /// Where the two trees part.
+    pub(super) parted: Option<String>,
+    /// Why there is no tree to compare: the walk met what no pass publishes.
+    refused: Option<SemanticsError>,
+}
+
+impl FullWalk {
+    fn refused(mut regions: AssemblyRegions<'_>, refused: SemanticsError) -> Self {
+        Self {
+            callbacks: std::mem::take(&mut regions.callbacks),
+            parted: None,
+            refused: Some(refused),
+        }
+    }
+}
+
 /// Assembles the whole tree beside `owner`'s and compares what the two publish, in window
-/// coordinates: a difference is a condition under which a subtree must not be kept, and is not
-/// checked.
-///
-/// Returns the handlers the walk met, for the pass to retire with its own.
-pub(super) fn check_against_a_full_walk(
+/// coordinates: after a pass a difference is a condition under which a subtree must not be kept, and
+/// is not checked; between passes it is a change that marked nothing.
+pub(super) fn walk_the_whole_tree(
     tree: &RenderTree,
     root: Option<RenderId>,
     owner: &SemanticsOwner,
     identities: &mut RegionIdentities,
     paint_poison: &PaintPoison,
-) -> AssemblyCallbacks {
+) -> FullWalk {
     let arena = FrameArena::new();
     let built_arena = FrameArena::new();
     let mut regions = AssemblyRegions::reusing(&arena, &built_arena, SlotSet::new(), paint_poison);
-    let Ok(mut assembled) = assemble_semantics_tree(Walk { tree, last: None }, root, &mut regions)
-    else {
-        return std::mem::take(&mut regions.callbacks);
+    let mut assembled = match assemble_semantics_tree(Walk { tree, last: None }, root, &mut regions)
+    {
+        Ok(assembled) => assembled,
+        Err(refused) => return FullWalk::refused(regions, refused),
     };
     reconcile_collections(&mut assembled, &mut FxHashMap::default())
         .expect("BUG: a walk that kept nothing has no scope to compare");
-    if identities.prepare(&regions, tree).is_err() {
-        return std::mem::take(&mut regions.callbacks);
+    if let Err(refused) = identities.prepare(&regions, tree) {
+        return FullWalk::refused(regions, refused);
     }
     identities.assign_text_runs(assembled.roots_mut(), tree, &arena);
     let mut full = SemanticsOwner::new_without_callback();
@@ -68,40 +123,43 @@ pub(super) fn check_against_a_full_walk(
             .to_accesskit_tree_update(None)
             .map_or_default(|update| in_window_coordinates(update, &announcers))
     };
-    let (kept, walked) = (published(owner), published(&full));
-    let tolerance = TOLERANCE * owner.device_pixel_ratio();
-    if let Some((id, kept, walked)) = kept
-        .iter()
-        .zip(&walked)
-        .find(|((id, kept), (walked_id, walked))| {
-            id != walked_id || !publishes_the_same(kept, walked, tolerance)
-        })
-        .map(|((id, kept), (_, walked))| (id, kept, walked))
-    {
-        panic!(
-            "BUG: a kept subtree publishes what a walk of the whole tree would not, at {id:?}\n\
-             kept   {kept:?}\nwalked {walked:?}"
-        );
-    }
-    assert_eq!(
-        kept.len(),
-        walked.len(),
-        "BUG: a pass that kept subtrees published another number of nodes than a walk of the \
-         whole tree would"
+    let parted = difference(
+        (owner, &published(owner)),
+        (&full, &published(&full)),
+        TOLERANCE * owner.device_pixel_ratio(),
     );
-    for (_, node) in full.tree().iter() {
-        let Some(id) = node.accessibility_id() else {
-            continue;
-        };
-        let reveal = |owner: &SemanticsOwner| reveal_rect(owner, id);
-        let (kept, walked) = (reveal(owner), reveal(&full));
-        assert!(
-            kept.zip(walked)
-                .is_none_or(|(kept, walked)| rects_meet(&kept, &walked, TOLERANCE)),
-            "BUG: a reveal of {id:?} in a kept subtree aims at {kept:?}, not {walked:?}"
-        );
+    FullWalk {
+        callbacks: std::mem::take(&mut regions.callbacks),
+        parted,
+        refused: None,
     }
-    std::mem::take(&mut regions.callbacks)
+}
+
+/// The first place where what `owner` published and what `full` would publish differ, each with its
+/// nodes in window coordinates.
+fn difference(
+    (owner, kept): (&SemanticsOwner, &[(NodeId, Node)]),
+    (full, walked): (&SemanticsOwner, &[(NodeId, Node)]),
+    tolerance: f64,
+) -> Option<String> {
+    let mut pairs = kept.iter().zip(walked);
+    if let Some(((id, kept), (_, walked))) = pairs.find(|((id, kept), (walked_id, walked))| {
+        id != walked_id || !publishes_the_same(kept, walked, tolerance)
+    }) {
+        return Some(format!(
+            "at {id:?}\npublished {kept:?}\nwalked    {walked:?}"
+        ));
+    }
+    if kept.len() != walked.len() {
+        let (kept, walked) = (kept.len(), walked.len());
+        return Some(format!("{kept} nodes are published, a walk gives {walked}"));
+    }
+    full.tree().iter().find_map(|(_, node)| {
+        let id = node.accessibility_id()?;
+        let (kept, walked) = (reveal_rect(owner, id)?, reveal_rect(full, id)?);
+        (!rects_meet(&kept, &walked, TOLERANCE))
+            .then(|| format!("a reveal of {id:?} aims at {kept:?}, not {walked:?}"))
+    })
 }
 
 fn reveal_rect(owner: &SemanticsOwner, id: AccessibilityNodeId) -> Option<Rect<f64>> {

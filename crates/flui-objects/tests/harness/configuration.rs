@@ -24,7 +24,7 @@ use flui_objects::*;
 use flui_painting::paint::{
     BlendMode, Clip, ColorFilter, FilterLength, FilterQuality, ImageFilter, Shader, TextureId,
 };
-use flui_painting::styling::{BoxDecoration, Color};
+use flui_painting::styling::{BoxDecoration, Color, MeshGradient};
 use flui_painting::typography::{
     PlaceholderAlignment, PlaceholderSpan, TextPosition, TextSpan, TextStyle,
 };
@@ -269,6 +269,11 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderAnimatedBlur", || {
         box_node(Mounted::new(RenderAnimatedBlur::new(Rc::new(held(2.0))))).child(leaf())
     }),
+    ("RenderAnimatedMeshGradient", || {
+        let mesh = MeshGradient::try_even(2, [Color::WHITE; 4]).expect("a grid of 2 by 2");
+        let source = Rc::new(held(mesh.clone()));
+        box_node(Mounted::new(RenderAnimatedMeshGradient::new(source, mesh))).child(leaf())
+    }),
     ("RenderAnimatedClipRRect", || {
         box_node(Mounted::new(RenderAnimatedClipRRect::new(
             Rc::new(held(inset_clip())),
@@ -404,7 +409,13 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(Mounted::new(RenderBlendGroup::new(BlendMode::Multiply))).child(leaf())
     }),
     ("RenderMask", || {
-        box_node(RenderMask::new()).child(leaf()).child(leaf())
+        box_node(Mounted::new(RenderMask))
+            .child(leaf())
+            .child(leaf())
+    }),
+    ("RenderMeshGradient", || {
+        let mesh = MeshGradient::try_even(2, [Color::WHITE; 4]).expect("a grid of 2 by 2");
+        box_node(Mounted::new(RenderMeshGradient::new(mesh))).child(leaf())
     }),
     ("RenderColorFiltered", || {
         box_node(Mounted::new(RenderColorFiltered::new(ColorFilter::sepia()))).child(leaf())

@@ -518,9 +518,10 @@ pumps and background pumps service due obligations. One owner operation and
 its nested host gates share a typed-presentation attempt budget, so slow
 getters or host work cannot cause a second retry in the same operation.
 Standalone pumps create their own turn. Deadlines join `next_wake`; querying
-does not create redraw or synthetic-frame debt, and closing removes the
-presentation's obligation. Strong barrier identities refuse stale query or
-diagnostic continuations without a wrapping generation counter. Containment
+does not create redraw or synthetic-frame debt. Closing the presentation removes
+the obligation, and so does a query that finds its window gone, since a
+presentation is never given another. Strong barrier identities refuse stale
+query or diagnostic continuations without a wrapping generation counter. Containment
 preserves the first query, publication or pacing failure through recovery.
 Background preparation failure leaves ready futures unpolled and restores their
 wake delivery. Recovery adopts geometry before the next task batch, while
@@ -1553,7 +1554,7 @@ frame-counting wait's frames, an owed reading), which drive a frame without mark
 presentation's work. The runtime's half: a redraw, a scheduled frame, work a frame takes (tree
 work, due work, pointer motion) and each presentation's running animation (`Ticker`, painted or
 not) are the next turn's while frames are on, and not listed with frames off. A motion track the
-raster side draws is a `Ticker` of its shown window with a deadline, the time it comes to rest, or with
+raster side draws is a `Ticker` of its shown window with a deadline, when the first tick that shows it at rest is due, or with
 none and listed as cleared from outside where it repeats without end; one that
 only frames move (`RuntimeHostServices::with_tracks_in_frames`) is work of the next frame, and waits for the
 sink while that is full. A cause of a

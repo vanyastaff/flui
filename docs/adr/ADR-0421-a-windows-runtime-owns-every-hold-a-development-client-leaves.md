@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-12-08)
 - **Date:** 2026-12-08
-- **Revised:** 2026-12-29 (§7, §9: a session starts with every authority and a front end takes away what was not granted, checked by `Driver`, there being no `Device`; an authority granted for no listed tool is refused at the start; what `session.close` does over MCP)
+- **Revised:** 2026-12-29 (§7, §9: a session starts with every authority and a front end takes away what was not granted, checked by `Driver`, there being no `Device`; an authority granted for no listed tool is refused at the start; what `session.close` does over MCP; what `app.launch` starts, and who ends it)
 - **Revised:** 2026-12-28 (§1, §3, §9: the hold `dialog` and the authority `files` of [ADR-0558](ADR-0558-a-windows-dialog-is-a-question-its-development-client-may-answer-in-the-systems-place.md))
 - **Revised:** 2026-12-23 (§4, input paths: a key a screen reader sends on is the lane's; §4, withdrawal: a client that went, and a driver whose own budget ended, withdraw too, and what a session, a command and a run do with a `cancel` is stated; §5, §7, §8 and the rows on a run: the runs of an app are no longer counted, ADR-0502; §7, the end: a call a leaving client waits for is withdrawn, so its trace is whole, and a client that does not read holds up neither; §7, the adapter: a server that keeps traces has one connection, with a trace of each; §7, a drive session: `session.close` ends it, its file names no epoch, and it takes no recording or subscription; §8, the connection's sink: it takes an event, one it loses is counted with the events dropped, and a line that cannot be read ends its conversation), 2026-12-24 (§5: `ErrorObject` is one pointer wide itself, so nothing returns it in a `Box`; §7, the adapter: a wait goes over a connection of its own and holds up no call after it; §10: a client that asks is told that a call goes on, and why no call is answered with a task), 2026-12-25 (§3: one trait whose handler is handed `Held` of its row's kind, and what of a handler the compiler does not hold; §8, a filter: a wait is refused as a subscription is, and `window.announcement_added` is emitted)
 - **Supersedes:** the sections §12 names, each for the clause it quotes there:
@@ -815,9 +815,9 @@ epoch of the run it last reached (§5).
   dials. A close by this rule ended a lease that held nothing, so the next result says nothing
   of it, unless another run of the app answers: that one is said to have replaced the first.
 - **`session.close`** is the adapter's own: it closes the two connections, which ends their leases and
-  their trace, and answers. The app runs on, since the adapter only attached to it. The next call dials
+  their trace, and answers. An app the adapter only attached to runs on; one that `app.launch` started (§9) ends. The next call dials
   anew, and its result says nothing of a connection replaced, since the model asked for that; one that
-  finds another run of the app says so, as after the idle rule. The tool has no `keep_app`: there is no app of the adapter's to keep. A wait under way is on a connection of its own and goes on.
+  finds another run of the app says so, as after the idle rule. The tool has no `keep_app`: a launched app ends with its server whatever the call says, so nothing could be kept for longer than that. A wait under way is on a connection of its own and goes on.
 - **Traces.** Under `--traces <dir>` the adapter holds one connection, the driver's unless
   `--read-only`, and makes every call over it one at a time, a wait among them, so a trace
   ([ADR-0241](ADR-0241-driver-trace-format.md)) has a model's reads and acts in the order they were
@@ -954,7 +954,7 @@ pub struct Grant {
     pub tiers: Vec<Tier>,            // --caps; `core` is always in
     pub only: Vec<String>,           // --tools
     pub except: Vec<String>,         // --exclude-tools
-    pub authorities: Vec<Authority>, // --allow files; os, launch and attach once a tool needs one
+    pub authorities: Vec<Authority>, // --allow launch,files; os and attach once a tool needs one
     pub keep_text: bool,             // --keep-text, of a recording a model asks for (§8); not built
     pub read_only: bool,             // --read-only: no driver connection
     pub idle_timeout: Option<Duration>, // --idle-timeout, 5 minutes; `never` is None
@@ -987,6 +987,28 @@ pub struct Grant {
   `session.close`, `wait.until`, `window.list`, `window.log`, `window.screenshot` and
   `window.snapshot`. Its gestures play input and none touches or makes a hold, so it lists no
   `session_holds`.
+- **`app.launch`** starts the project the server was started in, and nothing else. Its schema has the
+  `target` alone, a device as `flui devices` names it: a model names no program and no arguments. The
+  adapter asks its host (`flui_driver::mcp::Host::launch`), and `flui mcp` starts `flui run --agent`
+  as a process of its own, so a launched app has what a person's has: a reload, `app.process`,
+  `app.explore`, and every device that command runs on. The driver starting a built program itself was
+  the other way, and gives none of these.
+  - The answer comes once the app serves its first connection, with the windows it shows, or says why
+    it does not: a build that fails answers `platform` with the compiler's errors, the first 8 KiB of
+    them, and leaves nothing running, so the model mends the source and asks again. An app that builds
+    and ends as it starts answers how its process ended and the last lines it wrote. One whose process
+    runs, or is on a device, has two minutes.
+  - It replaces no app. One that answers, a person's or this server's, is `busy`, `retry` `never`. So is
+    the project whose other `flui run --agent` still builds or whose app crashed: each run holds a lock
+    beside the session file, `flui-agent.lock`, a person's shared (one started beside a model's
+    takes it as that one ends) and a model's alone
+    (`flui run --for-model`), which the operating system lets go with the process. A run this server
+    started before is ended first.
+  - The app belongs to the server: `session.close` ends it, and so does the server's end. The run is told
+    by the end of its input, which every system has, and ends the app itself: one on a phone or a
+    simulator is no process of this machine's. It has 12 seconds, and what is left of its process tree
+    then is killed. The server's own end waits two seconds, and a killed server for nothing: an app on
+    this machine ends then too, and one on a device may run on.
 - `app.reload` needs no authority: it reaches only the run endpoint of the session's own
   `flui run`, which makes the same build on every save. It is in `control`, destructive and
   open-world.
@@ -1135,7 +1157,7 @@ agent_input,agent_log,agent_rig,announce,input_lowering,settledness}.rs`, and `f
 `tests/contracts/agent_input.rs:1131` and `agent_gestures.rs:3297` open a second lease that
 holds input in one window: the first is rewritten as ADR-0410's row above reads, the second
 plays its other lease after the first has ended. The comments of
-`packages/flui-cupertino/tests/button.rs` and `packages/flui-material/tests/{drawer,
+`crates/flui-cupertino/tests/button.rs` and `crates/flui-material/tests/{drawer,
 tab_bar_view}.rs` are rewritten, and `flui-sdk`'s `tests/surface.rs` gains `WindowLease`.
 
 **Tests whose expectation changes** (§4, §9). `flui-driver`'s

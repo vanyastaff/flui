@@ -12,6 +12,7 @@
 //! is published. Dropping the last clone lets collection stop on the next frame; a request still
 //! unanswered does not keep it on.
 
+use flui_foundation::ShortSort as _;
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -1414,7 +1415,7 @@ pub(super) fn ways_to_scroll(
         }
         let sideways = |rooms: &[Room; 2]| is_sideways(rooms[0].way.direction);
         if let Some(outermost) = inside.last().map(sideways) {
-            inside.sort_by_key(|rooms| sideways(rooms) != outermost);
+            inside.sort_short_by_key(|rooms| sideways(rooms) != outermost);
         }
         let whole = whole_in_window(pipeline, own);
         let around = around.into_iter().flatten().map(|room| {

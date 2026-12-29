@@ -18,7 +18,7 @@ use flui_protocol::input::{InputParams, InputPath, InputPolicy, PointerDevice};
 use flui_protocol::locator::{DerivedLocator, LocatorParams};
 use flui_protocol::method::{self, Authority, ElementLocator, Method, ServedBy};
 use flui_protocol::session::{
-    AppDescription, Capabilities, ClientRole, Closed, Empty, HelloReply, Isolation,
+    AppDescription, Attached, Capabilities, ClientRole, Closed, Empty, HelloReply, Isolation,
 };
 use flui_protocol::tree::{ElementRef, WindowId};
 use flui_protocol::version::ProtocolVersion;
@@ -1445,6 +1445,25 @@ impl Driver {
         for line in self.take_announcements() {
             report.announce(line);
         }
+    }
+
+    /// The session as `app.launch` answers it: the app this one reached, its windows once it shows
+    /// one, and what it can do.
+    ///
+    /// # Errors
+    ///
+    /// When the app cannot list its windows, or did not say what it is.
+    pub fn attached(&mut self) -> Result<Attached> {
+        let windows = self.windows_once_shown()?;
+        let app = self.app().cloned().ok_or_else(|| Error::Protocol {
+            message: "the app did not say what it is".to_owned(),
+        })?;
+        Ok(Attached::new(
+            self.hello().protocol,
+            app,
+            windows,
+            self.capabilities(),
+        ))
     }
 
     /// End the session: the connection closes, a launched app exits on its driver's disconnect

@@ -28,12 +28,6 @@ pub const fn error_fill() -> Color {
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SemanticsError {
-    /// A render object authored a sort order that is not finite.
-    #[error("render object {host:?} authored a non-finite semantics sort order")]
-    InvalidSortKey {
-        /// The render object whose configuration holds the sort key.
-        host: RenderId,
-    },
     /// A render object listed one region key twice in one contribution list.
     #[error(
         "render object {host:?} authored duplicate semantics region key {key} in one contribution list"
@@ -218,6 +212,35 @@ pub enum RenderError {
         /// The contract that was violated.
         what: &'static str,
     },
+
+    /// An authored source of extents (a varied-extent list's delegate, a tree's row delegate)
+    /// answered an extent that is not finite or is negative. The layout fails, and the sliver
+    /// keeps the geometry it had.
+    #[error(
+        "{render_object} was given the extent {extent} for item {index}; an extent is finite and not negative"
+    )]
+    RefusedExtent {
+        /// Static debug name of the render object that asked for the extent.
+        render_object: &'static str,
+        /// The item the answer was for.
+        index: usize,
+        /// The refused answer, in logical pixels.
+        extent: f64,
+    },
+
+    /// Two children name places that overlap, in a render object that gives each place to one
+    /// child.
+    #[error(
+        "children {first} and {second} of {render_object} name overlapping cells; layering inside a cell is a Stack's job"
+    )]
+    OverlappingChildren {
+        /// Static debug name of the render object that refused them.
+        render_object: &'static str,
+        /// The earlier child, by its place among the children.
+        first: usize,
+        /// The later child.
+        second: usize,
+    },
 }
 
 /// Result type alias for render operations.
@@ -269,6 +292,8 @@ impl RenderError {
                 | Self::InvalidGeometry { .. }
                 | Self::UnboundedConstraint { .. }
                 | Self::ContractViolation { .. }
+                | Self::RefusedExtent { .. }
+                | Self::OverlappingChildren { .. }
         )
     }
 

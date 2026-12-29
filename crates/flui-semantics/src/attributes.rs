@@ -16,7 +16,7 @@ use smol_str::SmolStr;
 
 use crate::{
     collection::Collection,
-    properties::{HeadingLevel, SemanticsSortKey},
+    properties::HeadingLevel,
     relation::{SemanticsAnchor, SemanticsRelation},
     role::{LiveSetting, SemanticsRole},
     states::States,
@@ -94,8 +94,6 @@ pub(crate) struct RareAttributes {
     /// The labels of the node's custom actions, in id order: a custom
     /// action's `CustomActionId` is its place in this list.
     pub(crate) custom_actions: SmallVec<[SmolStr; 2]>,
-    /// Sort key for ordering.
-    pub(crate) sort_key: Option<SemanticsSortKey>,
     /// Scroll position.
     pub(crate) scroll_position: Option<f64>,
     /// The direction the scroll position grows in; absent, the range grows
@@ -129,7 +127,6 @@ impl RareAttributes {
         url: None,
         role_description: None,
         custom_actions: SmallVec::new_const(),
-        sort_key: None,
         scroll_position: None,
         scroll_axis_direction: None,
         scroll_extent_max: None,

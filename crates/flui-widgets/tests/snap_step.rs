@@ -827,6 +827,33 @@ fn a_fling_coasts_to_its_target_never_faster_than_it_was_let_go() {
     }
 }
 
+/// Friction only slows a scroll down, so it cannot reach a target behind the release: the spring
+/// turns the scroll round and brings it there.
+#[test]
+fn a_fling_whose_policy_coasts_to_a_target_behind_it_settles_there() {
+    #[derive(Debug)]
+    struct Back;
+    impl SnapPolicy for Back {
+        fn target(&self, _metrics: &ScrollMetrics, _velocity: f64) -> f64 {
+            32.0
+        }
+        fn travel(&self, _metrics: &ScrollMetrics, _velocity: f64, _target: f64) -> SnapTravel {
+            SnapTravel::Coast
+        }
+    }
+    let scroll = ScrollController::new();
+    let mut t = show(VIEW, VIEW, view(&scroll, 32.0, Rc::new(Back)));
+    fling(&mut t, 1200.0);
+    let released = scroll.pixels();
+    assert!(
+        released > 32.0,
+        "premise: let go past the target, at {released}"
+    );
+    t.settle();
+    assert_eq!(scroll.pixels(), 32.0);
+    t.finish();
+}
+
 /// A policy whose `travel` fails still settles on the target it chose, on the spring.
 #[test]
 fn a_travel_that_panics_settles_by_the_spring() {

@@ -10,6 +10,8 @@
   [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
   only for its consequence that a perf count a pull request moves fails `main`: no pull request
   or push to `main` runs the perf scenarios, and `perf.yml` holds them on request.
+- **Superseded-by:** [ADR-0572](ADR-0572-the-perf-baselines-are-held-over-main-every-night-and-a-miss-names-its-commit.md)
+  for §2 and §3 only for when `perf.yml` runs: over main every night as well as on request
 - **Related:** [ADR-0322](ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) (the control
   costs the catalogs' scenarios hold); [ADR-0331](ADR-0331-a-pull-request-names-every-expectation-it-edits.md)
   (a moved baseline is an expectation the pull request names);

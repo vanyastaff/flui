@@ -76,9 +76,10 @@ impl FramePainter {
         // and of itself.
         let region = self.closing_region();
         let has_content = !self.current_segment.is_empty() || !self.draw_order.is_empty();
-        let Some((parent, closed)) = self.compositor.pop_layer(has_content) else {
-            return;
-        };
+        let (parent, closed) = self
+            .compositor
+            .pop_layer(has_content)
+            .expect("BUG: a counted restore has a layer open");
         self.state.end_clip_group();
         let content = self.return_to(parent);
         let mut budget = content.last.budget.clone();
@@ -210,7 +211,6 @@ impl FramePainter {
             self.discard(content);
             return;
         }
-        self.finish_current_segment();
         let pending = self.pending_layer(content, composite, &boxes);
         tracing::trace!(
             "FramePainter::restore_layer: queued OpacityLayer \
@@ -254,6 +254,8 @@ impl FramePainter {
             blend: composite.group.blend(),
             filters,
             composite_clip: composite.clip,
+            shown_as: None,
+            shared: None,
             stage: None,
         }
     }
@@ -261,17 +263,7 @@ impl FramePainter {
     /// Splice a layer's content into its parent's draw order, for a layer
     /// that composites nothing of its own: its items, then its last segment.
     fn splice_layer_content(&mut self, content: LayerContent) {
-        let goes_on = match (self.draw_order.last(), content.items.first()) {
-            (_, None | Some(DrawItem::Segment(_))) => true,
-            (Some(DrawItem::Backdrop(last)), Some(DrawItem::Backdrop(first))) => {
-                first.group.is_some() && first.is_in_the_group_of(last)
-            }
-            _ => false,
-        };
-        if !goes_on {
-            self.recording().target.close();
-        }
-        self.draw_order.extend(content.items);
+        self.recording().target.extend(content.items);
         if content.last.is_empty() {
             self.segment_pool.park_segment(content.last);
         } else {

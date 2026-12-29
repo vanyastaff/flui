@@ -456,8 +456,8 @@ is not published to semantics, as under `RenderOpacity`.
 
 ### §4 A mask is a clip and two groups, opened in its paint
 
-`RenderMask` has two children, the content first. It states no effect of its own. Its `paint`
-opens three scopes: a hard-edged clip to its box, inside it an isolated group
+`RenderMask` has two children, the content first. It states no effect of its own. A hard-edged clip
+to its box is a part of its picture (`Hooks::clip_in_paint`). Inside it `paint` opens an isolated group
 (`PaintOpacity::new(1.0).isolated()`), and inside that the content and then the mask child in
 `ctx.with_opacity(PaintOpacity::new(1.0).with_blend(BlendMode::DstIn), …)`. The content is
 multiplied by the mask's alpha inside the isolated group, and the group is composited

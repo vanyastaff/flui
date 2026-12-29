@@ -86,6 +86,8 @@ pub(crate) struct PipelineSet {
     portable_coverage: OnceCell<PortableCoveragePipeline>,
     /// The two-plane Y'CbCr pipeline of an external texture (ADR-0444).
     external_yuv: PerPass<OnceCell<wgpu::RenderPipeline>>,
+    /// A pane of glass over its bent backdrop (ADR-0576).
+    lens: PerPass<OnceCell<wgpu::RenderPipeline>>,
     path_shadow: OnceCell<PathShadowPipeline>,
     /// A partial frame's clear of its damage, blending off (ADR-0469 §2).
     background_clear: OnceCell<BackgroundClearPipeline>,
@@ -166,6 +168,7 @@ impl PipelineSet {
             scene3d: None,
             portable_coverage: OnceCell::new(),
             external_yuv: Default::default(),
+            lens: Default::default(),
             path_shadow: OnceCell::new(),
             background_clear: OnceCell::new(),
             clip_mask: ClipMaskPipeline::default(),
@@ -296,6 +299,20 @@ impl PipelineSet {
                 samples,
                 depth_use,
             )
+        })
+    }
+
+    /// The pipeline of a pane of glass that bends its backdrop, for a pass at `samples` and
+    /// `depth_use`.
+    pub(crate) fn lens(
+        &self,
+        device: &wgpu::Device,
+        samples: Samples,
+        depth_use: DepthUse,
+    ) -> &wgpu::RenderPipeline {
+        self.lens[samples.index()][depth_use.index()].get_or_init(|| {
+            self.textures
+                .lens(self.frame_device(device), samples, depth_use)
         })
     }
 

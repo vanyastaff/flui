@@ -52,9 +52,10 @@ use std::sync::Arc;
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_foundation::{Arity, Optional, Single, Variable};
 use flui_layer::{
-    ColorTrack, FollowerLayer, LayerFilter, LeaderLayer, MotionTrack, TransformTrack,
+    ColorTrack, FollowerLayer, LayerFilter, LeaderLayer, MeshTrack, MotionTrack, TransformTrack,
 };
-use flui_painting::paint::{BlendMode, Clip, Shader};
+use flui_painting::paint::{BlendMode, Clip, GlassLens, Paint, Shader};
+use flui_painting::styling::{Color, MeshGradient};
 use flui_painting::{Canvas, DamageExtent, DisplayList, MeasuringCanvas, RecordingCanvas};
 
 use crate::delegates::InkMotion;
@@ -169,7 +170,7 @@ pub enum FragmentScope {
     /// (`pipeline/owner/paint/effect_layers.rs`) maps it onto its `flui-layer` layer
     /// identically whether it arrived here (an imperative `with_clip*`
     /// scope) or through that value, so the two routes stay one
-    /// implementation.
+    /// implementation. A scope nothing was recorded in is dropped as it closes.
     Clip(PaintClip),
     /// GPU shader mask (`RenderShaderMask`) — the shader is resolved by
     /// the render object from its LOCAL bounds (`Offset.zero & size`)
@@ -187,6 +188,8 @@ pub enum FragmentScope {
     },
     /// Gives everything drawn inside the colour of a track, in place of its own (ADR-0439 §2).
     Tint(ColorTrack),
+    /// Moves the points and colours of the mesh gradients drawn inside by a track (ADR-0439 §2).
+    MoveMesh(MeshTrack),
     /// Composites everything drawn inside as one group at the alpha of a track (ADR-0439 §2).
     Fade(Arc<MotionTrack>),
     /// Moves everything drawn inside by a track in the node's own space (ADR-0439 §2).
@@ -206,6 +209,9 @@ pub enum FragmentScope {
         bounds: Rect<f64>,
         /// The shared backdrop sampled instead of the live one, if grouped.
         group: Option<flui_layer::BackdropGroupKey>,
+        /// The pane of glass the filtered backdrop is seen through, if any: boxed, as few scopes have
+        /// one and it would widen every other.
+        lens: Option<Box<GlassLens>>,
     },
     /// Annotated region (`RenderAnnotatedRegion`) — attaches `value` to
     /// this node's box for readers of the composited scene.
@@ -604,9 +610,15 @@ impl FragmentRecorder {
         self.open_scopes += 1;
     }
 
+    /// Closes the innermost scope. A clip that nothing was recorded in leaves no operation: it would
+    /// cut nothing, and still be a layer.
     fn pop_scope(&mut self) {
         self.seal();
-        self.ops.push(FragmentOp::Pop);
+        if let Some(FragmentOp::Push(FragmentScope::Clip(_))) = self.ops.last() {
+            self.ops.pop();
+        } else {
+            self.ops.push(FragmentOp::Pop);
+        }
         debug_assert!(
             self.open_scopes > 0,
             "FragmentRecorder scope underflow: Pop without matching Push — \
@@ -833,14 +845,21 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         }
     }
 
+    /// Splices child `index` at a custom offset, whatever the arity.
+    pub(crate) fn paint_slot_at(&mut self, index: usize, offset: Offset) {
+        if index < self.child_count {
+            self.rec.child(index, Some(offset));
+        }
+    }
+
     /// Clips everything recorded inside `f` — self draws AND child
     /// subtrees — to `clip` (local coordinates).
     ///
     /// The shared entry point behind every `with_clip_*` convenience
     /// below: each builds the same [`PaintClip`] value a node's
     /// declarative `paint_effects().clip` carries and pushes it through
-    /// here, so an imperative scope and the declarative value produce
-    /// identical layers.
+    /// here, so an imperative scope and the declarative value produce identical layers around
+    /// whatever is recorded. A scope nothing is recorded in leaves no layer.
     pub fn with_clip(&mut self, clip: PaintClip, f: impl FnOnce(&mut Self)) {
         self.rec.push_scope(FragmentScope::Clip(clip));
         f(self);
@@ -929,6 +948,22 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         self.rec.pop_scope();
     }
 
+    /// Shows the mesh `track` has at each time in the box `rect`, cut to it, stated once and drawn by
+    /// the raster side at each tick (ADR-0439 §2).
+    pub fn draw_moving_mesh(&mut self, track: MeshTrack, rect: Rect<f64>) {
+        // The layer gives the command its points. This mesh fills the box, so that what the command
+        // is known to draw holds what any other shows of it.
+        let stand_in =
+            MeshGradient::try_even(2, [Color::WHITE; 4]).expect("BUG: two rows of two make a mesh");
+        self.rec.push_scope(FragmentScope::MoveMesh(track));
+        self.draw_within(rect, |canvas: &mut Canvas| {
+            canvas.with_clip_rect(rect, |canvas| {
+                canvas.draw_mesh_gradient(&stand_in, rect, &Paint::fill(Color::WHITE));
+            });
+        });
+        self.rec.pop_scope();
+    }
+
     /// Draws with `draw` ink of this node's own that moves by `motion`: recorded once and drawn by
     /// the raster side at each tick (ADR-0439 §2). [`InkMotion`] says in what order its parts apply.
     ///
@@ -956,6 +991,7 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         filter: impl Into<LayerFilter>,
         blend_mode: BlendMode,
         group: Option<flui_layer::BackdropGroupKey>,
+        lens: Option<GlassLens>,
         f: impl FnOnce(&mut Self),
     ) {
         let bounds = Rect::from_origin_size(Point::ZERO, self.size);
@@ -964,6 +1000,7 @@ impl<'a, A: Arity> PaintContext<'a, A> {
             blend_mode,
             bounds,
             group,
+            lens: lens.map(Box::new),
         });
         f(self);
         self.rec.pop_scope();

@@ -39,12 +39,13 @@ use flui_painting::paint::BlendMode;
 use crate::{
     record::budget::RecordingBudget,
     record::command_ir::{
-        AdvancedShapeOp, DrawItem, DrawRun, DrawSegment, PathShadowOp, SealedSegment, Silhouette,
-        TessEdges, TessellatedBatch,
+        AdvancedShapeOp, BackdropOp, DrawItem, DrawRun, DrawSegment, PathShadowOp, SealedSegment,
+        Silhouette, TessEdges, TessellatedBatch,
     },
     record::path_cache::PathCache,
     record::ramps::Ramps,
     record::run_order::RunOrder,
+    record::shadow_sheet::SheetTile,
     record::spatial::IsolatedSurface,
     record::state_stack::GpuStateStack,
     record::tessellator::Tessellator,
@@ -67,6 +68,7 @@ pub(crate) use gradients::{
 pub(crate) use text::COLOR_MAX_DEVICE_SIZE;
 pub(crate) use text::{GlyphDraw, GlyphInk, ParagraphDrawn, field_quad_bounds, outside_scissor};
 mod images;
+mod mesh_gradients;
 pub(crate) use images::ExternalTexturePlacement;
 mod lines;
 mod paths;
@@ -103,6 +105,10 @@ pub(crate) struct SegmentPool {
     )>,
     /// The scratch of [`Self::join_runs`].
     run_order: RunOrder,
+    /// The items that [`super::layer_share`] and [`super::content_place`] put in another order, while they do.
+    pub(crate) moved: Vec<DrawItem>,
+    /// The tiles of the path shadows [`super::content_place`] is putting in one sheet.
+    pub(crate) shadow_tiles: Vec<SheetTile>,
 }
 
 impl SegmentPool {
@@ -111,6 +117,8 @@ impl SegmentPool {
             segments: Vec::with_capacity(4),
             path_shadow_buffers: Vec::with_capacity(4),
             run_order: RunOrder::default(),
+            moved: Vec::new(),
+            shadow_tiles: Vec::new(),
         }
     }
 
@@ -120,6 +128,8 @@ impl SegmentPool {
         self.path_shadow_buffers.clear();
         self.path_shadow_buffers.shrink_to_fit();
         self.run_order.release();
+        self.shadow_tiles = Vec::new();
+        self.moved = Vec::new();
     }
 
     /// Whether draws keep the slot of a clip that holds them whole, to compare with.
@@ -302,25 +312,42 @@ impl RecordTarget<'_> {
         }
     }
 
-    /// Adds `item`, which draws in passes of its own, to the order, after what is recorded so far.
+    /// Adds `item`, which draws in passes of its own, to the order, after what is recorded so far. A
+    /// pane that reads nothing drawn is left, with the panes before it, to the segment after it.
     pub(crate) fn push_apart(&mut self, item: DrawItem) {
-        self.close();
+        self.seal();
+        if !matches!(&item, DrawItem::Backdrop(pane) if !reads_what_is_drawn(pane, self.order)) {
+            self.close();
+        }
         self.order.push(item);
     }
 
     /// Seals the open segment where no draw of the order can follow in its pass: before an item that
     /// draws in passes of its own, and at the end of the order or of a rect of a partial frame.
     ///
-    /// An empty one is pushed too where the order ends in several panes of one
-    /// [`BackdropGroupKey`](flui_layer::BackdropGroupKey), which the lowering has it draw in one pass.
+    /// An empty one is pushed too where the order ends in two panes that the lowering has it draw in
+    /// its pass ([`SealedSegment::show_beneath`]): the last of them reads nothing that is drawn.
     pub(crate) fn close(&mut self) {
         self.seal();
-        if let [.., DrawItem::Backdrop(one), DrawItem::Backdrop(next)] = self.order.as_slice()
-            && next.group.is_some()
-            && next.is_in_the_group_of(one)
+        if let [before @ .., DrawItem::Backdrop(_), DrawItem::Backdrop(last)] =
+            self.order.as_slice()
+            && !reads_what_is_drawn(last, &self.order[..=before.len()])
         {
             self.push_open_segment();
         }
+    }
+
+    /// Adds the items of a layer that composites nothing of its own. The panes they begin with join the
+    /// ones the order ends in, as they would had the layer not been opened.
+    pub(crate) fn extend(&mut self, items: Vec<DrawItem>) {
+        let mut items = items.into_iter().peekable();
+        while let Some(pane) = items.next_if(|item| matches!(item, DrawItem::Backdrop(_))) {
+            self.push_apart(pane);
+        }
+        if (items.peek()).is_some_and(|item| !matches!(item, DrawItem::Segment(_))) {
+            self.close();
+        }
+        self.order.extend(items);
     }
 
     fn push_open_segment(&mut self) {
@@ -328,6 +355,14 @@ impl RecordTarget<'_> {
         let completed = std::mem::replace(self.segment, successor);
         self.order.push(DrawItem::Segment(completed.seal_boxed()));
     }
+}
+
+/// Whether `pane` reads what was drawn before it: the first of its group does. `earlier` is the order
+/// it follows.
+fn reads_what_is_drawn(pane: &BackdropOp, earlier: &[DrawItem]) -> bool {
+    pane.group.is_none()
+        || !(earlier.iter().rev())
+            .any(|item| matches!(item, DrawItem::Backdrop(one) if pane.is_in_the_group_of(one)))
 }
 
 /// What [`for_each_draw`] meets: the draws of a segment, or a path shadow on its own.

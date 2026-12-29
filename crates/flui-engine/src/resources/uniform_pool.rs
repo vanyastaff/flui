@@ -44,6 +44,10 @@ pub(crate) const IMAGE_FILL_UNIFORM_BYTES: u64 = 240;
 /// `pipelines::fragment_program` lays out and asserts.
 pub(crate) const MESH_GRADIENT_UNIFORM_BYTES: u64 = 208;
 
+/// Size in bytes of `GradientPatches` (`gradient_patches.wgsl`), which
+/// `pipelines::fragment_program` lays out and asserts.
+pub(crate) const GRADIENT_PATCHES_UNIFORM_BYTES: u64 = 176;
+
 /// Size in bytes of `FragmentProgramHost` (`fragment_program_host.wgsl`), which
 /// `pipelines::fragment_program` lays out and asserts.
 pub(crate) const PROGRAM_HOST_UNIFORM_BYTES: u64 = 4512;
@@ -113,6 +117,8 @@ pub(crate) enum RingBlock {
     ImageFill,
     /// A mesh in a gradient, `MeshGradient`.
     MeshGradient,
+    /// A gradient over a grid of points, `GradientPatches`.
+    GradientPatches,
     /// A draw of a fragment program, `FragmentProgramHost`, of which a draw
     /// writes the rows its program has.
     ProgramHost,
@@ -121,7 +127,7 @@ pub(crate) enum RingBlock {
 }
 
 impl RingBlock {
-    const COUNT: usize = 6;
+    const COUNT: usize = 7;
 
     /// The bytes the shader declares, which the binding covers.
     const fn size(self) -> u64 {
@@ -130,6 +136,7 @@ impl RingBlock {
             Self::TessellatedClip => CLIP_UNIFORM_BYTES,
             Self::ImageFill => IMAGE_FILL_UNIFORM_BYTES,
             Self::MeshGradient => MESH_GRADIENT_UNIFORM_BYTES,
+            Self::GradientPatches => GRADIENT_PATCHES_UNIFORM_BYTES,
             Self::ProgramHost => PROGRAM_HOST_UNIFORM_BYTES,
             Self::BackgroundClear => std::mem::size_of::<[f32; 4]>() as u64,
         }
@@ -141,6 +148,7 @@ impl RingBlock {
             Self::TessellatedClip => "Dynamic Tessellated Clip Bind Group",
             Self::ImageFill => "Dynamic Image Fill Bind Group",
             Self::MeshGradient => "Dynamic Mesh Gradient Bind Group",
+            Self::GradientPatches => "Dynamic Gradient Patches Bind Group",
             Self::ProgramHost => "Dynamic Program Host Bind Group",
             Self::BackgroundClear => "Dynamic Background Clear Bind Group",
         }

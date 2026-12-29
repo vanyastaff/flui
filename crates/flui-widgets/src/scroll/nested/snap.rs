@@ -1,6 +1,7 @@
 //! Where a released scroll comes to rest (ADR-0209 §9).
 
 use crate::scroll::ScrollMetrics;
+use flui_foundation::ShortSort as _;
 
 /// Picks the offset a released scroll settles on: a page, an anchor.
 ///
@@ -266,7 +267,7 @@ impl AnchorSnap {
         if anchors.is_empty() {
             return Err(AnchorSnapError::Empty);
         }
-        anchors.sort_by(f64::total_cmp);
+        anchors.sort_short_by(f64::total_cmp);
         anchors.dedup();
         Ok(Self {
             anchors: anchors.into_boxed_slice(),

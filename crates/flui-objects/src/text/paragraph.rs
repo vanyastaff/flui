@@ -29,6 +29,7 @@ mod links;
 
 pub use links::{ShownLinksListener, TextLinkFocus, TextLinkKey, TextLinkRoute};
 
+use flui_foundation::ShortSort as _;
 use std::cell::OnceCell;
 
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
@@ -39,8 +40,8 @@ use flui_painting::paint::Clip;
 use flui_painting::styling::Color;
 use flui_painting::text_boundaries;
 use flui_painting::typography::{
-    InlineSpan, LineMetrics, PlaceholderSpan, SharedText, TextAffinity, TextAlign, TextBox,
-    TextOverflow, TextPosition, TextSpan,
+    Hyphens, InlineSpan, LineMetrics, PlaceholderSpan, SharedText, TextAffinity, TextAlign,
+    TextBox, TextLanguage, TextOverflow, TextPosition, TextSpan,
 };
 use flui_painting::{
     Canvas, Invalidation, PaintValue, TextConstraints, TextPainter, paint::Paint,
@@ -446,7 +447,7 @@ impl RenderParagraph {
                 .flat_map(|(byte, _)| [byte, byte + PlaceholderSpan::TEXT.len()]),
         );
         if cuts.len() > edges {
-            cuts.sort_unstable();
+            cuts.sort_short();
         }
         self.semantics_text_content(&self.plain_text(), &cuts)
     }
@@ -566,6 +567,21 @@ impl RenderParagraph {
             .link_bounds(&self.shown_glyphs(size), link)
     }
 
+    /// Where link `link` is read among the paragraph's children: the slot of the child it is read
+    /// before, and its place among the texts read there, in a box of `shown`. Without a size, or
+    /// before layout, it is where the link stands with its whole text shown. `None` for an index
+    /// past the links that have a route.
+    #[must_use]
+    pub fn link_place(&self, link: usize, shown: Option<Size>) -> Option<(usize, usize)> {
+        let shown = shown
+            .filter(|_| self.painter.has_layout())
+            .map(|size| self.shown_glyphs(size));
+        let interaction = self.interaction();
+        interaction
+            .runs
+            .link_place(shown.as_ref(), interaction.link_routes.len(), link)
+    }
+
     /// Whether the paragraph publishes its links as accessible nodes of
     /// their own: some link has a route.
     fn routes_links(&self) -> bool {
@@ -590,6 +606,13 @@ impl RenderParagraph {
     #[must_use]
     pub fn with_overflow(mut self, overflow: TextOverflow) -> Self {
         self.painter.set_overflow(overflow);
+        self
+    }
+
+    /// Sets whether a line that ends at a soft hyphen (U+00AD) shows one (builder form).
+    #[must_use]
+    pub fn with_hyphens(mut self, hyphens: Hyphens) -> Self {
+        self.painter.set_hyphens(hyphens);
         self
     }
 
@@ -656,7 +679,7 @@ impl RenderParagraph {
     ) -> flui_rendering::RenderUpdateImpact {
         let previous = self.painter.font_weight_adjustment();
         self.painter.set_font_weight_adjustment(adjustment);
-        if previous == adjustment {
+        if previous == self.painter.font_weight_adjustment() {
             flui_rendering::RenderUpdateImpact::NONE
         } else {
             flui_rendering::RenderUpdateImpact::LAYOUT
@@ -730,6 +753,17 @@ impl RenderParagraph {
         flui_rendering::RenderUpdateImpact::LAYOUT | flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 
+    /// The language of the text no span names one for: the ambient one.
+    pub fn set_language(
+        &mut self,
+        language: Option<TextLanguage>,
+    ) -> flui_rendering::RenderUpdateImpact {
+        if self.painter.set_language(language) == Invalidation::None {
+            return flui_rendering::RenderUpdateImpact::NONE;
+        }
+        flui_rendering::RenderUpdateImpact::LAYOUT | flui_rendering::RenderUpdateImpact::SEMANTICS
+    }
+
     /// Updates the maximum line count. `Some(0)` is no limit, as `None` is.
     pub fn set_max_lines(&mut self, max_lines: Option<u32>) -> flui_rendering::RenderUpdateImpact {
         let previous = self.painter.max_lines();
@@ -760,6 +794,11 @@ impl RenderParagraph {
             impact |= flui_rendering::RenderUpdateImpact::LAYOUT;
         }
         impact
+    }
+
+    /// Sets whether a line that ends at a soft hyphen (U+00AD) shows one.
+    pub fn set_hyphens(&mut self, hyphens: Hyphens) -> flui_rendering::RenderUpdateImpact {
+        text_invalidation_impact(self.painter.set_hyphens(hyphens), true)
     }
 
     /// Sets whether lines break where the box is too narrow for them, and not
@@ -911,6 +950,8 @@ impl Inspect for RenderParagraph {
     fn inspect(&self, out: &mut Fields<'_>) {
         out.field("text_align", &self.painter.text_align());
         out.field("text_direction", &self.painter.text_direction());
+        let language = self.painter.language().map(|language| language.to_string());
+        out.field("language", &language);
         out.field("wrap", &self.painter.wrap());
         out.field(
             "selection_start",
@@ -929,6 +970,7 @@ impl Inspect for RenderParagraph {
         out.field("live_color", &self.live_color.get());
         out.field("max_lines", &self.painter.max_lines());
         out.field("overflow", &self.painter.overflow());
+        out.field("hyphens", &self.painter.hyphens());
         // The plain text lets a test find a paragraph by its content without walking the
         // `InlineSpan` tree, and the style lets it read a resolved text color back out. The text
         // is borrowed from the span: one run is the `text` field, several are the `text_runs`

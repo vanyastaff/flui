@@ -110,6 +110,7 @@ mod pipeline_scenarios;
 mod presented_placement;
 mod presents_to_semantics;
 mod random_edits;
+mod reading_rank;
 #[path = "regions_among_children.rs"]
 mod regions_among_children;
 #[path = "render_viewport.rs"]

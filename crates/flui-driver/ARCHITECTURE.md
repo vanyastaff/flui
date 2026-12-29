@@ -740,7 +740,8 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **The other end is asked for what its hello lists.** An app lists what its agent serves, a `flui run`
   what it serves itself, and a drive session of `flui drive` what its own driver composes too, so
   `session.close` through one ends that session. What no end lists the driver composes, or refuses.
-- **The MCP server keeps sockets, not state** (`mcp`, feature `mcp`, ADR-0421 §7 to §10). What a
+- **The MCP server keeps sockets, not state** (`mcp`, feature `mcp`, ADR-0421 §7 to §10); an app a
+  model launched is its `Host`'s, which ends it with the server. What a
   call leaves is the app's, under the lease of the connection that made it, so a server that is
   killed leaves nothing. It keeps two connections, an observer's and a driver's, each opened by the
   first call that needs its role and replaced when it broke: the call goes again only when

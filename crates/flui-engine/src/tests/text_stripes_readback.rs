@@ -12,15 +12,15 @@ use flui_foundation::{
     geometry::{Offset, Point, RRect, Rect},
 };
 use flui_layer::{
-    BackdropFilterLayer, BoundaryContent, Chunk, ContentBuilder, Effect, ImageFilterLayer, Scene,
-    SceneBackground, SceneOp, SceneOwner, SurfaceKey,
+    BackdropFilterLayer, BoundaryContent, Chunk, ClipRectLayer, ContentBuilder, Effect,
+    ImageFilterLayer, Scene, SceneBackground, SceneOp, SceneOwner, SurfaceKey,
 };
 use flui_painting::{
     BlurSigma, Canvas, FontCollection, ShapedParagraph,
     glyphs::{FontRasterizer, GlyphRasterizer},
     paint::{
-        BlendMode, BlurStyle, ColorMatrix, FilterAmount, FilterLength, Image, ImageFilter,
-        ImageShader, MaskFilter, Paint, Path, Shader, TileMode,
+        BlendMode, BlurStyle, Clip, ColorMatrix, FilterAmount, FilterLength, GlassLens, Image,
+        ImageFilter, ImageShader, MaskFilter, Paint, Path, Shader, TileMode,
     },
     styling::{Color, LinearGradient, OpaqueColor},
     testing::colrv1_gradient_font,
@@ -464,6 +464,14 @@ fn blurred(tile_mode: TileMode) -> ImageFilter {
     ImageFilter::blur_with_tile_mode(FilterLength::new(1.0), FilterLength::new(1.0), tile_mode)
 }
 
+/// Shows what lies in `bounds` through a pane of glass.
+fn glass(page: &mut Page<'_>, bounds: Rect<f64>) {
+    let clear = ImageFilter::blur(FilterLength::ZERO);
+    let lens = GlassLens::new(4.0).depth(FilterLength::new(16.0));
+    page.open(BackdropFilterLayer::new(clear, BlendMode::SrcOver, bounds).with_lens(Some(lens)));
+    page.close();
+}
+
 /// Filters what lies in `bounds` and composites it there in `mode`.
 fn frost(page: &mut Page<'_>, filter: ImageFilter, mode: BlendMode, bounds: Rect<f64>) {
     page.open(BackdropFilterLayer::new(filter, mode, bounds));
@@ -855,6 +863,17 @@ fn other_places() -> Vec<Case> {
             frost(page, blur, BlendMode::SrcOver, glass);
             let beside = Rect::from_ltrb(50.0, 0.0, 96.0, 96.0);
             frost(page, shifted_hues(), BlendMode::SrcOver, beside);
+        }),
+        case("text behind the rim of glass", opaque(), Grays, |page| {
+            page.picture(|canvas, text| text(canvas));
+            glass(page, card());
+        }),
+        case("text glass reads past its clip", opaque(), Grays, |page| {
+            page.picture(|canvas, text| text(canvas));
+            let edge = Rect::from_ltrb(0.0, 0.0, 26.0, 96.0);
+            page.open(ClipRectLayer::new(edge, Clip::HardEdge));
+            glass(page, card());
+            page.close();
         }),
         case("text a magnifier reads", opaque(), Grays, |page| {
             page.picture(|canvas, text| text(canvas));

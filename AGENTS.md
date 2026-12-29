@@ -12,7 +12,7 @@ session when it reads a file of the first six.
 
 | Area | Read |
 |------|------|
-| Rust under `crates/`, `packages/`, `src/` | [docs/agents/rust.md](docs/agents/rust.md) |
+| Rust under `crates/`, `src/` | [docs/agents/rust.md](docs/agents/rust.md) |
 | Tests, benches, the testing kits | [docs/agents/tests.md](docs/agents/tests.md) |
 | Views, widgets, packages, the gallery, examples | [docs/agents/views.md](docs/agents/views.md) |
 | Render objects, layers, painting, the engine, shaders | [docs/agents/render.md](docs/agents/render.md) |
@@ -195,7 +195,9 @@ line that answers them; a reviewer asks the same. Items 10, 13 and 14 are answer
 
 ## Before a merge
 
-The author merges once CI is green and no finding is open. Whether someone reads the change first is
+The author merges once CI is green, no finding is open and `tools/merge-check.sh` passes: main has
+usually moved since the CI run, and code for the web and the other hosts is built by no pull request
+([what it asks](docs/testing.md#before-the-merge)). Whether someone reads the change first is
 the author's call, made on what a defect would cost:
 
 | The change | The read |

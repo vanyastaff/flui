@@ -9,6 +9,7 @@ mod bezier;
 mod blur;
 mod clip;
 mod color;
+mod mesh;
 mod repeat;
 mod spring;
 mod transform;
@@ -23,6 +24,7 @@ pub use blur::BlurTrack;
 pub(crate) use clip::difference;
 pub use clip::{ClipMotion, ClipTrack, inset_shape};
 pub use color::ColorTrack;
+pub use mesh::MeshTrack;
 pub use repeat::RepeatTrack;
 pub use spring::{Spring, SpringTrack};
 pub use transform::TransformTrack;
@@ -147,6 +149,12 @@ pub enum TrackError {
     /// A curve's track lasts longer than no time.
     #[error("a curve's track has a duration above zero")]
     Duration,
+    /// The two meshes of a run have other numbers of columns or rows.
+    #[error("the meshes a track goes between have the same columns and rows")]
+    Grid,
+    /// The weight a mesh fades out by goes from one to zero.
+    #[error("a mesh fades out by a track from one that rests at zero")]
+    Fade,
     /// The track comes to rest past the end of the timeline.
     #[error("the track rests past the end of the timeline")]
     NeverRests,
@@ -399,6 +407,17 @@ impl TrackCadence {
         TrackTime(tick.0.saturating_add(self.held))
     }
 
+    /// From when on a picture shows a track that settles at `settles` at rest: from when the
+    /// first tick at or after that time is drawn, or the anchor where the first one is. Until
+    /// then the picture is one of the track on its way, though its time has come.
+    #[must_use]
+    pub const fn shows_rest_from(&self, settles: TrackTime) -> TrackTime {
+        if settles.0 <= self.anchor.0 {
+            return self.anchor;
+        }
+        self.drawn_from(self.tick_after(TrackTime(settles.0 - 1)))
+    }
+
     /// The ticks nobody saw of a scene that was drawn at `before` and next at `at`, its last
     /// track settling at `settles`: one tick lies an interval after another, and a draw stands
     /// for the tick nearest to it, since a display's refreshes are not on the grid of the anchor.
@@ -564,5 +583,23 @@ mod tests {
             }
             assert_eq!(cadence.tick_drawn_at(at(500)), at(500), "{seen}");
         }
+    }
+
+    /// A track that settles between two ticks is drawn on its way until the later one is, one
+    /// that settles on a tick until that one is, and one at rest by the frame is never drawn on
+    /// its way, however late the frame is seen.
+    #[test]
+    fn a_picture_shows_a_rest_from_the_tick_after_it() {
+        let at = |nanos| TrackTime::from_nanos(nanos);
+        let cadence = TrackCadence::try_new(at(500), Duration::from_nanos(8)).expect("an interval");
+        for seen in [500, 516] {
+            let cadence = cadence.seen_at(at(seen));
+            for settles in [3, 500, 501, 508, 509] {
+                let first = (500..600).find(|now| cadence.tick_drawn_at(at(*now)) >= at(settles));
+                let from = cadence.shows_rest_from(at(settles));
+                assert_eq!(Some(from), first.map(at), "{settles}, seen at {seen}");
+            }
+        }
+        assert_eq!(cadence.shows_rest_from(TrackTime::REST), TrackTime::REST);
     }
 }

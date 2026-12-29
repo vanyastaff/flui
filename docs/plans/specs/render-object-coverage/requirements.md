@@ -93,7 +93,7 @@ more than their name suggests:
 
 | Flutter object | What the code shows | Consequence |
 |----------------|---------------------|-------------|
-| `RenderBlockSemantics` | `Semantics::block_previous_siblings` sets the sibling barrier of ADR-0226. No `BlockSemantics` widget exists, and one document (`packages/flui-material/src/drawer.rs`) says FLUI has none | A widget by composition (R9), no render object |
+| `RenderBlockSemantics` | `Semantics::block_previous_siblings` sets the sibling barrier of ADR-0226. No `BlockSemantics` widget exists, and one document (`crates/flui-material/src/drawer.rs`) says FLUI has none | A widget by composition (R9), no render object |
 | `RenderPerformanceOverlay` | `crates/flui-runtime/src/performance_overlay.rs` and `UiRuntime::set_performance_overlay` draw the overlay as a runtime-composed scene node | Covered by a different design (R18) |
 | `Magnifier` (`_RenderMagnification`) | `crates/flui-widgets/src/magnifier.rs` has `RawMagnifier`, a composition over `BackdropFilter` and clips | Covered, nothing to build |
 | `RenderSliverClipRect`, `RenderSliverClipRRect` | `rendering/sliver_clip.dart` gives them a `ClipOverlapBehavior` | R3 takes the overlap behaviour too |
@@ -373,10 +373,8 @@ Flutter's record:
   scenario; it is not the bound on an unbounded window.
 - After an eager layout, or a layout of the window, a layout costs O(log n) in the item count
   plus the items in the window, not O(n). Restoring a scroll offset costs the same.
-- A non-finite or negative answer fails the layout with a contract violation, not a panic and
-  not a published geometry; the error names no index
-  ([gaps](../../../gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error)),
-  and the index and the answer go to a `tracing` error event.
+- A non-finite or negative answer fails the layout with an error, not a panic and
+  not a published geometry; the error names the item and its answer.
 - A row of zero extent takes no room, so it is never built, and the number of answers one
   layout asks over a run of zero extents is bounded.
 - Extents that are known only by laying an item out are not this list's job: `SliverList`
@@ -676,7 +674,7 @@ Acceptance: `block_semantics_hides_what_was_painted_before_it`,
 `an_expanded_child_of_an_overflow_bar_is_refused`,
 `an_overflow_bar_lays_its_row_out_in_the_ambient_direction`,
 `an_overflow_bar_hands_its_settings_to_its_layout`. The one document that says FLUI has no
-`BlockSemantics`, `packages/flui-material/src/drawer.rs`, is corrected in the same change;
+`BlockSemantics`, `crates/flui-material/src/drawer.rs`, is corrected in the same change;
 ADR-0020's "Not carried" line, which lists what the modal route carries, stays.
 
 Flutter's record:

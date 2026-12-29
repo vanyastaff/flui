@@ -65,7 +65,7 @@ mod sealed {
 
 /// An identity an [`IdMint`] can issue. Sealed: each implementor is an id
 /// whose only source is a mint — no `Default`, no conversion from a number
-/// (`ListenerId`, `FrameCallbackId`, `PressId`, `InputSequenceId`), an id a
+/// (`ListenerId`, `FrameCallbackId`, `PressId`, `InputSequenceId`, `FocusNodeId`), an id a
 /// private wire representation names back (`DragSessionId`, `PopupId`), or the raw
 /// `NonZeroU64` or `NonZeroU32` issue for an identity type defined above this crate, whose
 /// owner keeps its constructor private.
@@ -116,6 +116,48 @@ impl DragSessionId {
 impl sealed::Sealed for DragSessionId {}
 
 impl MintedId for DragSessionId {
+    const MINT_CEILING: u64 = u64::MAX;
+
+    fn from_mint(raw: NonZeroU64, _token: sealed::MintToken) -> Self {
+        Self(raw)
+    }
+}
+
+/// The identity of one node of the focus tree, unique in the process and minted as the node is
+/// created. The semantics tree names by it the node an element stands for.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(transparent)]
+pub struct FocusNodeId(NonZeroU64);
+
+impl FocusNodeId {
+    /// The raw value, for diagnostics.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0.get()
+    }
+}
+
+impl std::fmt::Debug for FocusNodeId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "FocusNodeId({})", self.0)
+    }
+}
+
+impl std::fmt::Display for FocusNodeId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "focus:{}", self.0)
+    }
+}
+
+impl From<FocusNodeId> for NonZeroU64 {
+    fn from(id: FocusNodeId) -> Self {
+        id.0
+    }
+}
+
+impl sealed::Sealed for FocusNodeId {}
+
+impl MintedId for FocusNodeId {
     const MINT_CEILING: u64 = u64::MAX;
 
     fn from_mint(raw: NonZeroU64, _token: sealed::MintToken) -> Self {

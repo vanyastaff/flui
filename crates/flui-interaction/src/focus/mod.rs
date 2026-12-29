@@ -13,9 +13,9 @@ mod traversal;
 
 pub use focus_scope::{
     EntryTarget, FocusAttachment, FocusCause, FocusDetachOutcome, FocusNode,
-    FocusNodeChangeCallback, FocusNodeRegistration, FocusRequestOutcome, FocusScopeNode,
-    FocusTraversalPolicy, FocusTreeError, KeyCancelHandler, KeyEventHandler, KeyEventResult,
-    NodeContext, ReadingOrderPolicy, RectProvider, ResolvedStep, TraversalDirection,
+    FocusNodeChangeCallback, FocusNodeRegistration, FocusPosition, FocusRequestOutcome,
+    FocusScopeNode, FocusTraversalPolicy, FocusTreeError, KeyCancelHandler, KeyEventHandler,
+    KeyEventResult, NodeContext, ReadingOrderPolicy, RectOnly, ResolvedStep, TraversalDirection,
     TraversalEdgeBehavior, TraversalEntry,
 };
 pub(crate) use key_ledger::is_modifier;

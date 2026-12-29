@@ -80,6 +80,19 @@ impl PixelBox {
         }
     }
 
+    /// The box in root coordinates, `None` where it holds nothing.
+    pub(crate) fn rect(self) -> Option<Rect<f64>> {
+        let edge = f64::from;
+        (self.left < self.right && self.top < self.bottom).then(|| {
+            Rect::from_ltrb(
+                edge(self.left),
+                edge(self.top),
+                edge(self.right),
+                edge(self.bottom),
+            )
+        })
+    }
+
     /// The box moved by `x` and `y`.
     pub(crate) fn offset(self, x: f32, y: f32) -> Self {
         Self {
@@ -698,6 +711,14 @@ impl DrawSegment {
                 let quad = [0.0, 0.0, width, height];
                 let boxes = sdf_box_bounds(quad, fill.transform, fill.translate, 0.0)?;
                 visit(reach.of(boxes), fill.scissor);
+                return Some(());
+            }
+            ShaderFillGeometry::Patches => {
+                let [left, top, right, bottom] =
+                    transform_quad_aabb([0.0, 0.0, width, height], fill.transform, fill.translate)?;
+                // Their outer sides are smoothed over half a pixel, by triangles a pixel wider.
+                let drawn = [left - 1.0, top - 1.0, right + 1.0, bottom + 1.0];
+                visit(reach.of(([left, top, right, bottom], drawn)), fill.scissor);
                 return Some(());
             }
             ShaderFillGeometry::Tiles(placed) => {

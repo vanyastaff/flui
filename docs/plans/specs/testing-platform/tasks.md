@@ -17,10 +17,10 @@
 | TP1 | Протокол: `Connection`, `CallError::Unanswered`, `ClearedBy`, рост словаря | сделана | `crates/flui-protocol/src/client.rs` (`Connection`), `crates/flui-protocol/src/wait.rs` (`ClearedBy`) |
 | TP2 | Рантайм: список причин, ответы на методы, жесты в агенте | сделана | `crates/flui-runtime/tests/main.rs` (модуль `input_lowering`), `crates/flui-runtime/src/agent/dispatch.rs` |
 | TP3 | `Tester` на `Connection` | частично | ядро #3189: `crates/flui-testing/tests/tester_scenario.rs` (`a_read_leaves_the_frame_number_unchanged`); нет: `tests/fixtures/acceptance_app/testing.rs`, `crates/flui-testing/tests/tester.rs` на старом `Tester` |
-| TP4 | `Frame`, жесты, `Unobserved`, `measure`; пилот на `flui-cupertino` | частично | `crates/flui-testing/tests/scenario_frame.rs` (`measure_unobserved_matches_pump_report`), `scenario_macro.rs`, `scenario_window.rs`; `packages/flui-cupertino` без `lay_out`, `LaidOut`, `HeadlessHost`; нет: пометки остальных старых форм, `control_cost` на тестере |
+| TP4 | `Frame`, жесты, `Unobserved`, `measure`; пилот на `flui-cupertino` | частично | `crates/flui-testing/tests/scenario_frame.rs` (`measure_unobserved_matches_pump_report`), `scenario_macro.rs`, `scenario_window.rs`; `crates/flui-cupertino` без `lay_out`, `LaidOut`, `HeadlessHost`; нет: пометки остальных старых форм, `control_cost` на тестере |
 | TP5 | `flui-view` и `flui-rendering`: `Recorder<V>`, `FrameRun::paint()` | сделана | `crates/flui-view/tests/recorder.rs` (`a_recorder_records_each_lifecycle_call_and_runs_its_hooks`) |
 | TP5a | Чтения кадра на уровне рендера, контракты каждого типа | сделана | `RenderReads`, `crates/flui-objects/tests/render_object_harness.rs` (`harness/frame_contracts.rs`) |
-| TP6 | `flui-material`: кнопки и элементы выбора | сделана | `packages/flui-material/tests/{elevated_button,icon_button,floating_action_button,checkbox,switch,radio,chip}.rs` без `lay_out`, `LaidOut`, `HeadlessHost` |
+| TP6 | `flui-material`: кнопки и элементы выбора | сделана | `crates/flui-material/tests/{elevated_button,icon_button,floating_action_button,checkbox,switch,radio,chip}.rs` без `lay_out`, `LaidOut`, `HeadlessHost` |
 | TP7 | `flui-material`: поверхности, чернила, списки, поля, тема, прогресс | частично | остальные файлы на `scenario::Tester`; нет: тесты в `ink_well.rs`, `ink_ripple.rs`, `text_field.rs`, `theme.rs`, `progress_indicator.rs`, `progress_variants.rs` |
 | TP8 | `flui-material`: навигация, диалоги, приложение, каркас | частично | `dialog.rs`, `show_dialog.rs`, `navigation_bar.rs` и др. на `scenario::Tester`; нет: тесты в `drawer.rs`, `gesture_alternatives.rs`, `material_app.rs`, `open_container.rs`, `page_transitions.rs`, `scaffold.rs`, `snack_bar.rs`, `tabs.rs` |
 | TP9 | `flui-widgets`: раскладка | частично | `wrap.rs`, `table.rs`, `composition.rs`, `layout_builder.rs` на `scenario::Tester`; нет: часть `stack_positioned.rs`, `overflow_probe.rs`, `directionality_dependency.rs` |
@@ -100,7 +100,7 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
     `raw_button_over_text` растёт с 8 588 до 8 591, и сдвиг базового файла решает владелец;
   - ни одна perf-цель не перешла на `Tester::measure` (TP15);
   - не закреплён тестом ход владельца в конце `perform` у `Unobserved`.
-- **Проверка:** счётчик использований из правил по `packages/flui-cupertino` = 0 (держится);
+- **Проверка:** счётчик использований из правил по `crates/flui-cupertino` = 0 (держится);
   `FLUI_PERF_BASELINE=check` по правилу E2.
 
 ### TP6–TP8. `flui-material`: остаток

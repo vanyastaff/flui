@@ -100,6 +100,10 @@ impl Inspect for Layer {
                         .group()
                         .map_or(Value::None, |key| Value::Shared(key.shared())),
                 );
+                if let Some(lens) = layer.lens() {
+                    #[expect(deprecated, reason = "a lens is a composite with no typed value")]
+                    out.value("lens", Value::Debug(Untyped::new(lens)));
+                }
             }
             Layer::Leader(layer) => {
                 out.field("link", &layer.link());
@@ -149,6 +153,12 @@ impl Inspect for Layer {
                 let [across, down] = layer.zoom();
                 out.field("zoom_across", &across);
                 out.field("zoom_down", &down);
+            }
+            Layer::MeshMotion(layer) => {
+                let rest = layer.track().rest();
+                out.field("columns", &rest.columns());
+                out.field("rows", &rest.rows());
+                out.field("moving", &!layer.track().is_still());
             }
             Layer::OverPopups(_) => {}
             Layer::Popup(layer) => {

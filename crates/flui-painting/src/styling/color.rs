@@ -3,6 +3,7 @@
 //! This module provides a comprehensive Color type with conversions between
 //! different color spaces (RGB, HSL, HSV).
 
+use flui_foundation::ShortSort as _;
 use std::hash::{Hash, Hasher};
 
 /// Weights within this range keep the direct f32 Oklab mix and its cubes finite.
@@ -1357,7 +1358,7 @@ fn sat(c: [f32; 3]) -> f32 {
 /// the relative channel ordering. A flat triple (max == min) collapses to black.
 fn set_sat(c: [f32; 3], s: f32) -> [f32; 3] {
     let mut idx = [0usize, 1, 2];
-    idx.sort_by(|&a, &b| c[a].total_cmp(&c[b]));
+    idx.sort_short_by(|&a, &b| c[a].total_cmp(&c[b]));
     let (i_min, i_mid, i_max) = (idx[0], idx[1], idx[2]);
     let mut out = [0.0f32; 3];
     if c[i_max] > c[i_min] {

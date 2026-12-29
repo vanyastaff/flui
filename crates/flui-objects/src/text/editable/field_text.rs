@@ -7,7 +7,7 @@ use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_painting::typography::{
     InlineSpan, PlaceholderAlignment, PlaceholderSpan, TextAlign, TextBaseline, TextBox,
-    TextDecoration, TextLineBounds, TextPosition, TextRange, TextSpan, TextStyle,
+    TextDecoration, TextLanguage, TextLineBounds, TextPosition, TextRange, TextSpan, TextStyle,
 };
 use flui_painting::{
     Canvas, Invalidation, LongTextPainter, TextConstraints, TextMeasurement, TextMeasurementError,
@@ -157,6 +157,7 @@ impl FieldText {
             Self::Line(_) | Self::Lines(_) => return,
         };
         let _ = other.set(self.text(), self.placeholders(), self.style());
+        let _ = other.set_language(self.language());
         let _ = other.set_text_align(self.text_align());
         let _ = other.set_text_sizing(self.text_sizing().cloned());
         let _ = other.set_font_weight_adjustment(self.font_weight_adjustment());
@@ -246,6 +247,19 @@ impl FieldText {
         true
     }
 
+    pub(super) fn language(&self) -> Option<TextLanguage> {
+        ask!(self, painter => painter.language())
+    }
+
+    /// Whether that changed the language of the text its style names none for.
+    pub(super) fn set_language(&mut self, language: Option<TextLanguage>) -> bool {
+        let set = match self {
+            Self::Line(line) => line.painter.set_language(language),
+            Self::Lines(lines) => lines.set_language(language),
+        };
+        set != Invalidation::None
+    }
+
     pub(super) fn text_sizing(&self) -> Option<&TextSizing> {
         ask!(self, painter => painter.text_sizing())
     }
@@ -268,14 +282,14 @@ impl FieldText {
 
     /// Whether that changed the weight the text is shaped in.
     pub(super) fn set_font_weight_adjustment(&mut self, adjustment: i32) -> bool {
-        let changed = self.font_weight_adjustment() != adjustment;
+        let previous = self.font_weight_adjustment();
         match self {
             Self::Line(line) => line.painter.set_font_weight_adjustment(adjustment),
             Self::Lines(lines) => {
                 let _ = lines.set_font_weight_adjustment(adjustment);
             }
         }
-        changed
+        self.font_weight_adjustment() != previous
     }
 
     // ===== Layout =====

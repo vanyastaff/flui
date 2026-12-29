@@ -26,8 +26,7 @@ use flui_rendering::{
 };
 use flui_semantics::{
     CellPosition, SemanticsAction, SemanticsConfiguration, SemanticsNode, SemanticsOwner,
-    SemanticsRegion, SemanticsRegionKey, SemanticsRole, SemanticsSortKey, SetSize, TableShape,
-    TreeUpdate,
+    SemanticsRegion, SemanticsRegionKey, SemanticsRole, SetSize, TableShape, TreeUpdate,
 };
 
 use crate::semantics_assembly::{SemanticsContainer, SemanticsLeaf, constraints, labelled};
@@ -597,15 +596,6 @@ fn a_page_a_barrier_covered_is_described_again_when_it_is_back() {
 #[test]
 fn a_child_its_parent_has_to_see_into_is_described_with_it() {
     let label = |text| box_node(SemanticsLeaf::new(10.0).with_label(text)).label(text);
-    let keyed = |name: &'static str, order| {
-        let mut config = labelled(name);
-        config.set_sort_key(SemanticsSortKey::new(order));
-        box_node(SemanticsLeaf {
-            configuration: Some(config),
-            ..SemanticsLeaf::new(10.0).with_boundary()
-        })
-        .label(name)
-    };
     let region = |name| {
         box_node(SemanticsContainer {
             regions: vec![SemanticsRegion::new(
@@ -620,8 +610,6 @@ fn a_child_its_parent_has_to_see_into_is_described_with_it() {
     let cases = [
         // What forms no node is absorbed by the parent.
         ("a merged label", [label("one"), label("two")]),
-        // The parent orders its children by their keys.
-        ("a sort key", [keyed("late", 2.0), keyed("early", 1.0)]),
         // A region's identity is reserved after the walk.
         ("a region", [region("left"), region("right")]),
     ];
@@ -639,9 +627,6 @@ fn a_child_its_parent_has_to_see_into_is_described_with_it() {
         mark(&mut run, "holder");
         run.pump();
         assert_eq!(walked(&run), (4, 0), "{name}: the holder and both children");
-        if name == "a sort key" {
-            assert_eq!(before, ["early", "late", "beside"]);
-        }
         assert_eq!(labels(&run), before, "{name}");
     }
 }
@@ -1145,12 +1130,9 @@ fn a_mark_under_an_excluded_subtree_is_not_walked_to() {
     ]);
     assert_eq!(labels(&run), ["beside"]);
 
-    // Described, it would refuse the whole tree.
     let hidden = run.id("hidden");
     edit_render_object::<SemanticsLeaf, _>(run.owner_mut(), hidden, |leaf| {
-        let mut config = labelled("hidden");
-        config.set_sort_key(SemanticsSortKey::new(f64::NAN));
-        leaf.configuration = Some(config);
+        leaf.configuration = Some(labelled("changed"));
     });
     run.owner_mut().mark_needs_semantics(hidden);
     run.pump();
@@ -1640,4 +1622,76 @@ fn a_kept_subtree_whose_lazy_slot_moved_is_assembled_again() {
             "the row is described at {moved:?}, and its leaves are kept"
         );
     }
+}
+
+/// No pass runs for a change that marks nothing, so none compares the two trees: the check of what
+/// is published finds it, and passes once the change is marked and published, or still waits.
+///
+/// Red-check: publish what was walked instead of what was published.
+/// ```diff
+/// src/pipeline/owner/semantics/full_walk_check.rs
+/// -        (owner, &published(owner)),
+/// +        (owner, &published(&full)),
+/// ```
+#[test]
+fn a_change_that_marked_nothing_is_found_in_what_is_published() {
+    let mut run = page([leaf("before"), leaf("beside")]);
+    assert_eq!(run.owner_mut().stale_semantics(), None);
+
+    let changed = run.id("before");
+    edit_render_object::<SemanticsLeaf, _>(run.owner_mut(), changed, |leaf| {
+        leaf.label = Some("after");
+    });
+    let found = run
+        .owner_mut()
+        .stale_semantics()
+        .expect("the leaf says another name than was published");
+    assert!(
+        found.contains("before") && found.contains("after"),
+        "both names are told: {found}"
+    );
+
+    run.owner_mut().mark_needs_semantics(changed);
+    assert_eq!(run.owner_mut().stale_semantics(), None);
+    run.pump();
+    assert_eq!(run.owner_mut().stale_semantics(), None);
+}
+
+/// A change that waits for its layout is not stale: the layout marks what it moves.
+#[test]
+fn a_size_that_waits_for_its_layout_is_not_stale() {
+    let mut run = page([leaf("grown"), leaf("beside")]);
+    let grown = run.id("grown");
+    edit_render_object::<SemanticsLeaf, _>(run.owner_mut(), grown, |leaf| {
+        leaf.side = 30.0;
+        leaf.label = Some("larger");
+    });
+    run.owner_mut().mark_needs_layout(grown);
+    assert_eq!(run.owner_mut().stale_semantics(), None);
+}
+
+/// A tree no pass could publish is told too, not taken for one that holds.
+#[test]
+fn regions_that_came_to_share_a_key_unmarked_are_told() {
+    let region = || {
+        SemanticsRegion::new(
+            SemanticsRegionKey(1),
+            Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
+            labelled("region"),
+        )
+    };
+    let host = SemanticsContainer {
+        side: Some(40.0),
+        regions: vec![region()],
+        ..SemanticsContainer::default().with_boundary()
+    };
+    let mut run = page([box_node(host).label("host")]);
+    assert_eq!(run.owner_mut().stale_semantics(), None);
+    let id = run.id("host");
+    edit_render_object::<SemanticsContainer, _>(run.owner_mut(), id, |host| {
+        host.regions.push(region());
+    });
+    let told = run.owner_mut().stale_semantics();
+    let told = told.expect("two regions of one host share a key");
+    assert!(told.contains("refused"), "{told}");
 }
