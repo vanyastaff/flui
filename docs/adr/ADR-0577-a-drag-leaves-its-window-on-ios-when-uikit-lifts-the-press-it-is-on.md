@@ -80,14 +80,18 @@ already won is heard. The contact record of the press, which knows its `PressId`
 
 1. **The session that already runs on the press**, in its window.
 2. **The drag that succeeds a hold on it**, whether the hold waits, or won and still has the contact.
-3. **An immediate drag** that is a member of an open arena with no hold waiting in it. Where one waits, the
-   finger at rest is the hold's in either order of the clocks.
+3. **An immediate drag** in a contest not yet resolved, with no member waiting on a long-press deadline. Where one
+   waits, a menu's or a plain long press, the finger at rest is the hold's in either order of the clocks. A long
+   press says so as it joins the contest.
 
-The candidate is planned before anything changes, by the rule every platform shares
-(`plan_os_session(AtLift, DragMoment::Lift, …)`). Without a plan the answer is `None` and the arena is untouched.
-With one, a hold that waits is ended, the drag takes the contact with no move, its session starts, enters the
-system phase and gives its request. User code that panics on the way ends the session as any failing start does;
-the panic is reported and the answer is `None`.
+The answer has two steps, and the first changes nothing.
+
+- **Prepare.** The member offers its lift: it makes the items, validates them, plans the session by the rule every
+  platform shares (`plan_os_session(AtLift, DragMoment::Lift, …)`) and builds the terms. No plan, a refusal, or a
+  panic of the item provider is `None`, with the press as it was.
+- **Commit.** A hold that waits is ended, the drag takes the contact with no move, and the session starts from what
+  was prepared, in the system phase. A panic of the application here (a menu that opens, `on_drag_started`) is
+  reported and cancels the session: the answer is `None` and the press is spent, as when a drag's own start panics.
 
 ### §3 From the lift to the end
 
@@ -116,8 +120,9 @@ trait DragObserver {
 
 - `lifted` removes the feedback of the window. A session refused by a host that starts it (`OnLeavingWindow`)
   gets its feedback back on `escalation_refused`.
-- `left` closes the menu whose hold the drag succeeded: the hand-off gives the drag the menu's dismissal. The
-  menu stays open for a finger that comes up in place.
+- `left` closes the menu whose hold the drag succeeded by a lift: that hand-off gives the drag the menu's
+  dismissal. The menu stays open for a finger that comes up in place. A hand-off by a move closes the menu at once,
+  on every platform.
 - `on_end` ends the session. A lift that goes nowhere ends it as cancelled, as a hold let go at rest does.
 
 A host that starts sessions itself calls `on_begin` as its start succeeds.
@@ -128,27 +133,30 @@ A host that starts sessions itself calls `on_begin` as its start succeeds.
   states `outgoing_drag`.
 - UIKit names no touch, only a place. The press asked about is the open one nearest to it within the hit slop; none
   and two equally near answer with no items.
-- One record per lift owns the hooks of the request. `sessionWillBegin:` begins it.
-  `session:didEndWithOperation:`, the lift animation returning to its start, the next lift, and the window or its
-  scene going end it, each at most once.
-- The picture is the request's image, or else the window's view cut to `bounds`
-  (`UITargetedDragPreview` with a visible path), so the whole window is never what is lifted.
-- A drop on a window of the application is its own drag's, told by the item's `localContext`, and its conclusion
-  is what the source hears. For another application it is the operation of `didEndWithOperation:`.
+- One record per `UIDragSession` owns the hooks of its request. `sessionWillBegin:` begins it. Until then the lift
+  animation returning to its start, or another lift, ends it. Once begun, only `session:didEndWithOperation:` ends it,
+  since an iPad carries several drags at once. The window or its scene going ends every record. Each hook is called
+  at most once.
+- A drop that a window of the application accepted is told by the item's `localContext`, and its conclusion alone is
+  what the source hears: `didEndWithOperation:` may come before the target has its data. For another application the
+  source hears the operation of `didEndWithOperation:`.
+- The picture is the request's image, or else a snapshot of the window's view within `bounds`, taken in the call and
+  so before any frame draws the drag. It shows what covers the item then: an open menu, or the stand-in of a drag that
+  already ran. A picture of the item alone waits for the engine to draw a subtree apart (`docs/gaps.md`).
 
 ### Consequences
 
 - Good, because a finger, a pointer and a drag from under a menu leave the window by one rule.
 - Good, because a platform whose system owns the drag gesture needs only this question.
 - Bad, because a finger that moves after FLUI's hold and before UIKit's lift drags in its window only.
-- Bad, because an immediate drag under a context menu never leaves its window by a finger at rest: a long-press
-  trigger is what shares a press with a menu.
+- Bad, because an immediate drag that shares a press with a menu or a long press never leaves its window by a finger at rest: a long-press
+  trigger is what shares a press with a hold.
 - Neutral, because a recording holds input and not the question: a replay shows the contact end where the live run
   lifted it, as it does for every OS session.
 
 What Apple's documentation does not say, and a device has to show: whether UIKit takes the touch away at the lift
 or at the begin (nothing here depends on it), that a lift that never begins always returns its animation, and that a
-preview cut from a Metal-backed view shows its content.
+snapshot of a Metal-backed view shows its content.
 
 ### Confirmation
 
@@ -159,9 +167,11 @@ preview cut from a Metal-backed view shows its content.
   callback, with input held back and after a panic is `None` and leaves no pending session; waiting motion is
   delivered first.
 - `Draggable` tests through `Tester`, which gains a verb for the lift: before and after the hold ends, an immediate
-  drag at rest, a press a scroll won, a drag that stays in its window, a menu before and after it opened, both
+  drag at rest, the same beside a plain long press, a press a scroll won, a drag that stays in its window, items that
+  panic or that nothing can serialize (the tap is still heard), a menu before and after it opened, both
   followed by a begin and by an end without one.
-- `flui-native` on Linux: the choice of the press, and the record of a lift over every order of its signals.
+- `flui-native` on Linux: the choice of the press, and the records of lifts over every order of their signals, two
+  sessions at once and a conclusion after `didEndWithOperation:` among them.
 - Drags from an iPad into Files and Notes, by finger and by pointer, are runs of
   [platform parity](../platform-parity.md).
 
