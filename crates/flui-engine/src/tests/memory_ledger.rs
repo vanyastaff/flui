@@ -383,7 +383,7 @@ fn two_shapes(painter: &mut crate::painter::FramePainter) {
 /// `GpuReplay::prepare_program_fill`, of
 /// `GpuReplay::flush_texture_batch_with_filter_binding`, of the filters of `flush_opacity_layer`
 /// or the shadows of `replay_path_shadows`, or of
-/// `GpuReplay::render_card_scene3d_to_transient`, and the larger frame of its row is drawn.
+/// `GpuReplay::render_card_scene3d`, and the larger frame of its row is drawn.
 #[test]
 fn a_frame_admits_what_its_draws_bind() {
     use crate::device::domain::{DeviceDomain, PreparedCost, PreparedIrLimits};
@@ -445,7 +445,7 @@ fn a_frame_admits_what_its_draws_bind() {
                 painter.draw_path(&triangle, &paint);
             }
         }),
-        ("cards of a 3D scene", 8, 40, |painter, cards| {
+        ("cards of a 3D scene", 8, 80, |painter, cards| {
             let image = Image::from_rgba8(2, 2, vec![90; 16]);
             let scene = (0..cards).fold(CardScene3d::new(), |scene, _| {
                 scene.with_card(Card3d::from_image(

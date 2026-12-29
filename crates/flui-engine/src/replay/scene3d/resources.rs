@@ -96,8 +96,7 @@ pub(crate) struct Scene3dResources {
     /// Whether a top-level scene is prepared ahead of the walk and recorded
     /// on the encode worker; off, every scene records in place.
     pub(super) parallel_encoding: bool,
-    pub(super) opaque_cards: Vec<(bool, wgpu::BindGroup)>,
-    pub(super) wboit_cards: Vec<(bool, wgpu::BindGroup)>,
+    pub(super) cards: super::card_batches::SceneCards,
     pub(super) live_textures: Vec<Option<crate::resources::texture_pool::PooledTexture>>,
     pub(super) rendered_cards: Vec<Option<crate::resources::texture_pool::PooledTexture>>,
     /// Viewports and card surfaces recorded at a side above the size limit
@@ -132,8 +131,7 @@ impl Scene3dResources {
             bind_groups: super::bindings::BindGroupCache::default(),
             encode_worker: crate::device::encode_worker::EncodeWorker::default(),
             parallel_encoding: true,
-            opaque_cards: Vec::new(),
-            wboit_cards: Vec::new(),
+            cards: super::card_batches::SceneCards::default(),
             live_textures: Vec::new(),
             rendered_cards: Vec::new(),
             viewports_clamped: 0,
@@ -270,8 +268,7 @@ impl Scene3dResources {
         self.fallbacks = None;
         self.spare_recordings = Vec::new();
         self.instances = super::instances::SceneInstances::default();
-        self.opaque_cards = Vec::new();
-        self.wboit_cards = Vec::new();
+        self.cards = super::card_batches::SceneCards::default();
         self.live_textures = Vec::new();
         self.rendered_cards = Vec::new();
     }
