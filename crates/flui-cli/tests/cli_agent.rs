@@ -183,6 +183,8 @@ impl Mcp {
         command
             .current_dir(project)
             .env("NO_COLOR", "1")
+            // A continuous integration run asks for it, and a tool answers in plain text all the same.
+            .env("CARGO_TERM_COLOR", "always")
             .env_remove("FLUI_AGENT_ENDPOINT")
             .env_remove("FLUI_AGENT_TOKEN");
         if let Some(dir) = target_dir {
@@ -874,14 +876,20 @@ fn a_model_starts_the_app_and_its_end_ends_it() {
     let builds = std::fs::read_to_string(&main).unwrap();
     let desktop = json!({ "target": "desktop" });
     let session = target.join("flui-agent.json");
-    // The processes of an app that ended may wait for a parent to ask how.
+    // One that ended may wait for a parent to ask how.
     let runs = |launched: &Value| {
         let pid = launched["app"]["pid"].as_u64().expect("its process");
-        let listed = Command::new("ps")
-            .args(["-o", "stat=", "-p", &pid.to_string()])
-            .output()
-            .expect("run ps");
-        let state = String::from_utf8_lossy(&listed.stdout).trim().to_owned();
+        let state = if cfg!(target_os = "linux") {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            stat.rsplit_once(") ")
+                .map_or_default(|(_, state)| state.to_owned())
+        } else {
+            let listed = Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid.to_string()])
+                .output()
+                .expect("run ps");
+            String::from_utf8_lossy(&listed.stdout).trim().to_owned()
+        };
         !state.is_empty() && !state.starts_with('Z')
     };
     let ends = |launched: &Value| {
@@ -924,7 +932,7 @@ fn a_model_starts_the_app_and_its_end_ends_it() {
     );
     assert!(!session.exists(), "nothing is left to restart it");
 
-    std::fs::write(&main, builds).unwrap();
+    std::fs::write(&main, &builds).unwrap();
     let launched = mcp
         .call("app_launch", desktop.clone())
         .unwrap_or_else(|error| panic!("{error}"));
@@ -947,6 +955,19 @@ fn a_model_starts_the_app_and_its_end_ends_it() {
     assert!(ends(&launched), "{launched}");
     assert!(!session.exists(), "the session file goes with the run");
 
+    // A person's run that still builds has no app to answer, and its session is not written over.
+    let lock = std::fs::File::open(target.join("flui-agent.lock")).expect("the run's lock");
+    lock.try_lock_shared().expect("the launched run let it go");
+    let refused = mcp
+        .call("app_launch", desktop.clone())
+        .expect_err("a person's run builds");
+    assert_eq!(refused["code"], "busy", "{refused}");
+    assert_eq!(refused["retry"], "never", "{refused}");
+    drop(lock);
+
+    // An app may take its time to serve its first connection.
+    let slow = "fn main() {\n    std::thread::sleep(std::time::Duration::from_secs(3));\n";
+    std::fs::write(&main, builds.replacen("fn main() {\n", slow, 1)).unwrap();
     let again = mcp
         .call("app_launch", desktop)
         .unwrap_or_else(|error| panic!("{error}"));

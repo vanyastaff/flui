@@ -993,14 +993,21 @@ pub struct Grant {
   as a process of its own, so a launched app has what a person's has: a reload, `app.process`,
   `app.explore`, and every device that command runs on. The driver starting a built program itself was
   the other way, and gives none of these.
-  - The answer comes once the app shows a window, or says why it does not: a build that fails answers
-    `platform` with the compiler's errors, the first 8 KiB of them, and leaves nothing running, so the
-    model mends the source and asks again. An app that builds and ends as it starts answers how its
-    process ended and the last lines it wrote.
-  - It replaces no app. One that answers, a person's or this server's, is `busy`, and so is a
-    `flui run --agent` of the project whose app does not answer at the moment.
-  - The app belongs to the server: `session.close` ends it, and so does the server's own end, however
-    that comes (the process tree of `flui_driver::process_tree`).
+  - The answer comes once the app serves its first connection, with the windows it shows, or says why
+    it does not: a build that fails answers `platform` with the compiler's errors, the first 8 KiB of
+    them, and leaves nothing running, so the model mends the source and asks again. An app that builds
+    and ends as it starts answers how its process ended and the last lines it wrote. One whose process
+    runs, or is on a device, has two minutes.
+  - It replaces no app. One that answers, a person's or this server's, is `busy`, `retry` `never`. So is
+    the project whose other `flui run --agent` still builds or whose app crashed: each run holds a lock
+    beside the session file, `flui-agent.lock`, a person's shared and a model's alone
+    (`flui run --for-model`), which the operating system lets go with the process. A run this server
+    started before is ended first.
+  - The app belongs to the server: `session.close` ends it, and so does the server's end. The run is told
+    by the end of its input, which every system has, and has 12 seconds to end an app that is no process
+    of this machine's, on a phone or a simulator. What is left of its process tree then is killed, as all
+    of it is at once where the server itself is killed: an app on this machine ends then too, and one on
+    a device runs on.
 - `app.reload` needs no authority: it reaches only the run endpoint of the session's own
   `flui run`, which makes the same build on every save. It is in `control`, destructive and
   open-world.

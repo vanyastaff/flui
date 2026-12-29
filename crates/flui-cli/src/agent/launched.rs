@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use flui_driver::Interrupt;
 use flui_driver::process_tree::{self, Tree};
 use flui_foundation::sync::CrossThreadMutex;
-use flui_protocol::error::{ErrorCode, ErrorObject};
+use flui_protocol::error::{ErrorCode, ErrorObject, Retry};
 use flui_protocol::session::LaunchParams;
 use serde_json::Value;
 
@@ -23,9 +23,9 @@ use super::Credentials;
 /// How often a wait for the run looks whether anybody still waits for it.
 const LOOK: Duration = Duration::from_millis(50);
 
-/// How long a run that is told to end has to remove what it wrote, before it is ended.
-#[cfg(unix)]
-const TIDYING: Duration = Duration::from_millis(1000);
+/// How long a run that is told to end has for it, before it is ended: longer than `adb` has to stop an
+/// application (`FORCE_STOP_TIMEOUT`).
+const TIDYING: Duration = Duration::from_secs(12);
 
 /// How long the errors of a run that was ended are waited for.
 const LAST_WORDS: Duration = Duration::from_millis(500);
@@ -51,6 +51,8 @@ enum Heard {
     Session(PathBuf),
     /// The application started.
     Started,
+    /// Another run serves the project.
+    Taken,
     /// The application was not started, for the reason the event gives, if it gives one.
     Failed(Option<String>),
 }
@@ -67,16 +69,19 @@ impl LaunchedRun {
             std::env::current_exe().map_err(|why| did_not_start(Some(&why.to_string()), ""))?;
         let mut command = Command::new(flui);
         command
-            .args(["--json", "--non-interactive", "run", "--agent"])
+            .args(["--json", "--non-interactive"])
+            .args(["run", "--agent", "--for-model"])
+            // The errors are read as text, whatever the terminal of the person shows.
+            .envs([("CARGO_TERM_COLOR", "never"), ("NO_COLOR", "1")])
             // In one word, so that no target is read as a flag.
             .arg(format!("--device={}", params.target));
         Self::start_as(command, interrupt)
     }
 
     fn start_as(mut command: Command, interrupt: &Interrupt) -> Result<Self, ErrorObject> {
-        // The protocol of this process is on its own input and output.
+        // The protocol of this process is on its own input and output, and the run ends with its input.
         command
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let not_started = |why: io::Error| did_not_start(Some(&why.to_string()), "");
@@ -104,6 +109,12 @@ impl LaunchedRun {
             .map_err(not_started)?;
         match run.wait(&events, interrupt) {
             Ok(()) => Ok(run),
+            Err(NotStarted::Taken) => Err(ErrorObject::new(
+                ErrorCode::Busy,
+                "a `flui run --agent` of this project runs already, though its app does not answer: it \
+                 is a person's to end, and starts the app again once the sources build",
+            )
+            .retry(Retry::Never)),
             Err(NotStarted::Withdrawn) => Err(ErrorObject::new(
                 ErrorCode::Timeout,
                 "the application was still being built or started, and the run was ended",
@@ -138,6 +149,7 @@ impl LaunchedRun {
             match events.recv_timeout(LOOK) {
                 Ok(Heard::Session(file)) => self.session = Some(file),
                 Ok(Heard::Started) => return Ok(()),
+                Ok(Heard::Taken) => return Err(NotStarted::Taken),
                 Ok(Heard::Failed(why)) => return Err(NotStarted::Failed(why)),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
@@ -152,29 +164,19 @@ impl LaunchedRun {
         let Some(tree) = self.tree.take() else {
             return;
         };
-        // The run removes its session file and its socket itself where it is told to end.
-        #[cfg(unix)]
-        self.tell_to_end();
+        // The end of its input tells the run to end: it ends the application, which on a device is no
+        // process of its tree, and removes its session file and what it reached the application by.
+        drop(self.child.stdin.take());
+        let until = Instant::now() + TIDYING;
+        while Instant::now() < until && matches!(self.child.try_wait(), Ok(None)) {
+            thread::sleep(LOOK / 5);
+        }
         let pid = self.child.id();
         tree.end(&mut self.child);
         if let Some(file) = &self.session
             && Credentials::is_of(file, pid)
         {
             let _ = fs::remove_file(file);
-        }
-    }
-
-    #[cfg(unix)]
-    fn tell_to_end(&mut self) {
-        let pid = rustix::process::Pid::from_child(&self.child);
-        if !matches!(self.child.try_wait(), Ok(None))
-            || rustix::process::kill_process(pid, rustix::process::Signal::TERM).is_err()
-        {
-            return;
-        }
-        let until = Instant::now() + TIDYING;
-        while Instant::now() < until && matches!(self.child.try_wait(), Ok(None)) {
-            thread::sleep(LOOK / 5);
         }
     }
 }
@@ -189,6 +191,8 @@ impl Drop for LaunchedRun {
 enum NotStarted {
     /// Nobody waits for it any more.
     Withdrawn,
+    /// Another run serves the project.
+    Taken,
     /// The run says why, where it does.
     Failed(Option<String>),
 }
@@ -210,9 +214,12 @@ fn read(line: &str) -> Option<Heard> {
     let event: Value = serde_json::from_str(line).ok()?;
     match event["event"].as_str()? {
         "run.agent.ready" => Some(Heard::Session(event["session"].as_str()?.into())),
-        // On a phone, the process that reads its log starts once the application did.
+        // A run on a device says so once the process that follows the application there started.
         "run.app.start" | "run.web.open" => Some(Heard::Started),
+        "run.agent.taken" => Some(Heard::Taken),
         "run.build.done" if event["ok"] == false => Some(Heard::Failed(None)),
+        // Watching for a save before any start: a build whose output could not be used says no more.
+        "run.watch" => Some(Heard::Failed(None)),
         "error" => Some(Heard::Failed(event["message"].as_str().map(str::to_owned))),
         _ => None,
     }
@@ -289,6 +296,14 @@ mod tests {
                 Some(Heard::Failed(Some("no such device".to_owned()))),
             ),
             (r#"{"event":"run.app.log","line":"error"}"#, None),
+            (
+                r#"{"event":"run.agent.taken","session":"s"}"#,
+                Some(Heard::Taken),
+            ),
+            (
+                r#"{"event":"run.watch","paths":[]}"#,
+                Some(Heard::Failed(None)),
+            ),
             ("not an event", None),
         ] {
             assert_eq!(read(line), heard, "{line}");
@@ -328,6 +343,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_launch_that_fails_or_is_withdrawn_leaves_nothing_running() {
+        use crate::process_tree::tests::is_alive;
+
         let script = |script: String| {
             let mut command = Command::new("sh");
             command.args(["-c", &script]);
@@ -338,10 +355,8 @@ mod tests {
         let starts_a_child = format!("sleep 60 & echo $! > '{}';", pid.display());
         let is_gone = || {
             let pid = fs::read_to_string(&pid).expect("the child's id");
-            let pid = rustix::process::Pid::from_raw(pid.trim().parse().expect("a process id"));
-            // One that ended and was not waited for yet still has its id.
             (0..100).any(|_| {
-                let gone = rustix::process::test_kill_process(pid.expect("not zero")).is_err();
+                let gone = !is_alive(pid.trim());
                 if !gone {
                     thread::sleep(LOOK);
                 }
@@ -352,7 +367,7 @@ mod tests {
         let failed = LaunchedRun::start_as(
             script(format!(
                 "{starts_a_child} echo 'error: broken' >&2; \
-                 echo '{{\"event\":\"run.build.done\",\"ok\":false}}'; sleep 60"
+                 echo '{{\"event\":\"run.build.done\",\"ok\":false}}'; cat > /dev/null"
             )),
             &Interrupt::new(),
         )
@@ -373,8 +388,10 @@ mod tests {
             }
             raised.raise();
         });
-        let withdrawn =
-            LaunchedRun::start_as(script(format!("{starts_a_child} sleep 60")), &interrupt);
+        let withdrawn = LaunchedRun::start_as(
+            script(format!("{starts_a_child} cat > /dev/null")),
+            &interrupt,
+        );
         assert_matches!(withdrawn, Err(error) if error.code == ErrorCode::Timeout);
         raising.join().expect("raised");
         assert!(is_gone());

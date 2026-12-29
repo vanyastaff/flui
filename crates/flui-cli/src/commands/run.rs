@@ -24,6 +24,7 @@ use crate::agent::reload_outcome::{OUTCOME_DEADLINE, OutcomeWatch, Settled};
 /// the run's subscription: a host still starting takes it within this.
 const SUBSCRIBE_WAIT: Duration = Duration::from_secs(5);
 use crate::agent::app_process::{AppProcesses, ProcessRecord};
+use crate::agent::claim::Claim;
 use crate::agent::supervisor::{ReloadRequest, RunEndpoint};
 use crate::agent::{self, Session};
 use crate::build::web_page::WebPage;
@@ -82,9 +83,13 @@ pub(crate) fn execute(
     let RunOptions {
         web,
         agent,
+        for_model,
         build_overlay,
         asks,
     } = options;
+    if for_model {
+        crate::interrupt::ends_with_its_input();
+    }
     // `--profile release` is `--release` on every target and in every step below: one mode
     // decides the cargo profile, the ceiling, hot reload and the overlay (ADR-0398 §2).
     let release = crate::build::Profile::of_run(release, profile.as_deref())
@@ -123,6 +128,7 @@ pub(crate) fn execute(
             release,
             profile.as_deref(),
             serves_reloads,
+            for_model,
         )?;
         (Some(session), run_endpoint)
     } else {
@@ -177,6 +183,8 @@ pub(crate) struct RunOptions {
     pub(crate) web: WebOptions,
     /// `--agent`: serve the app to an AI agent.
     pub(crate) agent: bool,
+    /// `--for-model`: `flui mcp` started the run, and holds the other end of its input.
+    pub(crate) for_model: bool,
     /// `--no-build-overlay` turns this off: a debug run on this desktop shows
     /// each rebuild over the running app's windows (`overlay.show_build_status`).
     pub(crate) build_overlay: bool,
@@ -352,6 +360,26 @@ fn serve_reloads(session: &mut Session, watches_process: bool) -> CliResult<Opti
     Ok(Some(endpoint))
 }
 
+/// The project for this run, whose session file is to be `file`. A run a model asked for starts
+/// nowhere another runs (`run.agent.taken`); a person's starts all the same, without a claim where
+/// there is none to have.
+fn claim(file: &Path, for_model: bool) -> CliResult<Option<Claim>> {
+    if !for_model {
+        return Ok(Claim::beside_others(file).unwrap_or_else(|why| {
+            ui::debug(format!("another run may take this one's place: {why}"));
+            None
+        }));
+    }
+    let claim = Claim::alone(file).context("could not ask whether the project runs already")?;
+    if claim.is_none() {
+        ui::emit("run.agent.taken", &serde_json::json!({ "session": file }));
+        return Err(CliError::Refused(
+            "a `flui run --agent` of this project runs already".to_owned(),
+        ));
+    }
+    Ok(claim)
+}
+
 /// What `--agent` needs before anything is built: this desktop, an iOS
 /// Simulator, an Android device or a browser with a remote protocol of its
 /// own, and an application. Then the session (endpoint, token, session file)
@@ -368,6 +396,7 @@ fn start_agent_session(
     release: bool,
     profile: Option<&str>,
     serves_reloads: bool,
+    for_model: bool,
 ) -> CliResult<(Session, Option<RunEndpoint>)> {
     if let Target::Browser(browser) = target
         && Dialect::of(&browser.id).is_none()
@@ -397,6 +426,9 @@ fn start_agent_session(
     let start = std::env::current_dir().context("could not read current directory")?;
     let workspace = find_workspace_root(&start);
     let target_dir = flui_driver::session::target_dir_override();
+    let planned =
+        agent::session_file_for_writing(&start, workspace.as_deref(), target_dir.as_deref());
+    let claim = claim(&planned, for_model)?;
     let mut session = match target {
         Target::Android(device) => Session::create_forwarded(
             &start,
@@ -412,7 +444,8 @@ fn start_agent_session(
             browser::PAGE_EXPORT,
         )?,
         _ => Session::create(&start, workspace.as_deref(), target_dir.as_deref())?,
-    };
+    }
+    .with_claim(claim);
     if let Some(feature) = driver_feature {
         session = session.with_driver_feature(feature);
     }

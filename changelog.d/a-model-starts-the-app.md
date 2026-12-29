@@ -9,3 +9,4 @@
 ### Changed
 
 - **`flui-driver`**: `mcp::Host` starts and ends the app a model asks for, with `launch` and `end_launched`.
+- **`flui-cli`**: `flui run --agent` holds `flui-agent.lock` beside its session file while it lives.

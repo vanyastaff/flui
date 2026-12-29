@@ -31,6 +31,12 @@ use crate::{Driver, Error, Interrupt};
 /// restarting), and for the driver's seat.
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
 
+/// How long an app that was launched, and whose process did not end, has to serve its first connection.
+const STARTING: Duration = Duration::from_secs(120);
+
+/// How often a launch asks meanwhile whether the process ended.
+const LAUNCH_LOOK: Duration = Duration::from_secs(1);
+
 /// How long one try to connect takes at most, before the app's address is asked for again.
 const TRY: Duration = Duration::from_millis(500);
 
@@ -346,50 +352,75 @@ impl<H: Host> Session<H> {
     /// Has the host start the app, once none answers, and connects to it: what `app.launch` asks.
     /// A person's own run is never replaced, and an app launched before ends by `session.close`.
     fn launch(&mut self, arguments: &Arguments) -> (Outcome, News) {
-        let role = self
-            .traces
-            .as_ref()
-            .map_or(ClientRole::Observer, Traces::role);
-        let launched = self.start_the_app(role, arguments);
-        // The handles of a run before went with it, and the model asked for the new one.
-        self.news.lost = None;
+        let params = self.launchable(arguments);
+        let let_go = params.is_ok();
+        let launched = params.and_then(|params| self.start_the_app(&params));
+        if let_go {
+            // The handles of a run before went with it, and the model asked for the new one.
+            self.news.lost = None;
+        }
         let news = News {
-            lost: None,
+            lost: self.news.lost.take(),
             kept_in: self.news.kept_in.take(),
             trace_failed: self.news.trace_failed.take(),
-            let_go: true,
+            let_go,
         };
         (launched, news)
     }
 
-    fn start_the_app(&mut self, role: ClientRole, arguments: &Arguments) -> Outcome {
-        let params = arguments.for_run(None)?;
-        let params: LaunchParams = serde_json::from_value(params).map_err(|why| {
+    /// What to launch, where no app answers.
+    fn launchable(&mut self, arguments: &Arguments) -> Result<LaunchParams, ErrorObject> {
+        let params = serde_json::from_value(arguments.for_run(None)?).map_err(|why| {
             let why = format!("the parameters of `app.launch` were not read: {why}");
             ErrorObject::new(ErrorCode::InvalidArgument, why)
         })?;
         if self.answers() {
-            return Err(ErrorObject::new(
-                ErrorCode::Busy,
-                "an app of this project runs already, and the other tools reach it: \
-                 `session_close` ends one that `app_launch` started, and one that a person \
-                 started is theirs to end",
-            ));
+            let why = "an app of this project runs already, and the other tools reach it: \
+                       `session_close` ends one that `app_launch` started, and one that a person \
+                       started is theirs to end";
+            return Err(ErrorObject::new(ErrorCode::Busy, why).retry(Retry::Never));
         }
+        Ok(params)
+    }
+
+    fn start_the_app(&mut self, params: &LaunchParams) -> Outcome {
         for role in ROLES {
             self.close(role);
         }
-        self.host.launch(&params, &self.interrupt)?;
+        self.host.launch(params, &self.interrupt)?;
+        let role = self
+            .traces
+            .as_ref()
+            .map_or(ClientRole::Observer, Traces::role);
         let attached = self
-            .dial(role, AppLaunch::NAME)
+            .dial_the_launched(role)
             .and_then(|()| self.attached(role));
-        attached.map_err(|error| {
+        if attached.is_err() {
             self.close(role);
-            let ended = self.why_it_ended();
             // Nobody would end an app its caller was told did not start.
             self.host.end_launched();
-            ended.unwrap_or(error)
-        })
+        }
+        attached
+    }
+
+    /// Opens the connection of `role` to the app just started, which may take its time to serve one: a
+    /// page has yet to load. One whose process ended says so in its last words.
+    fn dial_the_launched(&mut self, role: ClientRole) -> Result<(), ErrorObject> {
+        let deadline = Instant::now() + STARTING;
+        loop {
+            let Err(error) = self.dial(role, AppLaunch::NAME, LAUNCH_LOOK) else {
+                return Ok(());
+            };
+            if self.interrupt.is_raised() || error.retry == Retry::Never {
+                return Err(error);
+            }
+            if let Some(ended) = self.why_it_ended() {
+                return Err(ended);
+            }
+            if Instant::now() >= deadline {
+                return Err(error);
+            }
+        }
     }
 
     /// Why the app just launched is no longer there, in its own last words; `None` where it runs, or
@@ -451,8 +482,8 @@ impl<H: Host> Session<H> {
     }
 
     /// Closes the two connections, as `session.close` asks, and ends an app this server started. One
-    /// that ran already releases what the calls left in it
-    /// and runs on, and the next call connects anew. A wait under way has a connection of its own, and
+    /// that ran already releases what the calls left in it and runs on, and the next call connects anew. A
+    /// wait under way has a connection of its own, and
     /// goes on.
     fn let_the_app_go(&mut self) -> (Outcome, News) {
         for role in ROLES {
@@ -587,7 +618,7 @@ impl<H: Host> Session<H> {
             // could not go again.
             if !self.is_open(*role) {
                 *role = self.role(row);
-                self.dial(*role, row.name)?;
+                self.dial(*role, row.name, CONNECT_WAIT)?;
             }
             let connection = self.seats.of(*role).connection.as_mut();
             let connection = connection.expect("BUG: it is open or was dialed above");
@@ -704,8 +735,13 @@ impl<H: Host> Session<H> {
     }
 
     /// Opens the connection of `role` for a call of `method`.
-    fn dial(&mut self, role: ClientRole, method: &str) -> Result<(), ErrorObject> {
-        let (connection, trace) = self.reach(role, method, CONNECT_WAIT)?;
+    fn dial(
+        &mut self,
+        role: ClientRole,
+        method: &str,
+        within: Duration,
+    ) -> Result<(), ErrorObject> {
+        let (connection, trace) = self.reach(role, method, within)?;
         self.seats.of(role).connection = Some(connection);
         self.news.kept_in = trace;
         Ok(())

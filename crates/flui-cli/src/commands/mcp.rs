@@ -15,7 +15,7 @@ use clap::builder::{PossibleValuesParser, TypedValueParser as _};
 use flui_driver::Interrupt;
 use flui_driver::mcp::{App, Grant, Host, IDLE_TIMEOUT, authorities, groups, serve};
 use flui_driver::trace::{TraceOptions, TraceSummary};
-use flui_protocol::error::{ErrorCode, ErrorObject};
+use flui_protocol::error::ErrorObject;
 use flui_protocol::method::{Authority, Tier};
 use flui_protocol::session::LaunchParams;
 use serde_json::Value;
@@ -237,14 +237,6 @@ impl Host for Project {
 
     fn launch(&mut self, params: &LaunchParams, interrupt: &Interrupt) -> Result<(), ErrorObject> {
         self.end_launched();
-        // One whose app is being rebuilt, or crashed, answers though the app does not.
-        if run::answers(self.session(), interrupt) {
-            return Err(ErrorObject::new(
-                ErrorCode::Busy,
-                "a `flui run --agent` of this project runs already, though its app does not answer: \
-                 it starts the app again once the sources build",
-            ));
-        }
         self.launched = Some(LaunchedRun::start(params, interrupt)?);
         Ok(())
     }

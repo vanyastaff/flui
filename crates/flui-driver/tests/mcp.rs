@@ -2592,6 +2592,17 @@ fn the_instructions_name_listed_tools_only() {
     ] {
         assert!(control.contains(tool), "{tool}: {control}");
     }
+    // What ends with `session_close` is said by whether the server may start one.
+    assert!(
+        core.contains("it runs on") && !core.contains("app_launch"),
+        "{core}"
+    );
+    let launching = said(everything());
+    assert!(
+        launching.contains("started with `app_launch`")
+            && launching.contains("`session_close` ends the app that `app_launch` started"),
+        "{launching}"
+    );
     let reading = said(Grant {
         read_only: true,
         ..Grant::default()
@@ -3215,5 +3226,9 @@ fn a_launch_is_refused_with_its_reason() {
     let mut client = Client::start(everything(), vec![app(|_, _| read())]);
     let refused = client.refused("app_launch", desktop);
     assert_eq!(refused["code"], "busy", "{refused}");
+    assert_eq!(
+        refused["retry"], "never",
+        "it stays, however often it is asked"
+    );
     assert_eq!(client.asked.lock().as_slice(), []);
 }

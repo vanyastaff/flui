@@ -15,9 +15,6 @@ use super::{Credentials, Endpoint};
 /// How long a call waits for the run's endpoint to accept it.
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
 
-/// How long a run that may be gone is given to answer.
-const ANSWER_WAIT: Duration = Duration::from_millis(500);
-
 /// Calls `method` of `run`, which [`connect`] reached, until `interrupt` is raised.
 ///
 /// # Errors
@@ -74,21 +71,6 @@ pub(crate) fn connect(
                 "{error}. Is the app running? Start it with `flui run --agent`."
             ))
         })
-}
-
-/// Whether the run the app of `session`, or of discovery, was started by is there still, whatever
-/// its app does.
-pub(crate) fn answers(session: Option<&Path>, interrupt: &Interrupt) -> bool {
-    let Ok(mut credentials) = Credentials::find(session) else {
-        return false;
-    };
-    let Some(run) = credentials.run.take() else {
-        return false;
-    };
-    credentials.endpoint = Endpoint::Local(run);
-    credentials
-        .connect_until(ClientRole::Observer, ANSWER_WAIT, interrupt)
-        .is_ok()
 }
 
 /// The answer to a call there is no app, or no run, to make it to.
