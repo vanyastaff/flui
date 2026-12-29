@@ -454,6 +454,7 @@ jobs:
           actionlint || failed=1
           tools/main-runs.test.sh || failed=1
           tools/pull-request-runs.test.sh || failed=1
+          tools/perf-culprit.test.sh || failed=1
           tools/pull-request-runs.sh --check || failed=1
           exit "$failed"
 
@@ -661,7 +662,7 @@ jobs:
     # The readbacks have no part of their own, which would compile wgpu three
     # times, 9 minutes of it (2026-12-23): `-p flui-engine` and `-p flui` each
     # resolve its features apart from the workspace.
-    # The perf scenarios run in perf.yml, on request only.
+    # The perf scenarios run in perf.yml, over main every night and on request (ADR-0572).
     strategy:
       fail-fast: false
       matrix:
@@ -858,7 +859,7 @@ jobs:
       # in test-nested and test-trybuild. nextest gives each test its own
       # process, so a test that mutates a genuinely process-global resource
       # needs a lock scoped to its module (AGENTS.md). The perf binaries run
-      # only in perf.yml, on request (ADR-0396 §2), and the wide lane leaves
+      # only in perf.yml, nightly and on request (ADR-0572), and the wide lane leaves
       # out the driver's `x11_desktop::`, `orca::` and `input_methods::` cases, which
       # the full lane runs. What the "GPU readbacks" and "Goldens" steps below run is left to
       # them. The two parts split each run by nextest's count partition.

@@ -1,16 +1,23 @@
 name: Perf
 
-# The perf scenarios' baseline files (ADR-0396), held only when someone asks:
-# a manual run from the Actions tab or `gh workflow run Perf --ref <branch>`.
-# No pull request and no push to main runs them, and no merge waits on them.
+# The perf scenarios' baseline files (ADR-0396), held over main every night
+# and when someone asks (ADR-0572): a manual run from the Actions tab or
+# `gh workflow run Perf --ref <branch>`. No pull request and no push to main
+# runs them, and no merge waits on them.
 #   perf-counts  each scenario's work and heap lines at opt-level 0, with the
 #                `test` job's features but `flui/golden`, then a failure for a file no scenario
-#                held
+#                held; over main, a miss is followed by the search for the
+#                commit that brought it (tools/perf-culprit.sh)
 #   perf-gates   each measured window's `instructions` line in release under
 #                callgrind (one window left out, docs/testing.md says which),
 #                and the blessed files as an artifact on a miss
+#   report       over main, the issue "Perf counts moved on main": opened or
+#                commented on with what moved and the commits found, closed
+#                by a run that holds every file
 
 on:
+  schedule:
+    - cron: "53 3 * * *"
   workflow_dispatch:
 
 permissions:
@@ -42,14 +49,24 @@ jobs:
   perf-counts:
     name: perf-counts
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    # A run that holds every file takes minutes. The rest is for the search
+    # after a miss over main: each of its runs builds another commit.
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      # The search starts from the last run whose `perf-counts` passed.
+      actions: read
     env:
       CARGO_PROFILE_DEV_OPT_LEVEL: 0
       TEST_FEATURES: flui/material,flui/cupertino,flui/native,flui/serde
+    outputs:
+      moved: ${{ steps.culprit.outputs.moved }}
     steps:
+      # The whole history over main: the search checks out commits of it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ github.ref == 'refs/heads/main' && '0' || '1' }}
 
       - name: Install pinned Rust
         uses: ./.github/actions/rust-toolchain
@@ -105,6 +122,77 @@ jobs:
             fi
           done
           exit "$failed"
+
+      # What moved, for the issue the `report` job keeps: each scenario's
+      # `.check` record, and the first commit at which it misses. The search
+      # runs the step above again at commits between the last run over main
+      # whose `perf-counts` passed and this one, on this job's warm build. The
+      # script is copied out first, since the search checks other commits out.
+      - name: The commit that moved each count
+        id: culprit
+        if: ${{ failure() && github.ref == 'refs/heads/main' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECORDS: ${{ runner.temp }}/perf-records
+          FLUI_PERF_BASELINE: check
+          FLUI_REQUIRE_GPU: "1"
+          WGPU_BACKEND: vulkan
+          PERF_CULPRIT_RUN: >-
+            cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast
+            --features "$TEST_FEATURES" --test perf
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/perf-moved.md"
+          scenarios=()
+          : > "$report"
+          for file in "$RECORDS"/*.check; do
+            if [ -s "$file" ]; then
+              scenarios+=("$(basename "$file" .check)")
+              sed "s/^/- \`$(basename "$file" .check)\` /" "$file" >> "$report"
+            fi
+          done
+          # An issue comment holds 65 536 characters.
+          if [ "$(wc -l < "$report")" -gt 80 ]; then
+            total=$(wc -l < "$report")
+            sed -i '81,$d' "$report"
+            echo "- and $((total - 80)) more lines, in the run's log" >> "$report"
+          fi
+
+          good=
+          if [ "${#scenarios[@]}" -gt 0 ]; then
+            while read -r run commit; do
+              passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" \
+                --jq 'any(.jobs[]; .name == "perf-counts" and .conclusion == "success")')
+              if [ "$passed" = true ] && git merge-base --is-ancestor "$commit" HEAD; then
+                good=$commit
+                break
+              fi
+            done < <(gh api \
+              "repos/$GITHUB_REPOSITORY/actions/workflows/perf.yml/runs?branch=main&status=completed&per_page=30" \
+              --jq ".workflow_runs[] | select(.head_branch == \"main\" and .id != $GITHUB_RUN_ID)
+                | \"\(.id) \(.head_sha)\"")
+          fi
+
+          {
+            echo
+            if [ -n "$good" ]; then
+              echo "The first commit at which each scenario misses, searched from $good:"
+              echo
+              cp tools/perf-culprit.sh "$RUNNER_TEMP/perf-culprit.sh"
+              "$RUNNER_TEMP/perf-culprit.sh" "$good" "$GITHUB_SHA" "${scenarios[@]}"
+            elif [ "${#scenarios[@]}" -gt 0 ]; then
+              echo "No commit was searched for: none of the last 30 runs over main held the counts."
+            else
+              echo "No scenario missed its counts: a file went unheld, which the run's log names."
+            fi
+          } >> "$report"
+
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "moved<<END_OF_PERF_MOVED"
+            cat "$report"
+            echo "END_OF_PERF_MOVED"
+          } >> "$GITHUB_OUTPUT"
 
   # ─────────────────────────────────────────────────────────────────────────
   # perf-gates — what each perf scenario's measured window costs in
@@ -188,3 +276,41 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # report: one open issue while a file is not held over main. A run that
+  # holds every file closes it. A run on another ref reports to nobody.
+  # ─────────────────────────────────────────────────────────────────────────
+  report:
+    name: report
+    needs: [perf-counts, perf-gates]
+    # A run someone cancelled says nothing; a job that hit its timeout is `cancelled` in a run that
+    # is not, and is a failure.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Keep the tracking issue
+        uses: ./.github/actions/tracking-issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        with:
+          title: Perf counts moved on main
+          outcome: ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) && 'failure' || 'success' }}
+          body: |
+            The perf scenarios no longer hold their baseline files on main
+            (`perf-counts`: ${{ needs.perf-counts.result }}, `perf-gates`: ${{ needs.perf-gates.result }}):
+            ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+            A rise that was meant is blessed (docs/testing.md, "Phase counters and the perf
+            baseline"); any other is mended in the commit's area. What `perf-counts` missed:
+
+            ${{ needs.perf-counts.outputs.moved }}
