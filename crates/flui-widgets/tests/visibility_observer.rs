@@ -377,6 +377,10 @@ fn visibility_thresholds_refuse_an_invalid_list() {
 ///
 /// Red-check: take the fraction from the edges as computed (a box reads
 /// 0.9999999999999999 and its threshold of one is not passed).
+/// ```diff
+/// src/observe/visibility.rs
+/// -        let visible = flush(visible, bounds);
+/// ```
 #[test]
 fn a_visibility_observer_flush_with_its_clip_is_whole_at_any_ratio() {
     let boxes = [
@@ -431,6 +435,17 @@ fn a_visibility_observer_flush_with_its_clip_is_whole_at_any_ratio() {
 ///
 /// Red-check: leave the window out of the clip, or swap its width and
 /// height (the box reads nothing shown).
+/// ```diff
+/// /crates/flui-rendering/src/pipeline/owner/leader_watch.rs
+/// -        let window = Rect::from_origin_size(Point::ZERO, window);
+/// +        let _ = window;
+/// +        let window = Rect::from_ltrb(-1e9, -1e9, 1e9, 1e9);
+/// ```
+/// ```diff
+/// /crates/flui-rendering/src/pipeline/owner/leader_watch.rs
+/// -        let window = Rect::from_origin_size(Point::ZERO, window);
+/// +        let window = Rect::from_ltwh(0.0, 0.0, window.height, window.width);
+/// ```
 #[test]
 fn a_visibility_observer_is_cut_by_the_window_and_hears_a_resize() {
     let reports = Reports::default();
@@ -498,6 +513,31 @@ fn first_fraction(inset: f64, side: f64, at: (f64, f64), margin: EdgeInsets) -> 
 ///
 /// Red-check: flip the sign of any one edge's inset, or take an infinite
 /// inset as it is.
+/// ```diff
+/// src/observe/visibility.rs
+/// -        edge(clip.left() - margin.left),
+/// +        edge(clip.left() + margin.left),
+/// ```
+/// ```diff
+/// src/observe/visibility.rs
+/// -        edge(clip.top() - margin.top),
+/// +        edge(clip.top() + margin.top),
+/// ```
+/// ```diff
+/// src/observe/visibility.rs
+/// -        edge(clip.right() + margin.right),
+/// +        edge(clip.right() - margin.right),
+/// ```
+/// ```diff
+/// src/observe/visibility.rs
+/// -        edge(clip.bottom() + margin.bottom),
+/// +        edge(clip.bottom() - margin.bottom),
+/// ```
+/// ```diff
+/// src/observe/visibility.rs
+/// -        self.margin = margin.map(|&inset| if inset.is_finite() { inset } else { 0.0 });
+/// +        self.margin = margin;
+/// ```
 #[test]
 fn a_visibility_observer_margin_grows_each_edge() {
     let cases: [(&str, (f64, f64), EdgeInsets, f64); 8] = [
@@ -534,6 +574,11 @@ fn a_visibility_observer_margin_grows_each_edge() {
 /// grown from the window's corner would reach all of it.
 ///
 /// Red-check: grow a clip that leaves nothing.
+/// ```diff
+/// src/observe/visibility.rs
+/// -    if clip.is_empty() {
+/// +    if false {
+/// ```
 #[test]
 fn a_visibility_observer_margin_never_grows_a_clip_that_leaves_nothing() {
     let reports = Reports::default();
@@ -565,6 +610,16 @@ fn a_visibility_observer_margin_never_grows_a_clip_that_leaves_nothing() {
 ///
 /// Red-check: refuse a box under a pixel, or take a box of no height (its
 /// fraction is not a number).
+/// ```diff
+/// src/observe/visibility.rs
+/// -        if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
+/// +        if !(width.is_finite() && height.is_finite() && width >= 1.0 && height >= 1.0) {
+/// ```
+/// ```diff
+/// src/observe/visibility.rs
+/// -        if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
+/// +        if !(width.is_finite() && height.is_finite() && width > 0.0) {
+/// ```
 #[test]
 fn a_box_of_no_area_reports_zero_and_one_under_a_pixel_whole() {
     for (size, expected) in [((0.0, 40.0), 0.0), ((40.0, 0.0), 0.0), ((0.5, 0.25), 1.0)] {
@@ -584,6 +639,13 @@ fn a_box_of_no_area_reports_zero_and_one_under_a_pixel_whole() {
 /// nothing shown, never whole as if unclipped.
 ///
 /// Red-check: read an unmappable clip as no clip (the box reports whole).
+/// ```diff
+/// /crates/flui-layer/src/scene/geometry/followers.rs
+/// -                    let on_surface = clip_on_surface(&ctm, rect)?;
+/// +                    let Some(on_surface) = clip_on_surface(&ctm, rect) else {
+/// +                        continue;
+/// +                    };
+/// ```
 #[test]
 fn a_visibility_observer_under_a_clip_behind_the_eye_reports_zero() {
     let reports = Reports::default();
@@ -687,6 +749,11 @@ fn below_the_clip(
 ///
 /// Red-check: keep the margin without reading the box again (no report
 /// until the box moves, which it never does).
+/// ```diff
+/// src/observe/visibility.rs
+/// -                    outbox.call(move || observation.queue_report());
+/// +                    let _ = observation;
+/// ```
 #[test]
 fn a_rebuilt_margin_is_read_for_a_box_that_stays() {
     let reports = Reports::default();
@@ -729,6 +796,15 @@ fn a_rebuilt_margin_is_read_for_a_box_that_stays() {
 /// rebuild with another callback reports to it, and the first hears no more.
 ///
 /// Red-check: keep the old thresholds' side, or call the first callback.
+/// ```diff
+/// src/observe/visibility.rs
+/// -                configuration.thresholds = new_view.thresholds.clone();
+/// ```
+/// ```diff
+/// src/observe/visibility.rs
+/// -                outbox.release(std::mem::replace(&mut configuration.on_change, latest));
+/// +                outbox.release(latest);
+/// ```
 #[test]
 fn a_rebuilt_observer_reports_its_latest_thresholds_to_its_latest_callback() {
     let first = Reports::default();
@@ -775,6 +851,10 @@ fn a_rebuilt_observer_reports_its_latest_thresholds_to_its_latest_callback() {
 /// by one a fourth as tall is reported whole.
 ///
 /// Red-check: keep the first child.
+/// ```diff
+/// src/observe/visibility.rs
+/// -        self.child = new_view.child.clone();
+/// ```
 #[test]
 fn a_rebuilt_observer_observes_its_new_child() {
     let reports = Reports::default();
@@ -1054,6 +1134,26 @@ fn first_report(clip: Rect, at: (f64, f64), size: (f64, f64)) -> ObservedVisibil
 /// Red-check: compare with `<`, scale the tolerance by the smaller place or
 /// by none below a pixel, or move an edge onto the near side alone (a box
 /// that meets its clip within rounding reads a sliver).
+/// ```diff
+/// src/observe/visibility.rs
+/// -        (edge - bound).abs() <= FLUSH * edge.abs().max(bound.abs()).max(1.0)
+/// +        (edge - bound).abs() < FLUSH * edge.abs().max(bound.abs()).max(1.0)
+/// ```
+/// ```diff
+/// src/observe/visibility.rs
+/// -        (edge - bound).abs() <= FLUSH * edge.abs().max(bound.abs()).max(1.0)
+/// +        (edge - bound).abs() <= FLUSH * edge.abs().min(bound.abs()).max(1.0)
+/// ```
+/// ```diff
+/// src/observe/visibility.rs
+/// -        (edge - bound).abs() <= FLUSH * edge.abs().max(bound.abs()).max(1.0)
+/// +        (edge - bound).abs() <= FLUSH * edge.abs().max(bound.abs())
+/// ```
+/// ```diff
+/// src/observe/visibility.rs
+/// -        } else if near(edge, opposite) {
+/// +        } else if false {
+/// ```
 #[test]
 fn a_clip_edge_within_rounding_of_the_box_is_its_edge() {
     let whole = |visibility: ObservedVisibility| visibility.fraction == 1.0;
@@ -1146,6 +1246,11 @@ fn a_clip_edge_within_rounding_of_the_box_is_its_edge() {
 ///
 /// Red-check: read a child no frame has painted as one that left (a rebuild
 /// reports zero before the first paint).
+/// ```diff
+/// src/observe/visibility.rs
+/// -            if geometry.is_none() && last.is_none() {
+/// +            if false {
+/// ```
 #[test]
 fn an_observer_never_painted_reports_nothing_when_rebuilt() {
     let reports = Reports::default();
@@ -1179,6 +1284,21 @@ fn an_observer_never_painted_reports_nothing_when_rebuilt() {
 ///
 /// Red-check: read an entry of the matrix in another's place, multiply by
 /// `w`, or flip a sign.
+/// ```diff
+/// src/observe/visibility.rs
+/// -        let px = (m[0] * x + m[4] * y + m[12]) / w;
+/// +        let px = (m[0] * x + m[1] * y + m[12]) / w;
+/// ```
+/// ```diff
+/// src/observe/visibility.rs
+/// -        let px = (m[0] * x + m[4] * y + m[12]) / w;
+/// +        let px = (m[0] * x + m[4] * y + m[12]) * w;
+/// ```
+/// ```diff
+/// src/observe/visibility.rs
+/// -        let px = (m[0] * x + m[4] * y + m[12]) / w;
+/// +        let px = (m[0] * x + m[4] * y - m[12]) / w;
+/// ```
 #[test]
 fn a_visibility_observer_under_a_perspective_is_bounded_by_its_projected_corners() {
     let mut perspective = Matrix4::IDENTITY;
@@ -1232,6 +1352,11 @@ fn a_visibility_observer_under_a_perspective_is_bounded_by_its_projected_corners
 ///
 /// Red-check: let a corner behind the eye through (the box reads part of
 /// it shown).
+/// ```diff
+/// src/observe/visibility.rs
+/// -        if !w.is_finite() || w <= 0.0 {
+/// +        if !w.is_finite() {
+/// ```
 #[test]
 fn a_visibility_observer_with_a_corner_behind_the_eye_reports_zero() {
     // w = 1 - x / 100: behind the eye right of x = 100.
@@ -1251,7 +1376,12 @@ fn a_visibility_observer_with_a_corner_behind_the_eye_reports_zero() {
 /// 10 below a window 300 by 200, with no other clip, is half reached by a
 /// margin of 30 below.
 ///
-/// Red-check: cut the grown clip by the window.
+/// Red-check: cut the grown clip by the clip it grew from, here the window.
+/// ```diff
+/// src/observe/visibility.rs
+/// +    let grown = grown.intersect(&clip).unwrap_or(Rect::ZERO);
+///      (grown.left() < grown.right() && grown.top() < grown.bottom()).then_some(grown)
+/// ```
 #[test]
 fn a_visibility_observer_margin_reaches_past_the_window() {
     let reports = Reports::default();
@@ -1310,6 +1440,16 @@ impl ViewState<LaneLength> for LaneLengthState {
 /// Red-check: hold the margin as given (a NaN never equals itself, so each
 /// rebuild queues a report), or take a margin that is not finite as a
 /// pixel.
+/// ```diff
+/// src/observe/visibility.rs
+/// -        self.margin = margin.map(|&inset| if inset.is_finite() { inset } else { 0.0 });
+/// +        self.margin = margin;
+/// ```
+/// ```diff
+/// src/observe/visibility.rs
+/// -        self.margin = margin.map(|&inset| if inset.is_finite() { inset } else { 0.0 });
+/// +        self.margin = margin.map(|&inset| if inset.is_finite() { inset } else { 1.0 });
+/// ```
 #[test]
 fn a_margin_that_is_not_finite_is_zero_and_no_change_on_a_rebuild() {
     let reports = Reports::default();

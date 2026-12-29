@@ -2,7 +2,7 @@
 
 - **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29
-- **Revised:** 2026-12-29: a cut-out keeps its area as it goes away, by ADR-0585.
+- **Revised:** 2026-12-29: a cut-out keeps its area as it goes away, by ADR-0585; a ray goes through its holes.
 - **Superseded-by:** [ADR-0585](ADR-0585-the-levels-of-a-cut-outs-texture-hold-how-much-of-it-is-there.md) §2 only for what is
   covered where a texture is read past its first level
 - **Supersedes:** [ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md)
@@ -122,7 +122,8 @@ built ahead of the frames (`DeferredPipeline::Scene3dCutouts`).
   sampled three times.
 - Bad, because an image is premultiplied in its eight bits: under a cutoff of a few hundredths the
   colours of the faintest texels that are there come out coarse.
-- Bad, because a ray and a drag meet the whole mesh, holes included.
+- Bad, because a ray goes through the holes of an image of decoded pixels alone: it meets the whole mesh of
+  a cut-out whose texture is `KTX2` blocks or a live surface, whose alpha the processor does not have.
 - Neutral, because which samples a share of a pixel fills is the device's choice. Where another surface
   lies at the very depth of a cut-out, the pixels its edge crosses may show either.
 
@@ -135,6 +136,7 @@ built ahead of the frames (`DeferredPipeline::Scene3dCutouts`).
   `a_cut_out_casts_its_shape`, `an_opaque_material_ignores_its_alpha`.
 - `scene3d_glb_maps`: `a_material_takes_the_meaning_of_its_alpha`,
   `a_written_material_keeps_the_meaning_of_its_alpha`.
+- `scene3d_cutout_rays`: a ray through a hole, and the edge it finds.
 - `scene3d_contract::a_cutoff_is_part_of_what_a_material_is`: both the cutoff and the mode are part of
   what a frame is compared by.
 - `building_every_deferred_pipeline_leaves_none_to_build`.

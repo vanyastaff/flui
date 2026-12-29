@@ -153,7 +153,19 @@ fn press_button(t: &mut Tester) {
     tap(t, None, 50.0, 80.0);
 }
 
-/// Red-check: clamp the page to the overlay, or show it a frame late.
+/// Red-check: clamp the page to the overlay, or ask the window for it a frame late.
+/// ```diff
+/// src/overlay/placement.rs
+/// -            return on.room.around(self.anchor);
+/// +            let _ = on;
+/// ```
+/// ```diff
+/// /crates/flui-view/src/window_handle/popup.rs
+/// +        if entry.taken.replace(Some(size)).is_none() {
+/// +            return;
+/// +        }
+///          let moved = page.at.map_or(Vec2::ZERO, |at| corner - at);
+/// ```
 #[test]
 fn a_menu_at_the_window_edge_opens_past_it() {
     let (page, exports) = menu();
@@ -187,6 +199,11 @@ fn a_menu_at_the_window_edge_opens_past_it() {
 /// press goes to the popup, as the system's would.
 ///
 /// Red-check: send every input of the agent to the window.
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/agent_surfaces.rs
+/// +        let on: Option<(PopupId, Offset)> = None;
+///          let popup = on.map(|(popup, _)| popup);
+/// ```
 #[test]
 fn a_scenario_taps_an_item_past_the_window_edge() {
     let (page, exports) = menu();
@@ -264,6 +281,26 @@ const ON_PAGE: LogicalPoint = LogicalPoint::new(45.0, 130.0);
 ///
 /// Red-check: send no `Leave` to the surface a pointer goes from; send a contact, or a scroll in
 /// phases, to the surface under each of its events; forget the mouse at a cancel.
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/agent_surfaces.rs
+/// -                reported.push((surface_of(before), PlatformInput::Pointer(leave)));
+/// +                let _ = (before, leave);
+/// ```
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/agent_surfaces.rs
+/// -            && step != Step::Begins
+/// +            && step != Step::Begins && course != Course::Contact
+/// ```
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/agent_surfaces.rs
+/// -            && step != Step::Begins
+/// +            && step != Step::Begins && course != Course::Scroll
+/// ```
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/agent_surfaces.rs
+/// -        if matches!(event, PointerEvent::Leave(_)) {
+/// +        if matches!(event, PointerEvent::Leave(_) | PointerEvent::Cancel(_)) {
+/// ```
 #[test]
 fn a_scenario_pointer_is_on_the_surface_under_it() {
     let (mut t, log) = heard_page(screen());
@@ -324,6 +361,17 @@ fn a_scenario_pointer_is_on_the_surface_under_it() {
 ///
 /// Red-check: count from the corner the page had when the contact began; journal what the popup
 /// was told.
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/agent_input.rs
+/// -            (popup, now.flatten().unwrap_or(last))
+/// +            let _ = now;
+/// +            (popup, last)
+/// ```
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/agent_journal.rs
+/// -                        .map(|(at, corner)| LogicalPoint::new(at.x + corner.dx, at.y + corner.dy));
+/// +                        .map(|(at, _)| LogicalPoint::new(at.x, at.y));
+/// ```
 #[test]
 fn a_contact_on_a_page_that_moves_is_where_it_is_on_it() {
     let (mut t, log) = heard_page(output());
@@ -353,7 +401,14 @@ fn a_contact_on_a_page_that_moves_is_where_it_is_on_it() {
     t.finish();
 }
 
-/// Red-check: open the popup without asking the window for its area.
+/// Red-check: show the page only where it got a popup.
+/// ```diff
+/// src/navigator/anchored_page.rs
+/// -        let Some(on) = &self.on_popup else {
+/// -            return CustomSingleChildLayout::new(layout).child(view.page.clone());
+/// +        let Some(on) = &self.on_popup else {
+/// +            return CustomSingleChildLayout::new(layout).child(crate::SizedBox::new(0.0, 0.0));
+/// ```
 #[test]
 fn a_menu_falls_back_into_the_overlay_where_no_surface_is_offered() {
     let (page, exports) = menu();
@@ -372,6 +427,13 @@ fn a_menu_falls_back_into_the_overlay_where_no_surface_is_offered() {
 /// the press that opened the first menu.
 ///
 /// Red-check: close the menu of one title before the next one opens.
+/// ```diff
+/// src/menu_bar/strip.rs
+/// -            self.session.is_open().then_some(now)
+/// +            let _ = now;
+/// +            self.session.close_current();
+/// +            None::<(Rc<OpenPage>, CloseMenu, Rc<Submenus>)>
+/// ```
 #[test]
 fn a_menu_bar_goes_from_title_to_title_on_one_popup() {
     let command = |label: &str| GestureCommand::new(label, Export).into();
@@ -491,7 +553,12 @@ fn sized(width: f64, height: f64) -> PopupRoute<u32> {
 /// A popup's page is in its window's tree: it reads what is above the
 /// navigator, and takes the keys the window is sent.
 ///
-/// Red-check: build the page under a root of its own.
+/// Red-check: build the page where the window's text style does not reach it.
+/// ```diff
+/// src/navigator/anchored_page.rs
+/// -            page: Child::some(view.page.clone()),
+/// +            page: Child::some(crate::DefaultTextStyle::new(Default::default(), view.page.clone())),
+/// ```
 #[test]
 fn the_popup_page_reads_the_theme_and_focus_of_its_window() {
     let (page, exports) = menu();
@@ -533,6 +600,18 @@ fn the_popup_page_reads_the_theme_and_focus_of_its_window() {
 }
 
 /// Red-check: pop the page on top at a dismissal, whatever it is.
+/// ```diff
+/// src/navigator/anchored_page.rs
+/// -            (None, Rc::new(move || route.remove()) as Rc<dyn Fn()>)
+/// +            let _ = route;
+/// +            let navigator = crate::navigator::NavigatorHandle::maybe_of(ctx)?;
+/// +            (
+/// +                None,
+/// +                Rc::new(move || {
+/// +                    navigator.pop();
+/// +                }) as Rc<dyn Fn()>,
+/// +            )
+/// ```
 #[test]
 fn two_dismissals_pop_the_route_once() {
     let opener = Opener::new(|| sized(50.0, 50.0));
@@ -562,6 +641,11 @@ fn two_dismissals_pop_the_route_once() {
 }
 
 /// Red-check: let the window drop its popups without a word.
+/// ```diff
+/// /crates/flui-view/src/window_handle/popup.rs
+/// -                heard(PopupEvent::Dismissed(dismissal));
+/// +                let _ = (heard, dismissal);
+/// ```
 #[test]
 fn a_window_minimized_and_back_dismisses_its_popups() {
     let opener = Opener::new(|| sized(50.0, 50.0));
@@ -581,6 +665,17 @@ fn a_window_minimized_and_back_dismisses_its_popups() {
 /// moves there does not.
 ///
 /// Red-check: dismiss for no press, or for a move.
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/input.rs
+/// -            committed.absorb(self.dismiss_popups_for_a_press(popups));
+/// +            let _ = popups;
+/// ```
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/input.rs
+/// +        let outside = self.popups_outside(Some(target_id));
+/// +        let _ = self.dismiss_popups_for_a_press(outside);
+///          if !begins_contact(&input) {
+/// ```
 #[test]
 fn a_press_in_another_window_dismisses_the_menu() {
     // Two windows of one runtime, which a scenario's tester does not open.
@@ -615,6 +710,13 @@ fn a_press_in_another_window_dismisses_the_menu() {
 }
 
 /// Red-check: leave the route open over a popup the window lost.
+/// ```diff
+/// src/navigator/anchored_page.rs
+/// -                PopupEvent::Dismissed(_) => dismiss(),
+/// +                PopupEvent::Dismissed(_) => {
+/// +                    let _ = &dismiss;
+/// +                }
+/// ```
 #[test]
 fn a_resized_window_dismisses_its_menus() {
     let (page, _) = menu();
@@ -632,8 +734,17 @@ fn a_resized_window_dismisses_its_menus() {
     t.finish();
 }
 
-/// Red-check: ask for the size of the first layout alone, or for one with no
-/// area.
+/// Red-check: ask for the size of the first layout alone, or for one with no area.
+/// ```diff
+/// /crates/flui-view/src/window_handle/popup.rs
+/// -        self.entry.laid_out.replace(Some(page));
+/// +        self.entry.laid_out.borrow_mut().get_or_insert(page);
+/// ```
+/// ```diff
+/// /crates/flui-view/src/window_handle/popup.rs
+/// -        if size.width <= 0.0 || size.height <= 0.0 {
+/// +        if false {
+/// ```
 #[test]
 fn a_grown_page_asks_for_its_new_size() {
     let height = SharedSignal::new(50.0);
@@ -703,6 +814,16 @@ fn place(t: &mut Tester, asked: &PopupShow, rect: Rect, side: PlacementSide) {
 }
 
 /// Red-check: show the page before it has its place, or ask again for where it was put.
+/// ```diff
+/// src/navigator/anchored_page.rs
+/// -            shown: !matches!(room, PopupRoom::Output { placed: None, .. }),
+/// +            shown: true,
+/// ```
+/// ```diff
+/// /crates/flui-view/src/window_handle/popup.rs
+/// -        page.at = matches!(state.popup_area, PopupArea::Screen(_)).then_some(corner);
+/// +        page.at = Some(corner);
+/// ```
 #[test]
 fn a_menu_the_compositor_places_waits_for_its_place() {
     let (page, exports) = menu();
@@ -731,8 +852,18 @@ fn a_menu_the_compositor_places_waits_for_its_place() {
 /// A submenu is a popup of its menu's popup, beside its line, also after the
 /// window system moved the menu, and one dismissal of the menu ends both.
 ///
-/// Red-check: ask for the submenu from the window's corner, or leave its anchor
-/// where the line was.
+/// Red-check: ask for the submenu from the window's corner, or leave its anchor where the line was.
+/// ```diff
+/// /crates/flui-view/src/window_handle/popup.rs
+/// -        page.anchor = page.anchor.translate(moved + (Point::ZERO - parent));
+/// +        let _ = parent;
+/// +        page.anchor = page.anchor.translate(moved);
+/// ```
+/// ```diff
+/// src/popup_menu/submenus.rs
+/// -                level.anchor.move_to(level.on_page.translate_offset(corner));
+/// +                let _ = (level, corner);
+/// ```
 #[test]
 fn a_submenu_stands_on_a_popup_of_its_menu() {
     let command = |label: &str| GestureCommand::new(label, Export);
@@ -870,6 +1001,22 @@ fn counted(height: &SharedSignal<f64>) -> (Opener, Rc<Cell<u32>>) {
 ///
 /// Red-check: lay the page out at its own size, ask for the size it was given, or miss an
 /// answer that leaves the page where it was.
+/// ```diff
+/// src/overlay/placement.rs
+/// -            limit = page.limit(limit);
+/// +            let _ = page;
+/// ```
+/// ```diff
+/// /crates/flui-view/src/window_handle/popup.rs
+/// -            let wanted = place.wanted(size, first, output.get());
+/// +            let _ = (place, first);
+/// +            let wanted = size;
+/// ```
+/// ```diff
+/// src/navigator/anchored_page.rs
+/// -                    placed.schedule(RebuildReason::StateChange);
+/// +                    let _ = &placed;
+/// ```
 #[test]
 fn a_page_fills_the_rectangle_the_compositor_gives_it() {
     let height = SharedSignal::new(400.0);
@@ -919,6 +1066,14 @@ fn a_page_fills_the_rectangle_the_compositor_gives_it() {
 /// A page that was cut and whose content then fits, or is gone, says so.
 ///
 /// Red-check: ask for what was asked before while the page is cut.
+/// ```diff
+/// /crates/flui-view/src/window_handle/popup.rs
+/// -        if width && taken.width == first.width {
+/// +        if width {
+/// @@
+/// -        if height && taken.height == first.height {
+/// +        if height {
+/// ```
 #[test]
 fn a_cut_page_that_shrinks_asks_for_its_new_size() {
     let height = SharedSignal::new(400.0);
@@ -955,6 +1110,12 @@ fn a_cut_page_that_shrinks_asks_for_its_new_size() {
 /// A page of whole rows takes less than it is given, which is no reason to ask again.
 ///
 /// Red-check: ask for the size of the rows that fit.
+/// ```diff
+/// /crates/flui-view/src/window_handle/popup.rs
+/// -            let wanted = place.wanted(size, first, output.get());
+/// +            let _ = (place, first);
+/// +            let wanted = size;
+/// ```
 #[test]
 fn a_cut_page_of_whole_rows_asks_once() {
     let opener = Opener::new(|| {
@@ -981,6 +1142,20 @@ fn a_cut_page_of_whole_rows_asks_once() {
 /// changes.
 ///
 /// Red-check: lay the page out without the output's limit, or ask for what an earlier output held.
+/// ```diff
+/// src/overlay/placement.rs
+/// -                Size::new(limit.width.min(size.width), limit.height.min(size.height))
+/// +                let _ = size;
+/// +                limit
+/// ```
+/// ```diff
+/// /crates/flui-view/src/window_handle/popup.rs
+/// -            wanted.width = self.asked.width.min(output.width);
+/// +            wanted.width = self.asked.width;
+/// @@
+/// -            wanted.height = self.asked.height.min(output.height);
+/// +            wanted.height = self.asked.height;
+/// ```
 #[test]
 fn a_page_asks_for_no_more_than_its_output() {
     let opener = Opener::new(|| {
@@ -1010,7 +1185,12 @@ fn a_page_asks_for_no_more_than_its_output() {
 /// A page that builds for the room it has is asked for as its layout says, and keeps that size
 /// once it is placed.
 ///
-/// Red-check: ask for the page's dry size, which such a page does not have.
+/// Red-check: ask for the page's dry size, which is nothing for a page that builds in layout.
+/// ```diff
+/// src/overlay/placement.rs
+/// -        self.tell_popup(child_size, Point::ZERO + placed.offset, self.placement);
+/// +        self.tell_popup(Size::ZERO, Point::ZERO + placed.offset, self.placement);
+/// ```
 #[test]
 fn a_page_that_builds_in_layout_keeps_its_size_once_placed() {
     let built_for = Rc::new(Cell::new(0.0));
@@ -1045,6 +1225,11 @@ fn a_page_that_builds_in_layout_keeps_its_size_once_placed() {
 /// said, in the window, and asks no more for being put there.
 ///
 /// Red-check: read the rectangle in the navigator's own coordinates.
+/// ```diff
+/// src/navigator/anchored_page.rs
+/// -                    placed.rect = place.rect.translate(-overlay);
+/// +                    placed.rect = place.rect;
+/// ```
 #[test]
 fn a_placed_page_of_an_inset_navigator_stands_where_it_was_put() {
     let opener = Opener::new(|| {
@@ -1075,6 +1260,11 @@ fn a_placed_page_of_an_inset_navigator_stands_where_it_was_put() {
 /// A page the compositor put on its other side asks to stay there.
 ///
 /// Red-check: ask with the sides in the order the route lists them.
+/// ```diff
+/// src/overlay/placement.rs
+/// -            self.placement.starting_on(page.side),
+/// +            self.placement,
+/// ```
 #[test]
 fn a_page_the_compositor_flipped_asks_to_stay_on_its_side() {
     let placement = PopupPlacement::new(PlacementSide::Below).fallback(PlacementSide::Above);
@@ -1098,7 +1288,12 @@ fn a_page_the_compositor_flipped_asks_to_stay_on_its_side() {
     t.finish();
 }
 
-/// Red-check: close the popup as its route pops, or keep it past its page.
+/// Red-check: keep the popup past its page.
+/// ```diff
+/// src/navigator/anchored_page.rs
+/// -        drop(self.on_popup.take());
+/// +        std::mem::forget(self.on_popup.take());
+/// ```
 #[test]
 fn a_removed_route_closes_its_surface_after_its_transition() {
     let opener = Opener::new(|| {
@@ -1122,6 +1317,11 @@ fn a_removed_route_closes_its_surface_after_its_transition() {
 }
 
 /// Red-check: ignore `inside_window`.
+/// ```diff
+/// src/navigator/anchored_page.rs
+/// -            on_popup: (!self.inside_window)
+/// +            on_popup: (self.inside_window || !self.inside_window)
+/// ```
 #[test]
 fn a_page_kept_inside_its_window_opens_no_popup() {
     let opener = Opener::new(|| sized(50.0, 50.0).inside_window());
@@ -1137,6 +1337,11 @@ fn a_page_kept_inside_its_window_opens_no_popup() {
 /// back.
 ///
 /// Red-check: count a request the minimized window dropped as asked.
+/// ```diff
+/// /crates/flui-view/src/window_handle/popup.rs
+/// -        if !on_screen(&state) {
+/// +        if false {
+/// ```
 #[test]
 fn a_popup_opened_while_minimized_is_shown_on_return() {
     let opener = Opener::new(|| sized(50.0, 50.0));
@@ -1157,6 +1362,15 @@ fn a_popup_opened_while_minimized_is_shown_on_return() {
 ///
 /// Red-check: keep the monitors of the page's first build, or leave the
 /// monitor out of what lays the page out again.
+/// ```diff
+/// src/navigator/anchored_page.rs
+/// -                    known.replace(state.popup_area.clone());
+/// +                    let _ = &known;
+/// ```
+/// ```diff
+/// src/overlay/placement.rs
+/// -                    || old.room() != self.room()
+/// ```
 #[test]
 fn a_popup_follows_the_monitors_around_its_window() {
     let opener = Opener::new(|| {
@@ -1272,6 +1486,12 @@ const FINGER: (PointerKind, PointerButton) = (PointerKind::Touch, PointerButton:
 /// a `SelectionArea`.
 ///
 /// Red-check: read the pointer's position as the window's, and each is found 20 to the left.
+/// ```diff
+/// src/surface_point.rs
+/// -    let (x, y) = to_root.transform_point(at.dx, at.dy);
+/// +    let _ = to_root;
+/// +    let (x, y) = (at.dx, at.dy);
+/// ```
 #[test]
 fn a_press_in_a_popups_text_finds_what_is_under_it() {
     let places = [1.0, 30.0, 55.0, 80.0];
@@ -1317,6 +1537,11 @@ fn a_press_in_a_popups_text_finds_what_is_under_it() {
 /// coordinates.
 ///
 /// Red-check: take the click for a point of the window.
+/// ```diff
+/// src/popup_menu.rs
+/// -                .and_then(|owner| surface_point_in_root(owner, &self.anchor, at))
+/// +                .and_then(|_| None::<Offset<f64>>)
+/// ```
 #[test]
 fn a_menu_a_popups_page_opens_hangs_from_the_click() {
     let page = ContextMenuArea::try_new(GestureCommand::new("Export CSV", Export), [])
@@ -1362,7 +1587,17 @@ fn named(
 /// press's, whose timer opens it while a newer press is held elsewhere. One no press opened names
 /// none, a press before it or not.
 ///
-/// Red-check: name the newest press the window saw, or none.
+/// Red-check: name no press, or leave a press named after its callback.
+/// ```diff
+/// /crates/flui-view/src/window_handle/popup.rs
+/// -        show.opened_by = entry.opened_by.get();
+/// +        show.opened_by = None;
+/// ```
+/// ```diff
+/// /crates/flui-view/src/reactive/writer.rs
+/// -        self.graph.inner.borrow_mut().answered_press = self.before;
+/// +        let _ = self.before;
+/// ```
 #[test]
 fn a_menu_names_the_press_that_opened_it() {
     const CLICK: (PointerKind, PointerButton) = (PointerKind::Mouse, PointerButton::SECONDARY);
@@ -1395,8 +1630,15 @@ fn a_menu_names_the_press_that_opened_it() {
         t.finish();
     }
 
+    // The press runs a button's callback, and the push comes after it.
     let opener = Opener::new(|| sized(50.0, 50.0));
-    let mut t = open(opener.clone(), Some(screen()));
+    let idle = SizedBox::new(BUTTON.width(), BUTTON.height())
+        .child(RawButton::new(Text::new("Save")).on_pressed(|_| {}));
+    let page = Stack::new((opener.clone(), in_the_corner(idle)));
+    let mut t = open(
+        Directionality::new(TextDirection::Ltr, page),
+        Some(screen()),
+    );
     let press = mint.next().expect("fresh mint");
     for down in [true, false] {
         named(&mut t, press, 4, on_the_button, MOUSE, down);
@@ -1425,6 +1667,17 @@ fn a_menu_names_the_press_that_opened_it() {
 /// answered.
 ///
 /// Red-check: dispatch a key without its press, or leave the press named after it.
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/input.rs
+/// -                        handled = flui_view::__runtime::answer_press(&graph, press, || {
+/// +                        let _ = press;
+/// +                        handled = flui_view::__runtime::answer_press(&graph, None, || {
+/// ```
+/// ```diff
+/// /crates/flui-view/src/reactive/writer.rs
+/// -        self.graph.inner.borrow_mut().answered_press = self.before;
+/// +        let _ = self.before;
+/// ```
 #[test]
 fn a_menu_names_the_key_that_opened_it() {
     let mint = IdMint::<PressId>::new();
@@ -1468,6 +1721,16 @@ fn a_menu_names_the_key_that_opened_it() {
 /// several fingers, whose first contact stands for it, and a tap a region hears.
 ///
 /// Red-check: run one of these callbacks under no press, or take a tap's newest contact.
+/// ```diff
+/// src/interaction/tap_region.rs
+/// -        self.writer.write_for_press(event.press, |ctx| {
+/// +        self.writer.write_for_press(None, |ctx| {
+/// ```
+/// ```diff
+/// /crates/flui-interaction/src/gesture/recognizers/multi_tap.rs
+/// +            sequence.press = data.press();
+///              sequence.contacts.insert(
+/// ```
 #[test]
 fn a_menu_names_the_gesture_that_opened_it() {
     const DRAG: [(f64, f64); 2] = [(20.0, 20.0), (120.0, 20.0)];
