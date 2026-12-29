@@ -317,6 +317,10 @@ impl TexturePool {
         format: wgpu::TextureFormat,
         levels: u32,
     ) -> PooledTexture {
+        debug_assert!(
+            (1..=width.max(height).max(1).ilog2() + 1).contains(&levels),
+            "BUG: a {width} x {height} texture holds no chain of {levels} levels"
+        );
         let desc = TextureDesc {
             width: width.max(1),
             height: height.max(1),

@@ -1390,15 +1390,16 @@ variant_names!(DrawOp, DRAW_OPS, draw_op_tag:
 variant_names!(Layer, LAYERS, layer_tag:
     Picture, ClipRect, ClipRRect, ClipPath, ClipSuperellipse, Offset, Transform, Opacity,
     ColorFilter, ImageFilter, ShaderMask, BackdropFilter, Leader, Follower, AnnotatedRegion,
-    MeshSurface, Popup,
+    MeshSurface, Popup, OverPopups,
 );
 
 /// The variants no golden scene draws: a `Texture` needs a window slot's
 /// registered external texture, a `Border` is held pixel by pixel to the definition of its band by
 /// flui-engine's `each_side_of_a_border_is_drawn_in_its_colour`, and a `MeshSurface` diverts its subtree
-/// into a 3D mesh material and a `Popup` its own onto another surface.
+/// into a 3D mesh material and a `Popup` its own onto another surface, over which an `OverPopups` draws
+/// its own again.
 const UNCOVERED_DRAW_OPS: &[&str] = &["Texture", "Border"];
-const UNCOVERED_LAYERS: &[&str] = &["MeshSurface", "Popup"];
+const UNCOVERED_LAYERS: &[&str] = &["MeshSurface", "Popup", "OverPopups"];
 
 /// The golden scenes together draw every variant of `DrawOp` and `Layer`
 /// that `variant_names!` lists, except the ones named as uncovered.

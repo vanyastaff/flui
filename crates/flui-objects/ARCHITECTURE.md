@@ -1690,15 +1690,16 @@ the sizing and the raycast the `Scene3dView` widget's tap callback uses, so a pi
 viewport the paint does (ADR-0436 §2). Pinned by
 `harness_scene3d_view_paints_its_scene_and_is_hit_only_on_a_mesh`.
 
-It takes one optional child, the live surface of one instance's material (ADR-0438). With a
-`SurfaceBinding` the child is laid out tight at the binding's size, painted inside
-`PaintContext::with_mesh_surface` under the `MeshSurfaceId` the view minted at construction, and
-the painted scene binds that id as a `SurfaceContent::Layer` on the instance, so the child's
-subtree is recorded before the scene that samples it. A hit on the bound instance enters the child
-at the hit's `surface_2d_point` (`uv` times the binding's size) through a translation entry, then
-the view reports itself hit, so a widget in the child wins a gesture over the view's own `on_pick`.
-The child's paint transform and window geometry stay its flat layout at the view's origin.
-Pinned by `harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface`.
+Each child is the live surface of one instance's material (ADR-0438 §4). The child at an index is laid
+out tight at the size of the `SurfaceBinding` at that index, painted inside
+`PaintContext::with_mesh_surface` under the `MeshSurfaceId` the view minted for the binding, and the
+scene shown binds that id as a `SurfaceContent::Layer` on the instance, so the children's subtrees are
+recorded before the scene that samples them. A hit meets the meshes nearest first and enters the child of each, until one is hit, at the
+hit's `surface_2d_point` (`uv` times the binding's size) through a translation entry, then the view
+reports itself hit, so a widget in the child wins a gesture over the view's own `on_pick`. A child's
+paint transform and window geometry stay its flat layout at the view's origin.
+Pinned by `harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface` and
+`harness_scene3d_view_enters_the_child_of_the_nearest_mesh`.
 
 ### Assistive activation is a semantics action of the detector, not a handler object
 

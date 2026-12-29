@@ -422,6 +422,10 @@ fn scene3d_contract() {
                 s3d::scene3d_draw_ops_bounds_finiteness_and_fingerprint,
             ),
             (
+                "a_ray_answers_every_instance_nearest_first",
+                s3d::a_ray_answers_every_instance_nearest_first,
+            ),
+            (
                 "punctual_lights_and_radiance_reach_equality_and_fingerprint",
                 s3d::punctual_lights_and_radiance_reach_equality_and_fingerprint,
             ),

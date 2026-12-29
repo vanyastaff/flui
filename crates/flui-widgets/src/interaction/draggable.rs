@@ -52,6 +52,7 @@ use super::gesture_alternatives::{
     AlternativeKind, CommandAppearance, GestureAlternatives, GestureAlternativesError,
     MenuHoldScope,
 };
+use super::over_popups::OverPopups;
 use super::recognizer_attachment::RecognizerAttachment;
 use crate::overlay::{InsertPosition, Overlay, OverlayEntry, OverlayHandle};
 use crate::surface_point::surface_point_in_window;
@@ -838,7 +839,7 @@ impl ViewState<FeedbackAnchor> for FeedbackAnchorState {
         Stack::new(vec![
             // The feedback sits under the pointer, where the drag hit-tests:
             // a hit-testable one would hide every target beneath it.
-            Positioned::new(IgnorePointer::new().child((view.view)()))
+            Positioned::new(OverPopups::new(IgnorePointer::new().child((view.view)())))
                 .left(at.dx)
                 .top(at.dy)
                 .into_view()
