@@ -584,14 +584,8 @@ mod tests {
                 json!({ "damage": true, "recorded": false, "layer_bounds": false }),
             ),
             (
-                &[
-                    "audit",
-                    "accessibility",
-                    "--rules",
-                    "unnamed",
-                    "target_size",
-                ],
-                "audit.accessibility",
+                &["audit", "screen", "--rules", "unnamed", "target_size"],
+                "audit.screen",
                 json!({ "rules": ["unnamed", "target_size"] }),
             ),
             (

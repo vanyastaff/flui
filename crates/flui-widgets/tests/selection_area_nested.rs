@@ -8,6 +8,7 @@ use std::time::Duration;
 use flui_foundation::geometry::EdgeInsets;
 use flui_objects::{CrossAxisAlignment, MainAxisSize};
 use flui_painting::typography::{TextOverflow, TextSpan};
+use flui_protocol::audit::AuditRule;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role as WireRole;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
@@ -648,6 +649,9 @@ fn a_pointer_over_a_clipped_chip_hits_what_is_seen_there() {
         let word = scene.painted(below).expect("a word below is selected");
         let word = &"What stands below it"[word];
         assert_eq!(scene.selected().as_deref(), Some(word), "{name}");
+        scene
+            .t
+            .expect_finding(AuditRule::TextCut, "the text is cut on purpose");
         scene.t.finish();
     }
     // The box ends above the chip's line, and in the middle of it.
@@ -1090,6 +1094,13 @@ fn a_toolbar_stands_over_the_shown_part_of_a_chip_the_paragraph_clips() {
     assert!(
         (toolbar - shown).abs() < 1.0,
         "over {shown}, not at {toolbar}"
+    );
+    scene
+        .t
+        .expect_finding(AuditRule::TextCut, "the text is cut on purpose");
+    scene.t.expect_finding(
+        AuditRule::ContentOverflow,
+        "the text of the chip is wider than its box",
     );
     scene.t.finish();
 }

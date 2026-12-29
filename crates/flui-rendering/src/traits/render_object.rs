@@ -837,6 +837,19 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         true
     }
 
+    /// How this node's content stands to the box of `size` it was laid out in: whether its
+    /// children are meant to stand inside it, and whether a text of its own is shown whole.
+    ///
+    /// The screen audit reads it over the last frame's layout
+    /// ([`PipelineOwner::audit_content_fit`](crate::pipeline::PipelineOwner::audit_content_fit));
+    /// layout and paint never do. Pure in `(self, size)`. A sliver has no size to hold its
+    /// content in and does not answer. Default: [`ContentFit::Unjudged`].
+    ///
+    /// [`ContentFit::Unjudged`]: crate::traits::ContentFit::Unjudged
+    fn content_fit(&self, _size: flui_foundation::geometry::Size) -> crate::traits::ContentFit {
+        crate::traits::ContentFit::Unjudged
+    }
+
     /// The rect, in THIS node's coordinates, outside which a child's painted
     /// output is not visible — `None` (the default) when this node clips
     /// nothing.

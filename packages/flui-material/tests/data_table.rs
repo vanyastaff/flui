@@ -590,7 +590,10 @@ pub fn a_text_wider_than_its_column_wraps() {
     let long = "a text of several words";
     let column = text_column(long).column_width(TrackSize::Fixed(120.0));
     let row = DataRow::new(vec![text_cell(long)]);
-    let mut t = mount(ThemeData::light(), DataTable::new(vec![column], vec![row]));
+    let table = DataTable::new(vec![column], vec![row])
+        .heading_row_height(80.0)
+        .data_row_max_height(80.0);
+    let mut t = mount(ThemeData::light(), table);
     let lines = t.frame().read_all::<RenderParagraph, _>(|paragraph| {
         let painter = paragraph.painter();
         let hidden = painter.hidden_text().count();
