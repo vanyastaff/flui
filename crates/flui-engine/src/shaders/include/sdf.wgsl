@@ -256,7 +256,8 @@ fn sdfToAlpha(dist: f32, derivatives: ScreenDerivatives, normal: vec2<f32>) -> f
 /// Whether the map from `p` to the screen, by the `derivatives` of `p`, scales one axis more than
 /// another or leans them. Under any other, a pixel is as wide across each side of a box, so the
 /// side nearest in the units of `p` is the nearest on the screen and answers for both. A part in
-/// a thousand is rounding, and moves no coverage by more.
+/// a thousand is rounding, and moves the coverage beside a side by less. The corner of a superellipse
+/// of a radius under a pixel, whose distance is approximate, moves by up to 11 of 255.
 fn isUneven(derivatives: ScreenDerivatives) -> bool {
     let dx = derivatives.dx;
     let dy = derivatives.dy;
