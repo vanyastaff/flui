@@ -217,6 +217,7 @@ baselines. A layout's read that crosses a relayout boundary records, in the
 owner's `BaselineReads`, the box asked and the line it answered. After a
 relayout root's walk the pipeline reads the line again for each recorded box on
 the root's forwarding chain and marks the parent of each box whose line moved,
+or was read over a `LayoutBuilder` that had not run,
 so the boundary stops a mark only from readers whose line held
 (`baseline_reads::a_baseline_moved_below_a_relayout_boundary_moves_its_reader`).
 [ADR-0433](../../docs/adr/ADR-0433-a-live-baseline-read-is-a-layout-dependency-of-its-reader.md)

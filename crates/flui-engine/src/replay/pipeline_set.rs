@@ -321,7 +321,8 @@ impl PipelineSet {
     pub(crate) fn ensure_scene3d(&mut self, device: &wgpu::Device) -> Option<&Scene3dPipelines> {
         if self.scene3d.is_none()
             && device.limits().max_bind_groups >= 2
-            && device.limits().max_sampled_textures_per_shader_stage >= 4
+            && device.limits().max_sampled_textures_per_shader_stage
+                >= Scene3dPipelines::SAMPLED_TEXTURES
             && device.limits().max_color_attachments >= 2
         {
             self.scene3d = Scene3dPipelines::try_new(

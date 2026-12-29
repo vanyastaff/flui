@@ -862,7 +862,7 @@ impl PipelineOwner {
                 let lease = self.render_tree.lease();
                 let line_now = |baseline| {
                     flui_foundation::panic::catch(|| {
-                        ReadLine::of(&distance_to_actual_baseline(&lease, id, baseline).line)
+                        ReadLine::of(&distance_to_actual_baseline(&lease, id, baseline))
                     })
                     .unwrap_or(ReadLine::Refused)
                 };

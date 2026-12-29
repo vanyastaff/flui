@@ -71,8 +71,8 @@ shared-source policy alongside the atlas.
 ## Evidence and limits
 
 `flui-view`'s `tests/ui/scene_frame_is_unsafe.rs` rejects a safe caller, including through a
-trait object. `scene_frame_default_never_calls_render` and the absent-plugin hook
-test retain their existing behavior with explicitly justified unsafe calls.
+trait object. The absent-plugin hook
+test makes its unsafe call with a stated justification.
 `polling_an_unavailable_plugin_reports_no_change` pins the safe polling result.
 
 `registered_fonts_release_the_source_and_keep_rasterizing` checks source
