@@ -12,7 +12,7 @@ fn every_break_still_finds_its_code_and_its_test() {
     for sources in Sources::of_checkout(&root).expect("the sources are read") {
         for named in sources.breaks().expect("the diffs read") {
             found += 1;
-            let file = sources.package.join(&named.file);
+            let file = named.file_from_checkout(&sources.package);
             let applied = std::fs::read_to_string(root.join(&file))
                 .map_err(|error| format!("{}: {error}", file.display()))
                 .and_then(|text| named.apply(&text).map_err(|error| format!("{error:#}")));
