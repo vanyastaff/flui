@@ -14,7 +14,7 @@ use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::{Ident, Path, Type, TypePath};
 
-use super::{Child, Route, joins, nest_value};
+use super::{Child, Route, nest_value};
 use crate::hygiene::local;
 
 /// What the `#[nest]` variants add to the expansion.
@@ -104,7 +104,6 @@ fn nest_impl(name: &Ident, route: &Route<'_>, fallback: bool, widgets: &Path) ->
     let idents = route.fields.iter().map(|field| field.ident);
     let of_variant = quote!(Self::#variant { #(#idents,)* .. });
     let with_child = quote!(Self::#variant { #member: #child_binding, .. });
-    let joins = joins(route);
     let clones: Vec<TokenStream> = route
         .fields
         .iter()
@@ -149,15 +148,6 @@ fn nest_impl(name: &Ident, route: &Route<'_>, fallback: bool, widgets: &Path) ->
             fn with_child(&self, #replacement: #ty) -> ::core::option::Option<Self> {
                 match self {
                     #of_variant => ::core::option::Option::Some(#replaced),
-                    #fallback
-                }
-            }
-
-            fn prefix(&self) -> ::core::option::Option<#widgets::__derive::RoutePath> {
-                match self {
-                    #of_variant => {
-                        ::core::option::Option::Some(#widgets::__derive::RoutePath::root() #(#joins)*)
-                    }
                     #fallback
                 }
             }

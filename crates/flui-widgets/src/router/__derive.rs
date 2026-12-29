@@ -257,10 +257,6 @@ pub trait Nest<M>: Routable {
     /// parameters, when `self` is this variant.
     fn with_child(&self, child: Self::Child) -> Option<Self>;
 
-    /// The prefix with its parameters filled, when `self` is this variant:
-    /// what the location of a child value starts with.
-    fn prefix(&self) -> Option<RoutePath>;
-
     /// Whether `self` and `other` are both this variant with equal prefix
     /// parameters, by their `==`.
     fn same_prefix(&self, other: &Self) -> bool;
@@ -291,7 +287,6 @@ pub struct NestSite<R: Routable> {
     name: &'static str,
     child: TypeId,
     child_name: &'static str,
-    prefix: fn(&R) -> Option<RoutePath>,
     /// The child, for the runs below this one.
     child_value: fn(&R) -> Option<&dyn NestedValue>,
     /// The branch the child is of, for a variant that keeps a stack per
@@ -318,7 +313,6 @@ impl<R: Routable> NestSite<R> {
             name,
             child: TypeId::of::<<R as Nest<M>>::Child>(),
             child_name: std::any::type_name::<<R as Nest<M>>::Child>(),
-            prefix: <R as Nest<M>>::prefix,
             child_value: |route| {
                 <R as Nest<M>>::child(route).map(|child| child as &dyn NestedValue)
             },
@@ -351,13 +345,6 @@ impl<R: Routable> NestSite<R> {
     #[must_use]
     pub fn child_type_name(&self) -> &'static str {
         self.child_name
-    }
-
-    /// The prefix of `route` with its parameters filled, when `route` is this
-    /// site's variant.
-    #[must_use]
-    pub fn prefix(&self, route: &R) -> Option<RoutePath> {
-        (self.prefix)(route)
     }
 
     /// Whether `a` and `b` are both this site's variant with equal prefix

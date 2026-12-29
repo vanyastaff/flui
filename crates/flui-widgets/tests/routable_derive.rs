@@ -516,8 +516,8 @@ fn nest_with_child<R: Nest<M>, M>(route: &R, child: R::Child) -> Option<R> {
     route.with_child(child)
 }
 
-fn nest_prefix<R: Nest<M>, M>(route: &R) -> Option<RoutePath> {
-    route.prefix()
+fn nest_same_prefix<R: Nest<M>, M>(route: &R, other: &R) -> bool {
+    route.same_prefix(other)
 }
 
 #[test]
@@ -583,7 +583,7 @@ fn a_nested_location_parses_through_each_level() {
     );
 
     // The generated `Nest` impl and nest site of a variant with a prefix
-    // parameter: the child, a replacement under the same prefix, the prefix.
+    // parameter: the child, a replacement under the same prefix, the prefixes compared.
     let team = OrgRoute::Team {
         team: "core".to_owned(),
         route: Nested::new(TeamRoute::Index),
@@ -603,8 +603,15 @@ fn a_nested_location_parses_through_each_level() {
         })
     );
     assert_eq!(nest_with_child(&OrgRoute::Overview, other), None);
-    assert_eq!(nest_prefix(&team), Some(location("/team/core")));
-    assert_eq!(nest_prefix(&OrgRoute::Overview), None);
+    let renamed = OrgRoute::Team {
+        team: "tools".to_owned(),
+        route: Nested::new(TeamRoute::Index),
+    };
+    let moved = nest_with_child(&team, TeamRoute::Index).expect("`Team` is a `#[nest]` variant");
+    assert!(nest_same_prefix(&team, &moved), "the child is not compared");
+    assert!(!nest_same_prefix(&team, &renamed));
+    assert!(!nest_same_prefix(&team, &OrgRoute::Overview));
+    assert!(!nest_same_prefix(&OrgRoute::Overview, &team));
     let site = team.__nest_site().expect("`Team` is a `#[nest]` variant");
     assert_eq!(site.variant(), std::mem::discriminant(&team));
     assert_eq!(site.variant_name(), "Team");
@@ -617,7 +624,7 @@ fn a_nested_location_parses_through_each_level() {
             && printed.contains(&format!("child: {:?}", std::any::type_name::<TeamRoute>())),
         "a site prints its variant and child type: {printed}"
     );
-    assert_eq!(site.prefix(&team), Some(location("/team/core")));
+    assert!(site.same_prefix(&team, &moved) && !site.same_prefix(&team, &renamed));
     assert!(OrgRoute::Overview.__nest_site().is_none());
     assert!(AppRoute::Home.__nest_site().is_none());
 }
@@ -1012,9 +1019,13 @@ fn two_nests_of_one_child_type_round_trip() {
         (me_site.variant_name(), admin_site.variant_name()),
         ("Me", "Admin")
     );
-    assert_eq!(me_site.prefix(&me), Some(location("/me")));
-    assert_eq!(admin_site.prefix(&admin), Some(location("/admin")));
-    assert_eq!(me_site.prefix(&admin), None);
+    let me_index = AccountRoute::Me(Nested::new(SettingsRoute::Index));
+    assert!(me_site.same_prefix(&me, &me_index));
+    assert!(!me_site.same_prefix(&me, &admin));
+    assert!(
+        !me_site.same_prefix(&admin, &admin),
+        "another site's variant"
+    );
     assert!(AccountRoute::Home.__nest_site().is_none());
 }
 

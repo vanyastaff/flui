@@ -233,9 +233,8 @@ enum SettingsRoute {
 - **Generated items.** Per nest variant, a `#[doc(hidden)]` zero-sized marker type `M` and
   `#[doc(hidden)] impl __derive::Nest<M> for R` with `type Child = C`, `child(&self) ->
   Option<&C>`, `with_child(&self, child: C) -> Option<Self>` (same variant, same prefix
-  parameters), `same_prefix(&self, other: &Self) -> bool` (the prefix parameters compared by
-  their `==`) and `prefix(&self) -> Option<RoutePath>` (the prefix with its parameters filled,
-  printed, since a parameter's text exists only once printed). The trait is keyed by the
+  parameters) and `same_prefix(&self, other: &Self) -> bool` (the prefix parameters compared by
+  their `==`). The trait is keyed by the
   variant's marker, not by `C`: `#[nest("/a")] A(Nested<C>)` and `#[nest("/b")] B(Nested<C>)` give
   two impls for two markers, where a trait keyed by the child would give `impl Nest<C> for R`
   twice, which coherence rejects (E0119). One child type under two prefixes is a shape an
@@ -244,7 +243,7 @@ enum SettingsRoute {
   route value and no marker reaches its variant through `#[doc(hidden)]
   Routable::__nest_site(&self) -> Option<NestSite<Self>>`, a `match` the derive writes, whose
   answer carries the variant's discriminant and name, the child's `TypeId` and type name, and the
-  variant's `Nest::prefix`, a function monomorphized per marker; §2 adds beside them the function
+  variant's `Nest::same_prefix`, a function monomorphized per marker; §2 adds beside them the function
   that builds the child level's handle core. A hand-written impl answers `None`.
 - **`From<C>`.** `impl From<C> for R` is generated for a nest variant with no prefix parameter
   when no other nest variant's child type has the same name, so a widget writes
