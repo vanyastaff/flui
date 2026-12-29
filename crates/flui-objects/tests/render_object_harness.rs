@@ -8284,6 +8284,81 @@ fn harness_skeleton_tick_repaints_without_layout() {
     assert_eq!(band(&run).0.dx, 65.0);
 }
 
+/// A skeleton given a sweep paints its band once, and at each time of it shows the picture the phase of
+/// that time paints: the same gradient at the same place, over all of the skeleton's shape and
+/// nothing past it, in each direction. Without an anchor it is flat.
+///
+/// Red-check: paint the band at `self.phase()`, over the shape alone or with no clip, or answer the
+/// way of `LeftToRight` for each direction in `ShimmerBand::travel`.
+fn harness_skeleton_sweep_shows_what_the_phase_paints() {
+    use flui_layer::{RepeatTrack, SceneVersion, TrackTime};
+    use flui_painting::DrawOp;
+    use flui_rendering::testing::frame::shown_commands;
+    const BONE_AT: Rect<f64> = Rect::from_ltrb(60.0, 10.0, 110.0, 30.0);
+    let start = TrackTime::from_nanos(1_000);
+    let round = Duration::from_secs(1);
+    let track = RepeatTrack::try_new(start, round, 0.0, 1.0).expect("a track");
+    let mount = |direction, sweep: Option<RepeatTrack>, phase: f64| {
+        let band = ShimmerBand::new(HIGHLIGHT).with_direction(direction);
+        let mut bone = RenderSkeleton::new(BONE, Some(band), held(phase));
+        let _ = bone.set_corner_radius(4.0);
+        let _ = bone.set_sweep(sweep);
+        let padding = EdgeInsets::new(10.0, 90.0, 10.0, 60.0);
+        let placed = box_node(Mounted::new(RenderPadding::new(padding))).child(box_node(bone));
+        RenderTester::mount(box_node(Mounted::new(RenderPaintAnchor)).child(placed))
+            .with_size(Size::new(200.0, 40.0))
+            .run_frame()
+    };
+    // What is filled, where its gradient begins and ends, and what the clip layers leave.
+    let shown = |run: &FrameRun, at: TrackTime| {
+        let version = SceneVersion::from_tree(run.layer_tree().expect("a painted frame"));
+        let commands = shown_commands(&version, version.root(), at, |_| true);
+        let [shown] = commands.as_slice() else {
+            panic!("one fill: {commands:?}");
+        };
+        let (rect, paint) = match &shown.command.op {
+            DrawOp::RRect { rrect, paint } => (shown.command.payload(*rrect).rect, paint),
+            DrawOp::Rect { rect, paint } => (*rect, paint),
+            other => panic!("a fill: {other:?}"),
+        };
+        let Some(Shader::LinearGradient { from, to, .. }) = &paint.shader else {
+            panic!("the skeleton shimmers: {paint:?}");
+        };
+        let place = |at: Offset| shown.command.transform.transform_point(at.dx, at.dy);
+        let filled = shown.command.transform.transform_rect(&rect);
+        (filled, [place(*from), place(*to)], shown.clip)
+    };
+    for direction in [
+        AxisDirection::LeftToRight,
+        AxisDirection::RightToLeft,
+        AxisDirection::TopToBottom,
+        AxisDirection::BottomToTop,
+    ] {
+        let swept = mount(direction, Some(track), 0.7);
+        for eighth in 0..8_u32 {
+            let phase = f64::from(eighth) / 8.0;
+            let at = start.saturating_add(round * 3 + round * eighth / 8);
+            let (filled, band, clip) = shown(&swept, at);
+            let (painted, expected, _) = shown(&mount(direction, None, phase), at);
+            assert_eq!((painted, clip), (BONE_AT, Some(BONE_AT)), "{direction:?}");
+            assert_eq!(filled.intersect(&BONE_AT), Some(BONE_AT), "covers it all");
+            for (place, expected) in band.iter().zip(expected) {
+                assert!(
+                    (place.0 - expected.0).abs() < 1e-9 && (place.1 - expected.1).abs() < 1e-9,
+                    "{direction:?} at {phase}: {band:?}, painted {expected:?}"
+                );
+            }
+        }
+    }
+
+    let mut alone = RenderSkeleton::new(BONE, Some(ShimmerBand::new(HIGHLIGHT)), held(0.5));
+    let _ = alone.set_sweep(Some(track));
+    let alone = RenderTester::mount(box_node(alone))
+        .with_size(Size::new(40.0, 10.0))
+        .run_frame();
+    assert_eq!(rrect_fills(&alone), [(BONE, None)]);
+}
+
 /// Mid-sweep the mask wraps the child in a shader-mask layer; at rest the
 /// child paints without one. Hits pass through to the child either way.
 fn harness_shimmer_mask_masks_only_mid_sweep() {
@@ -22144,6 +22219,10 @@ fn family_animation() {
             (
                 "skeleton_tick_repaints_without_layout",
                 harness_skeleton_tick_repaints_without_layout,
+            ),
+            (
+                "harness_skeleton_sweep_shows_what_the_phase_paints",
+                harness_skeleton_sweep_shows_what_the_phase_paints,
             ),
             (
                 "shimmer_mask_masks_only_mid_sweep",

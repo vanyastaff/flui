@@ -96,22 +96,25 @@ impl PresentationState {
         self.motion_clock.borrow().policy()
     }
 
+    /// Commits alone: the caller asks for the frame that shows it.
     pub(crate) fn set_motion_override(&self, preference: flui_animation::MotionOverride) {
         self.motion_clock.borrow_mut().set_override(preference);
-        self.tell_real_time();
+        let _asked = self.tell_real_time();
     }
 
+    /// Commits alone: the caller asks for the frame that shows it.
     pub(crate) fn set_system_motion(&self, system: flui_platform::MotionPreference) {
         self.motion_clock.borrow_mut().set_system_motion(system);
-        self.tell_real_time();
+        let _asked = self.tell_real_time();
     }
 
     /// Tells the registry whether runs move with the frame clock now
     /// ([`Vsync::runs_in_real_time`]): after every change of the motion clock's rate or
-    /// policy, before the next build reads it.
-    pub(super) fn tell_real_time(&self) {
-        self.vsync_driver
-            .set_real_time(self.motion_clock.borrow().runs_in_real_time());
+    /// policy, before the next build reads it. Answers whether a motion waits to hear of it in a
+    /// frame.
+    pub(super) fn tell_real_time(&self) -> bool {
+        let real_time = self.motion_clock.borrow().runs_in_real_time();
+        self.vsync_driver.set_real_time(real_time)
     }
 
     pub(crate) fn apply_motion(
@@ -137,8 +140,8 @@ impl PresentationState {
             clock.now().as_duration().as_secs_f64() * 1000.0,
         );
         drop(clock);
-        self.tell_real_time();
-        Ok((state, demand))
+        let waits = self.tell_real_time();
+        Ok((state, demand || waits))
     }
 
     /// The motion clock's rate other than its own, while a lease set one.
@@ -156,8 +159,7 @@ impl PresentationState {
             clock.set_rate(flui_animation::PlaybackRate::NORMAL);
         }
         drop(clock);
-        self.tell_real_time();
-        other
+        other | self.tell_real_time()
     }
 
     /// This presentation's own physical-time produce-gate state machine

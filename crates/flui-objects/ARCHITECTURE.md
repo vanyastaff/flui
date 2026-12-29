@@ -948,7 +948,10 @@ paint anchor (`RenderPaintAnchor`, also a repaint boundary) and translates it
 by its own offset from the anchor (`PaintContext::paint_anchor`), so placeholders
 cut windows out of one band without an offscreen group around them. The band
 starts one band-width before the anchor's leading edge and ends past its
-trailing edge, so a repeating phase has no seam. Without a band or without an
+trailing edge, so a repeating phase has no seam. Given a `RepeatTrack`
+(`set_sweep`) it paints once: the band as it begins, over all of its way, behind a
+clip of the placeholder's shape, moved by the raster side
+(`PaintContext::draw_in_motion`, ADR-0439 §2). Without a band or without an
 anchor the skeleton paints its flat base colour. `RenderShimmerMask` uses the
 same band across a single child, through a `SrcAtop` shader mask that tints
 only what the child painted; it pushes the mask only mid-sweep.
@@ -956,6 +959,7 @@ only what the child painted; it pushes the mask only mid-sweep.
 **Tests:** `harness_skeleton_band_spans_its_paint_anchor`,
 `harness_skeleton_paints_flat_without_anchor_or_band`,
 `harness_skeleton_tick_repaints_without_layout`,
+`harness_skeleton_sweep_shows_what_the_phase_paints`,
 `harness_shimmer_mask_masks_only_mid_sweep`.
 
 ### Non-finite scroll-window edges never reach `f32 as usize`

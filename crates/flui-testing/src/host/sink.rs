@@ -48,8 +48,9 @@ pub struct HeadlessSink {
     /// The cadence the frame presented last was stated on (ADR-0439 §3), as a raster host
     /// builds its snapshot with it.
     cadence: Option<flui_layer::TrackCadence>,
-    /// The version whose tracks the sink last reported settled, so each is reported once.
-    settled: Option<flui_layer::SceneVersionId>,
+    /// The latest settle time of the tracks the sink last reported at rest, so each is reported
+    /// once.
+    settled: Option<flui_layer::TrackTime>,
     /// The fault of the frame submitted last, until the UI runtime takes it
     /// ([`FrameSink::take_gpu_fault`]).
     gpu_fault: Option<flui_foundation::GpuFault>,
@@ -220,23 +221,19 @@ impl HeadlessSink {
         self.cadence
     }
 
-    /// The tick at which the frame presented last shows every track settled, the first time
-    /// the clock reading `now` reaches it, as a raster executor reports a scene come to rest
-    /// once (ADR-0439 §6): the tick of the frame's cadence drawn at `now`, once that tick
-    /// is at or past the time the version's last track settles. `None` for a version with no
-    /// track or no cadence, one still moving at `now`, and one already reported.
+    /// The tick at which the frame presented last shows its tracks settled, all but those
+    /// without end, the first time the clock reading `now` reaches it, as a raster executor reports
+    /// each settle time once (ADR-0439 §6): the tick of the frame's cadence drawn at `now`. `None`
+    /// for a version with no such track or no cadence, one still moving at `now`, and one
+    /// whose rest was reported already.
     pub(super) fn take_tracks_settled(
         &mut self,
         now: flui_layer::TrackTime,
     ) -> Option<flui_layer::TrackTime> {
         let (version, _) = self.last.as_ref()?;
-        let settles = version.tracks_settle_at()?;
         let tick = self.cadence?.tick_drawn_at(now);
-        if tick < settles || self.settled == Some(version.id()) {
-            return None;
-        }
-        self.settled = Some(version.id());
-        Some(tick)
+        let last = version.tracks_rest_at().filter(|rests| *rests <= tick)?;
+        (self.settled.replace(last) != Some(last)).then_some(tick)
     }
 
     /// The texture frames and retirements the frame presented last took

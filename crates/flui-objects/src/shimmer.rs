@@ -72,6 +72,28 @@ impl ShimmerBand {
         self.width
     }
 
+    /// The width painted, as a fraction of the extent.
+    fn fraction(&self) -> f64 {
+        if self.width.is_finite() && self.width > 0.0 {
+            self.width
+        } else {
+            Self::DEFAULT_WIDTH
+        }
+    }
+
+    /// How far the band goes across a box of `extent` from progress `0` to `1`: the gradient at any
+    /// progress is that at `0`, so much of the way on.
+    #[must_use]
+    pub fn travel(&self, extent: Size) -> Offset {
+        let along = |length: f64| length * (1.0 + self.fraction());
+        match self.direction {
+            AxisDirection::LeftToRight => Offset::new(along(extent.width), 0.0),
+            AxisDirection::RightToLeft => Offset::new(-along(extent.width), 0.0),
+            AxisDirection::TopToBottom => Offset::new(0.0, along(extent.height)),
+            AxisDirection::BottomToTop => Offset::new(0.0, -along(extent.height)),
+        }
+    }
+
     /// The gradient of the band at `progress` across a box of `extent` whose
     /// top-left corner sits at `origin` in the painter's coordinates, fading
     /// to `edge` on both sides.
@@ -95,12 +117,7 @@ impl ShimmerBand {
         if !(length.is_finite() && length > 0.0 && progress.is_finite()) {
             return None;
         }
-        let fraction = if self.width.is_finite() && self.width > 0.0 {
-            self.width
-        } else {
-            Self::DEFAULT_WIDTH
-        };
-        let band = length * fraction;
+        let band = length * self.fraction();
         // The band's leading edge, measured from the box's leading edge along
         // the travel: one band before it at 0, the whole extent past it at 1.
         let lead = progress * (length + band) - band;

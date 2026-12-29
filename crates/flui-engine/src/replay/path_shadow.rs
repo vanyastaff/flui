@@ -24,20 +24,21 @@ use super::{GpuReplay, ReplayContext, composite::GroupCompositeSpec};
 use crate::{
     device::{
         RenderTarget,
+        encoder::{CountedPass, FrameEncoder},
         pipeline_descriptor::{PipelineDescriptor, Stage},
         pipeline_device::PipelineDevice,
         pipeline_table::{GroupLayout, PipelineLayout},
         shader::Shader,
     },
     error::{Error, Result},
-    graph::frame::COVERAGE_FORMAT,
+    graph::frame::{COVERAGE_FORMAT, PassTarget},
     record::{
         command_ir::{PathShadowOp, Silhouette, TilePlacement},
         path_tiles::{TileVertex, pages::PlacedTiles},
+        stage_geometry::{BlurPass, ShadowTile},
     },
+    resources::{GpuResources, uniform_pool::UniformPool},
 };
-
-use crate::record::stage_geometry::{BlurPass, ShadowTile};
 
 /// `MaskUniforms` of `path_shadow.wgsl`.
 #[repr(C)]
@@ -301,6 +302,134 @@ enum MaskDraw<'a> {
     },
 }
 
+/// Admits a shadow over `tile`: its three targets, the coverage pair and the
+/// tile, and the taps of its passes.
+fn admit_shadow(tile: &ShadowTile, resources: &mut GpuResources) -> Result<()> {
+    let (columns, rows) = tile.extent;
+    resources.admit_foreground_target((columns, rows), 3)?;
+    let taps = tile.passes.map(BlurPass::taps).iter().sum::<usize>() + 1;
+    let work = (columns as usize)
+        .checked_mul(rows as usize)
+        .and_then(|texels| texels.checked_mul(taps))
+        .ok_or(Error::PreparedResourceOverflow)?;
+    resources.admit_effect_work(work)
+}
+
+/// The passes of a path shadow, encoded one after another.
+struct ShadowPasses<'a> {
+    device: &'a wgpu::Device,
+    encoder: &'a mut FrameEncoder,
+    uniforms: &'a mut UniformPool,
+    pipeline: &'a PathShadowPipeline,
+}
+
+impl ShadowPasses<'_> {
+    /// Draws the silhouette's coverage into `target`.
+    fn mask(&mut self, target: &PassTarget, draw: &MaskDraw<'_>) {
+        let (layout, binding, uniform, pipeline) = match draw {
+            MaskDraw::Tiles(_, uniforms) => (
+                &self.pipeline.tile_mask_layout,
+                0,
+                self.uniforms.alloc(bytemuck::bytes_of(uniforms)),
+                &self.pipeline.mask_tiles,
+            ),
+            MaskDraw::Triangles { uniforms, .. } => (
+                &self.pipeline.mask_layout,
+                2,
+                self.uniforms.alloc(bytemuck::bytes_of(uniforms)),
+                &self.pipeline.mask,
+            ),
+        };
+        self.encoder.count_bind_group_creations(1);
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Path Shadow Mask Bind Group"),
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding,
+                resource: uniform.as_binding_resource(),
+            }],
+        });
+        let mut pass = self.begin("Path Shadow Mask Pass", target, pipeline, &bind_group);
+        let (vertices, indices, drawn) = match draw {
+            MaskDraw::Tiles(tiles, _) => {
+                pass.set_bind_group(1, tiles.sheet, &[]);
+                (tiles.vertices, tiles.indices, &tiles.drawn)
+            }
+            MaskDraw::Triangles {
+                vertices,
+                indices,
+                drawn,
+                ..
+            } => (vertices, indices, drawn),
+        };
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(drawn.clone(), 0, 0..1);
+    }
+
+    /// Blurs `source` into `target` as `blur` says, with `pipeline`, which writes that
+    /// target's format. `mask` is the silhouette a style combines the blur with.
+    fn blur(
+        &mut self,
+        (label, target): (&'static str, &PassTarget),
+        pipeline: &wgpu::RenderPipeline,
+        (source, mask): (&PassTarget, &PassTarget),
+        blur: BlurUniforms,
+    ) {
+        let uniform = self.uniforms.alloc(bytemuck::bytes_of(&blur));
+        self.encoder.count_bind_group_creations(1);
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Path Shadow Blur Bind Group"),
+            layout: &self.pipeline.blur_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_binding_resource(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&source.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&mask.view),
+                },
+            ],
+        });
+        self.begin(label, target, pipeline, &bind_group)
+            .draw(0..3, 0..1);
+    }
+
+    /// A pass into `target` that draws with `pipeline` and `bind_group`.
+    fn begin(
+        &mut self,
+        label: &'static str,
+        target: &PassTarget,
+        pipeline: &wgpu::RenderPipeline,
+        bind_group: &wgpu::BindGroup,
+    ) -> CountedPass<'_> {
+        let mut pass = self.encoder.begin_named_pass(
+            label,
+            &wgpu::RenderPassDescriptor {
+                label: Some(label),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: target.ops,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            },
+        );
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, bind_group, &[]);
+        pass
+    }
+}
+
 impl GpuReplay {
     /// Replay a [`crate::record::command_ir::DrawItem::PathShadow`] onto
     /// `target`: mask, two blur passes and the tinted composite, into the
@@ -314,40 +443,22 @@ impl GpuReplay {
         if let Some(error) = op.record_error.clone() {
             return Err(error.into_error());
         }
-        let Some((tile, [mask, blurred, shadow])) = ctx
+        let Some((tile, steps)) = ctx
             .replay_resources
             .frame_graph()
             .path_shadow(op.stage, (self.attachment_origin, ctx.viewport_size))
         else {
             return Ok(());
         };
-        let (columns, rows) = tile.extent;
-        let [first, second] = tile.passes;
         if self.filter_attachment_depth != 0 {
-            // The coverage pair and the tile.
-            ctx.resources.admit_foreground_target((columns, rows), 3)?;
-            let taps = tile.passes.map(BlurPass::taps).iter().sum::<usize>() + 1;
-            let work = (columns as usize)
-                .checked_mul(rows as usize)
-                .and_then(|texels| texels.checked_mul(taps))
-                .ok_or(Error::PreparedResourceOverflow)?;
-            ctx.resources.admit_effect_work(work)?;
+            admit_shadow(&tile, ctx.resources)?;
         }
         // Three buffers of uniforms and three groups, which bind seven resources.
         ctx.resources
             .reserve_prepared(crate::device::domain::PreparedCost::objects(5))?;
 
-        let path_cache = ctx.path_cache;
-        let ReplayContext {
-            device,
-            pipelines,
-            resources,
-            replay_resources,
-            encoder,
-            ..
-        } = &mut *ctx;
-        let device = *device;
-        let pipeline = pipelines.path_shadow(device).clone();
+        let device = ctx.device;
+        let pipeline = ctx.pipelines.path_shadow(device).clone();
         let mask_draw = match &op.silhouette {
             Silhouette::Tiles {
                 slot,
@@ -355,18 +466,20 @@ impl GpuReplay {
                 place,
             } => {
                 // The path cache keeps what the frame draws, as for the fills drawn from it.
-                let placed = path_cache.and_then(|cache| cache.placed_tiles(*slot, *generation));
+                let placed =
+                    (ctx.path_cache).and_then(|cache| cache.placed_tiles(*slot, *generation));
                 let Some(tiles) = placed else {
                     return Ok(());
                 };
                 MaskDraw::Tiles(tiles, TileMaskUniforms::new(place, &tile))
             }
             Silhouette::Triangles { vertices, indices } => {
-                let (vertex_buffer, index_buffer) = resources
+                let (vertex_buffer, index_buffer) = ctx
+                    .resources
                     .buffer_pool_mut()
                     .acquire_vertex_and_index_buffers_with_belt(
                         device,
-                        encoder.untallied(),
+                        ctx.encoder.untallied(),
                         "Path Shadow Vertex Buffer",
                         bytemuck::cast_slice(vertices),
                         "Path Shadow Index Buffer",
@@ -380,117 +493,32 @@ impl GpuReplay {
                 }
             }
         };
-        let frame = replay_resources.frame_graph();
-        let uniform_pool = resources.uniform_pool_mut();
-        let mask = (frame.target(mask), "Path Shadow Mask Pass");
-        let blurred = (frame.target(blurred), "Path Shadow First Blur Pass");
-        let shadow = (frame.target(shadow), "Path Shadow Second Blur Pass");
-
-        for (index, (pass_target, label)) in [&mask, &blurred, &shadow].into_iter().enumerate() {
-            let (bind_group, render_pipeline) = if index == 0 {
-                let (layout, binding, uniform, render_pipeline) = match &mask_draw {
-                    MaskDraw::Tiles(_, uniforms) => (
-                        &pipeline.tile_mask_layout,
-                        0,
-                        uniform_pool.alloc(bytemuck::bytes_of(uniforms)),
-                        &pipeline.mask_tiles,
-                    ),
-                    MaskDraw::Triangles { uniforms, .. } => (
-                        &pipeline.mask_layout,
-                        2,
-                        uniform_pool.alloc(bytemuck::bytes_of(uniforms)),
-                        &pipeline.mask,
-                    ),
-                };
-                encoder.count_bind_group_creations(1);
-                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Path Shadow Mask Bind Group"),
-                    layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding,
-                        resource: uniform.as_binding_resource(),
-                    }],
-                });
-                (bind_group, render_pipeline)
-            } else {
-                let (source, pass, style, render_pipeline) = if index == 1 {
-                    (
-                        &mask.0.view,
-                        first,
-                        flui_painting::paint::BlurStyle::Normal,
-                        &pipeline.blur_coverage,
-                    )
-                } else {
-                    (&blurred.0.view, second, op.blur_style, &pipeline.blur_tile)
-                };
-                let uniform =
-                    uniform_pool.alloc(bytemuck::bytes_of(&shadow_blur_uniforms(pass, style)));
-                encoder.count_bind_group_creations(1);
-                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Path Shadow Blur Bind Group"),
-                    layout: &pipeline.blur_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: uniform.as_binding_resource(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(source),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: wgpu::BindingResource::TextureView(&mask.0.view),
-                        },
-                    ],
-                });
-                (bind_group, render_pipeline)
-            };
-            let mut pass = encoder.begin_named_pass(
-                label,
-                &wgpu::RenderPassDescriptor {
-                    label: Some(label),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &pass_target.view,
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: pass_target.ops,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                },
-            );
-            pass.set_pipeline(render_pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
-            if index == 0 {
-                match &mask_draw {
-                    MaskDraw::Tiles(tiles, _) => {
-                        pass.set_bind_group(1, tiles.sheet, &[]);
-                        pass.set_vertex_buffer(0, tiles.vertices.slice(..));
-                        pass.set_index_buffer(tiles.indices.slice(..), wgpu::IndexFormat::Uint32);
-                        pass.draw_indexed(tiles.drawn.clone(), 0, 0..1);
-                    }
-                    MaskDraw::Triangles {
-                        vertices,
-                        indices,
-                        drawn,
-                        ..
-                    } => {
-                        pass.set_vertex_buffer(0, vertices.slice(..));
-                        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                        pass.draw_indexed(drawn.clone(), 0, 0..1);
-                    }
-                }
-            } else {
-                pass.draw(0..3, 0..1);
-            }
-        }
+        let frame = ctx.replay_resources.frame_graph();
+        let [mask, blurred, shadow] = steps.map(|step| frame.target(step));
+        let [first, second] = tile.passes;
+        let mut passes = ShadowPasses {
+            device,
+            encoder: &mut *ctx.encoder,
+            uniforms: ctx.resources.uniform_pool_mut(),
+            pipeline: &pipeline,
+        };
+        passes.mask(&mask, &mask_draw);
+        passes.blur(
+            ("Path Shadow First Blur Pass", &blurred),
+            &pipeline.blur_coverage,
+            (&mask, &mask),
+            shadow_blur_uniforms(first, flui_painting::paint::BlurStyle::Normal),
+        );
+        passes.blur(
+            ("Path Shadow Second Blur Pass", &shadow),
+            &pipeline.blur_tile,
+            (&blurred, &mask),
+            shadow_blur_uniforms(second, op.blur_style),
+        );
 
         let [red, green, blue, alpha] = op.color;
         self.composite_group_texture(
-            &shadow.0.view,
+            &shadow.view,
             GroupCompositeSpec {
                 bounds: tile.output,
                 uv: tile.uv,

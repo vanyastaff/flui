@@ -37,18 +37,42 @@ fn alphas<'a>(commands: impl IntoIterator<Item = &'a DrawCommandBuf>) -> Vec<u8>
         .collect()
 }
 
-/// The alpha of every tick the window presented last, in paint order.
-fn tick_alphas(t: &mut Tester) -> Vec<u8> {
-    alphas(&t.frame().draw_list())
+/// The alpha the window shows in each of the eight places, clockwise from 12 o'clock, whether the
+/// painter gave the tick there its alpha or the raster side turned another one to it.
+pub fn tick_alphas(t: &mut Tester) -> Vec<u8> {
+    let ticks: Vec<(f64, f64, u8)> = t
+        .frame()
+        .shown_commands()
+        .iter()
+        .filter_map(|shown| {
+            let DrawOp::RRect { rrect, paint } = &shown.command.op else {
+                return None;
+            };
+            let bounds = shown.command.payload(*rrect).rect;
+            let bounds = shown.command.transform.transform_rect(&bounds);
+            let centre = bounds.center();
+            Some((centre.x, centre.y, paint.color.to_rgba8()[3]))
+        })
+        .collect();
+    assert_eq!(ticks.len(), 8, "eight ticks: {ticks:?}");
+    let mean = |of: fn(&(f64, f64, u8)) -> f64| ticks.iter().map(of).sum::<f64>() / 8.0;
+    let (x, y) = (mean(|tick| tick.0), mean(|tick| tick.1));
+    let mut places = [None; 8];
+    for tick in &ticks {
+        let clockwise = (tick.0 - x).atan2(y - tick.1).to_degrees();
+        let place = (clockwise / 45.0).round();
+        assert!((clockwise - place * 45.0).abs() < 1e-3, "{ticks:?}");
+        places[(place as i32).rem_euclid(8) as usize] = Some(tick.2);
+    }
+    let alpha = |place: Option<u8>| place.unwrap_or_else(|| panic!("a tick a place: {ticks:?}"));
+    places.map(alpha).to_vec()
 }
 
-/// The tick alphas follow Flutter's formula from the cycle's first tick, one step every eighth
-/// of a second, and a move of the retained indicator to another frame registry keeps the
-/// cycle's phase: under `key`, it moves from the first ticker mode to the second and back, the
-/// one it left muted each time. The run resumes at the elapsed time it last sampled, on the
-/// new registry's first tick (`DrivenController::rebind`), so the cycle's zero moves on by the
-/// time between the two samples; a controller that stayed in the registry it left, or that
-/// restarted in the new one, breaks the formula after the move.
+/// The ticks on the screen follow Flutter's formula from the cycle's first tick, one step every
+/// eighth of a second, with no frame of the tree between two moves of the indicator, and a move of
+/// the retained indicator to another frame registry leaves the cycle as it is: under `key`, it moves
+/// from the first ticker mode to the second and back, the one it left muted each time. A cycle that
+/// stood while the indicator moved, or that began anew, breaks the formula after the move.
 pub fn ticks_step_once_per_eighth_of_a_second() {
     let key: GlobalKey<KeyedSubtreeState> = GlobalKey::new();
     let tree = |at_first: bool| {
@@ -62,16 +86,18 @@ pub fn ticks_step_once_per_eighth_of_a_second() {
         t.freeze_at(Duration::ZERO).ticking(),
         "the mounted indicator runs"
     );
-    // The mount's last frame ticked the cycle first: its time is the cycle's zero.
-    let mut zero = t.connection().now().time;
+    // The cycle began in the mount's last frame.
+    let zero = t.connection().now().time;
     let mut at_first = true;
     for (millis, moved) in [
+        // A window shows the time it will be seen at, up to two refreshes from the clock's: each
+        // check keeps that far from a step, whose own time is the track's to hold.
         (0, false),
-        (124, false),
-        (125, true),
-        (999, false),
-        (1000, true),
-        (1130, false),
+        (60, false),
+        (185, true),
+        (960, false),
+        (1040, true),
+        (1145, false),
     ] {
         let elapsed = t
             .connection()
@@ -84,22 +110,20 @@ pub fn ticks_step_once_per_eighth_of_a_second() {
                 .checked_sub(elapsed)
                 .expect("each check is later than the last"),
         );
+        if millis > 0 {
+            let made = t.frame().report().pipeline.frames_produced;
+            assert_eq!(made, 0, "at {millis} ms, the tree made a frame");
+        }
         if moved {
-            let (sampled, before) = (t.connection().now().time, tick_alphas(&mut t));
+            let before = tick_alphas(&mut t);
             at_first = !at_first;
             t.replace_root(tree(at_first));
             t.pump();
             assert_eq!(
                 tick_alphas(&mut t),
                 before,
-                "at {millis} ms, the new registry's first tick resumes the phase"
+                "at {millis} ms, the move changes nothing on the screen"
             );
-            zero += t
-                .connection()
-                .now()
-                .time
-                .checked_sub(sampled)
-                .expect("the clock never runs back");
         }
         let expected: Vec<u8> = (0..8)
             .map(|index| flutter_alpha(index, i64::try_from(millis % 1000).expect("small")))
@@ -202,7 +226,7 @@ pub fn reduced_motion_keeps_visible_loading_without_continuation() {
         t.platform().set_motion(MotionOverride::Full);
         t.pump();
         let resumed = tick_alphas(&mut t);
-        t.pump_for(Duration::from_millis(125));
+        t.pump_for(Duration::from_millis(150));
         assert_ne!(
             tick_alphas(&mut t),
             resumed,
@@ -269,7 +293,7 @@ pub fn inactive_loading_stays_visible_and_resumes() {
     fn resumes(mut t: Tester, case: &str) {
         t.pump();
         let resumed = tick_alphas(&mut t);
-        t.pump_for(Duration::from_millis(125));
+        t.pump_for(Duration::from_millis(150));
         assert_ne!(tick_alphas(&mut t), resumed, "{case}: resumes");
         t.replace_root(SizedBox::shrink());
         assert!(
@@ -373,9 +397,9 @@ pub fn animating_starts_and_stops_a_mounted_indicator() {
     );
     // The first tick after the start anchors the cycle.
     t.pump();
-    let started = alphas(&t.frame().draw_list());
-    t.pump_for(Duration::from_millis(125));
-    assert_ne!(alphas(&t.frame().draw_list()), started, "the ticks move");
+    let started = tick_alphas(&mut t);
+    t.pump_for(Duration::from_millis(150));
+    assert_ne!(tick_alphas(&mut t), started, "the ticks move");
 
     t.replace_root(indicator(false));
     assert!(

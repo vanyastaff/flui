@@ -2,6 +2,8 @@
 //! over it, the factory that makes surfaces, the colour, latency and pacing a
 //! surface is configured with, and the acquire-and-present protocol.
 
+mod acquire;
+pub(crate) mod configuration;
 pub(crate) mod factory;
 pub(crate) mod layers;
 mod lease;
