@@ -40,8 +40,11 @@ use flui_painting::paint::BlendMode;
 /// A texture of the frame graph that a quad of a segment shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum ShownTexture {
-    /// The last texture of the frame's run of a backdrop chain.
-    Backdrop(u32),
+    /// The last texture of the frame's run of a backdrop chain, read between its texels or not.
+    Backdrop {
+        run: u32,
+        bent: bool,
+    },
     Layer(ShownLayer),
 }
 
@@ -49,10 +52,23 @@ impl ShownTexture {
     fn of(source: &ExternalSource) -> Option<Self> {
         match source {
             ExternalSource::Application(..) => None,
-            ExternalSource::Backdrop(shown) => Some(Self::Backdrop(shown.run)),
+            ExternalSource::Backdrop(shown) => Some(Self::Backdrop {
+                run: shown.run,
+                bent: shown.reads.is_some(),
+            }),
             ExternalSource::Layer(layer, _) => Some(Self::Layer(*layer)),
         }
     }
+}
+
+/// The pipeline a quad that shows a texture made outside its segment is drawn by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QuadShader {
+    Texels(TexelRoute),
+    /// The two planes of a Y'CbCr image.
+    Yuv,
+    /// A pane of glass over its backdrop.
+    Lens,
 }
 
 /// Such a texture as the segment being flushed reads it.
@@ -87,6 +103,8 @@ pub(crate) struct TextureBatchDraw<'a> {
     pub range: Option<&'a ImageRangeBinding>,
     pub sampling: wgpu::FilterMode,
     pub scissor: ScissorRect,
+    /// Whether the quads are panes of glass that bend what they show (`record::lens`).
+    pub bends: bool,
 }
 
 /// What an image's texture binds through: the bind group of the atlas page of
@@ -579,6 +597,7 @@ impl GpuReplay {
                             range: range.as_ref(),
                             sampling: wgpu::FilterMode::Linear,
                             scissor: active_scissor,
+                            bends: false,
                         },
                         active_filter,
                         clip_table_binding,
@@ -612,6 +631,7 @@ impl GpuReplay {
                         range: range.as_ref(),
                         sampling: wgpu::FilterMode::Linear,
                         scissor: active_scissor,
+                        bends: false,
                     },
                     active_filter,
                     clip_table_binding,
@@ -630,6 +650,7 @@ impl GpuReplay {
                     range: range.as_ref(),
                     sampling: wgpu::FilterMode::Linear,
                     scissor: active_scissor,
+                    bends: false,
                 },
                 active_filter,
                 clip_table_binding,
@@ -678,14 +699,15 @@ impl GpuReplay {
                 };
                 let graph = replay_resources.frame_graph();
                 let made = match shown {
-                    ShownTexture::Backdrop(run) => graph.filtered_backdrop(run),
+                    ShownTexture::Backdrop { run, .. } => graph.filtered_backdrop(run),
                     ShownTexture::Layer(layer) => graph.shown_layer(layer),
                 };
                 let Some((target, holds)) = made else {
                     continue;
                 };
                 // A blur that ends the chain leaves its last doubling to this read.
-                let sampler = if holds.is_reduced() {
+                let is_bent = matches!(shown, ShownTexture::Backdrop { bent: true, .. });
+                let sampler = if is_bent || holds.is_reduced() {
                     &self.linear_sampler
                 } else {
                     &self.nearest_sampler
@@ -815,6 +837,11 @@ impl GpuReplay {
                 && let Some(beneath) = beneath
             {
                 instance.src_uv = beneath.holds.uv(*output);
+                if let ExternalSource::Backdrop(shown) = &image.texture
+                    && let Some(reads) = shown.reads
+                {
+                    instance.near = beneath.holds.middles_of(reads);
+                }
             }
             let _ = self.texture_batch.add(instance);
         }
@@ -863,22 +890,30 @@ impl GpuReplay {
             pipelines,
             ..
         } = open;
-        // How the texels are read (`None` for the two planes of a Y'CbCr image), and through what.
+        // How the texels are read, and through what.
         let read_through = |texture: &ExternalSource| match texture {
             ExternalSource::Application(lease, sampling) => {
                 let key = (lease.allocation_key(), *sampling);
                 let captured = self.external_bindings.get(&key);
                 let captured = captured.expect("BUG: external binding was inserted");
-                let is_whole = lease.chroma().is_none();
-                let route = is_whole.then(|| lease.descriptor().alpha.route());
-                Some((route, &captured.binding))
+                let shader = match lease.chroma() {
+                    None => QuadShader::Texels(lease.descriptor().alpha.route()),
+                    Some(_) => QuadShader::Yuv,
+                };
+                Some((shader, &captured.binding))
             }
             ExternalSource::Backdrop(_) | ExternalSource::Layer(..) => ShownTexture::of(texture)
                 .and_then(|shown| self.beneath_binding(shown))
-                .map(|beneath| (Some(TexelRoute::Sampled), &beneath.binding)),
+                .map(|beneath| {
+                    let shader = match beneath.shown {
+                        ShownTexture::Backdrop { bent: true, .. } => QuadShader::Lens,
+                        _ => QuadShader::Texels(TexelRoute::Sampled),
+                    };
+                    (shader, &beneath.binding)
+                }),
         };
         let (vp_w, vp_h) = *size;
-        let mut active_route: Option<Option<TexelRoute>> = None;
+        let mut active_shader = None;
         let mut active_binding: Option<&wgpu::BindGroup> = None;
         let mut active_scissor: Option<TexelRect> = None;
 
@@ -900,11 +935,11 @@ impl GpuReplay {
             }
 
             let clamped = scissor_texels(*scissor, (vp_w, vp_h), self.attachment_origin);
-            if let (Some(rect), Some((route, binding))) = (clamped, read) {
-                if active_route != Some(route) {
+            if let (Some(rect), Some((shader, binding))) = (clamped, read) {
+                if active_shader != Some(shader) {
                     let (samples, depth_use) = (render_pass.samples(), render_pass.depth_use());
-                    render_pass.set_pipeline(match route {
-                        Some(route) => pipelines.texture_composite(
+                    render_pass.set_pipeline(match shader {
+                        QuadShader::Texels(route) => pipelines.texture_composite(
                             device,
                             TextureCompositeKey {
                                 blend: BlendKey::Fixed(BlendMode::SrcOver),
@@ -913,9 +948,10 @@ impl GpuReplay {
                                 depth_use,
                             },
                         ),
-                        None => pipelines.external_yuv(device, samples, depth_use),
+                        QuadShader::Yuv => pipelines.external_yuv(device, samples, depth_use),
+                        QuadShader::Lens => pipelines.lens(device, samples, depth_use),
                     });
-                    active_route = Some(route);
+                    active_shader = Some(shader);
                 }
                 if active_binding != Some(binding) {
                     render_pass.set_bind_group(1, binding, &[]);
@@ -986,6 +1022,7 @@ impl GpuReplay {
             range,
             sampling,
             scissor,
+            bends,
         } = draw;
         let ReplayContext {
             viewport_size,
@@ -1040,7 +1077,9 @@ impl GpuReplay {
                 self.texture_batch.as_bytes(),
             )
             .clone();
-        let pipeline = if filter_binding.is_some() {
+        let pipeline = if bends {
+            pipelines.lens(device, composite.samples, composite.depth_use)
+        } else if filter_binding.is_some() {
             pipelines.filtered_texture_composite(device, blend, route)
         } else {
             pipelines.texture_composite(device, composite)

@@ -1384,10 +1384,8 @@ impl PlatformWindow for MacOSWindow {
         None
     }
 
-    /// AppKit starts no OS drag session from this window yet; its input
-    /// capabilities say so.
     fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
-        None
+        Some(content_view::FluiContentView::drag_source(&self.view))
     }
 
     /// None: the window's text position is a store host (`text_store_host`),

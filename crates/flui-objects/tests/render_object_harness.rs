@@ -59,6 +59,7 @@
 //! | `RenderBackdropFilter` | `harness_backdrop_filter_*` | yes | yes | yes | yes | — |
 //! | `RenderBlendGroup` | `harness_blend_group_*` | yes | yes | yes | yes | another composite patches |
 //! | `RenderMask` | `harness_mask_*`, `harness_a_mask*` | yes | yes | content | content | two children, the mask painted alone |
+//! | `RenderMeshGradient` | `harness_mesh_gradient_*` | yes | yes | yes | yes | cut at its box |
 //! | `RenderColorFiltered` | `harness_color_filtered_*`, `harness_a_filtered_*`, `harness_a_filter_with_no_child_*` | yes | yes | yes | yes | another filter patches |
 //! | `RenderImageFiltered` | `harness_image_filtered_*`, `harness_an_animated_filter_*`, `harness_a_filtered_*`, `harness_a_filter_with_no_child_*` | yes | yes | yes | yes | another filter patches, pivot in the box |
 //! | `RenderLeaderLayer` | `harness_leader_layer_*` | yes | yes | yes | yes | — |
@@ -213,6 +214,8 @@ mod layout_geometry;
 mod lazy_demand;
 #[path = "harness/live_paint.rs"]
 mod live_paint;
+#[path = "harness/mesh_gradient.rs"]
+mod mesh_gradient;
 #[path = "harness/one_child_boxes.rs"]
 mod one_child_boxes;
 #[path = "harness/overflow_bar.rs"]
@@ -388,6 +391,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderBackdropFilter",
     "RenderBlendGroup",
     "RenderMask",
+    "RenderMeshGradient",
     "RenderColorFiltered",
     "RenderImageFiltered",
     "RenderAnnotatedRegion",
@@ -18078,6 +18082,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     layout_geometry,
     lazy_demand,
     live_paint,
+    mesh_gradient,
     one_child_boxes,
     overflow_bar,
     paragraph_overflow,
@@ -23447,6 +23452,27 @@ fn family_filters() {
             (
                 "a_filtered_nodes_effects_read_allocates_nothing",
                 filters::harness_a_filtered_nodes_effects_read_allocates_nothing,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_mesh_gradient() {
+    run_family(
+        "mesh_gradient",
+        &[
+            (
+                "mesh_gradient_fills_its_box_behind_its_child",
+                mesh_gradient::harness_mesh_gradient_fills_its_box_behind_its_child,
+            ),
+            (
+                "mesh_gradient_is_cut_at_its_box",
+                mesh_gradient::harness_mesh_gradient_is_cut_at_its_box,
+            ),
+            (
+                "mesh_gradient_paints_again_for_another_mesh",
+                mesh_gradient::harness_mesh_gradient_paints_again_for_another_mesh,
             ),
         ],
     );

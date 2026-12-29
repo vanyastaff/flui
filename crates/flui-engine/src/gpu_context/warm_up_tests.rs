@@ -705,9 +705,11 @@ fn builds_of_every_scene(context: &mut GpuContext, slot: SlotId, program: &Fragm
         card_scene(),
         filtered_scene(),
         wide_mipmap_scene(),
+        mesh_gradient_scene(),
     ];
     scenes.extend(everyday_scenes());
     scenes.extend(covered_scenes());
+    scenes.extend(glass_scenes());
     scenes
         .iter()
         .map(|scene| builds_of(context, slot, scene))
@@ -803,6 +805,54 @@ fn wide_mipmap_scene() -> Scene {
     let paint = Paint::fill(Color::WHITE).with_filter_quality(FilterQuality::High);
     picture(|canvas| {
         canvas.draw_image(wide, Rect::from_xywh(4.0, 4.0, 2.0, 2.0), Some(&paint));
+    })
+}
+
+fn mesh_gradient_scene() -> Scene {
+    use flui_painting::styling::MeshGradient;
+
+    let corners = vec![Color::RED, Color::GREEN, Color::BLUE, Color::WHITE];
+    let mesh = MeshGradient::try_even(2, corners).expect("two rows of two colours");
+    picture(|canvas| {
+        canvas.draw_mesh_gradient(
+            &mesh,
+            Rect::from_xywh(4.0, 4.0, 24.0, 24.0),
+            &Paint::default(),
+        );
+    })
+}
+
+/// A pane of glass that bends a square, beneath what opens each pass a frame has.
+fn glass_scenes() -> [Scene; 4] {
+    use flui_layer::BackdropFilterLayer;
+    use flui_painting::paint::GlassLens;
+
+    let at = Rect::from_xywh(4.0, 4.0, 24.0, 24.0);
+    let mut path = Path::new();
+    path.move_to(Point::new(2.0, 2.0));
+    path.line_to(Point::new(14.0, 3.0));
+    path.line_to(Point::new(7.0, 14.0));
+    path.close();
+    let stroke = |color| Paint::stroke(color, 4.0).with_shared_edges(true);
+    let above: [&dyn Fn(&mut Canvas); 4] = [
+        &|canvas| canvas.draw_rect(at, &Paint::fill(Color::rgba(0, 0, 255, 128))),
+        &|canvas| canvas.draw_path(&path, &stroke(Color::BLUE)),
+        &|canvas| canvas.draw_path(&path, &stroke(Color::rgba(255, 0, 0, 128))),
+        &draw_covered_page,
+    ];
+    above.map(|above| {
+        let mut beneath = Canvas::new();
+        beneath.draw_rect(at, &Paint::fill(Color::RED));
+        let mut on_it = Canvas::new();
+        above(&mut on_it);
+        let blur = ImageFilter::blur(FilterLength::new(1.0));
+        let glass = BackdropFilterLayer::new(blur, BlendMode::SrcOver, at);
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(beneath.finish());
+        builder.push(glass.with_lens(Some(GlassLens::new(4.0))));
+        builder.add_picture(on_it.finish());
+        builder.pop();
+        builder.build()
     })
 }
 

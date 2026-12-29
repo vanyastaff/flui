@@ -10,6 +10,7 @@
 use std::num::NonZeroU8;
 use std::time::Duration;
 
+use flui_foundation::PressId;
 use flui_foundation::geometry::Point;
 use flui_platform::EventTime;
 use flui_platform::input::keyboard::{
@@ -410,6 +411,11 @@ impl MacInputState {
             )
             .into_iter()
             .collect()
+    }
+
+    /// Whether the press `press` is held.
+    pub(super) fn holds(&self, press: PressId) -> bool {
+        self.contacts.press_origin(press).is_some()
     }
 
     /// `surface` goes away: what is held or touched on it ends as cancelled, at the event being

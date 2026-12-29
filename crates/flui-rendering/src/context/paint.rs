@@ -54,7 +54,7 @@ use flui_foundation::{Arity, Optional, Single, Variable};
 use flui_layer::{
     ColorTrack, FollowerLayer, LayerFilter, LeaderLayer, MotionTrack, TransformTrack,
 };
-use flui_painting::paint::{BlendMode, Clip, Shader};
+use flui_painting::paint::{BlendMode, Clip, GlassLens, Shader};
 use flui_painting::{Canvas, DamageExtent, DisplayList, MeasuringCanvas, RecordingCanvas};
 
 use crate::delegates::InkMotion;
@@ -206,6 +206,8 @@ pub enum FragmentScope {
         bounds: Rect<f64>,
         /// The shared backdrop sampled instead of the live one, if grouped.
         group: Option<flui_layer::BackdropGroupKey>,
+        /// The pane of glass the filtered backdrop is seen through, if any.
+        lens: Option<GlassLens>,
     },
     /// Annotated region (`RenderAnnotatedRegion`) — attaches `value` to
     /// this node's box for readers of the composited scene.
@@ -969,6 +971,7 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         filter: impl Into<LayerFilter>,
         blend_mode: BlendMode,
         group: Option<flui_layer::BackdropGroupKey>,
+        lens: Option<GlassLens>,
         f: impl FnOnce(&mut Self),
     ) {
         let bounds = Rect::from_origin_size(Point::ZERO, self.size);
@@ -977,6 +980,7 @@ impl<'a, A: Arity> PaintContext<'a, A> {
             blend_mode,
             bounds,
             group,
+            lens,
         });
         f(self);
         self.rec.pop_scope();

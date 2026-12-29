@@ -530,6 +530,13 @@ shader_texts! {
         wgsl_source!("texture_instanced.wgsl"),
         wgsl_source!("texture_yuv.wgsl")
     ];
+    /// A pane of glass that bends the backdrop it shows (`record::lens`, ADR-0576).
+    TEXTURE_LENS = assembly![
+        CLIP_CARRIED,
+        CLIP_TABLE,
+        wgsl_source!("texture_instanced.wgsl"),
+        wgsl_source!("texture_lens.wgsl")
+    ];
     /// Letters on whole device pixels (`GlyphInstance`).
     GLYPH_INSTANCED = assembly![
         CLIP_CARRIED,
@@ -726,6 +733,15 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
         VERTEX_BLEND,
         COVERAGE_PREMULTIPLIED,
         wgsl_source!("mesh_gradient.wgsl"),
+        FRAGMENT_FOLDED,
+        FRAGMENT_ISOLATED,
+    ];
+    /// A gradient over a grid of coloured points (`pipelines::fragment_program`, ADR-0571).
+    GRADIENT_PATCHES = assembly![
+        CLIP_CARRIED,
+        gradient_lookup!(1, 0),
+        COVERAGE_PREMULTIPLIED,
+        wgsl_source!("gradient_patches.wgsl"),
         FRAGMENT_FOLDED,
         FRAGMENT_ISOLATED,
     ];

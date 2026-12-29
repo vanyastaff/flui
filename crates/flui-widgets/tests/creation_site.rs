@@ -11,7 +11,7 @@ use flui_objects::ClipSourceToken;
 use flui_painting::paint::{
     BlendMode, ColorFilter, FilterLength, Image as PixelImage, ImageFilter, Path, TextureId,
 };
-use flui_painting::styling::{BoxDecoration, Color};
+use flui_painting::styling::{BoxDecoration, Color, MeshGradient};
 use flui_painting::typography::{TextSpan, TextStyle};
 use flui_rendering::delegates::CenterLayoutDelegate;
 use flui_semantics::SemanticsConfiguration;
@@ -364,6 +364,8 @@ fn every_subtree_filter_constructor_records_its_caller() {
         return;
     }
     assert_caller(line!(), &ColorFiltered::new(ColorFilter::grayscale()));
+    let mesh = MeshGradient::try_even(2, [Color::WHITE; 4]).expect("a grid of 2 by 2");
+    assert_caller(line!(), &MeshGradientBox::new(mesh));
     let blur = ImageFilter::blur(FilterLength::new(1.0));
     assert_caller(line!(), &ImageFiltered::new(blur));
 }

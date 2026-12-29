@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use flui_foundation::geometry::Size;
+use flui_objects::TranslationFraction;
 use flui_painting::styling::Color;
 use flui_platform::{SystemPreferences, WindowExtent, WindowMode};
 use flui_rendering::testing::stale::RenderUnmarked;
@@ -13,7 +14,7 @@ use flui_testing::scenario::{TestError, TestWindow, Tester};
 use flui_view::WindowHandle;
 use flui_view::prelude::*;
 use flui_view::testing::stale::{UnheardRead, Unmarked};
-use flui_widgets::{ColoredBox, Column, IntrinsicWidth, SizedBox, Text};
+use flui_widgets::{AnimatedSlide, ColoredBox, Column, IntrinsicWidth, SizedBox, Text};
 
 /// The seams a capture of a mounted window holds, its semantics on, until the engine and the
 /// renderer have a record.
@@ -72,6 +73,23 @@ fn work_queued_before_a_recomputation_is_settled_first() {
             .with_text_scale(2.0)
             .expect("a finite text scale"),
     );
+    assert_eq!(t.recompute().held, HELD);
+}
+
+/// A child that slides to its place by a motion track has come to rest there when the frame is
+/// captured, though the tree asked for no frame while it slid.
+///
+/// Fails if a window counts as settled at the time its track settles, which falls between two
+/// ticks: the settled frame then shows the slide a tick short of its rest, and the reassembled
+/// one shows it there.
+#[test]
+fn a_slide_rests_before_its_recomputation() {
+    let slid = |by| {
+        let to = TranslationFraction::new(by, 0.0);
+        AnimatedSlide::new(to).child(SizedBox::new(40.0, 20.0))
+    };
+    let mut t = Tester::mount(Column::new((slid(0.0),)));
+    t.replace_root(Column::new((slid(1.0),)));
     assert_eq!(t.recompute().held, HELD);
 }
 
