@@ -1286,9 +1286,7 @@ A gradient over a grid of points is evaluated by the vertex stage
 - it fills a box: it is no `Shader`, so a text, a path or a `BoxDecoration` cannot be filled with one but through
   a mask;
 - `mesh_gradient_readback.rs` has run on lavapipe and, but for its dark page, over Direct3D 12 and Vulkan
-  on an RTX 3070 Ti and a UHD 770: Metal, a mobile Vulkan driver and WebGL2 in a browser are owed;
-- a page of one with no clip still spends 0.37 of its 1.56 ms on a UHD 770 on the test for a clip
-  (`clipAlpha`), which every fill by a shader makes at each pixel.
+  on an RTX 3070 Ti and a UHD 770: Metal, a mobile Vulkan driver and WebGL2 in a browser are owed.
 
 ### A pane of glass: what is left
 

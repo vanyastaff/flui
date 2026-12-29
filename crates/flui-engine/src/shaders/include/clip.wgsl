@@ -2,6 +2,10 @@
 // the mask bound to it. Every primitive that can be clipped reads this one
 // definition, so all of them agree on what a clip means.
 
+/// False in a pipeline whose draws nothing cuts but their scissor: the compiler folds the clip to 1. A
+/// fragment pays for the clip's registers even where it never reads them.
+override may_be_clipped: bool = true;
+
 /// The part of a pixel a straight line leaves on its inner side, and the
 /// length of the line within the pixel.
 struct LineCut {
@@ -132,12 +136,14 @@ fn isInMiddle(place: vec2<f32>) -> bool {
 /// into unrelated predicate") on Direct3D 12.
 fn clipAlpha(attachment_pos: vec2<f32>, world_pos: vec2<f32>, shape: ClipShape) -> f32 {
     var coverage = 1.0;
-    if readsClipMask() {
-        coverage = finalClipCoverage(attachment_pos);
-    } else if !isInMiddle(placeInShape(shape.axes, shape.middle, world_pos)) {
-        coverage = clipShapeCoverage(shape, world_pos);
+    if may_be_clipped {
+        if readsClipMask() {
+            coverage = finalClipCoverage(attachment_pos);
+        } else if !isInMiddle(placeInShape(shape.axes, shape.middle, world_pos)) {
+            coverage = clipShapeCoverage(shape, world_pos);
+        }
     }
-    if coverage <= 0.0 {
+    if may_be_clipped && coverage <= 0.0 {
         discard;
     }
     return coverage;

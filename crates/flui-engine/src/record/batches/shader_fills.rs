@@ -269,6 +269,7 @@ impl DrawBatcher {
             geometry,
             single_coverage,
             whole_pixels: false,
+            is_unclipped: false,
         };
         let chain = state.clip_chain_ref();
         let fill = fill.under(chain.form());
