@@ -5,8 +5,10 @@ use std::sync::Arc;
 
 use flui_foundation::{FrameStamp, panic::FirstPanic};
 use flui_layer::{DamageRegion, Scene, SceneBackground};
+use flui_platform::SurfaceTarget;
+use flui_platform::native_view::NativeViewsOfFrame;
 
-use super::{FontReset, SlotDevice, WindowSlot};
+use super::{Configured, FontReset, SlotDevice, WindowSlot};
 use crate::{
     blit::SurfaceBlitter,
     device::{
@@ -44,6 +46,24 @@ pub(crate) struct WindowDraw<'a, 'g> {
     /// Times its steps. The acquisition is timed with the present, as the step
     /// that waits on the surface.
     pub(crate) clock: &'a mut PhaseClock,
+}
+
+/// What a frame under way holds until it is presented, or ends without.
+#[derive(Default)]
+struct Underway {
+    /// The image it was given to draw into.
+    image: Option<SwapchainTexture>,
+    /// Whether the window was told of its native views and not yet whether they are seen.
+    owes_views: bool,
+}
+
+impl Underway {
+    /// Tells `target` whether the native views it was told of are seen, once.
+    fn settle_views(&mut self, target: &dyn SurfaceTarget, presented: bool) {
+        if std::mem::take(&mut self.owes_views) {
+            target.native_views_settled(presented);
+        }
+    }
 }
 
 impl WindowSlot {
@@ -106,19 +126,19 @@ impl WindowSlot {
         draw: &mut WindowDraw<'_, '_>,
         frame: Option<FrameStamp>,
     ) -> Result<PresentOutcome> {
-        let mut lent = None;
+        let mut underway = Underway::default();
         let mut caught = FirstPanic::new();
-        let drawn = caught.contain(|| self.draw_and_present(&mut lent, draw, frame));
-        drop(lent);
+        let drawn = caught.contain(|| self.draw_and_present(&mut underway, draw, frame));
+        let _settled = caught.contain(|| underway.settle_views(&*self.target, false));
+        drop(underway);
         caught.resume();
         drawn.expect("BUG: a contained call that did not return holds its panic")
     }
 
-    /// The frame of [`Self::present`]. `lent` holds the image it was given until the
-    /// frame presents it.
+    /// The frame of [`Self::present`].
     fn draw_and_present(
         &mut self,
-        lent: &mut Option<SwapchainTexture>,
+        underway: &mut Underway,
         draw: &mut WindowDraw<'_, '_>,
         frame: Option<FrameStamp>,
     ) -> Result<PresentOutcome> {
@@ -130,15 +150,22 @@ impl WindowSlot {
         // Only for a frame that presents: a swap chain made anew shows nothing
         // until then. The frame is planned again below, over the new chain.
         self.fit_chain(&draw.gpu);
-        let Some(after_present) = self.acquire(lent, draw)? else {
+        let clear = self.clear_of(draw.scene.background());
+        self.tell_of_native_views(underway, draw, clear, frame.is_some());
+        let Some(after_present) = self.acquire(&mut underway.image, draw)? else {
             return Ok(PresentOutcome::NotShown);
         };
-        self.draw_lent(lent, draw, frame)?;
+        self.draw_lent(&mut underway.image, draw, clear, frame)?;
+        let is_seen = !self.layers.as_ref().is_some_and(LayeredChains::is_waiting);
+        if is_seen {
+            underway.settle_views(&*self.target, true);
+        }
         if self.settle(after_present, &draw.gpu) {
             // The same frame's second pass: its counters add to the first one's,
             // and its steps go on the same clock, since the render call the
             // executor times holds both. The first pass alone is timed on the GPU.
             draw.timestamps = None;
+            underway.settle_views(&*self.target, false);
             return self.present(draw, frame);
         }
         if let (Some(layers), Some(held)) = (self.layers.as_mut(), self.lease.surface())
@@ -148,7 +175,54 @@ impl WindowSlot {
             self.leave_layers(&draw.gpu)?;
             return Ok(PresentOutcome::NotShown);
         }
+        underway.settle_views(&*self.target, true);
         Ok(PresentOutcome::Presented)
+    }
+
+    /// What a frame of `background` clears to on the surface as it is configured.
+    fn clear_of(&mut self, background: SceneBackground) -> ClearColor {
+        let alpha_mode = (self.configured.as_ref())
+            .map_or(wgpu::CompositeAlphaMode::Opaque, |configured| {
+                configured.chain.config.alpha_mode
+            });
+        frame_clear(
+            background,
+            alpha_mode,
+            &mut self.background_downgrade_warned,
+        )
+    }
+
+    /// Has the painter leave a hole for each native view the frame shows, and tells the window of
+    /// them before the frame's image is taken; nothing in a window that holds none. A scene lent
+    /// outside the window's frames, not `of_window`, has none of its views.
+    fn tell_of_native_views(
+        &self,
+        underway: &mut Underway,
+        draw: &mut WindowDraw<'_, '_>,
+        clear: ClearColor,
+        of_window: bool,
+    ) {
+        let Some(layer) = self.native_views else {
+            return;
+        };
+        let shows_alpha = !layer.is_covered
+            && (layer.always_shows_alpha
+                || (self.configured.as_ref()).is_some_and(Configured::shows_alpha));
+        underway.owes_views = true;
+        if !shows_alpha {
+            self.target
+                .native_views_of_frame(NativeViewsOfFrame::ON_AN_OPAQUE_SURFACE);
+            return;
+        }
+        if of_window {
+            draw.painter
+                .show_native_views_of(draw.scene, clear, |drawn| {
+                    layer.transforms.takes(&drawn.transform)
+                });
+        }
+        let placed = draw.painter.native_views().placed();
+        self.target
+            .native_views_of_frame(NativeViewsOfFrame::placed(placed));
     }
 
     /// Whether a frame renders into the retained image: where the surface cannot
@@ -158,7 +232,7 @@ impl WindowSlot {
             || self
                 .configured
                 .as_ref()
-                .is_some_and(super::Configured::needs_intermediate)
+                .is_some_and(Configured::needs_intermediate)
     }
 
     /// How the frame `draw` names is drawn over what the window shows; `None` while
@@ -232,6 +306,7 @@ impl WindowSlot {
         &mut self,
         lent: &mut Option<SwapchainTexture>,
         draw: &mut WindowDraw<'_, '_>,
+        clear: ClearColor,
         frame: Option<FrameStamp>,
     ) -> Result<()> {
         // Acquiring may have configured the surface again, which owes a full
@@ -248,11 +323,7 @@ impl WindowSlot {
         let view = output
             .texture()
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let clear = frame_clear(
-            draw.scene.background(),
-            configured.chain.config.alpha_mode,
-            &mut self.background_downgrade_warned,
-        );
+
         #[cfg(all(test, feature = "testing"))]
         self.doubles.presented_clears.push(clear);
         let domain = Arc::clone(draw.painter.domain());

@@ -210,6 +210,7 @@ pub(crate) fn replacement(op: DrawOp, reason: RefusalReason) -> Replacement {
         | DrawOp::ImageNineSlice { .. }
         | DrawOp::ImageFiltered { .. }
         | DrawOp::Texture { .. }
+        | DrawOp::NativeView { .. }
         | DrawOp::Shadow { .. }
         | DrawOp::BoxShadow { .. }
         | DrawOp::Arc { .. }
@@ -272,6 +273,7 @@ impl DrawOp {
             }
             DrawOp::ImageFiltered { dst, paint, .. } => rect_finite(dst) && optional_paint(paint),
             DrawOp::Texture { .. } => true,
+            DrawOp::NativeView { dst, .. } => rect_finite(dst),
             DrawOp::Shadow { elevation, .. } => elevation.is_finite(),
             DrawOp::BoxShadow { side, offset, .. } => {
                 offset_finite(offset)
@@ -348,6 +350,7 @@ impl DrawOp {
             | DrawOp::Paragraph { .. }
             | DrawOp::ParagraphShadow { .. }
             | DrawOp::Texture { .. }
+            | DrawOp::NativeView { .. }
             | DrawOp::Shadow { .. }
             | DrawOp::BoxShadow { .. }
             | DrawOp::Points { .. }

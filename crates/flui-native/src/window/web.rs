@@ -44,13 +44,14 @@ use flui_platform::{
 };
 
 use crate::owner::web::event::holds_pointer_lock;
-use crate::owner::web::listener::CanvasListener;
+use crate::owner::web::listener::{CanvasListener, HeardOnCanvas};
 use crate::owner::web::{
     Accepting, CanvasEditor, CanvasFocus, CanvasRef, CanvasRegistration, CanvasTimer, HostDisplays,
     HostSlots, PointerCustody,
 };
 
 pub(crate) mod history;
+mod native_views;
 mod page_screen;
 mod root;
 mod screen;
@@ -94,6 +95,7 @@ pub struct WebWindow {
     screen_on: ScreenOn<screen::LitScreen>,
     /// Whether the page is wanted fullscreen, and the orientation it holds.
     page_screen: Rc<page_screen::PageScreen>,
+    native_views: Rc<native_views::PageViews>,
 }
 
 /// What the layout, focus and visibility observers need to republish the
@@ -609,9 +611,18 @@ impl WebWindow {
         let initial = sample_state(&canvas, &slots, &state, displays.current_display(), false);
         let delivery = Rc::new(delivery);
         let system_navigation = history::WebSystemNavigation::new(&delivery);
+        let registration = Registration::new(&canvas, claim);
+        let native_views = native_views::PageViews::new(
+            &canvas,
+            registration.editor_slot(),
+            &state,
+            &delivery,
+            registration.accepting(),
+            &registration.heard,
+        );
         Ok(Self {
             id,
-            registration: RefCell::new(Some(Registration::new(&canvas, claim))),
+            registration: RefCell::new(Some(registration)),
             retire_frame_slot: RefCell::new(None),
             drag: RefCell::new(None),
             facets: RefCell::new(None),
@@ -627,6 +638,7 @@ impl WebWindow {
             system_navigation,
             screen_on: ScreenOn::default(),
             page_screen: Rc::default(),
+            native_views,
         })
     }
 
@@ -697,9 +709,11 @@ impl WebWindow {
             canvas: self.canvas.clone(),
             slots: self.slots.clone(),
             accepting: registration.accepting(),
+            heard: Rc::clone(&registration.heard),
             keys,
             editor: Rc::clone(&focus) as Rc<dyn CanvasEditor>,
             field: Rc::default(),
+            views: self.native_views.scope(),
         };
         let facets = positions.for_window(&canvas);
         let visibility = Rc::new(self.visibility_sync(Rc::clone(&registration.accepting)));
@@ -707,7 +721,13 @@ impl WebWindow {
         registration.listen(
             visibility.document.as_ref(),
             "visibilitychange",
-            Rc::new(move |_: web_sys::Event| observer.sync()),
+            Rc::new({
+                let views = Rc::clone(&self.native_views);
+                move |_: web_sys::Event| {
+                    observer.sync();
+                    views.visibility_changed();
+                }
+            }),
         )?;
         self.register_layout_events(&mut registration)?;
         self.register_appearance_events(&mut registration)?;
@@ -737,15 +757,27 @@ impl WebWindow {
     ) -> Result<Rc<FocusSync>, OpenWindowError> {
         let focus = Rc::new(self.focus_sync(registration.editor_slot()));
         let browser = web_sys::window().expect("BUG: construction verified browser");
+        let settled = registration.timer({
+            let (focus, views) = (Rc::clone(&focus), Rc::clone(&self.native_views));
+            move || {
+                focus.sync();
+                views.keyboard_moved();
+            }
+        });
         for target in [self.canvas.as_ref(), browser.as_ref()] {
             for kind in ["focus", "blur"] {
-                let focus = Rc::clone(&focus);
+                let (focus, settled) = (Rc::clone(&focus), Rc::clone(&settled));
+                let views = Rc::clone(&self.native_views);
                 let canvas = self.canvas.clone();
                 registration.listen(
                     target,
                     kind,
                     Rc::new(move |event: web_sys::Event| {
-                        if !is_focus_handoff(&canvas, &event) {
+                        if views.are_in_the_page() {
+                            // A press in an `iframe` takes the focus from the canvas first and
+                            // names the `iframe` later, by no event of this page.
+                            settled.arm(std::time::Duration::ZERO);
+                        } else if !is_focus_handoff(&canvas, &event) {
                             focus.sync();
                         }
                     }),
@@ -775,8 +807,12 @@ impl WebWindow {
         registration: &mut Registration,
     ) -> Result<(), OpenWindowError> {
         let sync = Rc::new(self.layout_sync());
-        let observer_sync = Rc::clone(&sync);
-        registration.observe(move |report| observer_sync.observe(report))?;
+        let (observer_sync, views) = (Rc::clone(&sync), Rc::clone(&self.native_views));
+        registration.observe(move |report| {
+            observer_sync.observe(report);
+            // A press may come before the frame of the new size.
+            views.stand_with_the_canvas();
+        })?;
         let ratio_sync = Rc::clone(&sync);
         // Owned by the `resize` listener, so the registration's teardown removes
         // the query with it.
@@ -786,7 +822,7 @@ impl WebWindow {
         );
         let browser =
             web_sys::window().expect("BUG: window construction verified browser environment");
-        let slots = self.slots.clone();
+        let (slots, views) = (self.slots.clone(), Rc::clone(&self.native_views));
         registration.listen(
             browser.as_ref(),
             "resize",
@@ -797,6 +833,7 @@ impl WebWindow {
                 // A rotation resizes the viewport and moves the safe area.
                 slots.forget_unsafe_edges();
                 sync.sync();
+                views.stand_with_the_canvas();
             }),
         )?;
         self.register_orientation_events(registration)
@@ -916,12 +953,18 @@ impl WebWindow {
         for kind in ["fullscreenchange", "fullscreenerror"] {
             let publisher = self.publisher();
             let (canvas, screen) = (self.canvas.clone(), Rc::clone(&self.page_screen));
+            let (views, redraw) = (Rc::clone(&self.native_views), self.redraw.get().cloned());
             registration.listen(
                 document.as_ref(),
                 kind,
                 Rc::new(move |_: web_sys::Event| {
                     if is_fullscreen(&canvas) {
                         screen.ask_again(publisher.turns_no_screen());
+                    }
+                    if views.covering_changed()
+                        && let Some(redraw) = &redraw
+                    {
+                        flui_platform::RedrawRequester::request_redraw(&**redraw);
                     }
                     publisher.publish();
                 }),
@@ -1078,6 +1121,11 @@ impl WebWindow {
         }
     }
 
+    /// What fills the screen when the window does.
+    fn filling(&self) -> web_sys::Element {
+        (self.root.borrow().as_ref()).map_or_else(|| self.canvas.clone().into(), PageRoot::filling)
+    }
+
     fn retire(&self, notify_close: bool) {
         let registration = self.registration.borrow_mut().take();
         let Some(registration) = registration else {
@@ -1105,8 +1153,9 @@ impl WebWindow {
         }
         failure.contain(|| self.system_navigation.retire());
         failure.contain(|| self.screen_on.let_go());
-        failure.contain(|| self.page_screen.retire(&self.canvas));
+        failure.contain(|| self.page_screen.retire(&self.filling()));
         failure.contain(|| drop(registration));
+        self.native_views.close(&mut failure);
         // Every listener is gone and the text input and accessibility took
         // their elements out: the root goes, or the page canvas's hosts.
         let root = self.root.borrow_mut().take();
@@ -1395,6 +1444,7 @@ const fn window_capabilities() -> WindowCapabilities {
     let mut capabilities = WindowCapabilities::NONE.into_parts();
     capabilities.sets_title = flui_platform::WindowCapability::Native;
     capabilities.enters_fullscreen = flui_platform::WindowCapability::Native;
+    capabilities.native_views = flui_platform::WindowCapability::Native;
     // The page keeps its tab: the canvas is retired and its embedder told.
     capabilities.closes = flui_platform::WindowCapability::Emulated;
     // A browser names when an animation frame starts (the
@@ -1504,6 +1554,18 @@ impl host::Window<WebLoop> for WebWindow {
         window
             .delivery
             .resume_through_signal(&owner.signal, &owner.turn);
+        let views = Rc::downgrade(&window.native_views);
+        window
+            .native_views
+            .follow_through(crate::owner::signal::OwnerSignal::owner_wake(
+                &owner.signal,
+                &owner.turn,
+                move || {
+                    if let Some(views) = views.upgrade() {
+                        views.follow();
+                    }
+                },
+            ));
 
         // The RAF loop and the owner's wake reach the window's delivery
         // through the loop's owner-local slot.
@@ -1612,6 +1674,7 @@ impl PlatformWindow for WebWindow {
         Arc::new(WebSurface {
             canvas: self.canvas.clone(),
             retirement: self.delivery.retirement(),
+            native_views: Rc::downgrade(&self.native_views),
         })
     }
 
@@ -1641,7 +1704,7 @@ impl PlatformWindow for WebWindow {
             }
             WindowCommand::SetMode(WindowMode::Fullscreen) => {
                 self.page_screen
-                    .enter_fullscreen(&self.canvas)
+                    .enter_fullscreen(&self.filling())
                     .map_err(|error| ApplyError::failed(format!("{error:?}")))?;
             }
             WindowCommand::SetMode(WindowMode::Normal) => {
@@ -1682,6 +1745,11 @@ impl PlatformWindow for WebWindow {
             WindowCommand::SetLevel(WindowLevel::Normal)
             | WindowCommand::RequestAttention(None)
             | WindowCommand::ExcludeFromCapture(false) => {}
+            // Answered at the owner's next turn, through the window's handler.
+            WindowCommand::NativeView(command) => {
+                self.native_views.ask(command);
+                return Ok(());
+            }
             WindowCommand::KeepScreenOn(on) => {
                 self.screen_on
                     .keep(on, || Ok::<_, ApplyError>(screen::LitScreen::ask()))?;
@@ -1703,15 +1771,16 @@ impl PlatformWindow for WebWindow {
         Err(Unsupported::new(UnsupportedReason::NotOnThisPlatform))
     }
 
-    /// The input regions keep the system's edge gestures out of a region
-    /// (`InputRegionKind::SystemGestureExclusion`); a page cannot keep the
-    /// browser's or the system's edge swipes out of part of its canvas. CSS
-    /// `pointer-events` decides which element takes input, which is not that.
+    /// The parts of the window whose presses are a native view's. A page cannot keep the
+    /// browser's or the system's edge swipes out of part of its canvas, so a
+    /// [`SystemGestureExclusion`](flui_platform::input::regions::InputRegionKind) region
+    /// changes nothing.
     fn set_input_regions(
         &self,
-        _regions: &[flui_platform::input::regions::InputRegion],
+        regions: &[flui_platform::input::regions::InputRegion],
     ) -> Result<(), Unsupported> {
-        Err(Unsupported::new(UnsupportedReason::NotOnThisPlatform))
+        self.native_views.cut_for(regions);
+        Ok(())
     }
 
     fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
@@ -1767,6 +1836,7 @@ impl PlatformWindow for WebWindow {
                 }
             }
         };
+        self.native_views.show_cursor(&value);
         self.canvas
             .style()
             .set_property("cursor", &value)
@@ -1813,13 +1883,14 @@ fn release_pointer_lock(canvas: &web_sys::HtmlCanvasElement) {
 struct WebSurface {
     canvas: web_sys::HtmlCanvasElement,
     retirement: crate::owner::window_delivery::Retirement,
+    native_views: std::rc::Weak<native_views::PageViews>,
 }
 
-// SAFETY: the target holds a JavaScript object, which belongs to the thread
-// of the page that made it. This crate builds the web host for
-// `wasm32-unknown-unknown` without the `atomics` target feature, where the
-// page's one thread is the only thread: the target is made, read and dropped
-// there, so no other thread can reach the object.
+// SAFETY: the target holds a JavaScript object and a count of the window's
+// views, which belong to the thread of the page that made them. This crate
+// builds the web host for `wasm32-unknown-unknown` without the `atomics` target
+// feature, where the page's one thread is the only thread: the target is made,
+// read and dropped there, so no other thread can reach either.
 #[cfg(not(target_feature = "atomics"))]
 unsafe impl Send for WebSurface {}
 // SAFETY: see `Send` above: with one thread, a shared reference is never
@@ -1879,6 +1950,24 @@ impl flui_platform::SurfaceTarget for WebSurface {
     ) {
     }
 
+    fn native_view_layer(&self) -> Option<flui_platform::native_view::NativeViewLayer> {
+        self.native_views.upgrade()?.layer()
+    }
+
+    fn native_views_of_frame(&self, frame: flui_platform::native_view::NativeViewsOfFrame<'_>) {
+        if let Some(views) = self.native_views.upgrade() {
+            views.of_frame(frame);
+        }
+    }
+
+    /// The browser shows what a script did to the page and what it drew on a canvas in one
+    /// step, so views moved here move with the frame.
+    fn native_views_settled(&self, presented: bool) {
+        if let Some(views) = self.native_views.upgrade() {
+            views.settled(presented);
+        }
+    }
+
     /// Does nothing. The surface names the page's canvas element, which the
     /// page owns and a close leaves in the document, and this target, leaked,
     /// holds the element; no native window is destroyed to keep. On the
@@ -1902,19 +1991,29 @@ export function effectiveCanvasFocus(canvas) {
     if (!canvas.ownerDocument?.hasFocus()) return false;
     return isOwnedFocus(canvas, canvas.getRootNode().activeElement);
 }
-// The canvas, the text editor its owner registered beside it, or an element
-// of its semantics host.
+// The canvas, the text editor its owner registered beside it, an element of its
+// semantics host, or one of its native views.
 export function isOwnedFocus(canvas, node) {
     if (node === canvas) return true;
     const owner = canvas[ownerKey];
     if (!node || !owner) return false;
-    return node === owner.editor || !!owner.semantics?.contains(node);
+    return node === owner.editor || node === owner.pane
+        || !!owner.semantics?.contains(node) || !!owner.views?.contains(node);
+}
+export function holdsFocus(canvas, element) {
+    return element.contains(canvas.getRootNode().activeElement);
 }
 export function setCanvasEditor(canvas, token, editor) {
     if (canvas[ownerKey] === token) token.editor = editor;
 }
 export function setCanvasSemantics(canvas, token, host) {
     if (canvas[ownerKey] === token) token.semantics = host;
+}
+// The elements the window's native views brought around the canvas: what holds
+// them, and the pane that takes the pointer in the canvas's place.
+export function setCanvasStage(token, views, pane) {
+    token.views = views;
+    token.pane = pane;
 }
 // Observe the device-pixel content box where the browser has it (Chrome,
 // Firefox); Safari rejects the box, and its content box is observed instead.
@@ -1968,9 +2067,10 @@ export function releasePointerCapture(canvas, token, id) {
         return current && current !== token && current.pointerAdmissions.has(id);
     };
     if (belongsToNewOwner()) return;
-    const captured = canvas.hasPointerCapture(id);
+    const holder = token.pane?.hasPointerCapture(id) ? token.pane : canvas;
+    const captured = holder.hasPointerCapture(id);
     // The host query itself can synchronously close/reopen the registration.
-    if (captured && !belongsToNewOwner()) canvas.releasePointerCapture(id);
+    if (captured && !belongsToNewOwner()) holder.releasePointerCapture(id);
 }
 ")]
 extern "C" {
@@ -1982,10 +2082,14 @@ extern "C" {
     pub(crate) fn effective_focus(canvas: &web_sys::HtmlCanvasElement) -> bool;
     #[wasm_bindgen(js_name = isOwnedFocus)]
     pub(crate) fn is_owned_focus(canvas: &web_sys::HtmlCanvasElement, node: &JsValue) -> bool;
+    #[wasm_bindgen(js_name = holdsFocus)]
+    fn holds_focus(canvas: &web_sys::HtmlCanvasElement, element: &web_sys::Element) -> bool;
     #[wasm_bindgen(js_name = setCanvasEditor)]
     fn set_canvas_editor(canvas: &web_sys::HtmlCanvasElement, token: &JsValue, editor: &JsValue);
     #[wasm_bindgen(js_name = setCanvasSemantics)]
     fn set_canvas_semantics(canvas: &web_sys::HtmlCanvasElement, token: &JsValue, host: &JsValue);
+    #[wasm_bindgen(js_name = setCanvasStage)]
+    fn set_canvas_stage(token: &JsValue, views: &JsValue, pane: &JsValue);
     #[wasm_bindgen(catch, js_name = observeCanvas)]
     fn observe_canvas(
         observer: &web_sys::ResizeObserver,
@@ -2161,6 +2265,8 @@ pub(crate) struct Registration {
     pub(crate) accepting: Rc<Cell<bool>>,
     canvas: web_sys::HtmlCanvasElement,
     listeners: Vec<CanvasListener>,
+    /// Those of them on the canvas that a pointer brings.
+    heard: Rc<HeardOnCanvas>,
     observers: Vec<ResizeSubscription>,
     timers: Vec<Rc<DeadlineTimer>>,
     /// What the features registered to run as the registration retires.
@@ -2179,13 +2285,12 @@ impl CanvasRegistration for Registration {
     ) -> Result<(), OpenWindowError> {
         // A refused add drops its token at once, which attempts removal; the
         // installed prefix is removed when the registration rolls back.
-        let listener = CanvasListener::install_body(
-            target,
-            kind,
-            &Accepting::reading(&self.accepting),
-            false,
-            body,
-        )?;
+        let accepting = Accepting::reading(&self.accepting);
+        let listener = if *target == *AsRef::<web_sys::EventTarget>::as_ref(&self.canvas) {
+            (self.heard).install(&self.canvas, kind, &accepting, body)?
+        } else {
+            CanvasListener::install_body(target, kind, &accepting, false, body)?
+        };
         self.listeners.push(listener);
         Ok(())
     }
@@ -2246,6 +2351,7 @@ impl Registration {
             accepting: Rc::new(Cell::new(true)),
             canvas: canvas.clone(),
             listeners: Vec::new(),
+            heard: Rc::default(),
             observers: Vec::new(),
             timers: Vec::new(),
             retiring: Vec::new(),
@@ -2386,6 +2492,15 @@ impl EditorSlot {
     pub(crate) fn set_semantics(&self, host: Option<&web_sys::HtmlElement>) {
         let host = host.map_or(JsValue::NULL, |host| JsValue::from(host.clone()));
         set_canvas_semantics(&self.canvas, &self.token, &host);
+    }
+
+    /// `stage`, what holds the window's native views and the pane that takes the pointer for the
+    /// canvas, is part of the canvas's focus area; `None` when there are none.
+    fn set_stage(&self, stage: Option<(&web_sys::HtmlElement, &web_sys::HtmlElement)>) {
+        let (views, pane) = stage.map_or((JsValue::NULL, JsValue::NULL), |(views, pane)| {
+            (JsValue::from(views.clone()), JsValue::from(pane.clone()))
+        });
+        set_canvas_stage(&self.token, &views, &pane);
     }
 }
 

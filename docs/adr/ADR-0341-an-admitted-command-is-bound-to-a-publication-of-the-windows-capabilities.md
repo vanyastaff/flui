@@ -9,6 +9,8 @@
   revision moved)
 - **Superseded-by:** [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
   for the `xtask globals` gate only (Confirmation): the rule stands and its reader confirms it.
+- **Revised:** 2026-12-29 (`Superseded` no longer holds the command: one may hold the source of a native view, which
+  stays on its thread, and an error crosses threads; whoever retries keeps a copy)
 - **Related:** [ADR-0313](ADR-0313-a-generational-slot-never-mints-an-id-twice.md) (identities are minted, never built
   from a number), [ADR-0097](ADR-0097-no-process-global-state-gate.md) (the publication counter is a granted
   process global)
@@ -100,7 +102,7 @@ impl WindowCommand {
     pub fn admit(self, capabilities: &WindowCapabilities) -> Result<AdmittedCommand, AdmissionError>;
 }
 impl AdmittedCommand {
-    // Ok only under the very publication it carries; otherwise Superseded { command }.
+    // Ok only under the very publication it carries; otherwise Superseded.
     pub fn against(self, capabilities: &WindowCapabilities) -> Result<WindowCommand, ApplyError>;
 }
 

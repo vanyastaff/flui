@@ -189,6 +189,11 @@ pub(in crate::app) enum RuntimeEvent {
     SystemLocation(String),
     /// A live predictive-back gesture update (ADR-0547).
     BackGesture(flui_platform::BackGestureEvent),
+    /// What became of a native view of the window.
+    NativeView(
+        flui_foundation::NativeViewId,
+        flui_platform::native_view::NativeViewEvent,
+    ),
     /// What the window system made of a popup of the window.
     Popup(flui_foundation::PopupId, flui_platform::popup::PopupEvent),
     /// What the user did in the system's menu bar with the window's menus.
@@ -341,6 +346,9 @@ impl RuntimeEvent {
             }
             Self::BackGesture(event) => {
                 return target.back_gesture(event, host.effects());
+            }
+            Self::NativeView(id, event) => {
+                return target.native_view(id, event, host.effects());
             }
             Self::Popup(id, event) => {
                 return target.popup(id, event, host.effects());

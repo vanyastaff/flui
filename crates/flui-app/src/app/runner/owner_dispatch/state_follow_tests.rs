@@ -30,6 +30,7 @@ fn named(event: &RuntimeEvent) -> String {
         RuntimeEvent::SystemLocation(loc) => format!("system location {loc}"),
         RuntimeEvent::BackGesture(_) => "back gesture".to_owned(),
         RuntimeEvent::Popup(..) => "popup".to_owned(),
+        RuntimeEvent::NativeView(..) => "native view".to_owned(),
         RuntimeEvent::MenuBar(_) => "menu bar".to_owned(),
         RuntimeEvent::SurfaceRestored => "surface restored".to_owned(),
     }

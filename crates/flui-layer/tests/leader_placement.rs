@@ -504,7 +504,7 @@ pub(crate) fn a_clip_projected_onto_a_line_covers_nothing() {
 /// Red-check: keep the clip above the popup.
 /// ```diff
 /// src/scene/geometry/followers.rs
-/// -                Link::Clip(_) if page.is_some_and(|page| index < page) => {}
+/// -                Link::Clip(..) if page.is_some_and(|page| index < page) => {}
 /// @@
 /// -                    clip = Some(clip_on_surface(&ctm, rect)?);
 /// +                    let on_page = clip_on_surface(&ctm, rect)?;
