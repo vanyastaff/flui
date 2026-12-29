@@ -155,9 +155,17 @@ impl AppLinks {
     /// Whether `link` reaches the application whoever opens it: of a scheme it
     /// declares or, on the Web, of its page's origin. A link of a web domain it
     /// declares does not, since a desktop opens that in the browser.
+    ///
+    /// The scheme and the host of a link that does are left in lower case:
+    /// they mean the same in any (RFC 3986, section 6.2.2.1), but Android
+    /// finds no application for `Notes:` where the manifest says `notes`.
     #[must_use]
-    pub fn admits(&self, link: &str) -> bool {
-        self.0.admits(link)
+    pub fn admit(&self, link: &mut str) -> bool {
+        let admits = self.0.admits(link);
+        if admits {
+            lower_scheme_and_host(link);
+        }
+        admits
     }
 
     /// Open `link` at a coming owner turn, in the window of the application a
@@ -168,6 +176,21 @@ impl AppLinks {
     /// Why it is not opened; the link is dropped.
     pub fn open(&self, link: impl Into<String>) -> Result<(), AppLinkRefused> {
         self.0.open(link.into())
+    }
+}
+
+fn lower_scheme_and_host(link: &mut str) {
+    let Some(colon) = link.find(':') else {
+        return;
+    };
+    let (scheme, rest) = link.split_at_mut(colon);
+    scheme.make_ascii_lowercase();
+    if rest.starts_with("://") {
+        let end = rest[3..]
+            .find(['/', '?', '#'])
+            .map_or(rest.len(), |at| at + 3);
+        let host = rest[..end].rfind('@').map_or(3, |at| at + 1);
+        rest[host..end].make_ascii_lowercase();
     }
 }
 

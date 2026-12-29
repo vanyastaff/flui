@@ -1,7 +1,6 @@
 // The Mitchell cubic of `cubic.wgsl` read by a sampler, three fetches along an axis for its
-// four taps. Shared by the image draws
-// (`texture_sampled.wgsl`) and the image shader
-// (`image_shader.wgsl`), whose assemblies in `shaders.rs` prepend this file.
+// four taps. Shared by the image draws (`texture_sampled.wgsl`) and the read of a tiled image
+// (`include/tiled_read.wgsl`), before which the assemblies in `shaders.rs` put this file.
 
 /// Where three fetches along an axis read the four taps of a cubic, in texels of the
 /// level: `cell` is the index of the texel whose centre is at or before the sample. The two

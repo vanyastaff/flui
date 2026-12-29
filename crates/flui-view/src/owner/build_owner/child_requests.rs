@@ -270,7 +270,7 @@ impl BuildOwner {
             unmount_hooks: self.unmount_hooks.clone(),
             frame_wake: super::super::element_owner::FrameWake::AfterPass(&mut wake_guard.owed),
             external_inbox: &self.external_inbox,
-            external_request_frame: self.on_build_scheduled.as_ref(),
+            external_scheduler: &self.scheduler,
             build_view: None,
             child_manager_registry: &self.child_manager_registry,
             layout_builder_registry: &self.layout_builder_registry,

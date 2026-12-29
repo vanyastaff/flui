@@ -44,6 +44,8 @@ pub(crate) mod notifications;
 pub(crate) mod os;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(crate) mod queue;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub(crate) mod quick_actions;
 #[cfg_attr(
     not(any(test, target_os = "macos", target_os = "ios")),
     expect(

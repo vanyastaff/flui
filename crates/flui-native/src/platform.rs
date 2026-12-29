@@ -505,6 +505,10 @@ pub trait Platform: sealed::Sealed + 'static {
     /// Bring windows to the front with the right a service of the desktop gave
     /// ([`OwnerPlatform::keep_way_back`](crate::OwnerPlatform::keep_way_back)).
     fn keep_way_back(&self, way_back: flui_platform::capability::WayBack);
+
+    /// Show `menu` on the application's Dock tile
+    /// ([`OwnerPlatform::keep_dock_menu`](crate::OwnerPlatform::keep_dock_menu)).
+    fn keep_dock_menu(&self, menu: flui_platform::capability::DockMenu);
 }
 
 // A platform stays on the thread that made it: another thread reaches it through its
@@ -737,5 +741,9 @@ impl<H: Host> Platform for HostPlatform<H> {
 
     fn keep_way_back(&self, way_back: flui_platform::capability::WayBack) {
         self.owner.keep_way_back(way_back);
+    }
+
+    fn keep_dock_menu(&self, menu: flui_platform::capability::DockMenu) {
+        self.owner.keep_dock_menu(menu);
     }
 }
