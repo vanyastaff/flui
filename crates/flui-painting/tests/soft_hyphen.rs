@@ -1,0 +1,181 @@
+//! A line broken at a soft hyphen (U+00AD) ends with a hyphen, which its box has room for.
+//!
+//! What such a line shows is compared with the same text that has the hyphen and a hard break
+//! written in it.
+
+use flui_foundation::TextDirection;
+use flui_painting::styling::Color;
+use flui_painting::typography::{TextAlign, TextOverflow, TextSpan, TextStyle};
+use flui_painting::{TextContext, TextPainter};
+
+use super::text_rewrap::{fonts, painted, painter};
+
+/// The glyphs `painter` paints that ink, line after line: each baseline, id and place.
+fn inked(painter: &TextPainter) -> Vec<(f32, u16, f32)> {
+    let blank = {
+        let mut ctx = TextContext::new(&fonts());
+        let mut space = super::text_rewrap::painter(TextSpan::new(" "));
+        space.layout(&mut ctx, 0.0, 100.0).expect("lays out");
+        let space = painted(&space);
+        space
+            .runs()
+            .flat_map(|run| run.glyphs().to_vec())
+            .next()
+            .expect("a glyph")
+            .id
+    };
+    painted(painter)
+        .runs()
+        .flat_map(|run| {
+            let baseline = run.baseline();
+            run.glyphs()
+                .iter()
+                .filter(|glyph| glyph.id != blank)
+                .map(|glyph| (baseline, glyph.id, glyph.x))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+fn width_of(text: &str, ctx: &mut TextContext) -> f64 {
+    let mut painter = painter(TextSpan::new(text));
+    painter.layout(ctx, 0.0, f64::INFINITY).expect("lays out");
+    painter.width()
+}
+
+#[test]
+fn a_line_broken_at_a_soft_hyphen_ends_with_a_hyphen() {
+    let mut ctx = TextContext::new(&fonts());
+    let first = width_of("inter\u{2010}", &mut ctx);
+    let width = first.max(width_of("national", &mut ctx)) + 1.0;
+    for align in [TextAlign::Start, TextAlign::Center, TextAlign::End] {
+        let mut soft = painter(TextSpan::new("inter\u{ad}national")).with_text_align(align);
+        let mut written = painter(TextSpan::new("inter\u{2010}\nnational")).with_text_align(align);
+        soft.layout(&mut ctx, width, width).expect("lays out");
+        written.layout(&mut ctx, width, width).expect("lays out");
+        assert_eq!(inked(&soft), inked(&written), "{align:?}");
+        let widths = |painter: &TextPainter| {
+            let lines = painter.line_metrics();
+            lines.iter().map(|line| line.width).collect::<Vec<_>>()
+        };
+        assert_eq!(widths(&soft), widths(&written), "{align:?}");
+    }
+    let mut whole = painter(TextSpan::new("inter\u{ad}national"));
+    whole.layout(&mut ctx, 0.0, 500.0).expect("lays out");
+    assert_eq!(inked(&whole).len(), "international".len());
+}
+
+#[test]
+fn a_break_whose_hyphen_does_not_fit_is_not_taken() {
+    let mut ctx = TextContext::new(&fonts());
+    let text = "an inter\u{ad}national";
+    let with_hyphen = width_of("an inter\u{2010}", &mut ctx);
+    let lines_at = |width: f64, ctx: &mut TextContext| {
+        let mut painter = painter(TextSpan::new(text));
+        painter.layout(ctx, 0.0, width).expect("lays out");
+        assert!(
+            painter.width() <= width,
+            "nothing leaves a box {width} wide"
+        );
+        let top = painted(&painter).runs().next().expect("a run").baseline();
+        let glyphs = inked(&painter);
+        glyphs
+            .iter()
+            .filter(|(baseline, ..)| *baseline == top)
+            .count()
+    };
+    assert_eq!(lines_at(with_hyphen, &mut ctx), "aninter-".len());
+    assert_eq!(lines_at(with_hyphen - 0.5, &mut ctx), "an".len());
+}
+
+#[test]
+fn the_narrowest_width_has_room_for_the_hyphen() {
+    let mut ctx = TextContext::new(&fonts());
+    let mut soft = painter(TextSpan::new("international\u{ad}ly"));
+    soft.layout(&mut ctx, 0.0, 500.0).expect("lays out");
+    let narrowest = soft.min_intrinsic_width(&mut ctx).expect("measures");
+    assert_eq!(
+        narrowest,
+        width_of("international\u{2010}", &mut ctx).min(width_of("internationally", &mut ctx))
+    );
+    let mut long = painter(TextSpan::new("inter\u{ad}national\u{ad}isation"));
+    long.layout(&mut ctx, 0.0, 500.0).expect("lays out");
+    let narrowest = long.min_intrinsic_width(&mut ctx).expect("measures");
+    assert_eq!(narrowest, width_of("national\u{2010}", &mut ctx));
+    long.layout(&mut ctx, 0.0, narrowest).expect("lays out");
+    assert_eq!(long.line_metrics().len(), 3, "no part is cut");
+}
+
+#[test]
+fn a_hyphen_is_set_and_filled_as_the_text_it_ends() {
+    let mut ctx = TextContext::new(&fonts());
+    let styled = |text: &str| {
+        let red = TextStyle::new().with_font_size(30.0).with_color(Color::RED);
+        TextSpan::new("an ").with_child(TextSpan::new(text).with_style(red))
+    };
+    let mut written = painter(styled("inter\u{2010}\nnational"));
+    written.layout(&mut ctx, 0.0, 500.0).expect("lays out");
+    let mut soft = painter(styled("inter\u{ad}national"));
+    let width = written.width() + 1.0;
+    soft.layout(&mut ctx, 0.0, width).expect("lays out");
+    assert_eq!(inked(&soft), inked(&written));
+    let last_of_line = |painter: &TextPainter| {
+        let paragraph = painted(painter);
+        let top = paragraph.runs().next().expect("a run").baseline();
+        let run = paragraph
+            .runs()
+            .filter(|run| run.baseline() == top)
+            .last()
+            .expect("a run");
+        (run.font_size(), format!("{:?}", run.fill()))
+    };
+    assert_eq!(last_of_line(&soft), last_of_line(&written));
+}
+
+#[test]
+fn a_right_to_left_line_has_its_hyphen_at_its_left() {
+    let mut ctx = TextContext::new(&fonts());
+    // Letters that do not join the next one: no form changes at the break.
+    let word = "\u{62f}\u{627}\u{631}\u{62f}";
+    let text = format!("{word}\u{ad}{word}");
+    let width = width_of(word, &mut ctx) * 1.7;
+    let mut soft = painter(TextSpan::new(text)).with_text_direction(TextDirection::Rtl);
+    soft.layout(&mut ctx, width, width).expect("lays out");
+    let lines = soft.line_metrics();
+    assert_eq!(lines.len(), 2);
+    assert!(lines[0].width > lines[1].width, "the first has a hyphen");
+    let glyphs = inked(&soft);
+    let of_line = |line: usize| {
+        let mut baselines = glyphs
+            .iter()
+            .map(|(baseline, ..)| *baseline)
+            .collect::<Vec<_>>();
+        baselines.dedup();
+        let of_line = glyphs
+            .iter()
+            .filter(|(baseline, ..)| *baseline == baselines[line]);
+        of_line.map(|(_, id, x)| (*id, *x)).collect::<Vec<_>>()
+    };
+    let (first, second) = (of_line(0), of_line(1));
+    assert_eq!(first.len(), second.len() + 1);
+    assert_eq!(
+        first[1..],
+        second[..],
+        "the letters stand at the right edge"
+    );
+    assert!((f64::from(first[0].1) - lines[0].left).abs() < 0.01);
+}
+
+#[test]
+fn a_cut_line_has_no_hyphen_inside_it() {
+    let mut ctx = TextContext::new(&fonts());
+    let set = |text: &str| {
+        painter(TextSpan::new(text))
+            .with_max_lines(Some(1))
+            .with_overflow(TextOverflow::Ellipsis)
+    };
+    let (mut soft, mut plain) = (set("inter\u{ad}national"), set("international"));
+    soft.layout(&mut ctx, 0.0, 60.0).expect("lays out");
+    plain.layout(&mut ctx, 0.0, 60.0).expect("lays out");
+    assert_eq!(inked(&soft), inked(&plain));
+}

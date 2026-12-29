@@ -462,6 +462,8 @@ mod shape_cache;
 mod shapes_contract;
 #[path = "skip_ink.rs"]
 mod skip_ink;
+#[path = "soft_hyphen.rs"]
+mod soft_hyphen;
 #[path = "text_boundaries.rs"]
 mod text_boundaries;
 #[path = "text_context.rs"]
