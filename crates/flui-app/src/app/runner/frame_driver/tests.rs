@@ -1330,8 +1330,8 @@ fn deadlines_survive_a_sibling_install_and_close() {
         desktop::DesktopWakeDeadlines, first_reveal::FirstReveal, frame_pacing::FallbackWake,
     };
     let _clear = OwnerHostClearGuard::arm();
-    // Both reveal deadlines are already due, so unrelated future geometry
-    // retries cannot hide their loss in the owner's earliest-deadline fold.
+    // Both reveal deadlines are already due, so an unrelated future deadline
+    // cannot hide their loss in the owner's earliest-deadline fold.
     let now = web_time::Instant::now()
         .checked_sub(web_time::Duration::from_secs(10))
         .expect("clock supports a recent past deadline");
@@ -1470,8 +1470,8 @@ fn a_window_whose_frames_are_off_wakes_the_loop_for_none_of_its_surface() {
     let _window = attach_a_window(&shared, shown, 1);
     let owed = owe_a_surface(&shared, &slots, hidden, 2);
     // The loop's wake for raster work alone: the runtimes' own deadlines
-    // (a gesture's geometry bound, armed at install) can come before the
-    // owed surface's pace on a slow run and hide it from the loop's minimum.
+    // can come before the owed surface's pace on a slow run and hide it from the loop's
+    // minimum.
     let earliest = || {
         super::super::host::APP_RUNTIME.with(|slot| {
             let runtime = slot.borrow();

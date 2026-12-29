@@ -28,12 +28,6 @@ pub const fn error_fill() -> Color {
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SemanticsError {
-    /// A render object authored a sort order that is not finite.
-    #[error("render object {host:?} authored a non-finite semantics sort order")]
-    InvalidSortKey {
-        /// The render object whose configuration holds the sort key.
-        host: RenderId,
-    },
     /// A render object listed one region key twice in one contribution list.
     #[error(
         "render object {host:?} authored duplicate semantics region key {key} in one contribution list"

@@ -320,7 +320,7 @@ pub struct DirectionalLight3d {
     pub color: [f32; 3],
     /// Luminous intensity multiplier (`>= 0.0`).
     pub intensity: f32,
-    /// Whether this light renders a `Depth32Float` PCF shadow map.
+    /// Whether surfaces this light would reach through another lie in its shadow.
     pub casts_shadows: bool,
 }
 
@@ -347,7 +347,7 @@ impl DirectionalLight3d {
         }
     }
 
-    /// Enables or disables directional shadow mapping.
+    /// Sets whether the light casts shadows.
     #[must_use]
     pub const fn shadows(mut self, casts_shadows: bool) -> Self {
         self.casts_shadows = casts_shadows;
@@ -859,6 +859,7 @@ impl ContentHasher {
                 self.f32s(&point.color);
                 self.f32(point.intensity);
                 self.f32(point.range);
+                self.0.write_u8(u8::from(point.casts_shadows));
             }
             PunctualLight3d::Spot(spot) => {
                 self.0.write_u8(1);
@@ -869,6 +870,7 @@ impl ContentHasher {
                 self.f32(spot.range);
                 self.f32(spot.inner_cone_angle);
                 self.f32(spot.outer_cone_angle);
+                self.0.write_u8(u8::from(spot.casts_shadows));
             }
         }
     }

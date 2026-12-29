@@ -7,7 +7,6 @@ use super::{
 };
 use crate::ids::FocusNodeId;
 use flui_foundation::ShortSort as _;
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::Rect;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -64,7 +63,6 @@ impl FocusTraversalOverrides {
 #[derive(Clone)]
 pub(super) struct GroupConfig {
     pub policy: Rc<dyn FocusTraversalPolicy>,
-    pub direction: TextDirection,
     pub edge: TraversalEdgeBehavior,
 }
 
@@ -173,10 +171,7 @@ impl GroupOrderSnapshot {
                 if let Some(&group_idx) = self.group_by_id.get(&id) {
                     let group = &self.groups[group_idx];
                     failure.run(|| {
-                        group
-                            .config
-                            .policy
-                            .order(&mut members, group.config.direction);
+                        group.config.policy.order(&mut members);
                     });
                 }
                 self.order_at(&mut members, depth + 1, cache, failure);
@@ -246,7 +241,7 @@ fn group_order(
         }
         nodes.sort_short_by_key(|node| ranks.get(&node.id()).copied().unwrap_or(usize::MAX));
     } else {
-        failure.run(|| config.policy.order(&mut nodes, config.direction));
+        failure.run(|| config.policy.order(&mut nodes));
         snapshot.order(&mut nodes, cache, failure);
         cache.push((group.id(), nodes.iter().map(|node| node.id()).collect()));
     }
@@ -558,7 +553,7 @@ fn geometry(
         let rect = if failure.preserving() {
             None
         } else {
-            failure.invoke(|| provider()).flatten()
+            failure.invoke(|| provider.rect()).flatten()
         }
         .unwrap_or(fallback);
         failure.retire(provider);

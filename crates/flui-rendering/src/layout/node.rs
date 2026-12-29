@@ -375,6 +375,12 @@ macro_rules! answers_of_both_protocols {
                     .excludes_semantics
                     .is_some_and(|excludes| excludes(self.configuration()))
         }
+
+        fn reading_rank(&self) -> i32 {
+            T::HOOKS
+                .reading_rank
+                .map_or(0, |hook| hook(self.configuration()))
+        }
     };
 }
 

@@ -17,7 +17,7 @@
 
 mod bitmap_font;
 mod colr_font;
-mod font_file;
+pub(crate) mod font_file;
 #[cfg(feature = "decode")]
 mod gain_map_jpeg;
 mod svg_font;

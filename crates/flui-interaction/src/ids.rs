@@ -24,7 +24,7 @@
 //! // PointerId and FocusNodeId are distinct types — cannot be mixed.
 //! ```
 
-use std::{fmt, num::NonZeroU64};
+use std::num::NonZeroU64;
 
 use flui_foundation::PopupId;
 
@@ -43,7 +43,8 @@ pub use flui_platform::input::pointer::PointerId;
 
 /// Unique identifier for a focusable UI element.
 ///
-/// Issued when a [`crate::focus::FocusNode`] is created.
+/// Issued when a [`crate::focus::FocusNode`] is created. Defined in `flui-foundation`, since the
+/// semantics tree names the node an element stands for.
 ///
 /// # Example
 ///
@@ -55,41 +56,7 @@ pub use flui_platform::input::pointer::PointerId;
 ///
 /// assert_ne!(text_field.id(), button.id());
 /// ```
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[repr(transparent)]
-pub struct FocusNodeId(NonZeroU64);
-
-impl FocusNodeId {
-    #[inline]
-    pub(crate) const fn new(id: NonZeroU64) -> Self {
-        Self(id)
-    }
-
-    /// Returns the raw ID value.
-    #[inline]
-    pub const fn get(self) -> u64 {
-        self.0.get()
-    }
-}
-
-impl fmt::Debug for FocusNodeId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "FocusNodeId({})", self.0)
-    }
-}
-
-impl fmt::Display for FocusNodeId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "focus:{}", self.0)
-    }
-}
-
-impl From<FocusNodeId> for NonZeroU64 {
-    #[inline]
-    fn from(id: FocusNodeId) -> Self {
-        id.0
-    }
-}
+pub use flui_foundation::FocusNodeId;
 
 // ============================================================================
 // DeviceId - Identifier for input devices (mouse tracker)

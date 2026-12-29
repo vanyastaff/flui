@@ -160,14 +160,16 @@ pub(super) struct SubtreeRecord {
     parent: RenderId,
     /// Its position under the lazy host `parent`.
     lazy_slot: Option<LazySlot>,
+    /// Its place among its siblings.
+    reading_rank: i32,
     blocks_previous_siblings: bool,
     nodes: SmallVec<[RecordedNode; 1]>,
 }
 
 impl SubtreeRecord {
     /// The record of `child`, which contributed `fragments`; `None` where the parent has to see
-    /// into them: a fragment without a node of its own, which the parent may absorb; a sort key,
-    /// which it orders by; a region, whose identity is reserved after the walk.
+    /// into them: a fragment without a node of its own, which the parent may absorb; a region,
+    /// whose identity is reserved after the walk.
     ///
     /// `recorded` is the child's surroundings where an earlier record has them, for this one to share.
     pub(super) fn of(
@@ -186,20 +188,18 @@ impl SubtreeRecord {
                     facts: kept.facts.clone(),
                 }),
                 SemanticsFragment::Formed(SemanticsChild::Built(built)) => match built.source {
-                    SemanticsSource::Render(id) if built.config.sort_key().is_none() => {
-                        Some(RecordedNode {
-                            identity: AccessibilityNodeId::from(id),
-                            id: None,
-                            space: Offset::ZERO,
-                            facts: NodeFacts {
-                                contained: built.contained,
-                                holds_popup: built.holds_popup,
-                                declares_position: built.declares_position(),
-                                membership: None,
-                            },
-                        })
-                    }
-                    _ => None,
+                    SemanticsSource::Render(id) => Some(RecordedNode {
+                        identity: AccessibilityNodeId::from(id),
+                        id: None,
+                        space: Offset::ZERO,
+                        facts: NodeFacts {
+                            contained: built.contained,
+                            holds_popup: built.holds_popup,
+                            declares_position: built.declares_position(),
+                            membership: None,
+                        },
+                    }),
+                    SemanticsSource::Region(_) => None,
                 },
                 SemanticsFragment::Pending(_) => None,
             })
@@ -211,6 +211,7 @@ impl SubtreeRecord {
             layout_generation: child.node.layout_generation(),
             parent: child.parent,
             lazy_slot: stamped_slot(child.node),
+            reading_rank: child.node.reading_rank(),
             blocks_previous_siblings: fragments.blocks_previous_siblings,
             nodes,
         })
@@ -231,6 +232,7 @@ impl SubtreeRecord {
             && !child.node.layout_unsettled()
             && self.parent == child.parent
             && self.lazy_slot == stamped_slot(child.node)
+            && self.reading_rank == child.node.reading_rank()
             && (std::ptr::eq(&raw const *self.surroundings, child.surroundings)
                 && self.at == child.at
                 || child
@@ -397,6 +399,7 @@ impl KeptSubtrees {
             );
         !may_be_named
             && was.blocks_previous_siblings == now.blocks_previous_siblings
+            && was.reading_rank == now.reading_rank
             && was.nodes.len() == now.nodes.len()
             && child
                 .surroundings

@@ -14,7 +14,9 @@
 use std::num::NonZeroU32;
 use std::sync::{Arc, OnceLock};
 
-use crate::typography::{Hyphens, InlineSpan, TextAlign, TextBaseline, TextOverflow, TextStyle};
+use crate::typography::{
+    Hyphens, InlineSpan, TextAlign, TextBaseline, TextLanguage, TextOverflow, TextStyle,
+};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 
@@ -100,9 +102,13 @@ pub struct TextPainter {
     /// The default text direction.
     pub(super) text_direction: Option<TextDirection>,
 
+    /// The language of the text no span names one for.
+    pub(super) language: Option<TextLanguage>,
+
     /// An authored authority replaces presentation inheritance, including fixed.
     pub(super) text_sizing: Option<TextSizing>,
-    pub(super) font_weight_adjustment: i32,
+    /// A weight is at most 1000, so what a larger adjustment asks for is within its range.
+    pub(super) font_weight_adjustment: i16,
 
     /// Maximum number of lines before truncation.
     pub(super) max_lines: Option<NonZeroU32>,
@@ -227,6 +233,7 @@ impl TextPainter {
             text: None,
             text_align: TextAlign::Start,
             text_direction: None,
+            language: None,
             text_sizing: None,
             font_weight_adjustment: 0,
             max_lines: None,
@@ -251,6 +258,13 @@ impl TextPainter {
     #[must_use]
     pub fn with_text_direction(mut self, direction: TextDirection) -> Self {
         self.set_text_direction(Some(direction));
+        self
+    }
+
+    /// Sets the language of the text no span names one for.
+    #[must_use]
+    pub fn with_language(mut self, language: impl Into<Option<TextLanguage>>) -> Self {
+        self.set_language(language.into());
         self
     }
 
@@ -334,6 +348,13 @@ impl TextPainter {
     #[must_use]
     pub fn text_direction(&self) -> Option<TextDirection> {
         self.text_direction
+    }
+
+    /// The language of the text no span names one for.
+    #[inline]
+    #[must_use]
+    pub fn language(&self) -> Option<TextLanguage> {
+        self.language
     }
 
     /// The legacy authored linear factor; fixed or exact authority reports 1.0.
@@ -444,6 +465,17 @@ impl TextPainter {
         Invalidation::Layout
     }
 
+    /// Sets the language of the text no span names one for, which picks the glyph forms of its
+    /// font and the faces of its Han characters (ADR-0574).
+    pub fn set_language(&mut self, language: Option<TextLanguage>) -> Invalidation {
+        if self.language == language {
+            return Invalidation::None;
+        }
+        self.language = language;
+        self.mark_needs_layout();
+        Invalidation::Layout
+    }
+
     /// Sets the text direction.
     pub fn set_text_direction(&mut self, direction: Option<TextDirection>) {
         if self.text_direction != direction {
@@ -469,6 +501,8 @@ impl TextPainter {
 
     /// Changes the resolved weight policy and discards the previous layout.
     pub fn set_font_weight_adjustment(&mut self, adjustment: i32) {
+        let most = if adjustment < 0 { i16::MIN } else { i16::MAX };
+        let adjustment = i16::try_from(adjustment).unwrap_or(most);
         if self.font_weight_adjustment != adjustment {
             self.font_weight_adjustment = adjustment;
             self.mark_needs_layout();
@@ -477,8 +511,8 @@ impl TextPainter {
 
     /// The signed adjustment used to resolve authored weights for shaping.
     #[must_use]
-    pub const fn font_weight_adjustment(&self) -> i32 {
-        self.font_weight_adjustment
+    pub fn font_weight_adjustment(&self) -> i32 {
+        i32::from(self.font_weight_adjustment)
     }
 
     /// Sets the maximum number of lines.

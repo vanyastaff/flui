@@ -252,6 +252,8 @@ pub struct RenderSemanticsAnnotations {
     exclude_semantics: bool,
     #[affects(semantics)]
     block_user_actions: bool,
+    #[affects(semantics)]
+    reading_rank: i32,
     #[affects(by = marks_nothing)]
     action_route: Option<SemanticsActionRoute>,
     #[affects(semantics)]
@@ -275,6 +277,7 @@ impl RenderSemanticsAnnotations {
             explicit_child_nodes: false,
             exclude_semantics: false,
             block_user_actions: false,
+            reading_rank: 0,
             action_route: None,
             scroll: None,
             scroll_items: None,
@@ -370,6 +373,13 @@ impl RenderSemanticsAnnotations {
     #[must_use]
     pub const fn with_block_user_actions(mut self, block_user_actions: bool) -> Self {
         self.block_user_actions = block_user_actions;
+        self
+    }
+
+    /// Where the subtree is read among its siblings: a lower rank first.
+    #[must_use]
+    pub const fn with_reading_rank(mut self, rank: i32) -> Self {
+        self.reading_rank = rank;
         self
     }
 
@@ -474,6 +484,7 @@ impl flui_foundation::inspect::Inspect for RenderSemanticsAnnotations {
             .default(&false);
         out.field("block_user_actions", &self.block_user_actions)
             .default(&false);
+        out.field("reading_rank", &self.reading_rank).default(&0);
         out.field("has_semantics", &self.configuration.has_been_annotated())
             .default(&false);
         // The shape of a `GestureDetector`'s action-advertising helper node,
@@ -506,7 +517,8 @@ impl Render for RenderSemanticsAnnotations {
     type Children = Through;
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
         .semantics(Self::describe)
-        .excludes_semantics(Self::excludes_semantics);
+        .excludes_semantics(Self::excludes_semantics)
+        .reading_rank(|node| node.reading_rank);
 }
 
 /// A render object that annotates its child's semantics node with an index
