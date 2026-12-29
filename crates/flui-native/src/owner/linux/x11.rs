@@ -80,7 +80,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::rc::{self, Rc};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use flui_platform::capability::WayBack;
+use flui_platform::capability::{Bell, WayBack};
 use flui_platform::input::capabilities::InputCapabilities;
 use flui_platform::popup::PopupDismissal;
 use flui_platform::{Cursor, CursorError, CursorGrab, PlatformFailure};
@@ -1669,6 +1669,24 @@ impl host::Launch for X11Loop {
 
     fn launch_value(&self, key: flui_platform::LaunchKey) -> Option<String> {
         host::environment_launch_value(key)
+    }
+
+    /// The server's bell, which a window manager or a sound server may answer
+    /// with a sound or a flash of its own (XKB's bell event).
+    fn bell(&self) -> Option<Bell> {
+        // Not kept alive by the bell: the connection ends with the loop.
+        let connection = Arc::downgrade(&self.connection);
+        Some(Bell::new(move || {
+            let Some(connection) = connection.upgrade() else {
+                return;
+            };
+            let xcb = connection.xcb();
+            // Percent 0 is the volume the user set.
+            let rung = xcb.bell(0).map(drop).and_then(|()| xcb.flush());
+            if let Err(error) = rung {
+                tracing::debug!(%error, "the X server's bell is not rung");
+            }
+        }))
     }
 }
 

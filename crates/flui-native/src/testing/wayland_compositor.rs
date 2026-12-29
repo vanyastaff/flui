@@ -100,6 +100,7 @@ use wayland_protocols::xdg::foreign::zv2::server::zxdg_exporter_v2::{self, ZxdgE
 use wayland_protocols::xdg::shell::server::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::server::xdg_toplevel::{self, XdgToplevel};
 use wayland_protocols::xdg::shell::server::xdg_wm_base::{self, XdgWmBase};
+use wayland_protocols::xdg::system_bell::v1::server::xdg_system_bell_v1::{self, XdgSystemBellV1};
 use wayland_protocols::xdg::toplevel_icon::v1::server::xdg_toplevel_icon_manager_v1::{
     self, XdgToplevelIconManagerV1,
 };
@@ -238,6 +239,7 @@ pub struct Offer {
     tablet: bool,
     icon_sizes: Option<Vec<i32>>,
     idle_inhibit: bool,
+    bell: bool,
     text_input: bool,
     drags: bool,
     refreshes: Option<Refreshes>,
@@ -263,6 +265,7 @@ impl Default for Offer {
             tablet: false,
             icon_sizes: None,
             idle_inhibit: false,
+            bell: false,
             text_input: false,
             drags: false,
             refreshes: None,
@@ -413,6 +416,13 @@ impl Offer {
     #[must_use]
     pub fn text_input(mut self) -> Self {
         self.text_input = true;
+        self
+    }
+
+    /// Offer `xdg_system_bell_v1`: [`Heard::bells`] counts its rings.
+    #[must_use]
+    pub fn bell(mut self) -> Self {
+        self.bell = true;
         self
     }
 
@@ -824,6 +834,8 @@ pub struct Heard {
     pub icon: Vec<IconPicture>,
     /// How many idle inhibitors the toplevel's surface has.
     pub inhibitors: u32,
+    /// How often `xdg_system_bell_v1` was rung.
+    pub bells: u32,
     /// The popups the client has now, in the order it made them.
     pub popups: Vec<AskedPopup>,
     /// The roles the client destroyed, in order.
@@ -1204,6 +1216,9 @@ impl Compositor {
         }
         if offer.idle_inhibit {
             display.create_global::<Self, ZwpIdleInhibitManagerV1, ()>(1, ());
+        }
+        if offer.bell {
+            display.create_global::<Self, XdgSystemBellV1, ()>(1, ());
         }
         if offer.activation {
             display.create_global::<Self, XdgActivationV1, ()>(1, ());
@@ -2199,6 +2214,35 @@ impl Dispatch<ZwpIdleInhibitorV1, bool> for Compositor {
     fn destroyed(state: &mut Self, _: ClientId, _: &ZwpIdleInhibitorV1, of_the_toplevel: &bool) {
         if *of_the_toplevel {
             state.shared.note(|heard| heard.inhibitors -= 1);
+        }
+    }
+}
+
+impl GlobalDispatch<XdgSystemBellV1, ()> for Compositor {
+    fn bind(
+        _: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<XdgSystemBellV1>,
+        (): &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        data_init.init(resource, ());
+    }
+}
+
+impl Dispatch<XdgSystemBellV1, ()> for Compositor {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        _: &XdgSystemBellV1,
+        request: xdg_system_bell_v1::Request,
+        (): &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        if matches!(request, xdg_system_bell_v1::Request::Ring { .. }) {
+            state.shared.note(|heard| heard.bells += 1);
         }
     }
 }

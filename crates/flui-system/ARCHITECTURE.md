@@ -614,6 +614,10 @@ container's, and the folders a container does not hold none. The system's name i
   answered the request (a shortcut binding keeps it across a retry until its `BindShortcuts`
   was answered). The window's close releases the export whoever holds it, and a request with no
   window, or a closed one, names none.
+- An alert is the bell of the desktop's window server, whose connection is the host's, so the
+  provider rings the `Bell` of its `ProviderContext` (ADR-0154 §9) and starts no portal. Where the
+  host has none, a Wayland compositor without `xdg_system_bell_v1`, the sounds are
+  `NotOnThisDevice` (`a_linux_alert_is_the_hosts_bell`).
 - Every object path is the one the portal will give (`request::object_path`), so each
   subscription is in place before the call that could answer it.
 - A file dialog's filter is globs and MIME types (ADR-0360 §4, ADR-0374 §4): an extension in lower
