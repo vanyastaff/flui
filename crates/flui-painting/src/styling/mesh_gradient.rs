@@ -146,10 +146,9 @@ impl MeshGradient {
         // One past the most is enough to refuse, whatever the iterator goes on with.
         let most = columns.min(Self::MAX_SIDE) * Self::MAX_SIDE;
         let points: Arc<[MeshPoint]> = points.into_iter().take(most + 1).collect();
-        let rows = if points.len() > most {
-            Self::MAX_SIDE + 1
-        } else {
-            points.len().checked_div(columns).unwrap_or(0)
+        let rows = match points.len().checked_div(columns) {
+            Some(_) if points.len() > most => Self::MAX_SIDE + 1,
+            rows => rows.unwrap_or(0),
         };
         if !side.contains(&columns) || !side.contains(&rows) {
             return Err(MeshGradientError::Side { columns, rows });
