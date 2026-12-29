@@ -217,7 +217,7 @@ fn a_wheel_heard_later_keeps_what_follows_it() {
         Positioned::new(panel.clone()).left(0.0).top(200.0),
     )));
     app.settle();
-    panel.toggle();
+    app.begin_widening(&panel);
     let undrawn = app.turn_after(FRAME).frame.expect("the panel widens");
     let wheel = |at| make_scroll_event(at, Offset::new(0.0, 20.0)).expect("a place");
     let off = Offset::new(350.0, 100.0);
