@@ -37,7 +37,7 @@ impl SharedDecoration {
             Self::Physical(decoration) => Arc::clone(decoration),
             Self::Logical(decoration) => {
                 let direction = Directionality::of_render_object(ctx);
-                Arc::new(BoxDecoration::clone(decoration).resolve(direction))
+                Arc::new(decoration.resolve(direction))
             }
         }
     }

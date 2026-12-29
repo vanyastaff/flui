@@ -165,14 +165,21 @@ pub(crate) fn a_physical_decoration_keeps_its_size() {
 /// and a logical one is stored too.
 #[cfg(feature = "serde")]
 pub(crate) fn a_decoration_is_stored_in_either_frame() {
-    let stored = |value| serde_json::to_value(value).expect("a border serializes");
+    // Written by the form a decoration had before it named a frame.
+    let stored = r#"{"color":null,"image":null,"border":{"top":null,"right":null,"bottom":null,"left":{"color":{"srgb":[0.0,1.0,0.0],"alpha":1.0},"width":2.0,"style":"Solid","stroke_align":0.0}},"border_radius":{"top_left":{"x":3.0,"y":3.0},"top_right":{"x":0.0,"y":0.0},"bottom_right":{"x":0.0,"y":0.0},"bottom_left":{"x":0.0,"y":0.0}},"box_shadow":null,"gradient":{"Linear":{"begin":{"x":-1.0,"y":-1.0},"end":{"x":1.0,"y":0.0},"ramp":{"stops":[{"at":0.0,"color":{"srgb":[1.0,0.0,0.0],"alpha":1.0}},{"at":1.0,"color":{"srgb":[0.0,0.0,1.0],"alpha":1.0}}],"color_space":"Oklab","alpha":"Premultiplied"},"tile_mode":"Clamp"}},"shape":"Rectangle"}"#;
     let rule = Some(BorderSide::new(Color::GREEN, 2.0, BorderStyle::Solid));
-    let border = Border::new(None, None, None, rule);
-    let physical = BoxDecoration::<f64>::new().set_border(Some(border));
-    let json = serde_json::to_value(&physical).expect("a decoration serializes");
-    assert_eq!(json["border"], stored(border));
-    let back: BoxDecoration = serde_json::from_value(json).expect("a stored one reads back");
+    let physical = BoxDecoration::<f64>::with_gradient(
+        LinearGradient::new(Alignment::TOP_LEFT, Alignment::CENTER_RIGHT, RAMP).into(),
+    )
+    .set_border(Some(Border::new(None, None, None, rule)))
+    .set_border_radius(Some(BorderRadius {
+        top_left: Radius::circular(3.0),
+        ..BorderRadius::default()
+    }));
+    let back: BoxDecoration = serde_json::from_str(stored).expect("a stored one reads back");
     assert_eq!(back, physical);
+    let json = serde_json::to_string(&physical).expect("a decoration serializes");
+    assert_eq!(json, stored);
 
     let logical = BoxDecoration::<f64, _>::directional()
         .border(BorderDirectional::new(rule, None, None, None))

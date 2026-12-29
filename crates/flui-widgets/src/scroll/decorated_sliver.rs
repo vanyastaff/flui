@@ -58,8 +58,8 @@ impl DecoratedSliver {
 impl DecoratedSliver {
     /// The decoration in the direction around the sliver.
     fn resolved(&self, ctx: &RenderObjectContext<'_>) -> BoxDecoration {
-        let decoration = self.decoration.clone();
-        decoration.resolve_with(|| Directionality::of_render_object(ctx))
+        self.decoration
+            .resolve_with(|| Directionality::of_render_object(ctx))
     }
 }
 

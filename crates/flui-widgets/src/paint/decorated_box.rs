@@ -88,8 +88,9 @@ impl ConfiguredView for DecoratedBox {
         ctx: &RenderObjectContext<'_>,
         _shown: Option<&RenderDecoratedBox>,
     ) -> RenderDecoratedBox {
-        let decoration = self.decoration.clone();
-        let decoration = decoration.resolve_with(|| Directionality::of_render_object(ctx));
+        let decoration = self
+            .decoration
+            .resolve_with(|| Directionality::of_render_object(ctx));
         let render = RenderDecoratedBox::new(decoration).with_position(self.position);
         match &self.fill_and_border {
             Some(value) => render.with_fill_and_border(value.clone()),

@@ -320,7 +320,7 @@ impl Table {
     /// One [`Option<BoxDecoration>`] per row, in row order — the shape
     /// `RenderTable::row_decorations` expects.
     fn row_decorations(&self, direction: TextDirection) -> Vec<Option<BoxDecoration>> {
-        let resolved = |row: &TableRow| Some(row.decoration.clone()?.resolve_with(|| direction));
+        let resolved = |row: &TableRow| Some(row.decoration.as_ref()?.resolve_with(|| direction));
         self.rows.iter().map(resolved).collect()
     }
 }

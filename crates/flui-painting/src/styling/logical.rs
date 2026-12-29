@@ -211,7 +211,7 @@ impl<T: CoordinateSpace> BoxDecoration<T, Logical> {
 
     /// The decoration in text that runs in `direction`, with every side at the left or the right.
     #[must_use]
-    pub fn resolve(self, direction: TextDirection) -> BoxDecoration<T> {
+    pub fn resolve(&self, direction: TextDirection) -> BoxDecoration<T> {
         let Self {
             color,
             image,
@@ -224,14 +224,18 @@ impl<T: CoordinateSpace> BoxDecoration<T, Logical> {
             shape,
         } = self;
         BoxDecoration {
-            color,
-            image: image.map(|image| Box::new(image.resolve(direction))),
+            color: *color,
+            image: image
+                .as_deref()
+                .map(|image| Box::new(image.clone().resolve(direction))),
             border: border.map(|border| border.resolve(direction)),
             border_radius: border_radius.map(|radius| radius.resolve(direction)),
-            box_shadow,
-            gradient: gradient.map(|gradient| Box::new(gradient.resolve(direction))),
+            box_shadow: box_shadow.clone(),
+            gradient: gradient
+                .as_deref()
+                .map(|gradient| Box::new(gradient.clone().resolve(direction))),
             lerp_retained: None,
-            shape,
+            shape: *shape,
         }
     }
 }
@@ -258,9 +262,9 @@ impl DecorationGeometry {
     /// follows it.
     #[inline]
     #[must_use]
-    pub fn resolve_with(self, direction: impl FnOnce() -> TextDirection) -> BoxDecoration {
+    pub fn resolve_with(&self, direction: impl FnOnce() -> TextDirection) -> BoxDecoration {
         match self {
-            Self::Physical(decoration) => decoration,
+            Self::Physical(decoration) => decoration.clone(),
             Self::Logical(decoration) => decoration.resolve(direction()),
         }
     }

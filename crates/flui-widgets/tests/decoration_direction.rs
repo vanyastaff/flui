@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use flui_foundation::TextDirection::{self, Ltr, Rtl};
 use flui_foundation::geometry::{Radius, Size};
+use flui_objects::TrackSize;
 use flui_painting::paint::Image;
 use flui_painting::styling::{
     Border, BorderDirectional, BorderRadius, BorderRadiusDirectional, BorderSide, BorderStyle,
@@ -18,8 +19,8 @@ use flui_testing::scenario::Tester;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, IntoView, ViewExt};
 use flui_widgets::{
-    Container, CustomScrollView, DecoratedBox, DecoratedSliver, Directionality, SizedBox,
-    SliverToBoxAdapter, Table, TableRow,
+    Container, CustomScrollView, DecoratedBox, DecoratedSliver, Directionality, RowExtent,
+    SizedBox, SliverTable, SliverToBoxAdapter, Table, TableRow,
 };
 
 use crate::common::{lay_out, tight};
@@ -31,7 +32,7 @@ const RAMP: [Color; 2] = [Color::RED, Color::BLUE];
 type Taker = fn(DecorationGeometry) -> BoxedView;
 
 /// The widgets that take a decoration of either frame.
-fn takers() -> [(&'static str, Taker); 4] {
+fn takers() -> [(&'static str, Taker); 5] {
     [
         ("DecoratedBox", |decoration| {
             DecoratedBox::new(decoration).into_view().boxed()
@@ -51,6 +52,15 @@ fn takers() -> [(&'static str, Taker); 4] {
             Table::new(vec![TableRow::new(cells).decoration(decoration)])
                 .into_view()
                 .boxed()
+        }),
+        ("a row of a SliverTable", |decoration| {
+            let row = move |_| {
+                let cells = vec![SizedBox::new(BOX.width, BOX.height).into_view().boxed()];
+                TableRow::new(cells).decoration(decoration.clone())
+            };
+            let extent = RowExtent::fixed(BOX.height);
+            let table = SliverTable::new([TrackSize::Flex(1.0)], extent, 1, row);
+            CustomScrollView::new((table,)).into_view().boxed()
         }),
     ]
 }

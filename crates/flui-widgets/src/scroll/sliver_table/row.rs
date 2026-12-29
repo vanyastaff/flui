@@ -80,7 +80,7 @@ impl RowOfTable {
     ) -> RenderUpdateImpact {
         let sizes = self.columns.sizes.iter().cloned().enumerate();
         let direction = Directionality::of_render_object(ctx);
-        let decoration = self.decoration.clone();
+        let decoration = self.decoration.as_ref();
         let decoration = decoration.map(|decoration| decoration.resolve_with(|| direction));
         table.set_column_count(self.columns.sizes.len())
             | table.set_column_widths(sizes.collect())

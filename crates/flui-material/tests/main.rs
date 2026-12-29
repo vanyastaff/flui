@@ -774,6 +774,10 @@ fn selection_control_contracts() {
             sliver_data_table::a_row_keeps_its_state_through_a_sort_and_the_keyboard_reaches_every_row,
         ),
         (
+            "sliver_data_table::a table's decoration follows the text",
+            sliver_data_table::a_tables_decoration_follows_the_text,
+        ),
+        (
             "sliver_data_table::a row is disabled in a table with a selection alone",
             sliver_data_table::a_row_is_disabled_in_a_table_with_a_selection_alone,
         ),

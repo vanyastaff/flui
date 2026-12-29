@@ -75,7 +75,7 @@ start to the end of a line. A gradient of `Alignment` or of `AlignmentDirectiona
 `Alignment`, and `with_alignment<B: Copy>(self, B) -> DecorationImage<B>` changes the type. The angles of
 a `SweepGradient` keep their sense, as in Flutter; only its centre moves.
 
-**§3 Resolving.** `BoxDecoration<T, Logical>::resolve(self, TextDirection) -> BoxDecoration<T>` is the one
+**§3 Resolving.** `BoxDecoration<T, Logical>::resolve(&self, TextDirection) -> BoxDecoration<T>` is the one
 way to a painter. `paint`, `hit_test`, `ink_bounds` and `lerp` exist on the physical one alone; the render
 objects and the engine take no direction.
 
@@ -126,8 +126,8 @@ DecoratedBox::new(
 - Bad: a second parameter on `BoxDecoration`, and associated types in the bounds of what is derived for
   it (`Clone`, `PartialEq`, `serde`).
 - Bad: a view stores the enum of the two frames, one tag larger than the decoration. `Container` shares
-  one allocation between the view and its render object; a logical decoration there costs one more at
-  each configuration.
+  one allocation between the view and its render object; a logical decoration there is resolved into a
+  new one at each configuration, with its own box for a gradient and an image and its own list of shadows.
 
 ### Confirmation
 
