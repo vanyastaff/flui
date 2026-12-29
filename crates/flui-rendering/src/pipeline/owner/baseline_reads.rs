@@ -7,7 +7,8 @@
 //! the boxes below it that forward their only child's baseline) holds a
 //! boundary is recorded here: the box asked and the line the reader saw.
 //! After a relayout root's walk, the pipeline reads again the line of each
-//! recorded box on the root's forwarding chain, and a line that moved marks
+//! recorded box on the root's forwarding chain, and a line that moved, or one
+//! read over a layout builder that had not run ([`ReadLine::Unbuilt`]), marks
 //! the box's parent. A read whose chain holds no boundary records nothing,
 //! since any mark on that chain already walks up to the reader.
 //!
