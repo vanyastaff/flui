@@ -35,7 +35,8 @@ that holds them both, wherever the box reads at most 131 072 pixels more than th
 (`record::backdrop_share`). A blur's texels are counted from the root's origin (ADR-0506 §3), so a
 pane shows what a run of its own would give it, within the rounding of a texture coordinate. A page
 of cards takes one run; a bar at the top and one at the bottom take one each. A run of its own keeps
-whatever is not the same in every frame: a blur that repeats its backdrop, whose period is what the
+whatever is not the same in every frame: a blur that mirrors its backdrop, whose rows past the frame
+the device may cut short, one that repeats it, whose period is what the
 frame reads, a program, which reads the box of its content, and a resample. So does a pane whose
 shared frame a texture of the device would cut short.
 

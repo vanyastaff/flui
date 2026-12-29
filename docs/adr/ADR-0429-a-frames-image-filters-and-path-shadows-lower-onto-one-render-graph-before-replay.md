@@ -47,7 +47,7 @@ allocation and without moving replay's draw-order walk?
 - Every attachment's load and store from the one compiler: a write is stored only for a later
   reader and discarded otherwise.
 - Zero heap allocations on a warm frame for lowering, compiling and materializing
-  (`warm_frame_allocations`).
+  (`warm_frame_allocations`), but for the copy of a backdrop chain of a program or of several steps.
 - Replay stays a synchronous walk of `draw_order` (ADR-0414 §3); the graph decides targets and
   operations, not the order commands are encoded.
 - A kind moves wholly: once its passes are on the frame graph, no pool path for it stays.
@@ -195,7 +195,8 @@ returns, on every exit.
 
 - Good, because the compiler sees the frame's intermediates and replay's walk is unchanged.
 - Good, because the graph's capacities, plans and steps are retained, so a warm frame allocates
-  nothing; Filament rebuilds its graph every frame the same way.
+  nothing but the copy of a backdrop chain of a program or of several steps; Filament rebuilds its
+  graph every frame the same way.
 - Bad, because the lowering repeats the walker's structure, and its frame for a stage must match
   replay's (held by an assertion for a path shadow).
 

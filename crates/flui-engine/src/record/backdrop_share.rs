@@ -124,14 +124,15 @@ fn is_cheaper_together(one: &Draw, two: &Draw) -> bool {
     area(one.union(&two)) <= area(one) + area(two) + STARTING_PIXELS
 }
 
-/// Whether what `pass` draws at a pixel is the same whatever frame it draws. A repeated backdrop
+/// Whether what `pass` draws at a pixel is the same whatever frame it draws. A mirrored backdrop
+/// fills the rows past its frame, which the device may cut short inside the blur, a repeated one
 /// has the period of what the frame reads, a program reads the box of its content, and a resample
 /// the texels of a frame laid where its own demand starts. A new pass kind says here which it is.
 fn is_the_same_in_every_frame(pass: &ImageFilterPass) -> bool {
     match pass {
         ImageFilterPass::Blur { tile_mode, .. } => match tile_mode {
-            TileMode::Clamp | TileMode::Decal | TileMode::Mirror => true,
-            TileMode::Repeat => false,
+            TileMode::Clamp | TileMode::Decal => true,
+            TileMode::Mirror | TileMode::Repeat => false,
         },
         ImageFilterPass::Morph { .. }
         | ImageFilterPass::ColorMatrix(_)

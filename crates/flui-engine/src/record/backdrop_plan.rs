@@ -181,6 +181,8 @@ impl Geometry {
         let readable = readable(op, attachment.pixels()?)?;
         let draw = Self::draw(&op.chain, output, readable, attachment).ok()??;
         let frames = draw.steps.iter().flat_map(|step| [step.input, step.output]);
+        // A frame cut short is as long as the device allows, and so is one that just fits: neither is
+        // shared.
         let is_whole = |frame: FilterFrame| frame.dim.0.max(frame.dim.1) < attachment.max_extent;
         (frames.chain([draw.copy]).all(is_whole)).then_some(draw)
     }
