@@ -163,6 +163,11 @@ impl SealedSegment {
 }
 
 impl LayerQuad<'_> {
+    /// Whether the quad takes an entry in the table of clips of the segment that draws it.
+    pub(crate) fn takes_a_slot(&self) -> bool {
+        (self.clip).is_some_and(|clip| clip.chain.cut_over(self.bounds).0 == ClipForm::Slot)
+    }
+
     /// The pixels the part writes of a target that holds the root pixels `held`, `None` where there
     /// are none.
     fn shown_of(&self, held: Rect<f64>) -> crate::error::Result<Option<Rect<f64>>> {

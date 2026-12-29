@@ -322,3 +322,41 @@ fn a_page_of_layers_costs_two_passes_and_its_ground_a_third() {
     // The six cards, the group, the clear of the attachment and the group on it.
     assert_eq!(shared.work.render_passes, 4);
 }
+
+/// Records `count` small cards that fade, each cut by what `clip` adds for it.
+fn clipped_cards(count: u32, clip: impl Fn(&mut FramePainter, Rect<f64>)) -> Vec<String> {
+    items_of(|painter| {
+        for at in 0..count {
+            let (column, row) = (f64::from(at % 16), f64::from(at / 16));
+            let area = Rect::from_xywh(4.0 + column * 36.0, 4.0 + row * 36.0, 30.0, 30.0);
+            painter.save();
+            clip(painter, area);
+            fading(painter, area, 0.5);
+            painter.restore();
+        }
+    })
+}
+
+/// Layers cut by shapes share a target as far as half the table of clips goes, those cut by
+/// rectangles with no such end, and a layer that takes a mask shares none.
+#[test]
+fn clipped_layers_share_as_far_as_the_table_of_clips_goes() {
+    let half = MAX_SEGMENT_CLIPS / 2;
+    let round = |painter: &mut FramePainter, area: Rect<f64>| {
+        painter.clip_rrect(RRect::from_rect_circular(area, 9.0), Clip::AntiAlias);
+    };
+    let few = clipped_cards(half as u32, round);
+    let whole = [format!("target of {half}"), format!("segment over {half}")];
+    assert_eq!(few, whole);
+    let many = clipped_cards(half as u32 + 1, round);
+    assert_eq!(many[..2], [whole[0].as_str(), "target of 1"]);
+    let straight = clipped_cards(half as u32 + 1, |painter, area| {
+        painter.clip_rect(area, Clip::HardEdge);
+    });
+    assert_eq!(straight[0], format!("target of {}", half + 1));
+    let masked = clipped_cards(2, |painter, area| {
+        round(painter, area);
+        round(painter, area.translate(Vec2::new(5.0, 5.0)));
+    });
+    assert_eq!(masked[..2], ["target of 1", "target of 1"]);
+}

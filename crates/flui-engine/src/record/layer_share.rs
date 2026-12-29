@@ -15,7 +15,7 @@ use crate::record::{
     batches::SegmentPool,
     clip_chain::ClipForm,
     clip_table::MAX_SEGMENT_CLIPS,
-    command_ir::{DrawItem, GroupClip, OwnedQuad, PendingOpacityLayer, SharedTarget},
+    command_ir::{DrawItem, GroupClip, LayerQuad, OwnedQuad, PendingOpacityLayer, SharedTarget},
     ink::PixelBox,
 };
 
@@ -23,9 +23,9 @@ use crate::record::{
 /// these bound the work of a page whose layers do not join.
 const HELD_AGAINST: usize = 32;
 
-/// Most clips among the quads of one target, which leaves the table of the segment that draws them
+/// Most quads of one target that shapes cut, which leaves the table of the segment that draws them
 /// room for its own.
-const MAX_CLIPPED: usize = MAX_SEGMENT_CLIPS / 2;
+const MAX_SHAPES: usize = MAX_SEGMENT_CLIPS / 2;
 
 /// A run of items that draw into one attachment.
 pub(crate) struct Part<'a> {
@@ -224,8 +224,8 @@ fn are_cheaper_together(one: &PendingOpacityLayer, two: &PendingOpacityLayer) ->
 
 /// Draws the content of `two` with that of `one`; answers whether there is room for both.
 fn join(one: &mut PendingOpacityLayer, two: &mut PendingOpacityLayer) -> bool {
-    let clipped = one.quads().chain(two.quads());
-    if clipped.filter(|quad| quad.clip.is_some()).count() > MAX_CLIPPED {
+    let quads = one.quads().chain(two.quads());
+    if quads.filter(LayerQuad::takes_a_slot).count() > MAX_SHAPES {
         return false;
     }
     let bounds = one.target().union(&two.target());
