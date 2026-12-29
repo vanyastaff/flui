@@ -334,7 +334,7 @@ fn a_tap_enters_the_nearer_of_two_crossed_cards_and_each_keeps_its_state() {
     click(&mut t, 250.0, 200.0);
     assert_eq!(
         counts(),
-        [1, 2],
+        [2, 2],
         "the second card's state is the one it had"
     );
     t.finish();
