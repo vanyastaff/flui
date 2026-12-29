@@ -361,7 +361,7 @@ fn a_page_of_layers_and_its_ground_cost_two_passes() {
         }
     };
     let cut = |painter: &mut FramePainter| {
-        for at in 0..MAX_SEGMENT_CLIPS as u32 + 1 {
+        for at in 0..=MAX_SEGMENT_CLIPS as u32 {
             let area = small_card(at);
             painter.draw_rect(area, &ground);
             painter.save();
@@ -370,12 +370,13 @@ fn a_page_of_layers_and_its_ground_cost_two_passes() {
             painter.restore();
         }
     };
-    let pages: [(&dyn Fn(&mut FramePainter), u64); 2] = [(&on_grounds, 2), (&cut, 3)];
-    for (page, passes) in pages {
+    let mut costs = |page: &dyn Fn(&mut FramePainter), passes: u64| {
         let (own, shared) = (drawn(true, page), drawn(false, page));
         assert!(farthest(&own.pixels, &shared.pixels).0 <= 1);
         assert_eq!(shared.work.render_passes, passes);
-    }
+    };
+    costs(&on_grounds, 2);
+    costs(&cut, 3);
     // A shape that mixes what is under it takes passes of its own, and the layers around it one target.
     let around_a_shape = |painter: &mut FramePainter| {
         painter.draw_rect(card(0).union(&card(2)), &ground);
