@@ -218,9 +218,10 @@ leaves of 8
 scene needs lookup, insert, remove and an ordered walk. A write copies its path from the root to
 its leaf and shares every other subtree with the version before it; writes into one leaf share
 that path; the height grows by one new root per level when a slot passes the capacity, so a
-lookup walks two to four levels at scene sizes FLUI meets. Beside the nodes, three tables of the
+lookup walks two to four levels at scene sizes FLUI meets. Beside the nodes, tables of the
 same shape index link layers (leaders and followers by `LayerLink`), texture users (by
-`TextureId`) and nodes whose content holds a backdrop or image filter.
+`TextureId`) and the nodes whose content holds what a pass looks for: an effect that reads outside
+itself, a track, a follower or an annotated region (`src/scene/holders.rs`).
 
 A node is a `SceneNodeId`: its owner's `Lineage` and a generational slot key the `SceneOwner`
 mints through `GenSlots`. Minting advances the slot's generation, so an id of a patch never
@@ -282,11 +283,16 @@ by its node); a changed chunk or effect, or an unpaired entry, damages its old a
 kept entries outside the longest increasing run of their old order damage both positions. A
 content that shares its predecessor's stream skips the pairing: each changed effect none of whose
 ancestors changed damages its scope under both versions. `Place`
-damages the moved subtree at both placements. After the operations every follower is resolved
-again in both versions against its link's last attached leader (a published node no slot
-reaches draws nothing and never shadows it), and one whose transform changed damages its subtree
-under both. Both chains of a follower stop at the lowest common ancestor of it and its leader, as
-`SceneVersion::follower_transform` walks them, so nested followers cost their unshared chains. A picture
+damages the moved subtree at both placements. After the operations every follower the
+patch may have moved is resolved again in both versions against its link's last attached leader (a
+published node no slot reaches draws nothing and never shadows it), and one whose transform changed
+damages its subtree under both. Both chains of a follower stop at the lowest common ancestor of it and its leader, as
+`SceneVersion::follower_transform` walks them, so nested followers cost their unshared chains.
+A follower is passed over, unresolved, when the patch names no node on its chain or its leader's
+(`src/scene/unmoved.rs`); the patch climbs from each node over the followers once, however many
+stand under it. One under another follower, one whose leader is, one beside a second leader and one
+the root does not reach, itself or its leader, are always resolved. `find_annotation` reads the nodes
+that hold a region and the effects over them, not the scene. A picture
 effect changes its display list's damage extent. A subtree carries, beside its local
 bounds, a kernel in device pixels. How far a shadow or a mask blurs is in the bounds, since a map above
 carries it with the draw (ADR-0545 §3). So is how far a filter reaches, as the lengths of its own space a

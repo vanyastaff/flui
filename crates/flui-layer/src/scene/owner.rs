@@ -20,6 +20,7 @@ use self::reclaim::{KEPT_CHUNK_ROOM, LAYER_SPARES_READ, RETIRING, SPARE_CHUNKS, 
 use self::slots::{SlotState, Slots};
 use super::content::{BoundaryContent, Chunk, ContentBuilder, ContentMark, EntryIndex};
 use super::footprint::FootprintCost;
+use super::holders::Holders;
 use super::id::{ContentVersion, Lineage, SceneNodeId, SceneVersionId};
 use super::pending::{Contents, PendingLog};
 use super::popups::{Changes, Popups};
@@ -201,8 +202,9 @@ pub struct SceneOwner {
     /// Whether damage reads each version's own chains: an effect update by
     /// each version's own scope and chain, never by the inside and chain the
     /// versions share, and a republished content entry by entry, never
-    /// through the node's chain folded once. The path the shared reads must
-    /// equal, for the equivalence tests.
+    /// through the node's chain folded once; and every follower resolved, the
+    /// ones the patch cannot have moved included. The path the shared reads
+    /// must equal, for the equivalence tests.
     #[cfg(feature = "testing")]
     unshared: bool,
     /// Why a publication without a base is full.
@@ -321,8 +323,7 @@ impl SceneOwner {
             nodes,
             links: Table::default(),
             textures: Table::default(),
-            filtered: Table::default(),
-            tracked: Table::default(),
+            holders: Holders::default(),
             popups: Popups::default(),
             retired_total: 0,
             background,
@@ -656,7 +657,8 @@ impl SceneOwner {
     /// update damaged by each version's own scope and chain, as if the
     /// versions shared neither the effect's inside nor the chain above it,
     /// and each entry of a republished content landed through its own chain
-    /// rather than the node's chain folded once. The path the shared reads
+    /// rather than the node's chain folded once. Every follower is resolved,
+    /// the ones the patch cannot have moved included. The path the shared reads
     /// must equal, which the tests run beside them.
     #[cfg(feature = "testing")]
     pub fn force_unshared_damage(&mut self) {

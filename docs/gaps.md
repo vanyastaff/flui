@@ -1130,11 +1130,12 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 ### An update of one effect reads the effects beside it
 
-> **Environments:** all · **Who it hurts:** Apps whose boundary holds many effects (the leaders of a `GeometryObserver` or `VisibilityObserver`, clips, opacities) while one of them turns or fades in every frame: at 300 observed rows beside a spinner the rows are more than half of the frame's instructions · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+> **Environments:** all · **Who it hurts:** Apps whose boundary holds many effects (the leaders of a `GeometryObserver` or `VisibilityObserver`, clips, opacities) while one of them turns or fades in every frame · **Parity:** [Quality bar](platform-parity.md#quality-bar)
 
-- `perf_observers_under_a_spinner_report_nothing_while_nothing_moves` (`crates/flui-widgets/tests/perf.rs`) holds 30 spinner frames over 100 and over 300 observed rows (`spinner_over_100_observed_rows.toml` and `spinner_over_300_observed_rows.toml` in `crates/flui-widgets/perf/baseline/`). No frame reads an observer or asks the heap for anything, and each row costs about 280 instructions a frame (callgrind, release).
-- Seven tenths of them are the runtime's overlay-style probe (`SceneVersion::find_annotation_with` from `OverlayStyleCoalescer::stage`), which walks every effect and slot of a content whether or not an `AnnotatedRegion` stands in it. The rest is `effects_damage` (`crates/flui-layer/src/scene/footprint.rs`) and `WatchedLeaders::node_changed` (`crates/flui-layer/src/scene/watched.rs`), which each compare every effect of the content to find the one that changed, though the patch names it.
-- The entry closes when the three cost what the patch changed, and the scenario holds its two windows with `Baselines::hold_scaling`.
+- `BoundaryContent::effects_into` copies every effect of the content, and `effects_damage` (`crates/flui-layer/src/scene/footprint.rs`) and `WatchedLeaders::node_changed` (`crates/flui-layer/src/scene/watched.rs`) each compare every effect to find the one that changed, though the patch names it.
+- After every apply `PipelineOwner` resolves each follower of the scene for its hit tests (`crates/flui-rendering/src/pipeline/owner/paint/records.rs`), though the patch moved none.
+- An effect in a boundary of its own does not read the effects of another: `perf_scaling_observers_under_a_spinner_report_nothing_while_nothing_moves` (`crates/flui-widgets/tests/perf.rs`) holds a spinner over 100 and over 300 observed rows to one cost.
+- The entry closes when an update of one effect costs that effect and a frame resolves for hit tests the followers its patch moved, and two scenarios hold two sizes each with `Baselines::hold_scaling`: a turning effect among others in one boundary, and one beside followers.
 
 ### The notification transport has no production listener or sender
 

@@ -2151,19 +2151,19 @@ const OBSERVED_ROWS: [usize; 2] = [100, 300];
 ///
 /// Each observer watches its leader, and an applied scene reads the watches under what it
 /// changed, so the spinner reads none. A steady frame asks the heap for nothing, as over plain
-/// rows; its instructions still grow with the rows, whose leaders are effects of the boundary the
-/// spinner turns in (`docs/gaps.md`, "An update of one effect reads the effects beside it").
+/// rows, and costs the same over a hundred observed rows as over three hundred.
 #[test]
-fn perf_observers_under_a_spinner_report_nothing_while_nothing_moves() {
+fn perf_scaling_observers_under_a_spinner_report_nothing_while_nothing_moves() {
     let [small_rows, large_rows] = OBSERVED_ROWS;
     let small_heard = std::rc::Rc::new(std::cell::Cell::new(0));
     let large_heard = std::rc::Rc::new(std::cell::Cell::new(0));
     let (small, small_cost) = spinner_cost(small_rows, Some(std::rc::Rc::clone(&small_heard)));
     let (large, large_cost) = spinner_cost(large_rows, Some(std::rc::Rc::clone(&large_heard)));
     let (plain, plain_cost) = spinner_cost(small_rows, None);
-    let baselines = baseline::baselines();
-    let _small_held = baselines.hold_measured("spinner_over_100_observed_rows", &[], &small_cost);
-    let _large_held = baselines.hold_measured("spinner_over_300_observed_rows", &[], &large_cost);
+    let _baseline = baseline::baselines().hold_scaling(
+        ("spinner_over_100_observed_rows", &[], &small_cost),
+        ("spinner_over_300_observed_rows", &[], &large_cost),
+    );
 
     assert_eq!(
         (small_heard.get(), large_heard.get()),
