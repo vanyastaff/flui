@@ -452,6 +452,7 @@ fn an_ios_bundle_reads_the_declarations_of_the_built_member() {
             name: "notes".into(),
             version: "0.1.0".into(),
             links_dev_dependencies: false,
+            required_features: Vec::new(),
         }),
     };
     let refused = tokio::runtime::Runtime::new()

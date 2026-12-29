@@ -70,19 +70,6 @@ pub(crate) enum Selection<'a> {
     Example(&'a str),
 }
 
-impl<'a> Selection<'a> {
-    /// What the build that made an artifact compiled: `package`, the
-    /// member it selected, or without one what cargo builds by default.
-    #[must_use]
-    pub(crate) fn of_built(package: Option<&'a BuiltPackage>) -> Self {
-        match package {
-            Some(package) if package.links_dev_dependencies => Self::Example(&package.name),
-            Some(package) => Self::Package(&package.name),
-            None => Self::Default,
-        }
-    }
-}
-
 /// One build of an application, as cargo is asked for it: where, of what,
 /// and with which features beyond the defaults.
 #[derive(Debug, Clone, Copy)]
@@ -107,6 +94,23 @@ impl<'a> Build<'a> {
     #[must_use]
     pub(crate) fn selecting(self, selection: Selection<'a>) -> Self {
         Self { selection, ..self }
+    }
+
+    /// The build that made an artifact: of `package`, the member it
+    /// selected, with the features its target requires, or without one what
+    /// cargo builds by default.
+    #[must_use]
+    pub(crate) fn of_built(self, package: Option<&'a BuiltPackage>) -> Self {
+        let Some(package) = package else {
+            return self.selecting(Selection::Default);
+        };
+        let selection = if package.links_dev_dependencies {
+            Selection::Example(&package.name)
+        } else {
+            Selection::Package(&package.name)
+        };
+        self.selecting(selection)
+            .features(&package.required_features)
     }
 
     /// The build that also turns on `features`, each as `cargo --features`
@@ -1226,7 +1230,7 @@ mod tests {
     use std::fmt::Write as _;
     use std::path::Path;
 
-    use super::{AndroidPermission, Build, Declarations, PrivacyReason, Selection};
+    use super::{AndroidPermission, Build, BuiltPackage, Declarations, PrivacyReason, Selection};
 
     /// A fixture project: `members` written as `(directory, Cargo.toml)`
     /// under one temporary directory, with an empty `src/lib.rs` each.
@@ -1571,6 +1575,21 @@ mod tests {
                 Declarations::collect(Build::at(&app).features(&["one".to_owned()]), &[target])
                     .expect("declarations")
                     .require_one_instance(target);
+            // As an artifact is read whose target requires the feature.
+            let package = BuiltPackage {
+                name: "app".to_owned(),
+                version: "0.1.0".to_owned(),
+                links_dev_dependencies: false,
+                required_features: vec!["one".to_owned()],
+            };
+            let built = Declarations::collect(Build::at(&app).of_built(Some(&package)), &[target])
+                .expect("declarations")
+                .require_one_instance(target);
+            if built.is_err() {
+                failures.push(format!(
+                    "{target} whose target requires the feature: {built:?}"
+                ));
+            }
             if on.is_err() {
                 failures.push(format!("{target} with the feature: {on:?}"));
             }
