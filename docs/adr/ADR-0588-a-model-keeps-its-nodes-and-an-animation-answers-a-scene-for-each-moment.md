@@ -89,7 +89,7 @@ for the duration.
   added under the same types.
 - Bad, because two animations are not mixed. A cross-fade needs a pose between the time and the scene,
   with weights for each property.
-- Bad, because a mesh with a skin moves as a whole: joints need a matrix per joint in the vertex stage.
+- Good, because a skin asks nothing more of it: the pose of its joints is the places of their nodes (ADR-0590).
 - Neutral, because every scene has a new identity, as each change of a scene has.
 
 ### Confirmation
