@@ -501,8 +501,8 @@ sides of what it measures and takes `BuildTotals::report_since_into`
 (`replacing_three_children_with_three_others_mounts_three_and_unmounts_three`,
 `a_second_build_pass_keeps_the_first_pass_mounts_in_the_totals`).
 
-**Decision 3 (`on_build_scheduled` fires mid-drain):**
-`ExternalBuildScheduler::schedule` fires `on_build_scheduled` on every
+**Decision 3 (the wake callback, set by `BuildOwner::set_on_build_scheduled`, fires mid-drain):**
+`ExternalBuildScheduler::schedule` fires the wake callback on every
 newly-queued id regardless of whether a drain is already running.
 **Unasserted:** no test pins this. Latching the frame request while a drain runs is the
 alternative not built: the redundant frame request this can cause is discarded downstream
@@ -514,7 +514,7 @@ only if a wake-count oracle ever shows the cost is real.
 **Decision 4 (a build pass owes its own wakes):**
 An entry the pass schedules through its `ElementOwner` (a provider notifying
 its dependents, a child scheduling itself during reconciliation, a lazy
-sliver mounting a child) does not run `on_build_scheduled` where it is
+sliver mounting a child) does not run the wake callback where it is
 scheduled: `FrameWake::AfterPass` records the wake as owed, and
 `drain_prepared_build_target` delivers it once every element is back in the
 tree. The hook is the binding's code; run inline, a failing wake unwound
@@ -527,7 +527,7 @@ owed for the next request to retry. Pinned by
 **Decision 5 (a frame request made for user code never unwinds into it):**
 `RebuildHandle::schedule`, `BuildOwner::schedule_build_for`, the
 `ExternalBuildScheduler` behind signals, and an entry scheduled outside a
-pass all run `on_build_scheduled` contained: a failing hook is reported
+pass all run the wake callback contained: a failing hook is reported
 through `tracing` and retained, the entry stays queued, and the wake stays
 owed for the next request to retry. The hook is the binding's failure, not
 the caller's: a widget that schedules and then keeps working (a `Focus`

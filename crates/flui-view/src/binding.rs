@@ -109,7 +109,7 @@ pub struct WidgetsBinding {
     /// Whether a frame is building dirty elements (debug builds only).
     ///
     /// Outside `inner`: `handle_build_scheduled` runs from inside
-    /// `build_scope` (the `on_build_scheduled` callback) while the frame
+    /// `build_scope` (the wake callback) while the frame
     /// holds `inner`, so it reads this flag without borrowing the tree.
     /// `draw_frame_impl` sets it for the frame and a guard clears it on
     /// every exit, unwinding included.
@@ -724,7 +724,7 @@ impl WidgetsBinding {
     ///
     /// This method never borrows `self.inner`.
     ///
-    /// It is called from inside `build_scope` (via the `on_build_scheduled`
+    /// It is called from inside `build_scope` (via the wake
     /// callback on `BuildOwner`) while `draw_frame` holds `inner.write()`,
     /// so borrowing `inner` here would be refused as re-entry. Instead the
     /// building flag is a `Cell<bool>` on `WidgetsBinding` itself (outside
@@ -909,7 +909,7 @@ impl WidgetsBinding {
                 "draw_frame called while already building dirty elements; \
                  ensure draw_frame is not called recursively or from a build callback"
             );
-            // Set before build_scope so that any on_build_scheduled callback
+            // Set before build_scope so that any wake callback
             // fired from within build_scope sees building=true and panics with
             // the diagnostic message rather than enqueuing a second frame.
             //

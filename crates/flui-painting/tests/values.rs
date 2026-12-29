@@ -2347,3 +2347,41 @@ pub(crate) fn dash_pattern_is_valid_checks_odd_cycle_overflow_and_zero_dashes() 
         );
     }
 }
+
+/// A span keeps its rare parts out of line, and shows them, printed or serialized, as its own.
+#[cfg(feature = "serde")]
+pub(crate) fn a_spans_rare_parts_are_serialized_and_printed_as_its_own() {
+    use cursor_icon::CursorIcon;
+    use flui_painting::typography::{TextLink, TextSpan};
+
+    let plain = TextSpan::new("a");
+    let link = TextLink::new("https://example.com");
+    let label = plain.clone().with_semantics_label("b");
+    let cursor = plain.clone().with_mouse_cursor(CursorIcon::Pointer);
+    let linked = plain.clone().with_link(link.clone());
+    for (span, set) in [
+        (&plain, None),
+        (&label, Some("semantics_label")),
+        (&cursor, Some("mouse_cursor")),
+        (&linked, Some("link")),
+    ] {
+        let value = serde_json::to_value(span).expect("a span serializes");
+        let printed = format!("{span:?}");
+        for part in ["semantics_label", "mouse_cursor", "link"] {
+            assert_eq!(!value[part].is_null(), set == Some(part), "{value}");
+            assert_eq!(
+                !printed.contains(&format!("{part}: None")),
+                set == Some(part),
+                "{printed}"
+            );
+        }
+        let back: TextSpan = serde_json::from_value(value).expect("a span deserializes");
+        assert_eq!(&back, span);
+        assert_eq!(back.semantics_label(), span.semantics_label());
+        assert_eq!(back.mouse_cursor(), span.mouse_cursor());
+        assert_eq!(back.link(), span.link());
+    }
+    assert_eq!(label.semantics_label(), Some("b"));
+    assert_eq!(cursor.mouse_cursor(), Some(CursorIcon::Pointer));
+    assert_eq!(linked.link(), Some(&link));
+}

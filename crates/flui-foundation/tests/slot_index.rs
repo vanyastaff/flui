@@ -218,3 +218,19 @@ fn a_shrunk_index_keeps_every_listed_key_and_regrows() {
         "an index that lists nothing keeps no room"
     );
 }
+
+#[test]
+fn a_set_keeps_its_room_up_to_the_members_asked_for() {
+    for (members, stays) in [(3, true), (4, true), (5, false)] {
+        let mut set = SlotSet::<RenderId>::new();
+        for id in (1..=members).map(RenderId::new) {
+            set.insert(id);
+        }
+        let room = set.as_slice().as_ptr();
+        set.clear_keeping(4);
+        assert!(set.is_empty(), "{members} members");
+        assert!(!set.contains(RenderId::new(1)), "{members} members");
+        assert_eq!(set.as_slice().as_ptr() == room, stays, "{members} members");
+        assert!(set.insert(RenderId::new(1)), "{members} members");
+    }
+}

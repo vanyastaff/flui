@@ -4,8 +4,8 @@
 //! `startup` replaces an empty root with the dashboard and runs to its first
 //! settled frame; its window holds the work of every frame on the way and the
 //! bytes the UI thread keeps live once it settles (`live_bytes`). An order row's
-//! share of the live heap is `(live_bytes(3000) - live_bytes(300)) / 2700`,
-//! read from the files; `docs/gaps.md` holds it against its 22 000-byte target.
+//! share of the live heap is `(live_bytes(3000) - live_bytes(300)) / 2700`, read
+//! from the files, which `an_order_row_keeps_no_more_than_the_bar` holds.
 //!
 //! `reclaim` delivers the system's critical memory-pressure notice to the
 //! settled dashboard: the framework gives back what it can rebuild before any

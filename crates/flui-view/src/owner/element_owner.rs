@@ -417,7 +417,7 @@ impl ElementOwner<'_> {
     ///
     /// Pushed onto the depth-sorted heap so parents rebuild before
     /// children. Reentrant scheduling accumulates the additional cause without
-    /// adding a second heap entry. Fires `on_build_scheduled` for a fresh
+    /// adding a second heap entry. Fires the wake callback for a fresh
     /// entry, or retries a wake that panicked after an earlier commit;
     /// inside a build pass the wake is owed to the end of the pass.
     pub fn schedule_build_for(&mut self, id: ElementId, depth: usize, reason: RebuildReason) {

@@ -1155,6 +1155,11 @@ fn value_contract() {
                 "spoken_text_compares_without_being_built",
                 values::spoken_text_compares_without_being_built,
             ),
+            #[cfg(feature = "serde")]
+            (
+                "a_spans_rare_parts_are_serialized_and_printed_as_its_own",
+                values::a_spans_rare_parts_are_serialized_and_printed_as_its_own,
+            ),
             (
                 "image_transforms_refuse_what_they_cannot_invert",
                 values::image_transforms_refuse_what_they_cannot_invert,

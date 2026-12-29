@@ -47,9 +47,8 @@ impl FrameBuildCounts {
         self.unmounted_at_reset = elements.unmounted.get();
     }
 
-    /// The builds of every pass so far, this one included.
-    /// The mount and unmount figures are left at the folded ones; the owner
-    /// reads them from its [`ElementCounts`].
+    /// The builds of every pass so far, this one included. The mount and unmount figures are left at
+    /// the folded ones; the owner reads them from its [`ElementCounts`].
     fn totals(&self) -> BuildTotals {
         let widen = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
         let mut totals = self.passes_before;
@@ -287,6 +286,33 @@ impl BuildOwner {
         if self.built_this_frame.len() > KEPT_BUILDS {
             self.built_this_frame.clear_keeping(KEPT_BUILDS);
             self.reentered_this_frame.clear_keeping(KEPT_BUILDS);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flui_foundation::ElementId;
+
+    /// The set that tells a first build from a re-entry goes with the frame when it is a large one,
+    /// and the report still says how many elements the frame built.
+    #[test]
+    fn the_report_keeps_its_number_when_the_frame_forgets_its_elements() {
+        for (built, forgotten) in [(KEPT_BUILDS, false), (KEPT_BUILDS + 1, true)] {
+            let mut owner = BuildOwner::new();
+            let reasons = RebuildReasons::from_reason(RebuildReason::InitialMount);
+            for id in (1..=built).map(ElementId::new).chain([ElementId::new(1)]) {
+                let first = owner.built_this_frame.insert(id);
+                owner.frame_builds.record_build(first, reasons);
+            }
+
+            owner.end_frame_builds();
+
+            assert_eq!(owner.built_this_frame.is_empty(), forgotten, "{built}");
+            let report = owner.last_frame_build_report();
+            assert_eq!(report.elements_built, built);
+            assert_eq!(report.builds_run, built + 1);
         }
     }
 }

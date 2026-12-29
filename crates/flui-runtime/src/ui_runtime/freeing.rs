@@ -161,8 +161,8 @@ impl UiRuntime {
     }
 
     /// Ends a turn that ended with `outcome`: gives back what only its builds used and destroys a
-    /// portion of what left the trees. `outcome` stays the first
-    /// failure of the turn, and asks the host for its next turn while values wait.
+    /// portion of what left the trees. `outcome` stays the first failure of the turn, and asks the host
+    /// for its next turn while values wait.
     pub(super) fn free_retired_after<T>(
         &self,
         outcome: Result<T, CaughtPanic>,

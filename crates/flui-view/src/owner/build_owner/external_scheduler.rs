@@ -36,7 +36,7 @@ struct Channel {
     /// Shared inbox drained by `build_scope`; one accumulated cause set per
     /// element.
     inbox: Arc<ExternalBuildInbox>,
-    /// Frame-request hook (the binding's `on_build_scheduled`), so a tick
+    /// Frame-request hook (`BuildOwner::set_on_build_scheduled`), so a tick
     /// between frames asks the platform for a new frame. `None` in headless
     /// tests, which drive `build_scope` directly.
     request_frame: Option<Arc<dyn Fn() + Send + Sync>>,

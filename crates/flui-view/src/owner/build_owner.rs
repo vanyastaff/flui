@@ -1433,7 +1433,7 @@ mod tests {
     /// returns a leaf from its own `build()` uses THIS type, not the shared
     /// `TestView` every other test in this module also mounts: without the
     /// skip, a parent rebuilding and re-declaring the same leaf every time
-    /// would reschedule that hidden leaf too (and re-fire `on_build_scheduled`)
+    /// would reschedule that hidden leaf too (and re-fire the wake callback)
     /// on every one of the PARENT's own rebuilds — noise unrelated to
     /// whatever an absorption test is actually driving. Scoped to this dedicated
     /// type, rather than added to `TestView` itself, because `TestView` is

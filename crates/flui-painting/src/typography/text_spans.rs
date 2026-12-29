@@ -312,8 +312,7 @@ impl std::fmt::Display for TextLink {
 /// an optional semantic label for accessibility, and the link and mouse
 /// cursor its text has. A link and a cursor cover the span's children too,
 /// unless a child sets its own.
-#[derive(Debug, Default, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Default, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct TextSpan {
     /// Text content.
@@ -323,20 +322,124 @@ pub struct TextSpan {
     /// Child spans.
     pub children: Vec<InlineSpan>,
     /// What few spans have: a label for accessibility, a mouse cursor, a link.
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "Option::is_none")
-    )]
     rare: Option<Box<RareParts>>,
 }
 
 /// What few spans have, out of line: a page holds a span for every text on it.
-#[derive(Debug, Default, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Default, Clone, PartialEq)]
 struct RareParts {
     semantics_label: Option<String>,
     mouse_cursor: Option<CursorIcon>,
     link: Option<TextLink>,
+}
+
+/// Every part of a span under its own name: how a span prints and how it is serialized, whichever
+/// of its parts are out of line.
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename = "TextSpan")
+)]
+struct SpanParts<'a> {
+    text: &'a Option<String>,
+    style: &'a Option<TextStyle>,
+    children: &'a [InlineSpan],
+    semantics_label: Option<&'a str>,
+    mouse_cursor: Option<CursorIcon>,
+    link: Option<&'a TextLink>,
+}
+
+impl<'a> From<&'a TextSpan> for SpanParts<'a> {
+    fn from(span: &'a TextSpan) -> Self {
+        let TextSpan {
+            text,
+            style,
+            children,
+            rare,
+        } = span;
+        let (semantics_label, mouse_cursor, link) = match rare.as_deref() {
+            Some(RareParts {
+                semantics_label,
+                mouse_cursor,
+                link,
+            }) => (semantics_label.as_deref(), *mouse_cursor, link.as_ref()),
+            None => (None, None, None),
+        };
+        Self {
+            text,
+            style,
+            children,
+            semantics_label,
+            mouse_cursor,
+            link,
+        }
+    }
+}
+
+impl std::fmt::Debug for TextSpan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let SpanParts {
+            text,
+            style,
+            children,
+            semantics_label,
+            mouse_cursor,
+            link,
+        } = SpanParts::from(self);
+        f.debug_struct("TextSpan")
+            .field("text", text)
+            .field("style", style)
+            .field("children", &children)
+            .field("semantics_label", &semantics_label)
+            .field("mouse_cursor", &mouse_cursor)
+            .field("link", &link)
+            .finish()
+    }
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for TextSpan {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        SpanParts::from(self).serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for TextSpan {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        /// [`SpanParts`], owned.
+        #[derive(serde::Deserialize)]
+        #[serde(rename = "TextSpan")]
+        struct Owned {
+            text: Option<String>,
+            style: Option<TextStyle>,
+            children: Vec<InlineSpan>,
+            semantics_label: Option<String>,
+            mouse_cursor: Option<CursorIcon>,
+            link: Option<TextLink>,
+        }
+        let Owned {
+            text,
+            style,
+            children,
+            semantics_label,
+            mouse_cursor,
+            link,
+        } = Owned::deserialize(deserializer)?;
+        let has_rare = semantics_label.is_some() || mouse_cursor.is_some() || link.is_some();
+        Ok(Self {
+            text,
+            style,
+            children,
+            rare: has_rare.then(|| {
+                Box::new(RareParts {
+                    semantics_label,
+                    mouse_cursor,
+                    link,
+                })
+            }),
+        })
+    }
 }
 
 impl TextSpan {
