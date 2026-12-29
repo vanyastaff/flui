@@ -24,6 +24,10 @@ pub struct EndChecks {
     /// The findings the test leaves on its screen on purpose: each rule is run, what it finds is
     /// passed over, and one that finds nothing fails, so an expectation does not outlive its cause.
     pub expected: Vec<ExpectedFinding>,
+    /// Hold what the settled window published for assistive technology to its render tree as it
+    /// stands: a render object that changed what it says or where it stands, and marked nothing, is
+    /// named. A window that runs no frame at the end, being hidden, is not read.
+    pub semantics: bool,
     /// Check that every value the test dropped was dropped.
     pub drop_ledger: bool,
     /// Check that nothing is left behind: no timer, ticker or background work, and once the root
@@ -49,6 +53,7 @@ impl Default for EndChecks {
             settle: true,
             audit: Self::RULES.to_vec(),
             expected: Vec::new(),
+            semantics: true,
             drop_ledger: true,
             left_behind: true,
         }
@@ -75,6 +80,7 @@ impl EndChecks {
             settle: false,
             audit: Vec::new(),
             expected: Vec::new(),
+            semantics: false,
             drop_ledger: false,
             left_behind: false,
         }
@@ -101,6 +107,13 @@ impl EndChecks {
             rule,
             reason: reason.into(),
         });
+        self
+    }
+
+    /// With the published semantics held to the render tree or not.
+    #[must_use]
+    pub const fn semantics(mut self, check: bool) -> Self {
+        self.semantics = check;
         self
     }
 

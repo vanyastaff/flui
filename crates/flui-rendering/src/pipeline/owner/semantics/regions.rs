@@ -57,7 +57,7 @@ pub(in crate::pipeline::owner) struct RegionIdentities {
     /// there leaves none and the next pass walks everything.
     pub(in crate::pipeline::owner) kept: KeptSubtrees,
     /// Set by a test that measures a pass and so must not pay for
-    /// [`check_against_a_full_walk`](super::full_walk_check::check_against_a_full_walk).
+    /// [`walk_the_whole_tree`](super::full_walk_check::walk_the_whole_tree).
     #[cfg(any(test, feature = "testing"))]
     skip_full_walk_check: bool,
 }
@@ -205,7 +205,13 @@ impl RegionIdentities {
     /// turned it off.
     #[cfg(any(test, feature = "testing"))]
     pub(super) fn checks_full_walk(&self) -> bool {
-        cfg!(debug_assertions) && !self.skip_full_walk_check
+        cfg!(debug_assertions) && !self.skips_full_walk()
+    }
+
+    /// Whether a test turned the checks against a walk of the whole tree off.
+    #[cfg(any(test, feature = "testing"))]
+    pub(super) fn skips_full_walk(&self) -> bool {
+        self.skip_full_walk_check
     }
 
     /// Turns the check against a full walk on or off.

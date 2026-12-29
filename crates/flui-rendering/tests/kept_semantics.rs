@@ -1648,28 +1648,29 @@ fn a_kept_subtree_whose_lazy_slot_moved_is_assembled_again() {
 /// Red-check: publish what was walked instead of what was published.
 /// ```diff
 /// src/pipeline/owner/semantics/full_walk_check.rs
-/// -    let (kept, walked) = (published(owner), published(&full));
-/// +    let (kept, walked) = (published(&full), published(&full));
+/// -        (owner, &published(owner)),
+/// +        (owner, &published(&full)),
 /// ```
 #[test]
 fn a_change_that_marked_nothing_is_found_in_what_is_published() {
     let mut run = page([leaf("before"), leaf("beside")]);
-    run.owner_mut().check_published_semantics();
+    assert_eq!(run.owner_mut().stale_semantics(), None);
 
     let changed = run.id("before");
     edit_render_object::<SemanticsLeaf, _>(run.owner_mut(), changed, |leaf| {
         leaf.label = Some("after");
     });
-    let found = flui_foundation::panic::catch(|| run.owner_mut().check_published_semantics())
-        .expect_err("the leaf says another name than was published");
-    let found = found.text().expect("a panic with a message");
+    let found = run
+        .owner_mut()
+        .stale_semantics()
+        .expect("the leaf says another name than was published");
     assert!(
         found.contains("before") && found.contains("after"),
         "both names are told: {found}"
     );
 
     run.owner_mut().mark_needs_semantics(changed);
-    run.owner_mut().check_published_semantics();
+    assert_eq!(run.owner_mut().stale_semantics(), None);
     run.pump();
-    run.owner_mut().check_published_semantics();
+    assert_eq!(run.owner_mut().stale_semantics(), None);
 }

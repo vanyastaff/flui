@@ -14,7 +14,8 @@ Write the test with `flui::testing::scenario::{Tester, find, matcher}` (ADR-0400
 the driver and an agent use (`Find<One>` for a verb aimed at one element, `Find<Many>` for a
 count), a read is a turn that runs no frame, an act goes through the window's own input path and
 ends with an owner turn, and `Tester::expect(&find, matcher)` waits on the virtual clock until the
-matcher holds. The end of the test (`finish`, or `Drop`) settles, audits, unmounts and checks that
+matcher holds. The end of the test (`finish`, or `Drop`) settles, audits, holds what a screen reader
+was told to the render tree, unmounts and checks that
 nothing was left behind, unless a failure is already on its way to the caller. In process,
 `Tester::frame` reads the frame through types (`flui::testing::frame`: a render object's geometry
 or a field it copies out at an element, the element's draw commands, the layer outline), which a

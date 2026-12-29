@@ -423,26 +423,29 @@ impl<S> Headless<S> {
         }
     }
 
-    /// Holds the window's published semantics to a walk of its render tree: what a screen reader
-    /// was told is what the tree says now. A window that runs no frames keeps the semantics of the
-    /// last one it ran, so it is not read.
-    fn check_published_semantics(&self) {
-        let Some(host) = &self.host else {
-            return;
-        };
-        let Some(runtime) = host
-            .try_ui_runtime()
-            .filter(|runtime| runtime.runs_frames())
-        else {
-            return;
-        };
-        let window = host.primary_window().presentation_id();
-        if let Some(pipeline) = runtime
-            .presentation_widgets_for_test(window)
-            .pipeline_owner()
-        {
-            pipeline.with_mut(PipelineOwner::check_published_semantics);
+    /// The `semantics` check: what a screen reader was told of the window is what its render tree
+    /// says now. A window that runs no frames keeps the semantics of the last one it ran, so it is
+    /// not read.
+    fn stale_semantics(&self) -> Option<UnpassedCheck> {
+        let host = self.host.as_ref()?;
+        let runtime = host.try_ui_runtime()?;
+        if !runtime.runs_frames() {
+            return None;
         }
+        let window = host.primary_window().presentation_id();
+        let pipeline = runtime
+            .presentation_widgets_for_test(window)
+            .pipeline_owner()?;
+        let parted = pipeline.with_mut(PipelineOwner::stale_semantics)?;
+        UnpassedCheck::try_from_check(Check::new(
+            "semantics",
+            Outcome::Failed {
+                reason: format!(
+                    "a render object changed what it says or where it stands and marked nothing, so \
+                     what the window published is stale: {parted}"
+                ),
+            },
+        ))
     }
 
     /// The end checks of ADR-0400 §7 from the unmount on, in order; the settle and the audit
@@ -630,12 +633,16 @@ impl Connection for Headless<Observed> {
         }
         if !self.window_closed() {
             unpassed.extend(checks.audited(self));
-            first.contain(|| self.check_published_semantics());
         }
         // A paint or destructor panic the test did not take fails its end, the settle's frames included, once
         // the settle and the audit ran.
         self.ending = false;
         first.contain(|| self.raise_contained_panic());
+        // Describing the tree again runs the application's code, and a tree a panic broke is not read.
+        if checks.semantics && !first.is_held() && !self.window_closed() {
+            let stale = first.contain(|| self.stale_semantics());
+            unpassed.extend(stale.flatten());
+        }
         let lease = self.attached.lease.take();
         let first = self.teardown(first, lease, checks, &mut unpassed);
         let agent = self.attached.agent.take();

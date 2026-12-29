@@ -601,9 +601,8 @@ the `TestError`s still alive. Every exit reads it:
   `finish` is the test saying it is done, so an error it kept does not skip them. On a `VirtualClock` connection, in this order:
   settle (bounded as §3; a repeating cause freezes the frame at the limit and names it); audit
   that frame (`EndChecks::RULES` by default, with those the test names by `Tester::expect_finding` expected to find something); hold
-  the semantics tree the window published to a walk of its render tree
-  (`PipelineOwner::check_published_semantics`, in debug builds, where the window runs frames), so that a
-  change that marked nothing fails as a panic naming the node; unmount the
+  the semantics tree the window published to a walk of its render tree (`EndChecks::semantics`,
+  `PipelineOwner::stale_semantics`), so that a change that marked nothing fails naming the node; unmount the
   root view, keeping the window and the
   runtime; run drops; release the agent's lease, which queues the release of what it holds, and
   the doubles; run turns until §3's list holds nothing the release or the unmount queued; check

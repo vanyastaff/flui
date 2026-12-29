@@ -1933,25 +1933,33 @@ impl flui_view::RenderView for CellName {
 
 impl flui_view::View for CellName {
     fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
-        flui_view::element::ElementKind::render_leaf(self)
+        flui_view::element::ElementKind::render_variable(self)
     }
 }
 
 /// What a screen reader was told is held to the render tree at a test's end (ADR-0400 §7): a name
-/// that changed and marked nothing runs no pass, so no frame and no lookup of the test shows it.
+/// that changed and marked nothing runs no pass, so no frame and no lookup of the test shows it. An
+/// end that asks for no check reads nothing.
 ///
-/// Fails if the end stops reading what the window published.
+/// Fails if the end stops reading what the window published, or reads it unasked.
 #[test]
 fn a_name_nobody_published_fails_the_end() {
-    let name = Rc::new(Cell::new("before"));
-    let mut t = Tester::mount(CellName(Rc::clone(&name)));
-    drop(t.settle());
-    name.set("after");
-    let ended = flui_foundation::panic::catch(|| t.try_finish());
-    let said = ended.expect_err("the window still says the old name");
-    let said = said.text().expect("a panic with a message");
+    let renamed = || {
+        let name = Rc::new(Cell::new("before"));
+        let mut t = Tester::mount(CellName(Rc::clone(&name)));
+        drop(t.settle());
+        name.set("after");
+        t
+    };
+    let report = renamed()
+        .try_finish()
+        .expect_err("the window still says the old name");
+    assert_eq!(report_checks(&report), ["semantics"], "{report}");
+    let said = report.to_string();
     assert!(
         said.contains("before") && said.contains("after"),
         "both names are told: {said}"
     );
+
+    renamed().finish_unchecked("the name is stale on purpose");
 }
