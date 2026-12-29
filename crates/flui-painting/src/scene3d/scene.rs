@@ -762,6 +762,8 @@ impl Scene3d {
     /// Casts a ray from logical `viewport_pt` inside `viewport` through every
     /// [`MeshInstance3d`]'s SAH BVH, returning the nearest [`SceneHit`] and mapped
     /// 2D surface coordinate (when the hit mesh displays a live 2D [`DisplayList`]).
+    ///
+    /// It goes through the holes of a cut-out ([`AlphaMode::Cutout`]), as the eye does.
     #[must_use]
     pub fn raycast(&self, viewport_pt: Point<f64>, viewport: Rect<f64>) -> Option<SceneHit> {
         self.hits(viewport_pt, viewport)
@@ -806,9 +808,11 @@ impl MeshInstance3d {
         let local_ray = super::bvh::Ray3d::from_segment(local_origin, local_tip)?;
         let cull_backfaces = self.material.culls_backs();
         let winding_sign = if det >= 0.0 { 1.0 } else { -1.0 };
-        let local_hit = self
-            .mesh
-            .raycast_signed(local_ray, cull_backfaces, winding_sign)?;
+        let local_hit =
+            self.mesh
+                .raycast_where(local_ray, (cull_backfaces, winding_sign), |uv| {
+                    self.material.is_there(uv)
+                })?;
         let world_point = self
             .transform
             .transform_point3(local_ray.at(local_hit.distance));

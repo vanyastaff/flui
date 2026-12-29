@@ -211,18 +211,20 @@ impl Mesh3d {
             .intersect(&self.vertices, &self.indices, local_ray, cull_backfaces)
     }
 
-    pub(super) fn raycast_signed(
+    /// [`Self::raycast`] past every point whose UV `is_there` refuses, for a mesh whose triangles wind
+    /// by `winding_sign`.
+    pub(super) fn raycast_where(
         &self,
         local_ray: Ray3d,
-        cull_backfaces: bool,
-        winding_sign: f64,
+        (cull_backfaces, winding_sign): (bool, f64),
+        is_there: impl Fn([f32; 2]) -> bool,
     ) -> Option<MeshHit> {
-        self.bvh.intersect_signed(
+        self.bvh.intersect_where(
             &self.vertices,
             &self.indices,
             local_ray,
-            cull_backfaces,
-            winding_sign,
+            (cull_backfaces, winding_sign),
+            is_there,
         )
     }
 

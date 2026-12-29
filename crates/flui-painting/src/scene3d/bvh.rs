@@ -206,19 +206,20 @@ impl MeshBvh {
         ray: Ray3d,
         cull_backfaces: bool,
     ) -> Option<MeshHit> {
-        self.intersect_signed(vertices, indices, ray, cull_backfaces, 1.0)
+        self.intersect_where(vertices, indices, ray, (cull_backfaces, 1.0), |_| true)
     }
 
     /// Intersects `ray` with `winding_sign` (`1.0` for positive-determinant model
-    /// transforms, `-1.0` for mirrored transforms that reverse triangle winding).
+    /// transforms, `-1.0` for mirrored transforms that reverse triangle winding), past every point
+    /// whose UV `is_there` refuses.
     #[must_use]
-    pub(crate) fn intersect_signed(
+    pub(crate) fn intersect_where(
         &self,
         vertices: &[Vertex3d],
         indices: &[u32],
         ray: Ray3d,
-        cull_backfaces: bool,
-        winding_sign: f64,
+        (cull_backfaces, winding_sign): (bool, f64),
+        is_there: impl Fn([f32; 2]) -> bool,
     ) -> Option<MeshHit> {
         if self.nodes.is_empty() {
             return None;
@@ -264,12 +265,15 @@ impl MeshBvh {
                         winding_sign,
                     ) && hit_t < closest_t
                     {
-                        closest_t = hit_t;
                         let bary_w = 1.0 - bary_u - bary_v;
                         let uv = [
                             bary_w * v0.uv[0] + bary_u * v1.uv[0] + bary_v * v2.uv[0],
                             bary_w * v0.uv[1] + bary_u * v1.uv[1] + bary_v * v2.uv[1],
                         ];
+                        if !is_there(uv) {
+                            continue;
+                        }
+                        closest_t = hit_t;
                         let nx =
                             bary_w * v0.normal[0] + bary_u * v1.normal[0] + bary_v * v2.normal[0];
                         let ny =

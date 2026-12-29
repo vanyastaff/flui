@@ -406,6 +406,8 @@ mod recording;
 mod rich_text_example;
 #[path = "scene3d_contract.rs"]
 mod scene3d_contract;
+#[path = "scene3d_cutout_rays.rs"]
+mod scene3d_cutout_rays;
 #[path = "scene3d_environment_map.rs"]
 mod scene3d_environment_map;
 #[path = "scene3d_glb_lights.rs"]
