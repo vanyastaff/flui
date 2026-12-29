@@ -283,6 +283,7 @@ fn semantics_node_parts<'f>(
     node.set_rect(built.rect);
     node.set_reveal_rect(built.reveal_rect);
     node.set_clips_children(built.clips_children);
+    node.set_popup_page(built.is_popup);
     let Placement {
         origin,
         window,

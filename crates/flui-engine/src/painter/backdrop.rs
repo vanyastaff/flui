@@ -144,10 +144,11 @@ impl FramePainter {
             ends_a_rect: false,
             stage: None,
         };
-        if !self.may_stand_under_the_open_segment(&op, domain) {
-            self.finish_current_segment();
+        if self.may_stand_under_the_open_segment(&op, domain) {
+            self.draw_order.push(DrawItem::Backdrop(op));
+        } else {
+            self.recording().target.push_apart(DrawItem::Backdrop(op));
         }
-        self.draw_order.push(DrawItem::Backdrop(op));
         Ok(Some(kernels))
     }
 
@@ -164,12 +165,13 @@ impl FramePainter {
             && op.group.is_some()
             && (self.draw_order.iter().rev())
                 .any(|item| matches!(item, DrawItem::Backdrop(earlier) if captures(earlier)));
-        if !is_led || self.current_segment.is_empty() {
+        if !is_led {
             return false;
         }
-        op.written().is_none_or(|written| {
-            let pane = PixelBox::of(written).rounded_out();
-            self.current_segment.is_apart_from(pane)
-        })
+        self.current_segment.is_empty()
+            || op.written().is_none_or(|written| {
+                let pane = PixelBox::of(written).rounded_out();
+                self.current_segment.is_apart_from(pane)
+            })
     }
 }

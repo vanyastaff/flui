@@ -3,7 +3,7 @@
 //! Pointer samples carry checked positions and optional sensor readings. Device
 //! lifecycle and cancellation events need not carry a position or contact identity.
 
-use flui_foundation::geometry::Offset;
+use flui_foundation::geometry::{Matrix4, Offset};
 
 /// The platform's owned pointer vocabulary.
 pub mod pointer {
@@ -147,12 +147,19 @@ pub trait PointerEventExt: sealed::Sealed {
     /// The contact identity, absent for device lifecycle events.
     #[must_use]
     fn pointer_id(&self) -> Option<PointerId>;
+    /// The contact, absent for device lifecycle events.
+    #[must_use]
+    fn pointer_source(&self) -> Option<PointerSource>;
     /// The device kind, including device lifecycle events.
     #[must_use]
     fn pointer_kind(&self) -> Option<PointerKind>;
     /// The hardware identity, when the platform reports it.
     #[must_use]
     fn device_id(&self) -> Option<DeviceId>;
+    /// This event as a surface whose corner lies at `corner` reports it. `None` where a position of it
+    /// has no value there.
+    #[must_use]
+    fn relative_to(&self, corner: Offset<f64>) -> Option<PointerEvent>;
 }
 
 impl PointerEventExt for PointerEvent {
@@ -181,6 +188,15 @@ impl PointerEventExt for PointerEvent {
 
     fn pointer_id(&self) -> Option<PointerId> {
         pointer_source(self).map(|pointer| pointer.id)
+    }
+
+    fn pointer_source(&self) -> Option<PointerSource> {
+        pointer_source(self).copied()
+    }
+
+    fn relative_to(&self, corner: Offset<f64>) -> Option<PointerEvent> {
+        let to_surface = Matrix4::translation(-corner.dx, -corner.dy, 0.0);
+        crate::pointer::transform_pointer_event(self, &to_surface)
     }
 
     fn pointer_kind(&self) -> Option<PointerKind> {

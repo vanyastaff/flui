@@ -73,14 +73,7 @@ impl SemanticsOwner {
         placement: Placement,
     ) -> Result<Option<LogicalPoint>, WireReadError> {
         let read = self.with_published(|state, _| {
-            let hit_rects = hit_rects_of(self, element);
-            let facts = Facts::read(
-                state,
-                self.device_pixel_ratio(),
-                element,
-                placement,
-                hit_rects.as_deref(),
-            );
+            let facts = Facts::read(self, state, element, placement);
             facts
                 .visible
                 .then(|| point.or(facts.default_point))
@@ -100,9 +93,7 @@ impl SemanticsOwner {
         element: ElementRef,
         placement: Placement,
     ) -> bool {
-        let hit_rects = hit_rects_of(self, element);
-        let ratio = self.device_pixel_ratio();
-        Facts::read(state, ratio, element, placement, hit_rects.as_deref()).visible
+        Facts::read(self, state, element, placement).visible
     }
 
     /// The facts about `element` that decide whether input can reach it, and
@@ -135,14 +126,7 @@ impl SemanticsOwner {
         let hit = Hit::new(self, hit);
         let read = self.with_published(|state, _| {
             let published_ratio = self.device_pixel_ratio();
-            let hit_rects = hit_rects_of(self, element);
-            let facts = Facts::read(
-                state,
-                published_ratio,
-                element,
-                placement,
-                hit_rects.as_deref(),
-            );
+            let facts = Facts::read(self, state, element, placement);
             facts.into_actionability(state, point, previous, &hit, published_ratio, revision)
         });
         read.map_err(|published| match published {
@@ -167,11 +151,10 @@ struct Facts<'s> {
 
 impl<'s> Facts<'s> {
     fn read(
+        owner: &SemanticsOwner,
         state: &'s TreeState,
-        published_ratio: f64,
         element: ElementRef,
         placement: Placement,
-        hit_rects: Option<&[Bounds<f64>]>,
     ) -> Self {
         let absent = Self {
             node: None,
@@ -189,13 +172,14 @@ impl<'s> Facts<'s> {
         else {
             return absent;
         };
-        let rect = logical_bounds(&node, published_ratio);
-        let shown = shown_bounds(state, &node, published_ratio);
+        let rect = logical_bounds(&node, owner.device_pixel_ratio());
+        let shown = shown_bounds(owner, state, &node);
+        let hit_rects = hit_rects_of(owner, element);
         let included = common_filter(&node) == FilterResult::Include;
         // Where a pointer can reach the element: the first of its hit rects
         // the window shows, else what it shows. An element shown only between
         // its hit rects, or with none, is not visible: no pointer reaches it.
-        let reachable = shown.and_then(|shown| match hit_rects {
+        let reachable = shown.and_then(|shown| match &hit_rects {
             Some(rects) => rects
                 .iter()
                 .filter_map(|rect| rect.intersect(&shown))
@@ -353,61 +337,53 @@ fn reached_node<'s>(
     })
 }
 
-/// The part of `node`'s bounds, in logical pixels, that the window and every
-/// clipping ancestor show: where a pointer can reach it. `None` when that part
-/// is empty or the node has no bounds.
+/// The part of `node`'s bounds, in logical pixels, that the surface it is on and every clipping
+/// ancestor there show: where a pointer can reach it. The surface is the window, or the page of
+/// the popup `node` stands in, which `owner`'s tree tells. `None` when that part is empty or the
+/// node has no bounds.
 ///
 /// The semantics assembly narrows a node to the paint clips above it, except
 /// under a scrollable: there a node keeps its whole bounds so a reader can
 /// reveal it, and the scrollable publishes that it clips.
 pub(crate) fn shown_bounds(
+    owner: &SemanticsOwner,
     state: &TreeState,
     node: &NodeRef<'_>,
-    published_ratio: f64,
 ) -> Option<Bounds<f64>> {
-    let rect = logical_bounds(node, published_ratio);
-    let window = logical_bounds(&state.root(), published_ratio);
-    let shown = rect.and_then(|rect| match window {
-        Some(window) => rect.intersect(&window),
-        None => Some(rect),
-    });
-    clipped(shown, clipping_ancestors(node), published_ratio)
+    let ratio = owner.device_pixel_ratio();
+    let mut shown = logical_bounds(node, ratio)?;
+    let mut surface = state.root();
+    let mut at = Some(*node);
+    while let Some(above) = at {
+        if is_popup_page(owner, &above) {
+            surface = above;
+            break;
+        }
+        at = above.parent();
+        if let Some(clip) = at.filter(NodeRef::clips_children)
+            && let Some(clip) = logical_bounds(&clip, ratio)
+        {
+            shown = shown.intersect(&clip)?;
+        }
+    }
+    if let Some(surface) = logical_bounds(&surface, ratio) {
+        shown = shown.intersect(&surface)?;
+    }
+    (!shown.is_empty()).then_some(shown)
 }
 
-/// The part of `node`'s bounds, in logical pixels, that the clipping ancestors `counts` admits
-/// show, whatever the window shows: what a node on a popup shows on it. `None` as
-/// [`shown_bounds`] answers it.
-pub(crate) fn shown_by_clips(
-    node: &NodeRef<'_>,
-    published_ratio: f64,
-    counts: impl Fn(&NodeRef<'_>) -> bool,
-) -> Option<Bounds<f64>> {
-    clipped(
-        logical_bounds(node, published_ratio),
-        clipping_ancestors(node).filter(counts),
-        published_ratio,
-    )
+/// The page of the popup `node` stands in, `node` itself where it is one; `None` on the window.
+pub(crate) fn popup_page_of<'a>(owner: &SemanticsOwner, node: &NodeRef<'a>) -> Option<NodeRef<'a>> {
+    std::iter::successors(Some(*node), NodeRef::parent).find(|above| is_popup_page(owner, above))
 }
 
-/// What `clips` leave of `shown`; `None` when that is empty.
-fn clipped<'s>(
-    shown: Option<Bounds<f64>>,
-    clips: impl Iterator<Item = NodeRef<'s>>,
-    published_ratio: f64,
-) -> Option<Bounds<f64>> {
-    clips
-        .fold(shown, |shown, clip| {
-            match logical_bounds(&clip, published_ratio) {
-                Some(clip) => shown.and_then(|shown| shown.intersect(&clip)),
-                None => shown,
-            }
-        })
-        .filter(|shown| !shown.is_empty())
-}
-
-/// The ancestors of `node` that clip their children, nearest first.
-fn clipping_ancestors<'s>(node: &NodeRef<'s>) -> impl Iterator<Item = NodeRef<'s>> {
-    std::iter::successors(node.parent(), NodeRef::parent).filter(NodeRef::clips_children)
+fn is_popup_page(owner: &SemanticsOwner, node: &NodeRef<'_>) -> bool {
+    let tree = owner.tree();
+    element_id(node)
+        .and_then(|id| crate::AccessibilityNodeId::from_u64(id.as_u64()))
+        .and_then(|id| tree.find_by_accessibility_id(id))
+        .and_then(|id| tree.get(id))
+        .is_some_and(crate::SemanticsNode::is_popup_page)
 }
 
 /// Whether `node` is `ancestor` or lies below it.

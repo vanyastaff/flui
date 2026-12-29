@@ -279,12 +279,13 @@ read as 1, and one below 0 or NaN as 0, so neither reaches paint. A partially
 revealed indicator publishes its progress as a percentage with a 0–100 range,
 as a determinate progress bar does.
 
-`ViewState::apply_view` starts and stops the run: it runs before the first
-build and after each view or dependency change, so one place holds the rule
-that the controller runs exactly while the view animates and a clock is
-present. Flutter's `stop` freezes the ticks mid-cycle; here a stopped indicator
+The turn is a `RepeatingMotion`: while the motion clock runs at its own rate the ticks are painted once,
+as they stand at rest, and the raster side turns them by an eighth at a time, the same picture as each
+tick taking the alpha of the one before it, with no frame of the tree. At another rate the painter gives
+each tick its alpha at the phase. Flutter's `stop` freezes the ticks mid-cycle; here a stopped indicator
 paints the rest pose that reduced motion and a disabled `TickerMode` paint.
 
+`ticks_step_once_per_eighth_of_a_second`,
 `radius_and_color_size_and_tint_the_ticks`,
 `animating_starts_and_stops_a_mounted_indicator` and
 `partially_revealed_shows_still_ticks_for_its_progress` pin the options.

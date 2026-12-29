@@ -271,7 +271,7 @@ impl DrawBatcher {
         }
         let record_error = target.segment.budget.error();
         let chain = state.clip_chain_ref();
-        target.order.push(DrawItem::PathShadow(PathShadowOp {
+        target.push_apart(DrawItem::PathShadow(PathShadowOp {
             silhouette,
             device_bounds,
             blur: style.blur,

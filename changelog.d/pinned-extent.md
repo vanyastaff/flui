@@ -5,8 +5,6 @@
 ### Changed
 
 - **`flui-rendering`**: `SliverGeometry::with_max_scroll_obstruction` sets `pinned_extent` too. A sliver whose pinned children leave with it adds `with_pinned_extent(0.0)`, and one that rebuilds the geometry of a child passes on `child.pinned_extent`.
-- **`flui-semantics`**: `SemanticsOwner::audit_target_size` takes `popup_of`, the popup an element stands on.
-- **`flui-rendering`**: `PipelineOwner::popup_of` in place of `is_on_popup`: the render object at which the popup begins.
 
 ### Fixed
 
