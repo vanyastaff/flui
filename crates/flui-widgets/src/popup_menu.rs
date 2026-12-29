@@ -23,7 +23,7 @@ use flui_interaction::focus::{FocusNode, KeyEventResult};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::{CrossAxisAlignment, MainAxisSize, SubtreeAnchor};
 use flui_painting::AlignmentDirectional;
-use flui_painting::styling::{BorderRadius, BoxDecoration, Color};
+use flui_painting::styling::{BorderRadius, BoxDecoration, Color, DecorationGeometry};
 use flui_painting::typography::TextStyle;
 use flui_platform::input::keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey};
 use flui_platform::input::pointer::PointerKind;
@@ -331,7 +331,7 @@ fn menu_placement() -> PopupPlacement {
 /// with no hover. The design packages give their own.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuStyle {
-    surface: BoxDecoration,
+    surface: DecorationGeometry,
     padding: EdgeInsets,
     width: Option<f64>,
     item_height: Option<f64>,
@@ -355,7 +355,7 @@ impl MenuStyle {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            surface: BoxDecoration::with_color(MENU_SURFACE),
+            surface: BoxDecoration::with_color(MENU_SURFACE).into(),
             padding: EdgeInsets::symmetric(4.0, 0.0),
             width: None,
             item_height: None,
@@ -371,8 +371,8 @@ impl MenuStyle {
 
     /// The surface under the items: its colour, border, corners and shadow.
     #[must_use]
-    pub fn surface(mut self, decoration: BoxDecoration) -> Self {
-        self.surface = decoration;
+    pub fn surface(mut self, decoration: impl Into<DecorationGeometry>) -> Self {
+        self.surface = decoration.into();
         self
     }
 

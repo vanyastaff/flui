@@ -81,6 +81,7 @@ by_partial_eq!(
     flui_painting::Alignment,
     flui_foundation::TextDirection,
     flui_painting::AlignmentDirectional,
+    flui_painting::AlignmentGeometry,
     flui_painting::BoxFit,
     flui_painting::BoxShape,
     flui_painting::paint::FilterQuality,
@@ -88,8 +89,8 @@ by_partial_eq!(
     flui_painting::paint::TextureId,
     flui_painting::styling::Color,
     flui_painting::styling::BorderStyle,
-    flui_painting::styling::DecorationImage,
-    flui_painting::styling::Gradient,
+    flui_painting::styling::BorderRadiusGeometry,
+    flui_painting::styling::DecorationGeometry,
     flui_painting::typography::FontFamilyName,
     flui_painting::typography::FontStyle,
     flui_painting::typography::FontWeight,
@@ -97,6 +98,28 @@ by_partial_eq!(
     flui_painting::typography::TextAlign,
     flui_painting::typography::TextDecoration,
     flui_painting::typography::TextStyle,
+);
+
+/// The values placed by an anchor, whichever kind of anchor they take.
+macro_rules! by_partial_eq_with_anchors {
+    ($($($segment:ident)::+),* $(,)?) => {
+        $(
+            impl<A: Copy> ViewValue for $($segment)::+<A>
+            where
+                Self: PartialEq,
+            {
+                #[inline]
+                fn same(&self, other: &Self) -> bool {
+                    self == other
+                }
+            }
+        )*
+    };
+}
+
+by_partial_eq_with_anchors!(
+    flui_painting::styling::DecorationImage,
+    flui_painting::styling::Gradient,
 );
 
 /// The values a view holds most that take a coordinate space, in every space they take.
@@ -123,11 +146,23 @@ by_partial_eq_in_space!(
     flui_foundation::geometry::Size,
     flui_foundation::geometry::Radius,
     flui_painting::styling::Border,
+    flui_painting::styling::BorderGeometry,
     flui_painting::styling::BorderSide,
-    flui_painting::styling::BoxDecoration,
     flui_painting::styling::BoxShadow,
     flui_painting::styling::Shadow,
 );
+
+impl<T, S> ViewValue for flui_painting::styling::BoxDecoration<T, S>
+where
+    T: flui_foundation::geometry::CoordinateSpace,
+    S: flui_painting::styling::Sides,
+    Self: PartialEq,
+{
+    #[inline]
+    fn same(&self, other: &Self) -> bool {
+        self == other
+    }
+}
 
 impl<T: ViewValue> ViewValue for flui_foundation::geometry::Corners<T> {
     #[inline]
@@ -585,6 +620,13 @@ mod tests {
         is_view_value::<flui_painting::styling::BoxShadow>();
         is_view_value::<flui_painting::styling::DecorationImage>();
         is_view_value::<flui_painting::styling::Gradient>();
+        is_view_value::<flui_painting::AlignmentGeometry>();
+        is_view_value::<flui_painting::styling::BorderGeometry>();
+        is_view_value::<flui_painting::styling::BorderRadiusGeometry>();
+        is_view_value::<flui_painting::styling::DecorationGeometry>();
+        is_view_value::<flui_painting::styling::Gradient<flui_painting::AlignmentDirectional>>();
+        is_view_value::<flui_painting::styling::DecorationImage<flui_painting::AlignmentGeometry>>(
+        );
         is_view_value::<flui_painting::styling::Shadow>();
         is_view_value::<flui_painting::typography::FontFamilyName>();
         is_view_value::<flui_painting::typography::FontStyle>();

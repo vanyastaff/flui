@@ -114,6 +114,8 @@ mod controller_labels;
 mod custom_multi_child_layout;
 #[path = "decorated_sliver.rs"]
 mod decorated_sliver;
+#[path = "decoration_direction.rs"]
+mod decoration_direction;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
