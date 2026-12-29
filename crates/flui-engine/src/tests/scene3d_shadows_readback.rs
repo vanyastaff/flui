@@ -237,7 +237,8 @@ fn the_last_of_twelve_casting_lights_casts_its_shadow() {
 /// What hangs near a lamp casts, however far the ground behind it goes: with a finite range over a
 /// ground of any size, and without one over a ground a thousand times as wide as the lamp is high.
 ///
-/// Red-check: cast from farther off, or as far as the ground goes whatever the light's range.
+/// Red-check: cast from farther off, as far as the ground goes whatever the light's range, or as near
+/// as that range alone allows.
 /// ```diff
 /// src/replay/scene3d/shadows.rs
 /// -const NEAR_SHARE: f64 = 1e-4;
@@ -247,6 +248,11 @@ fn the_last_of_twelve_casting_lights_casts_its_shadow() {
 /// src/replay/scene3d/shadows.rs
 /// -    let far = (farthest * 1.01).min(f64::from(range));
 /// +    let far = farthest * 1.01;
+/// ```
+/// ```diff
+/// src/replay/scene3d/shadows.rs
+/// -    let near = (far * NEAR_SHARE).max(farthest * NEAR_SHARE_OF_SCENE);
+/// +    let near = far * NEAR_SHARE;
 /// ```
 #[test]
 fn a_blocker_near_a_lamp_casts_over_a_wide_ground() {
@@ -262,8 +268,10 @@ fn a_blocker_near_a_lamp_casts_over_a_wide_ground() {
     let lamp = point(Matrix4::IDENTITY);
     let pixels = over(1500.0, lamp.into());
     assert_shadow(&pixels, "endless", shadow(), everywhere);
-    let pixels = over(20_000.0, lamp.range(10.0).into());
-    assert_shadow(&pixels, "ranged", shadow(), everywhere);
+    for side in [6_000.0, 20_000.0] {
+        let pixels = over(side, lamp.range(10.0).into());
+        assert_shadow(&pixels, "ranged", shadow(), everywhere);
+    }
 }
 
 /// A double-sided square turned away from the lamp casts the shadow it casts turned to it, and a

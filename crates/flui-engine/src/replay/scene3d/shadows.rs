@@ -53,6 +53,11 @@ const WIDEST_FLAT_CONE: f32 = std::f32::consts::FRAC_PI_3;
 /// shader lifts a surface by; a smaller share would speckle what lies far away.
 const NEAR_SHARE: f64 = 1e-4;
 
+/// The share of the way to the farthest corner of the scene it starts to cast at, where its range is
+/// short. Nearer than that, the `f32` positions of a triangle as wide as the scene no longer say on
+/// which side of the light it is cut, and it darkens a face of the cube or leaves one empty.
+const NEAR_SHARE_OF_SCENE: f64 = 2e-6;
+
 /// The faces of the cube around a point light: the direction each looks along
 /// and what is up in it. `shadowFace` in `pbr.wgsl` picks one and its axes.
 const CUBE: [([f64; 3], [f64; 3]); FACES as usize] = [
@@ -365,7 +370,9 @@ fn reach(position: [f64; 3], range: f32, bounds: &WorldBox) -> (f64, f64) {
     // A little past the farthest corner, so that rounding leaves it inside.
     let far = (farthest * 1.01).min(f64::from(range));
     let far = if far.is_finite() { far.max(0.01) } else { 1e6 };
-    (far * NEAR_SHARE, far)
+    let near = (far * NEAR_SHARE).max(farthest * NEAR_SHARE_OF_SCENE);
+    // A light that shines no farther than that casts nothing worth drawing; its view stays valid.
+    (near.min(0.5 * far), far)
 }
 
 /// The view of `light` over its cone, and the side of a texel of its tile of

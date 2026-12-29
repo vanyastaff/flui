@@ -96,14 +96,15 @@ A double-sided mesh casts from both faces and any other from the faces turned to
 inside its own bulb is not dark.
 
 A light at a point casts from a ten-thousandth of its reach to the farthest corner of what the scene
-draws, and no farther than its range.
+draws, and no farther than its range; and from two millionths of the way to that corner where the range
+is short, since the `f32` positions of a triangle that wide tell no less apart.
 
 ### §4 The shader reads the view a surface falls in
 
 A flat light projects the surface by its matrix. A point light takes the axis its offset is longest
-along, which names the face, and divides the other two by it: no matrix and no cube texture. The
-tile of a light at a point is drawn two texels wider on each side than the light needs, and the four taps of the filter are
-clamped to it, so no light reads another's depths.
+along, which names the face, and divides the other two by it: no matrix and no cube texture. The tile
+of a light at a point is drawn two texels wider on each side than the light needs, and the four taps
+of the filter are clamped to it, so no light reads another's depths.
 
 A texel of a light at a point covers more of the world the farther it is, so the surface is lifted
 off itself along its normal by the width of a texel at that distance, up to three where the light
