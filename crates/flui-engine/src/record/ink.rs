@@ -1,6 +1,8 @@
 //! The device pixels a recorded draw reaches: the box of each instance and
 //! mesh, as its geometry and as every fragment its vertex stage may shade.
 
+use flui_foundation::geometry::Rect;
+
 use crate::record::command_ir::{
     DrawRun, DrawSegment, GradientRun, ResidentMeshBatch, ScissorRect, ScissorRegion, ShaderFill,
     ShaderFillGeometry, TessellatedBatch, spans_within,
@@ -61,6 +63,12 @@ impl PixelBox {
         right: f32::INFINITY,
         bottom: f32::INFINITY,
     };
+
+    /// The box of `rect`, in `f32`s.
+    pub(crate) fn of(rect: Rect<f64>) -> Self {
+        let edges = [rect.left(), rect.top(), rect.right(), rect.bottom()];
+        Self::from(edges.map(|edge| edge as f32))
+    }
 
     /// The pixels of a target of `width` by `height`.
     pub(crate) const fn of_size((width, height): (u32, u32)) -> Self {
@@ -473,8 +481,8 @@ impl DrawSegment {
                 }
             }
             DrawRun::ExternalImage(range) => {
-                for (_, instance, scissor, _) in &self.external_images[range.clone()] {
-                    visit(quad_corners_aabb(instance.corners())?, *scissor);
+                for image in &self.external_images[range.clone()] {
+                    visit(quad_corners_aabb(image.instance.corners())?, image.scissor);
                 }
             }
             DrawRun::ShaderFill(range) => {

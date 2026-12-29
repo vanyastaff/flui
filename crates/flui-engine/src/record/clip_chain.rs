@@ -465,6 +465,22 @@ impl ClipChain {
         (shapes.len() < 2 || !moves).then_some(shapes)
     }
 
+    /// What cuts a quad over `bounds`, and the shape that does where one alone has a slot. A shape
+    /// that holds the quad whole cuts none of its pixels.
+    pub(crate) fn cut_over(&self, bounds: Rect<f64>) -> (ClipForm, Option<ClipSlot>) {
+        match (self.form(), self.shapes()) {
+            (ClipForm::Slot | ClipForm::Mask, Some(shapes)) => {
+                match what_cuts(&shapes, PixelBox::of(bounds).rounded_out()) {
+                    Cut::By(None) => (ClipForm::Scissor, None),
+                    Cut::By(Some(at)) => (ClipForm::Slot, Some(shapes[at])),
+                    Cut::BySeveral => (ClipForm::Mask, None),
+                }
+            }
+            (ClipForm::Slot, None) => (ClipForm::Mask, None),
+            (form, _) => (form, None),
+        }
+    }
+
     /// The whole root pixels the chain can leave a part of, `None` where no
     /// link intersects: the clip itself for a chain of the form
     /// [`ClipForm::Scissor`], and what a scissor beside the slot holds for one

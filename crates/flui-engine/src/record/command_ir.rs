@@ -29,11 +29,14 @@ use crate::{
 };
 
 mod clip_slots;
+mod external;
 mod filter;
+mod parted;
 mod shader_fills;
 pub(crate) mod shared_scissors;
 mod silhouette;
 
+pub(crate) use external::{ExternalImage, ExternalSource, ShownBackdrop};
 pub(crate) use filter::{
     BlurTerminal, ChainStep, FilterFrame, FilterOp, GammaDirection, ImageFilterPass,
     ImageFilterSpec, LayerFilter, LayerFilterChain, MorphOp, ProgramFilterPass, ProjectivePass,
@@ -591,14 +594,12 @@ pub(crate) struct DrawSegment {
     /// at the group boundary. An image's filter reads its interpolated sample, before the
     /// tint.
     pub(crate) cached_images: crate::record::budget::BudgetVec<CachedImageDraw>,
-    /// Allocation, alpha and sampling are frozen at recording. Texel contents
-    /// remain live: writes into the same allocation are visible at submission.
-    pub(crate) external_images: crate::record::budget::BudgetVec<(
-        crate::resources::external_textures::ExternalAllocationLease,
-        TextureInstance,
-        ScissorRect,
-        crate::resources::external_textures::ExternalSampling,
-    )>,
+    /// Quads over textures made outside the segment. Texel contents remain live: writes into an
+    /// application's allocation are visible at submission.
+    pub(crate) external_images: crate::record::budget::BudgetVec<ExternalImage>,
+    /// How many of the last of them are panes of glass its first run draws beneath the others
+    /// ([`SealedSegment::show_beneath`]).
+    pub(crate) panes_beneath: usize,
     /// Fills by image shaders and fragment programs.
     pub(crate) shader_fills: crate::record::budget::BudgetVec<ShaderFill>,
     /// The vertices of [`ShaderFillGeometry::TexturedMesh`].
@@ -612,6 +613,8 @@ pub(crate) struct DrawSegment {
     /// Deduplicated per-segment SDF clip table (slot 0 = unclipped).
     pub(crate) clip_table: crate::record::clip_table::ClipTable,
     pub(crate) runs: crate::record::budget::BudgetVec<RecordedRun>,
+    /// What the panes of glass recorded among the draws are told apart from them by.
+    pub(crate) parted: parted::PartedDraws,
     pub(crate) record_error: Option<RecordError>,
 }
 
@@ -1016,6 +1019,7 @@ impl DrawSegment {
             sweep_gradient_runs: crate::record::budget::BudgetVec::new(),
             cached_images: crate::record::budget::BudgetVec::new(),
             external_images: crate::record::budget::BudgetVec::new(),
+            panes_beneath: 0,
             shader_fills: crate::record::budget::BudgetVec::new(),
             textured_mesh_vertices: crate::record::budget::BudgetVec::new(),
             textured_mesh_indices: crate::record::budget::BudgetVec::new(),
@@ -1026,6 +1030,7 @@ impl DrawSegment {
             takes_stripes: false,
             clip_table: crate::record::clip_table::ClipTable::default(),
             runs: crate::record::budget::BudgetVec::new(),
+            parted: parted::PartedDraws::default(),
             record_error: None,
         }
     }
@@ -1034,6 +1039,8 @@ impl DrawSegment {
     pub(crate) fn clear_for_reuse(&mut self, budget: crate::record::budget::RecordingBudget) {
         self.budget = budget;
         self.takes_stripes = false;
+        self.parted.clear();
+        self.panes_beneath = 0;
         self.clip_table.clear();
         self.record_error = None;
         let b = &mut self.budget;
@@ -1074,6 +1081,8 @@ impl DrawSegment {
     /// charging their retained capacities against a fresh default frame budget.
     pub(crate) fn clear_for_new_frame(&mut self) {
         self.takes_stripes = false;
+        self.parted.clear();
+        self.panes_beneath = 0;
         self.clip_table.clear();
         self.record_error = None;
         let retained = self.current_gradient_stops.clear_for_new_frame()
@@ -1206,8 +1215,8 @@ impl DrawSegment {
                 }
             }
             DrawRun::ExternalImage(range) => {
-                for (_, _, scissor, _) in &self.external_images[range.clone()] {
-                    visit(*scissor);
+                for image in &self.external_images[range.clone()] {
+                    visit(image.scissor);
                 }
             }
             DrawRun::ShaderFill(range) => {
@@ -1341,6 +1350,7 @@ impl DrawSegment {
             SweepGradient, Tess,
         };
         let incoming_steps = self.run_single_coverage_steps(&run);
+        let is_open = self.last_open_run().is_some();
         let drawn_alike = (self.runs.last()).is_none_or(|previous| {
             self.fill_pass(&previous.kind) == self.fill_pass(&run)
                 && self.edge_blend(&previous.kind) == self.edge_blend(&run)
@@ -1350,7 +1360,7 @@ impl DrawSegment {
             && let Some(previous) = self
                 .runs
                 .last_mut()
-                .filter(|previous| previous.clip == *clip)
+                .filter(|previous| is_open && previous.clip == *clip)
             && usize::from(previous.single_coverage_steps).saturating_add(incoming_steps)
                 <= SingleCoverage::MAX_STEPS_PER_PASS
         {
@@ -1411,7 +1421,7 @@ impl DrawSegment {
         ink: Option<PixelBox>,
     ) {
         let batch_index = self.tess_batches.len();
-        let adjacent = self.runs.last().is_some_and(|run| {
+        let adjacent = self.last_open_run().is_some_and(|run| {
             &run.clip == chain
                 && matches!(&run.kind, DrawRun::Tess(range) if range.end == batch_index)
         });
@@ -1451,7 +1461,7 @@ impl DrawSegment {
         // The coverage of tiles is in the draw's own pass whatever the mode.
         let is_mixed_alone =
             geometry == PathGeometry::Mesh && is_mixed_alone(batch.pipeline_key.blend_mode());
-        let adjacent = self.runs.last().is_some_and(|run| {
+        let adjacent = self.last_open_run().is_some_and(|run| {
             &run.clip == chain
                 && self.path_geometry(&run.kind) == Some(geometry)
                 && run.kind.range().end == batch_index
@@ -1743,6 +1753,11 @@ pub(crate) struct BackdropOp {
 }
 
 impl BackdropOp {
+    /// Whether both read the backdrop the first pane of one group captures.
+    pub(crate) fn is_in_the_group_of(&self, leader: &Self) -> bool {
+        self.group == leader.group && self.region_pass == leader.region_pass
+    }
+
     /// The box of the pixels the filter writes; `None` where its clips leave none.
     pub(crate) fn written(&self) -> Option<Rect<f64>> {
         let shown = [

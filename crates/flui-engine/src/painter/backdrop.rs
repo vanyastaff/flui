@@ -15,6 +15,7 @@ use crate::{
     record::clip_geometry::{ValidatedAffine, ValidatedClip},
     record::command_ir::{BackdropOp, DrawItem, ImageFilterPass, RecordError},
     record::filter_chain::{self, DrawnKernels},
+    record::ink::PixelBox,
 };
 
 impl FramePainter {
@@ -142,8 +143,33 @@ impl FramePainter {
             region_pass: self.region_pass,
             stage: None,
         };
-        self.finish_current_segment();
+        if !self.may_stand_under_the_open_segment(&op) {
+            self.finish_current_segment();
+        }
         self.draw_order.push(DrawItem::Backdrop(op));
         Ok(Some(kernels))
+    }
+
+    /// Whether `op` may be drawn before the open segment, which then goes on past it: `op` reads
+    /// what stood under an earlier pane of its group and writes no pixel the segment draws.
+    fn may_stand_under_the_open_segment(&mut self, op: &BackdropOp) -> bool {
+        let is_led = self.replay_resources.frame_graph().joins_panes()
+            && op.group.is_some()
+            && self.draw_order.iter().rev().any(|item| {
+                matches!(item, DrawItem::Backdrop(earlier) if op.is_in_the_group_of(earlier))
+            });
+        if !is_led || self.current_segment.is_empty() {
+            return false;
+        }
+        op.written().is_none_or(|written| {
+            let edges = [
+                written.left(),
+                written.top(),
+                written.right(),
+                written.bottom(),
+            ];
+            let pane = PixelBox::from(edges.map(|edge| edge as f32)).rounded_out();
+            self.current_segment.is_apart_from(pane)
+        })
     }
 }

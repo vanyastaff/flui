@@ -41,7 +41,8 @@ use crate::{
         blur_plan::{BlurPlan, MAX_PASSES, Texels},
         command_ir::{
             AdvancedShapeOp, BackdropOp, ChainStep, DrawItem, FilterOp, ImageFilterPass,
-            LayerFilter, LayerFilterChain, PathShadowOp, PendingOpacityLayer, blur_kernel,
+            LayerFilter, LayerFilterChain, PathShadowOp, PendingOpacityLayer, SealedSegment,
+            ShownBackdrop, blur_kernel,
         },
         morph_plan::MorphPlan,
         spatial::IsolatedSurface,
@@ -163,15 +164,6 @@ enum StagePlan {
     },
 }
 
-/// The part of a run of a backdrop chain that one read shows.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct ShownBackdrop {
-    /// The run, among the frame's.
-    pub(crate) run: u32,
-    /// The root pixels the read writes.
-    pub(crate) output: Rect<f64>,
-}
-
 /// A read of the group being lowered.
 #[derive(Clone, Copy, Debug)]
 struct GroupMember {
@@ -211,6 +203,9 @@ pub(crate) struct FrameGraph {
     pass_slots: Vec<u32>,
     format: Option<wgpu::TextureFormat>,
     max_extent: u32,
+    /// Leaves each pane of glass a pass of its own where it stands, to compare with.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) keeps_panes_apart: bool,
     /// The runs of the frame's backdrop chains.
     backdrops: Vec<BackdropRun>,
     /// The runs of the group being lowered and its reads. Empty between groups.
@@ -235,6 +230,7 @@ impl FrameGraph {
         let attachment = builder.frame.graph.import_texture("Frame Attachment", true);
         builder.items(
             items,
+            None,
             LowerContext {
                 origin: root.origin,
                 size: root.size,
@@ -243,6 +239,15 @@ impl FrameGraph {
             },
         );
         self.finish(pool)
+    }
+
+    /// Whether the panes of glass are drawn in the pass of the segment they stand under.
+    pub(crate) fn joins_panes(&self) -> bool {
+        #[cfg(all(test, feature = "testing"))]
+        if self.keeps_panes_apart {
+            return false;
+        }
+        true
     }
 
     /// Clears the previous frame's graph and plans and returns the builder
@@ -513,10 +518,19 @@ impl FrameGraphBuilder<'_> {
     /// Lowers the items that draw into the attachment of `context`. A
     /// backdrop group is lowered inside one list: no other attachment reads
     /// what it captured.
-    fn items(&mut self, items: &mut [DrawItem], context: LowerContext) {
+    ///
+    /// `tail` is the segment drawn after them, which takes the panes that end them.
+    fn items(
+        &mut self,
+        items: &mut [DrawItem],
+        tail: Option<&mut SealedSegment>,
+        context: LowerContext,
+    ) {
         for item in &mut *items {
-            if let DrawItem::Backdrop(op) = item {
-                op.stage = None;
+            match item {
+                DrawItem::Backdrop(op) => op.stage = None,
+                DrawItem::Segment(segment) => segment.take_back_panes(),
+                _ => {}
             }
         }
         for at in 0..items.len() {
@@ -531,7 +545,54 @@ impl FrameGraphBuilder<'_> {
                         self.surface(surface);
                     }
                 }
-                DrawItem::Segment(_) => {}
+                DrawItem::Segment(_) => {
+                    let (before, rest) = items.split_at_mut(at);
+                    if let [DrawItem::Segment(segment), ..] = rest {
+                        self.show_beneath(before, segment, context);
+                    }
+                }
+            }
+        }
+        if let Some(tail) = tail {
+            tail.take_back_panes();
+            self.show_beneath(items, tail, context);
+        }
+    }
+
+    /// Has `segment` draw what the panes of glass that end `items` show, under its own draws and in
+    /// its pass, in place of a pass for each. A pane that captures the backdrop of its group reads
+    /// what the ones before it drew, so none of those goes past it.
+    fn show_beneath(
+        &mut self,
+        items: &mut [DrawItem],
+        segment: &mut SealedSegment,
+        context: LowerContext,
+    ) {
+        // Of any other backing the composite is laid out on its own.
+        if !self.frame.joins_panes() || context.backing != Some(context.size) {
+            return;
+        }
+        let plans = &mut self.frame.plans;
+        let mut reads_what_is_drawn = false;
+        let panes = items.iter().rev().map_while(|item| {
+            let DrawItem::Backdrop(op) = item else {
+                return None;
+            };
+            let StagePlan::Backdrop { makes, shows } = &plans[op.stage?.0 as usize] else {
+                return None;
+            };
+            if std::mem::replace(&mut reads_what_is_drawn, !makes.is_empty()) {
+                return None;
+            }
+            Some((op, (*shows)?))
+        });
+        let taken = segment.show_beneath(panes);
+        for item in items.iter().rev().take(taken) {
+            if let DrawItem::Backdrop(op) = item
+                && let Some(stage) = op.stage
+                && let StagePlan::Backdrop { shows, .. } = &mut plans[stage.0 as usize]
+            {
+                *shows = None;
             }
         }
     }
@@ -581,11 +642,9 @@ impl FrameGraphBuilder<'_> {
             None => first + 1,
         };
         for at in first..last {
-            let Some(op) = backdrop_op(items, at).filter(|op| {
-                op.group == leader.group
-                    && op.region_pass == leader.region_pass
-                    && op.stage.is_none()
-            }) else {
+            let Some(op) = backdrop_op(items, at)
+                .filter(|op| op.is_in_the_group_of(leader) && op.stage.is_none())
+            else {
                 continue;
             };
             let Ok(backdrop::Plan::Planned(geometry)) = backdrop::Geometry::plan(op, attachment)
@@ -659,6 +718,7 @@ impl FrameGraphBuilder<'_> {
         let attachment = self.frame.graph.import_texture("Live Surface", true);
         self.items(
             &mut surface.items,
+            Some(&mut surface.final_segment),
             LowerContext {
                 origin: AttachmentOrigin::ROOT,
                 size: (surface.width.max(1), surface.height.max(1)),
@@ -683,6 +743,7 @@ impl FrameGraphBuilder<'_> {
         let content = self.content_step("Layer Content", size);
         self.items(
             &mut layer.items,
+            Some(&mut layer.final_segment),
             LowerContext {
                 origin,
                 size,
@@ -782,6 +843,7 @@ impl FrameGraphBuilder<'_> {
         let input = self.filter_input(op.fb_dim);
         self.items(
             &mut op.items,
+            Some(&mut op.input),
             LowerContext {
                 origin: op.fb_origin,
                 size: op.fb_dim,

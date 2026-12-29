@@ -4,6 +4,8 @@
 - **Date:** 2026-10-17
 - **Revised:** 2026-12-29: the reads of a group are lowered together: they copy only what they read, with
   no snapshot of the whole surface, and share a run of their filter where that costs less.
+- **Revised:** 2026-12-29: a pane is drawn in the pass of the segment it stands under, and a pane of a group
+  goes before the draws recorded since the pane before it where it meets none of them.
 - **Related:** ADR-0115 (image source regions)
 
 ## Context
@@ -48,6 +50,22 @@ Rejected: one run over the whole group whatever its shape, which blurs the page 
 and a snapshot of the attachment for the group, a copy of every pixel of it that each pane then
 copied its part from again.
 
+A pane is a quad of the segment recorded after it, drawn beneath its other draws in the same pass
+(`SealedSegment::show_beneath`, called by the lowering), and not a pass of its own: a pass loads and
+stores its whole attachment, which on a GPU that renders by tiles costs more than the pane. It keeps a
+pass where a mask cuts it, it is mixed by another mode than `SrcOver`, or nothing is drawn after it. A
+pane that captures reads what the panes before it drew, so those stay in passes before its copy.
+
+A later pane of a group reads nothing of what was drawn since the first one, so it may be drawn before
+any draw it shares no pixel with. Recording leaves the open segment open where the pane meets none of
+its draws (`DrawSegment::is_apart_from`), and a page of 24 cards with text on them is the panes and one
+segment, in one pass, where it was 24 segments and 48 passes. A mark that reaches under the next card
+seals the segment, and that card covers it.
+
+Rejected: a pass held open from one segment to the next, since a segment uploads its instances by
+commands no pass may hold; and moving the draws of a later segment into an earlier one after
+recording, which rebases every arena.
+
 Content painted after the group's first filter is therefore not part of what
 later grouped filters sample, including an earlier pane's own child: that is
 the contract, not an artifact.
@@ -80,6 +98,9 @@ members as one rect;
 `damage_under_one_backdrop_group_member_takes_every_member` pins the closure.
 `a_pane_shows_what_it_shows_alone`, a row of the same family, holds nine panes of one group against
 each alone, and `panes_of_a_group_share_a_run_where_that_costs_less` which of them share.
+`panes_in_the_pass_of_a_segment_look_as_in_their_own` holds frames of panes in and out of groups, under
+clips and in layers, against the same frames with a pass a pane, and
+`a_page_of_cards_is_its_panes_and_one_segment` when a segment goes on past a pane.
 `harness_backdrop_filter_carries_its_group_to_the_layer`
 pins the render object, and
 `backdrop_filters_in_one_group_share_a_stable_identity` pins the widgets,
