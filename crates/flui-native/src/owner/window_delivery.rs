@@ -1278,6 +1278,27 @@ impl WindowDelivery {
         }
     }
 
+    /// The request of the drag that leaves with `press`, which the platform lifts
+    /// (ADR-0577 §1): none while a method of the handler runs, which this is asked
+    /// from inside of then.
+    #[cfg_attr(
+        not(any(test, feature = "testing")),
+        expect(dead_code, reason = "no host lifts a press yet")
+    )]
+    pub(crate) fn lift(
+        &self,
+        press: flui_foundation::PressId,
+    ) -> Option<flui_platform::transfer::drag::OsDragRequest> {
+        if self.dispatch.borrow().dispatching {
+            return None;
+        }
+        match call(&self.handler(), |handler| handler.lift(press)) {
+            Called::Returned(request) => request,
+            Called::Vacant => None,
+            Called::Panicked(failure) => failure.resume(),
+        }
+    }
+
     /// Tell the handler of a surface popup `id` has or is about to lose (ADR-0536 §5), at once
     /// even when a method of it runs: the host destroys a released surface as this returns.
     pub(crate) fn dispatch_popup_surface(

@@ -381,6 +381,8 @@ impl WindowInstall {
             },
             move |id| super::owner_dispatch::is_menu_entry_enabled(dispatcher, id),
         );
+        WindowRoutes::of(&*window)
+            .route_lift(move |press| super::owner_dispatch::lift(dispatcher, press));
         // Bound to this host's owner now, so a late change after a replacement
         // wakes the retired owner only (a cheap defence; nothing pins it).
         let proxy = super::host::with_owner_platform(flui_native::OwnerPlatform::proxy);

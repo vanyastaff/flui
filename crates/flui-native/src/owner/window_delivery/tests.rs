@@ -726,6 +726,12 @@ fn a_failed_frame_counts_and_does_not_unwind() {
         fn is_menu_entry_enabled(&self, _: flui_platform::menu::MenuEntryId) -> bool {
             false
         }
+        fn lift(
+            &self,
+            _: flui_foundation::PressId,
+        ) -> Option<flui_platform::transfer::drag::OsDragRequest> {
+            None
+        }
 
         fn popup_input(
             &self,
@@ -965,6 +971,12 @@ fn the_run_hook_follows_each_run_whatever_it_delivered() {
         fn menu_bar(&self, _: flui_platform::menu::MenuBarEvent) {}
         fn is_menu_entry_enabled(&self, _: flui_platform::menu::MenuEntryId) -> bool {
             false
+        }
+        fn lift(
+            &self,
+            _: flui_foundation::PressId,
+        ) -> Option<flui_platform::transfer::drag::OsDragRequest> {
+            None
         }
 
         fn popup_input(

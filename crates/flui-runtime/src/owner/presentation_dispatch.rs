@@ -8,6 +8,7 @@ use flui_foundation::{
     panic::{FirstPanic, catch},
 };
 use flui_interaction::ids::InputSurface;
+use flui_platform::transfer::drag::OsDragRequest;
 use flui_platform::{Brightness, PlatformInput, WindowDisplay, WindowExecutionState, WindowInsets};
 
 use crate::HostInput;
@@ -544,6 +545,25 @@ impl PresentationDispatcher {
         let asked = RuntimeWork::MenuEntry(self.address, id, Rc::downgrade(&answer));
         core.deliver(asked, effects)?;
         Ok(answer.get())
+    }
+
+    /// The request of the drag that leaves this presentation's window with `press`,
+    /// which the platform lifts (`UiRuntime::lift`). A question that has to wait
+    /// behind work already running is answered `None` and forgotten, with the press
+    /// as it was.
+    ///
+    /// # Errors
+    /// Refuses an expired or closing target, closed host or active publication.
+    pub fn lift(
+        &self,
+        press: flui_foundation::PressId,
+        effects: &dyn OwnerEffects,
+    ) -> Result<Option<OsDragRequest>, DispatchError> {
+        let core = self.owner.upgrade().ok_or(DispatchError::OwnerGone)?;
+        let answer = Rc::new(Cell::new(None));
+        let asked = RuntimeWork::Lift(self.address, press, Rc::downgrade(&answer));
+        core.deliver(asked, effects)?;
+        Ok(answer.take())
     }
 
     /// Fence new presentation work immediately and close after already accepted work.

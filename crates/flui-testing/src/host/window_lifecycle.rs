@@ -416,6 +416,24 @@ impl HeadlessHost {
         self.ui_runtime().is_menu_entry_enabled(window.0, id)
     }
 
+    /// Play the platform's own drag gesture completing on `press` in `window`, as UIKit's
+    /// lift does: the drag that leaves with the press is given to the window's
+    /// [`os_drags`](HeadlessWindow::os_drags), told to
+    /// [start at the lift](crate::host::HeadlessOsDrags::start_at_the_lift). Whether there
+    /// was one.
+    ///
+    /// # Panics
+    ///
+    /// With the first panic of the application's code the lift runs.
+    pub fn lift_press(&self, window: HeadlessWindowId, press: flui_foundation::PressId) -> bool {
+        let request = self.ui_runtime().lift(window.0, press);
+        let is_lifted = request.is_some();
+        if let Some(request) = request {
+            self.window_of(window).os_drags().lift(request);
+        }
+        is_lifted
+    }
+
     /// Play the user choosing entry `id` of those menus. What it changes is
     /// built by the next [`pump`](Self::pump).
     pub fn choose_menu_entry(

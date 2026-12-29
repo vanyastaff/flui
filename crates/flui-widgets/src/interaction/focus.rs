@@ -586,7 +586,10 @@ impl ViewState<Focus> for FocusState {
 }
 
 /// The rect of `anchor`'s render node.
-fn box_rect_provider(anchor: &SubtreeAnchor, ctx: &dyn LifecycleContext) -> RectProvider {
+pub(super) fn box_rect_provider(
+    anchor: &SubtreeAnchor,
+    ctx: &dyn LifecycleContext,
+) -> RectProvider {
     let anchor = anchor.clone();
     render_box_rect_provider(move || anchor.get(), ctx)
 }

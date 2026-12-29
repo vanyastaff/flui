@@ -451,6 +451,10 @@ impl HeadlessWindow {
         self.portal_exports.clone()
     }
 
+    pub(crate) fn shared_os_drags(&self) -> Rc<HeadlessOsDrags> {
+        Rc::clone(&self.os_drags)
+    }
+
     /// The operating system's drag sessions this window plays: what a drag
     /// that escalated out of the window asked for, and how the OS ends it.
     #[must_use]

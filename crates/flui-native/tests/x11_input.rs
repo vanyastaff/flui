@@ -509,6 +509,13 @@ fn losing_the_focus_ends_a_dead_key_and_releases_held_keys() {
 struct PanicsAtTheRelease(Rc<RecordingWindowHandler>);
 
 impl flui_platform::WindowHandler for PanicsAtTheRelease {
+    fn lift(
+        &self,
+        press: flui_foundation::PressId,
+    ) -> Option<flui_platform::transfer::drag::OsDragRequest> {
+        self.0.lift(press)
+    }
+
     fn input(&self, event: PlatformInput) -> flui_platform::DispatchEventResult {
         if let PlatformInput::Keyboard(key) = &event
             && key.state == KeyState::Up

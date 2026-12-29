@@ -22,15 +22,15 @@ use std::rc::{Rc, Weak};
 use flui_foundation::CreationSite;
 use flui_foundation::geometry::{Offset, Point};
 use flui_interaction::drag::{
-    AllowedActions, DragAndDrop, DragItem, DragObserver, DragOutcome, DragPoint, DragReach,
-    DragSession, DragStage, DragTrigger, MoveOutcome,
+    AllowedActions, DragAndDrop, DragError, DragItem, DragObserver, DragOutcome, DragPoint,
+    DragReach, DragSession, DragStage, DragStart, DragTrigger,
 };
-use flui_interaction::gesture::SequencedBranch;
 use flui_interaction::{
     events::PointerEvent,
+    focus::RectProvider,
     gesture::{
         GestureRecognizer, LongPressGestureRecognizer, MultiDragAxis, MultiDragEndDetails,
-        MultiDragGestureRecognizer, MultiDragHandle, MultiDragUpdateDetails,
+        MultiDragGestureRecognizer, MultiDragHandle, MultiDragLiftStart, MultiDragUpdateDetails,
     },
     haptics::HapticsHandle,
     ids::PointerId,
@@ -48,16 +48,19 @@ use flui_view::{EventContext, EventOutcome, RebuildHandle, WriterSource};
 use flui_view::{KeepAliveHandle, KeepAliveLease};
 
 use super::actions::{Action, ActionOutcome, Actions, CopySelectionTextIntent};
+use super::focus::box_rect_provider;
 use super::gesture_alternatives::{
     AlternativeKind, CommandAppearance, GestureAlternatives, GestureAlternativesError,
     MenuHoldScope,
 };
+use super::held_menu::HeldMenu;
 use super::over_popups::OverPopups;
 use super::recognizer_attachment::RecognizerAttachment;
+use crate::anchored_box::AnchoredBox;
 use crate::overlay::{InsertPosition, Overlay, OverlayEntry, OverlayHandle};
 use crate::surface_point::surface_point_in_window;
 use crate::{IgnorePointer, Listener, MouseRegion, Positioned, Stack};
-use flui_objects::StackFit;
+use flui_objects::{StackFit, SubtreeAnchor};
 use flui_view::handler::{EventCallback, ValueCallback, event_callback, value_callback};
 
 /// Where a drag's feedback sits relative to the pointer.
@@ -397,6 +400,8 @@ struct Capabilities {
     pipeline: Option<flui_rendering::pipeline::PipelineCell>,
     /// The render node the draggable stands in, which says on what surface its contacts are.
     node: Option<flui_foundation::RenderId>,
+    /// Where the child is in the window, once laid out.
+    bounds: Option<RectProvider>,
 }
 
 /// A contact pressed on the child: who pressed, and the press sequence its
@@ -477,22 +482,17 @@ impl Source {
         }
     }
 
-    /// The arena gave `pointer`'s contact to the drag, pressed at `grab` in
-    /// the child's space: start its session.
-    fn start_contact(
+    /// What a drag of `pointer`'s contact is of: its items, who hears of it, and where it may go.
+    ///
+    /// `menu` is the hold the contact came through, whose menu a lifted item closes as it leaves.
+    fn drag_of(
         self: &Rc<Self>,
+        drag_and_drop: &DragAndDrop,
+        config: &SourceConfig,
         pointer: PointerId,
-        grab: Offset<f64>,
-    ) -> Option<Rc<Contact>> {
-        let (drag_and_drop, hit_test, overlay) = {
-            let capabilities = self.capabilities.borrow();
-            (
-                capabilities.drag_and_drop.clone()?,
-                capabilities.hit_test.clone(),
-                capabilities.overlay.clone(),
-            )
-        };
-        let config = self.config.borrow().clone();
+        feedback: Option<Rc<Feedback>>,
+        menu: Option<Rc<HeldMenu>>,
+    ) -> DragStart {
         let pressed = self
             .pressed
             .borrow()
@@ -503,6 +503,52 @@ impl Source {
             || PointerSource::new(pointer, flui_platform::input::pointer::PointerKind::Unknown),
             |contact| contact.info,
         );
+        let press = pressed.and_then(|contact| contact.press);
+        let observer = Rc::new(SessionObserver {
+            source: Rc::downgrade(self),
+            feedback,
+            on_drag_end: config.on_drag_end.clone(),
+            frame_ended: config.frame.as_ref().map(|frame| Rc::clone(&frame.ended)),
+            menu: menu.zip(press),
+        });
+        let mut start = drag_and_drop
+            .drag((config.items)(), config.allowed)
+            .pointer(info)
+            .observer(observer);
+        if let Some(press) = press {
+            start = start.press(press);
+        }
+        if let Some(reach) = config.reach {
+            start = start.reach(reach);
+        }
+        let hit_test = self.capabilities.borrow().hit_test.clone();
+        if let Some(hit_test) = hit_test {
+            start = start.hit_test(hit_test);
+        }
+        let bounds = self.capabilities.borrow().bounds.clone();
+        if let Some(bounds) = bounds.and_then(|bounds| bounds()) {
+            start = start.bounds(bounds);
+        }
+        start
+    }
+
+    /// The arena gave `pointer`'s contact to the drag, pressed at `grab` in
+    /// the child's space: start its session.
+    fn start_contact(
+        self: &Rc<Self>,
+        pointer: PointerId,
+        grab: Offset<f64>,
+        menu: Option<Rc<HeldMenu>>,
+    ) -> Option<Rc<Contact>> {
+        let (drag_and_drop, overlay, pipeline) = {
+            let capabilities = self.capabilities.borrow();
+            (
+                capabilities.drag_and_drop.clone()?,
+                capabilities.overlay.clone(),
+                capabilities.pipeline.clone(),
+            )
+        };
+        let config = self.config.borrow().clone();
         // A frame lifts the feedback from the box around the child, so it
         // starts where that box is painted.
         let frame_offset = config
@@ -513,56 +559,71 @@ impl Source {
             DragAnchor::Child => grab + frame_offset,
             DragAnchor::Pointer => Offset::ZERO,
         };
-        let pipeline = self.capabilities.borrow().pipeline.clone();
         let feedback = overlay
             .zip(config.feedback.clone())
-            .map(|(overlay, view)| Feedback::mount(&overlay, view, anchor, pipeline));
-        let observer = Rc::new(SessionObserver {
-            source: Rc::downgrade(self),
-            feedback: feedback.clone(),
-            on_drag_end: config.on_drag_end.clone(),
-            frame_ended: config.frame.as_ref().map(|frame| Rc::clone(&frame.ended)),
-        });
-        let mut start = drag_and_drop
-            .drag((config.items)(), config.allowed)
-            .pointer(info)
-            .observer(observer);
-        if let Some(press) = pressed.and_then(|contact| contact.press) {
-            start = start.press(press);
-        }
-        if let Some(reach) = config.reach {
-            start = start.reach(reach);
-        }
-        if let Some(hit_test) = hit_test {
-            start = start.hit_test(hit_test);
-        }
+            .map(|(overlay, view)| Feedback::mount(overlay, view, anchor, pipeline));
+        let start = self.drag_of(&drag_and_drop, &config, pointer, feedback.clone(), menu);
         let session = match drag_and_drop.start(start) {
             Ok(session) => session,
             Err(error) => {
                 tracing::warn!(%error, "a drag could not start");
                 if let Some(feedback) = &feedback {
-                    feedback.remove();
+                    feedback.hide();
                 }
                 return None;
             }
         };
-        // A backend that takes the drag over as it starts draws it from here on, and may send the
-        // window no further move of the pointer.
-        if let Some(feedback) = &feedback
-            && matches!(
-                session.stage(),
-                Ok(DragStage::EscalationPending | DragStage::System)
-            )
-        {
-            feedback.remove();
-        }
-        self.haptic(HapticFeedback::DragLift, HapticTiming::FramePresented);
-        self.started();
-        Some(Rc::new(Contact {
+        let contact = Contact {
             source: Rc::downgrade(self),
             session,
             feedback,
             last: Cell::new(None),
+        };
+        // A backend that takes the drag over as it starts may send the window no further move of
+        // the pointer.
+        contact.leave_the_picture_to_the_platform();
+        self.haptic(HapticFeedback::DragLift, HapticTiming::FramePresented);
+        self.started();
+        Some(Rc::new(contact))
+    }
+
+    /// The platform lifts `pointer`'s contact: make its drag ready, to start once the arena gives
+    /// the contact to it. `None` when nothing of the drag leaves its window.
+    ///
+    /// The platform draws the item from the first and gives its own haptic feedback for the lift,
+    /// so the window shows no feedback and plays none.
+    fn prepare_contact(
+        self: &Rc<Self>,
+        pointer: PointerId,
+        menu: Option<Rc<HeldMenu>>,
+    ) -> Option<MultiDragLiftStart> {
+        let drag_and_drop = self.capabilities.borrow().drag_and_drop.clone()?;
+        let config = self.config.borrow().clone();
+        let start = self.drag_of(&drag_and_drop, &config, pointer, None, menu);
+        let prepared = match drag_and_drop.prepare(start) {
+            Ok(prepared) => prepared?,
+            Err(error) => {
+                tracing::debug!(%error, "a drag cannot leave its window by a lift");
+                return None;
+            }
+        };
+        let source = Rc::downgrade(self);
+        Some(Box::new(move || {
+            let source = source.upgrade()?;
+            let session = match prepared.start() {
+                Ok(session) => session,
+                Err(error) => {
+                    tracing::warn!(%error, "a lifted drag could not start");
+                    return None;
+                }
+            };
+            source.started();
+            Some(Rc::new(Contact {
+                source: Rc::downgrade(&source),
+                session,
+                feedback: None,
+                last: Cell::new(None),
+            }) as Rc<dyn MultiDragHandle>)
         }))
     }
 
@@ -577,6 +638,7 @@ impl Source {
             feedback: None,
             on_drag_end: config.on_drag_end.clone(),
             frame_ended: None,
+            menu: None,
         });
         let start = drag_and_drop
             .drag((config.items)(), config.allowed)
@@ -608,6 +670,9 @@ struct SessionObserver {
     /// The frame's [`ended`](FeedbackFrame::ended), told where the feedback
     /// was before it goes.
     frame_ended: Option<Rc<dyn Fn(Offset<f64>)>>,
+    /// The hold the drag's press came through, and that press: a lift that succeeded the hold left
+    /// its menu open.
+    menu: Option<(Rc<HeldMenu>, PressId)>,
 }
 
 impl DragObserver for SessionObserver {
@@ -617,10 +682,28 @@ impl DragObserver for SessionObserver {
         }
     }
 
+    fn escalation_refused(&self, _error: DragError) {
+        if let Some(feedback) = &self.feedback {
+            feedback.show();
+        }
+    }
+
+    fn lifted(&self) {
+        if let Some(feedback) = &self.feedback {
+            feedback.hide();
+        }
+    }
+
+    fn left(&self) {
+        if let Some((menu, press)) = &self.menu {
+            menu.close_opened_by(*press);
+        }
+    }
+
     fn ended(&self, outcome: DragOutcome) {
         if let Some(feedback) = &self.feedback {
             let last = feedback.top_left_in_window();
-            feedback.remove();
+            feedback.hide();
             if let (Some(last), Some(ended)) = (last, &self.frame_ended) {
                 ended(last);
             }
@@ -641,6 +724,18 @@ struct Contact {
 }
 
 impl Contact {
+    /// Take the window's feedback away once the platform draws the drag.
+    fn leave_the_picture_to_the_platform(&self) {
+        if let Some(feedback) = &self.feedback
+            && matches!(
+                self.session.stage(),
+                Ok(DragStage::EscalationPending | DragStage::System)
+            )
+        {
+            feedback.hide();
+        }
+    }
+
     /// `at`, a point of the surface the draggable is shown on, in the window's space, where the
     /// drag looks for its targets: a contact pressed on a popup reports in the popup's own.
     fn in_window(&self, at: Offset<f64>) -> Option<Offset<f64>> {
@@ -664,13 +759,8 @@ impl MultiDragHandle for Contact {
         let Some(at) = self.in_window(details.global_position) else {
             return;
         };
-        if let Ok(MoveOutcome::Escalating | MoveOutcome::OsOwned) =
-            self.session.pointer_moved(at, None)
-            && let Some(feedback) = &self.feedback
-        {
-            // The operating system draws the drag outside the window.
-            feedback.remove();
-        }
+        let _ = self.session.pointer_moved(at, None);
+        self.leave_the_picture_to_the_platform();
     }
 
     fn end(&self, details: MultiDragEndDetails) {
@@ -693,9 +783,10 @@ impl MultiDragHandle for Contact {
 
 /// The feedback of one drag: an overlay entry placed where the pointer is.
 struct Feedback {
+    overlay: OverlayHandle,
     entry: OverlayEntry,
     place: Rc<FeedbackPlace>,
-    removed: Cell<bool>,
+    hidden: Cell<bool>,
     /// Whether a move has placed it under the pointer yet.
     placed: Cell<bool>,
 }
@@ -720,7 +811,7 @@ struct FeedbackPlace {
 
 impl Feedback {
     fn mount(
-        overlay: &OverlayHandle,
+        overlay: OverlayHandle,
         view: ViewFn,
         anchor: Offset<f64>,
         pipeline: Option<flui_rendering::pipeline::PipelineCell>,
@@ -745,36 +836,45 @@ impl Feedback {
         };
         overlay.insert(&entry, &InsertPosition::Top);
         Rc::new(Self {
+            overlay,
             entry,
             place,
-            removed: Cell::new(false),
+            hidden: Cell::new(false),
             placed: Cell::new(false),
         })
     }
 
     /// Put the feedback where the pointer is, `global` in the window's space.
     fn place(&self, global: Offset<f64>) {
-        if self.removed.get() {
-            return;
-        }
         self.place.pointer.set(global);
         self.placed.set(true);
+        if self.hidden.get() {
+            return;
+        }
         let rebuild = self.place.rebuild.borrow().clone();
         if let Some(rebuild) = rebuild {
             rebuild.schedule(flui_view::RebuildReason::StateChange);
         }
     }
 
-    fn remove(&self) {
-        if !self.removed.replace(true) {
+    /// Take it out of the window: the drag is over, or the platform draws it.
+    fn hide(&self) {
+        if !self.hidden.replace(true) {
             self.entry.remove();
+        }
+    }
+
+    /// Put it back where the pointer is.
+    fn show(&self) {
+        if self.hidden.replace(false) {
+            self.overlay.insert(&self.entry, &InsertPosition::Top);
         }
     }
 
     /// Where the feedback's top-left corner is in the window's space, while
     /// it is shown and has been placed under the pointer.
     fn top_left_in_window(&self) -> Option<Offset<f64>> {
-        (!self.removed.get() && self.placed.get())
+        (!self.hidden.get() && self.placed.get())
             .then(|| self.place.pointer.get() - self.place.anchor)
     }
 }
@@ -866,13 +966,15 @@ pub struct DraggableState {
     /// The hold of an enclosing context menu, and whether the widget's own
     /// alternatives are a menu: a long-press drag succeeds a menu's long press
     /// instead of holding the contact itself.
-    enclosing_hold: Option<Rc<SequencedBranch>>,
+    enclosing_hold: Option<Rc<HeldMenu>>,
     own_menu: bool,
     /// The hold this widget composed for its own menu's long press.
-    own_hold: Option<Rc<SequencedBranch>>,
+    own_hold: Option<Rc<HeldMenu>>,
     built_for: Option<BuiltFor>,
     drag_attachment: Rc<RecognizerAttachment<MultiDragGestureRecognizer>>,
     hold_attachment: Rc<RecognizerAttachment<LongPressGestureRecognizer>>,
+    /// The child as laid out: the picture a platform lifts is of it.
+    anchor: SubtreeAnchor,
 }
 
 impl std::fmt::Debug for DraggableState {
@@ -914,6 +1016,7 @@ impl StatefulView for Draggable {
             built_for: None,
             drag_attachment: Rc::new(RecognizerAttachment::default()),
             hold_attachment: Rc::new(RecognizerAttachment::default()),
+            anchor: SubtreeAnchor::default(),
         }
     }
 }
@@ -922,7 +1025,7 @@ impl StatefulView for Draggable {
 struct BuiltFor {
     policy: GesturePolicy,
     trigger: DragTrigger,
-    enclosing_hold: Option<Rc<SequencedBranch>>,
+    enclosing_hold: Option<Rc<HeldMenu>>,
     own_menu: bool,
     devices: PointerKindSet,
     axis: MultiDragAxis,
@@ -956,6 +1059,7 @@ impl DraggableState {
         capabilities.haptics = ctx.haptics();
         capabilities.pipeline = ctx.pipeline_owner();
         capabilities.node = ctx.find_render_object();
+        capabilities.bounds = Some(box_rect_provider(&self.anchor, ctx));
     }
 
     /// Build the recognizers for `trigger` under `settings`, retiring the ones
@@ -981,15 +1085,6 @@ impl DraggableState {
         {
             return;
         }
-        let on_start = {
-            let source = Rc::downgrade(&self.source);
-            move |pointer: PointerId, grab: Offset<f64>| {
-                let source = source.upgrade()?;
-                source
-                    .start_contact(pointer, grab)
-                    .map(|contact| contact as Rc<dyn MultiDragHandle>)
-            }
-        };
         let mut own_hold = None;
         let (drag_arena, hold) = match (trigger, &self.enclosing_hold) {
             (DragTrigger::Immediate, _) => (arena, None),
@@ -997,11 +1092,10 @@ impl DraggableState {
             // the drag once it moves: the enclosing menu's, or this widget's
             // own, built by its alternatives on the hold composed here.
             (DragTrigger::LongPress, Some(menu)) => (menu.successor(), None),
-            (DragTrigger::LongPress, None) if self.own_menu => match arena.sequenced() {
-                Ok(branch) => {
-                    let branch = Rc::new(branch);
-                    let successor = branch.successor();
-                    own_hold = Some(branch);
+            (DragTrigger::LongPress, None) if self.own_menu => match HeldMenu::try_new(&arena) {
+                Ok(menu) => {
+                    let successor = menu.successor();
+                    own_hold = Some(menu);
                     (successor, None)
                 }
                 Err(error) => {
@@ -1050,10 +1144,30 @@ impl DraggableState {
                 }
             },
         };
+        let menu = match trigger {
+            DragTrigger::Immediate => None,
+            DragTrigger::LongPress => self.enclosing_hold.clone().or_else(|| own_hold.clone()),
+        };
+        let on_start = {
+            let (source, menu) = (Rc::downgrade(&self.source), menu.clone());
+            move |pointer: PointerId, grab: Offset<f64>| {
+                let source = source.upgrade()?;
+                source
+                    .start_contact(pointer, grab, menu.clone())
+                    .map(|contact| contact as Rc<dyn MultiDragHandle>)
+            }
+        };
+        let on_lift = {
+            let source = Rc::downgrade(&self.source);
+            move |pointer: PointerId, _grab: Offset<f64>| {
+                source.upgrade()?.prepare_contact(pointer, menu.clone())
+            }
+        };
         let drag = MultiDragGestureRecognizer::builder(drag_arena, self.axis)
             .settings(settings)
             .allowed_devices(self.devices)
             .on_start(on_start)
+            .on_lift(on_lift)
             .build();
         self.drag_attachment.attach(&drag);
         match &hold {
@@ -1151,7 +1265,7 @@ impl ViewState<Draggable> for DraggableState {
         };
         let grab = MouseRegion::new()
             .cursor(CursorIcon::Grab)
-            .child(listener.child(content));
+            .child(listener.child(AnchoredBox::new(self.anchor.clone(), content)));
         match &view.alternatives {
             Some(alternatives) => {
                 Actions::new(alternatives.clone().hold(self.own_hold.clone()).child(grab))

@@ -24,9 +24,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use flui_foundation::PopupId;
+use flui_foundation::{PopupId, PressId};
 use flui_platform::menu::{MenuBarEvent, MenuEntryId};
 use flui_platform::popup::{PopupEvent, PopupSurfaceChange};
+use flui_platform::transfer::drag::OsDragRequest;
 use flui_platform::{
     CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput, SurfaceChange,
     WindowHandler,
@@ -58,6 +59,8 @@ pub enum HandlerCall {
     MenuBar(MenuBarEvent),
     /// [`WindowHandler::is_menu_entry_enabled`], with the entry asked about.
     MenuEntryAsked(MenuEntryId),
+    /// [`WindowHandler::lift`], with the press the platform lifts.
+    Lift(PressId),
     /// [`WindowHandler::back_requested`].
     BackRequested,
     /// [`WindowHandler::location_requested`], with the target location.
@@ -97,6 +100,7 @@ impl PartialEq for HandlerCall {
             }
             Self::MenuBar(a) => matches!(other, Self::MenuBar(b) if a == b),
             Self::MenuEntryAsked(a) => matches!(other, Self::MenuEntryAsked(b) if a == b),
+            Self::Lift(a) => matches!(other, Self::Lift(b) if a == b),
             Self::LocationRequested(a) => matches!(other, Self::LocationRequested(b) if a == b),
             Self::BackGesture(a) => matches!(other, Self::BackGesture(b) if a == b),
             Self::StateChanged | Self::CloseRequested | Self::Closed | Self::BackRequested => {
@@ -124,6 +128,7 @@ struct Reactions {
     popup_surface: Option<Reaction<(PopupId, PopupSurfaceChange), ()>>,
     menu_bar: Option<Reaction<MenuBarEvent, ()>>,
     menu_entry: Option<Reaction<MenuEntryId, bool>>,
+    lift: Option<Reaction<PressId, Option<OsDragRequest>>>,
 }
 
 /// A [`WindowHandler`] that records its calls and answers as told: by
@@ -183,6 +188,11 @@ impl RecordingWindowHandler {
             .iter()
             .filter(|seen| *seen == call)
             .count()
+    }
+
+    /// Answer each later lift with the request `reaction` makes. Without one it is `None`.
+    pub fn react_to_lift(&self, reaction: impl Fn(PressId) -> Option<OsDragRequest> + 'static) {
+        self.reactions.borrow_mut().lift = Some(Rc::new(reaction));
     }
 
     /// Answer each later input with `reaction`.
@@ -373,6 +383,11 @@ impl WindowHandler for RecordingWindowHandler {
             &reactions.menu_entry
         });
         reaction.is_some_and(|reaction| reaction(id))
+    }
+
+    fn lift(&self, press: PressId) -> Option<OsDragRequest> {
+        self.record(HandlerCall::Lift(press), |reactions| &reactions.lift)
+            .and_then(|reaction| reaction(press))
     }
 
     fn back_requested(&self) {
