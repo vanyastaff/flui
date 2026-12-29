@@ -1000,6 +1000,13 @@ mod annotations {
                 }
                 let mut within = None;
                 for &entry in record.content().annotated().iter().rev() {
+                    let layer = record.content().effect_layer(entry);
+                    let Some(Layer::AnnotatedRegion(region)) = layer else {
+                        continue;
+                    };
+                    let Some(value) = region.value().downcast::<T>() else {
+                        continue;
+                    };
                     way.push(entry);
                     if found.is_some() && *way <= *topmost {
                         // The regions before it lie lower still.
@@ -1007,7 +1014,10 @@ mod annotations {
                     }
                     let at =
                         *within.get_or_insert_with(|| self.point_in_node(nodes, way, above, point));
-                    if let Some(value) = at.and_then(|at| self.value_at(node, entry, above, at)) {
+                    let at = at.and_then(|at| self.point_under(node, entry, above, at));
+                    if at.is_some_and(|at| {
+                        region.is_sized_by_parent() || region.bounds().contains(at)
+                    }) {
                         found = Some(value);
                         topmost.clear();
                         topmost.extend_from_slice(way);
@@ -1078,25 +1088,6 @@ mod annotations {
             above.iter().rev().try_fold(point, |at, &effect| {
                 self.point_in(node, content.effect_layer(effect)?, effect, at)
             })
-        }
-
-        /// The value of the region at `entry` of `node` where it is a `T` and `point`, in the
-        /// node's own space, is in it.
-        fn value_at<T: Any + Send + Sync>(
-            &self,
-            node: NodeKey,
-            entry: EntryIndex,
-            above: &mut SmallVec<[EntryIndex; 16]>,
-            point: Point<f64>,
-        ) -> Option<Arc<T>> {
-            let layer = self.0.record(node)?.content().effect_layer(entry)?;
-            let Layer::AnnotatedRegion(region) = layer else {
-                return None;
-            };
-            let value = region.value().downcast::<T>()?;
-            let at = self.point_under(node, entry, above, point)?;
-            let at = self.point_in(node, layer, entry, at)?;
-            (region.is_sized_by_parent() || region.bounds().contains(at)).then_some(value)
         }
 
         /// `point` in the effect's own space, `None` where its clip leaves it out.

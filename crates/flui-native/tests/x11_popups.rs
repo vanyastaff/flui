@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::num::NonZeroU64;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use flui_foundation::geometry::{Point, Rect, Size};
 use flui_foundation::{DragSessionId, IdMint, PopupId, PressId, UiRuntimeId};
@@ -35,7 +35,7 @@ use x11rb::protocol::xproto::{
 };
 use x11rb::rust_connection::RustConnection;
 
-use crate::cases::{X11Fixture, atom};
+use crate::cases::{X11Fixture, atom, until};
 use crate::x11_input::{Xtest, keycode, park_pointer};
 
 pub(crate) const CASES: &[(&str, fn())] = &[
@@ -389,6 +389,16 @@ fn an_x11_popup_no_press_opened_grabs_nothing() {
     assert_eq!(of_popups(&handler).last(), Some(&released(1)));
 }
 
+/// Waits until `window`, whose last holder let go, is gone from the server. The host destroys it on
+/// a connection of its own, which the server need not serve before a question of the test's.
+fn until_destroyed(server: &RustConnection, window: u32) {
+    until("the window let go to be destroyed", || {
+        (server.get_geometry(window).expect("request"))
+            .reply()
+            .is_err()
+    });
+}
+
 /// A popup goes with its window's content, takes another size where it is, and leaves the screen
 /// with its window, which reports it. One with no place, or past the server's numbers, is refused.
 ///
@@ -439,12 +449,7 @@ fn an_x11_popup_stands_by_its_window() {
     assert!(!viewable(&fixture.server, native));
     assert!(on.target.window_handle().is_err(), "it is gone");
     drop((on, resized));
-    assert!(
-        (fixture.server.get_geometry(native).expect("request"))
-            .reply()
-            .is_err(),
-        "destroyed as its last holder let go"
-    );
+    until_destroyed(&fixture.server, native);
     // One asked for while the window is away is reported, and never shown.
     handler.take_calls();
     show(
@@ -534,13 +539,7 @@ fn an_x11_window_closes_its_popups_before_itself() {
     assert_eq!(size(native).ok(), Some(100));
     drop(Arc::clone(&kept.target));
     drop(kept);
-    // The host destroys it on a connection of its own, which the server need not serve before the
-    // question of this one.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while size(native).is_ok() {
-        assert!(Instant::now() < deadline, "the window is not destroyed");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    until_destroyed(&fixture.server, native);
 }
 
 /// Under a compositing manager a popup has room for its shadow, which is seen through and takes no
