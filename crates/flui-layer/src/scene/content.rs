@@ -350,6 +350,11 @@ impl EffectScope {
         self.end as usize
     }
 
+    /// Whether a child boundary stands anywhere in its scope.
+    pub(crate) fn holds_slot(&self) -> bool {
+        self.holds_slot
+    }
+
     /// Where the effect around it stands among the effects of its content.
     pub(crate) fn outer(&self) -> Option<usize> {
         self.outer.map(|at| at as usize)
@@ -859,6 +864,13 @@ impl BoundaryContent {
     /// Whether `other` holds this very stream, its layers aside.
     pub(crate) fn shares_stream(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.stream, &other.stream)
+    }
+
+    /// Whether `effect`, one of the content's, or any in its scope, is a leader or a follower.
+    pub(crate) fn holds_link(&self, effect: EffectScope) -> bool {
+        let links = &self.lists().links;
+        let from = links.partition_point(|&(.., entry)| entry < effect.entry);
+        (links.get(from)).is_some_and(|(.., entry)| entry.get() < effect.end())
     }
 
     pub(crate) fn popups(&self) -> &[(PopupId, EntryIndex)] {
@@ -1422,6 +1434,7 @@ fn reads_destination(command: flui_painting::DrawCommand<'_>) -> bool {
         | DrawOp::DRRect { paint: p, .. }
         | DrawOp::Points { paint: p, .. }
         | DrawOp::Vertices { paint: p, .. }
+        | DrawOp::MeshGradient { paint: p, .. }
         | DrawOp::Paint { paint: p }
         | DrawOp::SaveLayer { paint: p, .. } => paint(p),
         DrawOp::Image { paint: p, .. }

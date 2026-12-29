@@ -17,6 +17,7 @@ use std::num::NonZeroU32;
 use flui::geometry::Rect;
 use flui::painting::styling::Color;
 use flui::painting::typography::InlineSpan;
+use flui::rendering::layout::Mounted;
 use flui::rendering::objects::{RenderContainer, RenderEditable, RenderParagraph};
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::FrameReport;
@@ -82,7 +83,9 @@ fn settled(rows: u32) -> UnobservedTester {
 fn assert_hovers_one_row(t: &mut UnobservedTester) {
     let hovered = t
         .frame()
-        .read_all::<RenderContainer, bool>(|container| container.color() == Some(HOVERED_ROW))
+        .read_all::<Mounted<RenderContainer>, bool>(|container| {
+            container.configuration().color() == Some(HOVERED_ROW)
+        })
         .into_iter()
         .filter(|(_, hovered)| *hovered)
         .filter_map(|(geometry, _)| geometry.rect())
@@ -124,6 +127,7 @@ fn aim_first(t: &mut UnobservedTester, text: &str) -> LogicalPoint {
                 .painter()
                 .text()
                 .map_or_default(InlineSpan::to_plain_text)
+                .to_string()
         })
         .into_iter()
         .find_map(|(geometry, shown)| (shown == text).then(|| geometry.rect()).flatten())

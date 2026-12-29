@@ -181,6 +181,11 @@ mod tests {
     ///
     /// Red-check: keep a slot on its source alone, and the source is left
     /// with no listener for as long as it stays.
+    /// ```diff
+    /// src/paint_subscriptions.rs
+    /// -                    Rc::ptr_eq(was, now) && (self.handle.is_none() || self.slots[slot].is_some())
+    /// +                    Rc::ptr_eq(was, now)
+    /// ```
     #[test]
     fn a_slot_whose_listen_panicked_is_subscribed_by_the_next_follow() {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());

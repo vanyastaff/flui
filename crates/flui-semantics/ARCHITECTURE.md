@@ -278,8 +278,8 @@ and `a_forced_merge_keeps_custom_actions_with_their_handler` in `configuration.r
 `a_forced_merge_plans_each_action_by_its_owner`, `an_ordinary_merge_keeps_its_actions` and
 `every_action_names_its_subject` in `flui-semantics`;
 `merge_semantics_over_a_tile_and_radio_announces_as_one_radio_button` in
-`packages/flui-material/tests/list_tile.rs`; `a_mounted_radio_announces_as_a_radio_button` in
-`packages/flui-material/tests/radio.rs`; `compatibility_rules_for_modeled_fields` for the
+`crates/flui-material/tests/list_tile.rs`; `a_mounted_radio_announces_as_a_radio_button` in
+`crates/flui-material/tests/radio.rs`; `compatibility_rules_for_modeled_fields` for the
 conflict rows; `nested_merge_semantics_keeps_its_own_node` in
 `crates/flui-rendering/tests/semantics_assembly.rs`.
 
@@ -358,7 +358,7 @@ painted siblings". A modal route's overlay entry tells `RenderTheater` how many 
 to skip for semantics (`flui-widgets` overlay, "Modal entries"), and the dialog's own node carries
 the `modal` state, published as AccessKit's `modal`. Test:
 `a_shown_dialog_hides_the_page_beneath_from_assistive_technology` in
-`packages/flui-material/tests/show_dialog.rs`;
+`crates/flui-material/tests/show_dialog.rs`;
 `harness_theater_semantics_blocked_entries_stay_laid_out_but_unannounced` in `flui-objects`.
 
 **Not implemented.** Sibling merge groups beyond configuration-conflict marking.
@@ -527,7 +527,7 @@ out: an absent setting inherits an enclosing region's politeness and announces e
 
 **Test.** `live_regions_announce_at_their_politeness` in `accesskit_translation.rs`;
 `a_shown_snack_bar_is_announced_as_a_polite_status` in
-`packages/flui-material/tests/snack_bar.rs`.
+`crates/flui-material/tests/snack_bar.rs`.
 
 ### Announcements are a change of an announcer node's value
 
@@ -659,7 +659,7 @@ documented zero-based level rather than compensating for one adapter; a client r
 `AriaProperties` sees the level one lower until the adapter is fixed.
 
 **Test.** `a_header_publishes_a_heading_at_its_level` in `accesskit_translation.rs`;
-`the_title_announces_as_a_level_one_heading` in `packages/flui-material/tests/app_bar.rs` for
+`the_title_announces_as_a_level_one_heading` in `crates/flui-material/tests/app_bar.rs` for
 the mounted path; `every_interactive_role_reads_as_the_role_uia_reports` for the wire fold.
 
 ### Where a node sits in a set, a tree and a table
@@ -900,7 +900,7 @@ and `a_range_is_supported_on_a_separator_only_when_focusable` in `src/applicabil
 `crates/flui-rendering/tests/semantics_assembly.rs`;
 `a_diagnostic_is_reported_outside_the_pipeline_checkout` in
 `crates/flui-widgets/tests/semantics.rs`; `a_selectable_tile_is_an_option_whether_or_not_selected`
-and `a_filter_chip_announces_its_selection_as_pressed` in `packages/flui-material/tests/`;
+and `a_filter_chip_announces_its_selection_as_pressed` in `crates/flui-material/tests/`;
 `a_frame_reports_its_semantics_diagnostics` and `a_panicking_semantics_report_schedules_its_retry` in
 `crates/flui-runtime/src/ui_runtime/tests/frame_failure_containment.rs`;
 `a_headless_frame_fails_on_an_attribute_its_role_does_not_support` in
@@ -1054,7 +1054,7 @@ found by its own locator and by no other. Debug builds resolve each answer befor
 
 ### Accessibility rules read the published tree and name its elements
 
-**Rule.** `SemanticsOwner::audit_unnamed`, `audit_target_size` and `audit_unreachable` walk the nodes an agent reads
+**Rule.** `SemanticsOwner::audit_unnamed`, `audit_target_size`, `audit_unreachable` and `audit_no_keyboard` walk the nodes an agent reads
 (the agent filter, past a scroll view's edge included) and answer the protocol's `AuditFinding`s
 with each element's `ElementRef`. An element is interactive when it advertises `invoke`,
 `toggle`, `set_value`, `select`, `expand` or `collapse`, not `show_context_menu`, which a
@@ -1064,14 +1064,17 @@ an element once every scrollable above it has revealed as much of it as it can. 
 a scroll position is known where the clips are, so the caller answers that size
 (`PipelineOwner::revealed_size` in `flui-rendering`) for the element's whole bounds
 (`window_reveal_rect`). The slider that stands for a scroll view's position (role `slider`, publishing
-a scroll) is no target: it covers the view, and a pointer in it reaches the content, so it is neither
+a scroll, or the child of a scroll view, for one that loops has no end to publish) is no target: it covers the view, and a pointer in it reaches the content, so it is neither
 judged nor what a missed target lands on. An element that neither the window nor its popup shows now
 is not judged, nor is a `link` beside a named sibling that operates nothing (a link inline in the
 regions a paragraph publishes), nor a target inside an interactive ancestor of which a pointer
 reaches the minimum. A target a fixed clip cuts is judged by what the clip leaves, and its finding
-names the bounds it was cut from. An element laid out with no size, or wholly outside the window with no
-node above it that publishes a scroll and not on a popup, is `unreachable`; a scrollable itself never is (a closed
+names the bounds it was cut from. An element laid out with no size, or wholly outside the window, or the page of its popup, with no
+node above it there that publishes a scroll, is `unreachable`; a scrollable itself never is (a closed
 panel), nor is one a clip hides whole, which is published hidden and no agent reads.
+An enabled element that takes no focus is `no_keyboard`, unless it publishes the keys that do the same, as a modal
+barrier names Escape, or a node above it publishes a menu and the key that opens it, as a selection toolbar does. A
+tab, an option or a check box with no handler is not judged.
 
 **Why.** WCAG 2.5.8 exempts a target set in a sentence or held to the line-height of the text
 around it, which is what a paragraph's link region is: no change to the link fixes a height the
@@ -1092,7 +1095,8 @@ records for `MinimumTapTargetGuideline`, which fails a row partly scrolled under
 (flutter/flutter#144121). A clip that never moves (a clip rect, the window's edge) leaves a
 sliver for good, so that sliver is judged. The published bounds answer neither: the assembly has
 narrowed them to what shows, by every clip. Nor is this the region `visible` reads
-(`shown_bounds`): a pointer cannot reach what a viewport hides now. The minimum belongs to the
+(`shown_bounds`, cut by the window or by the page of the popup a node stands in): a pointer cannot reach
+what a viewport hides now. The minimum belongs to the
 presentation's gesture settings in `flui-interaction`, a crate above this one, so it is a
 parameter, finite and positive by construction, and the caller picks the pointer it judges for:
 the agent the platform's primary pointer, the testing kit's gesture-alternatives check a finger

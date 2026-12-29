@@ -5,7 +5,7 @@ use flui_foundation::geometry::Rect;
 use flui_painting::paint::{BlurKernel, ColorMatrix};
 use smallvec::SmallVec;
 
-use super::{DrawItem, GroupClip, SealedSegment, StageId};
+use super::{DrawItem, GroupClip, SealedSegment, ShownContent, StageId};
 use crate::record::resample::{Homography, ResampleFilter};
 
 /// Direction of the sRGB gamma transfer function.
@@ -473,7 +473,7 @@ pub(crate) struct ChainStep {
     /// The frame the pass writes.
     pub(crate) output: FilterFrame,
     /// The resolution a blur's last pass writes: reduced only for the last
-    /// step of a backdrop, whose texture the composite samples bilinearly.
+    /// step of a chain, whose texture the composite samples bilinearly.
     pub(crate) terminal: BlurTerminal,
 }
 
@@ -505,7 +505,7 @@ impl ChainStep {
 /// Nested items replay in the same signed root-to-attachment coordinate system.
 ///
 /// Each stage framebuffer has an integer origin and extent. The final composite uses
-/// cropped UVs from [`Self::output_fb`]'s texel lattice, independently of its visible
+/// cropped UVs on the texels [`Self::makes`] names, independently of its visible
 /// bounds and inherited composite membership. Textures and preparation permits are
 /// acquired during replay and retain the existing completion ownership.
 pub(crate) struct FilterOp {
@@ -540,6 +540,9 @@ pub(crate) struct FilterOp {
     pub(crate) fb_origin: AttachmentOrigin,
     /// Exact initial input attachment dimensions, bounded and admitted before texture acquisition.
     pub(crate) fb_dim: (u32, u32),
+    /// Its number where a segment draws its quad (`record::content_place`), so that its own turn draws
+    /// what it makes alone.
+    pub(crate) shown_as: Option<ShownContent>,
     /// The frame graph stages the lowering declared for this op (ADR-0429);
     /// `None` until the frame that replays it lowers it.
     pub(crate) stage: Option<StageId>,
@@ -566,7 +569,11 @@ impl FilterOp {
                 support,
                 input,
                 output,
-                terminal: BlurTerminal::FullRes,
+                terminal: if index + 1 == self.passes.len() {
+                    BlurTerminal::Reduced
+                } else {
+                    BlurTerminal::FullRes
+                },
             });
             let frame = output.bounds();
             let shown = if support.is_empty() {

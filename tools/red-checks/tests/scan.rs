@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use red_checks::{Break, Site};
+use red_checks::{Break, Site, in_words};
 
 const CODE: &str = "\
 fn total(pixels: usize, held: usize) -> usize {
@@ -40,7 +40,10 @@ fn refusal(diff: &str) -> String {
 #[test]
 fn a_break_replaces_the_lines_it_names() {
     let named = named("src/lib.rs\n-        pixels + held\n+        pixels");
-    assert_eq!(named.file, PathBuf::from("src/lib.rs"));
+    assert_eq!(
+        named.file_from_checkout(Path::new("crates/total")),
+        PathBuf::from("crates/total/src/lib.rs")
+    );
     assert_eq!(named.site.function, "both_count");
     assert_eq!(
         named.apply(CODE).expect("the line is there"),
@@ -79,8 +82,8 @@ fn a_diff_that_breaks_nothing_is_refused() {
         ("-pixels + held\n+pixels", "the file it changes"),
         ("src/lib.rs\n+pixels", "a line of the code"),
         ("src/lib.rs\n pixels + held", "changes something"),
-        ("../other/src/lib.rs\n-pixels", "a file of its package"),
-        ("/src/lib.rs\n-pixels", "a file of its package"),
+        ("../other/src/lib.rs\n-pixels", "a file of the checkout"),
+        ("//src/../../lib.rs\n-pixels", "a file of the checkout"),
     ] {
         let refused = refusal(diff);
         assert!(refused.contains(reason), "{diff}: {refused}");
@@ -91,6 +94,16 @@ fn a_diff_that_breaks_nothing_is_refused() {
     assert!(format!("{open:#}").contains("not closed"), "{open:#}");
 }
 
+/// A test of one package may hold the code of a package under it.
+#[test]
+fn a_break_after_a_slash_changes_a_file_of_the_checkout() {
+    let named = named("/crates/held/src/lib.rs\n-pixels + held\n+pixels");
+    assert_eq!(
+        named.file_from_checkout(Path::new("crates/total")),
+        PathBuf::from("crates/held/src/lib.rs")
+    );
+}
+
 /// The words may follow a sentence on its line: a diff under them is not passed over in silence.
 #[test]
 fn a_red_check_inside_a_line_names_its_break() {
@@ -98,6 +111,31 @@ fn a_red_check_inside_a_line_names_its_break() {
                 /// +pixels\n/// ```\n#[test]\nfn both_count() {\n}\n";
     let breaks = Break::all_in(Path::new("a.rs"), text).expect("read");
     assert_eq!(breaks.len(), 1);
+}
+
+/// Another spelling of the words would leave its diff unread.
+#[test]
+fn a_diff_under_misspelled_words_is_refused() {
+    let text = "/// Both count.\n/// Red-check (count one): 1.\n/// ```diff\n/// src/lib.rs\n\
+                /// -pixels\n/// ```\n#[test]\nfn both_count() {\n}\n";
+    let refused = Break::all_in(Path::new("a.rs"), text).expect_err("unread");
+    assert!(
+        format!("{refused:#}").contains("says `Red-check:`"),
+        "{refused:#}"
+    );
+}
+
+/// The same beside words that are read: their diff would be the only one tried.
+#[test]
+fn misspelled_words_over_a_break_that_is_read_are_refused() {
+    let text = "/// Red-check (count one): 1.\n/// ```diff\n/// src/lib.rs\n/// -pixels\n/// ```\n\
+                /// Red-check: count none.\n/// ```diff\n/// src/lib.rs\n/// -held\n/// ```\n\
+                #[test]\nfn both_count() {\n}\n";
+    let refused = Break::all_in(Path::new("a.rs"), text).expect_err("unread");
+    assert!(
+        format!("{refused:#}").contains("says `Red-check:`"),
+        "{refused:#}"
+    );
 }
 
 /// Two places of one file between `@@` are broken at once.
@@ -150,4 +188,64 @@ fn a_test_is_found_under_any_attribute_and_on_one_line() {
         .map(|test| (test.function.as_str(), test.lines.clone()))
         .collect();
     assert_eq!(found, [("short", 2..3), ("long", 7..10)]);
+}
+
+/// A break in words is one no diff follows, whatever stands around it: another break with a diff
+/// under the same test, the end of the file, or a plain comment, which no diff belongs to.
+///
+/// Red-check: let a diff under a plain comment take it for read.
+/// ```diff
+/// src/scan.rs
+/// -            if said.is_some() {
+/// +            if true {
+/// ```
+/// Red-check: forget a break at the end of the file.
+/// ```diff
+/// src/scan.rs
+/// -    found.extend(unread);
+/// +    let _ = unread;
+/// ```
+#[test]
+fn a_break_in_words_is_told_from_one_with_a_diff() {
+    let diff = "/// ```diff\n/// src/a.rs\n/// -x\n/// ```\n";
+    let rows = [
+        (
+            "with a diff",
+            format!("/// Red-check: a.\n{diff}fn t() {{}}\n"),
+            vec![],
+        ),
+        (
+            "in words",
+            "/// Red-check: a.\nfn t() {}\n".to_owned(),
+            vec![1],
+        ),
+        (
+            "in words before one with a diff",
+            format!("/// Red-check: a.\n/// Red-check: b.\n{diff}fn t() {{}}\n"),
+            vec![1],
+        ),
+        (
+            "in words after one with a diff",
+            format!("/// Red-check: a.\n{diff}/// Red-check: b.\nfn t() {{}}\n"),
+            vec![6],
+        ),
+        (
+            "a plain comment over a diff",
+            format!("// Red-check: a.\n{diff}fn t() {{}}\n"),
+            vec![1],
+        ),
+        (
+            "at the end of the file",
+            "fn t() {}\n/// Red-check: a.".to_owned(),
+            vec![2],
+        ),
+        (
+            "in a string",
+            "fn t() { let a = \"Red-check: a\"; }\n".to_owned(),
+            vec![],
+        ),
+    ];
+    for (name, text, lines) in rows {
+        assert_eq!(in_words(&text), lines, "{name}");
+    }
 }

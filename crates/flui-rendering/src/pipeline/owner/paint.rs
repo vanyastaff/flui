@@ -30,18 +30,20 @@ mod records;
 mod retire;
 mod scratch;
 mod settled_tracks;
+mod spilled;
 
 use child_blocks::{BlockLook, ChildBlocks};
 pub(super) use child_order::ChildPaintOrder;
 use child_order::PaintedChildren;
 use composer::{FragmentComposer, PaintOutcome};
+pub(super) use effect_layers::conjugate;
 use effect_layers::scope_layer;
 use kept_chunks::PaintedSlots;
 use layer_updates::LayerPatch;
 use measure::Look;
 use node::{Entered, Recorded, RecordedFor};
 use reach::{Cull, FragmentReach, Reach, Walked};
-pub(super) use records::{BoundaryRecord, FrameRecord, Orphan, StagedScene};
+pub(super) use records::{BoundaryRecord, FrameRecord, Orphan, RecordedFollowers, StagedScene};
 use records::{Placed, Refreshed};
 pub(super) use scratch::PaintScratch;
 
@@ -295,13 +297,12 @@ impl PipelineOwner {
             // recorded before; one left clean keeps it. A node that left the
             // tree takes its entry with it.
             for (render_id, order) in work.child_paint_orders.drain(..) {
-                match order {
-                    Some(order) => {
-                        self.last_child_paint_orders.insert(render_id, order);
-                    }
-                    None => {
-                        self.last_child_paint_orders.remove(&render_id);
-                    }
+                let replaced = match order {
+                    Some(order) => self.last_child_paint_orders.insert(render_id, order),
+                    None => self.last_child_paint_orders.remove(&render_id),
+                };
+                if let Some(replaced) = replaced {
+                    work.order_lists.give_back(replaced);
                 }
             }
             // The paints the pass caught enter the poison table and their
@@ -425,7 +426,7 @@ impl PipelineOwner {
         let mut left_out = false;
         let mut at = id;
         while let Some(node) = tree.get(at) {
-            left_out = left_out || !Self::paint_enters(node);
+            left_out = left_out || !self.paint_enters(at, node);
             let Some(parent_id) = tree.parent(at) else {
                 break;
             };
@@ -783,11 +784,9 @@ impl PipelineOwner {
         inputs: &PaintInputs<'_>,
     ) -> Walked {
         let PaintSite {
-            origin,
-            space,
-            anchor,
             placed_as_before,
             cull,
+            ..
         } = site;
         let Some(render_node) = self.render_tree.get(node_id) else {
             return Walked::of(Reach::Nothing, cull);
@@ -796,20 +795,14 @@ impl PipelineOwner {
         let owed = match self.enter_node(composer, node_id, render_node, inputs) {
             Entered::Passed(reach) => return Walked::of(reach, cull),
             Entered::Hole => {
-                let fill = self.paint_hole(composer, node_id, render_node, origin, children);
+                let fill = self.paint_hole(composer, node_id, render_node, site.origin, children);
                 return Walked::of(fill, cull).painted_only();
             }
             Entered::Records(owed) => owed,
         };
-        let Some(recorded) = self.record_node(
-            composer,
-            node_id,
-            render_node,
-            origin,
-            anchor,
-            RecordedFor::Paint,
-        ) else {
-            let fill = self.paint_hole(composer, node_id, render_node, origin, children);
+        let recorded = self.record_node(composer, node_id, render_node, site, RecordedFor::Paint);
+        let Some(recorded) = recorded else {
+            let fill = self.paint_hole(composer, node_id, render_node, site.origin, children);
             return Walked::of(fill, cull).painted_only();
         };
         let Recorded {
@@ -817,8 +810,14 @@ impl PipelineOwner {
             end,
             own,
             read_anchor,
-            anchor,
+            inside,
         } = recorded;
+        let PaintSite {
+            origin,
+            space,
+            anchor,
+            ..
+        } = inside;
         composer.note_painted();
         let visit = composer.begin_visit(node_id, !owed.paint && placed_as_before && !read_anchor);
         let children_placed_as_before = placed_as_before && !owed.own && !read_anchor;
@@ -837,11 +836,12 @@ impl PipelineOwner {
             let layer_id = composer.push_layer(node_id, layer);
             // Record where this node's own effect layers landed, so a later
             // frame can rebuild just these and replay everything else.
-            composer.record_effect_layer(node_id, layer_id, origin, own);
+            composer.record_effect_layer(node_id, layer_id, site.origin, own);
         }
         composer.work.own_effects = own_effects;
 
-        let mut painted_children = PaintedChildren::default();
+        let mut painted_children =
+            PaintedChildren::with_room(self.room_for_order(composer, node_id));
         // Which slots this paint painted, to tell a child painted again.
         let mut painted_slots = PaintedSlots::default();
         let mut reach = FragmentReach::new(cull, own);
@@ -1116,6 +1116,19 @@ impl PipelineOwner {
             painted.reach = Reach::Pinned;
         }
         composer.work.reach.keep(child_id, origin, painted)
+    }
+
+    /// Room for the list of children `node_id` paints, as long as its last one.
+    fn room_for_order(
+        &self,
+        composer: &mut FragmentComposer<'_, '_, '_>,
+        node_id: RenderId,
+    ) -> ChildPaintOrder {
+        let last = self.last_child_paint_orders.get(&node_id);
+        composer
+            .work
+            .order_lists
+            .take(last.map_or(0, ChildPaintOrder::len))
     }
 
     /// Keeps the children `node_id` painted, in the order they lie over each other and at the
@@ -1486,8 +1499,10 @@ impl ChildSlot {
 struct PaintSite {
     /// The node's origin in the layer space it is painted in.
     origin: Offset,
-    /// Where the layer space begins in the content: the places of the children painted under a
-    /// transform around the node, each in a layer space of its own.
+    /// Where the layer space begins in the content, as the paint anchors above read it: the
+    /// places of the children painted under a transform around the node, each in a layer space
+    /// of its own, less the own moves around it, which stand for transform layers
+    /// ([`RenderObject::own_move`](crate::traits::RenderObject::own_move)).
     space: Offset,
     /// The paint-anchor frame in force.
     anchor: Option<AnchorFrame>,
@@ -1509,6 +1524,27 @@ impl PaintSite {
             placed_as_before: true,
             cull: Cull::Open,
         }
+    }
+
+    /// The site inside `node`, painted at this one: moved by the node's own move, and measured
+    /// from the node where it is a paint anchor. A move stands for a transform layer, inside
+    /// which a paint anchor above names the place before the transform, so the move is taken out
+    /// of the frame.
+    fn inside(self, node: &crate::storage::RenderNode) -> Self {
+        let mut inside = self;
+        if let Some(by) = node.own_move() {
+            inside.origin = self.origin + by;
+            inside.space = self.space - by;
+            inside.anchor = self.anchor.map(|frame| frame.moved(-by));
+        }
+        if node.is_paint_anchor() {
+            inside.anchor = Some(AnchorFrame {
+                base: -inside.origin,
+                size: node.geometry_box().unwrap_or(Size::ZERO),
+                local: true,
+            });
+        }
+        inside
     }
 }
 

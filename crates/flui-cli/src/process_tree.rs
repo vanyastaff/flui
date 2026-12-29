@@ -321,7 +321,7 @@ fn read_chunks(mut output: PipeReader) -> io::Result<Receiver<Vec<u8>>> {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::{Command, Duration, End, Instant, ProcessTree, Stop, follow, follow_stdout};
 
     fn shell(script: &str) -> Command {
@@ -330,13 +330,21 @@ mod tests {
         command
     }
 
-    fn is_alive(process: &str) -> bool {
-        Command::new("kill")
-            .args(["-0", process])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .expect("kill runs")
-            .success()
+    /// Whether `process` runs: one that ended and nobody reaped, as in a container whose first process
+    /// reaps none, does not.
+    pub(crate) fn is_alive(process: &str) -> bool {
+        let state = if cfg!(target_os = "linux") {
+            // A slim container has no `ps`.
+            let stat = std::fs::read_to_string(format!("/proc/{process}/stat")).unwrap_or_default();
+            stat.rsplit_once(") ").map(|(_, state)| state.to_owned())
+        } else {
+            let listed = Command::new("ps")
+                .args(["-o", "stat=", "-p", process])
+                .output();
+            let listed = listed.expect("the processes are listed").stdout;
+            Some(String::from_utf8_lossy(&listed).trim().to_owned())
+        };
+        state.is_some_and(|state| !state.is_empty() && !state.starts_with('Z'))
     }
 
     /// A command past its limit ends with the process it started, and what both wrote before is

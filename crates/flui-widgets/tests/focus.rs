@@ -1,6 +1,6 @@
 //! [`Focus`], [`FocusScope`] and [`ExcludeFocus`] against a mounted tree:
 //! attachment, autofocus, focus-change callbacks, exclusion and
-//! geometry-ordered traversal.
+//! groups. The order Tab visits them in is `tab_order`.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -9,8 +9,8 @@ use flui_interaction::focus::{FocusNode, FocusScopeNode};
 use flui_view::ViewExt;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
-use flui_widgets::{Directionality, Positioned, SizedBox, Stack};
 use flui_widgets::{Focus, FocusChangeHandler, FocusScope};
+use flui_widgets::{Positioned, SizedBox, Stack};
 
 use crate::common::harness::mount;
 
@@ -25,7 +25,6 @@ fn traversal_field(node: &Rc<FocusNode>, x: f64, y: f64) -> BoxedView {
 }
 
 pub(crate) fn traversal_groups_order_blocks_without_creating_focus_scopes() {
-    use flui_foundation::TextDirection;
     use flui_interaction::focus::{
         FocusTraversalPolicy, ReadingOrderPolicy, TraversalEdgeBehavior,
     };
@@ -33,8 +32,8 @@ pub(crate) fn traversal_groups_order_blocks_without_creating_focus_scopes() {
     #[derive(Debug)]
     struct Reverse;
     impl FocusTraversalPolicy for Reverse {
-        fn order(&self, nodes: &mut [Rc<FocusNode>], direction: TextDirection) {
-            ReadingOrderPolicy.order(nodes, direction);
+        fn order(&self, nodes: &mut [Rc<FocusNode>]) {
+            ReadingOrderPolicy.order(nodes);
             nodes.reverse();
         }
     }
@@ -77,7 +76,6 @@ pub(crate) fn traversal_groups_order_blocks_without_creating_focus_scopes() {
 }
 
 pub(crate) fn nested_scope_edges_visit_the_containing_group_and_reuse_policy_order() {
-    use flui_foundation::TextDirection;
     use flui_interaction::focus::{
         FocusTraversalPolicy, KeyEventResult, ReadingOrderPolicy, TraversalEdgeBehavior,
     };
@@ -86,9 +84,9 @@ pub(crate) fn nested_scope_edges_visit_the_containing_group_and_reuse_policy_ord
     #[derive(Debug)]
     struct CountingPolicy(Rc<Cell<usize>>);
     impl FocusTraversalPolicy for CountingPolicy {
-        fn order(&self, nodes: &mut [Rc<FocusNode>], direction: TextDirection) {
+        fn order(&self, nodes: &mut [Rc<FocusNode>]) {
             self.0.set(self.0.get() + 1);
-            ReadingOrderPolicy.order(nodes, direction);
+            ReadingOrderPolicy.order(nodes);
         }
     }
     for edge in [
@@ -594,96 +592,6 @@ pub(crate) fn the_successor_rebuilds_in_the_frame_that_moved_focus() {
 // Focus::of / Focus::maybe_of / FocusScope::of
 // ------------------------------------------------------------------
 
-// ------------------------------------------------------------------------
-// Traversal order
-// ------------------------------------------------------------------------
-
-/// Widget-mounted nodes traverse in **reading order**, not attach order —
-/// the ADR-0026 traversal-geometry gap, closed: every `Focus` anchors
-/// its child and installs a rect provider, so `ReadingOrderPolicy` sorts
-/// real committed geometry. The attach order (`a`, `b`, `c`) is chosen so
-/// the on-screen order (`b`, `a`, `c`) is **not** one of its rotations:
-/// from `a`, geometry says `c` next, attach order would say `b`.
-///
-/// Red-check (the pre-fix behavior): skip `install_rect_provider` in
-/// `init_state` — every rect reads zero, the sort degenerates to attach
-/// order, and the first assertion gets `b`.
-pub(crate) fn tab_traversal_follows_geometry_not_attach_order() {
-    let scope = FocusScopeNode::with_debug_label("traversal-scope");
-    let a = FocusNode::with_debug_label("a-middle");
-    let b = FocusNode::with_debug_label("b-top");
-    let c = FocusNode::with_debug_label("c-bottom");
-
-    let positioned = |top: f64, node: &Rc<FocusNode>| {
-        Positioned::new(Focus::new(SizedBox::new(10.0, 10.0)).focus_node(Rc::clone(node)))
-            .left(0.0)
-            .top(top)
-            .width(10.0)
-            .height(10.0)
-            .into_view()
-            .boxed()
-    };
-    let harness = mount(FocusScope::with_external_node(
-        Rc::clone(&scope),
-        Stack::new(vec![
-            positioned(50.0, &a),
-            positioned(0.0, &b),
-            positioned(100.0, &c),
-        ]),
-    ));
-    let manager = harness.focus_manager();
-
-    assert_eq!(
-        b.rect().min_y(),
-        0.0,
-        "sanity: the provider measures committed layout"
-    );
-    assert_eq!(a.rect().min_y(), 50.0);
-
-    let _ = a.request_focus();
-
-    manager.focus_next();
-    assert!(
-        c.has_primary_focus(),
-        "after the middle node comes the bottom one — reading order, not attach order"
-    );
-    manager.focus_next();
-    assert!(b.has_primary_focus(), "wraparound lands on the top node");
-    manager.focus_next();
-    assert!(a.has_primary_focus(), "then the middle again");
-
-    manager.unfocus();
-}
-
-fn reading_order_tree(
-    direction: flui_foundation::TextDirection,
-    scope: &Rc<FocusScopeNode>,
-    nodes: &[Rc<FocusNode>],
-    geometry: &[(f64, f64, f64, f64)],
-) -> Directionality {
-    assert_eq!(
-        nodes.len(),
-        geometry.len(),
-        "each focus stop has real positioned geometry"
-    );
-    let fields: Vec<_> = nodes
-        .iter()
-        .zip(geometry)
-        .map(|(node, &(left, top, width, height))| {
-            Positioned::new(Focus::new(SizedBox::new(width, height)).focus_node(node.clone()))
-                .left(left)
-                .top(top)
-                .width(width)
-                .height(height)
-                .boxed()
-        })
-        .collect();
-    Directionality::new(
-        direction,
-        FocusScope::with_external_node(scope.clone(), Stack::new(fields)),
-    )
-}
-
 fn tab_event(backward: bool) -> flui_platform::input::keyboard::KeyEvent {
     use flui_platform::{
         EventTime,
@@ -700,196 +608,6 @@ fn tab_event(backward: bool) -> flui_platform::input::keyboard::KeyEvent {
     } else {
         Modifiers::NONE
     })
-}
-
-fn assert_widget_reading_order(
-    direction: flui_foundation::TextDirection,
-    geometry: &[(f64, f64, f64, f64)],
-    expected: &[usize],
-) {
-    let scope = FocusScopeNode::with_debug_label("spatial-tab-scope");
-    let nodes: Vec<_> = (0..geometry.len())
-        .map(|index| FocusNode::with_debug_label(format!("spatial-stop-{index}")))
-        .collect();
-    let harness = mount(reading_order_tree(direction, &scope, &nodes, geometry));
-    let manager = harness.focus_manager();
-    let order = harness.enter_owner_scope(|| scope.sorted_traversal_order(None));
-    assert_eq!(
-        order.iter().map(|node| node.id()).collect::<Vec<_>>(),
-        expected
-            .iter()
-            .map(|&index| nodes[index].id())
-            .collect::<Vec<_>>(),
-        "the mounted geometry determines the complete order, including its first stop"
-    );
-    let _ = harness.enter_owner_scope(|| nodes[expected[0]].request_focus());
-    for &next in expected.iter().skip(1).chain(expected.iter().take(1)) {
-        assert!(
-            harness
-                .enter_owner_scope(|| manager.dispatch_key_event(&tab_event(false)).is_handled()),
-            "Tab is consumed by the mounted action chain"
-        );
-        assert!(
-            nodes[next].has_primary_focus(),
-            "Tab lands on spatial stop {next}"
-        );
-    }
-    for &previous in expected.iter().rev() {
-        assert!(
-            harness.enter_owner_scope(|| manager.dispatch_key_event(&tab_event(true)).is_handled()),
-            "Shift+Tab is consumed by the mounted action chain"
-        );
-        assert!(
-            nodes[previous].has_primary_focus(),
-            "Shift+Tab reverses the same order at spatial stop {previous}"
-        );
-    }
-}
-
-pub(crate) fn tab_groups_vertically_overlapping_widgets_into_one_reading_row() {
-    assert_widget_reading_order(
-        flui_foundation::TextDirection::Ltr,
-        &[
-            (0.0, 1.0, 10.0, 10.0),
-            (30.0, 0.0, 10.0, 10.0),
-            (0.0, 30.0, 10.0, 10.0),
-        ],
-        &[0, 1, 2],
-    );
-}
-
-pub(crate) fn tab_reads_an_rtl_scope_from_its_inherited_directionality() {
-    assert_widget_reading_order(
-        flui_foundation::TextDirection::Rtl,
-        &[
-            (0.0, 0.0, 10.0, 10.0),
-            (30.0, 0.0, 10.0, 10.0),
-            (0.0, 30.0, 10.0, 10.0),
-        ],
-        &[1, 0, 2],
-    );
-}
-
-pub(crate) fn a_tall_widget_cannot_bridge_disjoint_reading_rows() {
-    assert_widget_reading_order(
-        flui_foundation::TextDirection::Ltr,
-        &[
-            (30.0, 0.0, 10.0, 30.0),
-            (0.0, 1.0, 10.0, 9.0),
-            (10.0, 20.0, 10.0, 10.0),
-        ],
-        &[1, 0, 2],
-    );
-}
-
-pub(crate) fn spatial_tab_preserves_geometric_ties_and_row_boundaries() {
-    use flui_foundation::TextDirection::{Ltr, Rtl};
-    for (case, direction, geometry, expected) in [
-        (
-            "fractional vertical intersection",
-            Ltr,
-            &[
-                (30.0, 0.25, 10.0, 0.5),
-                (0.0, 0.5, 10.0, 0.5),
-                (0.0, 2.0, 10.0, 1.0),
-            ][..],
-            &[1, 0, 2][..],
-        ),
-        (
-            "touching row boundaries",
-            Ltr,
-            &[
-                (30.0, 0.0, 10.0, 10.0),
-                (0.0, 10.0, 10.0, 10.0),
-                (60.0, 0.0, 10.0, 10.0),
-            ][..],
-            &[0, 2, 1][..],
-        ),
-        (
-            "rtl leading right edge",
-            Rtl,
-            &[
-                (0.0, 0.0, 80.0, 10.0),
-                (50.0, 0.0, 20.0, 10.0),
-                (0.0, 30.0, 10.0, 10.0),
-            ][..],
-            &[0, 1, 2][..],
-        ),
-        (
-            "equal leading edge at different tops",
-            Ltr,
-            &[
-                (30.0, 1.0, 10.0, 10.0),
-                (30.0, 0.0, 10.0, 10.0),
-                (0.0, 30.0, 10.0, 10.0),
-            ][..],
-            &[0, 1, 2][..],
-        ),
-        (
-            "zero-sized fallback",
-            Ltr,
-            &[
-                (0.0, -10.0, 0.0, 10.0),
-                (40.0, 0.0, 10.0, 10.0),
-                (0.0, 0.0, 10.0, 10.0),
-                (0.0, 30.0, 10.0, 10.0),
-            ][..],
-            &[2, 1, 3, 0][..],
-        ),
-        (
-            "signed-zero geometric tie",
-            Ltr,
-            &[
-                (0.0, 0.0, 10.0, 10.0),
-                (-0.0, 0.0, 10.0, 10.0),
-                (30.0, 0.0, 10.0, 10.0),
-            ][..],
-            &[0, 1, 2][..],
-        ),
-    ] {
-        let result = std::panic::catch_unwind(|| {
-            assert_widget_reading_order(direction, geometry, expected);
-        });
-        assert!(result.is_ok(), "spatial geometry case failed: {case}");
-    }
-}
-
-pub(crate) fn a_directionality_update_changes_tab_order_without_replacing_focus_nodes() {
-    use flui_foundation::TextDirection::{Ltr, Rtl};
-    let scope = FocusScopeNode::with_debug_label("changing-direction-tab-scope");
-    let nodes = [
-        FocusNode::with_debug_label("left"),
-        FocusNode::with_debug_label("middle"),
-        FocusNode::with_debug_label("right"),
-    ];
-    let geometry = [
-        (0.0, 0.0, 10.0, 10.0),
-        (30.0, 0.0, 10.0, 10.0),
-        (60.0, 0.0, 10.0, 10.0),
-    ];
-    let mut harness = mount(reading_order_tree(Ltr, &scope, &nodes, &geometry));
-    let manager = harness.focus_manager();
-    let _ = harness.enter_owner_scope(|| nodes[0].request_focus());
-    assert!(
-        harness.enter_owner_scope(|| manager.dispatch_key_event(&tab_event(false)).is_handled())
-    );
-    assert!(nodes[1].has_primary_focus());
-    harness.swap_root(reading_order_tree(Rtl, &scope, &nodes, &geometry));
-    assert!(
-        nodes[1].has_primary_focus(),
-        "the focused external node survives the inherited update"
-    );
-    assert!(
-        harness.enter_owner_scope(|| manager.dispatch_key_event(&tab_event(false)).is_handled())
-    );
-    assert!(
-        nodes[0].has_primary_focus(),
-        "the existing scope consumes the new RTL direction"
-    );
-    assert!(
-        harness.enter_owner_scope(|| manager.dispatch_key_event(&tab_event(true)).is_handled())
-    );
-    assert!(nodes[1].has_primary_focus());
 }
 
 /// Event context (ADR-0086): the focus edge and the key handler run inside a

@@ -31,10 +31,12 @@ The behavior families, each at one arity:
 
 An element's code is compiled once per view type, so only what names `V` stays generic
 (ADR-0405). `CoreState`, the core's view-independent state, is what the build, update, hook and
-render-custody helpers take, with the view's `TypeId` as a value. The half that runs after a hook
+render-custody helpers take, with the view's `TypeId` as a value. The steps of a component's
+build (`element/component_build.rs`) and of a render object's creation, update and unmount
+(`element/render_custody.rs`) are one body each, which takes the author's hooks as a trait object
+over the borrowed view and state. The half that runs after a hook
 panicked (panic records, `ErrorView` substitution) is an `#[inline(never)]` `#[cold]` function
-the generic caller reaches only when `FirstPanic::is_held` says so, and the render object's
-insertion, adoption and removal are `#[inline(never)]`, since a function the optimizer inlines is
+reached only when `FirstPanic::is_held` says so, since a function the optimizer inlines is
 copied into every view type again.
 
 `Leaf` and `Optional` are render-object arity (`flui_foundation::Arity`), not
@@ -1082,19 +1084,20 @@ crate's own types. Pinned by `a_reassemble_adopts_each_element_behind_by_its_typ
 ### The development-reload hook lives here, not in the runtime
 
 `dev_reload::DevReloadHook` ([ADR-0311](../../docs/adr/ADR-0311-development-reload-is-a-hook-the-application-installs.md))
-is the only seam between a host and a reload tool.
+and `DevSceneHook` beside it are the only seams between a host and a reload tool.
 It sits in this crate, below the runtime, so the host (`flui-app`) and the tool
 (`flui-hot-reload`) each name it without naming each other, and a package reaches it through
 `flui-sdk`'s `view` glob re-export with no new SDK item. The trait is the driver half — `attach`, `detach`,
-`poll` (a `ReloadEvent::Loaded(CodeVersion)` per new build), `run_entry`, `image_code`,
-`applied` (a `ReloadOutcome`, ADR-0393 §3), `draws_scenes` and `scene_frame`; the per-call seam a code patcher needs arrives with its first
-producer (ADR-0311 §7). Its bound is still `Send + 'static` because the instance travels in the
-application's configuration; it is only ever called on the owner thread. ADR-0311 makes it
-`'static` alone, built on the owner thread from a factory, with `scene_frame` in a scene hook of
-its own; [Accepted ADR sections not built yet](../../docs/gaps.md#accepted-adr-sections-not-built-yet) lists that as not built. `scene_frame` lends the scene to a
-callback so a scene built by a plugin image cannot outlive it. Pinned by
-`scene_frame_default_never_calls_render` and by the host's tests in `flui-app`
-(`app/hot_reload/tests.rs`).
+`poll` (a `ReloadEvent::Loaded(CodeVersion)` per new build), `run_entry`, `image_code`
+and `applied` (a `ReloadOutcome`, ADR-0393 §3); the per-call seam a code patcher needs arrives with
+its first producer (ADR-0311 §7). Its bound is still `Send + 'static` and the application installs an
+instance; ADR-0311 makes it `'static` alone, built by each loop from a factory, as
+`dev_reload::DevSceneHook` is ([Accepted ADR sections not built yet](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
+
+A scene hook is a trait of its own with one method, `scene_frame`, which draws a window's frame in
+place of the widget tree. It lends the scene to a callback so a scene built by a plugin image cannot
+outlive it. Both hooks are pinned by the host's tests in `flui-app` (`app/hot_reload/tests.rs`,
+`tests/dev_scene.rs`).
 
 ### The development-agent hook lives here too
 
@@ -1212,6 +1215,24 @@ state is delivered to the application, and one the window did not take is sent a
 state. One it took and could not carry out, as where the system has no power request left, is told
 in the log and tried again once the window was out of sight or its last hold was dropped.
 
+### Fullscreen and the way up of the screen end with who asked for them
+
+`WindowHandle::enter_fullscreen` and `WindowHandle::hold_orientation` return holds, so that a page left by
+Back, by an error or by a page that covers it leaves no bars hidden and no screen sideways
+([ADR-0567](../../docs/adr/ADR-0567-a-page-asks-for-the-phones-screen-while-it-is-shown-and-fullscreen-is-one-word-everywhere.md) §1, §2).
+
+`window_handle::fullscreen_hold` keeps one record of the holds of a window. Fullscreen counts: the last hold
+dropped asks for the mode the window had. A window system answers inside the request, later or never, so the
+record goes by what the window was seen in and not by what was asked: only a window seen fullscreen can leave
+it, and a hold dropped before the answer withdraws the request. After `WindowHandle::set_mode` the mode is the
+caller's. `window_handle::orientation_hold` does not count: the newest hold decides, and one that is dropped
+gives its place to the one before it. What a hold asked for and what the window is asked for it are two facts:
+as the screen is turned for one hold, every other one that keeps it as it is remembers the way up its page had
+and asks for that from then on, so no order in which holds go and pages are rebuilt locks a page the way
+another left it. A page that is covered keeps its hold, covered too, for the same memory. Unlike a
+lit screen, an orientation held by a window nobody sees stays asked for: a request made on its return would
+turn the screen under the user's eyes.
+
 ### A presentation's URL owner is a slot below the catalog
 
 `navigation` holds `RoutePath`, `NavigationIntent` and the `UrlOwner` trait
@@ -1245,7 +1266,7 @@ ADR-0075's subject); shrinking `ElementBase` into a capability-typed `Element<V,
 
 ### A scene-plugin rendering callback has an explicit unsafe lifetime contract
 
-`DevReloadHook::scene_frame` is unsafe: a scene borrow allows cloning layers
+`DevSceneHook::scene_frame` is unsafe: a scene borrow allows cloning layers
 and shared annotations whose code belongs to a plugin image. Its caller must
 retain none of those image-dependent payloads after the callback boundary,
 including an unwinding call. The hook may then unload on the next frame or

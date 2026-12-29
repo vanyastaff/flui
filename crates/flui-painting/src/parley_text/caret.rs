@@ -584,7 +584,7 @@ mod tests {
 
     use crate::parley_text::ParagraphSpec;
     use crate::text_layout::{FontCollection, TextContext};
-    use crate::typography::{TextOverflow, TextStyle};
+    use crate::typography::{Hyphens, SharedText, TextOverflow, TextStyle};
     use flui_foundation::TextDirection;
 
     use crate::text_boundaries::word_segments;
@@ -607,7 +607,7 @@ mod tests {
         let fonts = FontCollection::new();
         let mut context = TextContext::new(&fonts);
         for text in corpus {
-            let spans: Vec<(String, Option<TextStyle>)> = vec![(text.to_owned(), None)];
+            let spans: Vec<(SharedText, Option<TextStyle>)> = vec![(text.into(), None)];
             let paragraph = context
                 .shape(&ParagraphSpec {
                     font_weight_adjustment: 0,
@@ -619,10 +619,12 @@ mod tests {
                     min_width: 0.0,
                     text_align: crate::typography::TextAlign::Start,
                     line_height: None,
+                    language: None,
                     direction: TextDirection::Ltr,
                     max_lines: None,
                     wrap: true,
                     overflow: TextOverflow::Visible,
+                    hyphens: Hyphens::Manual,
                     max_height: None,
                 })
                 .expect("valid fixture shapes");

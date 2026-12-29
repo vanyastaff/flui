@@ -631,8 +631,9 @@ trait depends on `flui-platform` instead.
   platform, and the four are features: a platform file names only its own model,
   `owner/`, `version/` and other features' models. The models are
   `clipboard::lane` (the queue of a clipboard that a thread of its own serves:
-  Win32's and the Apple hosts'), `clipboard::patience` (the schedule on which
-  the Win32 clipboard tries again to open a clipboard another process holds),
+  Win32's, and the Apple hosts' and Android's through `lane::thread`),
+  `clipboard::patience` (the schedule on which the Win32 clipboard tries again
+  to open a clipboard another process holds),
   `clipboard::cf_html` (the form HTML takes on Windows, in the clipboard and in
   a drag), `drag::offers` (the offer table every data-transfer source mints its
   ids in, `TransferUri`,
@@ -641,7 +642,8 @@ trait depends on `flui-platform` instead.
   by Android and the Web), `accessibility::bridge` and `haptics::degradation`.
   A platform is one file. One whose decisions need no OS keeps them in a
   module of the file under `forbid(unsafe_code)`, named for what it decides
-  (`drag::windows::crossing`, what crosses OLE; `drag::android::clip`, what a
+  (`drag::windows::crossing`, what crosses OLE; `drag::apple::drops`, how a drag
+  over the AppKit views is offered and answered; `drag::android::clip`, what a
   clip offers, holds and answers; `drag::web::mapping`, how `DataTransfer`
   types and effects map); the file is compiled under `cfg(any(<os>, test))`
   and its OS side under `cfg(<os>)`, so every host tests that module (the Windows
@@ -649,10 +651,10 @@ trait depends on `flui-platform` instead.
   each parser of foreign bytes to its fuzz target). A child
   file is a module's tests, the mechanism of one OS object
   (`drag::windows::com`, OLE's COM objects), or a split past 3 000 lines. A
-  position a platform does not have is `Absent`: drag on macOS and
-  iOS, accessibility on the Web,
+  position a platform does not have is `Absent`: accessibility on
+  the Web.
   Android's clipboard is `ClipboardManager`, reached
-  through JNI from the owner thread.
+  through JNI from the clipboard's thread.
 
   Accessibility has no Cargo feature (ADR-0151 §15).
   `accesskit_windows` and `accesskit_macos` are unconditional dependencies of
@@ -1260,8 +1262,8 @@ trait depends on `flui-platform` instead.
   nothing (a broadcast receiver grants a session-end query it could not
   answer; `applicationShouldTerminate:` lets a session end go on and cancels
   any other quit); or `Abort`, where the state behind the entry may be torn
-  (FLUI's window procedure, the cloak hook, a UIKit configuration or init, the
-  macOS owner lane's guard). An answer that panics too ends the process.
+  (FLUI's window procedure, the cloak hook, a UIKit configuration or init).
+  An answer that panics too ends the process.
   Steps inside an entry are contained apart, each logged with its text
   (`contain_os_entry` for a broadcast subscriber or an owner-window hook,
   `contain_owner_callback` elsewhere): a TSF method that poisons its document
@@ -3315,8 +3317,8 @@ apartment and the message-only windows are unchanged.
 
 Every `WindowsClipboard` read and write is a request to one `flui-clipboard`
 thread per process (ADR-0337 §3), started with the first request and never
-stopped. The owner thread only queues, into the queue the Apple hosts' pasteboard
-thread serves from too (`clipboard::lane`), bounded at
+stopped. The owner thread only queues, into the queue the clipboard thread of
+the Apple hosts and Android serves from too (`clipboard::lane`), bounded at
 `MAX_WAITING` requests and `MAX_QUEUED_BYTES` of write text (a write that comes
 to an empty queue is taken whatever its size); a request past either is refused
 `Unavailable` at once. The thread
@@ -3428,9 +3430,9 @@ the in-memory clipboard share).
   server ignores once another client took it later: one step of the server.
 - **Wayland.** The entry's source is destroyed; the compositor serves requests
   in order, so a selection another client set first already cancelled it.
-- **The loop's end.** Win32 queues the clear and waits for it within the bound
-  it is given, since the window station's clipboard outlives the process;
-  AppKit, UIKit and Android clear at once; X11 and Wayland answer `NotHeld`,
+- **The loop's end.** Win32, AppKit, UIKit and Android queue the clear and wait
+  for it within the bound they are given, since the system's clipboard outlives
+  the process; X11 and Wayland answer `NotHeld`,
   since the selection ends with the connection the loop releases.
 
 Tests: `an_expiring_entry_is_cleared_only_under_its_stamp` and
@@ -5745,6 +5747,34 @@ A host does not weigh whether the window is seen, though some systems do: `Windo
 them. Where a system ends the hold as it takes the window from sight, the window asks again by the
 same rule once it is seen.
 
+### A phone's screen has one record of what is asked of it
+
+Fullscreen on a phone is `SetMode(Fullscreen)`, as on a desktop, and `HoldOrientation` names the way up
+([ADR-0567](../../docs/adr/ADR-0567-a-page-asks-for-the-phones-screen-while-it-is-shown-and-fullscreen-is-one-word-everywhere.md)).
+Both belong to the Activity or to the scene's root controller and not to a surface, and both outlive the
+moment they are asked in, so each host keeps one record of what stands and writes it whole:
+
+| Host | The record | Written |
+|------|------------|---------|
+| Android | `window::activity_screen::ActivityScreen`: fullscreen, the way up, the icons of each bar | on Android's main thread, from the newest request at the time it runs; again as the window regains the focus and as its insets change, since below API 30 a dialog and a keyboard clear the decor view's flags |
+| iOS | `window::apple::scene_screen::SceneScreen`, which the root controller answers from | by `setNeedsStatusBarAppearanceUpdate`, `setNeedsUpdateOfHomeIndicatorAutoHidden` and `setNeedsUpdateOfSupportedInterfaceOrientations`; a scene connected later reads what stands |
+| Web | `window::web::page_screen::PageScreen` | as asked; the way up again as the page enters fullscreen, since a page in a tab is refused it |
+
+The mode is published as it is, never as it was asked. Android says `Fullscreen` once the bars were
+hidden and while the display is not shared: a split screen hides no bars. A browser answers later: each
+request is settled by its own promise, never by the next event of the page, which may answer an exit asked
+for before, and a page that no longer wants the screen as it arrives in fullscreen leaves it.
+
+Android keeps the orientation of an Activity whose process ended, so the first write of a new process gives
+it back to the manifest, whether or not anything was asked.
+
+An application delegate of iOS allows every orientation, and the root controller answers what the package
+lists while nothing is held: the system takes only what both allow, so a narrower delegate would refuse a
+page that asks for more than the application starts in.
+
+The two records are plain state machines, tested on every host; the page's is tested in Chrome with
+stand-ins for the two requests a browser grants to a click alone (`tests/web_browser/screen.rs`).
+
 ### Linux displays come from the compositor on a connection of their own, and a window names its display by native number
 
 `display/linux/` reads the outputs of a Wayland compositor or an X
@@ -7063,17 +7093,28 @@ reads such content:
 
 - **No provider on the owner thread.** A content provider answers when its application does (a
   cloud provider once it has downloaded the file), and the Android owner thread drains
-  NativeActivity's input queue and runs frames. The clipboard read takes the text the primary
-  clip's first item holds (`ClipData.Item.getText`, `clipboard::android::item_text`); an item that
-  is a URI or an intent holds none and reads `Ok(None)`, as a clipboard on every other host answers
-  one with no text representation, so no stream is opened. A paste on the Java side takes the same
-  text (`FluiView.clipText`, below API 31 and through the content receiver from it), and the
+  NativeActivity's input queue and runs frames. The clipboard's thread (`clipboard::lane::thread`)
+  takes the clip and answers text from its items (`FluiClip.text`); an item that is a URI or an
+  intent holds none, so a clip of those reads `Ok(None)`, as a clipboard on every other host answers
+  one with no text representation, and no stream is opened. A read that asks for a picture opens
+  the clip's `content:` URIs on a thread of its own, and another waits for it: up to
+  `host::TRANSFER_TIMEOUT`, past which it answers `Timeout` and cancels the read. The clipboard's
+  thread serves the next request meanwhile (`lane::PayloadRead::Elsewhere`). A provider that never
+  lets go keeps its place, `host::MAX_TRANSFERS` of them in all, and one that refuses gives way to
+  the next format asked for (`clipboard::android::formats`). A paste on the Java side takes the
+  same text (`FluiView.clipText`, below API 31 and through the content receiver from it), and the
   receiver hands back what it does not take. No class calls `coerceToText`.
+- **No URI opens what is the application's own.** This process may open what the application that
+  wrote the clip may not, so a clip or a drop naming a `file:` URI, or a provider of this
+  application that it does not export or guards by a permission, is not opened
+  (`FluiClip.isOpened`): its bytes would be handed to the target as another application's. The
+  application's own `FileProvider` is among them, also where the application itself put its URI
+  there. `FluiClips`, which serves what the application copied, is the exception.
 - **The limit is the clipboard's.** Text read or pasted is refused whole past
   `host::MAX_TEXT` bytes, the limit of every host's clipboard read, on its UTF-8 length, counted
   in Java before anything is copied (`FluiView.utf8Length`; `FluiView.MAX_PASTED_BYTES` states the
   same value, and a test holds them equal). A read then copies the text three times, each within
-  the limit and at most two at once: the UTF-8 array Java encodes (`FluiView.utf8`), the bytes JNI
+  the limit and at most two at once: the UTF-8 array Java encodes (`FluiClip.text`), the bytes JNI
   copies out of it, and the shared text the answer holds.
 - **A drop's reads have places and deadlines.** On Android and Windows each read of a drop another
   application serves runs on a thread of its own, at most `host::MAX_TRANSFERS` at once
@@ -7089,7 +7130,16 @@ reads such content:
   `SourceGone`, and a cancel worker that cannot start is tried again by the watch every
   `reads::CANCEL_RETRY`. Requests are completed, and threads started, with the reads unlocked
   (`reads::After`).
-- **Size first, then a read that stops.** A dropped URI's bytes are read on a thread of their own
+- **A picture FLUI copies is a file its provider serves.** A clip carries no bytes, so
+  `clipboard::android::copies` writes each type into the application's cache and `FluiClips` serves
+  them all as one URI, whose reader names the type it wants,
+  under `<application id>.flui.clips`: not exported, readable by the application the system granted
+  the URI alone, and from the files alone, so a paste after the application was closed starts its
+  process and works. The files go with the next copy, once the application sees a clip that does not
+  name them, and at the time an expiring write set, whatever the clipboard holds by then
+  (`copies::Served`). Text, markup and the first URI are one item of the clip, since an application
+  that pastes text joins every item's.
+- **Size first, then a read that stops.** The bytes behind a URI are read on a thread of their own
   (above); the size the provider states (`AssetFileDescriptor.getLength`, the file's size when it
   states none) is asked before anything is read and one past the request's limit is refused, and
   the read stops at the limit however much was stated. It holds one buffer of the bytes (two while

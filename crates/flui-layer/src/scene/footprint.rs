@@ -9,8 +9,9 @@ use flui_foundation::geometry::{RRect, Rect};
 use smallvec::SmallVec;
 
 use super::bounds::BoundsRefit;
+use super::changes::{Changes, ReplacedEffects, replaced_beside_links};
 use super::content::{BoundaryContent, EffectScope, Entry, EntryIndex};
-use super::geometry::{ContentLanding, Geometry, Reach, Scope, ToSurface, Watch, map_out_spread};
+use super::geometry::{ContentLanding, Geometry, Reach, Scope, ToSurface, map_out_spread};
 use super::holders::Feature;
 use super::id::NodeKey;
 use super::table::TableCost;
@@ -74,17 +75,18 @@ impl FootprintCost {
 pub(crate) struct DamageScratch {
     /// The footprints found so far, in surface pixels.
     rects: Vec<Rect<f64>>,
-    /// The followers whose transform the patch changed.
+    /// The followers the patch moved, showed or hid ([`moved_followers`]).
     moved: Vec<(Address, Address)>,
     bounds: BoundsRefit,
     pairs: FollowerPairs,
     unmoved: UnmovedScratch,
+    replaced: ReplacedEffects,
     content: ContentScratch,
     closures: Closures,
 }
 
 impl DamageScratch {
-    /// The followers whose transform the last patch changed, before and after it.
+    /// The followers the last patch moved, showed or hid, before and after it.
     pub(super) fn moved_followers(&self) -> &[(Address, Address)] {
         &self.moved
     }
@@ -166,10 +168,17 @@ pub(crate) fn patch_damage(
         bounds,
         pairs,
         unmoved,
+        replaced,
         content,
         closures,
     } = scratch;
-    moved_followers(base, next, facts, &mut cost, pairs, unmoved, moved);
+    moved.clear();
+    if next.holders.of(Feature::Follower).next().is_some()
+        && !(facts.share && replaced_beside_links(base, next, facts))
+    {
+        let changes = Changes::new(base, next, facts, replaced);
+        moved_followers(base, next, &changes, &mut cost, pairs, unmoved, moved);
+    }
     bounds.run(base, next, facts, moved, table, &mut cost.bounds_reads);
 
     let (old, new) = (Geometry::new(base), Geometry::new(next));
@@ -278,6 +287,7 @@ pub(super) fn moves(layer: &Layer, from: TrackTime, to: TrackTime) -> bool {
         Layer::Transform(transform) => transform.sample(from) != transform.sample(to),
         Layer::Opacity(opacity) => opacity.composite_at(from) != opacity.composite_at(to),
         Layer::ColorFilter(filter) => filter.color_filter_at(from) != filter.color_filter_at(to),
+        Layer::MeshMotion(mesh) => mesh.track().moves_between(from, to),
         Layer::ImageFilter(filter) => filter.filter_at(from) != filter.filter_at(to),
         Layer::BackdropFilter(filter) => filter.filter_at(from) != filter.filter_at(to),
         _ => moving_clip(layer).is_some_and(|track| track.shape_at(from) != track.shape_at(to)),
@@ -509,47 +519,35 @@ pub(crate) fn texture_damage(
     )
 }
 
-/// The followers of `next` whose transform differs from their pair's in
-/// `base`, as `(before, after)` addresses, into `moved`. A follower is paired
+/// The followers of `next` that stand elsewhere than their pair in `base`, as `(before, after)` addresses, into `moved`, ascending by the address after. A follower is paired
 /// with the one of the same rank on the same link in the same node.
 ///
-/// A follower that hides when its leader's branch clips its anchor counts as
-/// moved too when the patch touched or placed a node on that branch, in
-/// either version: a clip there can show or hide it with the transform
-/// unchanged, and its footprint covers it either way. So does one whose
-/// chain passes through such a follower: hidden, it hides the chain.
+/// The two are compared as the scene shows them, so one that a leader's clip, its own or that of a
+/// follower on its chain, hides in one version alone has moved. One hidden in both is compared with
+/// no clip consulted, since the stored bounds hold it where it would stand.
 ///
 /// With `facts.share` a follower [`Unmoved`] holds is passed over without being resolved.
 fn moved_followers(
     base: &VersionInner,
     next: &VersionInner,
-    facts: &PatchFacts<'_>,
+    changes: &Changes<'_>,
     cost: &mut FootprintCost,
     pairs: &mut FollowerPairs,
     unmoved: &mut UnmovedScratch,
     moved: &mut Vec<(Address, Address)>,
 ) {
-    moved.clear();
-    if next.holders.of(Feature::Follower).next().is_none() {
-        return;
-    }
-    let changed = |key: NodeKey| facts.touched.contains(key) || facts.placed.contains(key);
-    let watch = Watch {
-        resolutions: Cell::new(0),
-        changed: &changed,
-        hiding_changed: Cell::new(false),
-    };
-    let (old, new) = (
-        Geometry::watching(base, &watch),
-        Geometry::watching(next, &watch),
-    );
+    let facts = changes.facts;
+    let resolutions = Cell::new(0);
+    let [old, new] = [base, next].map(|version| Geometry::new(version).counted(&resolutions));
+    let [old_shown, new_shown] =
+        [base, next].map(|version| Geometry::shown(version).counted(&resolutions));
     pairs.fill(
         base,
         next,
         facts.touched.as_slice(),
         &mut cost.pairing_reads,
     );
-    let mut unmoved = Unmoved::new(base, next, facts, unmoved);
+    let mut unmoved = Unmoved::new(base, next, changes, unmoved);
     for node in next.holders.of(Feature::Follower) {
         let content = next.record(node).map(NodeRecord::content);
         for (_, entry) in content.into_iter().flat_map(|content| content.followers()) {
@@ -560,17 +558,25 @@ fn moved_followers(
             let Some(before) = pairs.before(base, next, after) else {
                 continue;
             };
-            watch.hiding_changed.set(false);
-            let then = old.resolve(before, 0);
-            let now = new.resolve(after, 0);
-            if then != now || watch.hiding_changed.get() {
+            // One the root does not reach stands where its own nodes put it, and nowhere
+            // on the surface.
+            let attached = old.is_attached(before.node) == new.is_attached(after.node);
+            let shown = old_shown.resolve(before, 0);
+            // A clip hides a follower and moves none, so one shown in both stands where it would
+            // with no clip consulted.
+            let stays = attached
+                && shown == new_shown.resolve(after, 0)
+                && (shown.is_ok() || old.resolve(before, 0) == new.resolve(after, 0));
+            if !stays {
                 moved.push((before, after));
             }
         }
     }
-    cost.followers_resolved = cost
-        .followers_resolved
-        .saturating_add(watch.resolutions.get());
+    debug_assert!(
+        moved.is_sorted_by_key(|(_, after)| (after.node.table_key(), after.entry)),
+        "BUG: the nodes that hold a follower are read ascending, and so are their entries"
+    );
+    cost.followers_resolved = cost.followers_resolved.saturating_add(resolutions.get());
 }
 
 /// How the followers of each republished boundary pair across the patch:

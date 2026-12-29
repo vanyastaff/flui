@@ -1,7 +1,7 @@
 //! iOS clipboard (`UIPasteboard`).
 //!
 //! Every `UIPasteboard` operation runs serially on the process's one background
-//! pasteboard thread ([`Pasteboard`]) rather than on the UIKit main
+//! pasteboard thread ([`QueuedClipboard`]) rather than on the UIKit main
 //! thread. Lazily loaded `NSItemProvider` items and Universal Clipboard
 //! handoffs therefore never stall the UI loop while reads, writes, and
 //! conditional clears remain strictly FIFO-ordered.
@@ -26,20 +26,20 @@ use objc2_ui_kit::{
     UIPasteboard, UIPasteboardOption, UIPasteboardOptionExpirationDate, UIPasteboardOptionLocalOnly,
 };
 
-use crate::clipboard::lane::ServedClipboard;
+use crate::clipboard::lane::{PayloadRead, ServedClipboard};
 use crate::host::{
     self, ClearDecision, ExpiredClear, ExpiredEntry, ExpiringRecord, NativeClipboard,
     admit_payload_bytes, admit_text, host_text,
 };
 use crate::owner::apple::IOSLoop;
 
-use super::lane::Pasteboard;
 use super::uti::{uti_for_format, uti_for_mime};
+use crate::clipboard::lane::thread::QueuedClipboard;
 
 /// iOS clipboard backed by `UIPasteboard.generalPasteboard` on the process's
 /// pasteboard thread.
 pub struct IOSClipboard {
-    pasteboard: Pasteboard,
+    pasteboard: QueuedClipboard,
 }
 
 impl std::fmt::Debug for IOSClipboard {
@@ -74,8 +74,8 @@ impl ServedClipboard for IOSPasteboard {
         })
     }
 
-    fn read(&mut self, ask: &ClipboardAsk) -> ClipboardPayloadRead {
-        objc2::rc::autoreleasepool(|_pool| {
+    fn read(&mut self, ask: &ClipboardAsk) -> PayloadRead {
+        let read: ClipboardPayloadRead = objc2::rc::autoreleasepool(|_pool| {
             let pasteboard = UIPasteboard::generalPasteboard();
             for fmt in ask.formats() {
                 let uti_str = uti_for_format(fmt);
@@ -119,7 +119,8 @@ impl ServedClipboard for IOSPasteboard {
                 }
             }
             Ok(None)
-        })
+        });
+        read.into()
     }
 
     fn write(&mut self, write: ClipboardWrite) -> ClipboardWritten {
@@ -235,7 +236,7 @@ impl IOSClipboard {
     /// thread, which every Apple clipboard of the process shares.
     pub fn new() -> Self {
         Self {
-            pasteboard: Pasteboard::new(IOSPasteboard {
+            pasteboard: QueuedClipboard::new(IOSPasteboard {
                 expiring: ExpiringRecord::default(),
             }),
         }

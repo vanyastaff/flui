@@ -1274,6 +1274,11 @@ fn a_panicking_outside_callback_leaves_the_registry_usable() {
 ///
 /// Red-check: answer `DownHit::answered` for the contact a scroll feeds, and the region hears
 /// `Down` and `Up` of each pan, and `Tap` of the one of 2 px.
+/// ```diff
+/// src/binding/scroll_contact.rs
+/// -                    crate::pointer::DownHit::ScrollFed(route.unwrap_or_default())
+/// +                    crate::pointer::DownHit::answered(route.unwrap_or_default())
+/// ```
 #[test]
 fn a_touchpad_pan_is_no_press_outside_a_region() {
     use flui_platform::input::pointer::{
@@ -1313,6 +1318,11 @@ fn a_touchpad_pan_is_no_press_outside_a_region() {
 }
 
 /// Red-check: leave the press out of the record of the contact.
+/// ```diff
+/// src/binding/down_arm.rs
+/// -                            (down.pointer.kind, down.buttons(), position, down.press()),
+/// +                            (down.pointer.kind, down.buttons(), position, None),
+/// ```
 #[test]
 fn every_event_of_a_contact_names_its_press() {
     let bed = Bed::new();

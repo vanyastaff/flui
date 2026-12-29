@@ -208,6 +208,16 @@ impl LayerDispatcher<'_> {
         }
     }
 
+    /// Shows `mesh` in place of the ones drawn until [`Self::pop_mesh`].
+    pub(super) fn push_mesh(&mut self, mesh: flui_painting::styling::MeshGradient) {
+        self.painter.open_walk_scope(WalkScope::Mesh(mesh));
+    }
+
+    /// Ends what [`Self::push_mesh`] began.
+    pub(super) fn pop_mesh(&mut self) {
+        let _ = (self.painter).close_walk_scope(|scope| matches!(scope, WalkScope::Mesh(_)));
+    }
+
     /// Open the group of an opacity layer, with no bounds of its own: its region is
     /// cut to what it holds where it closes.
     pub(super) fn push_group(&mut self, composite: GroupComposite) {

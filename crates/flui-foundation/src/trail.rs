@@ -735,7 +735,7 @@ mod tests {
                 "/home/ann/.cargo/registry/src/x/flui-widgets-0.1.0/src/lib.rs",
                 true,
             ),
-            (r"C:\flui\packages\flui-material\src\button.rs", true),
+            (r"C:\flui\crates\flui-material\src\button.rs", true),
             ("crates/flui-widgets/tests/main.rs", false),
             ("/home/ann/flui-widgets-demo/src/lib.rs", false),
             ("src/lib.rs", false),
@@ -756,9 +756,7 @@ mod tests {
             .lines()
             .filter_map(|line| {
                 let member = line.trim_start().strip_prefix('"')?;
-                let name = member
-                    .strip_prefix("crates/")
-                    .or_else(|| member.strip_prefix("packages/"))?;
+                let name = member.strip_prefix("crates/")?;
                 name.split('"').next()
             })
             .collect();

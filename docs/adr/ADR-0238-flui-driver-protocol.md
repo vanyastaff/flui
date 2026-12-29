@@ -168,8 +168,15 @@ API, a CLI and MCP.
       A text painted past its box is content with no room; one its own overflow clips is cut. A control is
       out of reach only where the tree is sure of it: no size, or outside the window with no scrollable
       above and no popup under it.
-      The end of every test runs four of them (`EndChecks::RULES`): `unnamed`, `content_overflow`,
-      `text_cut` and `unreachable`. Not rules, since each reports what screens do on purpose:
+      A control the keyboard does not reach takes no focus, and does not publish the keys that do the
+      same (`keyboard_shortcut`), nor stands in what publishes a menu and the key that opens it, as a
+      selection toolbar does.
+      Tab goes back in the reading order where the element a step of it lands on is read before the one it
+      leaves (ADR-0575), judged in the scope Tab moves in by its policies; a link of
+      `FocusTraversalOverrides`, a step out to the control that holds the one it leaves,
+      and one inside a selectable text are no steps back.
+      The end of every test runs six of them (`EndChecks::RULES`): `unnamed`, `content_overflow`,
+      `text_cut`, `unreachable`, `no_keyboard` and `focus_order`. Not rules, since each reports what screens do on purpose:
       siblings that overlap (a floating button over a list) and an ellipsis, which says itself that
       the text goes on. A test that breaks one on purpose names it (`Tester::expect_finding`), and fails
       once the rule finds nothing.

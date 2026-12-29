@@ -36,21 +36,24 @@ use std::cell::Cell;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-use flui_foundation::PopupId;
 use flui_foundation::geometry::{Bounds, Point};
+use flui_foundation::panic::FirstPanic;
+use flui_foundation::{PopupId, PressId};
 use flui_platform::text::store::utf16::{Utf16Offset, Utf16Range};
 use flui_platform::text::store::{EditCommand, TextStoreHost};
+use flui_platform::transfer::data::DragTransport;
+use flui_platform::transfer::drag::PlatformDragSource;
 use flui_platform::{Brightness, PlatformInput};
-use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, Sel};
+use objc2::rc::{Retained, Weak as ViewWeak};
+use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{
     ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
 };
 use objc2_app_kit::{
     NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
-    NSEvent, NSEventModifierFlags, NSEventType, NSMenuItem, NSResponder, NSTextInputClient,
-    NSTrackingArea, NSTrackingAreaOptions, NSView, NSViewLayerContentsPlacement,
-    NSViewLayerContentsRedrawPolicy,
+    NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventModifierFlags,
+    NSEventType, NSMenuItem, NSResponder, NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions,
+    NSView, NSViewLayerContentsPlacement, NSViewLayerContentsRedrawPolicy,
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSAttributedStringKey, NSNotFound, NSObject, NSObjectProtocol,
@@ -69,14 +72,16 @@ use crate::owner::frame_hold::FrameHold;
 use crate::owner::panic_boundary::{AfterPanic, ContainedIvars, os_entry};
 use crate::owner::window_delivery::WindowDelivery;
 
-/// What the host's table makes for each content view: its input and its text
-/// input, each one per view.
-#[derive(Clone, Copy)]
+/// What the host's table makes for the content views: the input and the text
+/// input, each one per view, and the drops, one for all.
+#[derive(Clone)]
 pub(crate) struct ViewHooks {
     /// The input of a view made now.
     pub(crate) input: fn() -> Box<dyn ViewInput>,
     /// The text input of a view made now.
     pub(crate) text: fn() -> Box<dyn ViewText>,
+    /// The drag and drop of every view.
+    pub(crate) drops: Rc<dyn HostDrops>,
 }
 
 impl std::fmt::Debug for ViewHooks {
@@ -103,6 +108,13 @@ pub(crate) trait ViewInput {
     /// delivered (`acceptsFirstMouse:`); `false` only activates the window.
     fn accepts_first_mouse(&self, view: &ContentView<'_>, event: &NSEvent) -> bool;
 
+    /// The last event of the press `press`, on the view or on a popup of its window, while the press is
+    /// held; of whatever is held where `press` is `None`.
+    fn press_event(&self, press: Option<PressId>) -> Option<Retained<NSEvent>>;
+
+    /// AppKit took the held press for a drag, and sends its release to nobody: it ends as cancelled.
+    fn press_taken(&self, view: &ContentView<'_>);
+
     /// Press and release the key of `entry`, chosen from the Edit menu, through the
     /// view.
     fn press_entry(&self, view: &ContentView<'_>, entry: EditEntry);
@@ -119,6 +131,48 @@ pub(crate) trait ViewInput {
     /// longer does: while it does, the mouse's motion is raw motion, and no
     /// move is delivered.
     fn set_pointer_locked(&self, locked: bool);
+}
+
+/// The drops' part of the content views: what AppKit asks as a drag passes over one
+/// (`NSDraggingDestination`), one part for every view of the loop, since a drag goes from one to
+/// another. `popup` is the popup of the window whose view the drag is over.
+pub(crate) trait ViewDrops {
+    /// `view`, a window's or a popup's, takes drags from now on.
+    fn register(&self, view: &NSView);
+
+    /// `draggingEntered:`.
+    fn entered(
+        &self,
+        view: &ContentView<'_>,
+        popup: Option<PopupId>,
+        drag: &ProtocolObject<dyn NSDraggingInfo>,
+    ) -> NSDragOperation;
+
+    /// `draggingUpdated:`.
+    fn updated(
+        &self,
+        view: &ContentView<'_>,
+        popup: Option<PopupId>,
+        drag: &ProtocolObject<dyn NSDraggingInfo>,
+    ) -> NSDragOperation;
+
+    /// `draggingExited:` and `draggingEnded:`, and a popup that leaves the screen: no drag is over
+    /// the view. Nothing for one that is over another view.
+    fn left(&self, view: &ContentView<'_>, popup: Option<PopupId>);
+
+    /// `performDragOperation:`: whether the drop is taken.
+    fn performed(
+        &self,
+        view: &ContentView<'_>,
+        popup: Option<PopupId>,
+        drag: &ProtocolObject<dyn NSDraggingInfo>,
+    ) -> bool;
+}
+
+/// The host's drag and drop: what its views ask, and the transport of its table's drag position.
+pub(crate) trait HostDrops: ViewDrops + DragTransport {
+    /// What starts the drags of the window of `view`.
+    fn drag_source(self: Rc<Self>, view: ViewWeak<FluiContentView>) -> Rc<dyn PlatformDragSource>;
 }
 
 /// The text input's part of one content view: the document AppKit's input
@@ -221,6 +275,22 @@ impl ContentView<'_> {
         }
     }
 
+    /// The window's callbacks.
+    pub(crate) fn delivery(&self) -> Weak<WindowDelivery> {
+        Weak::clone(&self.context().delivery)
+    }
+
+    /// Where `drag`, over this view or a popup of its window, is on the view, from its top left.
+    pub(crate) fn position_of(&self, drag: &ProtocolObject<dyn NSDraggingInfo>) -> Point<f64> {
+        let mut at = drag.draggingLocation();
+        // Counted from the window it is over, which a popup has of its own.
+        if let (Some(over), Some(window)) = (drag.draggingDestinationWindow(), self.view.window()) {
+            at = window.convertPointFromScreen(over.convertPointToScreen(at));
+        }
+        let at = self.view.convertPoint_fromView(at, None);
+        Point::new(at.x, self.height() - at.y)
+    }
+
     /// The view's height, which AppKit's bottom-left coordinates are flipped
     /// by.
     pub(crate) fn height(&self) -> f64 {
@@ -294,6 +364,7 @@ pub(crate) struct ViewContext {
     low_power: Option<LowPowerMode>,
     input: Box<dyn ViewInput>,
     text: Box<dyn ViewText>,
+    drops: Rc<dyn HostDrops>,
     /// The keys on their way through the view: the one the input method has is what
     /// `doCommandBySelector:`, which it calls meanwhile, hands back to the input.
     keys: KeyRoute<KeyDown>,
@@ -646,6 +717,38 @@ define_class!(
         }
     }
 
+
+    // SAFETY: each method has the signature `NSDraggingDestination` declares for its selector.
+    unsafe impl NSDraggingDestination for FluiContentView {
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, drag: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            self.drag_over("draggingEntered:", |drops, view| drops.entered(view, None, drag))
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, drag: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            self.drag_over("draggingUpdated:", |drops, view| drops.updated(view, None, drag))
+        }
+
+        #[unsafe(method(draggingExited:))]
+        fn dragging_exited(&self, _drag: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
+            self.drag_left("draggingExited:");
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag_operation(&self, drag: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+            os_entry("performDragOperation:", (), AfterPanic::Answer(|()| false), || {
+                self.with_drops(|drops, view| drops.performed(view, None, drag))
+            })
+        }
+
+        /// The drag is over, wherever it was dropped.
+        #[unsafe(method(draggingEnded:))]
+        fn dragging_ended(&self, _drag: &ProtocolObject<dyn NSDraggingInfo>) {
+            self.drag_left("draggingEnded:");
+        }
+    }
+
     // SAFETY: each method has the signature `NSTextInputClient` declares for
     // its selector. Conformance, not just the methods: AppKit's
     // `NSTextInputContext` asks `conformsToProtocol:` before it routes a key
@@ -887,6 +990,48 @@ impl FluiContentView {
         ContentView { view: self }
     }
 
+    /// The last event of the held press `press`, which AppKit starts a drag from.
+    pub(crate) fn press_event(&self, press: Option<PressId>) -> Option<Retained<NSEvent>> {
+        self.ivars().input.press_event(press)
+    }
+
+    /// What starts the drags of this view's window.
+    pub(crate) fn drag_source(this: &Retained<Self>) -> Rc<dyn PlatformDragSource> {
+        Rc::clone(&this.ivars().drops).drag_source(ViewWeak::from_retained(this))
+    }
+
+    /// AppKit took the held press for a drag.
+    pub(crate) fn press_taken(&self) {
+        self.ivars().input.press_taken(&self.content());
+    }
+
+    /// Ask the drops of a drag over this view or a popup of its window.
+    pub(super) fn with_drops<R>(
+        &self,
+        ask: impl FnOnce(&dyn ViewDrops, &ContentView<'_>) -> R,
+    ) -> R {
+        ask(&*self.ivars().drops, &self.content())
+    }
+
+    fn drag_over(
+        &self,
+        selector: &'static str,
+        ask: impl FnOnce(&dyn ViewDrops, &ContentView<'_>) -> NSDragOperation,
+    ) -> NSDragOperation {
+        os_entry(
+            selector,
+            (),
+            AfterPanic::Answer(|()| NSDragOperation::None),
+            || self.with_drops(ask),
+        )
+    }
+
+    fn drag_left(&self, selector: &'static str) {
+        os_entry(selector, (), AfterPanic::Answer(|()| ()), || {
+            self.with_drops(|drops, view| drops.left(view, None));
+        });
+    }
+
     /// An input event AppKit sent as `selector`, delivered to the input
     /// inside the panic boundary.
     fn input(&self, selector: &'static str, event: &NSEvent) {
@@ -909,7 +1054,11 @@ impl FluiContentView {
 
     /// The popup `id` of this view's window leaves the screen.
     pub(crate) fn popup_closed(&self, id: PopupId) {
-        self.ivars().input.popup_closed(&self.content(), id);
+        // Two deliveries: a panic on the first keeps no drag over a popup that is gone.
+        let mut failure = FirstPanic::new();
+        failure.contain(|| self.ivars().input.popup_closed(&self.content(), id));
+        failure.contain(|| self.with_drops(|drops, view| drops.left(view, Some(id))));
+        failure.resume();
     }
 
     /// Give a key press to the content: the input method while a field has
@@ -1109,6 +1258,7 @@ pub(crate) fn create(
         low_power: LowPowerMode::of_this_system(),
         input: (hooks.input)(),
         text: (hooks.text)(),
+        drops: hooks.drops,
         keys: KeyRoute::default(),
         // Read from the view once it exists, below.
         appearance: Cell::new(Brightness::Light),
@@ -1139,6 +1289,7 @@ pub(crate) fn create(
     // are laid out by the layer's `contentsScale`, which the window keeps at
     // its backing scale (`set_layer_contents_scale`).
     view.setLayerContentsPlacement(NSViewLayerContentsPlacement::TopLeft);
+    view.ivars().drops.register(&view);
     view
 }
 

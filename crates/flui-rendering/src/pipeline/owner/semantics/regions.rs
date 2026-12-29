@@ -57,7 +57,7 @@ pub(in crate::pipeline::owner) struct RegionIdentities {
     /// there leaves none and the next pass walks everything.
     pub(in crate::pipeline::owner) kept: KeptSubtrees,
     /// Set by a test that measures a pass and so must not pay for
-    /// [`check_against_a_full_walk`](super::full_walk_check::check_against_a_full_walk).
+    /// [`walk_the_whole_tree`](super::full_walk_check::walk_the_whole_tree).
     #[cfg(any(test, feature = "testing"))]
     skip_full_walk_check: bool,
 }
@@ -78,7 +78,6 @@ pub(super) struct AssemblyRegions<'f> {
     pub(super) paint_poison: &'f PaintPoison,
     pub(super) authored: FxHashSet<RegionSource>,
     pub(super) duplicate: Option<RegionSource>,
-    pub(super) invalid_sort_key: Option<RenderId>,
     /// Where a pointer reaches each region the pass authored that it reaches
     /// on less than its rect, in root logical pixels, until the region's node
     /// takes them. Kept beside the nodes, not in them: few regions have any,
@@ -113,7 +112,6 @@ impl<'f> AssemblyRegions<'f> {
             paint_poison,
             authored: FxHashSet::default(),
             duplicate: None,
-            invalid_sort_key: None,
             hit_rects: FxHashMap::default(),
             staged: Vec::new_in(built),
             standing: Standing::new(built),
@@ -130,7 +128,6 @@ impl<'f> AssemblyRegions<'f> {
         self.visited.clear();
         self.authored.clear();
         self.duplicate = None;
-        self.invalid_sort_key = None;
         self.hit_rects.clear();
         self.staged.clear();
         self.standing.clear();
@@ -205,7 +202,13 @@ impl RegionIdentities {
     /// turned it off.
     #[cfg(any(test, feature = "testing"))]
     pub(super) fn checks_full_walk(&self) -> bool {
-        cfg!(debug_assertions) && !self.skip_full_walk_check
+        cfg!(debug_assertions) && !self.skips_full_walk()
+    }
+
+    /// Whether a test turned the checks against a walk of the whole tree off.
+    #[cfg(any(test, feature = "testing"))]
+    pub(super) fn skips_full_walk(&self) -> bool {
+        self.skip_full_walk_check
     }
 
     /// Turns the check against a full walk on or off.
@@ -268,9 +271,6 @@ impl RegionIdentities {
         regions: &AssemblyRegions<'_>,
         tree: &RenderTree,
     ) -> Result<(), SemanticsError> {
-        if let Some(host) = regions.invalid_sort_key {
-            return Err(SemanticsError::InvalidSortKey { host });
-        }
         if let Some(source) = regions.duplicate {
             return Err(SemanticsError::DuplicateRegion {
                 host: source.host,

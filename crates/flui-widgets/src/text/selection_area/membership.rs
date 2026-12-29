@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use flui_objects::SubtreeAnchor;
 use flui_painting::styling::Color;
-use flui_painting::typography::PlaceholderOrdinal;
+use flui_painting::typography::{PlaceholderOrdinal, SharedText};
 use flui_semantics::SemanticsAnchor;
 use flui_view::{BoxedView, LifecycleContext, ViewExt};
 
@@ -57,7 +57,7 @@ impl SelectionMembership {
         }
         let entry = Rc::new(SelectableEntry {
             anchor: SemanticsAnchor::new(),
-            text: RefCell::new(Rc::from("")),
+            text: RefCell::default(),
             placeholders: RefCell::default(),
             host: RefCell::new(host),
             subtree: anchor.cloned().unwrap_or_default(),
@@ -84,7 +84,7 @@ impl SelectionMembership {
     /// it and the ordinal of each one a widget fills.
     pub(in crate::text) fn set_text(
         &self,
-        text: Rc<str>,
+        text: SharedText,
         placeholders: Vec<(usize, Option<PlaceholderOrdinal>)>,
     ) {
         let old = self.entry.text.replace(text);

@@ -17,9 +17,9 @@
 //!   per-behavior overrides we need to keep (mounting a `RenderObject`,
 //!   subscribing to a `Listenable`, etc.).
 //!
-//! Per *Rust for Rustaceans* §"Composition and Helpers" and the crate's
-//! rule of no `dyn` by default, free functions taking the minimal
-//! slice of state composes cleanly with the existing trait surface.
+//! They take the minimal slice of state: `CoreState` and the view's `TypeId`
+//! ([`Building`]) where the body names nothing else of the view, and the
+//! author's hook as `dyn`, so the body is compiled once (ADR-0405).
 //!
 //! ## Recovery ownership
 //!
@@ -35,11 +35,11 @@ use flui_foundation::panic::FirstPanic;
 
 use super::{
     arity::ElementArity,
-    generic::{CoreState, ElementCore},
+    generic::{Building, CoreState, ElementCore},
 };
 use crate::{
     owner::{LifecycleHook, RecoveredAt, RecoveredPanic},
-    view::{BoxedView, FrameworkError, IntoView, NoErrorViewAbove, recovery_view_for},
+    view::{BoxedView, FrameworkError, NoErrorViewAbove, recovery_view_for},
 };
 
 // ============================================================================
@@ -53,18 +53,7 @@ use crate::{
 ///
 /// `behavior_name` should be a stable type tag (e.g. `"StatelessBehavior"`)
 /// — used solely for tracing.
-pub(crate) fn should_build_with_trace<V, A>(
-    core: &ElementCore<V, A>,
-    behavior_name: &'static str,
-) -> bool
-where
-    V: Clone + 'static,
-    A: ElementArity,
-{
-    should_build_traced(core.state(), behavior_name)
-}
-
-fn should_build_traced(state: &CoreState, behavior_name: &'static str) -> bool {
+pub(super) fn should_build_with_trace(state: &CoreState, behavior_name: &'static str) -> bool {
     if state.is_dirty() && state.lifecycle.can_build() {
         tracing::debug!("{}::perform_build starting", behavior_name);
         true
@@ -121,27 +110,13 @@ fn should_build_traced(state: &CoreState, behavior_name: &'static str) -> bool {
 /// `T` is what the build answers: the one child of most behaviors, or a
 /// [`ChildViews`](crate::view::ChildViews) where there may be none or several. The `ErrorView` of a
 /// failed build is the only child in either.
-pub(crate) fn build_or_recover_begun<V, A, F, T>(
-    core: &mut ElementCore<V, A>,
+pub(super) fn build_or_recover_begun<T: From<BoxedView>>(
+    element: Building<'_>,
     owner: &mut crate::ElementOwner<'_>,
     behavior_name: &'static str,
-    build: F,
-) -> T
-where
-    V: Clone + 'static,
-    A: ElementArity,
-    F: FnOnce() -> T,
-    T: From<BoxedView>,
-{
+    build: &mut dyn FnMut() -> T,
+) -> T {
     // Only `build()` is inside the catch — see the panic-safety note.
-    // The typed `impl IntoView` from `StatelessView::build` /
-    // `ViewState::build` captures the closure-local `&view`/`&ctx`
-    // borrows by Rust 2024 RPITIT default, so returning the opaque value
-    // across the closure boundary would trip E0515. The fix lives at the
-    // call site (see `behavior.rs`): the closure body itself consumes the
-    // opaque value via `IntoView::into_view()` + `BoxedView::new`, producing an
-    // owned `BoxedView` with no escaping borrows. Authors need no
-    // `+ use<…>` annotations on their `build()` impls.
     // ADR-0074: every element kind builds through this one function, so this
     // is where "an element is building" is armed for the ui_runtime's reactive
     // graph — reads re-derive the reader set, writes and slot creations are
@@ -151,16 +126,16 @@ where
     let mut caught = FirstPanic::new();
     match caught.contain(build) {
         Some(child_view) => {
-            if let Some(id) = core.self_id() {
+            if let Some(id) = element.core.self_id {
                 owner.reactive.end_element_build(id);
             }
             child_view
         }
         None => T::from(recover_build(
-            core.state(),
+            element.core,
             owner,
             behavior_name,
-            TypeId::of::<V>(),
+            element.view_type,
             caught,
         )),
     }
@@ -244,63 +219,37 @@ fn recover_build(
 ///
 /// [`build_or_recover_begun`] disarms it. A caller that runs a hook between
 /// the two disarms it itself when that hook fails.
-pub(crate) fn begin_reactive_build<V, A>(core: &ElementCore<V, A>, owner: &crate::ElementOwner<'_>)
-where
-    V: Clone + 'static,
-    A: ElementArity,
-{
-    if let Some(id) = core.self_id() {
+pub(super) fn begin_reactive_build(core: &CoreState, owner: &crate::ElementOwner<'_>) {
+    if let Some(id) = core.self_id {
         owner.reactive.begin_element_build(id);
     }
 }
 
 /// [`build_or_recover_begun`] for a build with no hook before it.
-pub(crate) fn build_or_recover<V, A, F>(
-    core: &mut ElementCore<V, A>,
+pub(super) fn build_or_recover(
+    element: Building<'_>,
     owner: &mut crate::ElementOwner<'_>,
     behavior_name: &'static str,
-    build: F,
-) -> BoxedView
-where
-    V: Clone + 'static,
-    A: ElementArity,
-    F: FnOnce() -> BoxedView,
-{
-    begin_reactive_build(core, owner);
-    build_or_recover_begun(core, owner, behavior_name, build)
+    build: &mut dyn FnMut() -> BoxedView,
+) -> BoxedView {
+    begin_reactive_build(element.core, owner);
+    build_or_recover_begun(element, owner, behavior_name, build)
 }
 
-/// Shared tail for any behavior whose build half produces exactly one
-/// child view: normalize it to a boxed `View`, clear the dirty flag, emit
-/// the `completed` trace, and return it as `ChildViews::one`.
+/// The end of a build half with exactly one child view: clears the dirty flag,
+/// traces the build and returns the child as [`ChildViews`](crate::view::ChildViews).
 ///
-/// Used by `StatelessBehavior`, `StatefulBehavior`, `ProxyBehavior`,
-/// `InheritedBehavior`. `RenderBehavior` keeps its `build_into_views`
-/// body inline so the tracing strings can interpolate the active
-/// `RenderId`.
-///
-/// The element does not reconcile a child into storage: it just hands the
-/// owned child view back. The reconcile against the slab runs in
-/// `BuildOwner::build_scope`. `core` is cleared of its dirty flag here
-/// because the build half is complete.
-//
-// Accepts `impl IntoView` from authoring-side callers and
-// normalizes via `IntoView::into_view` inside the helper. The generic
-// `R` parameter keeps the child type static rather than a `Box<dyn View>`.
+/// The element does not reconcile a child into storage: it hands the owned
+/// child view back, and `BuildOwner::build_scope` reconciles it against the
+/// slab.
 #[must_use]
-pub(crate) fn single_child_views<V, A, R>(
-    core: &mut ElementCore<V, A>,
-    child_view: R,
+pub(super) fn single_child_views(
+    core: &CoreState,
+    child_view: BoxedView,
     behavior_name: &'static str,
-) -> crate::view::ChildViews
-where
-    V: Clone + 'static,
-    A: ElementArity,
-    R: IntoView,
-{
-    let child = crate::view::ChildViews::one(child_view.into_view());
-    finish_child_views(core.state(), behavior_name);
-    child
+) -> crate::view::ChildViews {
+    finish_child_views(core, behavior_name);
+    crate::view::ChildViews::from(child_view)
 }
 
 /// Clears the dirty flag once a build half is complete, and traces it.
@@ -336,7 +285,7 @@ where
     A: ElementArity,
     F: FnOnce(&V) -> &crate::BoxedView,
 {
-    if !should_build_with_trace(core, behavior_name) {
+    if !should_build_with_trace(core.state(), behavior_name) {
         return crate::view::ChildViews::none();
     }
     let child_view = get_child(core.view());

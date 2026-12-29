@@ -87,7 +87,7 @@ fn row_text(row: usize, salt: usize) -> String {
 }
 
 fn shape(text_ctx: &mut TextContext, text: &str) -> Arc<ShapedParagraph> {
-    let spans = [(text.to_owned(), None)];
+    let spans = [(text.into(), None)];
     Arc::new(
         text_ctx
             .shape(

@@ -7,7 +7,8 @@ use flui_painting::scene3d::MeshSurfaceId;
 /// Diverts its subtree into the offscreen a scene's mesh material samples.
 ///
 /// The subtree draws nowhere in its parent's space: the engine records it into an offscreen
-/// sized to [`bounds`](Self::bounds) at the device scale the layer stands under, and a
+/// sized to [`bounds`](Self::bounds) at the device scale the layer stands under times its
+/// [`zoom`](Self::zoom), and a
 /// `Scene3d` drawn later in the same frame, whose material names [`id`](Self::id) through
 /// `SurfaceContent::Layer`, samples that offscreen. A change anywhere inside can show
 /// anywhere on the mesh, so what the subtree draws reaches the whole of
@@ -32,6 +33,7 @@ pub struct MeshSurfaceLayer {
     id: MeshSurfaceId,
     bounds: Rect<f64>,
     viewport: Rect<f64>,
+    zoom: [f64; 2],
 }
 
 impl MeshSurfaceLayer {
@@ -43,7 +45,29 @@ impl MeshSurfaceLayer {
             id,
             bounds,
             viewport,
+            zoom: [1.0; 2],
         }
+    }
+
+    /// The same surface, its offscreen `zoom` times as large on each axis: what a mesh that shows it
+    /// larger than it is laid out needs (`Scene3d::surface_zoom`, ADR-0568). One for a number that is
+    /// not finite or not positive.
+    #[must_use]
+    pub fn with_zoom(mut self, zoom: [f64; 2]) -> Self {
+        self.zoom = zoom.map(|zoom| {
+            if zoom.is_finite() && zoom > 0.0 {
+                zoom
+            } else {
+                1.0
+            }
+        });
+        self
+    }
+
+    /// How many times the size of [`bounds`](Self::bounds) the offscreen is, on each axis.
+    #[must_use]
+    pub fn zoom(&self) -> [f64; 2] {
+        self.zoom
     }
 
     /// The surface the subtree is recorded as, which a material names.

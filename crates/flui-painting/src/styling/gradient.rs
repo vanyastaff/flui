@@ -2,7 +2,7 @@
 
 use super::color_ramp::ColorRamp;
 use crate::paint::TileMode;
-use crate::{Alignment, styling::Color};
+use crate::{Alignment, AlignmentDirectional, styling::Color};
 
 /// A description of a color gradient.
 #[derive(Clone, Debug, PartialEq)]
@@ -11,15 +11,15 @@ use crate::{Alignment, styling::Color};
     clippy::exhaustive_enums,
     reason = "every backend draws each gradient, and a `_` arm would draw a new one as nothing"
 )]
-pub enum Gradient {
+pub enum Gradient<A: Copy = Alignment> {
     /// A linear gradient.
-    Linear(LinearGradient),
+    Linear(LinearGradient<A>),
 
     /// A radial gradient.
-    Radial(RadialGradient),
+    Radial(RadialGradient<A>),
 
     /// A sweep gradient.
-    Sweep(SweepGradient),
+    Sweep(SweepGradient<A>),
 }
 
 impl From<LinearGradient> for Gradient {
@@ -40,7 +40,7 @@ impl From<SweepGradient> for Gradient {
     }
 }
 
-impl Gradient {
+impl<A: Copy> Gradient<A> {
     /// The colours along this gradient.
     #[inline]
     #[must_use]
@@ -51,7 +51,9 @@ impl Gradient {
             | Gradient::Sweep(SweepGradient { ramp, .. }) => ramp,
         }
     }
+}
 
+impl Gradient {
     /// The colours along this gradient, to change them in place.
     pub(crate) fn ramp_mut(&mut self) -> &mut ColorRamp {
         match self {
@@ -110,12 +112,12 @@ impl Gradient {
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
-pub struct LinearGradient {
+pub struct LinearGradient<A: Copy = Alignment> {
     /// The offset at which the gradient begins.
-    pub begin: Alignment,
+    pub begin: A,
 
     /// The offset at which the gradient ends.
-    pub end: Alignment,
+    pub end: A,
 
     /// The colours from [`Self::begin`] to [`Self::end`].
     pub ramp: ColorRamp,
@@ -125,11 +127,11 @@ pub struct LinearGradient {
     pub tile_mode: TileMode,
 }
 
-impl LinearGradient {
+impl<A: Copy> LinearGradient<A> {
     /// Creates a linear gradient from `begin` to `end`, whose end colours go on beyond them.
     #[inline]
     #[must_use]
-    pub fn new(begin: Alignment, end: Alignment, ramp: impl Into<ColorRamp>) -> Self {
+    pub fn new(begin: A, end: A, ramp: impl Into<ColorRamp>) -> Self {
         Self {
             begin,
             end,
@@ -138,6 +140,16 @@ impl LinearGradient {
         }
     }
 
+    /// This gradient tiled by `tile_mode` beyond its ends.
+    #[inline]
+    #[must_use]
+    pub fn tile_mode(mut self, tile_mode: TileMode) -> Self {
+        self.tile_mode = tile_mode;
+        self
+    }
+}
+
+impl LinearGradient {
     /// Creates a linear gradient from left to right.
     #[inline]
     #[must_use]
@@ -157,14 +169,6 @@ impl LinearGradient {
     #[must_use]
     pub fn diagonal(ramp: impl Into<ColorRamp>) -> Self {
         Self::new(Alignment::TOP_LEFT, Alignment::BOTTOM_RIGHT, ramp)
-    }
-
-    /// This gradient tiled by `tile_mode` beyond its ends.
-    #[inline]
-    #[must_use]
-    pub fn tile_mode(mut self, tile_mode: TileMode) -> Self {
-        self.tile_mode = tile_mode;
-        self
     }
 
     /// Linearly interpolate between two linear gradients: the result has a
@@ -204,6 +208,33 @@ impl LinearGradient {
     }
 }
 
+impl LinearGradient<AlignmentDirectional> {
+    /// Creates a linear gradient from the start of a line of text to its end: from left to right
+    /// in left-to-right text, and from right to left in right-to-left text.
+    ///
+    /// It has to be [resolved](LinearGradient::resolve) before it is painted; a decoration does not
+    /// take one that is not (`tests/compile_fail/a_gradient_along_the_text_unresolved.rs`):
+    ///
+    /// ```
+    /// use flui_foundation::TextDirection;
+    /// use flui_painting::styling::{BoxDecoration, Color, Gradient, LinearGradient};
+    ///
+    /// let fade = LinearGradient::along_text([Color::RED, Color::BLUE]);
+    /// let decoration =
+    ///     BoxDecoration::<f64>::with_gradient(Gradient::Linear(fade.resolve(TextDirection::Rtl)));
+    /// # let _ = decoration;
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn along_text(ramp: impl Into<ColorRamp>) -> Self {
+        Self::new(
+            AlignmentDirectional::CENTER_START,
+            AlignmentDirectional::CENTER_END,
+            ramp,
+        )
+    }
+}
+
 /// A gradient that radiates outward from a center point.
 ///
 /// ```
@@ -216,9 +247,9 @@ impl LinearGradient {
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
-pub struct RadialGradient {
+pub struct RadialGradient<A: Copy = Alignment> {
     /// The center of the gradient.
-    pub center: Alignment,
+    pub center: A,
 
     /// The radius of the gradient, as a fraction of the shortest side of the
     /// paint box.
@@ -235,18 +266,18 @@ pub struct RadialGradient {
     ///
     /// If specified, the gradient will appear to be focused along the vector
     /// from center to focal.
-    pub focal: Option<Alignment>,
+    pub focal: Option<A>,
 
     /// The radius of the focal point of gradient, as a fraction of the shortest
     /// side.
     pub focal_radius: Option<f64>,
 }
 
-impl RadialGradient {
+impl<A: Copy> RadialGradient<A> {
     /// Creates a radial gradient around `center`, whose last colour goes on beyond `radius`.
     #[inline]
     #[must_use]
-    pub fn new(center: Alignment, radius: f64, ramp: impl Into<ColorRamp>) -> Self {
+    pub fn new(center: A, radius: f64, ramp: impl Into<ColorRamp>) -> Self {
         Self {
             center,
             radius,
@@ -255,14 +286,6 @@ impl RadialGradient {
             focal: None,
             focal_radius: None,
         }
-    }
-
-    /// Creates a radial gradient around the middle of the box. A radius of 0.5 reaches the
-    /// nearest edges.
-    #[inline]
-    #[must_use]
-    pub fn centered(radius: f64, ramp: impl Into<ColorRamp>) -> Self {
-        Self::new(Alignment::CENTER, radius, ramp)
     }
 
     /// This gradient tiled by `tile_mode` beyond its circles.
@@ -276,7 +299,7 @@ impl RadialGradient {
     /// This gradient running out from `focal` in place of its center.
     #[inline]
     #[must_use]
-    pub fn focal(mut self, focal: Alignment) -> Self {
+    pub fn focal(mut self, focal: A) -> Self {
         self.focal = Some(focal);
         self
     }
@@ -288,6 +311,16 @@ impl RadialGradient {
     pub fn focal_radius(mut self, radius: f64) -> Self {
         self.focal_radius = Some(radius);
         self
+    }
+}
+
+impl RadialGradient {
+    /// Creates a radial gradient around the middle of the box. A radius of 0.5 reaches the
+    /// nearest edges.
+    #[inline]
+    #[must_use]
+    pub fn centered(radius: f64, ramp: impl Into<ColorRamp>) -> Self {
+        Self::new(Alignment::CENTER, radius, ramp)
     }
 
     /// Linearly interpolate between two radial gradients. Colours and stops
@@ -371,9 +404,9 @@ impl RadialGradient {
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
-pub struct SweepGradient {
+pub struct SweepGradient<A: Copy = Alignment> {
     /// The center of the gradient.
-    pub center: Alignment,
+    pub center: A,
 
     /// The colours from [`Self::start_angle`] to [`Self::end_angle`].
     pub ramp: ColorRamp,
@@ -388,11 +421,11 @@ pub struct SweepGradient {
     pub end_angle: f64,
 }
 
-impl SweepGradient {
+impl<A: Copy> SweepGradient<A> {
     /// Creates a sweep gradient of one turn around `center`, clockwise from its right.
     #[inline]
     #[must_use]
-    pub fn new(center: Alignment, ramp: impl Into<ColorRamp>) -> Self {
+    pub fn new(center: A, ramp: impl Into<ColorRamp>) -> Self {
         Self {
             center,
             ramp: ramp.into(),
@@ -400,13 +433,6 @@ impl SweepGradient {
             start_angle: 0.0,
             end_angle: std::f64::consts::TAU,
         }
-    }
-
-    /// Creates a sweep gradient of one turn around the middle of the box.
-    #[inline]
-    #[must_use]
-    pub fn centered(ramp: impl Into<ColorRamp>) -> Self {
-        Self::new(Alignment::CENTER, ramp)
     }
 
     /// This gradient from `start` to `end`, in radians clockwise from the right.
@@ -424,6 +450,15 @@ impl SweepGradient {
     pub fn tile_mode(mut self, tile_mode: TileMode) -> Self {
         self.tile_mode = tile_mode;
         self
+    }
+}
+
+impl SweepGradient {
+    /// Creates a sweep gradient of one turn around the middle of the box.
+    #[inline]
+    #[must_use]
+    pub fn centered(ramp: impl Into<ColorRamp>) -> Self {
+        Self::new(Alignment::CENTER, ramp)
     }
 
     /// Linearly interpolate between two sweep gradients. Colours and stops

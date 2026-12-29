@@ -1002,10 +1002,11 @@ fn every_nightly_test_is_one_test_of_the_sources() {
         read_sources(&crates.join(suite), "", &mut sources);
     }
     // A harness of its own names its cases in a table, beside the functions or
-    // in the file above them.
+    // in the file above them, some by the path of their module.
     let quoted: std::collections::BTreeSet<&str> = sources
         .iter()
         .flat_map(|(_, source)| source.split('"'))
+        .map(|name| name.rsplit("::").next().unwrap_or(name))
         .collect();
     let tests: Vec<String> = sources
         .iter()

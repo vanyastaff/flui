@@ -5,19 +5,18 @@
 //! subtree is attached below that manager's root scope. There is no ambient
 //! focus manager and no registry keyed by node IDs.
 
+use flui_foundation::ShortSort as _;
 use std::{
     borrow::Cow,
     cell::{Cell, OnceCell, RefCell},
     collections::VecDeque,
-    num::NonZeroU64,
     rc::{Rc, Weak},
 };
 
 use super::traversal::{FocusTraversalOverrides, GroupConfig, GroupOrderCache, GroupOrderSnapshot};
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::Rect;
 use flui_foundation::panic::RecoveryScope;
-use flui_foundation::{AtomicIdMint, ChangeNotifier};
+use flui_foundation::{AtomicIdMint, ChangeNotifier, ReadingPlace};
 use flui_platform::input::keyboard::KeyEvent;
 use thiserror::Error;
 
@@ -27,13 +26,11 @@ use crate::focus::FocusManager;
 
 use crate::ids::FocusNodeId;
 
-static NEXT_FOCUS_NODE_ID: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
+static NEXT_FOCUS_NODE_ID: AtomicIdMint<FocusNodeId> = AtomicIdMint::new();
 
-fn allocate_focus_node_id(mint: &AtomicIdMint<NonZeroU64>) -> FocusNodeId {
-    FocusNodeId::new(
-        mint.next()
-            .expect("BUG: a process creates fewer than 2^64 - 1 focus nodes"),
-    )
+fn allocate_focus_node_id(mint: &AtomicIdMint<FocusNodeId>) -> FocusNodeId {
+    mint.next()
+        .expect("BUG: a process creates fewer than 2^64 - 1 focus nodes")
 }
 
 /// Owner-local callback for handling key events.
@@ -46,8 +43,33 @@ pub type KeyEventHandler = Rc<dyn Fn(&KeyEvent) -> KeyEventResult>;
 /// node that began something on the press (a keyboard scroll) ends it here.
 pub type KeyCancelHandler = Rc<dyn Fn(&KeyEvent)>;
 
-/// Computes a node's bounding rectangle on demand, in root coordinates.
-pub type RectProvider = Rc<dyn Fn() -> Option<Rect<f64>>>;
+/// Where a node is, asked on demand.
+///
+/// Arrow keys and the reveal on focus read the rectangle, Tab the reading place.
+pub trait FocusPosition {
+    /// The bounding rectangle, in root coordinates. `None` while the node is not laid out.
+    fn rect(&self) -> Option<Rect<f64>>;
+
+    /// Where the node stands in the order the screen is read, which Tab follows. `None` while the
+    /// node is not in the tree: Tab then comes to it after every node that has a place.
+    fn reading_place(&self) -> Option<ReadingPlace>;
+}
+
+/// The position of a node that is drawn and stands nowhere in the reading order: a rectangle, asked
+/// of the closure, and no place. Tab comes to such a node after every one that has a place.
+#[derive(Debug, Clone, Copy)]
+#[expect(clippy::exhaustive_structs, reason = "a name for the closure it holds")]
+pub struct RectOnly<F>(pub F);
+
+impl<F: Fn() -> Option<Rect<f64>>> FocusPosition for RectOnly<F> {
+    fn rect(&self) -> Option<Rect<f64>> {
+        (self.0)()
+    }
+
+    fn reading_place(&self) -> Option<ReadingPlace> {
+        None
+    }
+}
 
 /// What the widget layer records about where a node sits in its tree. This
 /// crate cannot hold an element reference itself because it sits below the
@@ -450,7 +472,7 @@ impl FocusAttachment {
 enum FocusNodeRegistrationKind {
     KeyHandler,
     KeyCancelHandler,
-    RectProvider,
+    Position,
     Context,
     TraversalGroup,
     TraversalOverrides,
@@ -461,7 +483,7 @@ enum FocusNodeRegistrationKind {
 ///
 /// A registration is returned by
 /// [`FocusNode::register_on_key_event`], [`FocusNode::register_on_key_cancel`],
-/// [`FocusNode::register_rect_provider`], [`FocusNode::register_context`],
+/// [`FocusNode::register_position`], [`FocusNode::register_context`],
 /// [`FocusNode::register_traversal_group`] or [`FocusNode::register_traversal_overrides`].
 /// Dropping it clears the installed
 /// value only when no later writer has replaced that property. This lets a
@@ -503,8 +525,8 @@ impl FocusNodeRegistration {
                             .rare
                             .get()
                             .is_some_and(|rare| rare.on_key_cancel.is_current(self.generation)),
-                        FocusNodeRegistrationKind::RectProvider => {
-                            node.rect_provider.is_current(self.generation)
+                        FocusNodeRegistrationKind::Position => {
+                            node.position.is_current(self.generation)
                         }
                         FocusNodeRegistrationKind::Context => {
                             node.context.is_current(self.generation)
@@ -554,8 +576,8 @@ impl FocusNodeRegistration {
                     rare.on_key_cancel.clear(self.generation, &node);
                 }
             }
-            FocusNodeRegistrationKind::RectProvider => {
-                node.rect_provider.clear(self.generation, &node);
+            FocusNodeRegistrationKind::Position => {
+                node.position.clear(self.generation, &node);
             }
             FocusNodeRegistrationKind::Context => {
                 node.context.clear(self.generation, &node);
@@ -610,7 +632,7 @@ struct RareRegistrations {
     traversal_overrides: RefCell<FocusTraversalOverrides>,
     traversal_overrides_generation: Cell<u64>,
     /// The stored fallback geometry of [`FocusNode::set_rect`]. A node a
-    /// widget hosts measures through its rect provider and never stores one.
+    /// widget hosts measures through its position and never stores one.
     rect: Cell<Rect<f64>>,
 }
 
@@ -639,7 +661,7 @@ pub struct FocusNode {
     descendants_are_focusable: Cell<bool>,
     scope_owner: RefCell<Option<Weak<FocusScopeNode>>>,
     listeners: ChangeNotifier,
-    rect_provider: Registered<RectProvider>,
+    position: Registered<Rc<dyn FocusPosition>>,
     context: Registered<NodeContext>,
     manager_binding: RefCell<ManagerBinding>,
     attached: Cell<bool>,
@@ -726,7 +748,7 @@ pub(super) struct ClosedFocusNode {
     node: Rc<FocusNode>,
     key_handler: Option<KeyEventHandler>,
     key_cancel: Option<KeyCancelHandler>,
-    rect_provider: Option<RectProvider>,
+    position: Option<Rc<dyn FocusPosition>>,
     context: Option<NodeContext>,
     policy: Option<Rc<dyn FocusTraversalPolicy>>,
     group_policy: Option<Rc<dyn FocusTraversalPolicy>>,
@@ -739,14 +761,14 @@ impl ClosedFocusNode {
             node,
             key_handler,
             key_cancel,
-            rect_provider,
+            position,
             context,
             policy,
             group_policy,
             entry,
         } = self;
         // The order a healthy close always kept: key handlers, listeners,
-        // rect provider, context. The listeners retire through the channel's
+        // position, context. The listeners retire through the channel's
         // dispose, which closes the ledger with the node.
         recovery.retire(key_handler);
         recovery.retire(key_cancel);
@@ -754,7 +776,7 @@ impl ClosedFocusNode {
         for listener in listeners {
             recovery.retire(listener);
         }
-        recovery.retire(rect_provider);
+        recovery.retire(position);
         recovery.retire(context);
         recovery.retire(policy);
         recovery.retire(group_policy);
@@ -786,7 +808,7 @@ impl FocusNode {
     fn create_with_mint(
         label: Option<Cow<'static, str>>,
         scope_owner: Option<Weak<FocusScopeNode>>,
-        mint: &AtomicIdMint<NonZeroU64>,
+        mint: &AtomicIdMint<FocusNodeId>,
     ) -> Rc<Self> {
         Rc::new(Self {
             id: allocate_focus_node_id(mint),
@@ -798,7 +820,7 @@ impl FocusNode {
             descendants_are_focusable: Cell::new(true),
             scope_owner: RefCell::new(scope_owner),
             listeners: ChangeNotifier::new(),
-            rect_provider: Registered::new(),
+            position: Registered::new(),
             context: Registered::new(),
             manager_binding: RefCell::new(ManagerBinding::Unbound),
             attached: Cell::new(false),
@@ -951,13 +973,13 @@ impl FocusNode {
     /// Providers may replace themselves reentrantly. Snapshot retirement runs
     /// outside the provider borrow and preserves the first provider failure.
     pub fn rect(&self) -> Rect<f64> {
-        let provider = self.rect_provider.get();
+        let provider = self.position.get();
         let mut failure = FocusClosePanic::for_rejection(self.close_mode());
         let rect = provider.as_ref().and_then(|provider| {
             if failure.preserving() {
                 None
             } else {
-                failure.invoke(|| provider()).flatten()
+                failure.invoke(|| provider.rect()).flatten()
             }
         });
         failure.retire(provider);
@@ -965,32 +987,55 @@ impl FocusNode {
         rect.unwrap_or_else(|| self.stored_rect())
     }
 
-    /// Store fallback traversal geometry.
+    /// Where the node stands in the order the screen is read, `None` while nothing places it.
+    ///
+    /// The provider runs under the same terms as in [`rect`](Self::rect).
+    #[must_use]
+    pub fn reading_place(&self) -> Option<ReadingPlace> {
+        let provider = self.position.get();
+        let mut failure = FocusClosePanic::for_rejection(self.close_mode());
+        let place = provider.as_ref().and_then(|provider| {
+            if failure.preserving() {
+                None
+            } else {
+                failure.invoke(|| provider.reading_place()).flatten()
+            }
+        });
+        failure.retire(provider);
+        failure.finish();
+        place
+    }
+
+    /// Store the rectangle of a node that has no [`FocusPosition`], or whose position answers none.
+    /// Arrow keys and the reveal on focus read it; Tab goes by the reading place and does not.
     pub fn set_rect(&self, rect: Rect<f64>) {
         self.rare().rect.set(rect);
     }
 
-    /// Install a live traversal-geometry source.
-    pub fn set_rect_provider(&self, provider: RectProvider) {
-        self.rect_provider.write(Some(provider), self);
+    /// Install what answers where the node is: its rectangle for arrow keys and its reading place
+    /// for Tab.
+    pub fn set_position(&self, provider: Rc<dyn FocusPosition>) {
+        self.position.write(Some(provider), self);
     }
 
-    /// Remove the live traversal-geometry source.
-    pub fn clear_rect_provider(&self) {
-        self.rect_provider.write(None, self);
+    /// Remove what answers where the node is. The node then has the stored rectangle and no reading
+    /// place.
+    pub fn clear_position(&self) {
+        self.position.write(None, self);
     }
 
-    /// Install a live traversal-geometry source with generation-checked
+    /// Install what answers where the node is, as [`set_position`](Self::set_position), with
+    /// generation-checked
     /// cleanup ownership.
     ///
     /// Dropping the returned registration clears `provider` only if no later
-    /// writer has replaced the node's geometry source.
-    pub fn register_rect_provider(
+    /// writer has replaced the node's position.
+    pub fn register_position(
         self: &Rc<Self>,
-        provider: RectProvider,
+        provider: Rc<dyn FocusPosition>,
     ) -> FocusNodeRegistration {
-        let generation = self.rect_provider.write(Some(provider), self);
-        FocusNodeRegistration::new(self, generation, FocusNodeRegistrationKind::RectProvider)
+        let generation = self.position.write(Some(provider), self);
+        FocusNodeRegistration::new(self, generation, FocusNodeRegistrationKind::Position)
     }
 
     /// What the widget layer recorded about this node's position, if
@@ -1097,14 +1142,9 @@ impl FocusNode {
     pub fn register_traversal_group(
         self: &Rc<Self>,
         policy: Rc<dyn FocusTraversalPolicy>,
-        direction: TextDirection,
         edge: TraversalEdgeBehavior,
     ) -> FocusNodeRegistration {
-        let group = GroupConfig {
-            policy,
-            direction,
-            edge,
-        };
+        let group = GroupConfig { policy, edge };
         let generation = self.rare().traversal_group.write(Some(group), self);
         FocusNodeRegistration::new(self, generation, FocusNodeRegistrationKind::TraversalGroup)
     }
@@ -1138,8 +1178,8 @@ impl FocusNode {
     pub(super) fn traversal_close_mode(&self) -> CloseMode {
         self.close_mode()
     }
-    pub(super) fn traversal_geometry_snapshot(&self) -> (Option<RectProvider>, Rect<f64>) {
-        (self.rect_provider.get(), self.stored_rect())
+    pub(super) fn traversal_geometry_snapshot(&self) -> (Option<Rc<dyn FocusPosition>>, Rect<f64>) {
+        (self.position.get(), self.stored_rect())
     }
 
     /// Register a listener for focus or focusability changes on this node.
@@ -2019,7 +2059,7 @@ impl FocusNode {
             let rare = node.rare.get();
             let key_handler = rare.and_then(|rare| rare.on_key_event.take());
             let key_cancel = rare.and_then(|rare| rare.on_key_cancel.take());
-            let rect_provider = node.rect_provider.take();
+            let position = node.position.take();
             let context = node.context.take();
             let group_policy = rare
                 .and_then(|rare| rare.traversal_group.take())
@@ -2040,7 +2080,7 @@ impl FocusNode {
                 node,
                 key_handler,
                 key_cancel,
-                rect_provider,
+                position,
                 context,
                 policy,
                 group_policy,
@@ -2295,7 +2335,6 @@ pub struct FocusScopeNode {
     autofocus: Cell<bool>,
     traps_focus: Cell<bool>,
     traversal_policy: RefCell<Rc<dyn FocusTraversalPolicy>>,
-    text_direction: Cell<TextDirection>,
     traversal_edge_behavior: Cell<TraversalEdgeBehavior>,
 }
 
@@ -2324,7 +2363,6 @@ impl FocusScopeNode {
             autofocus: Cell::new(false),
             traps_focus: Cell::new(false),
             traversal_policy: RefCell::new(Rc::new(ReadingOrderPolicy)),
-            text_direction: Cell::new(TextDirection::Ltr),
             traversal_edge_behavior: Cell::new(TraversalEdgeBehavior::default()),
         })
     }
@@ -2374,19 +2412,6 @@ impl FocusScopeNode {
             return;
         }
         let _prev = std::mem::replace(&mut *self.traversal_policy.borrow_mut(), policy);
-    }
-
-    /// Reading direction used by this scope's traversal policy.
-    #[must_use]
-    pub fn text_direction(&self) -> TextDirection {
-        self.text_direction.get()
-    }
-
-    /// Record the inherited direction without replacing the custom policy.
-    pub fn set_text_direction(&self, direction: TextDirection) {
-        if !self.inner.is_closed() {
-            self.text_direction.set(direction);
-        }
     }
 
     /// Most recently focused structurally live descendant.
@@ -2520,9 +2545,12 @@ impl FocusScopeNode {
     /// Prefer focus history, recursively following remembered child scopes,
     /// before falling back to this scope's traversal policy.
     pub(super) fn preferred_first_focus(&self) -> Option<Rc<FocusNode>> {
+        let scope_id = self.inner.id();
         if let Some(remembered) = self.focused_child() {
             if let Some(scope) = remembered.as_scope() {
-                if let Some(target) = scope.preferred_first_focus() {
+                if let Some(target) = scope.preferred_first_focus()
+                    && target.ancestors().any(|parent| parent.id() == scope_id)
+                {
                     return Some(target);
                 }
             } else if remembered.can_request_focus() {
@@ -2532,9 +2560,9 @@ impl FocusScopeNode {
             }
         }
 
-        self.sorted_traversal_order(None)
-            .into_iter()
-            .find(is_traversable)
+        self.sorted_traversal_order(None).into_iter().find(|node| {
+            is_traversable(node) && node.ancestors().any(|parent| parent.id() == scope_id)
+        })
     }
 
     /// Attempt an already-queued first-focus intent after a tree or
@@ -2590,9 +2618,8 @@ impl FocusScopeNode {
         }
         let groups = GroupOrderSnapshot::new(&nodes, &self.inner);
         let policy = Rc::clone(&self.traversal_policy.borrow());
-        let direction = self.text_direction.get();
         let mut failure = FocusClosePanic::for_rejection(self.close_mode());
-        failure.run(|| policy.order(&mut nodes, direction));
+        failure.run(|| policy.order(&mut nodes));
         groups.order(&mut nodes, cache, &mut failure);
         groups.retire(&mut failure);
         failure.retire(policy);
@@ -2615,13 +2642,17 @@ impl FocusScopeNode {
         cache: &mut GroupOrderCache,
     ) -> ResolvedStep {
         let forward = matches!(direction, TraversalDirection::Forward);
+        let scope_id = self.inner.id();
         let order = self.sorted_traversal_order_with_cache(current, cache);
+        let in_scope = |node: &Rc<FocusNode>| {
+            is_traversable(node) && node.ancestors().any(|parent| parent.id() == scope_id)
+        };
 
         let Some(current) = current else {
             let target = if forward {
-                order.iter().find(|node| is_traversable(node))
+                order.iter().find(|node| in_scope(node))
             } else {
-                order.iter().rev().find(|node| is_traversable(node))
+                order.iter().rev().find(|node| in_scope(node))
             };
             return target.map_or(ResolvedStep::None, |node| {
                 ResolvedStep::Focus(Rc::clone(node))
@@ -2633,14 +2664,9 @@ impl FocusScopeNode {
         };
 
         let target = if forward {
-            order[position + 1..]
-                .iter()
-                .find(|node| is_traversable(node))
+            order[position + 1..].iter().find(|node| in_scope(node))
         } else {
-            order[..position]
-                .iter()
-                .rev()
-                .find(|node| is_traversable(node))
+            order[..position].iter().rev().find(|node| in_scope(node))
         };
         if let Some(node) = target {
             return ResolvedStep::Focus(Rc::clone(node));
@@ -2652,9 +2678,9 @@ impl FocusScopeNode {
             }
             TraversalEdgeBehavior::ClosedLoop | TraversalEdgeBehavior::ParentScope => {
                 let wrap = if forward {
-                    order.iter().find(|node| is_traversable(node))
+                    order.iter().find(|node| in_scope(node))
                 } else {
-                    order.iter().rev().find(|node| is_traversable(node))
+                    order.iter().rev().find(|node| in_scope(node))
                 };
                 wrap.map_or(ResolvedStep::None, |node| {
                     ResolvedStep::Focus(Rc::clone(node))
@@ -2941,72 +2967,30 @@ fn enter(node: &Rc<FocusNode>, cause: FocusCause) -> FocusRequestOutcome {
 
 /// Orders traversal candidates.
 pub trait FocusTraversalPolicy: std::fmt::Debug {
-    /// Permute the supplied candidates in place using the scope's direction.
-    ///
-    /// Implementations must retain every supplied node exactly once. Direction
-    /// is frozen for the current traversal; changes apply to the next call.
-    fn order(&self, nodes: &mut [Rc<FocusNode>], direction: TextDirection);
+    /// Permutes `nodes` in place, keeping each of them exactly once.
+    fn order(&self, nodes: &mut [Rc<FocusNode>]);
 }
 
-/// Top-to-bottom rows, then leading-edge traversal within each row.
+/// The order the screen is read in: [`ReadingPlace`].
 ///
-/// A row has a shared, strictly nonempty vertical intersection; a tall node
-/// cannot bridge disjoint rows. Exact ties retain structural order. Invalid
-/// or empty rectangles follow valid rows in structural order.
+/// A node that has no place, because nothing measures it, follows the placed ones in the order
+/// the nodes were attached.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ReadingOrderPolicy;
 
 impl FocusTraversalPolicy for ReadingOrderPolicy {
-    fn order(&self, nodes: &mut [Rc<FocusNode>], direction: TextDirection) {
-        // Rect providers are user code: snapshot once before comparisons.
-        let rectangles: Vec<_> = nodes.iter().map(|node| node.rect()).collect();
-        let (mut spatial, fallback): (Vec<_>, Vec<_>) = (0..nodes.len()).partition(|&index| {
-            let rect = rectangles[index];
-            [rect.left(), rect.top(), rect.right(), rect.bottom()]
-                .into_iter()
-                .all(f64::is_finite)
-                && rect.left() < rect.right()
-                && rect.top() < rect.bottom()
+    fn order(&self, nodes: &mut [Rc<FocusNode>]) {
+        // Providers are user code: each is asked once, before the first comparison.
+        let places: Vec<_> = nodes.iter().map(|node| node.reading_place()).collect();
+        let mut order: Vec<usize> = (0..nodes.len()).collect();
+        order.sort_short_by(|&a, &b| match (&places[a], &places[b]) {
+            (Some(a), Some(b)) => a.cmp(b),
+            (a, b) => b.is_some().cmp(&a.is_some()),
         });
-        spatial.sort_by(|&left, &right| {
-            rectangles[left]
-                .top()
-                .total_cmp(&rectangles[right].top())
-                .then_with(|| left.cmp(&right))
-        });
-        let mut row_start = 0;
-        while row_start < spatial.len() {
-            let first = rectangles[spatial[row_start]];
-            let mut top = first.top();
-            let mut bottom = first.bottom();
-            let mut row_end = row_start + 1;
-            while row_end < spatial.len() {
-                let next = rectangles[spatial[row_end]];
-                let shared_top = top.max(next.top());
-                let shared_bottom = bottom.min(next.bottom());
-                if shared_top >= shared_bottom {
-                    break;
-                }
-                top = shared_top;
-                bottom = shared_bottom;
-                row_end += 1;
-            }
-            spatial[row_start..row_end].sort_by(|&left, &right| {
-                let left_rect = rectangles[left];
-                let right_rect = rectangles[right];
-                match direction {
-                    TextDirection::Ltr => left_rect.left().total_cmp(&right_rect.left()),
-                    TextDirection::Rtl => right_rect.right().total_cmp(&left_rect.right()),
-                }
-                .then_with(|| left.cmp(&right))
-            });
-            row_start = row_end;
-        }
-        spatial.extend(fallback);
         // Convert source indices into destinations, then follow permutation
         // cycles without cloning or retiring any candidate handle.
         let mut destinations = vec![0; nodes.len()];
-        for (destination, source) in spatial.into_iter().enumerate() {
+        for (destination, source) in order.into_iter().enumerate() {
             destinations[source] = destination;
         }
         for index in 0..nodes.len() {

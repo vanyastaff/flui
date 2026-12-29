@@ -1,5 +1,6 @@
 //! The commands behind the ids a system was told (ADR-0534 §3).
 
+use flui_foundation::ShortSort as _;
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
@@ -189,7 +190,7 @@ impl<C: Clone + Eq> MenuTable<C> {
         for entries in menus {
             ids(entries, &mut self.open);
         }
-        self.open.sort_unstable();
+        self.open.sort_short();
         let replaced = std::mem::take(&mut self.replaced);
         drop((replaced, self.forget()));
     }

@@ -11,8 +11,8 @@ use std::num::NonZeroU64;
 use flui_foundation::{AtomicIdMint, IdExhausted};
 
 use crate::{
-    Availability, CapabilityAbsence, CursorGrab, WindowCommand, WindowFrame, WindowLevel,
-    WindowMode, WindowRevision,
+    Availability, CapabilityAbsence, CursorGrab, ScreenOrientation, WindowCommand, WindowFrame,
+    WindowLevel, WindowMode, WindowRevision,
 };
 
 /// How a window has one capability, or why it does not.
@@ -327,6 +327,8 @@ command_capabilities! {
     RequestAttention => requests_attention,
     ExcludeFromCapture => excludes_from_capture,
     KeepScreenOn => keeps_screen_on,
+    TurnScreen => turns_screen,
+    LockOrientation => locks_orientation,
     Popup => popups,
     MenuBar => menu_bar,
 }
@@ -360,6 +362,8 @@ impl WindowCapabilities {
         requests_attention: WindowCapability::NOT_ON_THIS_PLATFORM,
         excludes_from_capture: WindowCapability::NOT_ON_THIS_PLATFORM,
         keeps_screen_on: WindowCapability::NOT_ON_THIS_PLATFORM,
+        turns_screen: WindowCapability::NOT_ON_THIS_PLATFORM,
+        locks_orientation: WindowCapability::NOT_ON_THIS_PLATFORM,
         popups: WindowCapability::NOT_ON_THIS_PLATFORM,
         menu_bar: WindowCapability::NOT_ON_THIS_PLATFORM,
         reports_presentation: WindowCapability::NOT_ON_THIS_PLATFORM,
@@ -404,6 +408,8 @@ impl WindowCapabilities {
         requests_attention: WindowCapability::Native,
         excludes_from_capture: WindowCapability::Native,
         keeps_screen_on: WindowCapability::Native,
+        turns_screen: WindowCapability::Native,
+        locks_orientation: WindowCapability::Native,
         popups: WindowCapability::Native,
         menu_bar: WindowCapability::Native,
         reports_presentation: WindowCapability::Native,
@@ -531,8 +537,9 @@ impl WindowCapabilities {
     ///
     /// [`WindowMode::Normal`], [`WindowLevel::Normal`], [`CursorGrab::None`],
     /// [`RequestAttention(None)`](WindowCommand::RequestAttention),
-    /// [`ExcludeFromCapture(false)`](WindowCommand::ExcludeFromCapture) and
-    /// [`KeepScreenOn(false)`](WindowCommand::KeepScreenOn) are
+    /// [`ExcludeFromCapture(false)`](WindowCommand::ExcludeFromCapture),
+    /// [`KeepScreenOn(false)`](WindowCommand::KeepScreenOn) and
+    /// [`HoldOrientation(None)`](WindowCommand::HoldOrientation) are
     /// [`Native`](WindowCapability::Native) on every
     /// window but one that withdrew its capabilities: asking a window for what
     /// every window is when nothing else was asked of it is never a no-op that
@@ -620,7 +627,8 @@ impl WindowCapabilities {
             | WindowCommand::SetLevel(WindowLevel::Normal)
             | WindowCommand::RequestAttention(None)
             | WindowCommand::ExcludeFromCapture(false)
-            | WindowCommand::KeepScreenOn(false) => return None,
+            | WindowCommand::KeepScreenOn(false)
+            | WindowCommand::HoldOrientation(None) => return None,
             WindowCommand::Hide => Slot::Hide,
             WindowCommand::Show => Slot::Show,
             WindowCommand::Activate => Slot::Activate,
@@ -636,6 +644,12 @@ impl WindowCapabilities {
             WindowCommand::RequestAttention(Some(_)) => Slot::RequestAttention,
             WindowCommand::ExcludeFromCapture(true) => Slot::ExcludeFromCapture,
             WindowCommand::KeepScreenOn(true) => Slot::KeepScreenOn,
+            WindowCommand::HoldOrientation(Some(ScreenOrientation::Current)) => {
+                Slot::LockOrientation
+            }
+            WindowCommand::HoldOrientation(Some(
+                ScreenOrientation::Portrait | ScreenOrientation::Landscape,
+            )) => Slot::TurnScreen,
             WindowCommand::Popup(_) => Slot::Popup,
             WindowCommand::MenuBar(_) => Slot::MenuBar,
         })
@@ -743,6 +757,16 @@ pub struct CapabilityParts {
     /// `Emulated` where the window asks a service of the desktop that may not
     /// be running, which the window learns only as it asks.
     pub keeps_screen_on: WindowCapability,
+    /// [`WindowCommand::HoldOrientation`] with
+    /// [`Portrait`](ScreenOrientation::Portrait) and
+    /// [`Landscape`](ScreenOrientation::Landscape): the window asks the system to
+    /// turn the screen. A display the system does not turn, as a large one of
+    /// Android, says so by the size of the content alone.
+    pub turns_screen: WindowCapability,
+    /// [`WindowCommand::HoldOrientation`] with
+    /// [`Current`](ScreenOrientation::Current): the screen stays as it is while
+    /// the device turns.
+    pub locks_orientation: WindowCapability,
     /// [`WindowCommand::Popup`]: the window shows a popup on a surface of its
     /// own, past its edge. Where it is absent the snapshot's
     /// [`popup_area`](crate::WindowState::popup_area) is

@@ -61,7 +61,8 @@ bitflags! {
     /// Bit 17: LAYOUT_UNSETTLED
     /// Bit 18: LAYOUT_UNCOMMITTED
     /// Bit 19: PLACED_UNDER_TRANSFORM
-    /// Bits 20-31: Reserved for future use
+    /// Bit 20: LAYOUT_PROVISIONAL
+    /// Bits 21-31: Reserved for future use
     /// ```
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct RenderFlags: u32 {
@@ -204,6 +205,25 @@ bitflags! {
         /// Written with that transform when the parent's layout commits, and
         /// tested by every reader of the placement before it asks the tree.
         const PLACED_UNDER_TRANSFORM = 1 << 19;
+
+        /// The last layout this node committed holds, in it or below it, a layout builder whose
+        /// child was not built yet (`LayoutContext::note_provisional_layout`).
+        ///
+        /// Its viewport publishes no range over such a pass, and learns of it from the pass alone. So
+        /// the geometry is not served in place of a layout while the flag stands: a viewport laid out
+        /// again before the builder ran would publish the range of an empty builder. The first layout
+        /// with the child built clears it, on every node that carries it: a relayout boundary, where
+        /// the mark of the build stops, carries [`Self::HOLDS_UNBUILT`] in its place.
+        const LAYOUT_PROVISIONAL = 1 << 20;
+
+        /// The last layout this relayout boundary committed holds a layout builder whose child was
+        /// not built yet, and [`Self::LAYOUT_PROVISIONAL`] ends here.
+        ///
+        /// The size of the box waits for nothing, so the box is served and no node above it hears
+        /// of the builder. Its baseline may move with the build all the same: a parent that reads
+        /// it takes part in the provisional pass, and is laid out again once the box is
+        /// (`ReadLine::Unbuilt`). The first layout with the child built clears it.
+        const HOLDS_UNBUILT = 1 << 21;
     }
 }
 
@@ -736,6 +756,28 @@ impl RenderFlagsCell {
             self.insert(RenderFlags::GEOMETRY_DEGRADED);
         } else {
             self.remove(RenderFlags::GEOMETRY_DEGRADED);
+        }
+    }
+
+    /// Records whether the layout a node commits is provisional
+    /// ([`RenderFlags::LAYOUT_PROVISIONAL`]).
+    #[inline]
+    pub(crate) fn record_provisional_layout(&self, provisional: bool) {
+        if provisional {
+            self.insert(RenderFlags::LAYOUT_PROVISIONAL);
+        } else {
+            self.remove(RenderFlags::LAYOUT_PROVISIONAL);
+        }
+    }
+
+    /// Records whether a provisional layout ends at this relayout boundary
+    /// ([`RenderFlags::HOLDS_UNBUILT`]).
+    #[inline]
+    pub(crate) fn record_holds_unbuilt(&self, holds: bool) {
+        if holds {
+            self.insert(RenderFlags::HOLDS_UNBUILT);
+        } else {
+            self.remove(RenderFlags::HOLDS_UNBUILT);
         }
     }
 

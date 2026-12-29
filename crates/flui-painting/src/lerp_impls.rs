@@ -14,7 +14,8 @@
 use flui_foundation::geometry::Lerp;
 
 use crate::Alignment;
-use crate::styling::{BoxDecoration, Color};
+use crate::styling::{BoxDecoration, Color, MeshGradient};
+use crate::typography::BaselineShift;
 
 impl Lerp for Color {
     #[inline]
@@ -49,9 +50,18 @@ impl Lerp for BoxDecoration {
     }
 }
 
+/// [`MeshGradient::lerp`]; between grids of different sizes, the first half way and the second from
+/// there.
+impl Lerp for MeshGradient {
+    fn lerp_to(&self, other: &Self, t: f64) -> Self {
+        let switched = || if t < 0.5 { self } else { other };
+        Self::lerp(self, other, t).unwrap_or_else(|| switched().clone())
+    }
+}
+
 /// Interpolates what has a magnitude and switches the rest half way.
 ///
-/// A size, spacing, line height or colour set on both ends interpolates; a
+/// A size, spacing, line height, shift by hand or colour set on both ends interpolates; a
 /// weight interpolates through its CSS number to the nearest weight; shadow
 /// lists of equal length interpolate pairwise. Anything set on one end only,
 /// and every discrete field (family, style, features, variations, sizing),
@@ -137,6 +147,12 @@ impl Lerp for crate::typography::TextStyle {
             ))
             .with_word_spacing(both(self.word_spacing(), other.word_spacing(), t, spacing))
             .with_height(height)
+            .with_baseline_shift(match (self.baseline_shift(), other.baseline_shift()) {
+                (Some(BaselineShift::Em(from)), Some(BaselineShift::Em(to))) => {
+                    Some(BaselineShift::Em(spacing(from, to)))
+                }
+                _ => near.baseline_shift(),
+            })
             .with_font_weight(both(self.font_weight(), other.font_weight(), t, |a, b| {
                 let mixed = scalar(f64::from(a.value()), f64::from(b.value()));
                 crate::typography::FontWeight::saturating(mixed).unwrap_or(if t < 0.5 {

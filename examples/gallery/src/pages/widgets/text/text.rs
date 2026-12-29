@@ -1,7 +1,8 @@
 use flui::foundation::TextDirection;
 use flui::painting::styling::LinearGradient;
 use flui::painting::typography::{
-    FontStyle, FontWeight, TextAlign, TextDecoration, TextOverflow, TextSpan, TextStyle,
+    BaselineShift, FontStyle, FontWeight, Hyphens, TextAlign, TextDecoration, TextOverflow,
+    TextSpan, TextStyle,
 };
 use flui::prelude::*;
 
@@ -154,6 +155,19 @@ pub(super) const PAGE: Page = Page {
             },
         },
         Story {
+            name: "A word that breaks at its soft hyphens, shown and hidden",
+            build: || {
+                stage::cases(
+                    70.0,
+                    &[
+                        ("Hyphens::Manual", Hyphens::Manual),
+                        ("Hyphens::Hidden", Hyphens::Hidden),
+                    ],
+                    |hyphens| Text::new("inter\u{ad}national").hyphens(hyphens).boxed(),
+                )
+            },
+        },
+        Story {
             name: "As many lines as a box 48 high holds",
             build: || {
                 stage::cases(
@@ -181,6 +195,22 @@ pub(super) const PAGE: Page = Page {
                     ),
                     TextSpan::styled("colored ", TextStyle::new().with_color(swatch::SUBJECT)),
                     TextSpan::styled("and large", TextStyle::new().with_font_size(24.0)),
+                ])))
+            },
+        },
+        Story {
+            name: "A footnote mark, a subscript and a phrase shifted by hand",
+            build: || {
+                let shifted = |text: &'static str, shift| {
+                    TextSpan::styled(text, TextStyle::new().with_baseline_shift(shift))
+                };
+                stage::left(Text::rich(TextSpan::with_children(vec![
+                    TextSpan::new("A claim"),
+                    shifted("7", BaselineShift::Superscript),
+                    TextSpan::new(" about H"),
+                    shifted("2", BaselineShift::Subscript),
+                    TextSpan::new("O, "),
+                    shifted("raised", BaselineShift::Em(0.25)),
                 ])))
             },
         },

@@ -331,12 +331,13 @@ version before and after it:
 - `Place` damages the node's subtree footprint at the old and the new placement.
 - `Retire` damages nothing, since only a node no slot names can be retired.
 - After the operations the followers the patch may have moved are resolved again (counted as
-  `followers_resolved`). A follower is passed over when the patch names no node on its chain or its
-  leader's, the root reaches both, the link has the one leader it had, and neither stands under
+  `followers_resolved`). A follower is passed over when the patch changes nothing on its chain or its
+  leader's (it places no node there, records none anew, and replaces no effect over either), the root reaches both, the link has the one leader it had, and neither stands under
   another follower; the patch climbs from each node over the followers once, and reads for each
-  follower the effects over it in its own content. One whose transform changed damages its subtree
-  footprint under the old and the new transform, and so does one under `LeaderClip::Hide` whose leader's branch the patch
-  changed, or whose chains pass through such a follower. A follower is no longer damaged every
+  follower the effects over it in its own content. One whose transform changed, or that a leader's clip hides in one
+  version alone, its own `LeaderClip::Hide` or that of a follower on its chain, damages its subtree footprint under
+  the old and the new transform. None is read where the patch only replaced effects that hold no leader, no follower
+  and no child boundary. A follower is no longer damaged every
   frame. The followers of a republished
   boundary pair with its old ones in one pass over each side's links (`follower_pairing_reads`).
 
@@ -602,8 +603,9 @@ the patch where it now freezes the per-frame tree
 (`crates/flui-runtime/src/ui_runtime/frame.rs:625-639`), with its own node for the performance
 overlay, republished when the overlay's numbers change; the overlay-style probe, input regions,
 leader watches and follower hit-test placement read the applied version. The runtime reports it to
-`PipelineOwner::scene_applied`, which reads off it each follower's transform for hit-testing and
-input regions (`SceneVersion::follower_transform`, the resolution the engine draws by) and the
+`PipelineOwner::scene_applied`, which reads off it, for hit-testing and input regions, the transform of each follower the patch
+moved (`SceneOwner::moved_followers`) or whose boundary was painted
+(`SceneVersion::follower_transform`, the resolution the engine draws by), and the
 geometry of the watched leaders the patch may have moved (`WatchedLeaders`, which compares the
 version with the one before it; `leader`, `leader_origin`, and `leader_placement`, the map
 onto the surface and the clips on its chain); the runtime then probes the overlay

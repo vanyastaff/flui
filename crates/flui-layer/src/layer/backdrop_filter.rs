@@ -4,7 +4,7 @@ use std::{borrow::Cow, fmt, hash, sync::Arc};
 
 use flui_foundation::geometry::Rect;
 use flui_foundation::inspect::Shared;
-use flui_painting::paint::{BlendMode, ImageFilter};
+use flui_painting::paint::{BlendMode, GlassLens, ImageFilter};
 
 use super::LayerFilter;
 use crate::track::{BlurTrack, TrackTime};
@@ -112,6 +112,9 @@ pub struct BackdropFilterLayer {
 
     /// The shared backdrop this filter samples, if it belongs to a group.
     group: Option<BackdropGroupKey>,
+
+    /// How the box bends what it shows, if it is a pane of glass.
+    lens: Option<GlassLens>,
 }
 
 impl BackdropFilterLayer {
@@ -124,6 +127,7 @@ impl BackdropFilterLayer {
             blend_mode,
             bounds,
             group: None,
+            lens: None,
         }
     }
 
@@ -132,6 +136,20 @@ impl BackdropFilterLayer {
     pub fn with_group(mut self, group: Option<BackdropGroupKey>) -> Self {
         self.group = group;
         self
+    }
+
+    /// Shows the filtered backdrop through a pane of glass as large as the bounds, and only inside
+    /// its corners, instead of all over them. It is drawn over what is there, whatever the blend mode.
+    #[must_use]
+    pub fn with_lens(mut self, lens: Option<GlassLens>) -> Self {
+        self.lens = lens;
+        self
+    }
+
+    /// The pane the filtered backdrop is seen through, if any.
+    #[must_use]
+    pub const fn lens(&self) -> Option<&GlassLens> {
+        self.lens.as_ref()
     }
 
     /// The shared backdrop group this filter samples, if any.

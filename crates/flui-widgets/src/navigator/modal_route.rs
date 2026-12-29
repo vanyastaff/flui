@@ -57,7 +57,7 @@
 //!   node: a button named by the localized
 //!   `WidgetsLocalizations::modal_barrier_dismiss_label` ("Dismiss"), or by
 //!   `menu_dismiss_label` for a menu, whose click is the barrier's tap and pops the route with no
-//!   value. The page carries a semantics sort key and the barrier none, so a
+//!   value. The page carries a reading rank and the barrier none, so a
 //!   screen reader reaches the page first and the barrier last. FLUI's
 //!   semantics has no dismiss action, so the click is the node's one action
 //!   (`docs/gaps.md`, "Accessibility bridge fidelity"). Under other
@@ -123,7 +123,7 @@ use flui_interaction::focus::{FocusScopeNode, TraversalEdgeBehavior};
 
 use flui_objects::StackFit;
 use flui_platform::TargetPlatform;
-use flui_semantics::{SemanticsConfiguration, SemanticsRole, SemanticsSortKey};
+use flui_semantics::SemanticsRole;
 use flui_view::environment::PlatformConvention;
 
 use crate::localization::{
@@ -169,12 +169,9 @@ impl BarrierName {
 /// `ModalRoute.barrierCurve` default, `Curves.ease`).
 const BARRIER_CURVE: flui_animation::Cubic = curves::EASE;
 
-/// The sort key of the page of a route whose barrier may publish a node. Keyed
-/// semantics siblings precede unkeyed ones, so the page reads before the
-/// barrier, which the `Stack` holds first to paint it below (Flutter 3.50.1's
-/// `ModalRoute` keys the modal scope `OrdinalSortKey(0.0)` and the barrier
-/// `OrdinalSortKey(1.0)`; FLUI's barrier needs no key to follow).
-const MODAL_SCOPE_ORDER: f64 = 0.0;
+/// The reading rank of the page of a route whose barrier may publish a node: the page is read
+/// before the barrier, which the `Stack` holds first to paint it below.
+const MODAL_SCOPE_RANK: i32 = -1;
 
 /// Whether a dismissible barrier publishes its semantics node under
 /// `platform`'s conventions: on Android, iOS and macOS, as Flutter 3.50.1's
@@ -448,7 +445,7 @@ impl ModalInner {
 
     /// Whether this route's barrier can publish a semantics node: it is
     /// dismissible and the route is not opaque. Fixed for the route's life, so
-    /// the [`MODAL_SCOPE_ORDER`] wrapper this decides never comes or goes
+    /// the [`MODAL_SCOPE_RANK`] wrapper this decides never comes or goes
     /// under a mounted page.
     ///
     /// An opaque route's page covers its barrier: Flutter's overlay stops
@@ -471,15 +468,14 @@ impl ModalInner {
 
     /// `scope` ordered before the barrier's node: for a route whose barrier may
     /// publish one, wrapped in a semantics annotation that adds no node and
-    /// carries [`MODAL_SCOPE_ORDER`], so the page reads before the barrier.
+    /// carries [`MODAL_SCOPE_RANK`], so the page reads before the barrier.
     fn ordered_scope(self: &Rc<Self>) -> BoxedView {
         let scope = self.build_scope();
         if !self.barrier_may_publish() {
             return scope;
         }
-        let mut configuration = SemanticsConfiguration::new();
-        configuration.set_sort_key(SemanticsSortKey::new(MODAL_SCOPE_ORDER));
-        Semantics::from_configuration(configuration)
+        Semantics::new()
+            .reading_rank(MODAL_SCOPE_RANK)
             .child(scope)
             .boxed()
     }
@@ -491,7 +487,7 @@ impl ModalInner {
     /// detector's tap; otherwise an annotation that adds nothing, kept so the
     /// detector's place in the tree does not depend on the platform or the pop.
     ///
-    /// The node has no sort key, so it follows the page, which has one
+    /// The page has a lower reading rank and is read first
     /// ([`ordered_scope`](Self::ordered_scope)).
     fn barrier_semantics(&self, ctx: &dyn BuildContext, live: bool) -> Semantics {
         if !live || !self.barrier_publishes(ctx) {
@@ -501,6 +497,8 @@ impl ModalInner {
             .container(true)
             .role(SemanticsRole::Button)
             .label(self.barrier_label_at(ctx))
+            // Escape does the same without the focus, which stays in the page (`route_keys.rs`).
+            .keyboard_shortcut("Escape")
     }
 
     /// The route's barrier string of the [`WidgetsLocalizations`] at `ctx`

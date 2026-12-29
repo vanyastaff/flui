@@ -64,6 +64,10 @@ fn readable(op: &BackdropOp, pixels: Rect<f64>) -> Option<Rect<f64>> {
 }
 
 /// What a backdrop read does on its attachment.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a plan is taken apart where it is made, and nearly every one is the large variant"
+)]
 pub(crate) enum Plan {
     /// The read writes nothing and captures no backdrop.
     Skip,
@@ -79,6 +83,9 @@ pub(crate) struct Geometry {
     /// What the read writes; `None` when it only captures its group's
     /// backdrop.
     pub(crate) draw: Option<Draw>,
+    /// The part of the drawn output the read shows: all of it, but of a pane of glass, which also
+    /// reads what its clips hide.
+    pub(crate) shown: Rect<f64>,
 }
 
 /// The one copy, the chain's steps and the composite of a backdrop read that
@@ -158,6 +165,10 @@ impl Geometry {
             };
             output = cropped;
         }
+        let shown = output;
+        if op.lens.is_some() {
+            output = (op.output_bounds.intersect(&viewport)).unwrap_or(output);
+        }
         let Some(pixels) = attachment.pixels() else {
             return Ok(Plan::Unbacked);
         };
@@ -168,7 +179,7 @@ impl Geometry {
         // not it then writes. A partial frame captures where a full one does because the damage
         // closure keeps every member of a group it meets inside one rect (ADR-0230).
         let draw = Self::draw(&op.chain, output, readable, attachment)?;
-        Ok(Plan::Planned(Self { draw }))
+        Ok(Plan::Planned(Self { draw, shown }))
     }
 
     /// What the chain of `op` draws over `output`, which holds what `op` writes; `None` where it
@@ -588,8 +599,10 @@ mod tests {
             layer_clip_bounds: None,
             chain: chain.iter().cloned().collect(),
             blend: flui_painting::paint::BlendMode::SrcOver,
+            lens: None,
             group: None,
             region_pass: 0,
+            ends_a_rect: false,
             stage: None,
         };
         let attachment = Attachment {

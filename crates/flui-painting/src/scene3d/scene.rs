@@ -1,6 +1,7 @@
 //! `Scene3d` (`3D-in-2D` PBR viewport) and `CardScene3d` (`2D-in-3D`
 //! perspective `Mat4` cards with shared `Depth32Float` Z-testing and order-independent transparency).
 
+use flui_foundation::ShortSort as _;
 use std::{
     hash::{Hash, Hasher},
     num::NonZeroU64,
@@ -23,6 +24,7 @@ use crate::{
 use super::{
     bvh::{CardHit, SceneHit, moller_trumbore},
     camera::{Camera3d, Projection3d},
+    environment_map::EnvironmentMap,
     light::PunctualLight3d,
     mesh::Mesh3d,
     radiance::RadianceSh9,
@@ -155,7 +157,7 @@ pub struct PbrMaterial {
     pub metallic: f32,
     /// Perceptual roughness (`0.04..=1.0`).
     pub roughness: f32,
-    /// Linear emissive radiance `[r, g, b]`.
+    /// Linear emissive radiance `[r, g, b]`, which [`Self::emissive_texture`] multiplies.
     pub emissive: [f32; 3],
     /// Optional albedo / live 2D UI surface multiplied by `base_color`.
     pub base_color_texture: Option<SurfaceContent>,
@@ -166,11 +168,22 @@ pub struct PbrMaterial {
     pub metallic_roughness_texture: Option<Image>,
     /// Optional tangent-space normal map (`RGB`).
     pub normal_texture: Option<Image>,
+    /// How far the normal map tilts a normal: a factor of its `x` and `y` (`1.0` by default).
+    pub normal_scale: f32,
+    /// Optional sRGB map (`RGB`) of the light the surface gives off, a factor of `emissive`.
+    pub emissive_texture: Option<Image>,
+    /// Optional map (`R`) of how much of its surroundings each point of the surface sees: `0` for
+    /// the bottom of a crease, `1` for the open. It darkens the light of the environment alone,
+    /// not that of a lamp.
+    pub occlusion_texture: Option<Image>,
+    /// How much of `occlusion_texture` is applied (`0.0..=1.0`, `1.0` by default).
+    pub occlusion_strength: f32,
     /// Whether this material is translucent: its instances composite over the
     /// opaque geometry through weighted blended order-independent
     /// transparency, so their order in the scene does not change the frame.
     pub alpha_blend: bool,
-    /// Whether back-facing triangles are rendered (`true`) or culled (`false`).
+    /// Whether back-facing triangles are rendered (`true`) or culled (`false`). Those of a
+    /// translucent material ([`Self::is_translucent`]) are always rendered.
     pub double_sided: bool,
 }
 
@@ -185,6 +198,10 @@ impl Default for PbrMaterial {
             surface_size: (256, 256),
             metallic_roughness_texture: None,
             normal_texture: None,
+            normal_scale: 1.0,
+            emissive_texture: None,
+            occlusion_texture: None,
+            occlusion_strength: 1.0,
             alpha_blend: false,
             double_sided: false,
         }
@@ -253,6 +270,37 @@ impl PbrMaterial {
         self
     }
 
+    /// Sets how far the normal map tilts a normal: `0.0` for not at all, `1.0` for as it is.
+    /// Any finite scale is taken: more than one tilts farther than the map says, and a negative one the
+    /// other way.
+    #[must_use]
+    pub const fn normal_scale(mut self, scale: f32) -> Self {
+        self.normal_scale = scale;
+        self
+    }
+
+    /// Attaches an sRGB map of the light the surface gives off. It multiplies
+    /// [`emissive`](Self::emissive), which is black until it is set.
+    #[must_use]
+    pub fn emissive_map(mut self, image: Image) -> Self {
+        self.emissive_texture = Some(image);
+        self
+    }
+
+    /// Attaches a map, in its red channel, of how much of its surroundings each point sees.
+    #[must_use]
+    pub fn occlusion_map(mut self, image: Image) -> Self {
+        self.occlusion_texture = Some(image);
+        self
+    }
+
+    /// Sets how much of the occlusion map is applied (`0.0..=1.0`).
+    #[must_use]
+    pub const fn occlusion_strength(mut self, strength: f32) -> Self {
+        self.occlusion_strength = strength.clamp(0.0, 1.0);
+        self
+    }
+
     /// Attaches a glTF metallic-roughness [`Image`].
     #[must_use]
     pub fn metallic_roughness_map(mut self, image: Image) -> Self {
@@ -274,6 +322,19 @@ impl PbrMaterial {
         self
     }
 
+    /// Whether an instance of the material is blended over the opaque geometry: by
+    /// [`Self::alpha_blend`], or because its base color is not opaque.
+    #[must_use]
+    pub const fn is_translucent(&self) -> bool {
+        self.alpha_blend || self.base_color[3] < 0.999
+    }
+
+    /// Whether the back of a triangle is neither drawn nor hit. A translucent one is drawn from
+    /// both sides.
+    pub(super) const fn culls_backs(&self) -> bool {
+        !self.double_sided && !self.is_translucent()
+    }
+
     /// Whether all numeric material factors and nested display lists are finite.
     #[must_use]
     pub fn is_finite(&self) -> bool {
@@ -291,6 +352,8 @@ impl PbrMaterial {
             && self.metallic.is_finite()
             && self.roughness.is_finite()
             && self.emissive.iter().all(|v| v.is_finite())
+            && self.normal_scale.is_finite()
+            && self.occlusion_strength.is_finite()
     }
 }
 
@@ -304,7 +367,7 @@ pub struct DirectionalLight3d {
     pub color: [f32; 3],
     /// Luminous intensity multiplier (`>= 0.0`).
     pub intensity: f32,
-    /// Whether this light renders a `Depth32Float` PCF shadow map.
+    /// Whether surfaces this light would reach through another lie in its shadow.
     pub casts_shadows: bool,
 }
 
@@ -331,7 +394,7 @@ impl DirectionalLight3d {
         }
     }
 
-    /// Enables or disables directional shadow mapping.
+    /// Sets whether the light casts shadows.
     #[must_use]
     pub const fn shadows(mut self, casts_shadows: bool) -> Self {
         self.casts_shadows = casts_shadows;
@@ -355,15 +418,19 @@ impl DirectionalLight3d {
     }
 }
 
-/// Image-based ambient lighting: the radiance arriving from every direction
-/// as nine spherical-harmonic coefficients, scaled by `intensity`. The engine
-/// shades diffuse light from its irradiance and specular light from the
-/// split-sum DFG table (ADR-0435 §3).
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Image-based ambient lighting: the radiance arriving from every direction,
+/// scaled by `intensity`. The engine shades diffuse light from the irradiance
+/// of nine spherical-harmonic coefficients, and specular light from the
+/// [`EnvironmentMap`] where the light has one and from the coefficients
+/// otherwise, scaled by the split-sum DFG table (ADR-0435 §3, ADR-0569).
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct EnvironmentLight3d {
     /// Linear RGB radiance from every direction.
     pub radiance: RadianceSh9,
+    /// What surfaces reflect, each at its roughness. `None` reflects
+    /// `radiance`, which holds no edge a smooth metal could show.
+    pub reflection: Option<EnvironmentMap>,
     /// Ambient intensity multiplier (`>= 0.0`).
     pub intensity: f32,
 }
@@ -382,6 +449,7 @@ impl EnvironmentLight3d {
     pub fn new(sky_color: [f32; 3], ground_color: [f32; 3], intensity: f32) -> Self {
         Self {
             radiance: RadianceSh9::from_hemisphere(sky_color, ground_color),
+            reflection: None,
             intensity,
         }
     }
@@ -391,6 +459,18 @@ impl EnvironmentLight3d {
     pub const fn from_radiance(radiance: RadianceSh9, intensity: f32) -> Self {
         Self {
             radiance,
+            reflection: None,
+            intensity,
+        }
+    }
+
+    /// Lighting from the surroundings `map` holds, scaled by `intensity`:
+    /// a smooth metal mirrors them, a rougher one blurs them.
+    #[must_use]
+    pub fn from_map(map: EnvironmentMap, intensity: f32) -> Self {
+        Self {
+            radiance: *map.radiance(),
+            reflection: Some(map),
             intensity,
         }
     }
@@ -687,7 +767,7 @@ impl Scene3d {
     #[must_use]
     pub fn raycast_all(&self, viewport_pt: Point<f64>, viewport: Rect<f64>) -> Vec<SceneHit> {
         let mut hits: Vec<SceneHit> = self.hits(viewport_pt, viewport).collect();
-        hits.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+        hits.sort_short_by(|a, b| a.distance.total_cmp(&b.distance));
         hits
     }
 
@@ -718,7 +798,7 @@ impl MeshInstance3d {
         let local_origin = inv_model.transform_point3(world_ray.origin);
         let local_tip = inv_model.transform_point3(world_ray.at(1.0));
         let local_ray = super::bvh::Ray3d::from_segment(local_origin, local_tip)?;
-        let cull_backfaces = !self.material.double_sided;
+        let cull_backfaces = self.material.culls_backs();
         let winding_sign = if det >= 0.0 { 1.0 } else { -1.0 };
         let local_hit = self
             .mesh
@@ -826,6 +906,7 @@ impl ContentHasher {
                 self.f32s(&point.color);
                 self.f32(point.intensity);
                 self.f32(point.range);
+                self.0.write_u8(u8::from(point.casts_shadows));
             }
             PunctualLight3d::Spot(spot) => {
                 self.0.write_u8(1);
@@ -836,6 +917,7 @@ impl ContentHasher {
                 self.f32(spot.range);
                 self.f32(spot.inner_cone_angle);
                 self.f32(spot.outer_cone_angle);
+                self.0.write_u8(u8::from(spot.casts_shadows));
             }
         }
     }
@@ -867,25 +949,45 @@ impl ContentHasher {
         for &value in &instance.transform.m {
             self.f64(value);
         }
-        let material = &instance.material;
-        self.f32s(&material.base_color);
-        self.f32(material.metallic);
-        self.f32(material.roughness);
-        self.f32s(&material.emissive);
-        self.surface(material.base_color_texture.as_ref());
-        self.0.write_u32(material.surface_size.0);
-        self.0.write_u32(material.surface_size.1);
+        // Every field by name, so that a new one does not compile until it is hashed.
+        let PbrMaterial {
+            base_color,
+            metallic,
+            roughness,
+            emissive,
+            base_color_texture,
+            surface_size,
+            metallic_roughness_texture,
+            normal_texture,
+            normal_scale,
+            emissive_texture,
+            occlusion_texture,
+            occlusion_strength,
+            alpha_blend,
+            double_sided,
+        } = &instance.material;
+        self.f32s(base_color);
+        self.f32(*metallic);
+        self.f32(*roughness);
+        self.f32s(emissive);
+        self.surface(base_color_texture.as_ref());
+        self.0.write_u32(surface_size.0);
+        self.0.write_u32(surface_size.1);
         for image in [
-            &material.metallic_roughness_texture,
-            &material.normal_texture,
+            metallic_roughness_texture,
+            normal_texture,
+            emissive_texture,
+            occlusion_texture,
         ] {
             self.0.write_u8(u8::from(image.is_some()));
             if let Some(image) = image {
                 self.image(image);
             }
         }
-        self.0.write_u8(u8::from(material.alpha_blend));
-        self.0.write_u8(u8::from(material.double_sided));
+        self.f32(*normal_scale);
+        self.f32(*occlusion_strength);
+        self.0.write_u8(u8::from(*alpha_blend));
+        self.0.write_u8(u8::from(*double_sided));
     }
 
     fn scene(&mut self, scene: &Scene3d) {
@@ -894,6 +996,11 @@ impl ContentHasher {
         scene.clear_color.hash(&mut self.0);
         for coefficient in scene.environment.radiance.coefficients() {
             self.f32s(coefficient);
+        }
+        self.0
+            .write_u8(u8::from(scene.environment.reflection.is_some()));
+        if let Some(map) = &scene.environment.reflection {
+            self.0.write_u64(map.content_hash());
         }
         self.f32(scene.environment.intensity);
         self.0.write_usize(scene.lights.len());

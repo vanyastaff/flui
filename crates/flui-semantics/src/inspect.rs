@@ -11,9 +11,9 @@
 //! accessibility id, no anchor, no dirty flag.
 //!
 //! Not described yet, so a change to one alone moves no record: relations, the collection and
-//! its collection and index origins, table shape and cell position, the size of a set, the sort
-//! key and sort direction, the numeric range, the scroll direction, text content, the document
-//! selection and the hosted runs.
+//! its collection and index origins, table shape and cell position, the size of a set, the
+//! sort direction, the numeric range, the scroll direction, text content, the document
+//! selection, the hosted runs and the focus node.
 
 use std::num::{NonZeroU32, NonZeroUsize};
 
@@ -210,6 +210,8 @@ impl InspectTree for SemanticsTree {
             out.field("rect", &node.rect().translate_offset(origin));
             out.field("reveal_rect", &node.reveal_rect().translate_offset(origin));
             out.field("clips_children", &node.clips_children())
+                .default(&false);
+            out.field("popup_page", &node.is_popup_page())
                 .default(&false);
         }
     }

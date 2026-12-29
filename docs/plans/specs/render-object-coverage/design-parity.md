@@ -279,7 +279,7 @@ rounding, so moving it would change where its child is hit. W4, W5 and W11 add f
 - **`BlockSemantics`** *(proposed, `crates/flui-widgets/src/semantics/`)* builds a `Semantics`
   with `block_previous_siblings`. No render object: ADR-0226 made the barrier a property of the
   configuration, and `RenderSemanticsAnnotations` carries it. The sentence that defers
-  `BlockSemantics` in `packages/flui-material/src/drawer.rs` is corrected in the same change;
+  `BlockSemantics` in `crates/flui-material/src/drawer.rs` is corrected in the same change;
   ADR-0020's "Not carried" line lists what the modal route carries and stays. Removing the
   barrier republishes the earlier siblings; R9's restore test holds that they return under the
   ids and with the text they had. Whether a platform adapter announces a returning live region is
@@ -376,9 +376,8 @@ Option<&Paint>` the opacity and the filter quality. `Image` has a builder for ea
 - **Offsets and layout.** The offset index of [design.md](design.md): a `Virtualizer` driven
   through `walk_virtualizer_band` with the authored extent source. For an index the walk
   reaches that the index has not been told, the source asks the delegate, validates the
-  answer (finite, not negative; otherwise the layout fails with a contract violation, which
-  names no index:
-  [gaps](../../../gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error))
+  answer (finite, not negative; otherwise the layout fails with an error that
+  names the item and its answer)
   and stores it. The child is laid out tight on the main axis at the stored extent, read back
   with `extent_of`, never recovered from two offsets and never replaced by the child's own
   size. An item whose answer is zero takes no room, so the walk neither builds it nor counts

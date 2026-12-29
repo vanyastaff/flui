@@ -6,13 +6,14 @@
 //! step at a time. Each part of the exchange is a module of its own:
 //!
 //! - `own`: what takes a selection, what it is held with, and what ends it;
-//! - `read`: the text another client owns, asked for and read;
+//! - `read`: what another client owns, asked for and read;
 //! - `request`: what another client's request asks for, one target or many;
 //! - `answer`: another client's request, answered now or later;
 //! - `marks`: an answer decided later, written only once every event before
 //!   it is handled;
-//! - `transfer`: text longer than one request, and the windows that wait;
-//! - `hand_over`: the text left to the clipboard manager as the thread ends;
+//! - `representation`: the bytes one target is answered with;
+//! - `transfer`: what is longer than one request, and the windows that wait;
+//! - `hand_over`: the copy left to the clipboard manager as the thread ends;
 //! - `close`: what is still owed then;
 //! - `report`: what the thread says through `tracing`.
 //!
@@ -35,6 +36,7 @@ mod marks;
 mod own;
 mod read;
 mod report;
+mod representation;
 mod request;
 mod transfer;
 
@@ -57,10 +59,10 @@ use x11rb::protocol::xproto::{
 use x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, NONE};
 
 use self::answer::Ask;
-use self::atoms::{Atoms, intern};
+use self::atoms::{Atoms, Names, intern};
 use self::close::CLOSE_TIMEOUT;
 use self::hand_over::HandOver;
-use self::marks::Pending;
+use self::marks::{Pending, SENT_EVENT};
 use self::own::{Content, Encodings, Owned};
 use self::read::{DESTINATIONS, Reading};
 use self::report::{Diagnostic, contained, report};
@@ -91,6 +93,8 @@ struct Selection {
     owned: Option<Owned>,
     /// A write waiting for its timestamp; a newer write replaces it.
     pending: Option<Content>,
+    /// The names of the types the pending write carries beside its text.
+    names: Names,
     /// The answers owed to the clipboard writes waiting for their timestamp:
     /// the pending one's, and those of the writes it replaced, which the
     /// selection then holds the application's newer text for.
@@ -104,6 +108,11 @@ struct Selection {
     /// leaves, so they join no read that began before it.
     after_write: Vec<Reader>,
     reading: Option<Reading>,
+    /// The names of the formats the read under way asks for.
+    read_names: Names,
+    /// The reads' clock appends the server has not stamped yet: only the
+    /// last one's time is the read's under way.
+    read_clocks: usize,
     /// Which of [`Self::destinations`] the reads are converted into now.
     destination: usize,
 }
@@ -127,11 +136,14 @@ impl Selection {
             destinations: [first, second, third, fourth],
             owned: None,
             pending: None,
+            names: Names::default(),
             written: Vec::new(),
             clocks: 0,
             readers: Vec::new(),
             after_write: Vec::new(),
             reading: None,
+            read_names: Names::default(),
+            read_clocks: 0,
             destination: 0,
         })
     }
@@ -309,22 +321,25 @@ impl Selections {
     fn event(&mut self, event: Event) -> Result<(), ReplyOrIdError> {
         match event {
             Event::PropertyNotify(event) => {
-                if event.window == self.window {
-                    if self.atoms.marks.contains(&event.atom) {
-                        return self.mark_changed(&event);
-                    }
+                if event.window == self.window && self.atoms.marks.contains(&event.atom) {
+                    return self.mark_changed(&event);
+                }
+                // One another client sent carries no time of the server's.
+                if event.window == self.window && event.response_type & SENT_EVENT == 0 {
                     for name in [Name::Clipboard, Name::Primary] {
                         let (connection, window, atoms, selection) = self.split(name);
                         if event.atom == selection.clock {
                             return self.own(name, event.time);
                         }
                         if event.atom == selection.read_clock {
-                            return selection.stamped(connection, window, atoms, event.time);
+                            selection.stamped(connection, window, atoms, event.time)?;
+                            return selection.serve(connection, window);
                         }
                         if event.atom == selection.destination()
                             && event.state == Property::NEW_VALUE
                         {
-                            return selection.read_chunk(connection, window, atoms);
+                            selection.read_chunk(connection, window)?;
+                            return selection.serve(connection, window);
                         }
                     }
                 }
@@ -341,6 +356,7 @@ impl Selections {
                 {
                     let (connection, window, atoms, selection) = self.split(name);
                     selection.converted(connection, window, atoms, &event)?;
+                    selection.serve(connection, window)?;
                 }
             }
             Event::SelectionRequest(event) => self.request(&event)?,

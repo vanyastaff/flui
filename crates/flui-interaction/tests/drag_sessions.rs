@@ -791,6 +791,11 @@ fn refusals_at_start() {
 /// as well: it reaches the page's receivers, and leaves the window beside the popup.
 ///
 /// Red-check: have `locate` ask for no popup, and the first move escalates.
+/// ```diff
+/// src/drag/owner.rs
+/// -            Ok(true) => return here,
+/// +            Ok(true) => {}
+/// ```
 #[test]
 fn a_drag_over_a_popup_past_the_edge_has_not_left_its_window() {
     in_lane(|f| {
@@ -3175,6 +3180,18 @@ impl PlatformDragSource for HoardingDragSource {
 /// reading the first identity would take for another session) is refused at
 /// the window's edge and stays in it. Red-check: drop the press from the
 /// request, or offer the serialized representations unchecked.
+/// ```diff
+/// src/drag/owner.rs
+///  OsDragRequest::new(
+///  terms,
+/// -        press,
+/// +        press.filter(|_| false),
+/// ```
+/// ```diff
+/// src/drag/owner.rs
+/// -        if seen.insert(descriptor.format.essence().to_owned()) {
+/// +        if seen.insert(descriptor.format.essence().to_owned()) || true {
+/// ```
 fn an_os_session_names_its_press_and_offers_only_what_it_can() {
     in_lane(|f| {
         let press = IdMint::<PressId>::new().next().expect("fresh mint");
@@ -4385,6 +4402,11 @@ fn resting_os_drop_delivers_to_hovered_receiver_and_recheck_updates_feedback() {
 /// in the window for: it ends.
 ///
 /// Red-check: bring it back to its window, and its source never hears the end.
+/// ```diff
+/// src/drag/owner.rs
+/// -            let unheld = entry.released.then_some(slot);
+/// +            let unheld = entry.released.then_some(slot).filter(|_| false);
+/// ```
 #[test]
 fn a_refusal_of_a_released_session_ends_it() {
     in_lane(|f| {
@@ -4400,7 +4422,18 @@ fn a_refusal_of_a_released_session_ends_it() {
 /// A receiver that moves the drag from its own leave does not have the next one moved before it is
 /// entered, or entered twice.
 ///
-/// Red-check: let the newer move treat the receiver as entered, and its first call is a move.
+/// Red-check: go on with the move that the newer one overtook, and the receiver is entered twice.
+/// ```diff
+/// src/drag/tracker.rs
+///  for step in &hits_plan {
+///  let call = {
+///  let mut state = self.state.borrow_mut();
+/// -                if state.ended || state.moves != this_move {
+/// +                if state.ended {
+/// @@
+/// -                    .find(|entered| entered.is(&step.key, &step.receiver))
+/// +                    .find(|_| false)
+/// ```
 #[test]
 fn a_reentrant_move_from_a_leave_does_not_move_before_the_enter() {
     in_lane(|f| {
@@ -4427,8 +4460,16 @@ fn a_reentrant_move_from_a_leave_does_not_move_before_the_enter() {
 
 /// A receiver the drag left while a move was being delivered hears nothing more of that move.
 ///
-/// Red-check: deliver the rest of a move a callback overtook, and the receiver is moved after its
+/// Red-check: deliver the rest of a move a callback overtook, and the receiver is entered after its
 /// leave.
+/// ```diff
+/// src/drag/tracker.rs
+///  for step in &hits_plan {
+///  let call = {
+///  let mut state = self.state.borrow_mut();
+/// -                if state.ended || state.moves != this_move {
+/// +                if state.ended {
+/// ```
 #[test]
 fn a_receiver_that_left_reentrantly_is_not_moved() {
     for inner_first in [true, false] {
@@ -4450,7 +4491,7 @@ fn a_receiver_that_left_reentrantly_is_not_moved() {
             let log = logged(&f.log);
             let left = log.iter().position(|l| l == "A:left").expect("left");
             assert!(
-                !log[left..].iter().any(|l| l == "A:move"),
+                !log[left + 1..].iter().any(|l| l.starts_with("A:")),
                 "inner_first {inner_first}: {log:?}"
             );
         });
@@ -4461,6 +4502,29 @@ fn a_receiver_that_left_reentrantly_is_not_moved() {
 /// drag: the receiver has the item, and its source hears so.
 ///
 /// Red-check: cancel a session whatever its drop is doing, and its source hears `Cancelled`.
+/// ```diff
+/// src/drag/owner.rs
+/// -                entry.phase = DragPhase::Dropping;
+///  accepted
+/// @@
+///  DragPhase::Dropping | DragPhase::Concluded { .. }
+/// -            ) || entry.tracker.is_dropping()
+/// +            )
+/// @@
+/// -    if running.stage_system || running.tracker.is_dropping() {
+/// +    if running.stage_system {
+/// ```
+/// ```diff
+/// src/drag/owner.rs
+/// -                entry.phase = DragPhase::Dropping;
+///  accepted
+/// @@
+/// -                    && !entry.tracker.is_dropping()
+///  && matches!(
+/// @@
+/// -    if running.stage_system || running.tracker.is_dropping() {
+/// +    if running.stage_system {
+/// ```
 #[test]
 fn a_cancel_inside_the_drop_does_not_take_the_item_back() {
     for escape in [false, true] {
@@ -4490,6 +4554,15 @@ fn a_cancel_inside_the_drop_does_not_take_the_item_back() {
 /// Escape cancels a drag the host has not handed to the OS yet.
 ///
 /// Red-check: cancel only the drags that run in their window, and the OS is still asked to start it.
+/// ```diff
+/// src/drag/owner.rs
+///  && !entry.tracker.is_dropping()
+///  && matches!(
+///  entry.phase,
+///  DragPhase::Armed
+///  | DragPhase::InWindow { .. }
+/// -                            | DragPhase::EscalationPending
+/// ```
 #[test]
 fn escape_cancels_a_drag_waiting_for_the_os() {
     in_lane(|f| {
@@ -4522,6 +4595,12 @@ fn entered(f: &Fixture, over: PresentationId, offer: &DataTransferOffer, x: f64)
 /// leaves, the OS keeps its answer, and the move is made once the tree answers.
 ///
 /// Red-check: take no answer for an empty path, and the receiver is left and the OS refused.
+/// ```diff
+/// src/drag/owner.rs
+///  Some(path) => receivers_on_path(path, position).ok(),
+/// -            None => None,
+/// +            None => Some(Vec::new()),
+/// ```
 #[test]
 fn a_move_over_a_busy_tree_waits_for_an_answer() {
     in_lane(|f| {
@@ -4553,6 +4632,11 @@ fn a_move_over_a_busy_tree_waits_for_an_answer() {
 /// A resting drag is not rechecked against a tree that cannot answer.
 ///
 /// Red-check: take no answer for an empty path, and the receiver is left.
+/// ```diff
+/// src/drag/owner.rs
+/// -            let Some(Some(mut path)) = failure.invoke(|| hit(pos, pointer)) else {
+/// +            let Some(mut path) = failure.invoke(|| hit(pos, pointer).unwrap_or_default()) else {
+/// ```
 #[test]
 fn a_recheck_over_a_busy_tree_keeps_the_receivers() {
     in_lane(|f| {
@@ -4582,6 +4666,11 @@ fn two_windows(f: &Fixture) -> (PresentationId, DataTransferOffer) {
 /// What the receivers of a window the drag has left behind say is not the offer's answer.
 ///
 /// Red-check: let any hover answer the OS, and the background window withdraws the answer.
+/// ```diff
+/// src/drag/sessions.rs
+/// -        self.over == Some(presentation) && !self.record.requests.has_dropped()
+/// +        (self.over == Some(presentation) || true) && !self.record.requests.has_dropped()
+/// ```
 #[test]
 fn a_recheck_of_a_background_window_leaves_the_answer_standing() {
     in_lane(|f| {
@@ -4601,10 +4690,29 @@ fn a_recheck_of_a_background_window_leaves_the_answer_standing() {
 }
 
 /// Once an offer dropped, no hover of it answers the OS any more: not the window the OS last said
-/// the drag is over, when the drop came through another one.
+/// the drag is over, when the drop came through another one, and not when a hover receiver's own
+/// callback re-entrantly triggers the drop before `update_incoming` checks `OfferState::answers`.
 ///
 /// Red-check: ask only whose window the drag is over, in `OfferState::answers` or in
 /// `accepting_gone`, and the OS hears one more answer while the drop is awaited.
+/// ```diff
+/// src/drag/sessions.rs
+/// -        self.over == Some(presentation) && !self.record.requests.has_dropped()
+/// +        self.over == Some(presentation)
+/// ```
+/// ```diff
+/// src/drag/owner.rs
+///  offer.answering == Some(presentation)
+/// -                            && !offer.record.requests.has_dropped()
+///  });
+/// @@
+/// -                .filter(|incoming| !incoming.dropped && !state.has_dropped(incoming.offer.id()))
+/// +                .filter(|incoming| !incoming.dropped)
+/// @@
+///  if tracker.drop_begins() {
+///  if let Some(offer) = state.offer_mut(id) {
+/// -                        offer.answering = None;
+/// ```
 #[test]
 fn no_feedback_follows_a_drop() {
     for unmounted in [false, true] {
@@ -4635,10 +4743,18 @@ fn no_feedback_follows_a_drop() {
                     .expect("registered");
                 f.owner.withdraw_unregistered_answers();
             } else {
-                let _ = f
+                let rechecked = f
                     .owner
                     .recheck_resting_offers(second, &mut |_, _| Some(Vec::new()));
-                assert_eq!(count(&f.log, "B:left"), 1, "the recheck reached the hover");
+                assert!(
+                    !rechecked,
+                    "a resting recheck ignores an offer already dropped on another window"
+                );
+                assert_eq!(
+                    count(&f.log, "B:left"),
+                    0,
+                    "the dropped offer waits for conclude_resolved_drops rather than running hover callbacks"
+                );
             }
             assert_eq!(
                 f.source.feedback.borrow().len(),
@@ -4648,6 +4764,54 @@ fn no_feedback_follows_a_drop() {
             );
         });
     }
+
+    // Re-entrant drop inside a hover callback (`drag_left` during `update_incoming` on `second`):
+    // reaches `OfferState::answers` with `has_dropped() == true` and must send no OS feedback.
+    in_lane(|f| {
+        let mut a = f.unregistered("A", Some(COPY), None);
+        Rc::get_mut(&mut a).expect("sole").fetch_text = true;
+        f.register(&a, 0.0, 50.0);
+        let b = f.unregistered("B", Some(COPY), None);
+        f.register(&b, 50.0, 100.0);
+        let (second, offer) = two_windows(f);
+        let id = offer.id();
+        entered(f, second, &offer, 80.0);
+
+        let owner_cb = Rc::clone(&f.owner);
+        let pres_a = f.presentation;
+        *b.on_leave.borrow_mut() = Some(Box::new(move || {
+            owner_cb.deliver(
+                pres_a,
+                DragDropEvent::Dropped {
+                    id,
+                    action: COPY,
+                    position: None,
+                },
+                &mut |_, _| Some(Vec::new()),
+            );
+        }));
+
+        let before = f.source.feedback.borrow().len();
+        f.owner.deliver(
+            second,
+            DragDropEvent::Moved {
+                id,
+                allowed: COPY,
+                position: Point::new(120.0, 10.0),
+            },
+            &mut |_, _| Some(Vec::new()),
+        );
+        assert_eq!(count(&f.log, "B:left"), 1, "B:left ran and delivered drop");
+        assert!(
+            f.source.concluded.borrow().is_empty(),
+            "A's fetch is still in flight"
+        );
+        assert_eq!(
+            f.source.feedback.borrow().len(),
+            before,
+            "OfferState::answers must suppress update_drop_feedback once drop occurred mid-update"
+        );
+    });
 }
 
 // --- Session lifecycle, re-entrant tracking, and multi-window offers -----------------------------
@@ -6029,5 +6193,703 @@ fn multi_window_dropped_offer_exclusion_recheck_and_duplicate_dropped() {
             !changed,
             "recheck_resting_offers must return false when hit exited the offer"
         );
+    });
+}
+
+#[test]
+fn drag_cursor_handles_reentrant_show_hide_panic_and_superseded_token() {
+    use flui_foundation::panic::payload_text;
+    use flui_interaction::drag::DragAndDrop;
+    use flui_interaction::pointer::MouseTracker;
+    use flui_platform::{
+        Cursor, CursorIcon,
+        input::pointer::{DeviceId, PointerRole},
+    };
+
+    let mouse = |id: u64| {
+        PointerSource::new(
+            PointerId::try_from(id).expect("nonzero pointer"),
+            PointerKind::Mouse,
+        )
+        .with_device(DeviceId::try_from(id).expect("nonzero device"))
+        .with_role(PointerRole::Primary)
+    };
+
+    // Subcase A: Reentrant `show()` inside `MouseTracker`'s cursor callback keeps the newest
+    // cursor (`NoDrop`) and leaves the override live for subsequent moves.
+    in_lane(|f| {
+        let _copy_spot = f.spot("copy", 0.0, 50.0, Some(COPY));
+        let _decline_spot = f.spot("decline", 50.0, 100.0, None);
+        let tracker = MouseTracker::new();
+        let published: Rc<RefCell<Vec<Cursor>>> = Rc::new(RefCell::new(Vec::new()));
+        let session_slot: Rc<RefCell<Option<DragSession>>> = Rc::new(RefCell::new(None));
+
+        let published_cb = Rc::clone(&published);
+        let session_cb = Rc::clone(&session_slot);
+        let reentered = Cell::new(false);
+        tracker.set_cursor_change_callback(Rc::new(move |_src, cursor| {
+            published_cb.borrow_mut().push(cursor.clone());
+            if *cursor == Cursor::Icon(CursorIcon::Copy) && !reentered.replace(true) {
+                let active = session_cb.borrow();
+                if let Some(session) = active.as_ref() {
+                    let _ = session.pointer_moved(Offset::new(75.0, 10.0), None);
+                }
+            }
+        }));
+
+        let win = window(None);
+        let dnd = DragAndDrop::new(
+            f.handle.clone(),
+            f.presentation,
+            Rc::downgrade(&win),
+            &tracker,
+        );
+        let start = dnd
+            .drag(
+                vec![DragItem::new().with_value("item".to_owned())],
+                AllowedActions::within(COPY),
+            )
+            .pointer(mouse(1))
+            .hit_test(f.hit.clone());
+        let session = dnd.start(start).expect("start drag");
+        *session_slot.borrow_mut() = Some(session);
+
+        {
+            let active = session_slot.borrow();
+            let _ = active
+                .as_ref()
+                .expect("session")
+                .pointer_moved(Offset::new(25.0, 10.0), None);
+        }
+        assert_eq!(
+            published.borrow().last().cloned(),
+            Some(Cursor::Icon(CursorIcon::NoDrop)),
+            "outer show() must not drop the inner override and reset cursor to Default"
+        );
+        {
+            let active = session_slot.borrow();
+            let _ = active
+                .as_ref()
+                .expect("session")
+                .pointer_moved(Offset::new(25.0, 10.0), None);
+        }
+        assert_eq!(
+            published.borrow().last().cloned(),
+            Some(Cursor::Icon(CursorIcon::Copy)),
+            "DragCursor must remain live after reentrant show()"
+        );
+        drop(session_slot.borrow_mut().take());
+    });
+
+    // Subcase B: Reentrant `hide()` via OS escalation inside `cursor_change_callback`
+    // eagerly releases the override *during* `hide()` (before outer `show()` returns).
+    in_lane(|f| {
+        let _copy_spot = f.spot("copy", 0.0, 50.0, Some(COPY));
+        let tracker = MouseTracker::new();
+        let published: Rc<RefCell<Vec<Cursor>>> = Rc::new(RefCell::new(Vec::new()));
+        let session_slot: Rc<RefCell<Option<DragSession>>> = Rc::new(RefCell::new(None));
+        let cleared_inside_hide = Rc::new(Cell::new(false));
+
+        let published_cb = Rc::clone(&published);
+        let session_cb = Rc::clone(&session_slot);
+        let cleared_cb = Rc::clone(&cleared_inside_hide);
+        let escalated = Cell::new(false);
+        tracker.set_cursor_change_callback(Rc::new(move |_src, cursor| {
+            published_cb.borrow_mut().push(cursor.clone());
+            if *cursor == Cursor::Icon(CursorIcon::Copy) && !escalated.replace(true) {
+                let active = session_cb.borrow();
+                if let Some(session) = active.as_ref() {
+                    let _ = session.pointer_moved(Offset::new(150.0, 10.0), None);
+                    // Pin eager `shown.release()` inside `hide()` before outer `show()` returns.
+                    cleared_cb.set(
+                        published_cb.borrow().last() == Some(&Cursor::Icon(CursorIcon::Default)),
+                    );
+                }
+            }
+        }));
+
+        let win = window(Some(OsDragStart::OnLeavingWindow));
+        let dnd = DragAndDrop::new(
+            f.handle.clone(),
+            f.presentation,
+            Rc::downgrade(&win),
+            &tracker,
+        );
+        let start = dnd
+            .drag(
+                vec![
+                    DragItem::new()
+                        .with_value("item".to_owned())
+                        .with_text("item"),
+                ],
+                AllowedActions::new(COPY, COPY),
+            )
+            .reach(DragReach::System)
+            .pointer(mouse(1))
+            .hit_test(f.hit.clone());
+        let session = dnd.start(start).expect("start drag");
+        *session_slot.borrow_mut() = Some(session);
+
+        {
+            let active = session_slot.borrow();
+            let _ = active
+                .as_ref()
+                .expect("session")
+                .pointer_moved(Offset::new(25.0, 10.0), None);
+        }
+        assert!(
+            cleared_inside_hide.get(),
+            "hide() must eagerly release CursorOverride before outer show() returns"
+        );
+        let count_before_drop = published.borrow().len();
+        drop(session_slot.borrow_mut().take());
+        assert_eq!(
+            published.borrow().len(),
+            count_before_drop,
+            "override must already have been cleared before session drop"
+        );
+    });
+
+    // Subcase C: Panic in `shown.set(cursor)` keeps the active override alive until drop.
+    in_lane(|f| {
+        let _copy_spot = f.spot("copy", 0.0, 50.0, Some(COPY));
+        let _decline_spot = f.spot("decline", 50.0, 100.0, None);
+        let tracker = MouseTracker::new();
+        let panic_on_copy = Rc::new(Cell::new(true));
+        let panic_cb = Rc::clone(&panic_on_copy);
+        let published: Rc<RefCell<Vec<Cursor>>> = Rc::new(RefCell::new(Vec::new()));
+        let published_cb = Rc::clone(&published);
+        tracker.set_cursor_change_callback(Rc::new(move |_src, cursor| {
+            published_cb.borrow_mut().push(cursor.clone());
+            if *cursor == Cursor::Icon(CursorIcon::Copy) {
+                assert!(!panic_cb.replace(false), "cursor-callback-panic");
+            }
+        }));
+
+        let win = window(None);
+        let dnd = DragAndDrop::new(
+            f.handle.clone(),
+            f.presentation,
+            Rc::downgrade(&win),
+            &tracker,
+        );
+        let start = dnd
+            .drag(
+                vec![DragItem::new().with_value("item".to_owned())],
+                AllowedActions::within(COPY),
+            )
+            .pointer(mouse(1))
+            .hit_test(f.hit.clone());
+        let session = dnd.start(start).expect("start drag");
+        let _ = session.pointer_moved(Offset::new(75.0, 10.0), None);
+
+        let failed = catch_unwind(AssertUnwindSafe(|| {
+            let _ = session.pointer_moved(Offset::new(25.0, 10.0), None);
+        }));
+        assert_eq!(
+            payload_text(failed.expect_err("cursor panic must unwind").as_ref()),
+            Some("cursor-callback-panic")
+        );
+        drop(session);
+        assert_eq!(
+            published.borrow().last().cloned(),
+            Some(Cursor::Icon(CursorIcon::Default)),
+            "override must stay alive across cursor callback panic until session ends"
+        );
+    });
+
+    // Subcase D: Reentrant `hide()` (via `detach_presentation`) inside initial
+    // `override_cursor` during `dnd.start()` when `self.shown` is still `None`:
+    // epoch mismatch must release the stale `created` override instead of storing it.
+    in_lane(|f| {
+        let tracker = MouseTracker::new();
+        let published: Rc<RefCell<Vec<Cursor>>> = Rc::new(RefCell::new(Vec::new()));
+        let published_cb = Rc::clone(&published);
+        let owner_cb = Rc::clone(&f.owner);
+        let pres = f.presentation;
+        let detached = Cell::new(false);
+        tracker.set_cursor_change_callback(Rc::new(move |_src, cursor| {
+            published_cb.borrow_mut().push(cursor.clone());
+            if *cursor == Cursor::Icon(CursorIcon::Grabbing) && !detached.replace(true) {
+                owner_cb.detach_presentation(pres);
+            }
+        }));
+
+        let win = window(None);
+        let dnd = DragAndDrop::new(
+            f.handle.clone(),
+            f.presentation,
+            Rc::downgrade(&win),
+            &tracker,
+        );
+        let start = dnd
+            .drag(
+                vec![DragItem::new().with_value("item".to_owned())],
+                AllowedActions::within(COPY),
+            )
+            .pointer(mouse(1))
+            .hit_test(f.hit.clone());
+        let session = dnd.start(start).expect("start drag");
+        assert_eq!(
+            published.borrow().last().cloned(),
+            Some(Cursor::Icon(CursorIcon::Default)),
+            "stale override created before reentrant hide() must be released on return"
+        );
+        drop(session);
+    });
+
+    // Subcase E: Concurrent drag `S2` supersedes `S1`'s `CursorOverride` token and ends;
+    // `S1`'s next `show(Copy)` re-acquires an active override instead of silently no-oping.
+    in_lane(|f| {
+        let _copy_spot = f.spot("copy", 0.0, 50.0, Some(COPY));
+        let tracker = MouseTracker::new();
+        let published: Rc<RefCell<Vec<Cursor>>> = Rc::new(RefCell::new(Vec::new()));
+        let published_cb = Rc::clone(&published);
+        tracker.set_cursor_change_callback(Rc::new(move |_src, cursor| {
+            published_cb.borrow_mut().push(cursor.clone());
+        }));
+
+        let win = window(None);
+        let dnd = DragAndDrop::new(
+            f.handle.clone(),
+            f.presentation,
+            Rc::downgrade(&win),
+            &tracker,
+        );
+        let s1 = dnd
+            .start(
+                dnd.drag(
+                    vec![DragItem::new().with_value("s1".to_owned())],
+                    AllowedActions::within(COPY),
+                )
+                .pointer(mouse(1))
+                .hit_test(f.hit.clone()),
+            )
+            .expect("start s1");
+        let s2 = dnd
+            .start(
+                dnd.drag(
+                    vec![DragItem::new().with_value("s2".to_owned())],
+                    AllowedActions::within(COPY),
+                )
+                .pointer(mouse(2))
+                .hit_test(f.hit.clone()),
+            )
+            .expect("start s2");
+        drop(s2);
+        assert_eq!(
+            published.borrow().last().cloned(),
+            Some(Cursor::Icon(CursorIcon::Default))
+        );
+
+        let _ = s1.pointer_moved(Offset::new(25.0, 10.0), None);
+        assert_eq!(
+            published.borrow().last().cloned(),
+            Some(Cursor::Icon(CursorIcon::Copy)),
+            "S1 must re-acquire a fresh CursorOverride after S2 superseded and released its token"
+        );
+        drop(s1);
+    });
+}
+
+#[test]
+fn drag_owner_post_drop_quiescence_stop_coverage_and_hit_metadata_containment() {
+    use flui_foundation::panic::payload_text;
+
+    struct PanickingMeta {
+        message: &'static str,
+        drops: Rc<Cell<u32>>,
+    }
+
+    impl Drop for PanickingMeta {
+        fn drop(&mut self) {
+            self.drops.set(self.drops.get() + 1);
+            panic!("{}", self.message);
+        }
+    }
+
+    // Subcase A: Multi-window OS drag dropped on B (with pending fetch) makes sibling A
+    // report 0 resting offers, skip `recheck_resting_offers`, skip `deliver(Moved)`, and
+    // leave `incoming.os_allowed` unchanged (observed on `drag_left` during `Exited`).
+    in_lane(|f| {
+        struct LeaveActionSpot {
+            allowed_on_leave: Rc<Cell<Option<TransferActions>>>,
+            log: Log,
+            fetches: RefCell<Vec<DragFetch>>,
+        }
+        impl DropReceiver for LeaveActionSpot {
+            fn drag_entered(&self, drag: &DragView<'_>, _at: DragPoint) -> DropFeedback {
+                self.log.borrow_mut().push("LA:enter".to_owned());
+                if let Some(fetch) = drag.request(&TransferFormat::Text, TransferLimits::default())
+                {
+                    self.fetches.borrow_mut().push(fetch);
+                }
+                DropFeedback { accept: Some(COPY) }
+            }
+            fn drag_moved(&self, _drag: &DragView<'_>, _at: DragPoint) -> DropFeedback {
+                self.log.borrow_mut().push("LA:move".to_owned());
+                DropFeedback { accept: Some(COPY) }
+            }
+            fn drag_left(&self, drag: &DragView<'_>) {
+                self.allowed_on_leave.set(Some(drag.allowed()));
+                self.log.borrow_mut().push("LA:left".to_owned());
+            }
+            fn dropped(&self, _drag: &DragView<'_>, _at: DragPoint, _action: TransferActions) {}
+        }
+
+        let allowed_on_leave = Rc::new(Cell::new(None));
+        let spot_a = Rc::new(LeaveActionSpot {
+            allowed_on_leave: Rc::clone(&allowed_on_leave),
+            log: Rc::clone(&f.log),
+            fetches: RefCell::new(Vec::new()),
+        });
+        let target_a = f
+            .dispatch
+            .register_local_payload(Rc::new(DropReceiverSlot(spot_a)))
+            .expect("active lane");
+        f.probe.spots.borrow_mut().push((0.0, 50.0, target_a));
+
+        let spot_b = f.unregistered("B", Some(COPY), None);
+        f.register(&spot_b, 50.0, 100.0);
+
+        let (pres_b, offer) = two_windows(f);
+        let id = offer.id();
+        entered(f, pres_b, &offer, 75.0);
+        // Complete A's enter fetch, keep a pending request on B's drop.
+        let (_, _, enter_completer) = f.source.requests.borrow_mut().pop().expect("enter fetch");
+        enter_completer.complete(Ok(TransferPayload::Text("hello".into())));
+        // Register a fresh fetch on B entry so B's drop stays pending.
+        let mut spot_b2 = f.unregistered("B2", Some(COPY), None);
+        Rc::get_mut(&mut spot_b2).expect("sole").fetch_text = true;
+        f.register(&spot_b2, 50.0, 100.0);
+        f.deliver(
+            pres_b,
+            DragDropEvent::Moved {
+                id,
+                allowed: COPY,
+                position: Point::new(75.0, 10.0),
+            },
+        );
+        f.deliver(
+            pres_b,
+            DragDropEvent::Dropped {
+                id,
+                action: COPY,
+                position: Some(Point::new(75.0, 10.0)),
+            },
+        );
+        assert!(f.source.concluded.borrow().is_empty());
+
+        let log_before = f.log.borrow().len();
+        assert_eq!(f.owner.resting_offer_count(f.presentation), 0);
+        assert!(
+            !f.owner
+                .recheck_resting_offers(f.presentation, &mut |_, _| Some(Vec::new()))
+        );
+        f.deliver(
+            f.presentation,
+            DragDropEvent::Moved {
+                id,
+                allowed: MOVE,
+                position: Point::new(10.0, 10.0),
+            },
+        );
+        assert_eq!(
+            f.log.borrow().len(),
+            log_before,
+            "sibling presentation must run no hover callbacks after offer dropped on B"
+        );
+        // Exit A's hover and verify `drag.allowed_actions()` stayed `COPY` (not overwritten to `MOVE`).
+        f.deliver(f.presentation, DragDropEvent::Exited { id });
+        assert_eq!(
+            allowed_on_leave.get(),
+            Some(COPY),
+            "post-drop Moved on sibling must not overwrite incoming.os_allowed"
+        );
+    });
+
+    // Subcase B: Mid-`hit` drop on sibling `pres_b` inside `recheck_resting_offers`
+    // (pinning `still_resting`) and inside `deliver(Moved)` (pinning post-`hit` `has_dropped`).
+    for via_recheck in [true, false] {
+        in_lane(|f| {
+            let _spot_a = f.spot("A", 0.0, 50.0, Some(COPY));
+            let mut spot_b = f.unregistered("B", Some(COPY), None);
+            Rc::get_mut(&mut spot_b).expect("sole").fetch_text = true;
+            f.register(&spot_b, 50.0, 100.0);
+
+            let (pres_b, offer) = two_windows(f);
+            let id = offer.id();
+            entered(f, pres_b, &offer, 75.0);
+            let log_before = f.log.borrow().len();
+            let feedback_before = f.source.feedback.borrow().len();
+
+            let owner_cb = Rc::clone(&f.owner);
+            let mut hit_that_drops = |_: Offset<f64>, _: PointerKind| {
+                owner_cb.deliver(
+                    pres_b,
+                    DragDropEvent::Dropped {
+                        id,
+                        action: COPY,
+                        position: None,
+                    },
+                    &mut |_, _| Some(Vec::new()),
+                );
+                Some(Vec::new())
+            };
+
+            if via_recheck {
+                let changed = f
+                    .owner
+                    .recheck_resting_offers(f.presentation, &mut hit_that_drops);
+                assert!(
+                    !changed,
+                    "still_resting must abort recheck once hit dropped offer on sibling B"
+                );
+            } else {
+                f.owner.deliver(
+                    f.presentation,
+                    DragDropEvent::Moved {
+                        id,
+                        allowed: COPY,
+                        position: Point::new(15.0, 10.0),
+                    },
+                    &mut hit_that_drops,
+                );
+            }
+            assert_eq!(
+                count(&f.log, "A:left"),
+                0,
+                "via_recheck={via_recheck}: A must not run hover callbacks after mid-hit drop on B"
+            );
+            assert_eq!(
+                f.source.feedback.borrow().len(),
+                feedback_before,
+                "via_recheck={via_recheck}: no OS feedback after mid-hit drop"
+            );
+            assert!(f.log.borrow().len() > log_before, "B received drop");
+        });
+    }
+
+    // Subcase C: `retire_path` in `recheck_resting_offers` and `update_incoming`, plus
+    // `failure.retire(snapshot)` in `move_session`, contain two panicking `HitMetadata` drops.
+    for path_kind in [0_u8, 1, 2] {
+        in_lane(|f| {
+            let drops = Rc::new(Cell::new(0_u32));
+            let drops_check = Rc::clone(&drops);
+            let make_panicking_entries = |drops: &Rc<Cell<u32>>| {
+                vec![
+                    HitTestEntry::new(RenderId::new(1)).metadata(HitMetadata::new(PanickingMeta {
+                        message: "first-drag-meta",
+                        drops: Rc::clone(drops),
+                    })),
+                    HitTestEntry::new(RenderId::new(2)).metadata(HitMetadata::new(PanickingMeta {
+                        message: "second-drag-meta",
+                        drops: Rc::clone(drops),
+                    })),
+                ]
+            };
+
+            let outcome = match path_kind {
+                0 => {
+                    let offer = f.text_offer();
+                    f.deliver(
+                        f.presentation,
+                        DragDropEvent::Entered {
+                            offer,
+                            allowed: COPY,
+                            position: Some(Point::new(10.0, 10.0)),
+                        },
+                    );
+                    catch_unwind(AssertUnwindSafe(|| {
+                        let _ = f.owner.recheck_resting_offers(f.presentation, &mut |_, _| {
+                            Some(make_panicking_entries(&drops))
+                        });
+                    }))
+                }
+                1 => {
+                    let offer = f.text_offer();
+                    let id = offer.id();
+                    f.deliver(
+                        f.presentation,
+                        DragDropEvent::Entered {
+                            offer,
+                            allowed: COPY,
+                            position: Some(Point::new(10.0, 10.0)),
+                        },
+                    );
+                    catch_unwind(AssertUnwindSafe(|| {
+                        f.owner.deliver(
+                            f.presentation,
+                            DragDropEvent::Moved {
+                                id,
+                                allowed: COPY,
+                                position: Point::new(20.0, 10.0),
+                            },
+                            &mut |_, _| Some(make_panicking_entries(&drops)),
+                        );
+                    }))
+                }
+                _ => {
+                    struct MetaScene(Rc<Cell<u32>>);
+                    impl HitTestProbe for MetaScene {
+                        fn probe(
+                            &self,
+                            _position: Offset<f64>,
+                            _kind: PointerKind,
+                            result: &mut HitTestResult,
+                        ) -> Result<(), InteractionDispatchError> {
+                            result.add(HitTestEntry::new(RenderId::new(1)).metadata(
+                                HitMetadata::new(PanickingMeta {
+                                    message: "first-drag-meta",
+                                    drops: Rc::clone(&self.0),
+                                }),
+                            ));
+                            result.add(HitTestEntry::new(RenderId::new(2)).metadata(
+                                HitMetadata::new(PanickingMeta {
+                                    message: "second-drag-meta",
+                                    drops: Rc::clone(&self.0),
+                                }),
+                            ));
+                            Ok(())
+                        }
+                    }
+                    let meta_hit =
+                        HitTestHandle::new(f.dispatch.clone(), Rc::new(MetaScene(drops)));
+                    let session = f
+                        .handle
+                        .start(
+                            DragStart::new(
+                                f.presentation,
+                                vec![DragItem::new().with_value("x".to_owned())],
+                                AllowedActions::within(COPY),
+                            )
+                            .hit_test(meta_hit)
+                            .observer(Rc::new(Observer(Rc::clone(&f.log)))),
+                        )
+                        .expect("start");
+                    let res = catch_unwind(AssertUnwindSafe(|| {
+                        let _ = session.pointer_moved(Offset::new(10.0, 10.0), None);
+                    }));
+                    assert_eq!(
+                        count(&f.log, "observer:moved"),
+                        1,
+                        "move_session must contain snapshot drop panic and still notify observer.moved"
+                    );
+                    res
+                }
+            };
+            let err = outcome.expect_err("first metadata panic must propagate without aborting");
+            assert_eq!(payload_text(err.as_ref()), Some("first-drag-meta"));
+            assert_eq!(
+                drops_check.get(),
+                2,
+                "path_kind={path_kind}: both HitMetadata destructors must run under containment"
+            );
+        });
+    }
+
+    // Subcase D: `DragOwner::stop()` cancels unattached sessions and incoming offers, refuses
+    // reentrant starts during `stop()` without looping, and still detaches sibling presentations
+    // even when an earlier presentation's callback panics.
+    in_lane(|f| {
+        let pres_a = presentation(10);
+        let pres_b = presentation(20);
+        // Deliberately do NOT attach `pres_a` or `pres_b`.
+        let spot_a = f.spot("UA", 0.0, 50.0, Some(COPY));
+        let spot_b = f.spot("UB", 50.0, 100.0, Some(COPY));
+
+        let handle_cb = f.handle.clone();
+        let owner_cb = Rc::clone(&f.owner);
+        let hit_cb = f.hit.clone();
+        let reentrant_refused = Rc::new(Cell::new(false));
+        let reentrant_refused_cb = Rc::clone(&reentrant_refused);
+        let late_offer = f.text_offer();
+        *spot_a.on_leave.borrow_mut() = Some(Box::new(move || {
+            let err = handle_cb
+                .start(
+                    DragStart::new(
+                        pres_a,
+                        vec![DragItem::new().with_value("re".to_owned())],
+                        AllowedActions::within(COPY),
+                    )
+                    .hit_test(hit_cb.clone()),
+                )
+                .expect_err("stop() must refuse reentrant DragHandle::start");
+            assert_eq!(err, DragError::SessionClosed);
+            // Also verify `attach_presentation` and `admit_offer` ignore admissions once stopped.
+            owner_cb.attach_presentation(
+                pres_a,
+                WindowId::try_from_raw(10).expect("win 10"),
+                hit_cb.clone(),
+            );
+            owner_cb.deliver(
+                pres_a,
+                DragDropEvent::Entered {
+                    offer: late_offer.clone(),
+                    allowed: COPY,
+                    position: Some(Point::new(25.0, 10.0)),
+                },
+                &mut |pos, kind| {
+                    hit_cb
+                        .hit_test_at(pos, kind)
+                        .ok()
+                        .map(|s| s.path().to_vec())
+                },
+            );
+            reentrant_refused_cb.set(true);
+            panic!("stop-leave-panic");
+        }));
+
+        let session = f
+            .handle
+            .start(
+                DragStart::new(
+                    pres_a,
+                    vec![DragItem::new().with_value("x".to_owned())],
+                    AllowedActions::within(COPY),
+                )
+                .hit_test(f.hit.clone())
+                .observer(Rc::new(Observer(Rc::clone(&f.log)))),
+            )
+            .expect("start unattached drag");
+        let _ = session.pointer_moved(Offset::new(25.0, 10.0), None);
+
+        let offer = f.text_offer();
+        f.deliver(
+            pres_b,
+            DragDropEvent::Entered {
+                offer,
+                allowed: COPY,
+                position: Some(Point::new(75.0, 10.0)),
+            },
+        );
+
+        let outcome = catch_unwind(AssertUnwindSafe(|| f.owner.stop()));
+        let err = outcome.expect_err("first callback panic during stop() must propagate");
+        assert_eq!(payload_text(err.as_ref()), Some("stop-leave-panic"));
+        assert!(reentrant_refused.get());
+        assert_eq!(
+            count(&f.log, "UA:enter"),
+            1,
+            "stop() must refuse reentrant DragDropEvent::Entered admissions"
+        );
+        assert_eq!(f.owner.resting_offer_count(pres_a), 0);
+        assert_eq!(
+            count(&f.log, "UA:left"),
+            1,
+            "stop() must cancel live session on unattached presentation"
+        );
+        assert_eq!(
+            count(&f.log, "observer:ended Cancelled"),
+            1,
+            "stop() must notify observer with Cancelled"
+        );
+        assert_eq!(
+            count(&f.log, "UB:left"),
+            1,
+            "stop() must still exit incoming offer on unattached sibling presentation after panic"
+        );
+        let _ = spot_b;
+        drop(session);
     });
 }

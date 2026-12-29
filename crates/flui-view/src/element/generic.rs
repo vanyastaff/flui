@@ -104,6 +104,15 @@ pub(crate) struct CoreState {
     pub(super) site: flui_foundation::CreationSite,
 }
 
+/// The element user code runs for: what a function compiled once needs of an
+/// [`ElementCore`] (ADR-0405).
+#[derive(Clone, Copy)]
+pub(crate) struct Building<'a> {
+    pub(super) core: &'a CoreState,
+    /// The type of the element's view, which a panic is reported under.
+    pub(super) view_type: TypeId,
+}
+
 /// The build an element is owed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OwedBuild {
@@ -330,6 +339,14 @@ where
     /// (ADR-0405).
     pub(crate) fn state(&self) -> &CoreState {
         &self.state
+    }
+
+    /// The view-independent half with the type of the view.
+    pub(crate) fn building(&self) -> Building<'_> {
+        Building {
+            core: &self.state,
+            view_type: TypeId::of::<V>(),
+        }
     }
 
     /// Set this element's own `ElementId`. Called by

@@ -595,13 +595,12 @@ fn application_base_plist(
                 }]
             }
         },
-        "UISupportedInterfaceOrientations":["UIInterfaceOrientationPortrait","UIInterfaceOrientationLandscapeLeft","UIInterfaceOrientationLandscapeRight"],
+        "UISupportedInterfaceOrientations":crate::orientation::AppOrientation::iphone(bundle.orientation),
         // iPad multitasking (Split View, Slide Over, Stage Manager) requires
         // all four orientations unless the application sets
         // `UIRequiresFullScreen`; the key `~ipad` overrides the phone list on
-        // an iPad, so the phone list keeps `PortraitUpsideDown` out. Neither
-        // `flui.toml` nor the platform sources set `UIRequiresFullScreen`
-        // yet, so the iPad list is always the four.
+        // an iPad, so the phone list keeps `PortraitUpsideDown` out and
+        // `[app] orientation` narrows the phone list alone.
         "UISupportedInterfaceOrientations~ipad":["UIInterfaceOrientationPortrait","UIInterfaceOrientationPortraitUpsideDown","UIInterfaceOrientationLandscapeLeft","UIInterfaceOrientationLandscapeRight"]
     })
 }
@@ -889,6 +888,48 @@ mod tests {
             "ios_info_plist",
             crate::build::apple_opening::plist_xml_document(keys)
         );
+    }
+    /// The declared way up narrows the iPhone's list. The iPad's keeps the four
+    /// its multitasking requires.
+    #[test]
+    fn an_iphone_starts_the_way_up_the_application_names() {
+        use crate::orientation::AppOrientation;
+
+        for (orientation, list) in [
+            (
+                None,
+                &["Portrait", "LandscapeLeft", "LandscapeRight"] as &[_],
+            ),
+            (Some(AppOrientation::Portrait), &["Portrait"]),
+            (
+                Some(AppOrientation::Landscape),
+                &["LandscapeLeft", "LandscapeRight"],
+            ),
+        ] {
+            let mut bundle = crate::build::AppBundle::new("Notes", "com.example.notes".to_owned());
+            bundle.orientation = orientation;
+            let plist = application_info_plist(
+                &bundle,
+                &numbers_of(&bundle, "1.4.0"),
+                "15.0",
+                "IOS",
+                &Declarations::default(),
+            );
+            let named: Vec<String> = list
+                .iter()
+                .map(|way| format!("UIInterfaceOrientation{way}"))
+                .collect();
+            assert_eq!(
+                plist["UISupportedInterfaceOrientations"],
+                serde_json::json!(named)
+            );
+            assert_eq!(
+                plist["UISupportedInterfaceOrientations~ipad"]
+                    .as_array()
+                    .map(Vec::len),
+                Some(4)
+            );
+        }
     }
     #[test]
     fn publication_contract() {

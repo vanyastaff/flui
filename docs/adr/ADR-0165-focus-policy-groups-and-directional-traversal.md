@@ -5,7 +5,7 @@
 - **Supersedes:** [ADR-0026](ADR-0026-focus-traversal-seam.md) §2's scope-only
   resolver and §3's scope-only parent retry; its widget and scope-history contracts remain
 - **Supersedes:** [ADR-0160](ADR-0160-focus-reading-order.md)'s claim that the
-  scope's sorted list is the only traversal primitive; its reading-order algorithm remains
+  scope's sorted list is the only traversal primitive
 - **Related:** [ADR-0079](ADR-0079-keyboard-activation-and-focus-for-assistive-technology.md),
   [ADR-0127](ADR-0127-exceptional-path-retention.md)
 
@@ -21,7 +21,7 @@ presentation-owned focus tree and focused-control-first keyboard dispatch.
 
 `FocusTraversalGroup` installs a policy on a plain, non-focusable focus node. It
 introduces neither a scope nor focus history. Nested groups form contiguous blocks in
-their containing policy order and inherit text direction. Groups default to
+their containing policy order. Groups default to
 `ParentScope`; scopes retain their existing `ClosedLoop` default.
 `FocusScope::edge_behavior` exposes the scope's existing edge contract in a widget builder.
 
@@ -34,7 +34,8 @@ older cleanup token from clearing a newer policy or override; weak links do not 
 targets alive.
 
 Linear traversal snapshots group membership, policy ownership and ancestor boundaries
-before callbacks. Policies retain ADR-0160's permutation contract. Scope reading order
+before callbacks. Policies keep the permutation contract of
+[ADR-0575](ADR-0575-tab-visits-the-controls-in-the-order-the-screen-is-read.md) §6. Scope reading order
 still supplies scope candidates, and nested group policies order their contiguous blocks.
 `ParentScope` retries the actual containing group or scope with the same cursor. Each
 group's order is cached for that input: replacing its policy inside a callback affects a

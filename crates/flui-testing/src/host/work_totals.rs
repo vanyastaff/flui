@@ -43,6 +43,7 @@ impl WorkTotals {
                 .paragraphs_shaped
                 .saturating_sub(before.paragraphs_shaped),
             leaders_read: probes.leaders_read,
+            followers_read: probes.followers_read,
         };
         report.scene = SceneReport::between(&before.scene, &self.scene);
     }

@@ -138,21 +138,24 @@ impl FramePainter {
             ContentBounds::Empty | ContentBounds::Unbounded => self.viewport_bounds(),
         };
         self.note_composited_layer_bounds(plan.output_support);
-        self.draw_order.push(DrawItem::Filter(Box::new(FilterOp {
-            composite_clip,
-            input: input.seal_boxed(),
-            items,
-            passes,
-            pass_frames: plan.pass_frames,
-            input_support: plan.input_support,
-            source_support: plan.source,
-            content_bounds,
-            required_input_bounds: plan.required,
-            output_support: plan.output_support,
-            fb_origin: plan.input.origin,
-            fb_dim: plan.input.dim,
-            stage: None,
-        })));
+        self.recording()
+            .target
+            .push_apart(DrawItem::Filter(Box::new(FilterOp {
+                composite_clip,
+                input: input.seal_boxed(),
+                items,
+                passes,
+                pass_frames: plan.pass_frames,
+                input_support: plan.input_support,
+                source_support: plan.source,
+                content_bounds,
+                required_input_bounds: plan.required,
+                output_support: plan.output_support,
+                fb_origin: plan.input.origin,
+                fb_dim: plan.input.dim,
+                shown_as: None,
+                stage: None,
+            })));
     }
 
     /// The plan of `passes` over a layer of `input` and `items`, cut to `composite_clip`.

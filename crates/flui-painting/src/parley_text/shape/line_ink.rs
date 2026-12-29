@@ -46,14 +46,14 @@ impl ParagraphLayout {
                 on_line.push(band);
             }
             if !on_line.is_empty() {
-                self.runs_of_line(&shown, &skips, |run, glyphs| {
+                self.runs_of_line(&shown, &skips, |run, baseline, glyphs| {
                     let Some(spans) = SetFace::of(&mut face, run) else {
                         return;
                     };
                     let reach = f64::from(run.font_size()) * REACH;
                     for (glyph, across) in glyphs {
                         let pen = f64::from(glyph.x + across);
-                        let lower = f64::from(glyph.y - run.baseline());
+                        let lower = f64::from(glyph.y - baseline);
                         let near = on_line.partition_point(|(_, band)| band.right + reach < pen);
                         for &(index, band) in &on_line[near..] {
                             if pen < band.left - reach {
@@ -75,17 +75,22 @@ impl ParagraphLayout {
         }
     }
 
-    /// Hands `each` the runs `shown` shows, the ellipsis's among them, with their glyphs and how
+    /// Hands `each` the runs `shown` shows, the ellipsis's among them, with the baseline of the line
+    /// they were set on, which a run may stand off (ADR-0580), their glyphs and how
     /// far each is moved from where the run has it, but for those of a cluster `skips` says so of.
     fn runs_of_line<'l>(
         &'l self,
         shown: &ShownLine<'l>,
         skips: &impl Fn(char) -> bool,
-        mut each: impl FnMut(&KeptRun<'l>, &mut dyn Iterator<Item = (Glyph, f32)>),
+        mut each: impl FnMut(&KeptRun<'l>, f32, &mut dyn Iterator<Item = (Glyph, f32)>),
     ) {
         let starts_with = |byte: usize| self.shaping.text.get(byte..)?.chars().next();
         let place = |byte: usize, across: f32| {
-            (!starts_with(byte).is_some_and(skips)).then_some(Placed { across, fill: None })
+            (!starts_with(byte).is_some_and(skips)).then_some(Placed {
+                across,
+                fill: None,
+                hyphen: None,
+            })
         };
         let mut placed: SmallVec<[Option<Placed>; LABEL_GLYPHS]> = SmallVec::new();
         let across = shown.start - shown.line.origin().0;
@@ -97,17 +102,23 @@ impl ParagraphLayout {
             let glyphs = run.positioned_glyphs().zip(of_run);
             each(
                 &run,
-                &mut glyphs.filter_map(|(glyph, placed)| Some((glyph, placed.as_ref()?.across))),
+                shown.line.origin().1,
+                &mut glyphs.filter_map(|(glyph, placed)| {
+                    let placed = placed.as_ref()?;
+                    Some((placed.shown(glyph), placed.across))
+                }),
             );
         }
         let ellipsis = self.cutting.as_deref().map(|cutting| &cutting.ellipsis);
         if let (Some(ellipsis), Some(at)) = (ellipsis, ellipsis_at)
             && let Some(line) = ellipsis.lines().next()
         {
-            let across = at - line.origin().0;
+            let (start, baseline) = line.origin();
+            let across = at - start;
             for run in line.glyph_runs() {
                 each(
                     &run,
+                    baseline,
                     &mut run.positioned_glyphs().map(|glyph| (glyph, across)),
                 );
             }

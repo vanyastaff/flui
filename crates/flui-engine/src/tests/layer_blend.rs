@@ -135,7 +135,7 @@ mod gpu_tests {
     ///
     /// **Fails if:**
     /// - SrcOver fallback: src dominates instead of darkening with dst.
-    /// - Reintegrate path: no backdrop read → identical to a no-layer draw.
+    /// - A spliced layer: no backdrop read → identical to a no-layer draw.
     #[test]
     fn opaque_multiply_layer_matches_cpu_oracle() {
         let (device, queue) = acquire_test_device_and_queue();

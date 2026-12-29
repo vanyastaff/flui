@@ -143,6 +143,11 @@ fn send(mail: &CrossThreadMutex<Mail>) {
 /// too while they do not. The turn runs the task, with no frame.
 ///
 /// Red-check: ask for the frame alone at every wake.
+/// ```diff
+/// src/runtime_services.rs
+/// -        if !frames.frames_run() {
+/// +        if false {
+/// ```
 #[test]
 fn a_wake_asks_for_the_owners_turn_while_no_frame_runs() {
     let mut host = Hosted::new();
@@ -168,6 +173,14 @@ fn a_wake_asks_for_the_owners_turn_while_no_frame_runs() {
 /// may not come.
 ///
 /// Red-check: ask for a turn at a wake alone.
+/// ```diff
+/// src/ui_runtime/presentation_lifecycle.rs
+/// -        self.frame_wait.start_over();
+/// -        if let Some(owner_turn) = &self.owner_turn {
+/// -            owner_turn();
+/// -        }
+/// +        self.frame_wait.start_over();
+/// ```
 #[test]
 fn the_owners_turn_takes_over_what_waits_for_a_frame() {
     let mut host = Hosted::new();
@@ -184,8 +197,13 @@ fn the_owners_turn_takes_over_what_waits_for_a_frame() {
 /// then runs nothing, and the window may be seen again before the owner's
 /// turn. The frames coming back ask for another one.
 ///
-/// Red-check: leave the woken task to the turn that was asked for, which a
-/// host does not give a runtime that runs frames.
+/// Red-check: leave the woken task to the turn that was asked for, which a host does not give a
+/// runtime that runs frames.
+/// ```diff
+/// /crates/flui-scheduler/src/scheduler.rs
+/// -                !frames_were_enabled && should_render,
+/// +                false,
+/// ```
 #[test]
 fn a_frame_takes_over_what_waits_for_the_owners_turn() {
     let mut host = Hosted::new();
@@ -205,6 +223,11 @@ fn a_frame_takes_over_what_waits_for_the_owners_turn() {
 /// last one still (ADR-0304).
 ///
 /// Red-check: ask for the frame beside the scheduler, which asks for it too.
+/// ```diff
+/// src/ui_runtime/presentation_lifecycle.rs
+/// -                    if presentation.has_frame_work() {
+/// +                    if true {
+/// ```
 #[test]
 fn a_runtime_at_rest_asks_for_one_frame_as_it_is_seen_again() {
     let mut host = Hosted::new();
@@ -219,8 +242,23 @@ fn a_runtime_at_rest_asks_for_one_frame_as_it_is_seen_again() {
 /// without one asks for none, or each would bring the next, and the first frame
 /// given again asks for the one that ends the wait.
 ///
-/// Red-check: ask again for whoever waits while the frames are withheld; or ask
-/// for nothing as one is given.
+/// Red-check: ask again for whoever waits while the frames are withheld.
+/// ```diff
+/// /crates/flui-scheduler/src/scheduler.rs
+/// -        if self.inner.wake.frames_run()
+/// -            && self
+/// +        if self.inner.wake.frames_enabled.load(Ordering::SeqCst)
+/// +            && self
+/// ```
+/// Red-check: ask for nothing as a frame is given.
+/// ```diff
+/// /crates/flui-scheduler/src/scheduler.rs
+/// -            .swap(false, Ordering::SeqCst)
+/// -        {
+/// -            self.request_frame_anew();
+/// +            .swap(false, Ordering::SeqCst)
+/// +        {
+/// ```
 #[test]
 fn a_wait_for_a_frame_asks_for_no_turns_while_none_comes() {
     let mut host = Hosted::new();

@@ -6,5 +6,5 @@
   node beside one flag, a focus host's two focus flags share a word, and every element's core
   holds its depth in 32 bits. The counts are the baselines
   ([`raw_button_over_text`](/crates/flui-widgets/perf/baseline/raw_button_over_text.toml), the
-  scenarios in `/packages/flui-material/perf/baseline/` and
-  `/packages/flui-cupertino/perf/baseline/`).
+  scenarios in `/crates/flui-material/perf/baseline/` and
+  `/crates/flui-cupertino/perf/baseline/`).

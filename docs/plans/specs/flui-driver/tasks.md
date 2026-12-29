@@ -112,7 +112,7 @@ graph LR
     default and `--caps control,input,inspect,pixels,record,perf,audit,explore,layout,vision`,
     each tool named for its method (ADR-0403 §7), `isError` errors, snapshot deltas after acts
     and image content for screenshots;
-  - the output directory of recordings, `--allow` and `--keep-text` on `flui mcp`.
+  - the output directory of recordings, `--keep-text` of them, and `--allow os,attach` on `flui mcp`.
 - **Done when:**
   - the record "Open design" below asks for is accepted, and this card states what it decided;
   - coverage tests show every method has a typed subcommand and is reachable as an MCP tool under

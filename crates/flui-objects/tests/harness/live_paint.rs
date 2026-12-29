@@ -236,6 +236,11 @@ pub(super) fn harness_decorated_box_live_fill_and_border_repaint_without_layout(
 ///
 /// Red-check: compare two live values by anything but their source and field, and the box stays
 /// with the first one.
+/// ```diff
+/// /crates/flui-painting/src/paint_value.rs
+/// -        Rc::ptr_eq(&self.source, &other.source) && std::ptr::fn_addr_eq(self.read, other.read)
+/// +        std::ptr::fn_addr_eq(self.read, other.read)
+/// ```
 pub(super) fn harness_decorated_box_swapped_live_value_follows_the_new_source() {
     let first = one_value(bordered(Color::WHITE, Color::BLACK));
     let blue = Color::rgb(0, 0, 255);

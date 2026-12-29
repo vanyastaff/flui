@@ -12,7 +12,7 @@ use crate::{
     record::{
         backdrop_plan::{Attachment, Geometry, Plan},
         blur_plan::{MAX_PASSES, Texels},
-        command_ir::BackdropOp,
+        command_ir::{BackdropOp, ExternalSource},
     },
     replay::{GpuReplay, ReplayContext, filter_chain as chain},
 };
@@ -59,18 +59,34 @@ impl GpuReplay {
         let (makes, shows) = ctx.replay_resources.frame_graph().backdrop(stage);
         if !makes.is_empty() {
             let mut runs = ctx.replay_resources.frame_graph_mut().lend_backdrops();
-            for run in &mut runs[makes.start as usize..makes.end as usize] {
-                run.holds = self.filter_backdrop(run, ctx, backing)?;
-            }
-            (ctx.replay_resources.frame_graph_mut()).return_backdrops(runs);
+            let filtered: Result<()> = runs[makes.start as usize..makes.end as usize]
+                .iter_mut()
+                .try_for_each(|run| {
+                    run.holds = self.filter_backdrop(run, ctx, backing)?;
+                    Ok(())
+                });
+            let graph = ctx.replay_resources.frame_graph_mut();
+            graph.return_backdrops(runs);
+            filtered?;
         }
         let Some(shown) = shows else {
             return Ok(());
         };
         let graph = ctx.replay_resources.frame_graph();
-        let Some((filtered, held)) = graph.filtered_backdrop(shown.run) else {
+        let Some((filtered, held)) = graph.shown(&ExternalSource::Backdrop(shown)) else {
             return Ok(());
         };
+        let filtered = graph.target(filtered);
+        if let (Some(lens), Some(reads)) = (&op.lens, shown.reads) {
+            return self.composite_pane(
+                (&filtered.view, held),
+                lens,
+                (shown.output, reads),
+                (&op.clip, op.scissor),
+                &mut ctx.for_attachment((backing.width(), backing.height())),
+                target,
+            );
+        }
         // A blur that ends the chain leaves its last doubling to this read.
         let foreground_sampling = if held.is_reduced() {
             wgpu::FilterMode::Linear

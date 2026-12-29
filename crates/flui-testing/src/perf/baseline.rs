@@ -24,7 +24,8 @@
 //! `perf.yml`'s `perf-counts` job checks them. A run with
 //! `FLUI_PERF_INSTRUCTIONS=callgrind` owns the `instructions` line of each
 //! window, built in release, and `perf.yml`'s `perf-gates` job checks it and
-//! blesses it. Both jobs run on request only. Each run compares only its own
+//! blesses it. Both jobs run over `main` every night and on request
+//! (ADR-0572). Each run compares only its own
 //! lines and writes the other run's back as the file has them, so neither
 //! undoes the other and no line
 //! is compared across the two builds.
@@ -34,7 +35,10 @@
 //! run would write it. `perf.yml`'s `perf-counts` job compares that directory
 //! with the baselines afterwards, so a scenario that held nothing (it stopped running,
 //! or no longer reaches the hold) fails there, and a cost that fell, which
-//! passes, shows in the job's log.
+//! passes, shows in the job's log. A check also writes `<scenario>.check`
+//! there, the differences it fails on and empty when it passes, which is how
+//! the scheduled run finds the commit that moved a count
+//! (`tools/perf-culprit.sh`).
 //!
 //! The comparison depends on the kind of counter:
 //!
@@ -363,8 +367,13 @@ impl Baselines {
                             .to_owned()
                     }
                 };
+                let failing: Vec<&Finding> =
+                    findings.iter().filter(|finding| finding.fails()).collect();
+                if let Some(records) = records {
+                    record_check(records, scenario, &failing);
+                }
                 assert!(
-                    findings.iter().all(|finding| !finding.fails()),
+                    failing.is_empty(),
                     "{scenario} differs from {}:\n{report}a change that was meant is blessed by {bless}",
                     path.display(),
                 );
@@ -544,6 +553,21 @@ fn record(records: &Path, scenario: &str, text: &str) {
     std::fs::create_dir_all(records)
         .unwrap_or_else(|error| panic!("creating {}: {error}", records.display()));
     let path = records.join(format!("{scenario}.toml"));
+    std::fs::write(&path, text)
+        .unwrap_or_else(|error| panic!("writing {}: {error}", path.display()));
+}
+
+/// Writes what a check of `scenario` found as `<records>/<scenario>.check`:
+/// the differences it fails on, none when it passes, one `counter: what moved` line each in
+/// counter order, so a reader of the directory knows which scenarios missed
+/// without the test's output: `tools/perf-culprit.sh` reads these to name the
+/// commit that moved a count.
+fn record_check(records: &Path, scenario: &str, failing: &[&Finding]) {
+    let mut text = String::new();
+    for finding in failing {
+        writeln!(text, "{finding}").expect("BUG: writing to a String");
+    }
+    let path = records.join(format!("{scenario}.check"));
     std::fs::write(&path, text)
         .unwrap_or_else(|error| panic!("writing {}: {error}", path.display()));
 }
@@ -1286,6 +1310,68 @@ mod tests {
                 std::fs::remove_dir_all(&records).expect("remove the records directory");
             }
         }
+        std::fs::remove_dir_all(&dir).expect("remove the scratch directory");
+    }
+
+    /// A check leaves what it found in the records directory: nothing when
+    /// it passes, and the differences it fails on when it fails.
+    ///
+    /// Fails if a check that passes writes no `.check` file (a reader then
+    /// cannot tell it from a run that never compared), if a failing check
+    /// writes none, or if the file names a difference that passes (a cost
+    /// that fell).
+    #[test]
+    fn a_check_records_the_differences_it_fails_on() {
+        let dir = scratch("check-baseline");
+        let files = baselines(&dir);
+        let file = counts(&[
+            ("allocated_bytes", 900),
+            ("allocations", 12),
+            ("nodes_laid_out", 40),
+        ]);
+        std::fs::write(dir.join("scroll.toml"), render("scroll", &file)).expect("plant a file");
+        let records = scratch("check-records");
+        let check = records.join("scroll.check");
+
+        let cheaper = counts(&[
+            ("allocated_bytes", 800),
+            ("allocations", 12),
+            ("nodes_laid_out", 40),
+        ]);
+        drop(files.hold_in(
+            Some(Mode::Check),
+            Kind::Counts,
+            Some(&records),
+            "scroll",
+            &cheaper,
+        ));
+        assert_eq!(
+            std::fs::read_to_string(&check).expect("a passing check is recorded"),
+            "",
+        );
+
+        let moved = counts(&[
+            ("allocated_bytes", 800),
+            ("allocations", 13),
+            ("nodes_laid_out", 39),
+        ]);
+        let failing = files;
+        let into = records.clone();
+        assert!(panics(move || {
+            drop(failing.hold_in(
+                Some(Mode::Check),
+                Kind::Counts,
+                Some(&into),
+                "scroll",
+                &moved,
+            ));
+        }));
+        assert_eq!(
+            std::fs::read_to_string(&check).expect("a failing check is recorded"),
+            "allocations: rose 12 -> 13\n\
+             nodes_laid_out: fell 40 -> 39 (work went missing, or bless it)\n",
+        );
+        std::fs::remove_dir_all(&records).expect("remove the records directory");
         std::fs::remove_dir_all(&dir).expect("remove the scratch directory");
     }
 }

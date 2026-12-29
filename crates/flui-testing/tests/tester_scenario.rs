@@ -2,7 +2,7 @@
 //! leaves a key a gesture holds as it was, and the end of a test runs or skips its checks as
 //! §7 says, losing no failure.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
@@ -12,7 +12,7 @@ use flui_foundation::geometry::Size;
 use flui_foundation::panic::payload_text;
 use flui_interaction::focus::KeyEventResult;
 use flui_platform::input::keyboard::{Key, KeyEvent, KeyPress, KeyState, Modifiers};
-use flui_protocol::client::Connection as _;
+use flui_protocol::client::{Connection as _, EndChecks};
 use flui_protocol::input::ActionSequence;
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_testing::drop_ledger::DropSentinel;
@@ -1451,6 +1451,7 @@ fn counting_button(
     Semantics::new()
         .role(SemanticsRole::Button)
         .label(label)
+        .on_focus(|_ctx| {})
         .on_click(move |_ctx| clicks.set(clicks.get() + 1))
         .child(SizedBox::new(width, height))
 }
@@ -1476,6 +1477,7 @@ fn a_semantics_action_reaches_the_handler_an_element_published() {
         Semantics::new()
             .role(SemanticsRole::TextInput)
             .label("Name")
+            .on_focus(|_ctx| {})
             .on_set_value(move |_ctx, value: &str| sink.borrow_mut().push(value.to_owned()))
             .child(SizedBox::new(80.0, 48.0)),
     )));
@@ -1582,6 +1584,10 @@ fn an_element_that_did_nothing_fails_the_step() {
         assert!(matches!(declined, TestError::Declined { .. }), "{declined}");
         assert_eq!(declined.diagnosis().verb, verb);
     }
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
+    );
     t.finish();
 }
 
@@ -1613,6 +1619,10 @@ fn an_error_says_in_words_what_it_was_about() {
         assert!(said.starts_with(start), "{said}");
         assert!(!said.contains("Locator {"), "{said}");
     }
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
+    );
     t.finish();
 }
 
@@ -1648,7 +1658,7 @@ fn an_audit_passes_only_a_frame_every_named_rule_ran_on_and_found_nothing_in() {
 
     let held = t
         .settle()
-        .try_audit(&[AuditRule::Unnamed, AuditRule::FocusOrder])
+        .try_audit(&[AuditRule::Unnamed, AuditRule::NoAlternative])
         .expect_err("a rule that does not run fails the settled frame's audit too");
     assert!(
         matches!(held, TestError::AuditFailed { .. }),
@@ -1676,7 +1686,7 @@ fn an_audit_passes_only_a_frame_every_named_rule_ran_on_and_found_nothing_in() {
     drop(every);
 
     let unverified = t
-        .try_audit(&[AuditRule::Unnamed, AuditRule::FocusOrder])
+        .try_audit(&[AuditRule::Unnamed, AuditRule::NoAlternative])
         .expect_err("a rule that does not run is never a pass");
     let TestError::AuditFailed { report, .. } = &unverified else {
         panic!("an audit that cannot verify fails as an audit: {unverified}");
@@ -1688,11 +1698,13 @@ fn an_audit_passes_only_a_frame_every_named_rule_ran_on_and_found_nothing_in() {
             .iter()
             .map(|skipped| skipped.rule)
             .collect::<Vec<AuditRule>>(),
-        [AuditRule::FocusOrder],
+        [AuditRule::NoAlternative],
         "{report:?}"
     );
     assert!(
-        unverified.to_string().contains("`focus_order` did not run"),
+        unverified
+            .to_string()
+            .contains("`no_alternative` did not run"),
         "the failure names the rule that did not run: {unverified}"
     );
     assert_eq!(
@@ -1785,7 +1797,7 @@ fn an_audit_failure_counts_the_findings_its_report_does_not_list() {
     let clicks = Rc::new(Cell::new(0_u32));
     let mut t = Tester::mount(small_targets(AuditReport::MAX_FINDINGS + 1, &clicks));
     let failed = t
-        .try_audit(&[AuditRule::TargetSize, AuditRule::FocusOrder])
+        .try_audit(&[AuditRule::TargetSize, AuditRule::NoAlternative])
         .expect_err("every target is under the minimum");
     let TestError::AuditFailed { report, .. } = &failed else {
         panic!("a finding fails the audit: {failed}");
@@ -1796,7 +1808,8 @@ fn an_audit_failure_counts_the_findings_its_report_does_not_list() {
         "one finding past the most a report lists"
     );
     let message = failed.to_string();
-    let headline = "256 element(s) break a rule and 1 more not listed\n`focus_order` did not run";
+    let headline =
+        "256 element(s) break a rule and 1 more not listed\n`no_alternative` did not run";
     let Some(starts) = message.find(headline) else {
         panic!(
             "the failure counts what it lists, what it does not and the rule not run: {message}"
@@ -1867,4 +1880,91 @@ fn several_that_match_exist_only_for_a_find_of_all() {
     let one = t.try_expect(&find::text("Row"), matcher::exists());
     assert!(matches!(one, Err(TestError::Unsatisfied { .. })), "{one:?}");
     t.finish();
+}
+
+/// A leaf that takes its name from a cell each time it is described, and marks nothing when the
+/// cell changes: the defect a cell shared between a view and its render object leaves.
+struct NamedByCell(Rc<Cell<&'static str>>);
+
+impl flui_foundation::inspect::Inspect for NamedByCell {
+    fn kind(&self) -> &'static str {
+        "NamedByCell"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl flui_rendering::traits::RenderBox for NamedByCell {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut flui_rendering::BoxLayoutContext<'_, Self::Arity, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<Size> {
+        Ok(ctx.constraints().constrain(Size::new(40.0, 40.0)))
+    }
+
+    fn describe_semantics_configuration(
+        &self,
+        config: &mut flui_semantics::SemanticsConfiguration,
+    ) {
+        config.set_semantics_boundary(true);
+        config.set_label(self.0.get());
+    }
+}
+
+#[derive(Clone)]
+struct CellName(Rc<Cell<&'static str>>);
+
+impl flui_view::RenderView for CellName {
+    type Protocol = flui_rendering::protocol::BoxProtocol;
+    type RenderObject = NamedByCell;
+
+    fn create_render_object(&self, _ctx: &flui_view::RenderObjectContext<'_>) -> NamedByCell {
+        NamedByCell(Rc::clone(&self.0))
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+        _render_object: &mut NamedByCell,
+    ) -> flui_rendering::RenderUpdateImpact {
+        flui_rendering::RenderUpdateImpact::NONE
+    }
+}
+
+impl flui_view::View for CellName {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::render_variable(self)
+    }
+}
+
+/// What a screen reader was told is held to the render tree at a test's end (ADR-0400 §7): a name
+/// that changed and marked nothing runs no pass, so no frame and no lookup of the test shows it. An
+/// end that asks for no check reads nothing.
+///
+/// Fails if the end stops reading what the window published, or reads it unasked.
+#[test]
+fn a_name_nobody_published_fails_the_end() {
+    let renamed = || {
+        let name = Rc::new(Cell::new("before"));
+        let mut t = Tester::mount(CellName(Rc::clone(&name)));
+        t.expect(&find::text("before"), matcher::exists());
+        name.set("after");
+        t
+    };
+    let report = renamed()
+        .try_finish()
+        .expect_err("the window still says the old name");
+    assert_eq!(report_checks(&report), ["semantics"], "{report}");
+    let said = report.to_string();
+    assert!(
+        said.contains("before") && said.contains("after"),
+        "both names are told: {said}"
+    );
+
+    let mut unread = renamed();
+    let connection = unread.connection_mut();
+    assert_eq!(connection.finish(&EndChecks::none()), []);
 }

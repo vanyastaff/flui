@@ -25,7 +25,7 @@ use super::id::{ContentVersion, Lineage, SceneNodeId, SceneVersionId};
 use super::pending::{Contents, PendingLog};
 use super::popups::{Changes, Popups};
 use super::table::{Table, TableCost};
-use super::version::{NodeRecord, SceneVersion, VersionInner};
+use super::version::{Address, EntryAddress, NodeRecord, SceneVersion, VersionInner};
 use crate::damage::{DamageRegion, FullReason, NonFiniteError, ResyncReason};
 use crate::layer::Effect;
 
@@ -195,10 +195,17 @@ pub struct SceneOwner {
     surface: Option<SurfaceKey>,
     /// The last applied patch's damage against the version before it.
     patch_damage: DamageRegion,
+    /// The version the last patch was applied to; `None` before the first, and after one
+    /// that was refused.
+    patched: Option<SceneVersionId>,
     /// The operation whose footprint the next apply drops: a planted defect
     /// for the property test.
     #[cfg(feature = "testing")]
     planted: Option<usize>,
+    /// Whether the next apply loses what it publishes over nodes its version holds: a planted
+    /// defect ([`SceneOwner::plant_stale_nodes`]).
+    #[cfg(feature = "testing")]
+    stale: bool,
     /// Whether damage reads each version's own chains: an effect update by
     /// each version's own scope and chain, never by the inside and chain the
     /// versions share, and a republished content entry by entry, never
@@ -280,8 +287,11 @@ impl SceneOwner {
             scratch: Scratch::default(),
             surface: None,
             patch_damage: DamageRegion::Full(FullReason::FirstFrame),
+            patched: None,
             #[cfg(feature = "testing")]
             planted: None,
+            #[cfg(feature = "testing")]
+            stale: false,
             #[cfg(feature = "testing")]
             unshared: false,
             full: FullReason::FirstFrame,
@@ -340,6 +350,17 @@ impl SceneOwner {
     #[must_use]
     pub fn current(&self) -> &SceneVersion {
         &self.current
+    }
+
+    /// The followers the last applied patch moved, for a reader that holds where they stood in
+    /// the version before it.
+    #[must_use]
+    pub fn moved_followers(&self) -> MovedFollowers<'_> {
+        MovedFollowers {
+            since: self.patched,
+            lineage: self.lineage,
+            moved: (self.patched).map_or(&[], |_| self.scratch.damage.moved_followers()),
+        }
     }
 
     /// Opens a patch: clears the operation buffer, spends the ids minted for
@@ -521,9 +542,14 @@ impl SceneOwner {
         }
         // The lineage tells the old ids apart, so the slots start empty.
         self.slots = Slots::default();
+        #[cfg(feature = "testing")]
+        {
+            self.stale = false;
+        }
         // The renewed version keeps the background: it is the window's, not
         // the lineage's, and a frame that publishes the renewal clears to it.
         let background = self.current.background();
+        self.patched = None;
         let replaced = std::mem::replace(
             &mut self.current,
             Self::root_version(self.lineage, &self.mint, &mut self.slots, background),
@@ -653,6 +679,30 @@ impl SceneOwner {
         self.planted = Some(op);
     }
 
+    /// Makes the next apply leave each node its version holds with the content it had, though the
+    /// patch publishes another: the stale scene node a comparison with a scene painted whole must
+    /// name (ADR-0406 §3). The patch's other operations stand, so it is planted under a repaint
+    /// that adds and removes no boundary.
+    #[cfg(feature = "testing")]
+    pub fn plant_stale_nodes(&mut self) {
+        self.stale = true;
+    }
+
+    /// Takes the publishes [`plant_stale_nodes`](Self::plant_stale_nodes) asked for out of `ops`.
+    #[cfg(feature = "testing")]
+    fn lose_publishes(&mut self, ops: &mut Vec<SceneOp>) {
+        if !std::mem::take(&mut self.stale) {
+            return;
+        }
+        let held = &self.slots.state;
+        let lost = ops.extract_if(.., |op| {
+            matches!(op, SceneOp::Publish { node, .. }
+                if held.get(node.key().slot() as usize) == Some(&SlotState::Live))
+        });
+        self.discarded
+            .extend(lost.filter_map(SceneOp::into_content));
+    }
+
     /// Makes every later apply read each version's own chains: an effect
     /// update damaged by each version's own scope and chain, as if the
     /// versions shared neither the effect's inside nor the chain above it,
@@ -687,7 +737,11 @@ impl SceneOwner {
         let share = !self.unshared;
         #[cfg(not(feature = "testing"))]
         let share = true;
+        // A patch refused, or unwound, halfway leaves the scratch of neither version.
+        self.patched = None;
         let mut ops = std::mem::take(&mut self.ops);
+        #[cfg(feature = "testing")]
+        self.lose_publishes(&mut ops);
         let built = Patch::build(
             &self.current,
             &self.slots,
@@ -786,6 +840,7 @@ impl SceneOwner {
         next.return_spares(&mut self.scratch.spares);
         let next = self.scratch.spares.version(next);
         let replaced = std::mem::replace(&mut self.current, next);
+        self.patched = Some(replaced.id());
         // The contents this patch replaced live on in the log until a
         // completion releases them. The version before waits among the
         // retiring ones until no other holder reads it, so its nodes can be
@@ -806,6 +861,56 @@ impl SceneOwner {
         released.versions.extend(evicted);
         Ok(Applied { id, released })
     }
+}
+
+/// The followers of an owner's current version that stand elsewhere than in the version its last
+/// patch was applied to, or are shown in one of the two alone ([`SceneOwner::moved_followers`]).
+///
+/// It speaks of the version [`Self::since`] names and of no other, so a reader compares that with
+/// the one it read before it takes a follower not named for one that stands still. A follower is
+/// compared with the one of its rank on its link in the same boundary: one that has none there
+/// before the patch is left out, and so may be followers of one boundary that exchange links.
+#[derive(Debug, Clone, Copy)]
+pub struct MovedFollowers<'o> {
+    since: Option<SceneVersionId>,
+    lineage: Lineage,
+    /// Ascending by the entry after the patch.
+    moved: &'o [(Address, Address)],
+}
+
+impl MovedFollowers<'_> {
+    /// The version the patch was applied to, `None` when no patch was, or the last was refused.
+    #[must_use]
+    pub fn since(&self) -> Option<SceneVersionId> {
+        self.since
+    }
+
+    /// Whether the patch moved none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.moved.is_empty()
+    }
+
+    /// Whether the follower at `at`, in the current version, is one of them.
+    #[must_use]
+    pub fn holds(&self, at: EntryAddress) -> bool {
+        at.node.lineage() == self.lineage
+            && self
+                .moved
+                .binary_search_by_key(
+                    &place(Address {
+                        node: at.node.key(),
+                        entry: at.entry,
+                    }),
+                    |(_, after)| place(*after),
+                )
+                .is_ok()
+    }
+}
+
+/// Where `at` stands among the followers of one version, as [`MovedFollowers`] orders them.
+fn place(at: Address) -> (u64, EntryIndex) {
+    (at.node.table_key(), at.entry)
 }
 
 /// Buffers one patch against the owner's current version.

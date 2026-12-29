@@ -29,7 +29,9 @@ use flui_objects::{
     ScrolledItem, SubtreeAnchor,
 };
 use flui_painting::Alignment;
-use flui_painting::paint::{BlendMode, Clip, ColorFilter, FilterLength, ImageFilter, Path, Shader};
+use flui_painting::paint::{
+    BlendMode, Clip, ColorFilter, FilterLength, GlassLens, ImageFilter, Path, Shader,
+};
 use flui_painting::styling::{BorderRadius, BorderRadiusExt, BoxDecoration, Color};
 use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::input_regions::InputRegionKind;
@@ -162,7 +164,7 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
     let tapped_named_in =
         |anchor: &SubtreeAnchor| RenderTapRegion::new(tapped.id(), anchor.clone());
 
-    let table: [(&str, [Impact; 4], Impact); 67] = [
+    let table: [(&str, [Impact; 4], Impact); 68] = [
         (
             "RenderAbsorbPointer",
             marks!(RenderAbsorbPointer::new, false, true),
@@ -382,6 +384,15 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
                 |clip| follower().with_leader_clip(clip),
                 LeaderClip::Escape,
                 LeaderClip::Hide
+            ),
+            PAINT,
+        ),
+        (
+            "RenderBackdropFilter lens",
+            marks!(
+                |radius| backdrop().with_lens(Some(GlassLens::new(radius))),
+                4.0,
+                6.0
             ),
             PAINT,
         ),

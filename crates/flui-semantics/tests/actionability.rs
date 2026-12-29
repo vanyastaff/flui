@@ -805,3 +805,47 @@ fn a_reader_stops_past_a_scroll_views_edge_and_an_agent_reads_every_row() {
     assert_eq!(found.len(), 1, "an agent finds every built row");
     assert!(!facts(&f, found[0].element, None, &[]).visible);
 }
+
+/// A page of a popup stands past the window, and its own rect, not the window's, is what cuts the
+/// buttons on it.
+///
+/// Red-check: cut what a page holds to the window.
+/// ```diff
+/// src/agent/actionability.rs
+/// -        if is_popup_page(owner, &above) {
+/// +        if false {
+/// ```
+#[test]
+fn a_popup_page_past_the_window_shows_what_lies_on_it() {
+    let mut f = window();
+    let button = |f: &mut Fixture, index, label: &'static str, rect| {
+        f.add(Some(20), index, rect, |c| {
+            c.set_role(SemanticsRole::Button);
+            c.set_label(label);
+        });
+    };
+    f.add(Some(1), 20, (500.0, 60.0, 80.0, 100.0), |c| {
+        c.set_label("Menu");
+    });
+    button(&mut f, 21, "On it", (500.0, 60.0, 80.0, 30.0));
+    button(&mut f, 22, "Half on it", (560.0, 60.0, 80.0, 30.0));
+    button(&mut f, 23, "Past it", (500.0, 200.0, 80.0, 30.0));
+    let menu = f.id_of(20);
+    let shown = |f: &Fixture| {
+        [20, 21, 22, 23].map(|index| {
+            let read = facts(f, element(index), None, &ids(&[index]));
+            read.visible.then_some(read.point).flatten()
+        })
+    };
+    f.flush();
+    assert_eq!(shown(&f), [None; 4], "a panel like any other");
+
+    let page = f.owner.get_mut(menu).expect("the fixture has the page");
+    page.set_popup_page(true);
+    f.flush();
+    let at = |x, y| Some(LogicalPoint::new(x, y));
+    assert_eq!(
+        shown(&f),
+        [at(540.0, 110.0), at(540.0, 75.0), at(570.0, 75.0), None]
+    );
+}

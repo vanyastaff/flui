@@ -69,6 +69,11 @@ impl Stage {
         }
     }
 
+    /// How many pipelines were built since it was last asked.
+    pub(super) fn take_pipeline_builds(&self) -> u32 {
+        self.painter.take_pipeline_builds()
+    }
+
     /// The paths whose triangles stay on the GPU.
     pub(super) fn resident_paths(&self) -> usize {
         self.painter.batcher.path_cache.resident_count()

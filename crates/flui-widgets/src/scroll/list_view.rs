@@ -4,6 +4,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use flui_foundation::CreationSite;
+use flui_objects::ItemEffect;
 use flui_rendering::view::ScrollPosition;
 use flui_view::ViewSeq;
 use flui_view::element::StaticChildren;
@@ -98,6 +99,8 @@ pub struct ListView {
     /// Slides moved items into their new places (a reorderable list's
     /// rows); only the lazy variant honours it.
     placement: Option<flui_objects::Placement>,
+    /// How an item is shown by its place in the viewport.
+    item_effect: Option<Rc<dyn ItemEffect>>,
     /// The headers of the list's sections, when their rows stick; only the lazy variants
     /// honour it.
     sticky_rows: Option<Rc<flui_objects::StickyRows>>,
@@ -136,6 +139,7 @@ impl ListView {
             semantics_label: None,
             empty_label: None,
             placement: None,
+            item_effect: None,
             sticky_rows: None,
             site: CreationSite::here(),
         }
@@ -178,6 +182,7 @@ impl ListView {
             semantics_label: None,
             empty_label: None,
             placement: None,
+            item_effect: None,
             sticky_rows: None,
             site: CreationSite::here(),
         }
@@ -230,6 +235,15 @@ impl ListView {
     pub fn sticky_rows(mut self, rows: impl Into<Rc<flui_objects::StickyRows>>) -> Self {
         let rows: Rc<flui_objects::StickyRows> = rows.into();
         self.sticky_rows = Some(rows);
+        self
+    }
+
+    /// Show each row by its place in the viewport: a transform and an opacity from `effect`
+    /// ([`ItemEffect`]), which move nothing else. Scrolling builds nothing for it. A stuck
+    /// header is shown without it.
+    #[must_use]
+    pub fn item_effect(mut self, effect: impl ItemEffect) -> Self {
+        self.item_effect = Some(Rc::new(effect));
         self
     }
 
@@ -345,6 +359,7 @@ impl fmt::Debug for ListView {
             .field("semantics_label", &self.semantics_label)
             .field("empty_label", &self.empty_label)
             .field("placement", &self.placement)
+            .field("item_effect", &self.item_effect)
             .field("sticky_rows", &self.sticky_rows);
         if self.builder_source.is_some() {
             s.field("item_extent_estimate", &self.item_extent_estimate);
@@ -416,8 +431,8 @@ impl StatelessView for ListView {
 }
 
 impl ListView {
-    /// `sliver` with the list's accessible name, placement and key lookup.
-    fn configured<R: flui_view::element::LazyMultiBoxRender>(
+    /// `sliver` with the list's accessible name, placement, item effect and key lookup.
+    fn configured<R: flui_view::element::ShowsItemEffect>(
         &self,
         sliver: flui_view::element::SliverMultiBoxAdaptor<R>,
         delegate: &SliverChildBuilderDelegate,
@@ -428,6 +443,10 @@ impl ListView {
         };
         let sliver = match &self.placement {
             Some(placement) => sliver.placement(placement.clone()),
+            None => sliver,
+        };
+        let sliver = match &self.item_effect {
+            Some(effect) => sliver.shared_item_effect(Rc::clone(effect)),
             None => sliver,
         };
         match &delegate.find_index_by_key {
@@ -518,6 +537,10 @@ impl ListView {
                 Rc::clone(&self.children)
             };
             let sliver = SliverFixedExtentList::over(self.item_extent, children);
+            let sliver = match &self.item_effect {
+                Some(effect) => sliver.shared_item_effect(Rc::clone(effect)),
+                None => sliver,
+            };
             match self.collection_label() {
                 Some(label) => sliver.semantics_label(label),
                 None => sliver,

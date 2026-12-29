@@ -672,10 +672,9 @@ fn translucent_strokes_share_their_content_pass() {
         assert_eq!(segment.runs[0].single_coverage_steps, u16::MAX);
         assert_eq!(segment.runs[1].single_coverage_steps, 1);
 
-        let first_end = crate::replay::flush::ordered::pass_end(&device, &segment, 0, true);
+        let first_end = crate::replay::flush::ordered::pass_end(&device, &segment, 0);
         assert_eq!(first_end, 1, "first pass takes the 65,535-step run");
-        let second_end =
-            crate::replay::flush::ordered::pass_end(&device, &segment, first_end, true);
+        let second_end = crate::replay::flush::ordered::pass_end(&device, &segment, first_end);
         assert_eq!(second_end, 2, "second pass takes the remaining 1-step run");
     }
 

@@ -86,14 +86,14 @@ pub(super) struct ScenePass {
 }
 
 impl ScenePass {
-    /// The depth-only pass of a light's shadow map, which the scene's draws
+    /// The depth-only pass of the lights' shadows into `atlas`, which the scene's draws
     /// then sample.
-    pub(super) fn shadow(label: &'static str, map: wgpu::TextureView) -> Self {
+    pub(super) fn shadow(label: &'static str, atlas: wgpu::TextureView) -> Self {
         Self {
             label,
             color: SmallVec::new(),
             depth: Some(DepthTarget {
-                view: map,
+                view: atlas,
                 ops: wgpu::Operations {
                     load: DEPTH_CLEAR,
                     store: wgpu::StoreOp::Store,
@@ -513,7 +513,7 @@ mod tests {
     }
 
     /// The passes of a scene with `targets` into `image`, in the order they
-    /// run; its shadow map, which every scene shares, is not among them.
+    /// run; its shadow pass is not among them.
     fn steps_of(targets: &SceneTargets, image: &wgpu::TextureView) -> Vec<Step> {
         let mut steps = vec![Step::new(targets.opaque("opaque", image, wgpu::Color::RED))];
         if let Some(translucent) = targets.translucent() {

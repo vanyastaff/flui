@@ -2,11 +2,11 @@
 
 - **Status:** Accepted (2026-11-20)
 - **Date:** 2026-11-20
-- **Revised:** 2026-12-23 (§2: a hook says whether it draws scenes, and its application's windows are
-  then drawn inline on every host, Wayland included)
+- **Revised:** 2026-12-23 (§2: the windows of an application with a scene hook are
+  drawn inline on every host, Wayland included)
 - **Supersedes:** [ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md) §4
   only for the `DevSceneHook` column of its table and the sentence that a desktop scene plugin runs
-  through the package's own driver in `packages/flui-hot-reload/examples/scene_render.rs`: every
+  through the package's own driver in `crates/flui-hot-reload/examples/scene_render.rs`: every
   native host asks the scene hook for each presentation's frame.
 - **Supersedes:** [ADR-0063](ADR-0063-the-renderer-owns-its-surface-target.md) for every clause
   that names the per-window `Renderer` (its header lists them): the type is gone, and its
@@ -24,13 +24,13 @@
 
 A development scene plugin draws whole frames in place of the widget tree (`flui run --scene`,
 `flui_hot_reload::ScenePluginHook`). Its host half is `ScenePlugin` in
-`crates/flui-app/src/app/hot_reload.rs`, which lends the hook out of its slot and hands its scene
+`crates/flui-app/src/app/hot_reload/scene.rs`, which lends the hook out of its slot and hands its scene
 to the window's slot through `RasterHost::render_immediate`. What `main` held:
 
 | Fact | Where it shows |
 |---|---|
 | Only the Android runner asked the hook for a scene frame; the desktop and iOS runners drove `attach`, `poll` and `detach` alone, so an installed scene hook drew nothing there | `crates/flui-app/src/app/runner/android.rs`, `runner/desktop.rs`, `runner/ios.rs` |
-| A desktop scene plugin ran through a host of its own, written on the public `flui_engine::Renderer`, which no other window path uses | `packages/flui-hot-reload/examples/scene_render.rs` |
+| A desktop scene plugin ran through a host of its own, written on the public `flui_engine::Renderer`, which no other window path uses | `crates/flui-hot-reload/examples/scene_render.rs` |
 | Every native window, the desktop's included, draws through a slot of the one raster executor, and `render_immediate` is a call of that executor | `crates/flui-app/src/app/runner/raster_host.rs` (ADR-0305 §10) |
 | When Android's plugin drew, the wake returned before its gate and ran no background pump, so the frame request it served stayed latched and a due input deadline or owner-local task waited for a widget frame | `runner/android.rs` before this record |
 
@@ -73,13 +73,12 @@ scene in each content window. The desktop and iOS runners keep driving `attach`,
 drives no hook.
 
 §2. **When the hook is not asked.** `own_frame` answers `None`, and the widget frame runs as
-without a hook, when no hook is installed (one `Option` check), when the hook draws no scenes
-(`DevReloadHook::draws_scenes`, asked once, as the application installs it), when the presentation's
-frames are off (its window cannot be seen, so its slot draws nothing), and when the hook drew
-nothing, its scene was not shown, or it panicked. A covered window's owed frame (ADR-0389) is a
-widget frame. A lent scene is drawn within the call, which only an inline executor can do, so the
-desktop loop of an application whose hook draws scenes places its executor inline, on the hosts that
-have a raster thread too (`desktop_placement`, ADR-0305 §10).
+without a hook, when no scene hook is installed (one `Option` check), when the presentation's frames
+are off (its window cannot be seen, so its slot draws nothing), and when the hook drew nothing, its
+scene was not shown, or it panicked. A covered window's owed frame (ADR-0389) is a widget frame. A
+lent scene is drawn within the call, which only an inline executor can do, so the desktop loop of an
+application that installs a scene hook places its executor inline, on the hosts that have a raster
+thread too (`desktop_placement`, ADR-0305 §10).
 
 §3. **What a frame the plugin owned still owes.** `Some(PluginFrame)` is `#[must_use]`, and the
 runner hands it to `PluginFrame::finish(self, ui_runtime: &mut UiRuntime, raster: &RasterSlot)` in
@@ -93,7 +92,7 @@ tree's own visual work (builds, layout, animation frames) waits while the plugin
 window's frames: nothing asks a frame for it, so nothing spins.
 
 §4. **Containment.** The hook is lent out of its slot for the call and no lock is held
-(`DevReload::lend`); a panic disables the hook for the rest of the run and the wake's widget frame
+(`HookSlot::lend`); a panic retires the hook for the rest of the run and the wake's widget frame
 runs (ADR-0311 §5). The render callback shows the window and lends the scene to its slot
 (`RasterSlot::render_immediate`), which keeps no reference past the call (ADR-0108).
 
@@ -104,7 +103,7 @@ runs (ADR-0311 §5). The render callback shows the window and lends the scene to
   gone, and with it the public `flui_engine::Renderer` it alone used. The package's
   `scene_render` example is a facade application that installs the hook, and draws the engine's
   effects gallery only headless (`--capture-effects`, through `HeadlessRenderer`).
-- Good, because the work a plugin-owned frame owes is decided in `hot_reload.rs` once; Android's
+- Good, because the work a plugin-owned frame owes is decided in `hot_reload/scene.rs` once; Android's
   frame now serves its background work as the desktop's and iOS's do.
 - Bad, because on Linux and Windows an application with a scene plugin draws on the owner thread,
   so its pacing during development is not that of its release.
@@ -117,8 +116,8 @@ runs (ADR-0311 §5). The render callback shows the window and lends the scene to
   row of `installed_frame_driver_contract`, drives the desktop frame driver over scripted slots:
   a hook that draws is asked at the window's size, its scene is lent to the slot, no widget frame
   renders, the frame request is consumed and the window is revealed; a hook that draws nothing or
-  panics leaves the widget frame; a hidden window does not ask, nor does any window of a hook that
-  draws no scenes. `the_host_places_the_desktop_executor` holds the placement.
+  panics leaves the widget frame, as an application without a scene hook does; a hidden window does not
+  ask. `the_host_places_the_desktop_executor` holds the placement.
 - The `#[must_use]` on `PluginFrame` makes an answer a runner discards a warning, which clippy's
   `-D warnings` refuses; the test above fails when the desktop drops the answer instead of
   finishing it (the frame request stays scheduled).

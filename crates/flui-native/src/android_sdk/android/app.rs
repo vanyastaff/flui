@@ -10,9 +10,18 @@ bind_java_type! {
         crate::android_sdk::android::content::Intent => "android.content.Intent",
     },
     methods {
+        fn get_component_name() -> "android.content.ComponentName",
         fn get_intent() -> crate::android_sdk::android::content::Intent,
         fn get_window() -> "android.view.Window",
         fn get_window_manager() -> "android.view.WindowManager",
+        fn set_requested_orientation(arg0: jint),
+    },
+}
+
+bind_java_type! {
+    pub ActivityApi24 => "android.app.Activity",
+    methods {
+        fn is_in_multi_window_mode() -> jboolean,
     },
 }
 

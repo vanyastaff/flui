@@ -31,13 +31,13 @@ pub(super) fn families_of<'a, 'c>(
 ///
 /// A family that adds no face is left out: a name given twice, or a generic bound to families
 /// the list has.
-pub(super) fn family(
+pub(super) fn family<'a>(
     collection: &mut Collection,
-    style: Option<&TextStyle>,
-) -> StyleProperty<'static, Unpainted> {
-    let families: SmallVec<[Family<'_>; 4]> = families_of(collection, style).collect();
+    style: Option<&'a TextStyle>,
+) -> StyleProperty<'a, Unpainted> {
+    let families: SmallVec<[Family<'a>; 4]> = families_of(collection, style).collect();
     let mut faces: SmallVec<[FamilyId; 4]> = SmallVec::new();
-    let mut names: SmallVec<[FontFamilyName<'static>; 1]> = SmallVec::new();
+    let mut names: SmallVec<[FontFamilyName<'a>; 1]> = SmallVec::new();
     for family in families {
         let held = faces.len();
         let name = match family {
@@ -47,16 +47,10 @@ pub(super) fn family(
                 {
                     faces.push(id);
                 }
-                FontFamilyName::Named(Cow::Owned(name.as_str().to_owned()))
+                FontFamilyName::Named(Cow::Borrowed(name.as_str()))
             }
             generic => {
-                let generic = match generic {
-                    Family::Serif => GenericFamily::Serif,
-                    Family::Cursive => GenericFamily::Cursive,
-                    Family::Fantasy => GenericFamily::Fantasy,
-                    Family::Monospace => GenericFamily::Monospace,
-                    Family::SansSerif | Family::Name(_) => GenericFamily::SansSerif,
-                };
+                let generic = generic_of(&generic);
                 for id in collection.generic_families(generic) {
                     if !faces.contains(&id) {
                         faces.push(id);
@@ -73,6 +67,17 @@ pub(super) fn family(
         Ok([only]) => FontFamily::Single(only),
         Err(names) => FontFamily::List(Cow::Owned(names.into_vec())),
     })
+}
+
+/// `family` as Parley names a generic one.
+pub(super) fn generic_of(family: &Family<'_>) -> GenericFamily {
+    match family {
+        Family::Serif => GenericFamily::Serif,
+        Family::Cursive => GenericFamily::Cursive,
+        Family::Fantasy => GenericFamily::Fantasy,
+        Family::Monospace => GenericFamily::Monospace,
+        Family::SansSerif | Family::Name(_) => GenericFamily::SansSerif,
+    }
 }
 
 impl ShapedFamily {

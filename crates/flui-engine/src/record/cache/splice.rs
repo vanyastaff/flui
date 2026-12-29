@@ -101,14 +101,17 @@ const _: fn(&DrawSegment, &ChunkRecording) = |segment, recording| {
         indices: _,
         resident_mesh_instances: _,
         // `splice_images_and_fills`. A chunk that draws an external image is not
-        // kept, and `takes_stripes` is told of the whole segment once the frame is
-        // recorded.
+        // kept, and `takes_stripes` and `has_edges` are told of the whole segment once the frame is
+        // recorded. The panes of glass among the draws are the segment's own.
         cached_images: _,
         external_images: _,
         shader_fills: _,
         textured_mesh_vertices: _,
         textured_mesh_indices: _,
         takes_stripes: _,
+        has_edges: _,
+        parted: _,
+        shown_beneath: _,
         // `splice_regions`
         glyph_scissors: _,
         placed_glyph_scissors: _,
@@ -294,7 +297,7 @@ impl DrawSegment {
     }
 
     /// The length of each arena a run indexes.
-    fn arena_bases(&self) -> ArenaBases {
+    pub(crate) fn arena_bases(&self) -> ArenaBases {
         ArenaBases {
             rects: self.rect_batch.instances.len(),
             elliptical_rects: self.elliptical_rect_batch.instances.len(),

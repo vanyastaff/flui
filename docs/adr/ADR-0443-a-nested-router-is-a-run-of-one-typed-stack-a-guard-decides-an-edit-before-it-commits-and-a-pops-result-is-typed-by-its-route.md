@@ -886,6 +886,11 @@ pub enum PopOutcome { Popped, Refused }
   the `RouteResult` with the value, after everything else that pop owes, so a task it wakes finds
   the navigator settled. A shell that leaves with its run's last entry takes that entry's page with
   it, whose scopes hear the value before the shell's, as they hear a refusal of the shell's.
+  A shell a `go` takes off with several entries takes all their pages with it, and their scopes
+  hear it from the top entry down, each shell between them after the last page inside it, as the
+  pages of a stack with no nest do
+  (`a_go_that_takes_a_whole_run_off_tells_the_scopes_of_its_pages`). Pages a `go` replaces are
+  removed, not popped, and hear nothing; nor do those of a parked branch, which is dropped (§4).
   A route hook that panics cuts the flush, not what it owes: the next one tells the scopes and
   completes a popup's result.
   A scope that panics is contained by `FirstPanic`: the later scopes still run, the result is
@@ -1267,7 +1272,7 @@ The order of building, one pull request each, each with its tests and the record
    with, `Restore` and `Router::restore` in place of `Router::from_stack` and
    `RouterError::EmptyStack`, the vacant Router, `recheck` and `Recheck`, the new `RouterError` and
    `NavigationRefused` variants. It moves every caller of `from_stack`
-   (`crates/flui-widgets/tests/router.rs`, `packages/flui-material/tests/app_bar.rs`,
+   (`crates/flui-widgets/tests/router.rs`, `crates/flui-material/tests/app_bar.rs`,
    `tests/fixtures/acceptance_app/app.rs`, `RouterHandle::stack`'s doc in
    `crates/flui-widgets/src/router/handle.rs`) and rewrites the records that
    teach it.

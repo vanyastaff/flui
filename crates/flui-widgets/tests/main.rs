@@ -38,6 +38,7 @@ mod keyboard_focus;
 mod keyboard_modifiers;
 mod motion_tracks;
 mod nested_scroll;
+mod phone_screen;
 mod pointer_vocabulary;
 mod random_trees;
 mod refresh_indicator;
@@ -202,6 +203,7 @@ mod image_display_size;
 #[path = "implicit_animations.rs"]
 mod implicit_animations;
 mod intent_arguments;
+mod item_effect;
 #[path = "layer_inspection.rs"]
 mod layer_inspection;
 #[path = "layout_builder.rs"]
@@ -234,6 +236,8 @@ mod menu_bar_system;
 mod menu_entries;
 #[path = "menu_page_actions.rs"]
 mod menu_page_actions;
+#[path = "mesh_gradient_box.rs"]
+mod mesh_gradient_box;
 #[path = "modal_barrier.rs"]
 mod modal_barrier;
 #[path = "modal_route.rs"]
@@ -390,6 +394,7 @@ mod swipe_actions;
 mod symbol_effect;
 #[path = "system_gesture_exclusion.rs"]
 mod system_gesture_exclusion;
+mod tab_order;
 #[path = "table.rs"]
 mod table;
 #[path = "tap_region.rs"]

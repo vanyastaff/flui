@@ -498,6 +498,10 @@ fn a_tap_in_a_dialog_reaches_no_region_beneath_it() {
             Vec::<String>::new(),
             "the barrier, consume {consume}"
         );
+        t.expect_finding(
+            flui_protocol::audit::AuditRule::NoKeyboard,
+            "its detector stands alone, with no focus of its own",
+        );
         t.finish();
     }
 }
@@ -521,6 +525,10 @@ fn a_region_above_the_navigator_hears_a_tap_on_every_route() {
     show_dialog(&mut t, &handles, &taps);
     tap(&mut t, 400.0, 300.0);
     assert_eq!(drain(&log), tap_lines("around", "Inside"), "the dialog");
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
+    );
     t.finish();
 }
 
@@ -677,6 +685,10 @@ fn a_screen_reader_activation_is_classified_by_ancestry() {
             "{action:?} is told from the semantics origin with {button:?}: {events:?}"
         );
     }
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
+    );
     t.finish();
 }
 
@@ -709,6 +721,10 @@ fn an_activation_of_a_merged_node_above_a_region_is_inside_it() {
     let mut expected = activation_lines(("beside", "Outside"), ("below", "Inside"));
     expected.sort();
     assert_eq!(lines, expected);
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
+    );
     t.finish();
 }
 
@@ -794,6 +810,10 @@ fn a_screen_reader_activation_is_classified_once() {
         contacts.iter().all(|contact| *contact == contacts[0]),
         "one contact: {contacts:?}"
     );
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
+    );
     t.finish();
 }
 
@@ -822,6 +842,10 @@ fn a_region_that_acts_on_down_closes_on_an_activation() {
     t.semantics_action(&find::text("Target"), ActionName::Invoke);
     assert!(closed.get(), "the region acted on the activation's down");
     assert_eq!(clicks.get(), 1);
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
+    );
     t.finish();
 }
 
@@ -845,6 +869,10 @@ fn an_activation_outside_a_consuming_region_still_runs_its_action() {
     t.semantics_action(&find::text("Target"), ActionName::Invoke);
     assert_eq!(clicks.get(), 1, "the handler ran");
     assert_eq!(drain(&log), tap_lines("menu", "Outside"));
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
+    );
     t.finish();
 }
 
@@ -939,6 +967,10 @@ fn an_action_that_is_no_activation_reaches_no_region_and_runs() {
             "{action:?} reached no region"
         );
     }
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
+    );
     t.finish();
 }
 
@@ -963,6 +995,10 @@ fn the_kit_door_tells_regions_as_the_runtime_door_does() {
     let runtime_log = Log::default();
     let mut t = Tester::mount(tree(&runtime_log, &clicks, &menus));
     t.semantics_action(&find::text("Target"), ActionName::Invoke);
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
+    );
     t.finish();
 
     let kit_log = Log::default();

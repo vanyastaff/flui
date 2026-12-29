@@ -522,6 +522,7 @@ fn frame_pacing_and_pump_matrix() {
             ("presentation_text_input::a_press_outside_the_field_commits_the_composition_before_its_handlers", presentation_text_input::a_press_outside_the_field_commits_the_composition_before_its_handlers as fn()),
             ("presentation_text_input::a_press_on_a_surface_the_composition_commit_releases_is_refused", presentation_text_input::a_press_on_a_surface_the_composition_commit_releases_is_refused as fn()),
             ("overlay_style::each_style_change_is_delivered_once", overlay_style::each_style_change_is_delivered_once as fn()),
+            ("overlay_style::each_bar_hears_its_own_edge", overlay_style::each_bar_hears_its_own_edge as fn()),
             ("external_textures::a_fed_frame_republishes_the_held_version", external_textures::a_fed_frame_republishes_the_held_version as fn()),
             ("external_textures::a_texture_frame_not_taken_is_published_again", external_textures::a_texture_frame_not_taken_is_published_again as fn()),
             ("external_textures::a_refused_submit_keeps_its_damage_owed", external_textures::a_refused_submit_keeps_its_damage_owed as fn()),

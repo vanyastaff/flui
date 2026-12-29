@@ -28,6 +28,7 @@ use flui_platform::input::pointer::{
 
 use super::{
     GestureBinding,
+    hit_test_once::HitTestOnce,
     pointer_sequences::MAX_SIMULTANEOUS_POINTERS,
     scroll_sequences::{ScrollAdmission, ScrollContact, ScrollSequence},
 };
@@ -281,7 +282,9 @@ impl GestureBinding {
             self.handle_pointer_event_after_signal_withdrawal(
                 surface,
                 &event,
-                |_| crate::pointer::DownHit::ScrollFed(route.unwrap_or_default()),
+                HitTestOnce::new(&mut Some(|_| {
+                    crate::pointer::DownHit::ScrollFed(route.unwrap_or_default())
+                })),
                 &mut incoming,
             );
             incoming.resume();

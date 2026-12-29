@@ -2119,3 +2119,79 @@ fn touchpad_swipes_displacement_cross_surface_sequence_and_metadata_retirement()
         }
     }
 }
+
+#[test]
+fn refused_tail_suppresses_button_change_pressed_released_and_subsequent_move() {
+    use flui_platform::input::pointer::{
+        ButtonChange, PointerButton, PointerPress, PointerRelease, PointerRole,
+    };
+
+    let binding = GestureBinding::new();
+    let pointer = PointerSource::new(
+        PointerId::try_from(1_u64).expect("nonzero pointer"),
+        PointerKind::Mouse,
+    )
+    .with_device(DeviceId::try_from(1_u64).expect("nonzero device"))
+    .with_role(PointerRole::Primary);
+    let primary = PointerButtons::only(PointerButton::PRIMARY);
+    let both = primary.with(PointerButton::SECONDARY);
+    let pos = PointerPosition::try_new(Point::new(10.0, 10.0)).expect("finite");
+
+    let down = PointerEvent::Down(PointerPress::new(
+        pointer,
+        PointerButton::PRIMARY,
+        primary,
+        PointerSample::new(EventTime::from_nanos(1_000), pos),
+    ));
+    binding.handle_pointer_event(&down, |_| HitTestResult::new());
+    assert_eq!(binding.active_pointer_count(), 1);
+
+    // Put the active pointer contact into `refused_tail` (as OS focus loss does).
+    binding.cancel_active_pointers();
+
+    let hit_tests = Rc::new(Cell::new(0_u32));
+    let router_hits = Rc::new(Cell::new(0_u32));
+    let router_hits_cb = Rc::clone(&router_hits);
+    binding
+        .pointer_router()
+        .add_global_handler(Rc::new(move |_| {
+            router_hits_cb.set(router_hits_cb.get() + 1);
+        }));
+
+    let pressed = PointerEvent::ButtonChange(ButtonChange::Pressed(PointerPress::new(
+        pointer,
+        PointerButton::SECONDARY,
+        both,
+        PointerSample::new(EventTime::from_nanos(2_000), pos),
+    )));
+    let released = PointerEvent::ButtonChange(ButtonChange::Released(PointerRelease::new(
+        pointer,
+        PointerButton::SECONDARY,
+        primary,
+        PointerSample::new(EventTime::from_nanos(3_000), pos),
+    )));
+    let held_move = PointerEvent::Move(PointerMove::new(
+        pointer,
+        primary,
+        PointerSample::new(EventTime::from_nanos(4_000), pos),
+    ));
+
+    for event in [&pressed, &released, &held_move] {
+        let hit_tests_cb = Rc::clone(&hit_tests);
+        binding.handle_pointer_event(event, |_| {
+            hit_tests_cb.set(hit_tests_cb.get() + 1);
+            HitTestResult::new()
+        });
+    }
+
+    assert_eq!(
+        hit_tests.get(),
+        0,
+        "ButtonChange (Pressed/Released) and held Move on refused_tail must not hit-test"
+    );
+    assert_eq!(
+        router_hits.get(),
+        0,
+        "ButtonChange (Pressed/Released) and held Move on refused_tail must not reach PointerRouter"
+    );
+}

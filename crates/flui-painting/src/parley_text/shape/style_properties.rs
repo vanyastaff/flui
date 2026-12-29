@@ -11,7 +11,8 @@ use parley::style::{
 
 use super::Unpainted;
 use super::family::family;
-use crate::typography::{FontStyle, OpenTypeTag, TextStyle};
+use crate::text_layout::fallback_chain::{Han, shaping_language};
+use crate::typography::{FontStyle, OpenTypeTag, TextLanguage, TextStyle};
 
 /// Which box-shaping properties a paragraph's root takes from its first text, so that its line
 /// boxes are Flutter's (see where the root is pushed in `shape`).
@@ -51,7 +52,7 @@ impl Strut {
         Self::kind(property).is_some()
     }
 
-    pub(super) fn of(first_text: &[StyleProperty<'static, Unpainted>]) -> Self {
+    pub(super) fn of(first_text: &[StyleProperty<'_, Unpainted>]) -> Self {
         Self {
             first: first_text
                 .iter()
@@ -103,12 +104,13 @@ impl Strut {
     clippy::cast_possible_truncation,
     reason = "f64 style values narrow to Parley's f32 layout space"
 )]
-pub(super) fn properties(
+pub(super) fn properties<'a>(
     collection: &mut Collection,
-    style: &TextStyle,
+    style: &'a TextStyle,
     default: Option<&TextStyle>,
     adjustment: i32,
-    properties: &mut Vec<StyleProperty<'static, Unpainted>>,
+    host_han: Option<Han>,
+    properties: &mut Vec<StyleProperty<'a, Unpainted>>,
 ) {
     let adjusted = adjusted_weight(Some(style), default, adjustment);
     if style.font_family().is_some() || !style.font_family_fallback().is_empty() {
@@ -135,6 +137,9 @@ pub(super) fn properties(
     }
     if let Some(spacing) = style.word_spacing() {
         properties.push(StyleProperty::WordSpacing(spacing as f32));
+    }
+    if let Some(language) = style.language() {
+        properties.push(locale(language, host_han));
     }
     let features = font_features(style);
     if !features.is_empty() {
@@ -168,6 +173,14 @@ pub(super) fn properties(
             height as f32,
         )));
     }
+}
+
+/// `language` as Parley takes it: under the key of its own Han faces, where it has such.
+pub(super) fn locale<'a>(
+    language: TextLanguage,
+    host: Option<Han>,
+) -> StyleProperty<'a, Unpainted> {
+    StyleProperty::Locale(Some(shaping_language(language, host)))
 }
 
 /// The OpenType features `style` sets, as Parley takes them.

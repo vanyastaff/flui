@@ -395,6 +395,26 @@ impl Canvas {
         });
     }
 
+    /// Fills `rect` with `mesh`, whose points are in units of it: `0.0` stands on its left or top side
+    /// and `1.0` on its right or bottom one.
+    ///
+    /// Patches whose points stand outside `rect` are drawn there: clip to the box where they should
+    /// not be. The paint gives its alpha and its blend mode; its colour, its shader and its style
+    /// have no part.
+    pub fn draw_mesh_gradient(
+        &mut self,
+        mesh: &crate::styling::MeshGradient,
+        rect: Rect<f64>,
+        paint: &Paint,
+    ) {
+        let paint = self.intern_paint(paint);
+        self.record_with(mesh.clone(), |mesh| DrawOp::MeshGradient {
+            rect,
+            mesh,
+            paint,
+        });
+    }
+
     /// Fills entire canvas with a color (respects clipping).
     pub fn draw_color(&mut self, color: Color, blend_mode: BlendMode) {
         self.record(DrawOp::Color { color, blend_mode });
@@ -452,7 +472,7 @@ impl Canvas {
     /// Draws a `3D-in-2D` PBR [`Scene3d`](crate::scene3d::Scene3d) into `dst`.
     ///
     /// The scene is drawn into an image of its own, with a depth buffer, the
-    /// samples it asks for and a shadow map where a light casts one, and the
+    /// samples it asks for and the shadows its lights cast, and the
     /// image is composited into the 2D canvas under the current clip stack and
     /// layer effects.
     pub fn draw_scene3d(&mut self, dst: Rect<f64>, scene: crate::scene3d::Scene3d) {

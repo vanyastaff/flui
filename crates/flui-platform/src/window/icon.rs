@@ -8,6 +8,7 @@
 //! never hands the window system a picture to scale: Win32 scales one with a
 //! nearest or bilinear filter that drops the thin lines of a large picture.
 
+use flui_foundation::ShortSort as _;
 use std::sync::Arc;
 
 /// One picture of a [`WindowIcon`]: a square of straight-alpha sRGB pixels.
@@ -262,7 +263,7 @@ impl WindowIcon {
     /// which of the two to show.
     pub fn try_new(images: impl IntoIterator<Item = IconImage>) -> Result<Self, WindowIconError> {
         let mut images: Vec<IconImage> = images.into_iter().collect();
-        images.sort_by_key(IconImage::side);
+        images.sort_short_by_key(IconImage::side);
         if images.is_empty() {
             return Err(WindowIconError::Empty);
         }

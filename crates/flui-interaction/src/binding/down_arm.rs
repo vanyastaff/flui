@@ -7,6 +7,7 @@ use flui_platform::input::pointer::{CancelReason, PointerCancel, PointerPress};
 
 use super::{
     DetachedPointerSequence, GestureBinding, MAX_SIMULTANEOUS_POINTERS, first_click_route,
+    hit_test_once::HitTestOnce,
     keep_only,
     pointer_sequences::{CachedPointerRoute, PointerSequence},
     tap_contact::{TapContact, TapEnd},
@@ -26,16 +27,14 @@ impl GestureBinding {
     /// hold when a live consuming region is outside, the route's targets hear the down, the
     /// hold latch is read, the regions hear `Down`, and the arena closes for the pointer
     /// unless the contact ended meanwhile.
-    pub(super) fn arm_down<F>(
+    pub(super) fn arm_down(
         &self,
         surface: InputSurface,
         event: &PointerEvent,
         down: &PointerPress,
         pointer_id: PointerId,
-        hit_test_fn: F,
-    ) where
-        F: FnOnce(flui_foundation::geometry::Offset<f64>) -> DownHit,
-    {
+        hit_test: HitTestOnce<'_>,
+    ) {
         let mut first_panic = FirstPanic::new();
         let has_superseded_sequence = self.contacts.contains(pointer_id)
             || self.moves.contains_pointer(pointer_id)
@@ -46,7 +45,7 @@ impl GestureBinding {
             if self.close.is_closed() {
                 keep_first(
                     &mut first_panic,
-                    caught(|| drop(hit_test_fn)),
+                    caught(|| drop(hit_test)),
                     "closed down hit test retirement",
                 );
                 first_panic.resume();
@@ -56,16 +55,16 @@ impl GestureBinding {
         let position = event
             .position()
             .expect("BUG: Down carries a checked position");
-        let mut hit_test_fn = Some(hit_test_fn);
+        let mut lent = Some(hit_test);
         // The record is built here, in the closure that ran the hit test: nothing runs
         // between the walk and the liveness reads, and every later step sees the path
         // after the record took the marks of the whole of it.
         let mut hit_test =
             |first_panic: &mut FirstPanic| -> (HitTestResult, Option<Rc<TapContact>>) {
-                let hit_test_fn = hit_test_fn
+                let lent = lent
                     .take()
                     .expect("BUG: a Down hit-tests its position once");
-                match catch(|| hit_test_fn(position)) {
+                match catch(|| lent.answer(position)) {
                     Ok(DownHit::Unanswered) => (HitTestResult::new(), None),
                     Ok(DownHit::ScrollFed(path)) => (path, None),
                     Ok(DownHit::Answered {
@@ -181,7 +180,7 @@ impl GestureBinding {
                 }
                 keep_first(
                     &mut first_panic,
-                    caught(|| drop(hit_test_fn)),
+                    caught(|| drop(lent)),
                     "closed down hit test retirement",
                 );
                 first_panic.resume();
