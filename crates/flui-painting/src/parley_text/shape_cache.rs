@@ -866,7 +866,7 @@ fn held_bytes(paragraph: &ParagraphLayout, spec: &ParagraphSpec<'_>) -> HeldByte
         + size_of::<Charge>()
         + 4 * size_of::<usize>()
         + bytes
-        + shaping.text.len()
+        + shaping.text.heap_bytes()
         + if shaping.spans.spilled() {
             size_of_val(shaping.spans.as_slice())
         } else {

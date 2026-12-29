@@ -16,8 +16,9 @@ use smol_str::SmolStr;
 /// Text that a copy never allocates for.
 ///
 /// A text of up to [`Self::IN_PLACE`] bytes is held in the value; a longer one is shared by its
-/// copies. Where a widget or a span takes `impl Into<SharedText>`, a `&str`, a `String` and an
-/// `Arc<str>` all do; the last, past that length, is taken as it is, without a copy.
+/// copies, except a run of white space, which is read from a table in the program. Where a widget
+/// or a span takes `impl Into<SharedText>`, a `&str`, a `String` and an `Arc<str>` all do; the last
+/// keeps its block where the text needs one.
 #[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SharedText(SmolStr);
 
@@ -31,6 +32,15 @@ impl SharedText {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The bytes of the text its copies share a block for; none for a text held in the value.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        if self.0.is_heap_allocated() {
+            self.len()
+        } else {
+            0
+        }
     }
 }
 
