@@ -233,8 +233,9 @@ enum SettingsRoute {
 - **Generated items.** Per nest variant, a `#[doc(hidden)]` zero-sized marker type `M` and
   `#[doc(hidden)] impl __derive::Nest<M> for R` with `type Child = C`, `child(&self) ->
   Option<&C>`, `with_child(&self, child: C) -> Option<Self>` (same variant, same prefix
-  parameters) and `same_prefix(&self, other: &Self) -> bool` (the prefix parameters compared by
-  their `==`). The trait is keyed by the variant's marker, not by `C`: `#[nest("/a")] A(Nested<C>)` and `#[nest("/b")] B(Nested<C>)` give
+  parameters) and `prefix(&self) -> Option<RoutePath>` (the prefix with its parameters filled,
+  printed, since a parameter's text exists only once printed). The trait is keyed by the
+  variant's marker, not by `C`: `#[nest("/a")] A(Nested<C>)` and `#[nest("/b")] B(Nested<C>)` give
   two impls for two markers, where a trait keyed by the child would give `impl Nest<C> for R`
   twice, which coherence rejects (E0119). One child type under two prefixes is a shape an
   application writes (one settings flow under `/me` and under `/admin`); refusing it would make the
@@ -242,7 +243,7 @@ enum SettingsRoute {
   route value and no marker reaches its variant through `#[doc(hidden)]
   Routable::__nest_site(&self) -> Option<NestSite<Self>>`, a `match` the derive writes, whose
   answer carries the variant's discriminant and name, the child's `TypeId` and type name, and the
-  variant's `Nest::same_prefix`, a function monomorphized per marker; §2 adds beside them the function
+  variant's `Nest::prefix`, a function monomorphized per marker; §2 adds beside them the function
   that builds the child level's handle core. A hand-written impl answers `None`.
 - **`From<C>`.** `impl From<C> for R` is generated for a nest variant with no prefix parameter
   when no other nest variant's child type has the same name, so a widget writes
@@ -268,14 +269,10 @@ enum SettingsRoute {
 
 The outermost `Router<R>` owns the only stack: a `Vec<R>`, bottom to top, exactly as ADR-0330 §2
 states. A **run** is a maximal sequence of consecutive entries that are the same `#[nest]` variant
-with equal prefix parameters; inside a run, consecutive entries whose children are the same nest
+with the same printed prefix; inside a run, consecutive entries whose children are the same nest
 variant of the child type form a run one level down, and so on for every level the types nest.
-`[Home, Settings(Index), Login, Settings(Index)]` holds two runs of one entry each.
-Prefix parameters are compared by their `==`, as `go` compares pages, and not by the text they
-print: a name compared without its case is one shell in either spelling, and each entry keeps the
-spelling it was opened with. The derive asks `Eq` of a prefix parameter, since a value that is not
-equal to itself (a NaN) would leave the run it is in: an `f64` prefix parameter does not compile.
-Each navigator that shows the stack is a **level**: the outer Router's navigator is level 0, and each `Outlet`'s
+`[Home, Settings(Index), Login, Settings(Index)]` holds two runs of one entry each. Each navigator
+that shows the stack is a **level**: the outer Router's navigator is level 0, and each `Outlet`'s
 navigator is the level of the run it shows. A level places one page per entry that is in no deeper
 run there and one page per deeper run, the run's **shell**, built from the run's bottom entry; the
 shell's view places an `Outlet` (or, for a branched run, `Branches`, §4), which shows the run's
@@ -313,8 +310,8 @@ impl<C: Routable> Outlet<C> {
   first: `RouterEntry { key: EntryKey, route: Rc<R>, runs: RunPath }`, where `RunPath` is a
   `SmallVec<[RunKey; 3]>`, so the three levels the parse rows reach cost no heap allocation and a
   deeper type spills to the heap rather than failing. An edit that adds an entry next to a run of
-  the same variant and equal prefix parameters at each level gives it that run's key; one that
-  starts a run mints a key. A branch switch (§4) keeps the branched run's key, since its shell stays.
+  the same variant and printed prefix at each level gives it that run's key; one that starts a run
+  mints a key. A branch switch (§4) keeps the branched run's key, since its shell stays.
 - **One map of pages.** The Router's state owns the only record of which page shows what:
   `pages: FxHashMap<RouteId, Shown>`, with `enum Shown { Entry(EntryKey), Shell(RunKey) }`, and
   `runs: FxHashMap<RunKey, RunRecord>`, where a `RunRecord` holds the run's depth, the `Outlet`
@@ -620,8 +617,8 @@ impl<R: Routable> RouterHandle<R> { pub fn save(&self) -> Restore<R>; }
   runs (`Tabs(Feed(Library(Albums)))` is the bottom of the `Tabs` run and of the `Library` run).
   The parent of a run `Restore::park` attaches is the restored stack; the parent of a run
   `ParkedRun::park` attaches is the parked run it is attached to, whose `entries` it indexes. Its
-  branch is named by its entries: every entry must be the branched run's variant with equal prefix
-  parameters down to the branched level, all of one branch, and not the branch the parent shows there.
+  branch is named by its entries: every entry must be the branched run's variant with its printed
+  prefix down to the branched level, all of one branch, and not the branch the parent shows there.
   Both `park`s check the same five rules against the parent before they keep the run, so a
   refusal costs one typed error, the rest of the restore stands, and a parked run that
   `Restore::park` refuses takes the runs parked inside it with it. The branch rules make
