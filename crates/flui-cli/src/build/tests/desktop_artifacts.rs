@@ -295,6 +295,7 @@ fn a_desktop_entry_registers_what_the_built_member_opens() {
             name: "notes".into(),
             version: "0.1.0".into(),
             links_dev_dependencies: false,
+            required_features: Vec::new(),
         }),
     };
     DesktopBuilder::build_platform(&ctx, &artifacts).expect("the build is staged");

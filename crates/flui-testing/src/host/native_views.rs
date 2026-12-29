@@ -37,10 +37,17 @@ pub(super) struct HeadlessNativeViews {
     is_due: Arc<AtomicBool>,
 }
 
-/// What the simulated window system has of a view: whether the keyboard is in it. Clones are the
-/// same container.
+/// What the simulated window system has of a view. Clones are the same container.
 #[derive(Clone, Debug, Default)]
-pub struct HeadlessContainer(Rc<Cell<bool>>);
+pub struct HeadlessContainer(Rc<Content>);
+
+#[derive(Debug, Default)]
+struct Content {
+    has_keyboard: Cell<bool>,
+    is_kept_from_readers: Cell<bool>,
+    /// The frame on the screen shows it.
+    is_in_sight: Cell<bool>,
+}
 
 impl Default for HeadlessNativeViews {
     fn default() -> Self {
@@ -73,6 +80,7 @@ impl NativeViewHost for HeadlessWindow {
     }
 
     fn place(&self, container: &HeadlessContainer, place: Option<&NativeViewPlacement>) {
+        container.0.is_in_sight.set(place.is_some());
         let mut shown = self.native_views.shown.borrow_mut();
         shown.retain(|(of, _)| !Rc::ptr_eq(&of.0, &container.0));
         shown.extend(place.map(|place| (container.clone(), *place)));
@@ -82,8 +90,15 @@ impl NativeViewHost for HeadlessWindow {
         self.place(&container, None);
     }
 
-    fn take_keyboard(&self, container: &HeadlessContainer) {
-        container.0.set(false);
+    fn take_keyboard(&self, container: &HeadlessContainer) -> bool {
+        container.0.has_keyboard.replace(false)
+    }
+
+    /// The simulated view says itself that it has the keyboard ([`ScriptedNativeView::focused`]).
+    fn look_for_keyboard(&self) {}
+
+    fn show_to_readers(&self, container: &HeadlessContainer, does: bool) {
+        container.0.is_kept_from_readers.set(!does);
     }
 
     fn scale(&self) -> f64 {
@@ -194,7 +209,16 @@ impl ScriptedNativeView {
     #[must_use]
     pub fn has_keyboard(&self) -> bool {
         let container = self.0.container.borrow();
-        container.as_ref().is_some_and(|held| held.0.get())
+        (container.as_ref()).is_some_and(|held| held.0.has_keyboard.get())
+    }
+
+    /// Whether a screen reader finds what is in the view: while a frame shows it and its node is in
+    /// the published semantics, and so not under a dialog.
+    #[must_use]
+    pub fn is_read(&self) -> bool {
+        let container = self.0.container.borrow();
+        (container.as_ref())
+            .is_some_and(|held| held.0.is_in_sight.get() && !held.0.is_kept_from_readers.get())
     }
 
     /// The view has something to show.
@@ -216,7 +240,7 @@ impl ScriptedNativeView {
     /// The user takes the keyboard from the view, by a press on an empty part of the interface.
     pub fn unfocused(&self) {
         if let Some(container) = &*self.0.container.borrow() {
-            container.0.set(false);
+            container.0.has_keyboard.set(false);
         }
         self.events().unfocused();
     }
@@ -235,7 +259,7 @@ impl ScriptedNativeView {
 impl Script {
     fn keyboard_comes(&self) {
         if let Some(container) = &*self.container.borrow() {
-            container.0.set(true);
+            container.0.has_keyboard.set(true);
         }
     }
 }

@@ -93,7 +93,7 @@ pub(crate) const fn scene_capabilities(facts: SceneFacts) -> WindowCapabilities 
     capabilities.turns_screen = unless(facts.turning);
     capabilities.locks_orientation = unless(facts.orientation_lock);
     capabilities.material = WindowCapability::Absent(CapabilityAbsence::NOT_YET_ON_THIS_HOST);
-    capabilities.native_views = WindowCapability::Absent(CapabilityAbsence::NOT_YET_ON_THIS_HOST);
+    capabilities.native_views = WindowCapability::Native;
     capabilities.reports_presentation = WindowCapability::Absent(PRESENTATION);
     capabilities.reports_keyboard_inset = WindowCapability::Native;
     capabilities.closes = WindowCapability::Native;
@@ -209,7 +209,7 @@ pub(crate) const fn appkit_window_capabilities(
     capabilities.closes = Native;
     capabilities.keeps_screen_on = Native;
     capabilities.menu_bar = Native;
-    capabilities.native_views = Absent(CapabilityAbsence::NOT_YET_ON_THIS_HOST);
+    capabilities.native_views = Native;
     capabilities.popups = Native;
     capabilities.observes_position = Availability::Native;
     capabilities.observes_minimized = Availability::Native;

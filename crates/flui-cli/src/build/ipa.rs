@@ -13,6 +13,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::build::error::{BuildError, BuildResult};
+use crate::build::staging::staged_file;
 
 /// The directory of the archive that holds the bundle.
 const PAYLOAD: &str = "Payload";
@@ -64,22 +65,6 @@ pub(crate) fn write(app: &Path, output: &Path) -> BuildResult<u64> {
     let size = staged.as_file().metadata()?.len();
     staged.persist(output).map_err(|error| error.error)?;
     Ok(size)
-}
-
-/// A file in `parent` with the permissions a file made there gets, which the
-/// archive keeps: a temporary file is its owner's alone.
-fn staged_file(parent: &Path) -> std::io::Result<tempfile::NamedTempFile> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        tempfile::Builder::new()
-            .permissions(fs::Permissions::from_mode(0o666))
-            .tempfile_in(parent)
-    }
-    #[cfg(not(unix))]
-    {
-        tempfile::NamedTempFile::new_in(parent)
-    }
 }
 
 fn options(mode: u32) -> SimpleFileOptions {
