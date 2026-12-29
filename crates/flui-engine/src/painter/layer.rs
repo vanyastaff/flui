@@ -301,8 +301,10 @@ impl FramePainter {
         }
 
         let bounds_array = bounds.map(|r| [r.left(), r.top(), r.width(), r.height()]);
-        let saved_draw_order = std::mem::take(&mut self.draw_order);
-        let saved_segment = self.take_current_segment();
+        let parent = ParentRecording {
+            draw_order: std::mem::take(&mut self.draw_order),
+            segment: self.take_current_segment(),
+        };
         tracing::trace!(
             "FramePainter::save_layer: composite={:?}, \
              filters={:?}, image_filter={:?}, bounds={:?}",
@@ -311,17 +313,14 @@ impl FramePainter {
             image_filter,
             bounds_array
         );
-        self.compositor.push_layer(
-            saved_draw_order,
-            saved_segment,
+        self.compositor.push_layer(SavedLayer {
+            parent,
             composite,
-            bounds_array.map(|a| a.map(|v| v as f32)),
-            chain,
+            bounds: bounds_array.map(|a| a.map(|v| v as f32)),
+            filters: chain,
+            image_filter,
             composite_clip,
-        );
-        if let Some(spec) = image_filter {
-            self.compositor.set_top_image_filter(spec);
-        }
+        });
     }
 
     /// The regions of the groups queued in targets of their own, in draw order.
