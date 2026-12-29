@@ -1790,7 +1790,9 @@ steps around the Command IR, and keeps recordings and an image between frames (A
 | A frame's raster counts (`FrameReport::raster`) moved and its other counts did not | the engine's work for a frame; its pipelines built and recordings evicted are the context's work since the previous report |
 
 A capture holds `Pixels` at a window mounted with a renderer (`TestWindow::drawn_by`), a line a row
-of device pixels, so two images part at the topmost row that differs. The engine draws the window
+of device pixels, so two images part at the topmost row that differs. Beside it stands `Raster`, what a
+renderer opened for the capture recorded to draw the scene whole: a line a draw with its place, colour
+and clip, so a wrong clip or colour is read there before it is looked for in a shader. The engine draws the window
 with `flui::testing::golden::window_renderer` (the facade's `golden` feature), on the machine's
 software adapter where it has one:
 
@@ -1809,8 +1811,7 @@ at rest. Not covered: what only a surface has (acquiring, the copy, the present)
 text on a display with subpixels, headroom, and the colour an opaque surface puts under a
 transparent scene.
 
-A crate below the facade opens the renderers with `flui_engine::testing::WindowRenderers`. The
-`Raster` seam is not built yet ([gaps](gaps.md#accepted-adr-sections-not-built-yet)).
+A crate below the facade opens the renderers with `flui_engine::testing::WindowRenderers`.
 
 **A failure on a device that the headless host does not show.** The device's input recording
 (ADR-0215) is replayed on the headless host, and the device's outline is the one its agent answers

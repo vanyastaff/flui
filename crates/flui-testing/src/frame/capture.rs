@@ -227,8 +227,10 @@ where
     /// The record of every seam this frame can read, as the tree stands after the owner turn
     /// that lent the frame: `Build`, `Configuration`, `Layout` and `Paint` from the window's
     /// element tree and pipeline, `Semantics` from the semantics tree the pipeline assembled,
-    /// while semantics are on, and `Scene` from the scene it presented last, once it has
-    /// presented one. A connection whose test has ended holds no seam.
+    /// while semantics are on, and `Scene` from the scene it presented last, once it has presented
+    /// one. At a window mounted with a renderer (`TestWindow::drawn_by`) also `Raster`, what one
+    /// opened for the capture records to draw that scene, and `Pixels`, the image the window's own
+    /// keeps. A connection whose test has ended holds no seam.
     #[must_use]
     pub fn capture(&self) -> FrameCapture {
         self.capture_of_step(self.tester.journal_step(), CapturedImage::KeptAndRecorded)
