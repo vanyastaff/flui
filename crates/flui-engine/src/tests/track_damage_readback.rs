@@ -788,7 +788,7 @@ fn a_tick_of_a_decoration_draws_what_a_full_frame_does() {
         .try_sent(lit.clone(), zero, there.expect("a curve track"))
         .expect("a fade")
         .try_sent(
-            plain.clone().set_box_shadow(Some(vec![shadow(-40.0)])),
+            plain.set_box_shadow(Some(vec![shadow(-40.0)])),
             START,
             curve(1.0, 0.0),
         )
