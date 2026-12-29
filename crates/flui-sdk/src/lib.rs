@@ -404,11 +404,16 @@ pub mod rendering {
         pub use flui_objects::MainAxisSize;
         pub use flui_objects::StackFit;
         pub use flui_objects::TrackSize;
+        pub use flui_objects::WheelDiameterRatio;
+        pub use flui_objects::WheelItemExtent;
+        pub use flui_objects::WheelMagnification;
+        pub use flui_objects::WheelOffAxisFraction;
+        pub use flui_objects::WheelOpacity;
+        pub use flui_objects::WheelParameterError;
+        pub use flui_objects::WheelPerspective;
+        pub use flui_objects::WheelShape;
+        pub use flui_objects::WheelSqueeze;
         pub use flui_objects::{RenderPhysicalModel, SurfaceOutline, TranslationFraction};
-        pub use flui_objects::{
-            WheelDiameterRatio, WheelItemExtent, WheelMagnification, WheelOffAxisFraction,
-            WheelOpacity, WheelParameterError, WheelPerspective, WheelShape, WheelSqueeze,
-        };
     }
 }
 
