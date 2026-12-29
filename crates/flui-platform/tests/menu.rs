@@ -1,9 +1,10 @@
 //! A native menu is a value, and a choice in it is the command the user read,
 //! however the menu changed meanwhile (ADR-0534).
 
+use flui_platform::input::keyboard::{Key, Modifiers};
 use flui_platform::menu::{
-    Menu, MenuChoice, MenuCommand, MenuEntry, MenuEntryId, MenuError, MenuPicture, MenuTable,
-    PictureEntry, PictureKind,
+    BarPlace, Menu, MenuBarMenus, MenuChoice, MenuCommand, MenuEntry, MenuEntryId, MenuError,
+    MenuKey, MenuPicture, MenuTable, PictureEntry, PictureKind,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -239,6 +240,44 @@ fn an_open_menu_offers_what_it_showed_enabled() {
     assert_eq!(table.choice(id), MenuChoice::Nothing);
 }
 
+/// Of equal commands an open menu means the one it was opened with, until the next
+/// is opened or it closes.
+#[test]
+fn an_open_menu_means_the_command_it_showed() {
+    #[derive(Clone, Debug)]
+    struct File(u32);
+    impl PartialEq for File {
+        fn eq(&self, _: &Self) -> bool {
+            true
+        }
+    }
+    impl Eq for File {}
+
+    let mut table = MenuTable::new();
+    let show = |table: &mut MenuTable<File>, number| {
+        let menu = Menu::try_new([MenuCommand::new("notes", File(number)).into()]);
+        table
+            .draw(&menu.expect("a menu well formed"))
+            .expect("ids left")
+    };
+    let means = |table: &MenuTable<File>, picture: &MenuPicture| match table
+        .choice(picture.entries()[0].id)
+    {
+        MenuChoice::Command(File(number)) => number,
+        other => panic!("a command: {other:?}"),
+    };
+    let open = show(&mut table, 1);
+    table.opened(&open);
+    assert_eq!(show(&mut table, 2), open, "nothing to draw again");
+    show(&mut table, 3);
+    assert_eq!(means(&table, &open), 1);
+    table.opened(&open);
+    assert_eq!(means(&table, &open), 3);
+    show(&mut table, 4);
+    table.closed();
+    assert_eq!(means(&table, &open), 4);
+}
+
 /// The application's `Eq` fails in the middle of a change: the table answers for
 /// the menu before.
 #[test]
@@ -274,4 +313,50 @@ fn a_comparison_that_panics_changes_nothing() {
     assert!(failed.is_err(), "the comparison failed");
     let again = ids(table.draw(&of(&[1, 2])).expect("ids left").entries());
     assert_eq!(again, before);
+}
+
+/// The bar of a window: its menus with their places, the settings and the
+/// quitting apart, and one table that answers for all of it.
+#[test]
+fn a_bar_is_drawn_by_the_table_of_one_menu() {
+    let save = MenuKey::new(Key::character("s"), Modifiers::META);
+    let bar = |entries: Vec<MenuEntry<Do>>| {
+        let settings = Some(MenuCommand::new("Settings", Do::Pause));
+        let file = (BarPlace::File, "File".into(), entries);
+        let own = (
+            BarPlace::Own,
+            "Layer".into(),
+            vec![command("New", Do::File(9))],
+        );
+        MenuBarMenus::try_new(settings, None, [file, own]).expect("well formed")
+    };
+    let open = MenuCommand::new("Open", Do::Open).key(save.clone());
+    let mut table = MenuTable::new();
+    let shown = table
+        .draw_bar(&bar(vec![open.into(), command("1", Do::File(1))]))
+        .expect("ids left");
+    assert!(shown.quit.is_none());
+    let places: Vec<_> = shown.menus.iter().map(|menu| menu.place).collect();
+    assert_eq!(places, [BarPlace::File, BarPlace::Own]);
+    assert_eq!(&*shown.menus[1].title, "Layer");
+    let file = ids(shown.menus[0].menu.entries());
+    let PictureKind::Command { key, .. } = &shown.menus[0].menu.entries()[0].kind else {
+        panic!("a command");
+    };
+    assert_eq!(key.as_ref(), Some(&save));
+    let settings = shown.settings.as_ref().expect("given").id;
+    assert_eq!(table.choice(settings), MenuChoice::Command(Do::Pause));
+
+    // Open, its entries stay known however often the bar changes.
+    table.opened_bar(&shown);
+    for number in 10..10 + 2 * u32::try_from(MenuTable::<Do>::REMEMBERED).expect("small") {
+        let next = bar(vec![command("Another", Do::File(number))]);
+        table.draw_bar(&next).expect("ids left");
+    }
+    assert_eq!(table.choice(file[0]), MenuChoice::Command(Do::Open));
+    assert_eq!(table.choice(file[1]), MenuChoice::Command(Do::File(1)));
+
+    let untitled = (BarPlace::Own, "".into(), vec![command("New", Do::Open)]);
+    let refused = MenuBarMenus::try_new(None, None, [untitled]);
+    assert_eq!(refused, Err(MenuError::EmptyLabel));
 }

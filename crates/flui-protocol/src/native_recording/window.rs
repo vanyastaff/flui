@@ -244,6 +244,16 @@ pub struct Capabilities {
         )
     )]
     pub popups: Capability,
+    /// The system has a menu bar for its menus; a recording made before the field existed
+    /// reads as the platform's absence.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default = "Capability::platform_absence",
+            skip_serializing_if = "Capability::is_platform_absence"
+        )
+    )]
+    pub menu_bar: Capability,
     /// Reporting that its frames reached the screen.
     pub reports_presentation: Capability,
     /// Reporting where the soft keyboard covers it; a recording made before

@@ -319,7 +319,7 @@ fn admits(
 }
 
 fn admit_refuses_exactly_when_the_capability_is_unavailable() {
-    let rows: [(WindowCommand, Capability); 32] = [
+    let rows: [(WindowCommand, Capability); 33] = [
         (
             WindowCommand::RequestAttention(Some(Attention::Once)),
             |c| &mut c.requests_attention,
@@ -333,6 +333,7 @@ fn admit_refuses_exactly_when_the_capability_is_unavailable() {
         }),
         (popup_shown(), |c| &mut c.popups),
         (popup_closed(), |c| &mut c.popups),
+        (WindowCommand::MenuBar(None), |c| &mut c.menu_bar),
         (WindowCommand::KeepScreenOn(true), |c| {
             &mut c.keeps_screen_on
         }),

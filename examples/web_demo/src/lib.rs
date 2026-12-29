@@ -113,6 +113,11 @@ impl WindowHandler for ConsoleLog {
     fn location_requested(&self, _: String) {}
     fn back_gesture(&self, _: flui_platform::BackGestureEvent) {}
 
+    fn menu_bar(&self, _: flui_platform::menu::MenuBarEvent) {}
+    fn is_menu_entry_enabled(&self, _: flui_platform::menu::MenuEntryId) -> bool {
+        false
+    }
+
     fn popup_input(
         &self,
         _: flui_foundation::PopupId,

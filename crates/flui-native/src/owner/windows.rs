@@ -487,9 +487,13 @@ pub(crate) trait HostDrag: control::OwnerMessages + DragTransport {
 /// One window's registration as an OLE drop target, which the window's
 /// class keeps until the window is destroyed.
 pub(crate) trait DropTarget {
-    /// The window is destroyed, on its thread, while its callbacks still
+    /// The window is destroyed, or the popup the target is for hidden, on its thread, while the window's callbacks still
     /// exist: a drag over it leaves it, and OLE no longer offers it one.
     fn revoke(&self);
+
+    /// The target of the window `popup`, a popup of this one: a drag over it is told to this
+    /// window, at a point of its content (ADR-0536 §6). `None` when registration failed.
+    fn for_popup(&self, popup: HWND) -> Option<Box<dyn DropTarget>>;
 
     /// The target as OLE holds it.
     #[cfg(test)]
@@ -745,6 +749,10 @@ pub(crate) enum WindowStep {
     /// Its position, size, z-order or visibility changed (`WM_WINDOWPOSCHANGED`
     /// or `WM_SHOWWINDOW`).
     PlacementChanged,
+    /// The window of a popup of it, a target of its own to the system, is about to be shown.
+    PopupOpened(HWND),
+    /// That window goes from the screen: nothing is over it from now on.
+    PopupHidden(HWND),
     /// It is being destroyed and its close callbacks ran, so the presentation
     /// that showed it is closed; its handle is still valid.
     Closed,

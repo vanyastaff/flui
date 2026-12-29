@@ -563,6 +563,13 @@ impl FragmentRecorder {
         self.open_scopes += 1;
     }
 
+    /// [`PaintContext::with_tint`], for a painter that is lent the recorder alone.
+    pub(crate) fn with_tint(&mut self, track: ColorTrack, f: impl FnOnce(&mut Self)) {
+        self.push_scope(FragmentScope::Tint(track));
+        f(self);
+        self.pop_scope();
+    }
+
     fn push_transform_scope(&mut self, transform: PaintTransform) {
         self.seal();
         self.ops.push(FragmentOp::PushTransform(transform));

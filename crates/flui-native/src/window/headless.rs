@@ -18,6 +18,7 @@ use flui_foundation::geometry::{Bounds, Point, Size, device_size, snap};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::input::regions::{DeviceInputRegion, InputRegion};
+use flui_platform::menu::{MenuBarEvent, MenuBarPicture, MenuEntryId};
 use flui_platform::popup::{
     PopupArea, PopupDismissal, PopupEvent, PopupShow, PopupSurface, PopupSurfaceChange, ShownPopups,
 };
@@ -152,6 +153,13 @@ struct Tracked {
     paced: bool,
 }
 
+/// Everything a window can do on some platform but having the system's menu bar.
+fn without_a_menu_bar() -> WindowCapabilities {
+    let mut parts = WindowCapabilities::ALL.into_parts();
+    parts.menu_bar = flui_platform::WindowCapability::NOT_ON_THIS_PLATFORM;
+    parts.into_capabilities()
+}
+
 impl HeadlessWindows {
     /// No window yet; each one opened hands out `positions`.
     pub(crate) fn new(positions: WindowPositions<()>) -> Self {
@@ -160,7 +168,7 @@ impl HeadlessWindows {
             tracked: RefCell::new(Tracked {
                 windows: Vec::new(),
                 placement: false,
-                capabilities: WindowCapabilities::ALL,
+                capabilities: without_a_menu_bar(),
                 policy: HeadlessWindowPolicy::default(),
                 paced: false,
             }),
@@ -338,7 +346,9 @@ impl<H: Host<Loop = HeadlessLoop, Window = HeadlessHostWindow>> HostPlatform<H> 
 
     /// Make every window this platform opens from now on honour exactly
     /// `capabilities`, to test a caller against a host that cannot do
-    /// everything. The default is [`WindowCapabilities::ALL`]. A command whose
+    /// everything. The default is [`WindowCapabilities::ALL`] but for a menu bar
+    /// of the system, so that an application's menus stand in the window, where
+    /// whoever drives it finds them. A command whose
     /// capability is `false` is refused as unsupported and changes nothing.
     #[must_use]
     pub fn with_window_capabilities(self, capabilities: WindowCapabilities) -> Self {
@@ -874,6 +884,8 @@ struct HeadlessHostWindowState {
     bridge_bounds: Option<ScreenBounds>,
     /// The popups on the screen, in the order they opened.
     popups: ShownPopups,
+    /// The menus it has in the system's menu bar.
+    menu_bar: Option<MenuBarPicture>,
     /// Those whose surface the handler was told of, as it was last told.
     popup_surfaces: Vec<PopupSurfaceKey>,
     /// The open window that owned this window at open, if any.
@@ -1240,6 +1252,7 @@ impl HeadlessHostWindow {
             interaction: WindowInteraction::None,
             bridge_bounds: None,
             popups: ShownPopups::default(),
+            menu_bar: None,
             popup_surfaces: Vec::new(),
             owner,
         };
@@ -1604,6 +1617,13 @@ impl HeadlessHostWindow {
         self.state.borrow_mut().icon.clone()
     }
 
+    /// The menus the window has in the simulated system's menu bar
+    /// ([`WindowCommand::MenuBar`]).
+    #[must_use]
+    pub fn menu_bar(&self) -> Option<MenuBarPicture> {
+        self.state.borrow().menu_bar.clone()
+    }
+
     /// The popups of the window on the simulated screen, in the order they
     /// opened, each as it was last shown ([`WindowCommand::Popup`]). They
     /// leave as the window is hidden, minimized or closed.
@@ -1826,6 +1846,18 @@ impl HeadlessHostWindow {
         } else {
             DispatchEventResult::default()
         }
+    }
+
+    /// Simulate the user in the menus this window has in the system's menu bar.
+    pub fn simulate_menu_bar(&self, event: MenuBarEvent) {
+        self.delivery.dispatch_menu_bar(event);
+    }
+
+    /// What the simulated system is answered as it asks whether entry `id` of
+    /// those menus can be chosen.
+    #[must_use]
+    pub fn is_menu_entry_enabled(&self, id: MenuEntryId) -> bool {
+        self.delivery.is_menu_entry_enabled(id)
     }
 
     /// Simulate the window system placing popup `id` or taking it away: the
@@ -2053,6 +2085,11 @@ impl PlatformWindow for HeadlessHostWindow {
                     state.excluded_from_capture = excluded;
                 }
                 WindowCommand::KeepScreenOn(on) => state.screen_on = on,
+                WindowCommand::MenuBar(menus) => {
+                    // No fact of the snapshot.
+                    state.menu_bar = menus.map(|menus| *menus);
+                    return Ok(());
+                }
                 WindowCommand::Popup(command) => {
                     // No fact of the snapshot.
                     let on_screen = state.visible && state.mode != WindowMode::Minimized;
@@ -2304,6 +2341,11 @@ mod owner_tests {
         fn back_requested(&self) {}
         fn location_requested(&self, _: String) {}
         fn back_gesture(&self, _: flui_platform::BackGestureEvent) {}
+
+        fn menu_bar(&self, _: flui_platform::menu::MenuBarEvent) {}
+        fn is_menu_entry_enabled(&self, _: flui_platform::menu::MenuEntryId) -> bool {
+            false
+        }
 
         fn popup_input(
             &self,

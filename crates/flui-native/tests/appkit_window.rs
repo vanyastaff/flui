@@ -76,6 +76,10 @@ mod cases {
             application::the_standard_menus_are_there_while_the_loop_runs,
         ),
         (
+            "application::the_bar_has_the_entries_of_the_window_in_front",
+            application::the_bar_has_the_entries_of_the_window_in_front,
+        ),
+        (
             "a_link_reaches_the_running_application",
             application::a_link_reaches_the_running_application,
         ),
@@ -331,7 +335,7 @@ mod cases {
     /// The application as `MacOSPlatform::run` makes it before its loop: a
     /// regular application that has finished launching and is active, so its
     /// window can become key and enter full screen.
-    fn launched(mtm: MainThreadMarker) -> Retained<NSApplication> {
+    pub(super) fn launched(mtm: MainThreadMarker) -> Retained<NSApplication> {
         let app = NSApplication::sharedApplication(mtm);
         app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
         app.finishLaunching();
@@ -351,7 +355,7 @@ mod cases {
         unsafe_code,
         reason = "the FLUI view behind an open AppKit window's raw window handle"
     )]
-    fn ns_view_of(window: &dyn HostWindow) -> Retained<NSView> {
+    pub(super) fn ns_view_of(window: &dyn HostWindow) -> Retained<NSView> {
         use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 
         let target = window.surface_target();
@@ -367,7 +371,7 @@ mod cases {
     }
 
     /// The AppKit window behind an open FLUI window's raw handle.
-    fn ns_window_of(window: &dyn HostWindow) -> Retained<NSWindow> {
+    pub(super) fn ns_window_of(window: &dyn HostWindow) -> Retained<NSWindow> {
         ns_view_of(window)
             .window()
             .expect("the FLUI view is in its window")
@@ -1167,7 +1171,7 @@ mod cases {
     /// The window delegate's notice that the window became (`key`) or stopped
     /// being the key window, as AppKit sends it.
     #[expect(unsafe_code, reason = "the window delegate's key-window notices")]
-    fn key_window_notice(window: &NSWindow, key: bool) {
+    pub(super) fn key_window_notice(window: &NSWindow, key: bool) {
         use objc2::msg_send;
         use objc2_foundation::{NSNotification, NSString};
 
@@ -1196,7 +1200,7 @@ mod cases {
     }
 
     /// `command` applied to `window`.
-    fn command_to(window: &dyn HostWindow, command: WindowCommand) {
+    pub(super) fn command_to(window: &dyn HostWindow, command: WindowCommand) {
         window
             .admit_and_apply(command.clone())
             .unwrap_or_else(|refusal| panic!("{command:?} was refused: {refusal:?}"));
