@@ -174,9 +174,8 @@ impl<O: ViewportOffset + 'static> RenderSingleChildViewport<O> {
         // pass.
         if !ctx.descendant_layout_degraded() {
             let viewport_extent = self.main_axis_extent(size);
-            // Published while the child is being built too. A builder behind a
-            // relayout boundary does not lay this viewport out again; a
-            // changed viewport extent does, through the listeners it calls.
+            // The extent of this box does not wait for the child: a build in the same frame can
+            // read it.
             let _ = proposal.apply_viewport_dimension(viewport_extent);
             if !ctx.descendant_layout_provisional() {
                 let left_to_scroll = self.main_axis_extent(content) - viewport_extent;
