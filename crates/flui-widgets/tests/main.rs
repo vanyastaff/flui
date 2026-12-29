@@ -202,6 +202,7 @@ mod image_display_size;
 #[path = "implicit_animations.rs"]
 mod implicit_animations;
 mod intent_arguments;
+mod item_effect;
 #[path = "layer_inspection.rs"]
 mod layer_inspection;
 #[path = "layout_builder.rs"]
