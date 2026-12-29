@@ -112,8 +112,13 @@ fn layers(harness: &mut Harness) -> Vec<ElementId> {
 /// `push` installs the route, adds its overlay entry, and rearranges — so the
 /// overlay order matches the route stack, bottom → top.
 ///
-/// Red-check: drop the `self.shared.apply(&outcome)` in `NavigatorHandle::push`;
-/// the new layer never reaches the overlay.
+/// Red-check: drop the `apply` of `push_prepared`; the new layer never reaches
+/// the overlay.
+/// ```diff
+/// src/navigator/navigator.rs
+/// -            self.shared.apply(operation, outcome);
+/// +            drop(outcome);
+/// ```
 pub(crate) fn navigator_push_builds_new_route_and_rearranges_overlay() {
     let built = Built::default();
     let (handle, mut harness) = navigator_with(&built);
@@ -132,8 +137,12 @@ pub(crate) fn navigator_push_builds_new_route_and_rearranges_overlay() {
 /// overlay entry. No rearrange is needed here because removing the entry
 /// already updated the overlay.
 ///
-/// Red-check: skip the `entry.remove()` loop in `NavigatorShared::apply`; the
-/// stale layer stays in the overlay.
+/// Red-check: remove no entry from the overlay; the stale layer stays.
+/// ```diff
+/// src/navigator/binding.rs
+/// -                failure.contain(|| entry.remove());
+/// +                let _ = &entry;
+/// ```
 pub(crate) fn navigator_pop_removes_top_route_and_completes_result() {
     let built = Built::default();
     let (handle, mut harness) = navigator_with(&built);
@@ -158,8 +167,8 @@ pub(crate) fn navigator_pop_removes_top_route_and_completes_result() {
 /// owned handle: the lookup runs under the tree borrow, and the push takes the
 /// history `Mutex` and then schedules an overlay rebuild.
 ///
-/// Red-check: none available as a mutation — a deadlock hangs rather than fails.
-/// Its value is as a regression tripwire (nextest's per-test timeout catches it).
+/// No one-line change makes this fail an assertion: what it guards against
+/// hangs, and nextest's per-test timeout is what catches that.
 pub(crate) fn navigator_of_then_push_from_a_route_build_does_not_deadlock() {
     let pushed = Rc::new(Cell::new(0));
     let handle = NavigatorHandle::new(flui_foundation::BuildPhase::default());
@@ -206,6 +215,11 @@ pub(crate) fn navigator_of_then_push_from_a_route_build_does_not_deadlock() {
 ///
 /// Red-check: drop the `vetoes_pop` arm from `pop_disposition_of_top` — the
 /// first `maybe_pop` pops the route and the stays-put assertion fails.
+/// ```diff
+/// src/navigator/history.rs
+/// -        if top.route.vetoes_pop() {
+/// +        if false {
+/// ```
 pub(crate) fn pop_scope_vetoes_maybe_pop_but_not_programmatic_pop() {
     use std::cell::Cell;
 
@@ -351,6 +365,11 @@ pub(crate) mod local_history {
     /// Red-check: skip the `local_history.pop_last_deferred()` arm in
     /// `ModalRoute::did_pop` — the first `maybe_pop` removes the route and the
     /// stays-put assertion fails.
+    /// ```diff
+    /// src/navigator/modal_route.rs
+    /// -        if self.inner.local_history.pop_last_deferred() {
+    /// +        if false {
+    /// ```
     pub(crate) fn an_entry_pops_before_the_route_and_observers_stay_silent() {
         let built = Built::default();
         let (handle, mut harness) = navigator_with(&built);
@@ -463,6 +482,12 @@ pub(crate) mod local_history {
     /// `ModalHandle::drain_local_history` — the callback runs inside the
     /// page's `build`, its write is refused with `WrittenDuringBuild`, and the
     /// value stays 1.
+    /// ```diff
+    /// src/navigator/modal_route.rs
+    /// -        super::local_history::deliver_on_remove(post_frame, callbacks, failure);
+    /// +        let _ = (post_frame, failure);
+    /// +        callbacks.iter().for_each(|callback| callback());
+    /// ```
     pub(crate) fn local_history_removal_writes_after_the_flush() {
         let built = Built::default();
         let (handle, mut harness) = navigator_with(&built);
@@ -542,9 +567,14 @@ pub(crate) mod local_history {
     /// its write lands, and the navigator and the queue serve the next removal
     /// normally.
     ///
-    /// Red-check: queue both owed callbacks as one post-frame closure — the
-    /// second is lost with the first panic. (Each `maybe_pop` here is its own
-    /// flush; `local_history::tests` covers two callbacks owed by one drain.)
+    /// Red-check: drop the post-frame callbacks still waiting when one panics;
+    /// the second removal is lost. (Each `maybe_pop` here is its own flush;
+    /// `local_history::tests` covers two callbacks owed by one drain.)
+    /// ```diff
+    /// /crates/flui-scheduler/src/scheduler/post_frame_dispatch.rs
+    /// -        owner.restore_post_frame_queue();
+    /// +        while owner.pop_next_active_post_frame().is_some() {}
+    /// ```
     pub(crate) fn a_panicking_removal_does_not_lose_the_next() {
         let built = Built::default();
         let (handle, mut harness) = navigator_with(&built);
@@ -633,6 +663,12 @@ pub(crate) mod local_history {
     /// Red-check: fire the owed callback when there is no queue — it runs
     /// inside `Stage::build`, and its write is refused (the page's signal is
     /// already released with the unmounted page).
+    /// ```diff
+    /// src/navigator/local_history.rs
+    ///  let Some(post_frame) = post_frame else {
+    /// -    failure.retire(callback);
+    /// +    failure.contain(|| callback());
+    /// ```
     pub(crate) fn an_unmounted_navigators_owed_removal_is_severed() {
         struct Dropped(Rc<std::cell::Cell<u32>>);
         impl Drop for Dropped {
@@ -731,6 +767,14 @@ pub(crate) mod local_history {
 /// Red-check: replace the `FlushingGuard` in `RouteHistory::flush_once` with a
 /// bare `self.flushing.set(false)` after the call, and the second push panics on
 /// the flush assertion instead of succeeding.
+/// ```diff
+/// src/navigator/history.rs
+/// -        let _guard = FlushingGuard(Rc::clone(&self.flushing));
+/// -        self.flush_inner(rearrange_overlay)
+/// +        let outcome = self.flush_inner(rearrange_overlay);
+/// +        self.flushing.set(false);
+/// +        outcome
+/// ```
 pub(crate) fn a_panicking_route_hook_leaves_the_navigator_usable() {
     /// Panics from `did_pop`, once.
     struct PanicsOnPop {

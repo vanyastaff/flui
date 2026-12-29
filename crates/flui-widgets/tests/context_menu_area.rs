@@ -528,6 +528,11 @@ fn assert_placed(name: &str, menu: (f64, f64, f64, f64), expected: Edges) {
 ///
 /// Red-check: grow the menu the same way whatever the reading direction
 /// (the right-to-left row grows rightwards from the click).
+/// ```diff
+/// src/popup_menu.rs
+/// -        let mut anchor = PageAnchor::new(anchor, menu_placement(), self.direction);
+/// +        let mut anchor = PageAnchor::new(anchor, menu_placement(), TextDirection::Ltr);
+/// ```
 pub(crate) fn the_menu_opens_where_the_pointer_points() {
     let rows: [(&str, Scene, Trigger, Edges); 7] = [
         (
@@ -614,6 +619,17 @@ fn menu_height() -> f64 {
 /// Red-check: place the menu in the whole overlay (the first row opens
 /// under the click); shrink it to the roomier side (the second row's menu
 /// is shorter).
+/// ```diff
+/// src/overlay/placement.rs
+/// -        self.area
+/// -            .within(Rect::from_ltwh(0.0, 0.0, size.width, size.height))
+/// +        Rect::from_ltwh(0.0, 0.0, size.width, size.height)
+/// ```
+/// ```diff
+/// src/popup_menu.rs
+/// -        .no_fit(NoFit::Overlap)
+/// +        .no_fit(NoFit::Shrink)
+/// ```
 pub(crate) fn the_menu_keeps_clear_of_the_safe_area_and_overlaps_on_the_roomier_side() {
     let height = menu_height();
 
@@ -699,6 +715,11 @@ fn an_inset_navigator_does_not_deduct_a_safe_area_it_does_not_reach() {
 ///
 /// Red-check: place the menu afresh on each layout (it goes under the click
 /// at the first growth).
+/// ```diff
+/// src/overlay/placement.rs
+/// -            self.memory.0.get(),
+/// +            None,
+/// ```
 pub(crate) fn the_menu_keeps_its_side_until_its_preferred_side_has_room_to_spare() {
     let height = menu_height();
     let click = (height + 50.0).round();
@@ -733,6 +754,11 @@ pub(crate) fn the_menu_keeps_its_side_until_its_preferred_side_has_room_to_spare
 ///
 /// Red-check: give each build of the menu a new memory (it goes back under
 /// the row at the first lowering of the keyboard).
+/// ```diff
+/// src/navigator/anchored_page.rs
+/// -            self.memory.clone(),
+/// +            PlacementMemory::new(),
+/// ```
 pub(crate) fn the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes() {
     let docked = |bottom: f64| {
         WindowInsets::ZERO.with_keyboard(
@@ -822,6 +848,10 @@ pub(crate) fn the_menu_opens_below_the_row_for_assistive_technology() {
 /// Red-check: bind no End key in the menu (the focus stays on Delete after
 /// it). Down and Up are also moved by the default focus traversal, so only Home
 /// and End pin the menu's own keys.
+/// ```diff
+/// src/popup_menu.rs
+/// -            (NamedKey::End, MenuStep::Last),
+/// ```
 pub(crate) fn arrow_keys_home_and_end_move_between_items() {
     let mut live = Scene::new().live();
     live.secondary_click(LogicalPoint::new(150.0, 25.0));
@@ -908,6 +938,10 @@ pub(crate) fn escape_and_an_outside_tap_close_the_menu_and_restore_focus() {
 /// routes afterwards.
 ///
 /// Red-check: leave the menu open when its area unmounts (it stays).
+/// ```diff
+/// src/context_menu.rs
+/// -        self.session.close_current();
+/// ```
 pub(crate) fn the_menu_closes_when_its_area_unmounts() {
     let mut live = Scene::new().live();
     live.secondary_click(LogicalPoint::new(150.0, 25.0));
@@ -965,6 +999,11 @@ pub(crate) fn a_missing_navigator_is_reported() {
 ///
 /// Red-check: lay the labels out left to right whatever the area's direction
 /// (the right-to-left label is laid out Ltr).
+/// ```diff
+/// src/popup_menu.rs
+/// -            words(self.shows.label(), self.direction, text.label.clone()),
+/// +            words(self.shows.label(), TextDirection::Ltr, text.label.clone()),
+/// ```
 pub(crate) fn items_read_in_the_area_direction() {
     for (direction, scene) in [
         (TextDirection::Ltr, Scene::new()),
@@ -1091,6 +1130,13 @@ fn long_press_card(events: &Events, own_menu: bool) -> Draggable {
 ///
 /// Red-check: leave the menu open when the drag takes the contact (the
 /// moved row still shows the menu).
+/// ```diff
+/// src/context_menu.rs
+/// -                move |_ctx| session.close_current(),
+/// +                move |_ctx| {
+/// +                    let _ = &session;
+/// +                },
+/// ```
 pub(crate) fn a_held_press_moved_past_the_slop_closes_the_menu_and_drags() {
     let at = LogicalPoint::new(150.0, 25.0);
     let area = |events: &Events| {
