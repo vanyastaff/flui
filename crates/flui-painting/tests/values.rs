@@ -1307,8 +1307,19 @@ pub(crate) fn deserialized_images_validate_rgba_dimensions_and_data() {
 /// field count the image declares; a payload naming both forms, neither,
 /// `pixels` beside `ktx2`, or a size its container does not have is refused.
 ///
-/// Red-check: declare four fields for a `KTX2` image and its CBOR map is cut
-/// short; accept any `pixels` beside `ktx2` and that payload deserializes.
+/// Red-check: declare two fields for a `KTX2` image and its CBOR map is cut short.
+/// ```diff
+/// src/paint/image.rs
+/// -            ImageInner::Ktx2(_) => 3,
+/// +            ImageInner::Ktx2(_) => 2,
+/// ```
+///
+/// Red-check: accept any `pixels` beside `ktx2` and that payload deserializes.
+/// ```diff
+/// src/paint/image.rs
+/// -            (None, Some(container), None, None) => {
+/// +            (None, Some(container), _, None) => {
+/// ```
 #[cfg(feature = "serde")]
 pub(crate) fn a_ktx2_image_round_trips_through_serde() {
     use flui_painting::paint::{Image, ImageContent, ImagePixels, Ktx2Format, Ktx2Image};

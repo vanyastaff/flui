@@ -237,10 +237,27 @@ fn holds(whole: Bounds, part: Bounds) -> bool {
 /// then, and mostly nothing more; and what each boundary draws in either scene lies in the
 /// bound the tracked one stores for it.
 ///
-/// Red-check: read `before` in `track_damage` at the second time too, and where a layer left is
-/// not damaged; leave out `Sweep::under` or the closures of `before`, and a turned slide or a
-/// filter that moved off its content is cut; store `Moment::At(REST)`, and the bounds hold the
-/// last place alone.
+/// Red-check: read `before` in `track_damage` at the second time too, and where a layer left is not
+/// damaged.
+/// ```diff
+/// src/scene/footprint.rs
+/// -    let (before, after) = (geometry.at(from), geometry.at(to));
+/// +    let (before, after) = (geometry.at(to), geometry.at(to));
+/// ```
+///
+/// Red-check: leave out the closures of `before`, and a filter that moved off its content is cut.
+/// ```diff
+/// src/scene/footprint.rs
+/// -        &[(before, version), (after, version)],
+/// +        &[(after, version)],
+/// ```
+///
+/// Red-check: store `Moment::At(REST)`, and the bounds hold the last place alone.
+/// ```diff
+/// src/scene/geometry/scope.rs
+/// -        layer_links(layer, None, None, Moment::Any, &mut links);
+/// +        layer_links(layer, None, None, Moment::At(crate::track::TrackTime::REST), &mut links);
+/// ```
 pub(crate) fn a_tick_damages_what_its_tracks_changed() {
     let goals = Goals::new();
     let partial = goals.must_times(500, "a tick repaints a part");
@@ -486,8 +503,20 @@ fn cut(card: Rect, from: [f64; 4], to: [f64; 4], radii: &Corners<MotionTrack>) -
 /// stay four, one that shifts, and one that comes out of nothing. The bounds of the clip hold its
 /// whole way, and no side leaves the box.
 ///
-/// Red-check: leave `beside` out, and the four strips join into the whole box; leave the radius out
-/// of a strip's depth, and the corners at the lower side stay where they were.
+/// Red-check: leave `beside` out, and the four strips join into the whole box.
+/// ```diff
+/// src/scene/footprint.rs
+/// -                    .fold(part, |part, &before| beside(part, before));
+/// +                    .fold(part, |part, &_| part);
+/// ```
+///
+/// Red-check: leave the radius out of a strip's depth, and the corners at the lower side stay where
+/// they were.
+/// ```diff
+/// src/track/clip.rs
+/// -            (from - to).abs() + widest(corners[0]).max(widest(corners[1]))
+/// +            (from - to).abs()
+/// ```
 pub(crate) fn sides_damage_strips_along_their_way() {
     const PAGE: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 800.0, 600.0);
     let card = Rect::from_xywh(100.0, 100.0, 600.0, 400.0);
@@ -549,8 +578,26 @@ pub(crate) fn sides_damage_strips_along_their_way() {
 /// or not. Where the radii fill a side but for less than a pixel the whole clip is damaged: the
 /// renderer fits them anew to the side it moved to a pixel.
 ///
-/// Red-check: give a side in `difference` the corners of the one across, or a corner the place of
-/// another; let `fits` take radii that fill the side.
+/// Red-check: give a side in `difference` the corners of the one across.
+/// ```diff
+/// src/track/clip.rs
+/// -    let top = depth(one.top(), other.top(), [0, 1]);
+/// +    let top = depth(one.top(), other.top(), [2, 3]);
+/// ```
+///
+/// Red-check: give a corner the place of another.
+/// ```diff
+/// src/track/clip.rs
+/// -        let x = [min.x, max.x - side, max.x - side, min.x][corner];
+/// +        let x = [max.x - side, min.x, max.x - side, min.x][corner];
+/// ```
+///
+/// Red-check: let `fits` take radii that fill the side.
+/// ```diff
+/// src/scene/footprint.rs
+/// -        taken == 0.0 || taken + 1.0 / scale <= side
+/// +        taken == 0.0 || taken <= side
+/// ```
 pub(crate) fn corners_that_differ_damage_their_own_places() {
     const PAGE: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 800.0, 600.0);
     let card = Rect::from_xywh(100.0, 100.0, 600.0, 400.0);
@@ -604,8 +651,19 @@ pub(crate) fn corners_that_differ_damage_their_own_places() {
 /// reads one. A clip that does not cut damages nothing, and a radius past what the box holds
 /// moves nothing there.
 ///
-/// Red-check: take the smaller radius in `difference`, or map the corners by the
-/// identity.
+/// Red-check: take the smaller radius in `difference`.
+/// ```diff
+/// src/track/clip.rs
+/// -    let widest = |corner: usize| ones[corner].max(others[corner]);
+/// +    let widest = |corner: usize| ones[corner].min(others[corner]);
+/// ```
+///
+/// Red-check: map the corners by the identity.
+/// ```diff
+/// src/scene/footprint.rs
+/// -        match reach(part) {
+/// +        match Reach::Rect(part) {
+/// ```
 pub(crate) fn corners_damage_their_boxes_alone() {
     const PAGE: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 800.0, 600.0);
     let card = Rect::from_xywh(200.0, 100.0, 200.0, 120.0);
@@ -860,8 +918,33 @@ pub(crate) fn a_slide_under_a_perspective_damages_where_it_is_shown() {
 /// stores and inside the damage of a patch that repaints it, whose owner names no time: under
 /// a map that stretches the way it turns, a turn of its own inside, and a clip around the card or across it.
 ///
-/// Red-check: leave `stretch` at 1 in `Sweep::under`, read a turn's box by its sides, or tell a
-/// scale from its rest.
+/// Red-check: leave the sweep of a motion unmapped, as though `Sweep::under` changed nothing.
+/// ```diff
+/// src/damage/sweep.rs
+///      pub(crate) fn under(self, matrix: &Matrix4) -> Option<Self> {
+/// +        return Some(self);
+/// ```
+///
+/// Red-check: leave `stretch` at 1 in `Sweep::under`.
+/// ```diff
+/// src/damage/sweep.rs
+/// -                let stretch = stretch * uneven(matrix);
+/// +                let stretch = stretch * 1.0;
+/// ```
+///
+/// Red-check: read a turn's box by its sides.
+/// ```diff
+/// src/damage/sweep.rs
+/// -                let radius = x.hypot(y) * stretch;
+/// +                let radius = x.max(y) * stretch;
+/// ```
+///
+/// Red-check: tell a scale from its rest.
+/// ```diff
+/// src/damage/sweep.rs
+/// -                let there = scaled_about(largest, about) * self.base();
+/// +                let there = self.base();
+/// ```
 pub(crate) fn a_bound_holds_a_turn_and_a_scale_at_every_time() {
     let about = Point::new(420.0, 320.0);
     let cut = Rect::from_ltrb(390.0, 285.0, 430.0, 325.0);
