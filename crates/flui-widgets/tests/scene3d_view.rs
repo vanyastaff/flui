@@ -399,8 +399,8 @@ impl ViewState<Exchanged> for ExchangedState {
     }
 }
 
-/// A child with a key goes to another card with its state, by a repaint alone: the children keep
-/// their order and their sizes.
+/// A child with a key goes to another card with its state, where the children keep
+/// their order and their sizes and the cards they are bound to change.
 #[test]
 fn a_child_with_a_key_takes_its_state_to_another_card() {
     let reports: [Rc<Cell<u32>>; 2] = Default::default();

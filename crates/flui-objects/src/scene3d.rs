@@ -200,18 +200,17 @@ impl RenderScene3dView {
         position: Point,
         size: Size,
     ) -> Option<SceneHit> {
-        let viewport = Rect::from_origin_size(Point::ZERO, size);
-        if bindings.is_empty() {
-            return scene.raycast(position, viewport);
-        }
-        bindings
+        let mut hit = scene.raycast(position, Rect::from_origin_size(Point::ZERO, size))?;
+        let binding = bindings
             .iter()
-            .filter(|binding| binding.covers_area())
-            // A raycast reads a surface's size alone, so an id no layer names serves it.
-            .fold(scene.clone(), |scene, binding| {
-                binding.onto(scene, MeshSurfaceId::mint())
-            })
-            .raycast(position, viewport)
+            .rfind(|binding| binding.instance == hit.instance_index && binding.covers_area());
+        if let Some(binding) = binding {
+            hit.surface_2d_point = Some(Point::new(
+                f64::from(hit.uv[0].clamp(0.0, 1.0)) * binding.size.width,
+                f64::from(hit.uv[1].clamp(0.0, 1.0)) * binding.size.height,
+            ));
+        }
+        Some(hit)
     }
 }
 

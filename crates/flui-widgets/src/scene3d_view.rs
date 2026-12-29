@@ -137,12 +137,12 @@ impl StatelessView for Scene3dView {
         // same constraints by `RenderScene3dView::size_for`.
         LayoutBuilder::new(move |_ctx, constraints| {
             let size = RenderScene3dView::size_for(&constraints);
-            let picked = raw.clone();
+            let (scene, bindings) = (raw.scene.clone(), Rc::clone(&raw.bindings));
             let on_pick = on_pick.clone();
             GestureDetector::new()
                 .on_tap_up(move |ctx, details| {
                     let at = Point::new(details.local_position.dx, details.local_position.dy);
-                    let hit = RenderScene3dView::pick(&picked.scene, &picked.bindings, at, size);
+                    let hit = RenderScene3dView::pick(&scene, &bindings, at, size);
                     if let Some(hit) = hit {
                         on_pick(ctx, hit);
                     }

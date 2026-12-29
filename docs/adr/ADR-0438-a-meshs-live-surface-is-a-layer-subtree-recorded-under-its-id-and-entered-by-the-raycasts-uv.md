@@ -242,7 +242,7 @@ Scene3dView::new(scene)
   `scene3d_view::a_tap_enters_the_nearer_of_two_crossed_cards_and_each_keeps_its_state`, and `flui-engine`'s
   `two_surfaces_of_a_scene_cross_by_depth` (a readback of two quads that cross, each seen where it is the
   nearer). An empty part of a child and a size of no area are cases of the harness row, and
-  `a_child_with_a_key_takes_its_state_to_another_card` moves a child by a repaint alone.
+  `a_child_with_a_key_takes_its_state_to_another_card` moves a child.
 - `flui-layer`: `a_repaint_inside_a_mesh_surface_damages_its_viewport` (a child whose bounds pass
   the viewport damages the whole viewport and nothing more than 1 px outside it); it fails with the
   geometry's mesh-surface links removed.
