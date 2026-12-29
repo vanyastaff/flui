@@ -166,6 +166,9 @@ mod tab_bar_view;
 #[path = "tabs.rs"]
 mod tabs;
 
+#[path = "selection_states_at_paint.rs"]
+mod selection_states_at_paint;
+
 #[path = "selection_toolbar.rs"]
 mod selection_toolbar;
 
@@ -230,6 +233,18 @@ fn action_component_contracts() {
         (
             "checkbox_states_at_paint::a checkbox removed while pressed resolves nothing",
             checkbox_states_at_paint::a_checkbox_removed_while_pressed_resolves_nothing,
+        ),
+        (
+            "selection_states_at_paint::hovering and pressing a radio or a switch repaints without building",
+            selection_states_at_paint::hovering_and_pressing_a_radio_or_a_switch_repaints_without_building,
+        ),
+        (
+            "selection_states_at_paint::a radio or a switch changed with no pointer repaints",
+            selection_states_at_paint::a_radio_or_a_switch_changed_with_no_pointer_repaints,
+        ),
+        (
+            "selection_states_at_paint::a switch hovered during a toggle blends its hovered ends",
+            selection_states_at_paint::a_switch_hovered_during_a_toggle_blends_its_hovered_ends,
         ),
         (
             "elevated_button::a button rebuilt under another theme takes its defaults",
@@ -362,6 +377,14 @@ fn action_component_contracts() {
         (
             "ink_well::a well is hit over its whole box and hides what is behind",
             ink_well::a_well_is_hit_over_its_whole_box_and_hides_what_is_behind,
+        ),
+        (
+            "floating_action_button::hovering and pressing a fab repaints without building",
+            floating_action_button::hovering_and_pressing_a_fab_repaints_without_building,
+        ),
+        (
+            "floating_action_button::a fab with an elevation that shows none is not repainted by a build",
+            floating_action_button::a_fab_with_an_elevation_that_shows_none_is_not_repainted_by_a_build,
         ),
         (
             "floating_action_button::fab theme slot reaches the mounted materials color and elevation",
