@@ -299,7 +299,6 @@ fn a_size_the_device_refuses_waits_for_another() {
         .expect("the size has an area");
     let frame = it.app.turn().frame.expect("a frame of the new size");
     let answer = it.painter.draw(frame);
-    drop(faults);
     assert!(
         matches!(
             answer,
@@ -429,7 +428,6 @@ fn a_displaced_watch_is_named() {
     let frame = it.app.turn().frame.expect("the whole interface");
     it.device.device.on_uncaptured_error(Arc::new(|_| {}));
     let answer = it.painter.draw(frame);
-    drop(faults);
     assert!(
         matches!(
             answer,
