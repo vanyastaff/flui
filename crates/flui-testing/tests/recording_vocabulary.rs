@@ -246,6 +246,7 @@ fn capabilities(availability: Availability) -> InputRecord {
             .touchpad_hold(Availability::Native)
             .touchpad_swipe(Availability::Unavailable)
             .first_click(Availability::Native)
+            .native_views(Availability::Native)
             .present(PointerKindSet::TOUCH | PointerKindSet::PEN)
             .build(),
     ))

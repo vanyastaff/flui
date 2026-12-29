@@ -324,6 +324,11 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderPaintAnchor", || {
         box_node(Mounted::new(RenderPaintAnchor)).child(leaf())
     }),
+    ("RenderNativeView", || {
+        let view = flui_foundation::IdMint::new().next().ok();
+        let place = RenderNativeView::new(SubtreeAnchor::new()).showing(view);
+        box_node(Mounted::new(place)).child(leaf())
+    }),
     ("RenderOverPopups", || {
         box_node(Mounted::new(RenderOverPopups)).child(leaf())
     }),

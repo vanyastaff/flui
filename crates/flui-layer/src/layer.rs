@@ -6,9 +6,8 @@
 //! what an [`Effect`] holds. The per-variant types live in the sibling modules
 //! and are re-exported from the crate root.
 //!
-//! An external texture is a draw in a picture (`DrawOp::Texture`, ADR-0233),
-//! not a layer. A native view inside the UI has no form in the scene yet
-//! (`docs/gaps.md`, "No native views inside the UI").
+//! An external texture (`DrawOp::Texture`, ADR-0233) and a view of the system
+//! (`DrawOp::NativeView`, ADR-0577) are draws in a picture, not layers.
 
 mod annotated_region;
 mod backdrop_filter;

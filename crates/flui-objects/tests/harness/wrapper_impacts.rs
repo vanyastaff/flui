@@ -23,10 +23,10 @@ use flui_objects::{
     RenderExcludeSemantics, RenderFollowerLayer, RenderHitSlop, RenderIgnoreBaseline,
     RenderIgnorePointer, RenderImageFiltered, RenderIndexedSemantics, RenderInputRegion,
     RenderLeaderLayer, RenderListener, RenderMergeSemantics, RenderMetadata, RenderMouseRegion,
-    RenderPaintAnchor, RenderPopup, RenderPressPassThrough, RenderRepaintBoundary,
-    RenderSemanticsAnnotations, RenderShaderMask, RenderSliverSemanticsAnnotations,
-    RenderSubtreeAnchor, RenderTapRegion, RenderTapRegionScope, RenderVisibility, ScrollItems,
-    ScrolledItem, SubtreeAnchor,
+    RenderNativeView, RenderPaintAnchor, RenderPopup, RenderPressPassThrough,
+    RenderRepaintBoundary, RenderSemanticsAnnotations, RenderShaderMask,
+    RenderSliverSemanticsAnnotations, RenderSubtreeAnchor, RenderTapRegion, RenderTapRegionScope,
+    RenderVisibility, ScrollItems, ScrolledItem, SubtreeAnchor,
 };
 use flui_painting::Alignment;
 use flui_painting::paint::{
@@ -145,6 +145,9 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
     let (first, second) = (LayerLink::new(), LayerLink::new());
     let mint = flui_foundation::IdMint::<flui_foundation::PopupId>::new();
     let popups = [(); 2].map(|()| mint.next().expect("a fresh mint issues"));
+    let view = flui_foundation::IdMint::new()
+        .next()
+        .expect("a fresh mint issues");
     let names = [LinkClaims::new(), LinkClaims::new()];
     let follower = || RenderFollowerLayer::new(first);
     let (blurred, group) = (
@@ -164,7 +167,7 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
     let tapped_named_in =
         |anchor: &SubtreeAnchor| RenderTapRegion::new(tapped.id(), anchor.clone());
 
-    let table: [(&str, [Impact; 4], Impact); 68] = [
+    let table: [(&str, [Impact; 4], Impact); 70] = [
         (
             "RenderAbsorbPointer",
             marks!(RenderAbsorbPointer::new, false, true),
@@ -330,6 +333,26 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
             "RenderPopup",
             marks!(RenderPopup::new, popups[0], popups[1]),
             PAINT,
+        ),
+        (
+            "RenderNativeView",
+            marks!(
+                |view| RenderNativeView::new(SubtreeAnchor::new()).showing(view),
+                None,
+                Some(view)
+            ),
+            PAINT | SEM,
+        ),
+        (
+            "RenderNativeView seen",
+            marks!(
+                |is_seen| RenderNativeView::new(SubtreeAnchor::new())
+                    .showing(Some(view))
+                    .seen(is_seen),
+                false,
+                true
+            ),
+            PAINT | SEM,
         ),
         (
             "RenderFollowerLayer link",

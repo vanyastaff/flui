@@ -79,6 +79,9 @@ use std::rc::Rc;
 
 use flui_foundation::geometry::{Point, Rect, Size, WindowMetrics};
 use flui_platform::input::regions::{InputRegion, InputRegionKind};
+use flui_platform::native_view::{
+    FocusSide, MountedNativeView, NativeViewCommand, NativeViewMount, NativeViewSource,
+};
 use flui_platform::popup::{PlacementSide, PopupCommand, PopupPage, PopupPlacement, PopupShow};
 use flui_platform::{
     AdmissionError, AppTitleBar, ApplyError, AspectRatio, Attention, Availability, CursorGrab,
@@ -319,6 +322,9 @@ fn sample_commands(state: &WindowState) -> Vec<WindowCommand> {
     let popup = flui_foundation::IdMint::new()
         .next()
         .expect("BUG: a fresh mint issues its first id");
+    let native_view = flui_foundation::IdMint::new()
+        .next()
+        .expect("BUG: a fresh mint issues its first id");
     let mut commands = vec![
         WindowCommand::SetTitle("window conformance".to_owned()),
         WindowCommand::SetSize(extent(640.0, 480.0)),
@@ -384,11 +390,23 @@ fn sample_commands(state: &WindowState) -> Vec<WindowCommand> {
             ),
         )))),
         WindowCommand::Popup(PopupCommand::Close(popup)),
+        WindowCommand::NativeView(NativeViewCommand::Mount(NativeViewMount::new(
+            native_view,
+            NativeViewSource::new(|_mounting| Ok(Box::new(Nothing))),
+            Size::new(120.0, 80.0),
+        ))),
+        WindowCommand::NativeView(NativeViewCommand::Focus(native_view, FocusSide::Start)),
+        WindowCommand::NativeView(NativeViewCommand::Unmount(native_view)),
         WindowCommand::MenuBar(None),
     ];
     commands.splice(1..1, position);
     commands
 }
+
+/// A native view with nothing in its container.
+struct Nothing;
+
+impl MountedNativeView for Nothing {}
 
 /// The extent `width` by `height`, finite by the kit's own numbers.
 fn extent(width: f64, height: f64) -> WindowExtent {
@@ -770,7 +788,7 @@ fn a_command_admitted_before_a_revision_is_superseded(
 ) -> Result<(), String> {
     let window = fixture.window();
     let title = WindowCommand::SetTitle("admitted before the revision".to_owned());
-    let Ok(early) = title.clone().admit(&window.state().capabilities) else {
+    let Ok(early) = title.admit(&window.state().capabilities) else {
         return Ok(());
     };
     if !fixture.revise_capabilities() {
@@ -778,7 +796,7 @@ fn a_command_admitted_before_a_revision_is_superseded(
     }
     let before = window.state();
     match window.apply(early) {
-        Err(ApplyError::Superseded { command }) if command == title => {}
+        Err(ApplyError::Superseded) => {}
         other => {
             return Err(format!(
                 "a title admitted before the capabilities changed answered {other:?}, not \
@@ -1041,7 +1059,7 @@ fn a_window_opens_only_its_own_publication(fixture: &mut dyn WindowFixture) -> R
     if let Ok(published_by_the_caller) = window.state().capabilities.publish() {
         match normal.clone().admit(&published_by_the_caller) {
             Ok(foreign) => match window.apply(foreign) {
-                Err(ApplyError::Superseded { .. }) => {}
+                Err(ApplyError::Superseded) => {}
                 other => broken.push(format!(
                     "the normal mode admitted against capabilities the caller published \
                      answered {other:?}, not Superseded"
@@ -1124,7 +1142,7 @@ fn a_window_opened_after_a_close_has_an_id_of_its_own(
         let normal = WindowCommand::SetMode(WindowMode::Normal);
         if let Ok(foreign) = normal.admit(&closed_capabilities) {
             match another.apply(foreign) {
-                Err(ApplyError::Superseded { .. }) => {}
+                Err(ApplyError::Superseded) => {}
                 other => broken.push(format!(
                     "a command admitted against the closed window's capabilities answered \
                      {other:?} on the window opened after it, not Superseded"

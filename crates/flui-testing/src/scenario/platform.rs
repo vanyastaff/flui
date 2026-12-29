@@ -15,6 +15,7 @@ use flui_foundation::PopupId;
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_interaction::ids::InputSurface;
 use flui_platform::menu::{MenuBarPicture, MenuEntryId};
+use flui_platform::native_view::NativeViewPlacement;
 use flui_platform::popup::{PopupArea, PopupEvent, PopupShow};
 use flui_platform::{
     Cursor, DragDropEvent, InsetCurve, KeyboardPlacement, PlatformInput, PlatformWindow,
@@ -365,6 +366,14 @@ where
         self.report("platform.choose_menu_entry", |host| {
             host.choose_menu_entry(host.primary_window(), id);
         })
+    }
+
+    /// The native views the window shows, back to front, each where the frame on the screen leaves
+    /// its hole, in device pixels. Empty where the system
+    /// [shows no such views](super::TestWindow::native_views).
+    #[track_caller]
+    pub fn native_views(&mut self) -> Vec<NativeViewPlacement> {
+        self.query("platform.native_views", |host| host.window().native_views())
     }
 
     /// The popups of the window on surfaces of their own, in the order they opened, each as it

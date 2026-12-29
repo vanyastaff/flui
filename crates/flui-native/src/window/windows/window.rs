@@ -192,6 +192,7 @@ pub(crate) const fn window_capabilities(
     // A tablet shows a touch keyboard (`InputPane`), whose occlusion this host
     // does not read yet.
     capabilities.reports_keyboard_inset = Absent(CapabilityAbsence::NOT_YET_ON_THIS_HOST);
+    capabilities.native_views = Absent(CapabilityAbsence::NOT_YET_ON_THIS_HOST);
     capabilities.sets_title = Native;
     capabilities.sets_position = Native;
     capabilities.sets_size = Native;

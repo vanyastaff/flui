@@ -1353,6 +1353,7 @@ impl Convert<&InputCapabilities> for rec::Capabilities {
             window_resize: region(InputRegionKind::WindowResize(ResizeEdge::Top)),
             caption_buttons: region(InputRegionKind::CaptionButton(CaptionButton::Close)),
             first_click: region(InputRegionKind::FirstClick),
+            native_views: rec::Availability::convert(capabilities.native_views()),
             outgoing_drag: rec::Availability::convert(capabilities.outgoing_drag()),
             present: PRESENT_KINDS
                 .iter()
@@ -1382,6 +1383,7 @@ impl Convert<rec::Capabilities> for InputCapabilities {
             .window_resize(Availability::convert(capabilities.window_resize))
             .caption_buttons(Availability::convert(capabilities.caption_buttons))
             .first_click(Availability::convert(capabilities.first_click))
+            .native_views(Availability::convert(capabilities.native_views))
             .outgoing_drag(Availability::convert(capabilities.outgoing_drag))
             .present(present)
             .build()

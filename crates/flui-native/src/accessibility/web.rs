@@ -15,4 +15,4 @@ pub(crate) mod mirror;
 pub(crate) mod selection;
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) use dom::WebAccessibility;
+pub(crate) use dom::{WebAccessibility, scope, unscrolled};

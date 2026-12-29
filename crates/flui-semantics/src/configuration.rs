@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_foundation::geometry::{Axis, AxisDirection};
-use flui_foundation::{FocusNodeId, TextDirection};
+use flui_foundation::{FocusNodeId, NativeViewId, TextDirection};
 
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -933,6 +933,21 @@ impl SemanticsConfiguration {
         self.attributes.rare().url.as_deref()
     }
 
+    /// Says that this node is where the system's own view `view` stands (ADR-0577 §7): the host
+    /// puts what the view tells the screen reader in its place. The node keeps to itself, says
+    /// nothing of its own, and is lost in a forced merge.
+    pub fn set_native_view(&mut self, view: NativeViewId) {
+        self.attributes.rare_mut().native_view = Some(view);
+        self.is_semantics_boundary = true;
+        self.mark_annotated();
+    }
+
+    /// The view of the system that stands here.
+    #[inline]
+    pub fn native_view(&self) -> Option<NativeViewId> {
+        self.attributes.rare().native_view
+    }
+
     /// Sets the words a screen reader says for this node's role in place of
     /// the role's own name (`aria-roledescription`), such as "slide" for a
     /// group in a carousel. The role still decides how the node behaves.
@@ -1693,6 +1708,7 @@ impl SemanticsConfiguration {
     /// - **Two identifiers.** A node publishes one, so a control named
     ///   otherwise than the node keeps its own node and the id its author
     ///   gave it.
+    /// - **A view of the system.** What it says is put in its node's place.
     /// - **A disabled control joining actions.** `joining` says it is disabled
     ///   and this configuration offers a user action: folded, the node would
     ///   read as disabled and refuse that action (`SemanticsOwner` refuses
@@ -1708,7 +1724,7 @@ impl SemanticsConfiguration {
             (self.identifier(), joining.identifier()),
             (Some(mine), Some(theirs)) if mine != theirs
         );
-        names_another || joining.disables_actions_of(self)
+        names_another || joining.native_view().is_some() || joining.disables_actions_of(self)
     }
 
     /// Whether this configuration says it is disabled while `other` offers a
@@ -1784,6 +1800,8 @@ impl SemanticsConfiguration {
             keyboard_shortcut: _,
             language: _,
             url: _,
+            // Kept apart by `keeps_apart`.
+            native_view: _,
             role_description: _,
             custom_actions: _,
             // One group, read by `declares_scroll_group`.
@@ -2063,6 +2081,9 @@ impl SemanticsConfiguration {
                 keyboard_shortcut,
                 language,
                 url,
+                // A forced merge has one node for all its parts, which has words of its own, and
+                // no node with words is a view's.
+                native_view: _,
                 role_description,
                 // Appended above, with their handlers.
                 custom_actions: _,

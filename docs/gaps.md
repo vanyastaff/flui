@@ -364,12 +364,16 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - Handwriting, dictation and reconversion also need the text-input client queries and the session that survives a window move, resize, DPI change and focus loss; those rows sit under [Text input](platform-parity.md#text-input) and are tracked with [No text input on mobile and the Web](#no-text-input-on-mobile-and-the-web).
 - The on-screen keyboards' own editing gestures (a drag along the space bar, a swipe from the delete key, gesture typing) arrive on Android as `InputConnection` calls `FluiInputConnection` serves, and on iOS the space-bar drag calls `UITextInput`'s floating-cursor methods (`beginFloatingCursorAtPoint:`, `updateFloatingCursorAtPoint:`, `endFloatingCursor`), now wired in `TextInputView` (unit-tested and type-checked only); none has run on a device ([parity](platform-parity.md#text-input)).
 
-### No native views inside the UI (web view, map, video)
+### Native views inside the UI (web view, map, video) show in the browser alone
 
 > **Environments:** all · **Who it hurts:** Apps that embed a map, browser or player · **Parity:** [Windows](platform-parity.md#windows)
 
-- Not in the contract, and the scene has no form for one: the ADR that brings native views decides how one sits in the scene, composites with the GPU surface, takes hit tests and joins the semantics tree. The scene keeps no placeholder layer for it before then.
-- Needs an owner decision.
+- [ADR-0577](adr/ADR-0577-a-native-view-lies-under-the-windows-surface-and-shows-through-a-hole-the-frame-cuts-for-it.md) is built for the browser and the headless window: the contract, the hole in the frame, the parts that take presses, `NativeView`, and elements under the canvas.
+- macOS, iOS and Windows hold no view yet and answer `NotYetOnThisHost` (§4: a container under the Metal layer; a visual under the swap chain's). Wayland (a subsurface below the window's) and Android (an Activity of our own, [ADR-0255](adr/ADR-0255-mobile-and-web-hosts.md) §9) answer the same; X11 has no alpha between siblings and never will.
+- No crate brings a view yet: a web page, a map and a player are the application's to make in a `NativeViewSource`.
+- A shape drawn with `SrcOut` or `Xor` right over a view, inside a group that is drawn aside, adds its colour to the page there (§2). Under a perspective a view gives way to its placeholder: the picture of a camera goes through an image filter, which composites in one mode.
+- A page that moves its own canvas without resizing it, and with no frame due, has the views where the canvas was until the next frame: a browser tells of no such move.
+- The part of a turned view that takes presses is cut from the box around it, so a press beside its slanted side can reach it (§6).
 
 ### Video and external content never reach an OS compositor layer
 
@@ -377,7 +381,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 - FLUI composites every pixel itself into one GPU surface per window. An external texture's frame is a CPU image, copied to the GPU each time it changes ([ADR-0233](adr/ADR-0233-external-texture-registry.md)), or a GPU surface its producer lends, which the device samples in place ([ADR-0444](adr/ADR-0444-an-external-surface-is-lent-for-one-access-that-ends-when-the-gpu-has-run-the-frames-that-sampled-it.md); [which devices import one](#a-lent-gpu-surface-has-been-sampled-on-d3d12-only-dma-buf-iosurface-and-ahardwarebuffer-owe-hardware-runs)). Either way the GPU composes the frame: it never reaches the display's hardware overlay planes, which players use to scan out without the GPU composing a frame.
 - No host gives content its own OS layer: no DirectComposition visual on Windows, no content `CALayer` under the window's Metal layer on macOS and iOS, no `wl_subsurface` for content on Wayland (the native host's subsurfaces carry only its client-side title bar and borders), no `SurfaceControl` on Android, and no DOM element over the canvas on the Web.
-- Not scheduled. The ADR that brings it decides how a layer the OS composes sits in the retained scene (its clip, its order with FLUI's own content above and below it, its damage), and shares its seam with [native views](#no-native-views-inside-the-ui-web-view-map-video).
+- Not scheduled. The ADR that brings it decides how a layer the OS composes sits in the retained scene (its clip, its order with FLUI's own content above and below it, its damage), and takes the place and the hole of [native views](#native-views-inside-the-ui-web-view-map-video-show-in-the-browser-alone).
 
 ### A lent GPU surface has been sampled on D3D12 only; DMA-BUF, IOSurface and AHardwareBuffer owe hardware runs
 

@@ -34,6 +34,7 @@
 use flui_foundation::geometry::{Size, WindowMetrics};
 
 use crate::menu::MenuBarPicture;
+use crate::native_view::NativeViewCommand;
 use crate::window::capabilities::Publication;
 use crate::window::popup::{PopupArea, PopupCommand};
 use crate::{
@@ -912,6 +913,13 @@ pub enum WindowCommand {
     /// and [`WindowHandler::is_menu_entry_enabled`](crate::WindowHandler::is_menu_entry_enabled).
     /// Not a fact of the snapshot.
     MenuBar(Option<Box<MenuBarPicture>>),
+    /// Make a view of the system under the window's surface, take one away or bring the keyboard
+    /// to one (ADR-0577 §5). Where a frame leaves a hole for it says where it stands
+    /// ([`SurfaceTarget::native_views_of_frame`](crate::SurfaceTarget::native_views_of_frame)).
+    /// The host tells of it through
+    /// [`WindowHandler::native_view`](crate::WindowHandler::native_view). Not a fact of the
+    /// snapshot.
+    NativeView(NativeViewCommand),
 }
 
 impl WindowCommand {
@@ -955,6 +963,7 @@ impl WindowCommand {
             | Self::KeepScreenOn(_)
             | Self::HoldOrientation(_)
             | Self::MenuBar(_)
+            | Self::NativeView(_)
             | Self::Popup(PopupCommand::Close(_)) => Ok(()),
         }
         .map_err(AdmissionError::InvalidGeometry)
@@ -1013,10 +1022,10 @@ impl WindowCommand {
         self,
         window: &W,
     ) -> Result<(), CommandRefusal> {
-        let admitted = self.admit(&window.state().capabilities)?;
+        let admitted = self.clone().admit(&window.state().capabilities)?;
         match window.apply(admitted) {
-            Err(ApplyError::Superseded { command }) => {
-                let readmitted = command.admit(&window.state().capabilities)?;
+            Err(ApplyError::Superseded) => {
+                let readmitted = self.admit(&window.state().capabilities)?;
                 Ok(window.apply(readmitted)?)
             }
             outcome => Ok(outcome?),
@@ -1070,17 +1079,15 @@ impl AdmittedCommand {
     /// honoured without asking again.
     ///
     /// # Errors
-    /// [`ApplyError::Superseded`], carrying the command back, when
-    /// `capabilities` are another publication than the token's: a later one of
-    /// the same window, or another window's. The caller admits it again
-    /// against the window's snapshot.
+    /// [`ApplyError::Superseded`] when `capabilities` are another publication
+    /// than the token's: a later one of the same window, or another window's.
+    /// The command is gone with the token, so a caller that would admit it
+    /// again against the window's snapshot keeps a clone.
     pub fn against(self, capabilities: &WindowCapabilities) -> Result<WindowCommand, ApplyError> {
         if capabilities.publication() == Some(self.publication) {
             Ok(self.command)
         } else {
-            Err(ApplyError::Superseded {
-                command: self.command,
-            })
+            Err(ApplyError::Superseded)
         }
     }
 }
@@ -1126,12 +1133,11 @@ pub enum ApplyError {
     Closed,
     /// The command was admitted against capabilities that are not this
     /// window's now: another window's, or ones its window has revised since.
-    /// Admit `command` again against the current snapshot.
+    /// Whoever kept a copy of the command admits it again against the current
+    /// snapshot; it is not in here, because a command may hold what stays on
+    /// its thread (the source of a native view) and an error does not.
     #[error("the command was admitted against capabilities the window does not have now")]
-    Superseded {
-        /// The command, given back to be admitted again.
-        command: WindowCommand,
-    },
+    Superseded,
     /// The command names a display the window's host no longer has (a
     /// [`SetPosition`](WindowCommand::SetPosition) on a monitor unplugged
     /// since the position was read): there is no such place to put the

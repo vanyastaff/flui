@@ -9,6 +9,7 @@
   region the engine cuts a group to, which it did before this record, so no change builds it. §3 and §4
   state what is built: a blend group is isolated in every mode, and the audit marks a group's clips only
   for a mode that reaches them.
+- **Revised:** 2026-12-29: §10 names the record that answers for native views, ADR-0577.
 - **Date:** 2026-12-14
 - **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md));
   2026-12-25 (a clip's edge is one unit under every map, so §6's margin has a measure everywhere,
@@ -1299,15 +1300,11 @@ the same pixels. Its representation is `flui-painting`'s to choose inside the si
 
 ### §10 A native view
 
-The scene has no form for a native view
-([gaps.md](../gaps.md#no-native-views-inside-the-ui-web-view-map-video)), so there is nothing
-to filter and this record builds no rule. An external texture is content: its pixels are drawn
-into the group and filtered, blended and masked like any other.
-
-The effects of this record change pixels FLUI rasters. A view the OS composes has no pixels in
-a group. The record that brings native views answers, from the effects on a placement's chain,
-what a view under a filter, a mask or a group that composites does, and the answer is not a
-view shown unfiltered over filtered content.
+The effects of this record change pixels FLUI rasters, and a view the OS composes has none in a
+group. [ADR-0577](ADR-0577-a-native-view-lies-under-the-windows-surface-and-shows-through-a-hole-the-frame-cuts-for-it.md)
+answers what it does: under a filter, a shader mask or a blend mode it is not shown and its placeholder is
+(§1), and in a group that fades it shows as a picture there would (§2). An external texture is content:
+its pixels are drawn into the group and filtered, blended and masked like any other.
 
 ### What acceptance changes in accepted records
 

@@ -696,6 +696,7 @@ impl GpuReplay {
                     clip: None,
                     scissor: fill.scissor,
                     foreground_is_coverage: false,
+                    never_clamps: false,
                 },
                 ctx,
                 target,

@@ -558,6 +558,14 @@ impl flui_platform::WindowHandler for PanicsAtTheRelease {
         self.0.is_menu_entry_enabled(id)
     }
 
+    fn native_view(
+        &self,
+        id: flui_foundation::NativeViewId,
+        event: flui_platform::native_view::NativeViewEvent,
+    ) {
+        self.0.native_view(id, event);
+    }
+
     fn popup_input(
         &self,
         id: flui_foundation::PopupId,

@@ -213,6 +213,8 @@ impl FrameSteps for OffscreenFrame<'_> {
         reads: crate::record::cache::CachePolicy,
         encoder: &mut FrameEncoder,
     ) -> Result<RasterCounters> {
+        // The image has the holes: who shows it over the views, or reads it, sees where they are.
+        (self.painter).show_native_views_of(self.scene, self.clear, |_| true);
         let recorded = crate::frame::protocol::record_frame_content(
             self.painter,
             self.scene,
