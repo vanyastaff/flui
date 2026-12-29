@@ -144,6 +144,7 @@ jobs:
           set -euo pipefail
           report="$RUNNER_TEMP/perf-moved.md"
           scenarios=()
+          # shellcheck disable=SC2016 # the backticks are Markdown
           echo 'What `perf-counts` missed:' > "$report"
           echo >> "$report"
           for file in "$RECORDS"/*.check; do
