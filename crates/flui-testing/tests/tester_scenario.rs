@@ -1897,9 +1897,9 @@ impl flui_rendering::traits::RenderBox for NamedByCell {
 
     fn perform_layout(
         &mut self,
-        _ctx: &mut flui_rendering::BoxLayoutContext<'_, Self::Arity, Self::ParentData>,
+        ctx: &mut flui_rendering::BoxLayoutContext<'_, Self::Arity, Self::ParentData>,
     ) -> flui_rendering::RenderResult<Size> {
-        Ok(Size::new(40.0, 40.0))
+        Ok(ctx.constraints().constrain(Size::new(40.0, 40.0)))
     }
 
     fn describe_semantics_configuration(
@@ -1947,7 +1947,7 @@ fn a_name_nobody_published_fails_the_end() {
     let renamed = || {
         let name = Rc::new(Cell::new("before"));
         let mut t = Tester::mount(CellName(Rc::clone(&name)));
-        drop(t.settle());
+        t.expect(&find::text("before"), matcher::exists());
         name.set("after");
         t
     };
