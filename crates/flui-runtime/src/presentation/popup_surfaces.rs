@@ -55,14 +55,23 @@ impl PresentationState {
         first
     }
 
-    /// Asks the window to show each popup whose page this frame's layout placed, before the frame
-    /// is painted ([`WindowSource::show_laid_out`](flui_view::__runtime::WindowSource::show_laid_out)).
-    /// A frame of a window with no popup open reads nothing.
-    pub(crate) fn show_popups(&self) {
-        let window = self.window_control.borrow().clone();
-        let Some(window) = window.filter(|window| window.has_popups()) else {
+    /// Asks the window for what this frame's layout gave a place, before the frame is painted: to
+    /// make each new native view
+    /// ([`WindowSource::mount_laid_out`](flui_view::__runtime::WindowSource::mount_laid_out)) and to
+    /// show each popup
+    /// ([`WindowSource::show_laid_out`](flui_view::__runtime::WindowSource::show_laid_out)). A frame
+    /// of a window with no popup open reads nothing of the tree.
+    pub(crate) fn show_laid_out(&self) {
+        let Some(window) = self.window_control.borrow().clone() else {
             return;
         };
+        if window.awaits_native_views() {
+            let sizes = self.renderer().root_pipeline_owner().clone();
+            window.mount_laid_out(|node| sizes.with(|owner| owner.box_size(node)));
+        }
+        if !window.has_popups() {
+            return;
+        }
         let corners: Vec<(PopupId, Point<f64>)> =
             self.renderer().root_pipeline_owner().with(|owner| {
                 owner

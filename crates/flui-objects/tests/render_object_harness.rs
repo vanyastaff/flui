@@ -39,6 +39,7 @@
 //! | `RenderAnimatedInset` | `harness_animated_inset_*` | yes | yes | yes | yes | tick relayout, queries, shown clip |
 //! | `RenderAnimatedDecoratedBox` | `harness_animated_decorated_box_*` | yes | yes | yes | yes | tick repaint |
 //! | `RenderPaintAnchor` | `harness_paint_anchor_*`, `harness_skeleton_band_*` | yes | yes | yes | — | anchor offset across a boundary |
+//! | `RenderNativeView` | `harness_native_view_*` | yes | yes | yes | yes | hole over the stand-in, semantics |
 //! | `RenderOverPopups` | `harness_over_popups_*` | yes | yes | yes | no | over the pages of popups |
 //! | `RenderPopup` | `popup::*` | yes | yes | yes | no | past the window: clips, fades, semantics, regions |
 //! | `RenderSkeleton` | `harness_skeleton_*` | yes | — | yes | — | tick repaint, shared band |
@@ -217,6 +218,8 @@ mod lazy_demand;
 mod live_paint;
 #[path = "harness/mesh_gradient.rs"]
 mod mesh_gradient;
+#[path = "harness/native_view.rs"]
+mod native_view;
 #[path = "harness/one_child_boxes.rs"]
 mod one_child_boxes;
 #[path = "harness/overflow_bar.rs"]
@@ -375,6 +378,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderAnimatedInset",
     "RenderAnimatedDecoratedBox",
     "RenderPaintAnchor",
+    "RenderNativeView",
     "RenderOverPopups",
     "RenderPopup",
     "RenderSkeleton",
@@ -18130,6 +18134,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     layout_geometry,
     lazy_demand,
     live_paint,
+    native_view,
     mesh_gradient,
     one_child_boxes,
     overflow_bar,
@@ -21625,6 +21630,35 @@ fn family_sliver_decorated() {
             (
                 "decorated_sliver_follows_the_constraints_over_a_degraded_child",
                 sliver_decorated::harness_decorated_sliver_follows_the_constraints_over_a_degraded_child,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_native_view() {
+    run_family(
+        "native_view",
+        &[
+            (
+                "native_view_is_a_hole_over_what_stands_in_for_it",
+                native_view::harness_native_view_is_a_hole_over_what_stands_in_for_it,
+            ),
+            (
+                "native_view_takes_the_pointer_and_the_screen_reader_from_its_stand_in",
+                native_view::harness_native_view_takes_the_pointer_and_the_screen_reader_from_its_stand_in,
+            ),
+            (
+                "native_view_has_the_presses_nothing_over_it_takes",
+                native_view::harness_native_view_has_the_presses_nothing_over_it_takes,
+            ),
+            (
+                "native_view_has_a_bounded_number_of_parts",
+                native_view::harness_native_view_has_a_bounded_number_of_parts,
+            ),
+            (
+                "native_view_has_no_press_its_ancestors_keep",
+                native_view::harness_native_view_has_no_press_its_ancestors_keep,
             ),
         ],
     );

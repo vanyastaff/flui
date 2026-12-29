@@ -35,8 +35,11 @@ pub(crate) enum Link<'v> {
     /// [`Link::Resolved`] of a tracked transform that is a translation at the moment read,
     /// and so is carried in whole device pixels as a moving [`Link::Matrix`] is.
     Carried(usize),
+    /// [`Link::Resolved`] of a tracked transform that is no translation at the moment read: a
+    /// moving matrix, drawn as it is.
+    Swung(usize),
     /// Nothing inside lands outside this rect of the inner space.
-    Clip(Rect<f64>),
+    Clip(Rect<f64>, ClipEdges),
     /// What is inside lands anywhere this motion of the outer space takes it: what a track
     /// does over its whole time to the place the steps inside give it (ADR-0530 §2).
     Swept(Sweep),
@@ -80,6 +83,28 @@ impl Link<'_> {
 pub(crate) struct Links<'v> {
     steps: SmallVec<[Link<'v>; 16]>,
     resolved: SmallVec<[Matrix4; 2]>,
+}
+
+/// How the edges of a clip's box take to the device grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ClipEdges {
+    /// They are fitted to it with the shape the box is of, a rectangle's, a rounded one's or a
+    /// superellipse's (ADR-0425 §4).
+    Fitted,
+    /// They bound a shape that is drawn where it is, a path's.
+    AsDrawn,
+}
+
+/// One step from the surface inward to a drawing, as what fits edges to device pixels takes it
+/// (ADR-0425 §3).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum GridStep {
+    /// The inner space is the outer one under this map, whose driver states this motion.
+    Map(Matrix4, Motion),
+    /// A clip to this rect of the space reached.
+    Clip(Rect<f64>, ClipEdges),
 }
 
 /// The map one step applies.
@@ -144,14 +169,40 @@ impl<'v> Links<'v> {
         None
     }
 
+    /// The steps that put what is under them on the device grid, for a chain read at a moment
+    /// ([`GridStep`]).
+    pub(super) fn grid_steps(&self) -> impl Iterator<Item = GridStep> + '_ {
+        self.steps.iter().filter_map(|link| {
+            if let Link::Clip(rect, edges) = *link {
+                return Some(GridStep::Clip(rect, edges));
+            }
+            let motion = match link {
+                // One with a track is a matrix of its own while the track moves it, and here once
+                // that has settled.
+                Link::Matrix(layer) => {
+                    Motion::when(layer.track().is_none() && layer.motion() == Motion::Moving)
+                }
+                Link::Carried(_) | Link::Swung(_) => Motion::Moving,
+                _ => Motion::AtRest,
+            };
+            let map = match self.map(link)? {
+                Map::Translate(offset) => Matrix4::translation(offset.dx, offset.dy, 0.0),
+                Map::Matrix(matrix) => matrix,
+            };
+            Some(GridStep::Map(map, motion))
+        })
+    }
+
     /// The map `link`, a step of this chain, applies; `None` for a step that
     /// maps nothing.
     pub(super) fn map(&self, link: &Link<'v>) -> Option<Map> {
         match *link {
             Link::Translate(offset) => Some(Map::Translate(offset)),
             Link::Matrix(layer) => Some(Map::of(layer)),
-            Link::Resolved(index) | Link::Carried(index) => Some(Map::Matrix(self.resolved[index])),
-            Link::Clip(_)
+            Link::Resolved(index) | Link::Carried(index) | Link::Swung(index) => {
+                Some(Map::Matrix(self.resolved[index]))
+            }
+            Link::Clip(..)
             | Link::Swept(_)
             | Link::Filter(..)
             | Link::Extent(_)
@@ -242,15 +293,16 @@ pub(super) fn layer_links<'v>(
                 None => out.push(Link::Matrix(transform)),
                 Some(matrix) => {
                     let matrix = matrix.flattened();
-                    // A track read at a moment moves; one read at any is told from a place.
-                    let carried = sweep.is_none() && matrix.as_translation().is_some();
-                    out.push_resolved(matrix);
-                    if carried
-                        && let Some(link) = out.steps.last_mut()
-                        && let Link::Resolved(index) = *link
-                    {
-                        *link = Link::Carried(index);
-                    }
+                    let index = out.resolved.len();
+                    out.resolved.push(matrix);
+                    out.push(if sweep.is_some() {
+                        // Read at any time, it is told from a place of its track.
+                        Link::Resolved(index)
+                    } else if matrix.as_translation().is_some() {
+                        Link::Carried(index)
+                    } else {
+                        Link::Swung(index)
+                    });
                 }
             }
         }
@@ -264,11 +316,17 @@ pub(super) fn layer_links<'v>(
         }
     }
     match layer {
-        Layer::ClipRect(clip) if clip.is_clipping() => out.push(Link::Clip(clip.bounds())),
-        Layer::ClipRRect(clip) if clip.is_clipping() => out.push(Link::Clip(clip.bounds())),
-        Layer::ClipPath(clip) if clip.is_clipping() => out.push(Link::Clip(clip.bounds())),
+        Layer::ClipRect(clip) if clip.is_clipping() => {
+            out.push(Link::Clip(clip.bounds(), ClipEdges::Fitted));
+        }
+        Layer::ClipRRect(clip) if clip.is_clipping() => {
+            out.push(Link::Clip(clip.bounds(), ClipEdges::Fitted));
+        }
+        Layer::ClipPath(clip) if clip.is_clipping() => {
+            out.push(Link::Clip(clip.bounds(), ClipEdges::AsDrawn));
+        }
         Layer::ClipSuperellipse(clip) if clip.is_clipping() => {
-            out.push(Link::Clip(clip.bounds()));
+            out.push(Link::Clip(clip.bounds(), ClipEdges::Fitted));
         }
         Layer::ImageFilter(filter) => {
             out.push(Link::Filter(filter.filter(), at));
@@ -291,7 +349,7 @@ pub(super) fn layer_links<'v>(
         // draws over its viewport and nowhere else: the extent makes every change reach the
         // whole viewport, and the clip, outside it, keeps it there (ADR-0438).
         Layer::MeshSurface(surface) => {
-            out.push(Link::Clip(surface.viewport()));
+            out.push(Link::Clip(surface.viewport(), ClipEdges::AsDrawn));
             out.push(Link::Extent(surface.viewport()));
         }
         // Drawn on a surface of its own: this one shows nothing of it (ADR-0536 §5).
@@ -368,12 +426,13 @@ mod tests {
     /// The class of one link of `layer` (ADR-0447 §6).
     fn class(link: &Link<'_>) -> EffectReach {
         match *link {
-            Link::Clip(_) => EffectReach::Ink,
+            Link::Clip(..) => EffectReach::Ink,
             Link::Translate(_)
             | Link::Matrix(_)
             | Link::Swept(_)
             | Link::Resolved(_)
             | Link::Carried(_)
+            | Link::Swung(_)
             | Link::Popup(_)
             | Link::Hidden => EffectReach::Moved,
             Link::Everywhere | Link::Extent(_) => EffectReach::Everywhere,

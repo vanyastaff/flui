@@ -904,6 +904,7 @@ impl Walk<'_> {
                     self.paint_blurred(&transform, cast, spread, &current);
                 }
                 DrawOp::Image { dst, .. }
+                | DrawOp::NativeView { dst, .. }
                 | DrawOp::ImageRepeat { dst, .. }
                 | DrawOp::ImageFiltered { dst, .. }
                 | DrawOp::Spatial { dst, .. } => {

@@ -29,7 +29,9 @@ pub use scripted_slots::{
     AppliedTextures, AttachedTarget, CallHold, ScriptedAnswer, ScriptedSlots, ScriptedSnapshot,
     SlotCall,
 };
-pub use windows::{AnnouncedSwapChain, FakeWindow, PinnedEdges, ScriptedWindowSlot};
+pub use windows::{
+    AnnouncedSwapChain, FakeWindow, PinnedEdges, ScriptedWindowSlot, ToldOfNativeViews,
+};
 #[cfg(test)]
 pub(crate) use windows::{RefusedCalls, ScriptedSurface};
 

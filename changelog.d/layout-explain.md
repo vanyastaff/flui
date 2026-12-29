@@ -6,7 +6,7 @@
   apart by whose doing it is: `6 right by RenderPadding r31 (padding=left 16 right 4) at
   src/toolbar.rs:25:9` (ADR-0582).
 - **`flui-testing`**: `Tester::explain` and `Tester::explain_against` answer the same in a test.
-- **`flui-protocol`**: version 0.91, the method `layout.explain` in the tier `layout`, and its
+- **`flui-protocol`**: version 0.92, the method `layout.explain` in the tier `layout`, and its
   types in `layout`.
 - **`flui-rendering`**: `PipelineOwner::standing` is that answer for a render object of the last
   frame.

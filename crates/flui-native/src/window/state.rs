@@ -1790,9 +1790,7 @@ mod tests {
         );
         assert_eq!(
             admitted.against(&cell.published_capabilities()),
-            Err(ApplyError::Superseded {
-                command: maximize.clone()
-            })
+            Err(ApplyError::Superseded)
         );
 
         let mut without_maximize = WindowCapabilities::ALL.into_parts();

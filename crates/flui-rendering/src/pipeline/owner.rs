@@ -26,6 +26,7 @@ mod invalidation;
 mod layout;
 mod layout_inputs;
 mod leader_watch;
+mod native_view_parts;
 mod paint;
 mod paint_panic;
 mod paint_poison;

@@ -45,6 +45,9 @@ assert_impl_all!(
     Arc<dyn SurfaceTarget>: HasWindowHandle, HasDisplayHandle, Send, Sync
 );
 
+// An error goes up through `?` to a caller on any thread, whatever the command it was about holds.
+assert_impl_all!(flui_platform::CommandRefusal: std::error::Error, Send, Sync);
+
 struct OwnerLocalCapability {
     calls: Rc<Cell<u32>>,
 }

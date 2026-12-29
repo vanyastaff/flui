@@ -7,6 +7,7 @@
 //! window's current scale ([`DeviceInputRegion::project`]), and updates the OS only when
 //! the projection changed.
 
+use flui_foundation::NativeViewId;
 use flui_foundation::geometry::{
     DevicePixelRatio, DevicePoint, DeviceRect, Rect, device_rect_covering,
 };
@@ -45,6 +46,10 @@ pub enum InputRegionKind {
     /// (Win32's `WM_MOUSEACTIVATE` could swallow it; FLUI does not), and the region changes
     /// nothing ([`InputCapabilities::input_region`](crate::input::capabilities::InputCapabilities::input_region)).
     FirstClick,
+    /// A part of a native view's place where a press is that view's own: nothing the window draws
+    /// over the view takes one there. The regions of one view are disjoint. The host gives the
+    /// view what is pressed inside them and the application what is pressed outside.
+    NativeView(NativeViewId),
 }
 
 /// The edge or corner a [`InputRegionKind::WindowResize`] region resizes the window from.
@@ -222,7 +227,7 @@ pub enum ChromeHit {
 /// move area gives the point back to the application. A rectangle holds the points from its
 /// minimum edges up to, not including, its maximum ones ([`DeviceInputRegion::contains`]).
 /// Regions of other kinds ([`InputRegionKind::SystemGestureExclusion`],
-/// [`InputRegionKind::FirstClick`]) are not chrome and are passed over; a point no chrome
+/// [`InputRegionKind::FirstClick`], [`InputRegionKind::NativeView`]) are not chrome and are passed over; a point no chrome
 /// region holds is [`ChromeHit::Content`].
 #[must_use]
 pub fn chrome_hit(regions: &[DeviceInputRegion], point: DevicePoint) -> ChromeHit {
@@ -231,7 +236,9 @@ pub fn chrome_hit(regions: &[DeviceInputRegion], point: DevicePoint) -> ChromeHi
         .rev()
         .filter(|region| region.contains(point))
         .find_map(|region| match region.kind {
-            InputRegionKind::SystemGestureExclusion | InputRegionKind::FirstClick => None,
+            InputRegionKind::SystemGestureExclusion
+            | InputRegionKind::FirstClick
+            | InputRegionKind::NativeView(_) => None,
             InputRegionKind::WindowMove => Some(ChromeHit::Move),
             InputRegionKind::WindowResize(edge) => Some(ChromeHit::Resize(edge)),
             InputRegionKind::CaptionButton(button) => Some(ChromeHit::CaptionButton(button)),
@@ -258,6 +265,7 @@ impl flui_foundation::inspect::ToValue for InputRegionKind {
             Self::CaptionButton(CaptionButton::Close) => "CaptionButton(Close)",
             Self::WindowContent => "WindowContent",
             Self::FirstClick => "FirstClick",
+            Self::NativeView(_) => "NativeView",
         };
         flui_foundation::inspect::Value::Variant {
             ty: "InputRegionKind",
