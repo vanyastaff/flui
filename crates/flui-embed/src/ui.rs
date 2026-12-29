@@ -191,13 +191,15 @@ impl EmbeddedUi {
         let turning = self.wake.turning();
         self.catch_up(now);
         let address = self.link.address();
+        #[cfg(feature = "wgpu-31")]
+        let words = self.painter.words();
         // One at a time: a panic out of one leaves the rest for the next turn.
         while let Some(settlement) = self.link.take_ended() {
             // A frame that ends after a newer one was drawn has no record any more: `Stale`.
             let _: Settled = self.runtime.settle_frame(settlement);
         }
         #[cfg(feature = "wgpu-31")]
-        self.hear_painter();
+        self.hear_painter(words);
         let fonts = self.fonts.generation();
         if self.fonts_seen != fonts {
             self.fonts_seen = fonts;
@@ -257,10 +259,11 @@ impl EmbeddedUi {
     }
 
     /// Owes the painter the picture it asked for, and reports the panics of the code it drew.
-    /// After the settlements: a frame lost with a device waits no more once there is another.
+    /// After the settlements, with the count of `words` read before them: a frame lost with a device
+    /// waits no more once there is another.
     #[cfg(feature = "wgpu-31")]
-    fn hear_painter(&self) {
-        match self.painter.take_owed() {
+    fn hear_painter(&self, words: u64) {
+        match self.painter.take_owed(words) {
             Some(PictureOwed::Anew) => self.runtime.redraw_primary_scene_anew(),
             Some(PictureOwed::Again) => self.runtime.redraw_primary_scene(),
             None => {}

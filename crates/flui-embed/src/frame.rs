@@ -118,16 +118,24 @@ impl EmbeddedFrame {
             .expect("BUG: a frame is drawn once, by the call that consumes it")
     }
 
-    /// Settles the frame with `verdict` and what `with` adds to it.
+    /// Leaves the settlement of the frame, `verdict` and what `with` adds to it, for the next turn
+    /// and wakes nobody: whoever draws the frame does, once it holds no lock.
     #[cfg(any(feature = "wgpu-31", feature = "testing"))]
-    pub(crate) fn settle(
-        mut self,
+    pub(crate) fn leave(
+        &mut self,
         verdict: SubmitVerdict,
         with: impl FnOnce(FrameSettlement) -> FrameSettlement,
     ) {
         let settlement = with(FrameSettlement::new(self.link.address, self.epoch, verdict));
         self.settled = true;
-        self.link.settle(settlement);
+        self.link.ended.lock().push(settlement);
+    }
+
+    /// Settles the frame as drawn, with no painter.
+    #[cfg(feature = "testing")]
+    pub(crate) fn drawn(mut self) {
+        self.leave(SubmitVerdict::Presented, |settlement| settlement);
+        self.link.wake.wake();
     }
 }
 

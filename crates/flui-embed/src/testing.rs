@@ -1,14 +1,13 @@
 //! Settling frames as drawn with no painter and no device, for tests.
 
 use flui_layer::ScenePublication;
-use flui_runtime::sink::SubmitVerdict;
 
 use crate::EmbeddedFrame;
 
 /// Settles `frame` as a painter that drew it does, and gives the scene and the damage it held.
 pub fn draw(mut frame: EmbeddedFrame) -> ScenePublication {
     let publication = frame.take_publication();
-    frame.settle(SubmitVerdict::Presented, |settlement| settlement);
+    frame.drawn();
     publication
 }
 
@@ -18,9 +17,30 @@ pub fn counters(painter: &crate::EmbeddedPainter) -> Option<flui_foundation::Ras
     painter.counters()
 }
 
-/// Has `painter` ask its interface for the picture again, as it does when the picture lacks glyphs
-/// that found no room and have it now.
+/// Has the next frame `painter` draws leave something out, as one does whose glyphs found no room:
+/// the painter then asks for the picture again.
 #[cfg(feature = "wgpu-31")]
-pub fn owe_picture(painter: &crate::EmbeddedPainter) {
-    painter.owe_picture();
+pub fn leave_something_out(painter: &mut crate::EmbeddedPainter) {
+    painter.leave_something_out();
+}
+
+/// When `painter` gives back the memory it keeps between frames; `None` once it did.
+#[cfg(feature = "wgpu-31")]
+pub fn idle_release_at(painter: &crate::EmbeddedPainter) -> Option<web_time::Instant> {
+    painter.idle_release_at()
+}
+
+/// A painter whose engine ages what it keeps by `clock`.
+///
+/// # Errors
+///
+/// Those of [`EmbeddedPainter::try_new`](crate::EmbeddedPainter::try_new).
+#[cfg(feature = "wgpu-31")]
+pub fn painter_on_clock(
+    link: crate::PaintLink,
+    device: crate::HostDevice,
+    format: crate::wgpu::TextureFormat,
+    clock: &flui_foundation::ManualClock,
+) -> Result<crate::EmbeddedPainter, crate::PaintError> {
+    crate::EmbeddedPainter::on_clock(link, device, format, std::rc::Rc::new(clock.clone()))
 }

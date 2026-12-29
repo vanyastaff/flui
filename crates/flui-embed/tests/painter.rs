@@ -1,5 +1,7 @@
 //! What a painter makes of an interface's frames, on a device the test lends it.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -10,8 +12,14 @@ use flui_embed::{
     DeviceWatch, Drawn, EmbeddedFrame, EmbeddedPainter, EngineError, HostDevice, NextTurn,
     PaintError, testing, wgpu,
 };
-use flui_foundation::GpuFault;
 use flui_foundation::geometry::Size;
+use flui_foundation::{GpuFault, ManualClock, MonotonicClock as _};
+use flui_layer::{TextureId, TextureRegistration};
+use flui_painting::paint::Image;
+use flui_painting::styling::Color;
+use flui_view::LifecycleContext;
+use flui_view::prelude::*;
+use flui_widgets::{Center, SizedBox, Texture};
 
 use crate::support::{Application, FRAME, Panel, SCALE};
 
@@ -311,6 +319,24 @@ fn a_size_the_device_refuses_waits_for_another() {
     assert_eq!(turn.next, NextTurn::WhenWoken);
     assert_eq!(it.texture(), first);
 
+    // What changes at that size is refused by name too, and leaves the loop its sleep.
+    let frame = it.widens();
+    let answer = it.painter.draw(frame);
+    assert!(
+        matches!(
+            answer,
+            Err(PaintError::Engine(EngineError::InvalidTargetSize { .. }))
+        ),
+        "{answer:?}"
+    );
+    for _ in 0..20 {
+        it.app
+            .turn_after(FRAME)
+            .frame
+            .map(|frame| it.painter.draw(frame).expect_err("refused"));
+    }
+    assert_eq!(it.app.turn().next, NextTurn::WhenWoken);
+
     it.app
         .ui
         .resize(Size::new(200, 100), SCALE)
@@ -319,16 +345,101 @@ fn a_size_the_device_refuses_waits_for_another() {
     assert_eq!(it.texture().expect("a texture").texture().width(), 200);
 }
 
-/// What a painter owes the picture is drawn by an interface at rest, whole, with no time passed.
+/// What a frame left out is drawn by an interface at rest, whole, with no time passed.
 #[test]
 fn what_a_frame_left_out_is_drawn_at_rest() {
     let mut it = Drawing::on(Device::checked());
     it.settle();
-    it.app.take_wakes();
-    testing::owe_picture(&it.painter);
-    assert_eq!(it.app.take_wakes(), 1);
-    assert_eq!(it.settle(), [Drawn::New]);
+    let frame = it.widens();
+    testing::leave_something_out(&mut it.painter);
+    it.painter.draw(frame).expect("the frame is drawn");
+    let frame = it.app.turn().frame.expect("the picture is asked for again");
+    it.painter.draw(frame).expect("it is drawn");
     assert!(it.was_whole());
+    it.comes_to_rest();
+}
+
+/// A new image of a texture redraws its box alone, over a scene that did not change, and a painter
+/// made again has the image too.
+#[test]
+fn a_texture_is_drawn_alone_and_again_by_the_next_painter() {
+    let film = Film::default();
+    let mut app = Application::new(film.clone());
+    let device = Device::checked();
+    let mut painter = EmbeddedPainter::try_new(app.ui.link(), device.lent(), FORMAT)
+        .expect("a device the engine draws on");
+    let mut draws = |app: &mut Application, painter: &mut EmbeddedPainter| {
+        let mut passes = Vec::new();
+        while let Some(frame) = app.turn().frame {
+            if painter.draw(frame).expect("the frame is drawn") == Drawn::New {
+                passes.push(testing::counters(painter).expect("counted").region_passes);
+            }
+        }
+        passes
+    };
+    assert_eq!(draws(&mut app, &mut painter), [0], "whole at first");
+    for side in [2, 4] {
+        film.shows(side);
+        assert_eq!(draws(&mut app, &mut painter), [1], "the box alone");
+        assert_eq!(draws(&mut app, &mut painter), []);
+    }
+
+    let mut again = EmbeddedPainter::try_new(app.ui.link(), device.lent(), FORMAT)
+        .expect("a device the engine draws on");
+    assert_eq!(draws(&mut app, &mut again), [0]);
+}
+
+/// A view of a texture the test gives images to.
+#[derive(Clone, Default, StatefulView)]
+struct Film {
+    shown: Rc<RefCell<Option<TextureRegistration>>>,
+}
+
+impl Film {
+    fn shows(&self, side: u32) {
+        let shown = self.shown.borrow();
+        let shown = shown.as_ref().expect("the view is built");
+        shown.submit_frame(Image::solid_color(side, side, Color::RED));
+    }
+}
+
+struct FilmState(TextureId);
+
+impl StatefulView for Film {
+    type State = FilmState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> FilmState {
+        let registry = ctx.texture_registry().expect("an interface has textures");
+        let shown = registry.register().expect("an id");
+        let id = shown.id();
+        self.shown.replace(Some(shown));
+        FilmState(id)
+    }
+}
+
+impl ViewState<Film> for FilmState {
+    fn build(&self, _: &Film, _: &dyn BuildContext) -> impl IntoView {
+        Center::new().child(SizedBox::new(40.0, 40.0).child(Texture::new(self.0)))
+    }
+}
+
+/// The engine gives back what it keeps between frames once the interface was at rest for a while,
+/// as the application composites on.
+#[test]
+fn an_interface_at_rest_gives_back_what_the_engine_kept() {
+    let device = Device::checked();
+    let mut app = Application::new(Panel::default());
+    let clock = ManualClock::new();
+    let mut painter = testing::painter_on_clock(app.ui.link(), device.lent(), FORMAT, &clock)
+        .expect("a device the engine draws on");
+    let frame = app.turn().frame.expect("the first frame");
+    painter.draw(frame).expect("it is drawn");
+    let due = testing::idle_release_at(&painter).expect("the engine drew");
+    painter.release_idle();
+    assert!(testing::idle_release_at(&painter).is_some(), "not yet");
+    clock.advance(due.duration_since(clock.now()));
+    painter.release_idle();
+    assert_eq!(testing::idle_release_at(&painter), None);
 }
 
 /// A painter made again holds nothing, so an interface at rest answers it with the whole picture.

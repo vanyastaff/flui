@@ -79,7 +79,12 @@
 //! // Once in each iteration, after the application drew its own scene into `view`:
 //! let turn = ui.turn(web_time::Instant::now());
 //! if let Some(frame) = turn.frame {
-//!     painter.draw(frame)?;
+//!     match painter.draw(frame) {
+//!         Ok(_drawn) => {}
+//!         Err(PaintError::DeviceLost) => { /* make another, and `replace_device` */ }
+//!         // The interface offers the picture again.
+//!         Err(error) => eprintln!("the interface was not drawn: {error}"),
+//!     }
 //! }
 //! let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
 //! painter.composite(&mut encoder, &view, format);
