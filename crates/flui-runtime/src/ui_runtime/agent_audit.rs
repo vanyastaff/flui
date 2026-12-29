@@ -6,9 +6,9 @@
 //! `flui-semantics`' ([`SemanticsOwner::audit_unnamed`], [`SemanticsOwner::audit_target_size`],
 //! [`SemanticsOwner::audit_unreachable`], [`SemanticsOwner::audit_no_keyboard`],
 //! [`SemanticsOwner::audit_focus_order`]); `TextContrast`,
-//! `ContentOverflow` and `TextCut` are
+//! `ContentOverflow`, `TextCut` and `OffCentre` are
 //! `flui-rendering`'s ([`PipelineOwner::audit_text_contrast`],
-//! [`PipelineOwner::audit_content_fit`]). This module
+//! [`PipelineOwner::audit_content_fit`], [`PipelineOwner::labels_off_centre`]). This module
 //! picks the rules asked for (each once, in the order first asked), gives each the facts the
 //! window holds (its placement, its platform's minimum target, its scene), and folds what they
 //! answer into one [`AuditReport`].
@@ -20,7 +20,8 @@
 //! the report from `pass` (`cannot_verify` when nothing was found): a rule this agent does not
 //! run (`no_alternative`, `alternative_differs`), a semantics rule before the
 //! window's first semantics tree is committed, and `text_contrast` before the window's first
-//! frame is applied, as `content_overflow` and `text_cut` before it paints one. A window whose tree is not committed yet is not an error: the audit
+//! frame is applied, as `off_centre`, `content_overflow` and `text_cut` before it paints one. A window whose
+//! tree is not committed yet is not an error: the audit
 //! answers which rules it could not run, as for any other rule it cannot run.
 //!
 //! `text_contrast` judges every text the frame paints. When one or more of them cannot be
@@ -52,11 +53,13 @@
 //! [`SemanticsOwner::audit_target_size`]: flui_semantics::SemanticsOwner::audit_target_size
 //! [`PipelineOwner::audit_text_contrast`]: flui_rendering::PipelineOwner::audit_text_contrast
 //! [`PipelineOwner::audit_content_fit`]: flui_rendering::PipelineOwner::audit_content_fit
+//! [`PipelineOwner::labels_off_centre`]: flui_rendering::PipelineOwner::labels_off_centre
 //! [`SemanticsOwner::audit_unreachable`]: flui_semantics::SemanticsOwner::audit_unreachable
 //! [`SemanticsOwner::audit_no_keyboard`]: flui_semantics::SemanticsOwner::audit_no_keyboard
 //! [`SemanticsOwner::audit_focus_order`]: flui_semantics::SemanticsOwner::audit_focus_order
 
 mod fit;
+mod off_centre;
 
 use flui_foundation::FocusNodeId;
 use flui_interaction::events::PointerKind;
@@ -198,6 +201,7 @@ fn run(
         },
         AuditRule::TextContrast => text_contrast(state, window, inactive_read_nodes),
         AuditRule::FocusOrder => focus_order(state, window),
+        AuditRule::OffCentre => off_centre::run(state, window),
         AuditRule::NoKeyboard => semantics_rule(state, |owner| owner.audit_no_keyboard(placement)),
         AuditRule::Unreachable => semantics_rule(state, |owner| owner.audit_unreachable(placement)),
         _ => RuleOutcome::NotChecked("this app's agent does not run this rule".to_owned()),

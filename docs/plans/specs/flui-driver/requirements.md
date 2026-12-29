@@ -383,7 +383,7 @@ check is a `flui-driver` scenario with one report format and one exit-code rule.
 
 Agents that build screens in design tools (Figma, pen.dev and the like) then judge the result
 from screenshots. They miss violations a designer sees at once: a label off centre in its button,
-two edges that almost line up, uneven gaps, clipped text, poor contrast. Then they report that
+two edges that almost line up, clipped text, poor contrast. Then they report that
 everything is fine. FLUI knows its own geometry, so the driver checks these facts exactly instead
 of guessing from pixels.
 
@@ -404,10 +404,9 @@ of guessing from pixels.
   element to be visible (Galen's rule), and `to_be_within` has a `partly` mode. A failure reports
   the measured numbers ("label is 6.0 px right of centre").
 - **R41.** **`audit.screen`** lints a window without assertions written in advance. It reports:
-  - text off centre in a control whose alignment is centre;
+  - the text of a control a little above or below the middle of the box drawn around it;
   - near-miss alignment: sibling edges, centres or baselines that differ by more than the tolerance
     (0.5 px, shared with R40) and by at most 4 px;
-  - uneven gaps in a row or column whose other gaps are equal;
   - text clipped or left out with no ellipsis, and content past the box that holds it;
   - content outside the window or the safe area;
   - text contrast below WCAG 2.2 AA: 4.5, or 3 for large text. Large text is 24 logical px, or

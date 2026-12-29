@@ -68,7 +68,7 @@ pub(crate) fn share_targets<'a>(
     }
 }
 
-/// [`share_targets`] of `items` that draw into one attachment, which holds `pixels`.
+/// [`share_targets`] of `items` that draw into one attachment, `on`.
 pub(crate) fn share_all(items: &mut Vec<DrawItem>, on: Onto, pool: &mut SegmentPool) {
     let mut whole = 0..items.len();
     let part = Part {
