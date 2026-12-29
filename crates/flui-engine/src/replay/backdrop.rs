@@ -12,7 +12,7 @@ use crate::{
     record::{
         backdrop_plan::{Attachment, Geometry, Plan},
         blur_plan::{MAX_PASSES, Texels},
-        command_ir::BackdropOp,
+        command_ir::{BackdropOp, ExternalSource},
     },
     replay::{GpuReplay, ReplayContext, filter_chain as chain},
 };
@@ -73,9 +73,10 @@ impl GpuReplay {
             return Ok(());
         };
         let graph = ctx.replay_resources.frame_graph();
-        let Some((filtered, held)) = graph.filtered_backdrop(shown.run) else {
+        let Some((filtered, held)) = graph.shown(&ExternalSource::Backdrop(shown)) else {
             return Ok(());
         };
+        let filtered = graph.target(filtered);
         // A blur that ends the chain leaves its last doubling to this read.
         let foreground_sampling = if held.is_reduced() {
             wgpu::FilterMode::Linear

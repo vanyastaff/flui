@@ -48,6 +48,7 @@ mod projective;
 mod recording_limits;
 mod recycled_recordings;
 mod rounded_clip;
+mod shown_contents;
 mod solid_parts;
 mod solid_shader;
 mod textured_vertices;

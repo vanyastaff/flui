@@ -94,8 +94,8 @@ pub(crate) struct ShadowTile {
     pub(crate) extent: (u32, u32),
     /// The part of the target the composite writes.
     pub(crate) output: Rect<f64>,
-    /// The part of the tile shown at `output`, `[u0, v0, u1, v1]`.
-    pub(crate) uv: [f32; 4],
+    /// Where its top-left corner lies on the target, on a whole pixel.
+    pub(crate) corner: [f64; 2],
     /// The blur, in the texels of the tile.
     pub(crate) passes: [BlurPass; 2],
 }
@@ -114,6 +114,29 @@ impl ShadowTile {
         })
     }
 
+    /// The part of the target a silhouette bounded by `silhouette` reaches, blurred by `blur` and moved
+    /// by `offset`; `None` when an input is not finite.
+    pub(crate) fn reached(
+        silhouette: Rect<f64>,
+        blur: DeviceKernel,
+        offset: [f32; 2],
+    ) -> Option<Rect<f64>> {
+        let is_drawn = blur
+            .lengths()
+            .iter()
+            .all(|sigma| sigma.is_finite() && *sigma > 0.0)
+            && offset.iter().all(|part| part.is_finite())
+            && silhouette.is_finite();
+        let [dx, dy] = offset.map(f64::from);
+        let moved = Rect::from_ltrb(
+            silhouette.left() + dx,
+            silhouette.top() + dy,
+            silhouette.right() + dx,
+            silhouette.bottom() + dy,
+        );
+        is_drawn.then(|| grown(moved, reach_of(blur)))
+    }
+
     /// The tile of a silhouette bounded by `silhouette`, blurred by `blur` and
     /// moved by `offset`, of which `visible`
     /// shows; `None` when no pixel of it is visible or an input is not finite.
@@ -124,37 +147,17 @@ impl ShadowTile {
         visible: Rect<f64>,
         max_extent: u32,
     ) -> Option<Self> {
-        let sigma = blur.lengths();
-        let [dx, dy] = offset.map(f64::from);
-        if !(sigma.iter().all(|sigma| sigma.is_finite() && *sigma > 0.0)
-            && dx.is_finite()
-            && dy.is_finite()
-            && silhouette.is_finite()
-            && visible.is_finite())
-        {
+        let reached = Self::reached(silhouette, blur, offset)?;
+        if !visible.is_finite() {
             return None;
         }
-        let [reach_x, reach_y] = sigma.map(|sigma| (3.0 * sigma).ceil() + 1.0);
-        let grown = |rect: Rect<f64>, x: f64, y: f64| {
-            Rect::from_ltrb(
-                rect.left() - x,
-                rect.top() - y,
-                rect.right() + x,
-                rect.bottom() + y,
-            )
-        };
-        let moved = |rect: Rect<f64>, x: f64, y: f64| {
-            Rect::from_ltrb(
-                rect.left() + x,
-                rect.top() + y,
-                rect.right() + x,
-                rect.bottom() + y,
-            )
-        };
-        let output = grown(moved(silhouette, dx, dy), reach_x, reach_y)
+        let sigma = blur.lengths();
+        let [dx, dy] = offset.map(f64::from);
+        let [reach_x, reach_y] = reach_of(blur);
+        let output = reached
             .intersect(&visible)
             .filter(|rect| rect.width() > 0.0 && rect.height() > 0.0)?;
-        let padded = grown(output, reach_x, reach_y);
+        let padded = grown(output, [reach_x, reach_y]);
         let left = padded.left().floor();
         let top = padded.top().floor();
         let size = [padded.right().ceil() - left, padded.bottom().ceil() - top];
@@ -162,19 +165,13 @@ impl ShadowTile {
         let wanted = Self::texel_of(blur);
         let texel = [0, 1].map(|axis| wanted[axis].max((size[axis] / limit).ceil()));
         let count = [0, 1].map(|axis| (size[axis] / texel[axis]).ceil().clamp(1.0, limit));
-        let span = [0, 1].map(|axis| count[axis] * texel[axis]);
         let sigma_texels = [0, 1].map(|axis| sigma[axis] / texel[axis]);
         Some(Self {
             origin: [left - dx, top - dy],
             texel,
             extent: (count[0] as u32, count[1] as u32),
             output,
-            uv: [
-                ((output.left() - left) / span[0]) as f32,
-                ((output.top() - top) / span[1]) as f32,
-                ((output.right() - left) / span[0]) as f32,
-                ((output.bottom() - top) / span[1]) as f32,
-            ],
+            corner: [left, top],
             passes: BlurPass::pair(sigma_texels, blur.correlation()),
         })
     }
@@ -192,12 +189,27 @@ impl ShadowTile {
             f64::from(size.0),
             f64::from(size.1),
         );
-        let visible = match op.scissor {
-            Some(scissor) => attachment.intersect(&scissor.bounds())?,
-            None => attachment,
+        let visible = match (op.shown_as, op.scissor) {
+            (Some(shown), _) => shown.output?,
+            (None, Some(scissor)) => attachment.intersect(&scissor.bounds())?,
+            (None, None) => attachment,
         };
         Self::plan(op.device_bounds, op.blur, op.offset, visible, max_extent)
     }
+}
+
+/// How far `blur` spreads a silhouette along x and y, in device pixels.
+fn reach_of(blur: DeviceKernel) -> [f64; 2] {
+    blur.lengths().map(|sigma| (3.0 * sigma).ceil() + 1.0)
+}
+
+fn grown(rect: Rect<f64>, [x, y]: [f64; 2]) -> Rect<f64> {
+    Rect::from_ltrb(
+        rect.left() - x,
+        rect.top() - y,
+        rect.right() + x,
+        rect.bottom() + y,
+    )
 }
 
 /// Computes the integer-aligned intersection of `bounds` with the current

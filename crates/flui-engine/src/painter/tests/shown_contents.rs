@@ -1,0 +1,271 @@
+//! Path shadows and filtered subtrees a segment shows look as those that are composited on their own.
+
+use super::{
+    clip_frames::{Rendered, Stage},
+    frame_graph::lowered_onto,
+    held_draws::farthest,
+    *,
+};
+use crate::{
+    record::command_ir::{DrawItem, ExternalSource, ImageFilterSpec},
+    tests::support::Numbers,
+};
+use flui_foundation::geometry::{Point, RRect};
+use flui_layer::BackdropGroupKey;
+use flui_painting::{
+    paint::{BlendMode, BlurStyle, Clip, FilterLength, ImageFilter, MaskFilter, Paint, Path, TileMode},
+    styling::Color,
+};
+
+const WINDOW: (u32, u32) = (640, 480);
+
+/// A bubble with a tail, which no shadow of a box fits.
+fn bubble(area: Rect<f64>) -> Path {
+    let mut path = Path::new();
+    let (left, right) = (area.left(), area.right());
+    let (top, bottom) = (area.top(), area.bottom() - 6.0);
+    path.move_to(Point::new(left, top));
+    path.line_to(Point::new(right, top + 2.0));
+    path.line_to(Point::new(right - 3.0, bottom));
+    path.line_to(Point::new(left + 12.0, bottom));
+    path.line_to(Point::new(left + 4.0, area.bottom()));
+    path.line_to(Point::new(left + 5.0, bottom));
+    path.close();
+    path
+}
+
+fn blurred(painter: &mut FramePainter, sigma: f64, draw: impl FnOnce(&mut FramePainter)) {
+    painter.save_layer_with_image_filter(ImageFilterSpec::Blur {
+        sigma_x: sigma as f32,
+        sigma_y: sigma as f32,
+        correlation: 0.0,
+        tile_mode: TileMode::Decal,
+    });
+    draw(painter);
+    painter.restore_layer();
+}
+
+/// One frame by the route that composites each content on its own, or by the other.
+fn frame(stage: &mut Stage, apart: bool, draw: impl FnOnce(&mut FramePainter)) -> Rendered {
+    let drawn = stage.frame(|painter| {
+        let graph = painter.replay_resources.frame_graph_mut();
+        graph.keeps_composites_apart = apart;
+        draw(painter);
+    });
+    drawn.expect("the frame renders")
+}
+
+/// Frames of path shadows of every style, filters and panes of glass on each other, under clips and
+/// maps, are drawn alike by both routes and in fewer passes.
+///
+/// Red-check: let a blur read past its tile (`coverageOf` of `path_shadow.wgsl`), leave the scissor of
+/// the mask pass out (`ShadowPasses::draw_sheet`), drop `SheetTile::at` from `TexelMap::uv`, or take two
+/// tiles of different places in a pixel for one (`shadow_sheet::twin`).
+#[test]
+fn contents_shown_by_a_segment_look_as_on_their_own() {
+    const SIZE: (u32, u32) = (160, 120);
+    let mut stage = Stage::new(SIZE);
+    let (mut own_passes, mut shown_passes) = (0, 0);
+    for seed in 1..=60 {
+        let draw = |painter: &mut FramePainter| {
+            let mut random = Numbers::new(seed);
+            let group = BackdropGroupKey::new();
+            let ground = Rect::from_xywh(0.0, 0.0, 110.0, 70.0);
+            painter.draw_rect(ground, &Paint::fill(Color::rgb(40, 120, 220)));
+            for _ in 0..12 {
+                let mut place = |bound: u32| f64::from(random.below(bound * 2)) / 2.0;
+                let (left, top) = (place(150) - 10.0, place(110) - 10.0);
+                let (width, height) = (16.0 + place(28), 16.0 + place(28));
+                let area = Rect::from_xywh(left, top, width, height);
+                let byte = random.below(256) as u8;
+                let color = Color::rgba(byte, 60, 200, [255, 150][random.below(2) as usize]);
+                painter.save();
+                match random.below(6) {
+                    0 => painter.clip_rect(area.inflate(-1.5, 3.0), Clip::AntiAlias),
+                    1 => painter.clip_rrect(RRect::from_rect_circular(area, 6.0), Clip::AntiAlias),
+                    2 => painter.rotate(0.05),
+                    3 => painter.scale(1.0, 0.6),
+                    _ => {}
+                }
+                match random.below(6) {
+                    0 | 1 => painter.draw_shadow(&bubble(area), color, 1.0 + f64::from(random.below(12))),
+                    2 | 3 => {
+                        let styles = [BlurStyle::Normal, BlurStyle::Solid, BlurStyle::Outer, BlurStyle::Inner];
+                        let sigma = [0.6, 3.0, 11.0][random.below(3) as usize];
+                        let blur = MaskFilter::blur(styles[random.below(4) as usize], sigma);
+                        let mode = [BlendMode::SrcOver, BlendMode::Multiply][usize::from(random.below(8) == 0)];
+                        let paint = Paint::fill(color)
+                            .with_mask_filter(blur.expect("a finite sigma"))
+                            .with_blend_mode(mode);
+                        painter.draw_path(&bubble(area), &paint);
+                    }
+                    4 => blurred(painter, 2.0, |painter| {
+                        painter.draw_shadow(&bubble(area), Color::BLACK, 4.0);
+                        painter.draw_rect(area.inflate(-3.0, -3.0), &Paint::fill(color));
+                    }),
+                    _ => {
+                        let blur = ImageFilter::blur(FilterLength::new(3.0));
+                        painter
+                            .record_backdrop_filter(area, &blur, BlendMode::SrcOver, Some(&group))
+                            .expect("the backdrop records");
+                    }
+                }
+                painter.draw_rect(area.inflate(-7.0, -7.0), &Paint::fill(color));
+                painter.restore();
+            }
+        };
+        let own = frame(&mut stage, true, draw);
+        let shown = frame(&mut stage, false, draw);
+        let worst = farthest(&own.pixels, &shown.pixels);
+        assert!(worst.0 <= 1, "seed {seed}: {worst:?} levels off, x, y");
+        assert!(shown.work.render_passes <= own.work.render_passes, "seed {seed}");
+        own_passes += own.work.render_passes;
+        shown_passes += shown.work.render_passes;
+    }
+    assert!(
+        shown_passes * 2 < own_passes,
+        "{shown_passes} passes where {own_passes} were"
+    );
+}
+
+/// The card `at` of a page of rows of six.
+fn card(at: u32) -> Rect<f64> {
+    let (column, row) = (f64::from(at % 6), f64::from(at / 6));
+    Rect::from_xywh(14.0 + column * 100.0, 10.0 + row * 100.0, 70.0, 70.0)
+}
+
+fn label(painter: &mut FramePainter, area: Rect<f64>) {
+    painter.draw_rect(area.inflate(-9.0, -9.0), &Paint::fill(Color::rgb(40, 120, 220)));
+}
+
+fn shadowed(painter: &mut FramePainter, area: Rect<f64>, color: Color) {
+    painter.draw_shadow(&bubble(area), color, 6.0);
+    label(painter, area);
+}
+
+/// The path shadows, the tiles they are drawn as, and the sheets those lie in, of a frame `draw`
+/// records; and how many segments draw it.
+fn sheets_of(draw: impl FnOnce(&mut FramePainter)) -> [usize; 4] {
+    let (mut painter, items) = lowered_onto(WINDOW, draw);
+    let graph = painter.replay_resources.frame_graph();
+    let attachment = (crate::pixel_space::AttachmentOrigin::ROOT, WINDOW);
+    let [mut shadows, mut tiles, mut sheets, mut segments] = [0; 4];
+    for item in &items {
+        match item {
+            DrawItem::PathShadow(op) => {
+                shadows += 1;
+                if op.stage.is_some() {
+                    let drawn = graph.path_shadows(op.stage, attachment);
+                    tiles += drawn.0.len();
+                    sheets += drawn.1.len();
+                }
+            }
+            DrawItem::Segment(_) => segments += 1,
+            _ => {}
+        }
+    }
+    painter.release_frame_graph_for_test();
+    [shadows, tiles, sheets, segments]
+}
+
+/// The shadows of a page lie in one sheet and are shown by the segment that draws the page. Those of
+/// one shape, blurred alike from the same place in a pixel, are one tile, whatever their colours.
+#[test]
+fn a_page_of_path_shadows_is_one_sheet() {
+    let page = |shift: f64| {
+        sheets_of(|painter| {
+            for at in 0..24 {
+                let area = card(at).translate(Vec2::new(shift * f64::from(at % 4), 0.0));
+                shadowed(painter, area, Color::rgba(at as u8 * 9, 0, 0, 200));
+            }
+        })
+    };
+    assert_eq!(page(1.0), [24, 1, 1, 1]);
+    assert_eq!(page(0.25), [24, 4, 1, 1]);
+    let sizes = sheets_of(|painter| {
+        for at in 0..24 {
+            let area = card(at).inflate(-f64::from(at), 0.0);
+            shadowed(painter, area, Color::BLACK);
+        }
+    });
+    assert_eq!(sizes, [24, 24, 1, 1]);
+}
+
+/// A shadow that no pixel shows takes no tile and no part of a segment, wherever it stands among
+/// those that do.
+#[test]
+fn a_shadow_out_of_sight_takes_no_tile() {
+    let away = Rect::from_xywh(2000.0, 0.0, 70.0, 70.0);
+    for unseen in 0..3 {
+        let drawn = sheets_of(|painter| {
+            for at in 0..3 {
+                let area = if at == unseen { away } else { card(at) };
+                painter.draw_shadow(&bubble(area), Color::BLACK, 6.0);
+            }
+        });
+        assert_eq!(drawn, [3, 1, 1, 1], "the shadow {unseen} is away");
+    }
+    let alone = sheets_of(|painter| painter.draw_shadow(&bubble(away), Color::BLACK, 6.0));
+    assert_eq!(alone, [1, 0, 0, 0]);
+}
+
+/// Shadows whose tiles are more texels than the window are drawn in sheets one after another, each
+/// before the segment that shows it.
+#[test]
+fn shadows_of_many_texels_take_a_sheet_after_another() {
+    let [shadows, tiles, sheets, segments] = sheets_of(|painter| {
+        for at in 0..8 {
+            let edge = 10.0 * f64::from(at);
+            let area = Rect::from_ltrb(20.0 + edge, 20.0, 600.0, 460.0 - edge);
+            shadowed(painter, area, Color::rgba(0, 0, 0, 90));
+        }
+    });
+    assert_eq!([shadows, tiles], [8, 8]);
+    assert!(sheets > 1 && sheets == segments, "{sheets} sheets of {segments} segments");
+}
+
+/// A page of path shadows costs the three passes of one, and the page; each filtered card costs its own
+/// passes alone.
+#[test]
+fn a_page_of_contents_costs_one_pass_of_the_page() {
+    let mut stage = Stage::new(WINDOW);
+    let shadows = |painter: &mut FramePainter| {
+        (0..24).for_each(|at| shadowed(painter, card(at).inflate(-f64::from(at), 0.0), Color::BLACK));
+    };
+    assert_eq!(frame(&mut stage, false, shadows).work.render_passes, 4);
+    let mut blurs = |count: u32| {
+        let drawn = frame(&mut stage, false, |painter| {
+            label(painter, Rect::from_xywh(0.0, 0.0, 640.0, 480.0));
+            for at in 0..count {
+                blurred(painter, 2.0, |painter| label(painter, card(at)));
+                label(painter, card(at).inflate(-20.0, -20.0));
+            }
+        });
+        drawn.work.render_passes
+    };
+    let one = blurs(1) - 1;
+    assert_eq!(blurs(12), 12 * one + 1);
+}
+
+/// The last segment of a frame shows contents of each kind from one texture each: the shadows from
+/// one.
+#[test]
+fn shadows_of_a_segment_name_one_texture() {
+    let (mut painter, items) = lowered_onto(WINDOW, |painter| {
+        for at in 0..6 {
+            shadowed(painter, card(at).inflate(-f64::from(at), 0.0), Color::BLACK);
+        }
+    });
+    let graph = painter.replay_resources.frame_graph();
+    let Some(DrawItem::Segment(segment)) = items.last() else {
+        panic!("a segment shows the shadows");
+    };
+    let mut textures: Vec<_> = (segment.external_images.iter())
+        .filter(|image| matches!(image.texture, ExternalSource::Content(..)))
+        .map(|image| graph.shown(&image.texture).expect("a texture").0.texture())
+        .collect();
+    assert_eq!(textures.len(), 6);
+    textures.dedup();
+    assert_eq!(textures.len(), 1);
+    painter.release_frame_graph_for_test();
+}

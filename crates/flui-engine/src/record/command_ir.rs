@@ -37,7 +37,9 @@ pub(crate) mod shared_scissors;
 mod shared_target;
 mod silhouette;
 
-pub(crate) use external::{ExternalImage, ExternalSource, ShownBackdrop, ShownLayer, ShownQuads};
+pub(crate) use external::{
+    ExternalImage, ExternalSource, PlacedQuads, ShownBackdrop, ShownContent, ShownQuads,
+};
 pub(crate) use filter::{
     BlurTerminal, ChainStep, FilterFrame, FilterOp, GammaDirection, ImageFilterPass,
     ImageFilterSpec, LayerFilter, LayerFilterChain, MorphOp, ProgramFilterPass, ProjectivePass,
@@ -1647,6 +1649,16 @@ pub(crate) struct AdvancedShapeOp {
     pub(crate) stage: Option<StageId>,
 }
 
+/// How a segment shows a path shadow.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ShownShadow {
+    pub(crate) content: ShownContent,
+    /// The content of the shadow whose turn draws the tiles of all that share their passes.
+    pub(crate) sheet: ShownContent,
+    /// The root pixels it writes, whole ones; `None` where none.
+    pub(crate) output: Option<Rect<f64>>,
+}
+
 /// A path's drop shadow: its silhouette blurred by a Gaussian and composited
 /// tinted at its offset (ADR-0428), for a path no analytic shadow instance
 /// fits.
@@ -1669,6 +1681,9 @@ pub(crate) struct PathShadowOp {
     pub(crate) blur_style: flui_painting::paint::BlurStyle,
     /// Blend mode used when compositing the blurred tile onto the target.
     pub(crate) blend_mode: flui_painting::paint::BlendMode,
+    /// Where a segment draws its quad (`record::content_place`), so that its own turn draws the tiles
+    /// alone.
+    pub(crate) shown_as: Option<ShownShadow>,
     /// The scissor active when the shadow was recorded.
     pub(crate) scissor: ScissorRect,
     /// The clip the composite applies, `None` when the shadow was unclipped.
@@ -1716,6 +1731,21 @@ pub(crate) enum DrawItem {
     Filter(Box<FilterOp>),
     /// `3D-in-2D` PBR viewport (`Scene3d`) or `2D-in-3D` perspective card group (`CardScene3d`).
     Spatial(crate::record::spatial::SpatialOp),
+}
+
+impl DrawItem {
+    /// Whether a segment draws what the item makes (`record::content_place`), so its own turn leaves the
+    /// attachment as it is.
+    pub(crate) fn is_shown_by_a_segment(&self) -> bool {
+        match self {
+            Self::OpacityLayer(layer) => layer.shown_as.is_some(),
+            Self::Filter(op) => op.shown_as.is_some(),
+            Self::PathShadow(op) => op.shown_as.is_some(),
+            Self::Segment(_) | Self::Backdrop(_) | Self::AdvancedShape(_) | Self::Spatial(_) => {
+                false
+            }
+        }
+    }
 }
 
 /// Backdrop input is independent of the output clip and damage write region.
@@ -1822,9 +1852,9 @@ pub(crate) struct PendingOpacityLayer {
     /// attached to the composite's `TextureInstance` in `flush_opacity_layer`,
     /// so the clip's coverage multiplies the finished group exactly once.
     pub(crate) composite_clip: Option<GroupClip>,
-    /// Its number where a segment draws its quads (`record::layer_place`), so that its own turn draws
+    /// Its number where a segment draws its quads (`record::content_place`), so that its own turn draws
     /// nothing into the attachment.
-    pub(crate) shown_as: Option<ShownLayer>,
+    pub(crate) shown_as: Option<ShownContent>,
     /// The target it draws in, once the frame is recorded, of a layer that may draw with others.
     pub(crate) shared: Option<SharedTarget>,
     /// The frame graph stages the lowering declared for the layer

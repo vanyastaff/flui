@@ -103,7 +103,7 @@ pub(crate) struct SegmentPool {
     )>,
     /// The scratch of [`Self::join_runs`].
     run_order: RunOrder,
-    /// The items that [`super::layer_share`] and [`super::layer_place`] put in another order, while they do.
+    /// The items that [`super::layer_share`] and [`super::content_place`] put in another order, while they do.
     pub(crate) moved: Vec<DrawItem>,
 }
 

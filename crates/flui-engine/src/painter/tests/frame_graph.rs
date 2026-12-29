@@ -208,9 +208,10 @@ fn a_frame_lowers_every_filter_and_shadow_onto_one_aliased_graph() {
         })
         .expect("the star's shadow is drawn inside the third filter");
     let (third_input, _) = frame.filter(third.stage);
-    let (_, [mask, across, down]) = frame
-        .path_shadow(shadow.stage, (third.fb_origin, third.fb_dim))
-        .expect("the shadow shows inside the filter's frame");
+    let (_, [sheet]) = frame.path_shadows(shadow.stage, (third.fb_origin, third.fb_dim)) else {
+        panic!("the shadow shows inside the filter's frame");
+    };
+    let [mask, across, down] = sheet.steps;
     let input = interval(schedule, third_input.texture());
     for step in [mask, across, down] {
         let nested = interval(schedule, step.texture());
@@ -298,7 +299,7 @@ fn an_intermediate_is_stored_only_for_a_later_reader() {
 #[test]
 fn whole_frame_aliasing_binds_under_half_of_a_chains_declared_bytes() {
     let (mut one, items) = lowered(|painter| chained_rect(painter, 16.0));
-    let [DrawItem::Filter(filter)] = items.as_slice() else {
+    let [DrawItem::Filter(filter), DrawItem::Segment(_)] = items.as_slice() else {
         panic!("one filter recorded");
     };
     let frame = 4 * u64::from(filter.fb_dim.0) * u64::from(filter.fb_dim.1);
@@ -625,7 +626,7 @@ fn runs_beneath(segment: &DrawSegment) -> Vec<u32> {
         .iter()
         .filter_map(|image| match image.texture {
             ExternalSource::Backdrop(shown) => Some(shown.run),
-            ExternalSource::Application(..) | ExternalSource::Layer(..) => None,
+            ExternalSource::Application(..) | ExternalSource::Content(..) => None,
         });
     shown.collect()
 }
@@ -737,7 +738,7 @@ fn texture_bytes(graph: &crate::graph::RenderGraph, texture: TextureHandle) -> u
 #[test]
 fn a_layer_over_a_backdrop_and_an_image_filter_binds_less_than_the_pool_path() {
     let (mut alone, alone_items) = lowered(|painter| chained_rect(painter, 24.0));
-    let [DrawItem::Filter(alone_filter)] = alone_items.as_slice() else {
+    let [DrawItem::Filter(alone_filter), DrawItem::Segment(_)] = alone_items.as_slice() else {
         panic!("one filter recorded");
     };
     let (_, filter_bound) = transient_bytes(alone.replay_resources.frame_graph().graph());

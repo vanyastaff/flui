@@ -142,7 +142,7 @@ fn items_of(draw: impl FnOnce(&mut FramePainter)) -> Vec<String> {
     let describe = |item: &DrawItem| match item {
         DrawItem::Segment(segment) => {
             let is_a_layer =
-                |image: &&ExternalImage| matches!(image.texture, ExternalSource::Layer(..));
+                |image: &&ExternalImage| matches!(image.texture, ExternalSource::Content(..));
             let layers = segment.external_images.iter().filter(is_a_layer).count();
             format!("segment with {layers}")
         }
