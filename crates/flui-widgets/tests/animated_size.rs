@@ -16,7 +16,7 @@ use flui_animation::{MotionSpec, SharedCurve, SpringDescription, Vsync, curves};
 use flui_painting::Alignment;
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::{BuildContext, StatefulView};
-use flui_view::{EventContext, IntoView, ViewState};
+use flui_view::{BoxedView, EventContext, IntoView, ViewExt, ViewState};
 use flui_widgets::{AnimatedSize, MotionBuilder, SizedBox};
 use std::cell::RefCell;
 
@@ -158,6 +158,48 @@ pub(crate) fn animated_size_interpolates_to_a_new_child_size_over_frames() {
         "the run ends at the new 100px width, got {}",
         samples[4],
     );
+}
+
+/// The box follows a child that animates itself and rests with it, however many frames that takes, so
+/// that the next change is animated and not taken at once.
+pub(crate) fn animated_size_rests_once_a_child_that_animates_itself_does() {
+    // Among these runs are ones that end at the ninth and at the eighteenth change in a row, where a
+    // node that asks for its own layouts is heard no more.
+    for frames in 7..=20_u32 {
+        let vsync = Vsync::new();
+        let tree = |inner: BoxedView| {
+            VsyncScope::new(
+                vsync.clone(),
+                AnimatedSize::new()
+                    .duration(RUN)
+                    .curve(curves::LINEAR)
+                    .child(inner),
+            )
+        };
+        let moving = |side: f64| {
+            AnimatedSize::new()
+                .duration(FRAME * frames)
+                .curve(curves::LINEAR)
+                .child(SizedBox::new(side, side))
+                .boxed()
+        };
+        let mut laid = lay_out_animated(tree(moving(20.0)), loose(200.0), vsync.clone());
+        laid.pump_widget(tree(moving(100.0)));
+        for _ in 0..frames + 4 {
+            laid.pump_for(FRAME);
+        }
+        assert_eq!(width(&laid), 100.0, "{frames} frames: it has followed");
+        assert!(!vsync.has_running(), "{frames} frames: both are at rest");
+
+        laid.pump_widget(tree(SizedBox::new(160.0, 160.0).boxed()));
+        laid.pump_for(FRAME);
+        laid.pump_for(FRAME);
+        let shown = width(&laid);
+        assert!(
+            shown > 100.0 && shown < 160.0,
+            "{frames} frames: the next change is animated, got {shown}"
+        );
+    }
 }
 
 pub(crate) fn animated_size_completion_writes_a_signal_after_build() {

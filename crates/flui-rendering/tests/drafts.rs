@@ -158,7 +158,7 @@ impl BoxLayout for Curtain {
     }
 }
 
-/// Asks its child how large it would be before it lays it out.
+/// Asks its child how large it would be, and gives it a room of that size.
 #[derive(RenderConfig, Inspect)]
 struct Asking {}
 
@@ -175,7 +175,7 @@ impl BoxLayout for Asking {
     ) -> RenderResult<Size> {
         let child = child.expect("a child to ask");
         let asked = child.ask(room.loosen())?;
-        child.layout(room.loosen())?.place(Offset::ZERO);
+        child.layout(Room::tight(asked))?.place(Offset::ZERO);
         Ok(room.clamp(asked))
     }
 }
@@ -434,8 +434,27 @@ fn a_listener_that_always_refuses_stops_waking_the_host() {
 }
 
 #[test]
+fn a_node_that_moves_its_own_room_stops_waking_the_host_too() {
+    let host = Host::agreeable();
+    let (mut stage, asking) = Stage::of(Asking {});
+    // Each step is another size, and its parent gives it a room of that size.
+    stage.add(asking, Stairs::new(100, &host));
+    for _ in 0..20 {
+        stage.frame();
+    }
+    assert_eq!(
+        host.asked().len(),
+        9,
+        "the first layout, and eight of its own"
+    );
+    let wakes = stage.wakes();
+    stage.frame();
+    assert_eq!(wakes.load(Relaxed), 0);
+}
+
+#[test]
 fn a_layout_asked_from_outside_is_not_counted_as_the_nodes_own() {
-    // Marked from outside in one case, given another room in the other.
+    // Marked itself in one case, and in the other laid out in another room.
     for is_marked in [true, false] {
         let host = Host::agreeable();
         let (mut stage, curtain) = Stage::of(Curtain { open: true });
@@ -446,7 +465,7 @@ fn a_layout_asked_from_outside_is_not_counted_as_the_nodes_own() {
             } else {
                 let room = Size::new(100.0, 100.0 + f64::from(frame));
                 (stage.cell).with_mut(|owner| {
-                    owner.set_root_constraints(Some(BoxConstraints::loose(room)))
+                    owner.set_root_constraints(Some(BoxConstraints::loose(room)));
                 });
             }
             stage.frame();

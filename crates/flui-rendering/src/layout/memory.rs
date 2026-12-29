@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use flui_foundation::inspect::{Fields, Inspect};
 
-use super::{Render, RenderConfig, Room};
+use super::{Render, RenderConfig};
 use crate::error::{RenderError, RenderResult};
 
 /// How often in a row a node may ask for another layout of itself before it waits for one from
@@ -163,6 +163,8 @@ pub struct DueDraft {
     is_void: bool,
     /// Whether a layout above rests on what the node answered to a question.
     was_asked: bool,
+    /// Whether something else asked for a layout of the same frame.
+    is_frame_asked_outside: bool,
 }
 
 impl fmt::Debug for DueDraft {
@@ -174,6 +176,11 @@ impl fmt::Debug for DueDraft {
 impl DueDraft {
     pub(crate) const fn of_a_node_asked(mut self, was_asked: bool) -> Self {
         self.was_asked = was_asked;
+        self
+    }
+
+    pub(crate) const fn of_a_frame_asked_outside(mut self, is_asked: bool) -> Self {
+        self.is_frame_asked_outside = is_asked;
         self
     }
 
@@ -230,7 +237,7 @@ pub trait Recall: Default + fmt::Debug + 'static {
         private_interfaces,
         reason = "only the derive names an implementor, and only this crate calls it"
     )]
-    fn leave(&mut self, _room: Room, _draft: Draft<Self::Memory>) -> bool {
+    fn leave(&mut self, _draft: Draft<Self::Memory>) -> bool {
         false
     }
 
@@ -252,10 +259,6 @@ pub trait Recall: Default + fmt::Debug + 'static {
     fn has_asked(&self) -> bool {
         false
     }
-
-    /// Something else than the node asked for its next layout.
-    #[doc(hidden)]
-    fn hear_outside(&mut self) {}
 
     #[doc(hidden)]
     fn take_draft(&mut self) -> Option<DueDraft> {
@@ -289,10 +292,8 @@ pub struct Remembered<M> {
     is_named: bool,
     /// Whether the node asked for the layout of this frame itself.
     has_asked: bool,
-    /// In how many frames running it did.
+    /// In how many frames running it did, with nothing else asking for a layout in them.
     asked: u8,
-    /// The room of the last layout.
-    room: Option<Room>,
 }
 
 impl<M: Default> Default for Remembered<M> {
@@ -303,7 +304,6 @@ impl<M: Default> Default for Remembered<M> {
             is_named: false,
             has_asked: false,
             asked: 0,
-            room: None,
         }
     }
 }
@@ -318,9 +318,9 @@ impl<M: Memory> Recall for Remembered<M> {
     }
 
     #[expect(private_interfaces, reason = "as in the trait")]
-    fn leave(&mut self, room: Room, draft: Draft<M>) -> bool {
+    fn leave(&mut self, draft: Draft<M>) -> bool {
         let is_new = !draft.is_empty();
-        if !is_new || self.room.replace(room) != Some(room) {
+        if !is_new {
             self.has_asked = false;
         }
         // What it replaces is dropped last, with the node complete.
@@ -341,10 +341,6 @@ impl<M: Memory> Recall for Remembered<M> {
         self.has_asked
     }
 
-    fn hear_outside(&mut self) {
-        self.has_asked = false;
-    }
-
     fn take_draft(&mut self) -> Option<DueDraft> {
         self.is_named = false;
         let mut draft = self.draft.take()?;
@@ -355,6 +351,7 @@ impl<M: Memory> Recall for Remembered<M> {
             proposal,
             is_void,
             was_asked: false,
+            is_frame_asked_outside: false,
         })
     }
 
@@ -370,7 +367,8 @@ impl<M: Memory> Recall for Remembered<M> {
                 draft.runs_again || (due.was_asked && draft.next.is_some())
             }
         };
-        if !std::mem::replace(&mut self.has_asked, false) {
+        // Asking for a frame keeps nobody awake where others ask for one too.
+        if !std::mem::replace(&mut self.has_asked, false) || due.is_frame_asked_outside {
             self.asked = 0;
         }
         let rerun = if !asks {

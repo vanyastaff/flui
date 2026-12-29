@@ -59,7 +59,7 @@ pub(crate) struct DrainedMarks {
 pub(crate) const SAMPLE: u8 = 16;
 
 /// The mark of a node that asks for another layout of itself. It counts how often it does so in a row,
-/// which a layout asked for by anything else interrupts.
+/// with nothing else asking for a layout.
 pub(crate) const RERUN: u8 = 32;
 
 /// Every phase `impact` asks for.

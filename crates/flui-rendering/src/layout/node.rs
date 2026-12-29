@@ -317,10 +317,6 @@ macro_rules! answers_of_both_protocols {
             self.sample(sampling)
         }
 
-        fn layout_asked_outside(&mut self) {
-            self.hear_outside();
-        }
-
         fn take_draft(&mut self) -> Option<DueDraft> {
             Self::take_draft(self)
         }
@@ -400,7 +396,7 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
             // what it really takes is not known.
             let is_sound = !ctx.descendant_layout_degraded();
             self.end_layout(ChildPlace { rect, is_sound });
-            self.leave(room, draft);
+            self.leave(draft);
         }
         Ok(size)
     }

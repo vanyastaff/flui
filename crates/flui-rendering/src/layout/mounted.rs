@@ -6,7 +6,7 @@ use flui_layer::TrackTime;
 
 use super::memory::{Draft, DueDraft, MemoryOf, Recall, Settled, Verdict};
 use super::shown::{ChildPlace, ChildRecord};
-use super::{Children, Hooks, RenderConfig, Room, Sampling, SubtreeAnchor};
+use super::{Children, Hooks, RenderConfig, Sampling, SubtreeAnchor};
 use crate::RenderUpdateImpact;
 use crate::pipeline::LocalRenderInvalidationHandle;
 
@@ -101,17 +101,12 @@ impl<T: Render> Mounted<T> {
     }
 
     /// Keeps what a layout left, in place of what the one before it did.
-    pub(super) fn leave(&mut self, room: Room, draft: Draft<MemoryOf<T>>) {
-        if self.recall.leave(room, draft)
+    pub(super) fn leave(&mut self, draft: Draft<MemoryOf<T>>) {
+        if self.recall.leave(draft)
             && let Some(node) = &self.node
         {
             node.note_draft();
         }
-    }
-
-    /// Something else than the node asked for its next layout.
-    pub(super) fn hear_outside(&mut self) {
-        self.recall.hear_outside();
     }
 
     pub(super) fn take_draft(&mut self) -> Option<DueDraft> {

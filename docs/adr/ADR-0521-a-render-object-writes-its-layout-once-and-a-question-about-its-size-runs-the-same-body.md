@@ -420,8 +420,8 @@ question and the end of a layout.
    next frame and sets no flag before it. A mark for paint, layer or semantics is served by this frame,
    whose phases for it are still ahead.
 10. **A node may ask itself to run eight frames in a row,** by `Again` or by `remember`. The count is
-    its own, is reset by a mark from outside, by a layout in another room or by a run that asks for
-    nothing, and does not poison
+    its own, takes in the frames alone in which nothing else asked for a layout anywhere in the tree,
+    is reset by any other frame and by a run that asks for nothing, and does not poison
     the node. When it is spent the node stops asking and says so once, so a listener that always refuses
     does not keep the host awake.
 

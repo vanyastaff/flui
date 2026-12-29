@@ -150,21 +150,15 @@ impl PipelineOwner {
         drained
     }
 
-    /// Marks the nodes that asked for another layout of themselves, once every other mark is applied:
-    /// one marked by then has its layout from outside. All are judged before the first is marked, since a
-    /// mark reaches the nodes above it.
+    /// Marks the nodes that asked for another layout of themselves, none of which counts as asked from
+    /// outside.
     fn apply_reruns(&mut self, nodes: Vec<RenderId>, recovery: &mut RecoveryScope<'_>) -> usize {
-        for &id in &nodes {
-            if let Some(node) = self.render_tree.get_mut(id)
-                && node.needs_layout()
-            {
-                node.layout_asked_outside();
-            }
-        }
+        let is_asked = self.scheduler.take_asked_from_outside();
         let count = nodes.len();
         for id in nodes {
             self.apply_pending_mark(id, DirtyKind::Layout, recovery);
         }
+        self.scheduler.restore_asked_from_outside(is_asked);
         count
     }
 

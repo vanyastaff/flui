@@ -25,12 +25,14 @@ impl Lend for PipelineOwner {
 /// Whoever decides on a proposal is called while the owner is not lent. A panic of theirs refuses
 /// the proposal, and the first one is resumed once every draft is settled.
 pub(super) fn hand_over(owner: &mut impl Lend) {
+    let is_asked_outside = owner.lend(|owner| owner.scheduler.take_asked_from_outside());
     let due = owner.lend(PipelineOwner::take_due_nodes);
     let mut failure = FirstPanic::new();
     for (id, epoch) in due {
-        let Some(mut draft) = owner.lend(|owner| owner.take_draft(id, epoch)) else {
+        let Some(draft) = owner.lend(|owner| owner.take_draft(id, epoch)) else {
             continue;
         };
+        let mut draft = draft.of_a_frame_asked_outside(is_asked_outside);
         if draft.is_void() {
             failure.retire(draft);
             continue;
