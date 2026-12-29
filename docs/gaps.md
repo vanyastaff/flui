@@ -1407,22 +1407,22 @@ The limits of `flui-engine`, each stated where the code holds it:
   than it gives back, and one of blocks the device samples of which one holds a translucent texel.
   `Ktx2Image::is_opaque` answers "translucent" too for an `ASTC` block whose ends carry an alpha, though it
   be one at each.
-- An image drawn by an image draw and by a fragment program or a 3D material holds a texture for each of
+- An image drawn by an image draw and by a fragment program holds a texture for each of
   the two uses, an opaque one too: whether a decoded image is opaque is found at upload, in the frame that
-  first draws it, and not by its decoder. A small image also drawn by an image shader holds one beside its
-  atlas entry, since the sampler tiles a whole texture.
+  first draws it, and not by its decoder. A small image also drawn by an image shader or in a 3D scene
+  holds one beside its atlas entry, since the sampler tiles a whole texture.
 - A fragment program's image (`flui_image`) is read texel by texel at every quality, since its tile modes
   wrap inside a kernel and its slots are rectangles of the atlas. It reads level zero alone, so a minified
   one aliases, and an image with a range shows its base. Slots of textures of their own, as an image
   shader's is, would hand the tiling and the levels to the sampler.
 - Each fill by an image shader or a fragment program is a draw with a block of the uniform ring, so a page
   of hundreds of small tiled boxes costs more on the CPU than as many images.
-- The cubic of a fragment program's image and of the resample pass (`ImageFilter::Transform`) clamps its
-  sum to `0..=alpha` (`clamp_premultiplied`), so a magnified HDR highlight is cut to white and a colour
-  outside sRGB to its edge at `FilterQuality::High`, where an image draw and an image shader keep the
-  furthest colour they weighed (`the_cubic_keeps_a_highlight`).
+- The colour a fragment program answers is clamped to `0..=1` (`fragment_program_host.wgsl`), so a program
+  over an HDR image, or one that draws a highlight, shows SDR white at most, where a gradient, a colour and
+  an image keep it.
 - A 3D material's base colour and a 3D card's picture are interpolated by the sampler from straight
-  texels, so a cut-out in one takes the colour of its transparent texels along its edge. No test holds it.
+  texels where the image is of half floats or of blocks the device samples, so a translucent one of those
+  takes the colour of its transparent texels along its edge: the 3D shaders have no walk of single texels.
 - A `KTX2` image brings its author's levels, whose filter may have reached past a crop, and a gain map is
   interpolated by a bilinear read of its own: a minified crop of the first and a crop with the second can
   take a share of a neighbour's texel there (ADR-0501 §2).
