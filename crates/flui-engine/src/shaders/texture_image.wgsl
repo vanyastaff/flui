@@ -19,14 +19,13 @@ const READ_ALONG_Y: u32 = 64u;
 const READ_KERNEL_SHIFT: u32 = 7u;
 // The alpha channel holds no alpha: every texel is opaque.
 const READ_OPAQUE: u32 = 512u;
-// The image has a range, which its sample passes through.
+// The sample passes through `ranged`: the image has a range, or the draw takes its alpha alone.
 const READ_RANGED: u32 = 1024u;
 // The number of the draw's blend mode, where a pipeline of two sources draws it.
 const READ_MODE_SHIFT: u32 = 11u;
-// The draw takes the alpha of its image alone.
+// The draw takes the alpha of its image alone. `READ_RANGED` is set beside it: a test of its own
+// after every sample costs a page of photographs 6 % on an integrated card.
 const READ_ALPHA_ONLY: u32 = 1048576u;
-// `READ_OPAQUE`, `READ_RANGED` and `READ_ALPHA_ONLY`.
-const READ_RARELY: u32 = 1050112u;
 // The share of the level after `READ_LEVEL_MASK`'s, in 1/2048.
 const READ_SHARE_SHIFT: u32 = 21u;
 
@@ -72,9 +71,9 @@ fn read_point(in: VertexOutput, uv: vec2<f32>) -> vec4<f32> {
     return mix(color, read_level(in, uv, in.far, level + 1), share);
 }
 
-// The interpolated premultiplied `color` as the window shows the image's range. A gain
-// map is averaged over the points the colour was, at the level of its own that has the
-// texels of the level read.
+// The interpolated premultiplied `color` as the window shows the image's range, or its alpha in
+// all four channels where the draw takes that alone. A gain map is averaged over the points the
+// colour was, at the level of its own that has the texels of the level read.
 fn ranged(in: VertexOutput, points: Points, color: vec4<f32>) -> vec4<f32> {
     let range = image_range();
     let weight = image_gain_weight(range, in.headroom);
@@ -93,7 +92,9 @@ fn ranged(in: VertexOutput, points: Points, color: vec4<f32>) -> vec4<f32> {
         }
         map = map / f32(points.count);
     }
-    return image_shown(range, color, map, weight, in.headroom);
+    let shown = image_shown(range, color, map, weight, in.headroom);
+    let alpha = vec4<f32>(clamp(shown.a, 0.0, 1.0));
+    return select(shown, alpha, (in.read & READ_ALPHA_ONLY) != 0u);
 }
 
 fn sampledImage(in: VertexOutput) -> vec4<f32> {
@@ -116,17 +117,11 @@ fn sampledImage(in: VertexOutput) -> vec4<f32> {
         }
         color = color / f32(points.count);
     }
-    // One test for what few images ask for: each of its own costs every pixel of the rest.
-    if ((in.read & READ_RARELY) != 0u) {
-        if ((in.read & READ_OPAQUE) != 0u) {
-            color.a = 1.0;
-        }
-        if ((in.read & READ_RANGED) != 0u) {
-            color = ranged(in, points, color);
-        }
-        if ((in.read & READ_ALPHA_ONLY) != 0u) {
-            color = vec4<f32>(clamp(color.a, 0.0, 1.0));
-        }
+    if ((in.read & READ_OPAQUE) != 0u) {
+        color.a = 1.0;
+    }
+    if ((in.read & READ_RANGED) != 0u) {
+        color = ranged(in, points, color);
     }
     return filterSampledImage(color) * in.tint;
 }

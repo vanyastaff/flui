@@ -256,11 +256,17 @@ impl TexelRead {
         }
     }
 
-    /// This read of the alpha alone, in all four channels, where `alpha_only`.
+    /// This read of the alpha alone, in all four channels, where `alpha_only`. The shader
+    /// takes it on the way of an image with a range, so that no other image pays for the test.
     #[must_use]
     pub(crate) const fn of_alpha(self, alpha_only: bool) -> Self {
         Self {
-            bits: self.bits | if alpha_only { READ_ALPHA_ONLY } else { 0 },
+            bits: self.bits
+                | if alpha_only {
+                    READ_RANGED | READ_ALPHA_ONLY
+                } else {
+                    0
+                },
             ..self
         }
     }
@@ -376,7 +382,6 @@ mod tests {
             ("READ_MODE_SHIFT", READ_MODE_SHIFT),
             ("READ_SIDES_SHIFT", READ_SIDES_SHIFT),
             ("READ_ALPHA_ONLY", READ_ALPHA_ONLY),
-            ("READ_RARELY", READ_OPAQUE | READ_RANGED | READ_ALPHA_ONLY),
             ("READ_SHARE_SHIFT", READ_SHARE_SHIFT),
             ("KERNEL_BILINEAR", 0),
             ("KERNEL_NEAREST", KERNEL_NEAREST),
