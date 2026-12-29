@@ -588,7 +588,8 @@ pub(crate) mod motion {
     /// Whether a mouse wheel's packet is a click of the wheel.
     ///
     /// The input reader puts one detent on the axis as ±1, more where the wheel turns fast, and a
-    /// high-resolution wheel's part of one as a fraction.
+    /// high-resolution wheel's part of one as a fraction. A part is told from a click by its size
+    /// alone, so one of a wheel turned fast enough to be multiplied past 1 reads as a click.
     #[must_use]
     pub fn wheel_precision(axes: &Axes) -> ScrollPrecision {
         if axes.hscroll.abs().max(axes.vscroll.abs()) >= 1.0 {

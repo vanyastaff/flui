@@ -534,7 +534,7 @@ defaults, and a scrollable under it scrolls a notch as today.
    second (`CursorInputMapper.cpp:287`, `InputReaderBase.h:282`). FLUI multiplies by the view's scroll
    factor, marks a packet whose larger axis is at least 1 `Notched` and keeps its unit and distance: the
    sign is the step. Every scrollable on Android then eases
-   such a notch over 150 ms, as on the desktops. *A browser cannot say it:* Chrome's `WheelEvent.momentum`
+   such a notch over 150 ms, as on a Mac. A part multiplied past 1 is a step too. *A browser cannot say it:* Chrome's `WheelEvent.momentum`
    ([intent to ship](https://groups.google.com/a/chromium.org/g/blink-dev/c/GEdIlHNm7mM)) tells
    inertia and not notches.
 3. **A stream without phases settles when it is quiet.** Its sequence ends at the latch's idle

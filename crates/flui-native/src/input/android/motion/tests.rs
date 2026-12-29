@@ -638,7 +638,7 @@ fn a_wheel_scrolls_unphased_from_the_cursor() {
 
 /// A whole detent on the larger axis is a click of the wheel, several at once too; a part of one, as
 /// a high-resolution wheel sends, is not.
-fn a_whole_detent_of_the_wheel_is_a_notch() {
+fn an_android_wheel_packet_of_a_whole_detent_is_notched() {
     for (hscroll, vscroll, precision) in [
         (0.0, 1.0, ScrollPrecision::Notched),
         (0.0, -1.0, ScrollPrecision::Notched),
@@ -979,8 +979,8 @@ fn android_motion_translation() {
                 a_wheel_scrolls_unphased_from_the_cursor,
             ),
             (
-                "a_whole_detent_of_the_wheel_is_a_notch",
-                a_whole_detent_of_the_wheel_is_a_notch,
+                "an_android_wheel_packet_of_a_whole_detent_is_notched",
+                an_android_wheel_packet_of_a_whole_detent_is_notched,
             ),
             (
                 "a_captured_mouse_moves_by_raw_motion_and_clicks_where_it_rests",
