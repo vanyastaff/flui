@@ -2200,9 +2200,9 @@ edits but not the caller's own, and `set_value` on a text form field seen by
 (constraints passed through) beside one zero-size focus stop per link; a text without
 links stays one element. Each stop hosts a node whose rect is the
 link's glyph bounds from the committed layout, kept within the paragraph's box
-(`Focus::rect_provider`, `RenderParagraph::link_bounds`; a last line's box can end a
-rounding error past the paragraph, which would put the link in one row with whatever
-touches it). Tab therefore reaches links in reading order among every other control, at any
+(`RenderParagraph::link_bounds`; a last line's box can end a
+rounding error past the paragraph) and whose reading place is before the inline child that follows
+it (ADR-0575). Tab therefore reaches links in reading order among every other control, at any
 text scale, and the reveal on focus scrolls the link, not the paragraph, into view.
 
 A link is one link across rebuilds by what it links to and which occurrence of that target
@@ -3891,7 +3891,7 @@ late `autofocus` does not take it back. The route's key actions answer `BackInte
 at the bottom of the stack) and, for a dismissible barrier, `DismissIntent`, so Escape never
 pops a page. Under the Android, iOS and macOS conventions a popup's dismissible barrier is also one
 semantics node, a button named by the localized "Dismiss" ("Dismiss menu" for a menu), read after
-the page (the page carries a sort key, the barrier none), whose click is the barrier's tap. The
+the page (the page carries a reading rank, the barrier none), whose click is the barrier's tap. The
 name is resolved where the barrier is built, from the localizations above the navigator, so a route
 holds which string to read and no string. The barrier's tap pops its own route through the route's
 `PageHandle`, which refuses while another route is on top and once the route has popped, so neither
@@ -4872,10 +4872,13 @@ their own, as Flutter's `RichText` reads it in `createRenderObject` and
 `updateRenderObject` (`basic.dart:6665` and
 `:6687`): a direction change reconfigures the same render object
 (`a_text_run_reads_the_ambient_direction_unless_it_names_one`), and a run that names a
-direction takes no dependency (`a_named_direction_takes_no_dependency_on_the_ambient_one`). A `RichText` built
+direction takes no dependency on it (`a_named_direction_takes_no_dependency_on_the_ambient_one`). They
+take the language of the nearest `Localizations` from the same `Directionality`, or from
+`Localizations` where another `Directionality` stands between (ADR-0574 §2,
+`texts_are_drawn_in_the_language_of_the_locale`). A `RichText` built
 directly reads no `MediaQuery` and lays its spans out at their authored sizes unless it
 is given a sizing, as Flutter's defaults to `TextScaler.noScaling` (`basic.dart:6535`),
-so the ambient direction is its only dependency; `Text` lays out at the `MediaQuery`'s
+so the ambient direction and language are its only dependencies; `Text` lays out at the `MediaQuery`'s
 sizing, or at the presentation's with no `MediaQuery` above
 (`media_text_scaling_changes_the_laid_out_text`,
 `the_system_text_scale_grows_each_span_once`). Native settings never enter

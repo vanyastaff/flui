@@ -128,8 +128,8 @@ impl GpuReplay {
         ctx: &mut ReplayContext<'_>,
         run: &mut ItemRun<'_, '_>,
     ) -> Result<()> {
-        for (index, item) in items.iter().enumerate().take(range.end).skip(range.start) {
-            self.replay_item(index, item, ctx, run)?;
+        for index in range {
+            self.replay_item(items, index, ctx, run)?;
         }
         Ok(())
     }
@@ -166,28 +166,29 @@ impl GpuReplay {
         Ok(())
     }
 
-    /// Replays `item` inside the debug group of its kind ([`ItemGroup`]).
+    /// Replays `items[index]` inside the debug group of its kind ([`ItemGroup`]).
     fn replay_item(
         &mut self,
+        items: &[DrawItem],
         index: usize,
-        item: &DrawItem,
         ctx: &mut ReplayContext<'_>,
         run: &mut ItemRun<'_, '_>,
     ) -> Result<()> {
-        ctx.in_debug_group(ItemGroup::of(item), |ctx| {
-            self.replay_item_in_group(index, item, ctx, run)
+        ctx.in_debug_group(ItemGroup::of(&items[index]), |ctx| {
+            self.replay_item_in_group(items, index, ctx, run)
         })
     }
 
     fn replay_item_in_group(
         &mut self,
+        items: &[DrawItem],
         index: usize,
-        item: &DrawItem,
         ctx: &mut ReplayContext<'_>,
         run: &mut ItemRun<'_, '_>,
     ) -> Result<()> {
+        let item = &items[index];
         let target = run.target;
-        if !matches!(item, DrawItem::Segment(_)) && !waits_for_a_segment(item) {
+        if !matches!(item, DrawItem::Segment(_)) && !item.is_shown_by_a_segment() {
             ctx.clear_waiting_rect(target);
         }
         match item {
@@ -217,7 +218,7 @@ impl GpuReplay {
                     self.flush_segment(&op.segment, ctx, target, wgpu::LoadOp::Load)
                 }
             }
-            DrawItem::PathShadow(op) => self.render_path_shadow(op, ctx, target),
+            DrawItem::PathShadow(op) => self.replay_path_shadows(op, &items[index..], ctx, target),
             DrawItem::Spatial(op) => {
                 let prepared = run
                     .ahead
@@ -271,16 +272,11 @@ impl std::fmt::Display for ItemGroup {
     }
 }
 
-/// Whether `item` is a layer whose quads a segment draws, so its turn leaves the target as it is.
-fn waits_for_a_segment(item: &DrawItem) -> bool {
-    matches!(item, DrawItem::OpacityLayer(layer) if layer.shown_as.is_some())
-}
-
 /// Whether the first pass of a run is a segment's, which then takes the run's
 /// clear instead of a clear pass of its own: the first item is a segment, or
 /// there is no item and the tail holds draws. An item that waits for a segment is passed over.
 fn first_pass_is_a_segment(items: &[DrawItem], tail: Option<&DrawSegment>) -> bool {
-    match items.iter().find(|item| !waits_for_a_segment(item)) {
+    match items.iter().find(|item| !item.is_shown_by_a_segment()) {
         Some(DrawItem::Segment(_)) => true,
         Some(_) => false,
         None => tail.is_some_and(|segment| !segment.is_empty()),

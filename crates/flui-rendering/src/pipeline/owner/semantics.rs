@@ -20,7 +20,6 @@
 //! The walk computes window coordinates. Committing puts each node into a space of its own
 //! ([`placing`]), so that content which moved whole changes one node above it and not itself.
 
-use flui_foundation::ShortSort as _;
 use flui_foundation::arena::{FrameArena, FrameBox, FrameVec};
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 use flui_foundation::{RenderId, TextDirection};
@@ -51,6 +50,7 @@ mod kept;
 mod marks;
 mod placing;
 mod presented;
+mod ranked;
 mod regions;
 mod revealed;
 mod text_runs;
@@ -67,6 +67,7 @@ use full_walk_check::walk_the_whole_tree;
 use kept::{ChildPlace, KeptNode, KeptSubtrees, SubtreeRecord, Surroundings};
 use marks::{InPlace, MarkedChildren, MarkedPaths, walk_marked_children};
 use placing::{Placement, place, replace_tree};
+use ranked::RankedFragments;
 pub(super) use regions::RegionIdentities;
 use regions::{AssemblyCallbacks, AssemblyRegions, RegionPlacement, RegionSource, SemanticsSource};
 
@@ -380,15 +381,6 @@ impl SemanticsChild<'_> {
         match self {
             Self::Built(built) => built.declares_position(),
             Self::Kept(kept) => kept.facts.declares_position,
-        }
-    }
-
-    /// The key a parent orders it by; a kept node has none
-    /// ([`SubtreeRecord::of`]).
-    fn sort_key(&self) -> Option<&flui_semantics::SemanticsSortKey> {
-        match self {
-            Self::Built(built) => built.config.sort_key(),
-            Self::Kept(_) => None,
         }
     }
 }
@@ -918,7 +910,7 @@ fn build_semantics_fragments_impl<'f>(
         }));
     }
     regions.described += 1;
-    let mut config = describe_semantics_configuration(id, node, regions);
+    let mut config = describe_semantics_configuration(node, regions);
     // The runs regions may hold are the authored ones, transformed or not.
     let authored_runs = config.text_content().map(|content| content.runs().len());
     // Runs are laid out in the declaring render object's space; its node is
@@ -988,7 +980,7 @@ fn build_semantics_fragments_impl<'f>(
     // Most nodes of a large subtree contribute no fragment (a decoration, a
     // layout box): the list allocates on its first fragment, not per node.
     let arena = regions.arena;
-    let mut child_fragments: FrameVec<'f, SemanticsFragment<'f>> = Vec::new_in(arena);
+    let mut listed = RankedFragments::new_in(arena);
     // Whether every child, and so everything below the node, lies under a
     // paint clip inside the node's rect: the clips only narrow on the way
     // down, so the clip of the slot a descendant sits under holds it. A
@@ -996,7 +988,7 @@ fn build_semantics_fragments_impl<'f>(
     let inside_rect = |clip: Option<Rect<f64>>| clip.is_some_and(|clip| lies_in(&clip, &rect));
     let mut clip_inside = authored.iter().next().is_none() || inside_rect(clips.paint);
     let mut children_block_previous = append_region_fragments(
-        &mut child_fragments,
+        &mut listed,
         authored.before_children,
         id,
         RegionPlacement::Before,
@@ -1010,6 +1002,7 @@ fn build_semantics_fragments_impl<'f>(
     // Read with one cursor, before the first child at or past an entry's slot, whether or not that
     // child is presented.
     let mut among = authored.among_children.into_iter().peekable();
+    listed.start_children();
     if presents_children(id, node, regions.paint_poison) {
         // An only child is walked with its parent, and its subtrees are kept below, where the tree
         // branches, unless there was a mark at one of the two: another is likely to follow, as in an
@@ -1020,8 +1013,14 @@ fn build_semantics_fragments_impl<'f>(
         let keeps_each = branches || walk.last.is_some_and(|last| last.marks.is_marked(id));
         let mut siblings_surroundings: Option<Rc<Surroundings>> = None;
         for (child_slot, &child_id) in node.children().iter().enumerate() {
+            if among
+                .peek()
+                .is_some_and(|entry| entry.before_child <= child_slot)
+            {
+                listed.start(0);
+            }
             children_block_previous |= append_region_fragments(
-                &mut child_fragments,
+                &mut listed,
                 std::iter::from_fn(|| among.next_if(|entry| entry.before_child <= child_slot))
                     .map(|entry| entry.region),
                 id,
@@ -1115,32 +1114,21 @@ fn build_semantics_fragments_impl<'f>(
             if fragments.blocks_previous_siblings {
                 // Every handler in discarded drafts is pinned by AssemblyCallbacks
                 // until phase completion, outside the pipeline borrow.
-                child_fragments.clear();
+                listed.clear();
                 children_block_previous = true;
             }
+            listed.start(child.node.reading_rank());
             // Room for one fragment per child still to come, as a list sized for every child up
             // front would have; a child with several fragments grows it by doubling.
             let still_to_come = node.children().len() - child_slot - 1;
-            if fragments.nodes.is_empty() {
-                // A child that contributes nothing leaves the list as it is: a node whose
-                // children list nothing allocates nothing.
-            } else if child_fragments.capacity() == 0 {
-                // The first child that contributes hands its list over whole. It is the arena's
-                // last block, so it grows in place; each later child's list then sits above it,
-                // is emptied into it and freed as the last block, and the arena reuses that
-                // memory for the next child.
-                child_fragments = fragments.nodes;
-                child_fragments.reserve(still_to_come);
-            } else {
-                child_fragments.reserve(fragments.nodes.len() + still_to_come);
-                child_fragments.extend(fragments.nodes);
-            }
+            listed.append(fragments.nodes, still_to_come);
         }
     }
-    // Those after the last child, and all of them where the node presents none: they are its own
-    // content, as the two other lists are.
+    // Those after the last child, and all of them where the node presents none: read among the
+    // children at rank 0, wherever they stand.
+    listed.start(0);
     children_block_previous |= append_region_fragments(
-        &mut child_fragments,
+        &mut listed,
         among.map(|entry| entry.region),
         id,
         RegionPlacement::Among,
@@ -1151,8 +1139,9 @@ fn build_semantics_fragments_impl<'f>(
         &mut reach,
         regions,
     );
+    listed.order_children(arena);
     children_block_previous |= append_region_fragments(
-        &mut child_fragments,
+        &mut listed,
         authored.after_children,
         id,
         RegionPlacement::After,
@@ -1164,6 +1153,7 @@ fn build_semantics_fragments_impl<'f>(
         regions,
     );
 
+    let mut child_fragments = listed.into_list();
     let blocks_previous_siblings =
         config.blocks_previous_siblings() || (!decisions.forms_node && children_block_previous);
 
@@ -1339,7 +1329,7 @@ fn debug_assert_hosted_runs(authored_runs: Option<usize>, authored: &SemanticsRe
     reason = "uses the same assembly context as real child fragments"
 )]
 fn append_region_fragments<'f>(
-    fragments: &mut FrameVec<'f, SemanticsFragment<'f>>,
+    fragments: &mut RankedFragments<'f, SemanticsFragment<'f>>,
     authored: impl IntoIterator<Item = flui_semantics::SemanticsRegion>,
     host: RenderId,
     placement: RegionPlacement,
@@ -1352,13 +1342,6 @@ fn append_region_fragments<'f>(
 ) -> bool {
     let mut blocks_previous = false;
     for region in authored {
-        if region
-            .config
-            .sort_key()
-            .is_some_and(|key| !key.order().is_finite())
-        {
-            regions.invalid_sort_key = Some(host);
-        }
         let source = RegionSource {
             host,
             placement,
@@ -1423,24 +1406,11 @@ fn append_region_fragments<'f>(
 fn merge_child_fragments<'f>(
     config: &mut SemanticsConfiguration,
     host: &Rect<f64>,
-    mut fragments: FrameVec<'f, SemanticsFragment<'f>>,
+    fragments: FrameVec<'f, SemanticsFragment<'f>>,
     built: &'f FrameArena,
     suppress_conflicts: bool,
     names_a_control: bool,
 ) -> (FrameVec<'f, SemanticsChild<'f>>, bool) {
-    // Stable sorting preserves declarative order for equal keys and unkeyed
-    // siblings. Sort before folding, so merged labels follow reading order too.
-    fragments.sort_short_by(|a, b| {
-        fn key<'a>(
-            fragment: &'a SemanticsFragment<'_>,
-        ) -> Option<&'a flui_semantics::SemanticsSortKey> {
-            match fragment {
-                SemanticsFragment::Formed(node) => node.sort_key(),
-                SemanticsFragment::Pending(node) => node.config.sort_key(),
-            }
-        }
-        by_sort_key(key(a), key(b))
-    });
     let conflicts = (!suppress_conflicts).then(|| {
         mark_configuration_conflicts(config, &fragments, names_a_control, fragments.allocator())
     });
@@ -1586,28 +1556,7 @@ fn make_room<T>(list: &mut FrameVec<'_, T>, additional: usize) {
     }
 }
 
-/// Keyed siblings first, by name and then order; unkeyed ones after, as
-/// they are.
-fn by_sort_key(
-    a: Option<&flui_semantics::SemanticsSortKey>,
-    b: Option<&flui_semantics::SemanticsSortKey>,
-) -> std::cmp::Ordering {
-    match (a, b) {
-        (Some(a), Some(b)) => a.name().cmp(&b.name()).then_with(|| {
-            if a.order() == b.order() {
-                std::cmp::Ordering::Equal
-            } else {
-                a.order().total_cmp(&b.order())
-            }
-        }),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => std::cmp::Ordering::Equal,
-    }
-}
-
-/// Orders a selectable document's children as a reader takes them: the keyed
-/// ones first by their keys, then the rest by where they are laid out
+/// Orders a selectable document's children as a reader takes them: by where they are laid out
 /// ([`flui_semantics::reading_order`]), so the text a selection reports is
 /// the text the pointer selects. The children of folded-in nodes are ordered
 /// with their new siblings.
@@ -1619,18 +1568,12 @@ fn in_reading_order(
     direction: TextDirection,
     scratch: &FrameArena,
 ) {
-    children.sort_short_by(|a, b| by_sort_key(a.sort_key(), b.sort_key()));
-    let keyed = children
-        .iter()
-        .take_while(|child| child.sort_key().is_some())
-        .count();
-    let unkeyed = children.len() - keyed;
-    let mut boxes: FrameVec<'_, Rect<f64>> = Vec::with_capacity_in(unkeyed, scratch);
-    boxes.extend(children[keyed..].iter().map(|child| *child.reveal_rect()));
+    let mut boxes: FrameVec<'_, Rect<f64>> = Vec::with_capacity_in(children.len(), scratch);
+    boxes.extend(children.iter().map(|child| *child.reveal_rect()));
     let order = flui_semantics::reading_order(&boxes, direction);
     let mut slots: FrameVec<'_, Option<SemanticsChild<'_>>> =
-        Vec::with_capacity_in(unkeyed, scratch);
-    while children.len() > keyed {
+        Vec::with_capacity_in(children.len(), scratch);
+    while !children.is_empty() {
         slots.push(children.pop());
     }
     slots.reverse();
@@ -1711,7 +1654,6 @@ fn mark_configuration_conflicts<'f>(
 }
 
 fn describe_semantics_configuration(
-    id: RenderId,
     node: &RenderNode,
     regions: &mut AssemblyRegions<'_>,
 ) -> SemanticsConfiguration {
@@ -1734,12 +1676,6 @@ fn describe_semantics_configuration(
         config.set_merge_boundary(true);
     }
     regions.callbacks.retain(&config);
-    if config
-        .sort_key()
-        .is_some_and(|key| !key.order().is_finite())
-    {
-        regions.invalid_sort_key = Some(id);
-    }
     config
 }
 

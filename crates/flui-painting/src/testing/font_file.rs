@@ -27,6 +27,21 @@ pub(super) const GLYPH_COUNT: u16 = 3;
 /// square (50,0)..(850,800) mapped from `'A'`, glyph 2 the empty space, and
 /// `extra` the tables a caller adds (a `COLR` and its `CPAL`, an `sbix`).
 pub(super) fn square_glyph_font(family: &str, extra: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> {
+    font_drawing('A', family, extra)
+}
+
+/// The font [`square_glyph_font`] is, with its square mapped from `character` of the first plane.
+#[expect(
+    clippy::expect_used,
+    reason = "a fixture for a character the font cannot map is a mistake of the test"
+)]
+pub(crate) fn font_drawing(
+    character: char,
+    family: &str,
+    extra: Vec<([u8; 4], Vec<u8>)>,
+) -> Vec<u8> {
+    let character =
+        u16::try_from(u32::from(character)).expect("the fixture's character is in the first plane");
     // glyf: glyph 0 empty, glyph 1 square (50,0)..(850,800), glyph 2 empty.
     let mut glyf1 = Vec::new();
     be_i16(&mut glyf1, 1); // numberOfContours
@@ -119,7 +134,7 @@ pub(super) fn square_glyph_font(family: &str, extra: Vec<([u8; 4], Vec<u8>)>) ->
     be_u16(&mut os2, 0); // fsType
     os2.extend_from_slice(&[0u8; 52]);
     be_u16(&mut os2, 0x0020); // usFirstCharIndex
-    be_u16(&mut os2, 0x0041); // usLastCharIndex
+    be_u16(&mut os2, character); // usLastCharIndex
     be_i16(&mut os2, 800); // sTypoAscender
     be_i16(&mut os2, -200); // sTypoDescender
     be_i16(&mut os2, 0); // sTypoLineGap
@@ -133,7 +148,8 @@ pub(super) fn square_glyph_font(family: &str, extra: Vec<([u8; 4], Vec<u8>)>) ->
     be_u32(&mut post, 0x0003_0000);
     post.extend_from_slice(&[0u8; 28]);
 
-    // name: family (nameID 1) and subfamily "Regular" (nameID 2)
+    // name: family (nameID 1), subfamily "Regular" (nameID 2) and the family once more as the
+    // PostScript name (nameID 6), without which `fontdb` takes no face
     let fam_utf16: Vec<u8> = family.encode_utf16().flat_map(u16::to_be_bytes).collect();
     let sub_utf16: Vec<u8> = "Regular"
         .encode_utf16()
@@ -143,8 +159,8 @@ pub(super) fn square_glyph_font(family: &str, extra: Vec<([u8; 4], Vec<u8>)>) ->
     let sub_len = sub_utf16.len() as u16;
     let mut name = Vec::new();
     be_u16(&mut name, 0); // format
-    be_u16(&mut name, 2); // count
-    be_u16(&mut name, 6 + 2 * 12); // stringOffset
+    be_u16(&mut name, 3); // count
+    be_u16(&mut name, 6 + 3 * 12); // stringOffset
     // Record 0: nameID 1 (the family)
     be_u16(&mut name, 3); // platformID Windows
     be_u16(&mut name, 1); // encodingID Unicode BMP
@@ -159,10 +175,17 @@ pub(super) fn square_glyph_font(family: &str, extra: Vec<([u8; 4], Vec<u8>)>) ->
     be_u16(&mut name, 2); // Subfamily
     be_u16(&mut name, sub_len);
     be_u16(&mut name, fam_len);
+    // Record 2: nameID 6 (PostScript)
+    be_u16(&mut name, 3);
+    be_u16(&mut name, 1);
+    be_u16(&mut name, 0x0409);
+    be_u16(&mut name, 6); // PostScript
+    be_u16(&mut name, fam_len);
+    be_u16(&mut name, 0);
     name.extend_from_slice(&fam_utf16);
     name.extend_from_slice(&sub_utf16);
 
-    // cmap: format 4 mapping 0x0020 -> 2, 0x0041 -> 1, 0xFFFF -> 0 (segCount = 3)
+    // cmap: format 4 mapping 0x0020 -> 2, the character -> 1, 0xFFFF -> 0 (segCount = 3)
     let mut cmap_sub = Vec::new();
     be_u16(&mut cmap_sub, 4); // format
     be_u16(&mut cmap_sub, 16 + 4 * 6); // length = 40
@@ -171,18 +194,18 @@ pub(super) fn square_glyph_font(family: &str, extra: Vec<([u8; 4], Vec<u8>)>) ->
     be_u16(&mut cmap_sub, 4); // searchRange
     be_u16(&mut cmap_sub, 1); // entrySelector
     be_u16(&mut cmap_sub, 2); // rangeShift
-    // endCode: 0x0020, 0x0041, 0xFFFF
+    // endCode: 0x0020, the character, 0xFFFF
     be_u16(&mut cmap_sub, 0x0020);
-    be_u16(&mut cmap_sub, 0x0041);
+    be_u16(&mut cmap_sub, character);
     be_u16(&mut cmap_sub, 0xFFFF);
     be_u16(&mut cmap_sub, 0); // reservedPad
-    // startCode: 0x0020, 0x0041, 0xFFFF
+    // startCode: 0x0020, the character, 0xFFFF
     be_u16(&mut cmap_sub, 0x0020);
-    be_u16(&mut cmap_sub, 0x0041);
+    be_u16(&mut cmap_sub, character);
     be_u16(&mut cmap_sub, 0xFFFF);
-    // idDelta: (2 - 0x0020), (1 - 0x0041), 1
+    // idDelta: (2 - 0x0020), (1 - the character), 1
     be_i16(&mut cmap_sub, 2 - 0x0020);
-    be_i16(&mut cmap_sub, 1 - 0x0041);
+    be_u16(&mut cmap_sub, 1u16.wrapping_sub(character));
     be_i16(&mut cmap_sub, 1);
     // idRangeOffset: 0, 0, 0
     be_u16(&mut cmap_sub, 0);

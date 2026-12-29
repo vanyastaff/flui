@@ -747,8 +747,6 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
         // Resolved against the anchor index by `to_published_node`.
         anchors: _,
         relations: _,
-        // Framework-side: traversal order, never published as a property.
-        sort_key: _,
         // Published with the `CustomAction` bit below.
         custom_actions,
         // Resolved against the runs beneath the node by `publish_view`.

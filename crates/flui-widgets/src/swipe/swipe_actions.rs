@@ -521,8 +521,10 @@ impl ViewState<SwipeActions> for SwipeActionsState {
                     direction,
                     edge,
                     Some(reach(actions)),
-                    Row::new(buttons)
-                        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    // Declared first to lie under the content; read after it on the trailing edge.
+                    Semantics::new()
+                        .reading_rank(i32::from(edge == Uncovered::Trailing))
+                        .child(Row::new(buttons).cross_axis_alignment(CrossAxisAlignment::Stretch))
                         .boxed(),
                 )
             }

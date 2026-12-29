@@ -285,6 +285,41 @@ impl ViewState<Polished> for PolishedState {
     }
 }
 
+/// A lamp on a floor among four blocks, seen from above: the shadow of each falls away from the
+/// lamp.
+fn lamp_among_blocks() -> Scene3d {
+    let camera = Camera3d::perspective(
+        [0.0, 4.2, 3.4],
+        [0.0, 0.0, 0.0],
+        std::f64::consts::FRAC_PI_4,
+    );
+    let floor = MeshInstance3d::new(
+        Mesh3d::quad(8.0, 6.0),
+        PbrMaterial::from_color(Color::WHITE, 0.9),
+        Matrix4::rotation_x(-std::f64::consts::FRAC_PI_2),
+    );
+    let lamp = MeshInstance3d::new(
+        Mesh3d::uv_sphere(0.12, 24, 12),
+        PbrMaterial::from_color(Color::WHITE, 0.5).emissive([4.0, 3.2, 2.0]),
+        Matrix4::translation(0.0, 0.8, 0.0),
+    );
+    let block = Mesh3d::cube(0.5);
+    let scene = Scene3d::new(camera)
+        .with_lights(Vec::new())
+        .with_environment(EnvironmentLight3d::new([0.5, 0.6, 0.8], [0.3; 3], 0.4))
+        .punctual_light(PointLight3d::new([0.0, 0.8, 0.0], [1.0, 0.85, 0.6], 5.0).shadows(true))
+        .with_instance(floor)
+        .with_instance(lamp);
+    let places = [(-1.1, -0.5), (0.9, -0.9), (1.2, 0.5), (-0.6, 0.8)];
+    places.into_iter().fold(scene, |scene, (x, z)| {
+        scene.with_instance(MeshInstance3d::new(
+            block.clone(),
+            PbrMaterial::from_color(swatch::SUBJECT, 0.6),
+            Matrix4::translation(x, 0.25, z) * Matrix4::rotation_y(x),
+        ))
+    })
+}
+
 pub(super) const PAGE: Page = Page {
     slug: "scene3d-view",
     title: "Scene3dView",
@@ -310,6 +345,10 @@ pub(super) const PAGE: Page = Page {
         Story {
             name: "Polished, satin and matt brass in one room",
             build: || Polished.boxed(),
+        },
+        Story {
+            name: "A lamp among blocks, which throw their shadows from it",
+            build: || stage::ground(260.0, Scene3dView::new(lamp_among_blocks())),
         },
     ],
 };

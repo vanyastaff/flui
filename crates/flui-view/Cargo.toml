@@ -132,7 +132,7 @@ name = "error_view_recovery"
 path = "tests/error_view_recovery.rs"
 
 # The counted perf scenarios, which hold `perf/baseline/` when
-# `FLUI_PERF_BASELINE` asks (`perf.yml`, run on request). A target of its own, not
+# `FLUI_PERF_BASELINE` asks (`perf.yml`, every night over main and on request). A target of its own, not
 # a module of `view_it`: it installs the kit's counting global allocator.
 [[test]]
 name = "perf"

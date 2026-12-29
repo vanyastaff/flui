@@ -54,7 +54,7 @@ use super::actions::{
     Action, ActionChain, ActionOutcome, EnclosingActions, ErasedAction, FocusRecord, Intent,
     layered_chain, shared_action,
 };
-use super::focus::render_box_rect_provider;
+use super::focus::render_box_position;
 use super::focus_host::{FocusConfig, FocusEdges, FocusHost};
 use super::focus_ring::DefaultFocusRingStyle;
 use super::gesture_detector::{PressCallbacks, PressShape, PressSource, TapSlot, click_callback};
@@ -1032,6 +1032,7 @@ impl InteractiveNodeState {
             let annotated = semantics
                 .unwrap_or_default()
                 .focusable(true)
+                .stands_for(focus.node())
                 .focused(focus.node().has_primary_focus());
             semantics = Some(match focus.assistive_focus_request() {
                 Some(request) => annotated.on_focus(move |_ctx| request()),
@@ -1211,7 +1212,7 @@ impl RenderViewState<InteractiveNode> for InteractiveNodeState {
             let id_anchor = self.anchor.clone();
             focus.init(
                 ctx,
-                render_box_rect_provider(move || rect_anchor.get(), ctx),
+                render_box_position(move || rect_anchor.get(), ctx),
                 Rc::new(move || id_anchor.get()),
                 record,
             );

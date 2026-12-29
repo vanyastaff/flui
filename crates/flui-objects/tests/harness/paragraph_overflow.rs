@@ -238,6 +238,31 @@ pub(super) fn harness_paragraph_clips_the_blanks_that_show() {
     }
 }
 
+/// A link cut by one inside it is read where the first of its stretches with words in sight is, and
+/// without a size to be shown in, where the first with words is.
+pub(super) fn harness_paragraph_places_a_cut_link_by_what_is_shown() {
+    let lane = InteractionLane::try_new().expect("interaction lane");
+    let text = TextSpan::new(" ")
+        .with_link("app://outer")
+        .with_child(TextSpan::new("inner").with_link("app://inner"))
+        .with_child(TextSpan::new("\nwords"));
+    let largest = Size::new(400.0, 400.0);
+    for (lines, outer_shown) in [(2, 2), (1, 0)] {
+        let paragraph = RenderParagraph::new(text.clone(), TextDirection::Ltr)
+            .with_max_lines(Some(lines))
+            .with_link_routes(routes(&lane, [1, 2]));
+        let run = shown(paragraph, largest);
+        let size = run.box_geometry(run.id("text"));
+        of_paragraph(&run, |paragraph| {
+            let place = |link, shown| paragraph.link_place(link, shown);
+            assert_eq!(place(0, Some(size)), Some((0, outer_shown)), "{lines}");
+            assert_eq!(place(1, Some(size)), Some((0, 1)), "{lines}");
+            assert_eq!(place(0, None), Some((0, 2)), "{lines}");
+            assert_eq!(place(2, Some(size)), None, "no such link");
+        });
+    }
+}
+
 /// How many clips are open at each band of a focus ring, in order.
 fn clips_at_rings(run: &FrameRun) -> Vec<usize> {
     let mut open = 0;

@@ -6,7 +6,7 @@
 //! A slot's box is read through a label laid out to fill it: a `Text` under a `SizedBox` is
 //! given the box's tight constraints, so the text's node has the slot's rectangle.
 
-use flui_material::{AppBar, Card, ListTile, MaterialApp, Scaffold, Theme, ThemeData};
+use flui_material::{AppBar, Card, ListTile, MaterialApp, Scaffold, TextButton, Theme, ThemeData};
 use flui_objects::{RenderCustomMultiChildLayoutBox, RenderPhysicalModel};
 use flui_painting::DrawOp;
 use flui_painting::glyphs::FontRegistry;
@@ -15,9 +15,10 @@ use flui_protocol::geometry::LogicalRect;
 use flui_sdk::foundation::geometry::Size;
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::painting::styling::Color;
-use flui_sdk::view::ViewExt;
+use flui_sdk::view::{BoxedView, ViewExt};
 use flui_sdk::widgets::{Column, SizedBox, Text};
 use flui_testing::frame::DrawList;
+use flui_testing::scenario::tree::nodes_below_window;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 /// The 400 by 800 window every scaffold here fills.
@@ -214,6 +215,41 @@ pub fn the_floating_action_button_sits_at_the_reading_end_clear_of_that_sides_in
             expected,
             "a flip to {direction:?} relays the button out at the new end"
         );
+    }
+    t.finish();
+}
+
+/// The body is declared before the app bar, which is drawn over it. The bar is read and tabbed
+/// first, and the bar of a scaffold in the body does not pass the bar of the page.
+#[test]
+fn a_page_s_bar_comes_before_its_body_in_a_nested_scaffold_too() {
+    let button = |name: &'static str| TextButton::new(Text::new(name)).on_pressed(|_ctx| {});
+    let page = |bar: &'static str, body: BoxedView| {
+        Scaffold::new()
+            .app_bar(AppBar::new().title(button(bar)))
+            .body(body)
+    };
+    let inner = page("inner bar", button("inner body").boxed());
+    let mut t = Tester::mount_in(
+        Theme::new(ThemeData::light(), page("outer bar", inner.boxed())),
+        window(),
+    );
+    let order = ["outer bar", "inner bar", "inner body"];
+    let tree = t.snapshot();
+    let read: Vec<_> = nodes_below_window(&tree)
+        .into_iter()
+        .filter_map(|node| node.name.as_deref())
+        .filter(|name| order.contains(name))
+        .collect();
+    assert_eq!(read, order, "as it is read");
+    for name in order {
+        t.press_keys(&["Tab"]);
+        let tree = t.snapshot();
+        let focused = nodes_below_window(&tree)
+            .into_iter()
+            .find(|node| node.focused)
+            .and_then(|node| node.name.as_deref());
+        assert_eq!(focused, Some(name));
     }
     t.finish();
 }

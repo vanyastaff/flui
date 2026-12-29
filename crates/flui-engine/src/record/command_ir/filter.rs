@@ -5,7 +5,7 @@ use flui_foundation::geometry::Rect;
 use flui_painting::paint::{BlurKernel, ColorMatrix};
 use smallvec::SmallVec;
 
-use super::{DrawItem, GroupClip, SealedSegment, StageId};
+use super::{DrawItem, GroupClip, SealedSegment, ShownContent, StageId};
 use crate::record::resample::{Homography, ResampleFilter};
 
 /// Direction of the sRGB gamma transfer function.
@@ -540,6 +540,9 @@ pub(crate) struct FilterOp {
     pub(crate) fb_origin: AttachmentOrigin,
     /// Exact initial input attachment dimensions, bounded and admitted before texture acquisition.
     pub(crate) fb_dim: (u32, u32),
+    /// Its number where a segment draws its quad (`record::content_place`), so that its own turn draws
+    /// what it makes alone.
+    pub(crate) shown_as: Option<ShownContent>,
     /// The frame graph stages the lowering declared for this op (ADR-0429);
     /// `None` until the frame that replays it lowers it.
     pub(crate) stage: Option<StageId>,

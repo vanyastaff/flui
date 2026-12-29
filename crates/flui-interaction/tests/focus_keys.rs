@@ -1958,3 +1958,49 @@ fn a_tap_ends_as_a_handler_of_its_release_panics() {
     assert!(std::panic::catch_unwind(release).is_err());
     assert!(!manager.is_tap(&alt(KeyState::Up)));
 }
+
+/// `ReadingOrderPolicy` goes by the reading place alone. What has none, a drawn node of a
+/// [`RectOnly`] or one nothing positions, follows in the order of attachment, wherever it is drawn.
+#[test]
+fn tab_goes_by_place_and_then_by_attachment() {
+    use flui_foundation::ReadingPlace;
+    use flui_foundation::geometry::Rect;
+    use flui_interaction::focus::{FocusPosition, RectOnly};
+
+    struct InSlot(usize);
+    impl FocusPosition for InSlot {
+        fn rect(&self) -> Option<Rect<f64>> {
+            None
+        }
+
+        fn reading_place(&self) -> Option<ReadingPlace> {
+            let mut place = ReadingPlace::default();
+            place.enter_child(self.0, 0);
+            Some(place)
+        }
+    }
+
+    let manager = FocusManager::new();
+    let nodes =
+        ["drawn first", "third", "unplaced", "first", "second"].map(FocusNode::with_debug_label);
+    let _attachments = nodes
+        .each_ref()
+        .map(|node| manager.root_scope().attach_node(node).expect("attach"));
+    nodes[0].set_position(Rc::new(RectOnly(|| {
+        Some(Rect::from_xywh(0.0, 0.0, 10.0, 10.0))
+    })));
+    for (node, slot) in [(1, 3), (3, 1), (4, 2)] {
+        nodes[node].set_position(Rc::new(InSlot(slot)));
+    }
+    let visited: Vec<_> = manager
+        .traversal_order()
+        .iter()
+        .map(|node| {
+            nodes
+                .iter()
+                .position(|other| Rc::ptr_eq(other, node))
+                .expect("a node of this test")
+        })
+        .collect();
+    assert_eq!(visited, [3, 4, 1, 0, 2]);
+}

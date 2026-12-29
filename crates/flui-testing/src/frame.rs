@@ -24,7 +24,7 @@
 //! let mut frame = t.frame();
 //! let shown = frame
 //!     .read::<RenderParagraph, String>(&find::text("Hello"), |paragraph| {
-//!         paragraph.painter().text().map_or_default(|span| span.to_plain_text().to_string())
+//!         paragraph.painter().text().map_or_default(|text| text.to_plain_text().to_string())
 //!     })
 //!     .expect("one paragraph shows the text");
 //! assert_eq!(shown, "Hello");

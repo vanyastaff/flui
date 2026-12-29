@@ -1,7 +1,7 @@
-//! The bind groups a `Scene3d` draws with, kept across frames (ADR-0434).
+//! The bind groups 3D scenes and cards draw with, kept across frames (ADR-0434).
 //!
 //! Every group a scene binds names only resources that outlive a frame: the
-//! frame buffer, the shadow map or its stand-in, material textures, the
+//! frame buffer, a shadow atlas or its stand-in, material textures, the
 //! samplers and the WBOIT attachments. Each group is created on the replaying
 //! thread the first time its resources meet and reused while they stay the
 //! same, so a warm frame of an unchanged scene creates none. A group is keyed
@@ -14,7 +14,7 @@ use rustc_hash::FxHashMap;
 
 use super::pipelines::Scene3dPipelines;
 
-/// Frames a scene or material group may stay unused before it is dropped.
+/// Frames a scene, material or card group may stay unused before it is dropped.
 const MAX_IDLE_FRAMES: u64 = 60;
 /// Groups of a kind kept past a frame that used more: beyond it, a frame's
 /// end drops every group that frame did not bind.
@@ -30,11 +30,18 @@ pub(super) struct MaterialBinding {
     pub(super) normal: wgpu::TextureView,
 }
 
+/// The picture a card shows; the cards that show one share its group.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) struct CardBinding {
+    pub(super) texture: wgpu::TextureView,
+    pub(super) range: crate::resources::image_range::ImageRangeBinding,
+}
+
 /// What the scene group names that may change between scenes and frames.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct SceneBinding {
     pub(super) buffer: wgpu::Buffer,
-    /// The shadow map or its stand-in.
+    /// The shadow atlas or its stand-in.
     pub(super) shadow: wgpu::TextureView,
     /// The environment map or its stand-in.
     pub(super) environment: wgpu::TextureView,
@@ -46,7 +53,7 @@ const MATERIAL_ANISOTROPY: u16 = 8;
 
 /// The samplers of the scenes' groups, which live as long as the painter.
 pub(super) struct SceneSamplers {
-    /// Compares against the shadow map.
+    /// Compares against a shadow atlas.
     shadow: wgpu::Sampler,
     /// Trilinear, repeating and anisotropic: a material's textures, on faces that turn from the
     /// camera.
@@ -110,6 +117,7 @@ pub(super) struct BindGroupCache {
     /// environment that scenes draw with.
     scene: FxHashMap<SceneBinding, CachedGroup>,
     materials: FxHashMap<MaterialBinding, CachedGroup>,
+    cards: FxHashMap<CardBinding, CachedGroup>,
     /// The WBOIT resolve group over the accumulation and weight views.
     wboit_resolve: Option<(wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>,
     /// Bind groups created, for the tests that hold a warm frame at none.
@@ -132,7 +140,7 @@ impl BindGroupCache {
         std::mem::take(&mut self.pending_creations)
     }
 
-    /// The shadow pass's group: the first `SHADOW_UNIFORMS_SIZE` bytes of a
+    /// The shadow pass's group: a view's `SHADOW_VIEW_SIZE` bytes in a
     /// region of `buffer`, at a dynamic offset.
     pub(super) fn shadow(
         &mut self,
@@ -152,7 +160,7 @@ impl BindGroupCache {
                 layout: &layouts.pipelines.shadow.group,
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: region_binding(buffer, super::uniforms::SHADOW_UNIFORMS_SIZE),
+                    resource: region_binding(buffer, super::uniforms::SHADOW_VIEW_SIZE),
                 }],
             },
         );
@@ -285,6 +293,50 @@ impl BindGroupCache {
         group
     }
 
+    /// The group of `card`'s picture and `sampler`, the painter's one, which is no part of the key.
+    /// Marked used in `frame`.
+    pub(super) fn card(
+        &mut self,
+        device: &wgpu::Device,
+        layouts: &GroupLayouts<'_>,
+        card: &CardBinding,
+        sampler: &wgpu::Sampler,
+        frame: u64,
+    ) -> wgpu::BindGroup {
+        if let Some(cached) = self.cards.get_mut(card) {
+            cached.last_used_frame = frame;
+            return cached.group.clone();
+        }
+        let [range_map, range_params] = card.range.entries();
+        let group = self.create(
+            device,
+            &wgpu::BindGroupDescriptor {
+                label: Some("FLUI Scene3d Card BG"),
+                layout: &layouts.pipelines.cards.group,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Sampler(sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&card.texture),
+                    },
+                    range_map,
+                    range_params,
+                ],
+            },
+        );
+        self.cards.insert(
+            card.clone(),
+            CachedGroup {
+                group: group.clone(),
+                last_used_frame: frame,
+            },
+        );
+        group
+    }
+
     /// The WBOIT resolve group over the accumulation and weight views.
     pub(super) fn wboit_resolve(
         &mut self,
@@ -319,16 +371,17 @@ impl BindGroupCache {
         group
     }
 
-    /// Drops the scene and material groups idle past `MAX_IDLE_FRAMES` at the end of
+    /// Drops the scene, material and card groups idle past `MAX_IDLE_FRAMES` at the end of
     /// `frame`, and every group `frame` did not bind while more than
-    /// `MAX_CACHED_GROUPS` remain. A material group holds its textures
+    /// `MAX_CACHED_GROUPS` remain. A material or card group holds its textures
     /// alive, so the bound is on memory as much as on entries.
     pub(super) fn end_frame(&mut self, frame: u64) {
         end_frame_of(&mut self.scene, frame);
         end_frame_of(&mut self.materials, frame);
+        end_frame_of(&mut self.cards, frame);
     }
 
-    /// Drops the scene groups, so an evicted shadow map or environment map is freed.
+    /// Drops the scene groups, so an evicted shadow atlas or environment map is freed.
     pub(super) fn forget_scene_groups(&mut self) {
         self.scene.clear();
     }

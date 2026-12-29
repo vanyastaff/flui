@@ -3,8 +3,7 @@
 - Preserve the selected wheel consumer's exact admission after reentrant raw
   observers. Deliver completion after native termination, cancellation or
   owner-clock inactivity, preserving accepted delivery outside the owner lane.
-- Honor rich-text accessibility labels and reading-order keys, including local
-  replacements; refuse non-finite reading orders before publication.
+- Honor rich-text accessibility labels, including local replacements.
 - Publish lazy collection totals on actual List/Grid containers and preserve
   honest unknown totals for nested and explicitly numbered sets.
 

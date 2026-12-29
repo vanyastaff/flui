@@ -26,8 +26,7 @@ use flui_rendering::{
 };
 use flui_semantics::{
     CellPosition, SemanticsAction, SemanticsConfiguration, SemanticsNode, SemanticsOwner,
-    SemanticsRegion, SemanticsRegionKey, SemanticsRole, SemanticsSortKey, SetSize, TableShape,
-    TreeUpdate,
+    SemanticsRegion, SemanticsRegionKey, SemanticsRole, SetSize, TableShape, TreeUpdate,
 };
 
 use crate::semantics_assembly::{SemanticsContainer, SemanticsLeaf, constraints, labelled};
@@ -597,15 +596,6 @@ fn a_page_a_barrier_covered_is_described_again_when_it_is_back() {
 #[test]
 fn a_child_its_parent_has_to_see_into_is_described_with_it() {
     let label = |text| box_node(SemanticsLeaf::new(10.0).with_label(text)).label(text);
-    let keyed = |name: &'static str, order| {
-        let mut config = labelled(name);
-        config.set_sort_key(SemanticsSortKey::new(order));
-        box_node(SemanticsLeaf {
-            configuration: Some(config),
-            ..SemanticsLeaf::new(10.0).with_boundary()
-        })
-        .label(name)
-    };
     let region = |name| {
         box_node(SemanticsContainer {
             regions: vec![SemanticsRegion::new(
@@ -620,8 +610,6 @@ fn a_child_its_parent_has_to_see_into_is_described_with_it() {
     let cases = [
         // What forms no node is absorbed by the parent.
         ("a merged label", [label("one"), label("two")]),
-        // The parent orders its children by their keys.
-        ("a sort key", [keyed("late", 2.0), keyed("early", 1.0)]),
         // A region's identity is reserved after the walk.
         ("a region", [region("left"), region("right")]),
     ];
@@ -639,9 +627,6 @@ fn a_child_its_parent_has_to_see_into_is_described_with_it() {
         mark(&mut run, "holder");
         run.pump();
         assert_eq!(walked(&run), (4, 0), "{name}: the holder and both children");
-        if name == "a sort key" {
-            assert_eq!(before, ["early", "late", "beside"]);
-        }
         assert_eq!(labels(&run), before, "{name}");
     }
 }
@@ -1145,12 +1130,9 @@ fn a_mark_under_an_excluded_subtree_is_not_walked_to() {
     ]);
     assert_eq!(labels(&run), ["beside"]);
 
-    // Described, it would refuse the whole tree.
     let hidden = run.id("hidden");
     edit_render_object::<SemanticsLeaf, _>(run.owner_mut(), hidden, |leaf| {
-        let mut config = labelled("hidden");
-        config.set_sort_key(SemanticsSortKey::new(f64::NAN));
-        leaf.configuration = Some(config);
+        leaf.configuration = Some(labelled("changed"));
     });
     run.owner_mut().mark_needs_semantics(hidden);
     run.pump();

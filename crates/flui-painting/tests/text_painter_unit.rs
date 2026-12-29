@@ -862,7 +862,7 @@ pub(crate) mod parley_measurement {
 #[test]
 fn a_painter_holds_its_shaping_behind_a_pointer() {
     let size = std::mem::size_of::<TextPainter>();
-    assert!(size <= 384, "a TextPainter takes {size} bytes");
+    assert!(size <= 344, "a TextPainter takes {size} bytes");
 }
 
 /// A recolour keeps the layout, and a plain paragraph of one colour asks the heap for

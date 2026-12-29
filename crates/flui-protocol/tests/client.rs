@@ -67,7 +67,8 @@ fn a_test_s_end_asks_every_check_by_default() {
             AuditRule::ContentOverflow,
             AuditRule::TextCut,
             AuditRule::Unreachable,
-            AuditRule::NoKeyboard
+            AuditRule::NoKeyboard,
+            AuditRule::FocusOrder,
         ]
     );
     assert_eq!(checks.expected, []);

@@ -99,11 +99,8 @@ impl ExtentAnswers for RowAnswers<'_> {
         self.0.extent(index, dimensions)
     }
 
-    fn refusal(&self) -> (&'static str, &'static str) {
-        (
-            "RenderTreeSliver",
-            "its row delegate answered an extent that is not finite or is negative",
-        )
+    fn owner(&self) -> &'static str {
+        "RenderTreeSliver"
     }
 }
 
