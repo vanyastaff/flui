@@ -16,8 +16,8 @@ use flui_testing::scenario::{HeldPointer, Tester};
 use flui_view::{BoxedView, IntoView, ViewExt};
 use flui_widgets::{
     Actions, CallbackAction, ColoredBox, Column, Directionality, GestureCommand, Intent,
-    MenuPresenter, ScrollController, ScrollView, SingleChildScrollView, SizedBox, SwipeAction,
-    SwipeActions, SwipeActionsError, SwipeAlternative, SwipeEdge, Text,
+    MenuPresenter, ScrollController, ScrollView, Semantics, SingleChildScrollView, SizedBox,
+    SwipeAction, SwipeActions, SwipeActionsError, SwipeAlternative, SwipeEdge, Text,
 };
 
 use crate::nested_scroll::{DEVICES, Device, at, framed, line, seq, show};
@@ -507,9 +507,11 @@ pub(crate) fn swipe_actions_refuse_rows_without_distinct_actions() {
 #[test]
 fn a_revealed_action_is_read_on_its_side_of_the_content() {
     let device = DEVICES[0];
+    // An element of its own: a text alone would name the row, which is read before both.
+    let content = Semantics::new().container(true).child(Text::new("Message"));
     for (to, order) in [(120.0, ["Message", "Delete"]), (350.0, ["Pin", "Message"])] {
         let row = SwipeActions::try_new(
-            SizedBox::new(300.0, 60.0).child(Text::new("Message")),
+            SizedBox::new(300.0, 60.0).child(content.clone()),
             [SwipeAction::new(
                 GestureCommand::new("Pin Alice", Pin),
                 Text::new("Pin"),
