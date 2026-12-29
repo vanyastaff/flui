@@ -207,11 +207,10 @@ fn a_fault_that_repeats_never_loses_a_lent_device() {
     assert_eq!(drawing.frame(), [FrameStatus::Presented]);
 
     let on = Arc::new(AtomicBool::new(true));
-    raise(
-        application.device.clone(),
-        application.queue.clone(),
-        Arc::clone(&on),
-    );
+    let (device, queue) = (application.device.clone(), application.queue.clone());
+    let raising = Arc::clone(&on);
+    let _submitted = application.queue.submit(std::iter::empty());
+    (application.queue).on_submitted_work_done(move || raise(device, queue, raising));
     assert_eq!(drawing.frame(), [FrameStatus::Retry]);
     for _ in 0..4 {
         assert_eq!(drawing.frame(), [FrameStatus::Failed]);
