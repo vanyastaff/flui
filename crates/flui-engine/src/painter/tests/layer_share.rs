@@ -85,6 +85,7 @@ fn layers_in_one_target_look_as_in_their_own() {
                                     &blur,
                                     BlendMode::SrcOver,
                                     Some(&group),
+                                    None,
                                 )
                                 .expect("the backdrop records");
                         }
@@ -412,7 +413,7 @@ fn a_layer_on_glass_waits_for_the_segment_of_the_glass() {
     let glass = |painter: &mut FramePainter, area: Rect<f64>, group: &BackdropGroupKey| {
         let blur = ImageFilter::blur(FilterLength::new(4.0));
         painter
-            .record_backdrop_filter(area, &blur, BlendMode::SrcOver, Some(group))
+            .record_backdrop_filter(area, &blur, BlendMode::SrcOver, Some(group), None)
             .expect("the backdrop records");
     };
     let page = |second: Rect<f64>| {
@@ -518,7 +519,7 @@ fn a_layer_is_under_the_pane_after_it_that_captures() {
         let glass = |painter: &mut FramePainter, area: Rect<f64>| {
             let blur = ImageFilter::blur(FilterLength::new(4.0));
             painter
-                .record_backdrop_filter(area, &blur, BlendMode::SrcOver, Some(&group))
+                .record_backdrop_filter(area, &blur, BlendMode::SrcOver, Some(&group), None)
                 .expect("the backdrop records");
         };
         label(painter, card(0).union(&card(5)));

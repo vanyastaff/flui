@@ -93,6 +93,7 @@ fn panes_in_the_pass_of_a_segment_look_as_in_their_own() {
                                     &ImageFilter::blur(FilterLength::new(sigma)),
                                     mode,
                                     groups.get(random.below(3) as usize),
+                                    None,
                                 )
                                 .expect("the backdrop records");
                             if random.below(4) != 0 {
@@ -150,7 +151,7 @@ fn items_of(draw: impl FnOnce(&mut FramePainter)) -> Vec<String> {
 fn pane(painter: &mut FramePainter, area: Rect<f64>, group: &BackdropGroupKey) {
     let blur = ImageFilter::blur(FilterLength::new(4.0));
     painter
-        .record_backdrop_filter(area, &blur, BlendMode::SrcOver, Some(group))
+        .record_backdrop_filter(area, &blur, BlendMode::SrcOver, Some(group), None)
         .expect("the backdrop records");
 }
 
@@ -478,7 +479,7 @@ fn an_empty_segment_takes_no_pass() {
                 let area = Rect::from_xywh(4.0 + f64::from(at) * 20.0, 4.0, 12.0, 12.0);
                 let blur = ImageFilter::blur(FilterLength::new(1.0));
                 painter
-                    .record_backdrop_filter(area, &blur, BlendMode::Multiply, Some(&group))
+                    .record_backdrop_filter(area, &blur, BlendMode::Multiply, Some(&group), None)
                     .expect("the backdrop records");
             }
         });

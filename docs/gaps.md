@@ -1291,6 +1291,21 @@ A gradient over a grid of points is evaluated by the vertex stage
 - `mesh_gradient_readback.rs` has run on lavapipe only: Direct3D 12, Metal, a mobile Vulkan driver and
   WebGL2 in a browser are owed, and the GPU time of a window-sized one.
 
+### A pane of glass: what is left
+
+> **Environments:** all · **Who it hurts:** An application with controls of glass that move or meet · **Parity:** [Displays and metrics](platform-parity.md#displays-and-metrics)
+
+A `BackdropFilter` with a `GlassLens` bends what lies behind its rim
+([ADR-0576](adr/ADR-0576-a-pane-of-glass-bends-what-is-behind-its-rim-where-its-quad-reads-the-backdrop.md)). Left:
+
+- the numbers of a lens move by a frame of the tree at each refresh, not as a motion track, and
+  `AnimatedBackdropBlur` takes no lens;
+- two panes that near each other do not flow into one shape;
+- on a translucent surface, an opacity group or a transparent window, the page is seen twice: under the
+  pane and bent in it;
+- `lens_readback.rs` has run on lavapipe only: Direct3D 12, Metal, a mobile Vulkan driver and WebGL2 in a
+  browser are owed, and the GPU time of a page of such panes.
+
 ### A path as tiles: what is left
 
 > **Environments:** all · **Who it hurts:** An application that draws many paths: icons, charts, illustrations · **Parity:** [Displays and metrics](platform-parity.md#displays-and-metrics)
