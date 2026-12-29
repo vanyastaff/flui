@@ -1323,8 +1323,8 @@ impl FramePainter {
     }
 
     /// Takes the open segment unsealed and opens its successor from the pool,
-    /// on the same budget: a layer or an isolation keeps the taken segment to
-    /// restore, or as the content it composites.
+    /// on the same budget: a layer or an isolation keeps the taken segment and
+    /// goes back to it when it closes.
     pub(super) fn take_current_segment(&mut self) -> Box<DrawSegment> {
         let successor = self
             .segment_pool

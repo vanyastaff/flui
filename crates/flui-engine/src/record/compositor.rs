@@ -88,8 +88,8 @@ pub(crate) struct LayerComposite {
 /// What becomes of the content of a closed layer ([`LayerCompositor::pop_layer`]).
 pub(crate) enum ClosedLayer {
     /// It is composited as one premultiplied picture: the composite is not the identity, or
-    /// has a filter or a clip. It has content, or a mode that replaces the destination under
-    /// an empty, transparent picture.
+    /// has a filter or a clip. It has content, or a mode or a filter that changes the destination
+    /// under an empty, transparent picture.
     Composited(LayerComposite),
     /// It is drawn through the passes of an image filter, whose result is composited, as a
     /// `DrawItem::Filter`.
@@ -100,7 +100,8 @@ pub(crate) enum ClosedLayer {
     },
     /// It composites nothing of its own and goes on in the parent's draw order.
     Spliced,
-    /// It has no content, and its mode keeps the destination under a transparent source.
+    /// It has no content, its mode keeps the destination under a transparent source, and its
+    /// filters keep transparent black.
     Dropped,
 }
 
@@ -257,9 +258,9 @@ impl LayerCompositor {
 
     /// Return the `bounds` field of the top-of-stack `SavedLayer` without popping.
     ///
-    /// Used by the painter to resolve `composite_bounds` (applying the viewport
+    /// Used by the painter to resolve the region of the layer (applying the viewport
     /// fallback) before calling `pop_layer`, since the painter owns `size`.
-    /// Returns `None` when the stack is empty (underflow is handled by `pop_layer`).
+    /// `None` where the layer has no bounds of its own, or none is open.
     pub(crate) fn peek_layer_bounds(&self) -> Option<[f32; 4]> {
         self.layer_stack.last().and_then(|saved| saved.bounds)
     }

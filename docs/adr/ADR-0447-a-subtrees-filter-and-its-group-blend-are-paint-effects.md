@@ -382,7 +382,7 @@ destination under a transparent source reaches every pixel the clips allow. The 
 isolation: a group at alpha 1 and source-over that is still drawn into a target of its own.
 
 **Isolation has one owner, the layer.** The engine's `SavedLayer::force_isolation`
-(`crates/flui-engine/src/record/command_ir.rs`) and
+(`crates/flui-engine/src/record/compositor.rs`) and
 `LayerCompositor::force_current_layer_isolation` (`layers/compositor.rs`), which sets it, are
 deleted, and the shader mask's group is saved with an
 isolated composite. `composites` takes the `GroupComposite` in place of an alpha and a mode, so

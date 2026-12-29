@@ -69,7 +69,7 @@ impl FramePainter {
     /// Close the current compositing layer and composite or splice its recorded
     /// content onto the parent.
     pub(crate) fn restore_layer(&mut self) {
-        if !self.closes_a_layer() {
+        if !self.count_restore() {
             return;
         }
         // The region of the layer still open: what it may show is asked of the layers around it
@@ -101,9 +101,10 @@ impl FramePainter {
         self.current_segment.budget.adopt_error_from(&budget);
     }
 
-    /// Whether a restore closes a layer the painter opened, and not one it suppressed or one
+    /// Counts a restore, and answers whether it closes a layer the painter opened, and not one it
+    /// suppressed, whose count it takes back, or one
     /// that is open around what records now.
-    fn closes_a_layer(&mut self) -> bool {
+    fn count_restore(&mut self) -> bool {
         let floor = self.compositor.floor();
         if self.suppressed_layer_depth > floor.suppressed {
             self.suppressed_layer_depth -= 1;
