@@ -77,3 +77,38 @@ fn a_presentation_is_refused_with_its_window_and_the_reason_when_its_table_has_n
         "a seal that came back builds the presentation"
     );
 }
+
+/// A sibling prepared through the owner host, whose runtime's table has no seal left, is refused
+/// as `PublicationError::RenderOwners` with its window back: no other publication error stands in
+/// for the refusal (ADR-0565 §3).
+#[test]
+fn a_prepared_sibling_is_refused_as_render_owners_with_its_window_when_its_table_has_no_seal() {
+    static TABLE: SealPool<Render> = SealPool::new();
+    let mut held = hold_every_free_seal(&TABLE);
+    drop(held.pop());
+    let fonts = flui_painting::FontCollection::new();
+    let ui_runtime = UiRuntime::try_new(test_window(), 1.0, host_on(&TABLE, &fonts))
+        .expect("the primary owner takes the one free seal");
+    let owner = crate::owner::OwnerHost::new();
+    let address = owner
+        .publication(owner.prepare_runtime(ui_runtime))
+        .expect("the runtime is published")
+        .commit();
+    let window: Rc<dyn flui_platform::PlatformWindow> =
+        Rc::new(flui_platform::testing::MockWindow::new().focused(false));
+    let refused = owner
+        .prepare_presentation(
+            address,
+            crate::presentation::PresentationWindow::new(Rc::clone(&window), None),
+        )
+        .expect_err("no seal is left for the sibling's owner");
+    assert_eq!(
+        refused.error,
+        crate::owner::PublicationError::RenderOwners(SealRefused::AllLeased)
+    );
+    assert!(
+        Rc::ptr_eq(refused.window.window(), &window),
+        "the refusal hands the untouched window back"
+    );
+    drop(held);
+}

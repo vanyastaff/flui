@@ -436,7 +436,7 @@ impl PipelineOwner {
     ///    collected or borrowed up front, so the cost of preparing a walk is
     ///    constant.
     /// 2. **Wrap**: the lease goes into a private `SubtreeArena`. The lease
-    ///    resolves an id with the tree's generation check and lends a node
+    ///    resolves an id by the seal and count it carries and lends a node
     ///    only through an entry (`EnteredNode`, `storage/node_slab.rs`) that
     ///    holds the node's in-flight bit while it lives. The in-flight bit
     ///    and the parent link live in the slot headers, outside the node.

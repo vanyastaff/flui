@@ -5,9 +5,11 @@
   ([ADR-0565](/docs/adr/ADR-0565-a-render-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md)).
   It has no `as_u64`, `from_u64`, `generation` or `new_gen`: outside its owner it is named by
   `name()`, a `SlotName`, and a test builds `RenderId::fixture(slot, count)`. A generational
-  marker names its key form through `GenDomain`.
-- **`flui-rendering`**: `PipelineOwner::try_new`, `try_new_with_capacity`, `RenderTree::try_new`
-  and `try_with_capacity` answer `SealRefused` when no seal is free; `new` and
+  marker names its key form through `GenDomain`. An inspector's `Link::Render` holds a
+  `SlotName`, and a link whose slot or suffix has a leading zero is refused, so a node has one
+  text.
+- **`flui-rendering`**: `PipelineOwner::try_new`, `try_new_with_capacity` and `RenderTree::try_new`
+  answer `SealRefused` when no seal is free; `new` and
   `new_with_capacity` exist with the `testing` feature, and `RenderTree` has no `Default`.
   `set_root_id` answers whether the root slot holds the id, and refuses one the tree does not
   hold. `render_id_named` resolves a name back to the owner's id.

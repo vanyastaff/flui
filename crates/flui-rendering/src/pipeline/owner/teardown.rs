@@ -53,14 +53,17 @@ impl PipelineOwner {
         if self.teardown.open {
             return false;
         }
-        self.teardown.open = true;
         // An id the tree does not hold (another owner's, a removed node's) is no member, and
-        // evicts no member of its slot.
+        // evicts no member of its slot. The teardown opens once every member is in: a resolve
+        // that panics (a fixture id in a testing build) leaves it closed, and the next one starts
+        // from no members.
+        self.teardown.members.clear();
         for &id in members {
             if let Some(held) = self.render_tree.held(id) {
                 self.teardown.members.insert(held);
             }
         }
+        self.teardown.open = true;
         true
     }
 

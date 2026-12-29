@@ -565,3 +565,95 @@ fn the_testing_constructor_names_the_owner_bound_when_no_seal_is_free() {
     );
     drop(held);
 }
+
+/// Where the receiver's own id at the colliding slot and count answers, the foreign one does
+/// not: each row first shows what the own id gets, so a resolve by slot or by count alone fails
+/// the row instead of passing it.
+#[test]
+fn a_foreign_id_misses_where_the_own_id_of_its_slot_and_count_answers() {
+    static TABLE: SealPool<Render> = SealPool::new();
+    let (other, other_root, other_leaves) = mounted(&TABLE);
+    let (receiver, root, [a, b, _]) = mounted(&TABLE);
+    let foreign = other_leaves[0];
+    assert_eq!(foreign.name(), a.name(), "the foreign id collides with `a`");
+    let cell = PipelineCell::new(receiver);
+
+    cell.with_mut(|owner| {
+        // The creation site reads back through the tree context.
+        let before = owner.tree_context(a);
+        owner.set_creation_site(foreign, flui_foundation::CreationSite::here());
+        assert_eq!(owner.tree_context(a), before, "set_creation_site (foreign)");
+        let site = flui_foundation::CreationSite::here();
+        owner.set_creation_site(a, site);
+        if site != flui_foundation::CreationSite::unknown() {
+            assert_ne!(owner.tree_context(a), before, "set_creation_site (own)");
+        }
+
+        // The row painted `a` before `b`.
+        assert!(owner.painted_before(a, b), "painted_before (own)");
+        assert!(!owner.painted_before(foreign, b), "painted_before (first)");
+        assert!(
+            !owner.painted_before(b, a),
+            "painted_before (own, reversed)"
+        );
+        assert!(!owner.painted_before(a, foreign), "painted_before (second)");
+
+        // The root slot takes the receiver's root, and takes none, but not a foreign root.
+        assert!(owner.set_root_id(Some(root)), "set_root_id (own)");
+        assert!(owner.set_root_id(None), "set_root_id (none)");
+        assert_eq!(owner.root_id(), None);
+        assert!(
+            !owner.set_root_id(Some(other_root)),
+            "set_root_id (foreign)"
+        );
+        assert_eq!(owner.root_id(), None, "the foreign root is not taken");
+        assert!(owner.set_root_id(Some(root)), "set_root_id (own, again)");
+    });
+
+    // A foreign id in a teardown evicts no member of its slot: with the foreign root beside the
+    // receiver's, the receiver's root still takes `d` with it.
+    let d = cell
+        .insert_child_render_object(root, Box::new(RenderColoredBox::red(10.0, 10.0)))
+        .expect("the row takes a leaf")
+        .id;
+    cell.with_teardown(&[root, d, other_root], || {
+        assert_eq!(
+            cell.remove_render_object(d),
+            0,
+            "the teardown takes `d` with its parent"
+        );
+        cell.with(|owner| assert!(owner.render_tree().contains(d)));
+    });
+    cell.with(|owner| {
+        assert!(
+            !owner.render_tree().contains(d) && !owner.render_tree().contains(root),
+            "the teardown's end took its members"
+        );
+    });
+    drop(other);
+}
+
+/// A batch for a foreign parent opens none, and a batch for the receiver's own parent nested in
+/// it opens: a removal inside the inner batch leaves the row's list to the batch's end.
+#[test]
+fn a_batch_of_the_own_parent_opens_inside_a_batch_of_a_foreign_one() {
+    static TABLE: SealPool<Render> = SealPool::new();
+    let (other, other_root, _) = mounted(&TABLE);
+    let (receiver, root, [a, b, c]) = mounted(&TABLE);
+    let cell = PipelineCell::new(receiver);
+    cell.with_batched_removals(other_root, || {
+        cell.with_batched_removals(root, || {
+            assert_eq!(cell.remove_render_object(c), 1);
+            cell.with(|owner| {
+                assert!(
+                    owner.render_tree().children(root).contains(&c),
+                    "the batch for the row leaves its list to the batch's end"
+                );
+            });
+        });
+    });
+    cell.with(|owner| {
+        assert_eq!(owner.render_tree().children(root), &[a, b]);
+    });
+    drop(other);
+}

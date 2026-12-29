@@ -625,16 +625,17 @@ ids! {
         pub type SemanticsId Semantics;
     }
     generational: {
-        /// Render ID - **generational** key into the `RenderObject` tree.
+        /// Render ID - a **sealed** key into the `RenderObject` tree of one owner.
         ///
         /// `RenderObject`s handle layout and painting. They form a separate tree
         /// optimized for performance-critical operations.
         ///
-        /// Generational ([`GenId`]): the render slab
+        /// Sealed ([`GenId`] of [`SealedKey`], ADR-0565): the render slab
         /// reuses slots, and any id-keyed retained cache or async repaint wake
         /// would otherwise alias a freed-and-reused slot (ABA — stale pixels
-        /// under a different node). `RenderTree` accessors perform the
-        /// generation check; there is no bare-index `get()`.
+        /// under a different node). `RenderTree` accessors compare the
+        /// seal and count the id carries with the slot's, so a stale id and an id of
+        /// another owner both miss; there is no bare-index `get()`.
         pub type RenderId Render: SealedKey;
 
         /// Runtime ID - **generational** key identifying one `UiRuntime`
@@ -688,6 +689,7 @@ mod form {
     pub trait Closed: 'static {
         /// The word of the 0-based `slot`'s first key that no arena minted:
         /// `GenId::new`'s.
+        #[track_caller]
         fn first_word(slot: u32) -> NonZeroU64;
         fn fmt_debug(word: u64, marker: &str, f: &mut fmt::Formatter<'_>) -> fmt::Result;
         fn fmt_display(word: u64, marker: &str, f: &mut fmt::Formatter<'_>) -> fmt::Result;
@@ -723,6 +725,7 @@ impl KeyForm for SealedKey {
 }
 
 impl form::Closed for PlainKey {
+    #[track_caller]
     fn first_word(slot: u32) -> core::num::NonZeroU64 {
         pack_generational(slot, Generation::FIRST)
     }
@@ -746,6 +749,7 @@ impl form::Closed for PlainKey {
 }
 
 impl form::Closed for SealedKey {
+    #[track_caller]
     fn first_word(slot: u32) -> core::num::NonZeroU64 {
         pack_sealed(0, Count::FIRST, slot)
     }

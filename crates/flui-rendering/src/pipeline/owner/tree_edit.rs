@@ -158,7 +158,7 @@ impl PipelineOwner {
     /// 3. evict every id from ALL dirty queues (live + mid-phase) so
     ///    no phase walks a freed slot's stale entry;
     /// 4. take the subtree out of the tree, children first (each slot
-    ///    advances its generation or retires, so outstanding ids go stale);
+    ///    advances its count or retires, so outstanding ids go stale);
     /// 5. clear `root_id` when the root itself was removed, and invalidate
     ///    the former parent;
     /// 6. drop the removed nodes, last: a render object's destructor runs

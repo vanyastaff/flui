@@ -346,8 +346,10 @@ macro_rules! app_plugin {
                                     );
                                 }
                                 // No seal for the plugin's render owner: the frame is
-                                // skipped, and the next build mounts again (ADR-0565 §3).
+                                // skipped, and the next build mounts again (ADR-0565 §3). The
+                                // slot is let go first: a subscriber of the event is user code.
                                 ::std::result::Result::Err(refusal) => {
+                                    ::std::mem::drop(slot);
                                     $crate::__private_tracing::error!(
                                         %refusal,
                                         "app_plugin! mounted no pipeline; this frame is \

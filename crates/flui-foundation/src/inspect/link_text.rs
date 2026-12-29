@@ -23,25 +23,21 @@ impl ParseLinkError {
     }
 }
 
-/// A slot and the generation after the dot, when there is one: `12.4`, `12`.
+/// A slot and the generation after the dot, when there is one: `12.4`, `12`. Each is a
+/// [`number`], so a node has one text.
 fn slot_and_generation(text: &str) -> Option<(u64, Option<NonZeroU64>)> {
     let (slot, generation) = match text.split_once('.') {
         Some((slot, generation)) => (slot, Some(generation)),
         None => (text, None),
     };
-    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
-    if !digits(slot) || generation.is_some_and(|generation| !digits(generation)) {
-        return None;
-    }
+    let slot = number(slot)?;
     let generation = match generation {
         // A first generation prints no suffix, so a written one is another spelling of the same
         // node: refused, so every node has one text.
-        Some(generation) => {
-            Some(NonZeroU64::new(generation.parse::<u64>().ok()?).filter(|g| g.get() > 1)?)
-        }
+        Some(generation) => Some(NonZeroU64::new(number(generation)?).filter(|g| g.get() > 1)?),
         None => None,
     };
-    Some((slot.parse::<u64>().ok()?, generation))
+    Some((slot, generation))
 }
 
 impl FromStr for Link {

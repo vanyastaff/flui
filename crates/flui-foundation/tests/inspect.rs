@@ -1595,9 +1595,52 @@ fn a_link_prints_and_parses_as_one_text() {
         "l1:0:1:1",
         "s0",
         "v99999999999",
+        "v03",
+        "r012",
+        "r12.02",
+        "r12.1",
         " v3",
     ] {
         assert!(text.parse::<Link>().is_err(), "`{text}` is not a link");
+    }
+}
+
+/// A render link names a slot and a count, and the text a link prints parses back to that link,
+/// at the widest slot and count a sealed key holds too.
+#[test]
+fn a_parsed_render_link_equals_the_link_that_printed_it() {
+    let last_slot = (1 << 26) - 1;
+    let last_count = (1 << 25) - 1;
+    for (slot, count, text) in [
+        (0, 1, "r0".to_owned()),
+        (12, 4, "r12.4".to_owned()),
+        (last_slot, 1, format!("r{last_slot}")),
+        (1, last_count, format!("r1.{last_count}")),
+        (last_slot, last_count, format!("r{last_slot}.{last_count}")),
+    ] {
+        let link = Link::Render(render_name(slot, count));
+        assert_eq!(link.to_string(), text);
+        assert_eq!(text.parse::<Link>(), Ok(link), "{text}");
+    }
+}
+
+/// A render link past the slot or the count a sealed key holds names no render object, and is
+/// refused rather than clamped (ADR-0565 §4).
+#[test]
+fn a_link_refuses_a_count_no_name_carries() {
+    let past_slot = 1u64 << 26;
+    let past_count = 1u64 << 25;
+    for text in [
+        format!("r{past_slot}"),
+        format!("r{past_slot}.2"),
+        format!("r1.{past_count}"),
+        format!("r0.{}", u64::from(u32::MAX) + 1),
+        format!("r{}", u64::from(u32::MAX) + 1),
+    ] {
+        assert!(
+            text.parse::<Link>().is_err(),
+            "`{text}` names no render object"
+        );
     }
 }
 
