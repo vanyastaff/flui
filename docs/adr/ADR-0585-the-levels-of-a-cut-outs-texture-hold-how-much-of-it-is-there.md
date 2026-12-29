@@ -42,7 +42,8 @@ Chosen: option 4.
 ### §1 A level is averaged from what is there
 
 The texture of a cut-out is one for each image and cutoff (`TextureKey::cutout`). Its first level is the
-image's. The next is drawn by `fs_covered`: a texel whose alpha is below the cutoff counts as nothing, any
+image's. The next is drawn by `fs_covered`, or by `fs_straight_covered` from colours that are not
+multiplied by their alpha: a texel whose alpha is below the cutoff counts as nothing, any
 other as whole, so the alpha of the level is the share of its area that is there, and its colour is the
 mean of the colours that are there, multiplied by that share. The levels after it are means of the one
 before (`mipmap_downsample.wgsl`). They are premultiplied in an image of half floats too, whose first
@@ -98,6 +99,7 @@ the cutoff, and past it with the same thresholds.
 - Bad, because a `KTX2` image brings levels of its own, a live 2D surface has those of a surface, and an
   image past the side of a texture is reduced on its way there: all three are compared with the cutoff at
   every level, as before. `docs/gaps.md` says so.
+- Bad, because a surface at the very depth of a cut-out shows only in the pixels it covers no sample of.
 - Neutral, because the two pipelines that draw the levels are built ahead with those of other images
   (ADR-0513), in an application without a cut-out too. They compile no shader of their own.
 
@@ -105,7 +107,8 @@ the cutoff, and past it with the same thresholds.
 
 - `scene3d_cutout_readback`: `a_cut_out_keeps_its_area_as_it_goes_away` (a tenth, three tenths and seven
   tenths, by a low and a high cutoff, at 1 to 16 texels a pixel, at one and four samples),
-  `a_cut_out_that_turns_away_keeps_its_area`, `a_far_cut_out_has_the_colour_of_what_is_there` (eight bits
+  `a_cut_out_that_turns_away_keeps_its_area`, `a_far_cut_out_shows_a_surface_at_the_same_depth`,
+  `a_far_cut_out_has_the_colour_of_what_is_there` (eight bits
   and half floats), `each_material_cuts_an_image_by_its_own_cutoff`.
 - `mipmap_readback::a_generated_level_is_the_area_mean_of_the_one_before`, whose cut-outs have odd sides
   and sides in whole cells.

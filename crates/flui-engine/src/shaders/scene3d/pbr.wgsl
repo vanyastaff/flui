@@ -519,21 +519,25 @@ fn cutoutShare(in: VertexOut, texel: CutoutTexel) -> f32 {
     let cutoff = mix(in.factors.z, 0.5 * whole, texel.past);
     let ramp = mix(min(change, 2.0 * min(cutoff, whole - cutoff)), whole, texel.past);
     let there = select(0.0, 1.0, alpha >= cutoff);
-    return select(there, clamp((alpha - cutoff) / ramp + 0.5, 0.0, 1.0), ramp > 1e-4);
+    return select(there, clamp((alpha - cutoff) / ramp + 0.5, 0.0, 1.0), ramp > 1e-4 * whole);
 }
 
-// The samples of a pixel a cut-out covers, as the alpha the device turns into them. Devices round it
-// or spread it by place, each in its own way. Past the first level it is a whole number of the four
-// samples, which all of them read alike, the rest of the share given to that part of the pixels.
+// The part of a pixel's samples a cut-out covers. Devices turn an alpha into samples each in its own
+// way, by rounding it or by the place. Past the first level it is a whole number of the four samples,
+// which all of them read alike, the rest of the share given to that part of the pixels.
+fn cutoutCoverage(in: VertexOut, texel: CutoutTexel) -> f32 {
+    let share = cutoutShare(in, texel);
+    let samples = floor(share * 4.0 + orderedShare(in.clip_pos.xy)) * 0.25;
+    return mix(share, samples, texel.past);
+}
+
 @fragment
 fn fs_cutout_coverage(in: VertexOut) -> @location(0) vec4<f32> {
-    let texel = cutoutTexel(in);
-    let share = cutoutShare(in, texel);
-    if (share <= 0.0) {
+    let coverage = cutoutCoverage(in, cutoutTexel(in));
+    if (coverage <= 0.0) {
         discard;
     }
-    let samples = floor(share * 4.0 + orderedShare(in.clip_pos.xy)) * 0.25;
-    return vec4<f32>(0.0, 0.0, 0.0, mix(share, samples, texel.past));
+    return vec4<f32>(0.0, 0.0, 0.0, coverage);
 }
 
 // The light of a cut-out, where its depth stands. Another surface may lie at that depth in its
@@ -541,9 +545,9 @@ fn fs_cutout_coverage(in: VertexOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_cutout_light(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     let texel = cutoutTexel(in);
-    let share = cutoutShare(in, texel);
+    let coverage = cutoutCoverage(in, texel);
     let shaded = shadePremultiplied(in, is_front, texel.base);
-    if (share <= 0.0) {
+    if (coverage <= 0.0) {
         discard;
     }
     return shaded;

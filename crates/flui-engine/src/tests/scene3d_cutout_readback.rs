@@ -263,9 +263,9 @@ fn the_leaves_of_a_mesh_hide_each_other_in_any_order() {
 /// ```diff
 /// src/shaders/scene3d/pbr.wgsl
 /// -    let shaded = shadePremultiplied(in, is_front, texel.base);
-/// -    if (share <= 0.0) {
+/// -    if (coverage <= 0.0) {
 /// +    let shaded = shadePremultiplied(in, is_front, texel.base);
-/// +    if (share < 0.0) {
+/// +    if (coverage < 0.0) {
 /// ```
 #[test]
 fn a_hole_shows_a_surface_at_the_same_depth() {
@@ -291,6 +291,36 @@ fn a_hole_shows_a_surface_at_the_same_depth() {
         );
         assert!(hole[0] == 0 && hole[2] > 100, "{samples}: {hole:?}");
     }
+}
+
+/// So it is from afar, where a pixel holds a whole leaf: leaves that cover a tenth leave more than
+/// half of the pixels without a sample.
+///
+/// Red-check: the light drawn wherever a leaf has a share
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -    let coverage = cutoutCoverage(in, texel);
+/// +    let coverage = cutoutShare(in, texel);
+/// ```
+#[test]
+fn a_far_cut_out_shows_a_surface_at_the_same_depth() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let blue = PbrMaterial::from_color(Color::BLACK, 1.0).emissive([0.0, 0.0, GLOW]);
+    let leaves = dark_leaves(0.1, 16.0, [255, 0]);
+    let scene = unlit(front_orthographic())
+        .with_msaa_samples(4)
+        .with_instance(wall(blue))
+        .with_instance(wall(cutout(leaves, 0.5, [GLOW, 0.0, 0.0])));
+    let pixels = render_160x100(&renderer, scene);
+    let inside = (10..90).flat_map(|y| (10..150).map(move |x| (x, y)));
+    let bare = inside.filter(|&(x, y)| {
+        let [red, _, blue, _] = pixel_at(&pixels, 160, x, y);
+        red == 0 && blue > 100
+    });
+    let bare = bare.count();
+    assert!(bare > 80 * 140 / 2, "{bare} pixels show the surface");
 }
 
 /// A cut-out casts the shape it has: light falls through its holes, and through the gaps of one too
@@ -515,10 +545,13 @@ fn a_cut_out_that_turns_away_keeps_its_area() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    for share in [0.3, 0.7] {
-        let image = dark_leaves(share, 1.0, [200, 100]);
+    for (cutoff, alphas, share) in [(0.5, [200, 100]), (0.9, [255, 200])]
+        .into_iter()
+        .flat_map(|(cutoff, alphas)| [0.1, 0.3, 0.7].map(|share| (cutoff, alphas, share)))
+    {
+        let image = dark_leaves(share, 1.0, alphas);
         // It is a quarter as high as from the front.
-        let mut turned = wall(cutout(image, 0.5, [GLOW; 3]));
+        let mut turned = wall(cutout(image, cutoff, [GLOW; 3]));
         turned.transform = Matrix4::rotation_x(75.5_f64.to_radians());
         for samples in [4, 1] {
             let scene = unlit(front_orthographic())
@@ -529,7 +562,7 @@ fn a_cut_out_that_turns_away_keeps_its_area() {
             let shown = f64::from(rows.sum::<f32>()) / f64::from(16 * 144);
             assert!(
                 (shown - share).abs() <= 0.06,
-                "{share} at {samples} samples: {shown}"
+                "{share} by {cutoff} at {samples} samples: {shown}"
             );
         }
     }
@@ -573,7 +606,7 @@ fn a_far_cut_out_has_the_colour_of_what_is_there() {
             [reds + f64::from(red), greens + f64::from(green)]
         })
     };
-    let texels = [[255, 0, 0, 255], [0, 255, 0, 100]];
+    let texels = [[255, 0, 0, 200], [0, 255, 0, 100]];
     let (width, height, near) = leaves(0.5, 1.0, texels);
     let near = sums(Image::from_rgba8(width, height, near));
     let (width, height, far) = leaves(0.5, 6.0, texels);
