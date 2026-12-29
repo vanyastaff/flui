@@ -1360,6 +1360,7 @@ fn layout_subtree_borrowed_impl(
             if sliver.needs_layout()
                 || sliver.state().geometry_degraded()
                 || sliver.state().layout_uncommitted()
+                || sliver.state().layout_provisional()
             {
                 return None;
             }
@@ -1858,6 +1859,7 @@ fn layout_sliver_subtree_borrowed_impl(
             )
         };
 
+        let unbuilt_below = ProvisionalProbe::new(&arena.provisional_events);
         let mut ctx = crate::protocol::DriverSliverLayoutContext {
             constraints,
             children: &mut child_states,
@@ -1897,6 +1899,9 @@ fn layout_sliver_subtree_borrowed_impl(
         entry
             .state()
             .record_committed_layout(arena.degradation_count() > events_before);
+        entry
+            .state()
+            .record_provisional_layout(unbuilt_below.provisional());
         entry.state_mut().set_geometry(geometry);
         entry.state_mut().set_constraints(constraints);
 
