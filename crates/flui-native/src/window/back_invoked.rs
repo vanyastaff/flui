@@ -1,5 +1,6 @@
-//! Android API 33+ `OnBackInvokedCallback` registration state model
-//! (ADR-0255 decision 3, ADR-0377).
+//! System Back on Android 13 and later: when the window's callback is
+//! registered (ADR-0255 decision 3, ADR-0377), and what its calls mean
+//! (ADR-0547 §3).
 //!
 //! Android 13 and later route system Back through the Activity's
 //! `OnBackInvokedDispatcher` instead of `KEYCODE_BACK` when the manifest sets
@@ -11,6 +12,10 @@
 //! window detaches, or the window retires.
 
 #![forbid(unsafe_code)]
+
+use std::collections::VecDeque;
+
+use flui_platform::{BackGestureEdge, BackGestureEvent};
 
 /// What one state check asks of `OnBackInvokedDispatcher` on the Java main
 /// thread.
@@ -106,140 +111,235 @@ impl BackInvokedRegistration {
     }
 }
 
-/// Pure-Rust sanitizer for Android 14+ `OnBackAnimationCallback` gesture
-/// events (ADR-0547).
-///
-/// Enforces balanced `Started -> Progressed* -> Committed | Cancelled`
-/// transitions, ignores non-finite progress values, clamps progress into
-/// `0.0..=1.0`, sanitizes non-finite touch coordinates to `0.0`, and emits a
-/// synthetic `Cancelled` if the window retires mid-gesture so no route stays
-/// stuck mid-transition.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "pure Android predictive-back state machine; JNI OnBackAnimationCallback bridge is tracked in docs/gaps.md"
-    )
-)]
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PredictiveBackState {
-    active_edge: Option<flui_platform::BackGestureEdge>,
-    retired: bool,
+/// One call of the callback, as the Java main thread hears it: the four
+/// methods of `OnBackAnimationCallback` (API 34), or `Invoked` alone from an
+/// `OnBackInvokedCallback` (API 33).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum BackCall {
+    /// `onBackStarted`: a finger goes in from an edge.
+    Started(BackSwipe),
+    /// `onBackProgressed`.
+    Progressed(BackSwipe),
+    /// `onBackCancelled`: the finger went back or let go too early.
+    Cancelled,
+    /// `onBackInvoked`: Back happens, after a swipe, a button or a key.
+    Invoked,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "pure Android predictive-back state machine; JNI OnBackAnimationCallback bridge is tracked in docs/gaps.md"
-    )
-)]
+/// What a `BackEvent` says, as Android says it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct BackSwipe {
+    /// `getSwipeEdge`: where the finger came in.
+    pub(crate) edge: i32,
+    /// `getProgress`: how far the gesture went, 0 to 1.
+    pub(crate) progress: f32,
+    /// `getTouchX`: the finger, in device pixels. Android 14 counts them from
+    /// the screen, a later one may from the window.
+    pub(crate) x: f32,
+    /// See `x`.
+    pub(crate) y: f32,
+}
+
+impl BackSwipe {
+    /// The edge a finger came in from; `None` for a Back from a button or a
+    /// key. A later Android names no edge for one (`EDGE_NONE`); 14 and 15 say
+    /// the left edge and the point (0, 0), where no finger goes in.
+    fn edge(self) -> Option<BackGestureEdge> {
+        #[expect(clippy::float_cmp, reason = "Android writes these very zeros")]
+        let is_a_key = [self.x, self.y, self.progress] == [0.0; 3];
+        match self.edge {
+            0 if !is_a_key => Some(BackGestureEdge::Left),
+            1 => Some(BackGestureEdge::Right),
+            _ => None,
+        }
+    }
+}
+
+/// The calls that wait for the owner's turn, never more than
+/// [`Self::MAX_BACKS`] and a gesture's.
+///
+/// An owner that is behind is told where the finger is, not where it was: a
+/// place replaces the one before it. A gesture that ended before the owner
+/// heard of it leaves its outcome alone.
+#[derive(Debug, Default)]
+pub(crate) struct BackCalls {
+    waiting: VecDeque<BackCall>,
+    now: Swipe,
+}
+
+/// The gesture as the callback hears it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Swipe {
+    #[default]
+    None,
+    GoesOn,
+    /// The callback was unregistered under it: Android may still say how it
+    /// ends, to a callback registered again.
+    CutOff,
+}
+
+impl BackCalls {
+    /// The most Backs that wait. A user who presses more often than the owner
+    /// turns gets no more of them.
+    const MAX_BACKS: usize = 64;
+
+    /// Keep `call` for the owner's turn.
+    pub(crate) fn push(&mut self, call: BackCall) {
+        self.now = match (call, self.now) {
+            (BackCall::Started(swipe), _) if swipe.edge().is_some() => Swipe::GoesOn,
+            (BackCall::Progressed(_) | BackCall::Cancelled, Swipe::CutOff) => return,
+            (BackCall::Invoked, Swipe::CutOff) => {
+                self.now = Swipe::None;
+                return;
+            }
+            (BackCall::Progressed(_), now) => now,
+            // A start without an edge is a key's: no page moves until it is let go.
+            (BackCall::Started(_) | BackCall::Cancelled | BackCall::Invoked, _) => Swipe::None,
+        };
+        match call {
+            BackCall::Progressed(_) if !self.is_open() => return,
+            BackCall::Progressed(_) => {
+                self.waiting
+                    .pop_back_if(|last| matches!(last, BackCall::Progressed(_)));
+            }
+            // One whose start still waits here never ended.
+            BackCall::Started(_) => self.forget_unheard(),
+            // Android 14 may start a gesture before it says that the one
+            // before was cancelled, and that ends both.
+            BackCall::Cancelled => {
+                self.forget_unheard();
+                if !self.is_open() {
+                    return;
+                }
+            }
+            BackCall::Invoked => {
+                self.forget_unheard();
+                if self.waiting.len() >= Self::MAX_BACKS {
+                    return;
+                }
+            }
+        }
+        self.waiting.push_back(call);
+    }
+
+    /// The callback is about to be unregistered: the gesture that goes on
+    /// ends, whatever Android says of it later.
+    pub(crate) fn cut_off(&mut self) {
+        if self.now == Swipe::GoesOn {
+            self.push(BackCall::Cancelled);
+            self.now = Swipe::CutOff;
+        }
+    }
+
+    /// The next call, the oldest first.
+    pub(crate) fn pop(&mut self) -> Option<BackCall> {
+        self.waiting.pop_front()
+    }
+
+    /// Forget every call that waits.
+    pub(crate) fn clear(&mut self) {
+        self.waiting.clear();
+    }
+
+    fn unheard(&self) -> Option<usize> {
+        self.waiting
+            .iter()
+            .rposition(|call| matches!(call, BackCall::Started(_)))
+    }
+
+    /// Whether a gesture may still go on: one whose start waits, or the one
+    /// the owner follows, whose end does not wait yet.
+    fn is_open(&self) -> bool {
+        self.unheard().is_some()
+            || !self
+                .waiting
+                .iter()
+                .any(|call| matches!(call, BackCall::Cancelled | BackCall::Invoked))
+    }
+
+    /// Drop the gesture whose start still waits.
+    fn forget_unheard(&mut self) {
+        if let Some(start) = self.unheard() {
+            self.waiting.truncate(start);
+        }
+    }
+}
+
+/// What the window's handler is told of a [`BackCall`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum BackDelivery {
+    /// A step of a gesture the handler follows.
+    Gesture(BackGestureEvent),
+    /// Back, with no gesture before it.
+    Requested,
+}
+
+/// The gesture the window's handler follows (ADR-0547).
+///
+/// The handler hears balanced gestures: a start, places between 0 and 1 from
+/// the edge of the start, and one end. What Android says outside of one, and a
+/// number that is none, does not reach it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PredictiveBackState {
+    active_edge: Option<BackGestureEdge>,
+}
+
 impl PredictiveBackState {
-    #[must_use]
-    pub(crate) const fn new() -> Self {
-        Self {
-            active_edge: None,
-            retired: false,
-        }
+    /// What the handler is told of `call`, in a window of `scale` device
+    /// pixels to a logical one.
+    pub(crate) fn hear(&mut self, call: BackCall, scale: f64) -> Option<BackDelivery> {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a place on a screen fits an f32"
+        )]
+        let logical = |device: f32| {
+            let logical = (f64::from(device) / scale) as f32;
+            if logical.is_finite() { logical } else { 0.0 }
+        };
+        let event = match call {
+            BackCall::Started(swipe) => {
+                let edge = swipe.edge().filter(|_| self.active_edge.is_none())?;
+                self.active_edge = Some(edge);
+                BackGestureEvent::Started {
+                    edge,
+                    touch_x: logical(swipe.x),
+                    touch_y: logical(swipe.y),
+                }
+            }
+            BackCall::Progressed(swipe) => {
+                let edge = self.active_edge.filter(|_| swipe.progress.is_finite())?;
+                BackGestureEvent::Progressed {
+                    progress: swipe.progress.clamp(0.0, 1.0),
+                    edge,
+                    touch_x: logical(swipe.x),
+                    touch_y: logical(swipe.y),
+                }
+            }
+            BackCall::Cancelled => return self.cancel().map(BackDelivery::Gesture),
+            BackCall::Invoked => {
+                if self.active_edge.take().is_none() {
+                    return Some(BackDelivery::Requested);
+                }
+                BackGestureEvent::Committed
+            }
+        };
+        Some(BackDelivery::Gesture(event))
     }
 
-    #[must_use]
-    pub(crate) const fn is_in_gesture(&self) -> bool {
-        self.active_edge.is_some()
-    }
-
-    fn finite_or_zero(value: f32) -> f32 {
-        if value.is_finite() { value } else { 0.0 }
-    }
-
-    /// Begin a predictive-back gesture (`onBackStarted`). Duplicate starts
-    /// while already active or after retirement are ignored.
-    pub(crate) fn on_started(
-        &mut self,
-        edge: flui_platform::BackGestureEdge,
-        touch_x: f32,
-        touch_y: f32,
-    ) -> Option<flui_platform::BackGestureEvent> {
-        if self.retired || self.active_edge.is_some() {
-            return None;
-        }
-        self.active_edge = Some(edge);
-        Some(flui_platform::BackGestureEvent::Started {
-            edge,
-            touch_x: Self::finite_or_zero(touch_x),
-            touch_y: Self::finite_or_zero(touch_y),
-        })
-    }
-
-    /// Update live gesture progress (`onBackProgressed`). Non-finite progress
-    /// or progress outside an active gesture is ignored; finite values are
-    /// clamped into `0.0..=1.0`, and the gesture keeps the edge from `Started`.
-    pub(crate) fn on_progressed(
-        &mut self,
-        progress: f32,
-        _edge: flui_platform::BackGestureEdge,
-        touch_x: f32,
-        touch_y: f32,
-    ) -> Option<flui_platform::BackGestureEvent> {
-        let edge = self.active_edge?;
-        if self.retired || !progress.is_finite() {
-            return None;
-        }
-        Some(flui_platform::BackGestureEvent::Progressed {
-            progress: progress.clamp(0.0, 1.0),
-            edge,
-            touch_x: Self::finite_or_zero(touch_x),
-            touch_y: Self::finite_or_zero(touch_y),
-        })
-    }
-
-    /// Commit the active gesture (`onBackInvoked`). Returns `Some(Committed)`
-    /// when a predictive gesture was active; returns `None` when none was
-    /// started so the caller falls back to discrete `back_requested`.
-    pub(crate) fn on_committed(&mut self) -> Option<flui_platform::BackGestureEvent> {
-        if self.retired || self.active_edge.take().is_none() {
-            return None;
-        }
-        Some(flui_platform::BackGestureEvent::Committed)
-    }
-
-    /// Cancel the active gesture (`onBackCancelled`).
-    pub(crate) fn on_cancelled(&mut self) -> Option<flui_platform::BackGestureEvent> {
-        if self.retired || self.active_edge.take().is_none() {
-            return None;
-        }
-        Some(flui_platform::BackGestureEvent::Cancelled)
-    }
-
-    /// Cancel an active gesture on transient detach without retiring permanently.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "called once Android API 34+ OnBackAnimationCallback lands in classes.dex (docs/gaps.md)"
-        )
-    )]
-    pub(crate) fn cancel_if_active(&mut self) -> Option<flui_platform::BackGestureEvent> {
-        if self.retired || self.active_edge.take().is_none() {
-            return None;
-        }
-        Some(flui_platform::BackGestureEvent::Cancelled)
-    }
-
-    /// Retire permanently; emits `Cancelled` once if retired mid-gesture.
-    pub(crate) fn retire(&mut self) -> Option<flui_platform::BackGestureEvent> {
-        self.retired = true;
-        if self.active_edge.take().is_some() {
-            Some(flui_platform::BackGestureEvent::Cancelled)
-        } else {
-            None
-        }
+    /// End the gesture there is without a Back: the window goes away under it.
+    pub(crate) fn cancel(&mut self) -> Option<BackGestureEvent> {
+        self.active_edge.take().map(|_| BackGestureEvent::Cancelled)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BackInvokedRegistration, BackRegistrationStep};
+    use flui_platform::{BackGestureEdge, BackGestureEvent};
+
+    use super::{
+        BackCall, BackCalls, BackDelivery, BackInvokedRegistration, BackRegistrationStep,
+        BackSwipe, PredictiveBackState,
+    };
 
     fn reconcile_ok(reg: &mut BackInvokedRegistration) -> BackRegistrationStep {
         let step = reg.plan();
@@ -292,93 +392,191 @@ mod tests {
         assert_eq!(reconcile_ok(&mut reg), BackRegistrationStep::NoChange);
     }
 
+    const LEFT: BackSwipe = BackSwipe {
+        edge: 0,
+        progress: 0.0,
+        x: 2.0,
+        y: 240.0,
+    };
+
+    fn at(progress: f32) -> BackCall {
+        BackCall::Progressed(BackSwipe { progress, ..LEFT })
+    }
+
+    fn told(state: &mut PredictiveBackState, call: BackCall) -> Option<BackGestureEvent> {
+        match state.hear(call, 2.0) {
+            Some(BackDelivery::Gesture(event)) => Some(event),
+            Some(BackDelivery::Requested) => panic!("{call:?} is no Back of its own"),
+            None => None,
+        }
+    }
+
     #[test]
-    fn predictive_back_state_sanitizes_progress_ordering_and_retirement() {
-        use super::PredictiveBackState;
-        use flui_platform::{BackGestureEdge, BackGestureEvent};
+    fn the_handler_hears_balanced_gestures_in_logical_pixels() {
+        let mut state = PredictiveBackState::default();
+        assert_eq!(told(&mut state, at(0.5)), None, "nothing started");
+        assert_eq!(told(&mut state, BackCall::Cancelled), None);
 
-        let mut state = PredictiveBackState::new();
-        // Out-of-order progress/cancel/commit before Started are ignored.
+        let start = BackCall::Started(BackSwipe {
+            x: f32::NAN,
+            y: 240.0,
+            ..LEFT
+        });
         assert_eq!(
-            state.on_progressed(0.5, BackGestureEdge::Left, 10.0, 20.0),
-            None
-        );
-        assert_eq!(state.on_cancelled(), None);
-        assert_eq!(state.on_committed(), None);
-
-        // Start sanitizes non-finite touch coordinates.
-        assert_eq!(
-            state.on_started(BackGestureEdge::Left, f32::NAN, 120.0),
+            told(&mut state, start),
             Some(BackGestureEvent::Started {
                 edge: BackGestureEdge::Left,
                 touch_x: 0.0,
                 touch_y: 120.0,
             })
         );
-        assert!(state.is_in_gesture());
-        // Duplicate Start is ignored.
-        assert_eq!(state.on_started(BackGestureEdge::Right, 0.0, 0.0), None);
-
-        // Non-finite progress is dropped; out-of-range progress is clamped to [0, 1].
+        assert_eq!(told(&mut state, start), None, "it goes on already");
+        assert_eq!(told(&mut state, at(f32::INFINITY)), None);
+        for (said, progress) in [(-0.25, 0.0), (0.5, 0.5), (1.75, 1.0)] {
+            let from_the_right = BackSwipe {
+                edge: 1,
+                progress: said,
+                x: 40.0,
+                y: 240.0,
+            };
+            assert_eq!(
+                told(&mut state, BackCall::Progressed(from_the_right)),
+                Some(BackGestureEvent::Progressed {
+                    progress,
+                    edge: BackGestureEdge::Left,
+                    touch_x: 20.0,
+                    touch_y: 120.0,
+                }),
+                "{said}: from the edge it started at"
+            );
+        }
         assert_eq!(
-            state.on_progressed(f32::INFINITY, BackGestureEdge::Left, 0.0, 0.0),
-            None
+            told(&mut state, BackCall::Invoked),
+            Some(BackGestureEvent::Committed)
+        );
+        assert_eq!(told(&mut state, at(0.3)), None, "it is over");
+
+        assert!(told(&mut state, start).is_some());
+        assert_eq!(
+            told(&mut state, BackCall::Cancelled),
+            Some(BackGestureEvent::Cancelled)
+        );
+        assert!(told(&mut state, start).is_some());
+        assert_eq!(state.cancel(), Some(BackGestureEvent::Cancelled));
+        assert_eq!(state.cancel(), None);
+    }
+
+    /// A button or a key gives no edge to draw a gesture from, and an Android before 14
+    /// says nothing but the Back itself.
+    #[test]
+    fn a_back_that_is_no_swipe_is_a_request() {
+        let mut state = PredictiveBackState::default();
+        let on_android_14 = BackSwipe {
+            x: 0.0,
+            y: 0.0,
+            ..LEFT
+        };
+        let later = BackSwipe {
+            edge: 2,
+            x: f32::NAN,
+            y: f32::NAN,
+            ..LEFT
+        };
+        for pressed in [on_android_14, later] {
+            assert_eq!(state.hear(BackCall::Started(pressed), 1.0), None);
+            assert_eq!(state.hear(BackCall::Progressed(pressed), 1.0), None);
+            assert_eq!(
+                state.hear(BackCall::Invoked, 1.0),
+                Some(BackDelivery::Requested)
+            );
+        }
+    }
+
+    fn waiting(calls: impl IntoIterator<Item = BackCall>) -> Vec<BackCall> {
+        let mut line = BackCalls::default();
+        calls.into_iter().for_each(|call| line.push(call));
+        std::iter::from_fn(|| line.pop()).collect()
+    }
+
+    /// The owner that is behind follows the finger, not its trace.
+    #[test]
+    fn an_owner_that_is_behind_hears_the_last_place_of_the_finger() {
+        let start = BackCall::Started(LEFT);
+        assert_eq!(
+            waiting([start, at(0.1), at(0.2), at(0.3)]),
+            [start, at(0.3)]
         );
         assert_eq!(
-            state.on_progressed(-0.25, BackGestureEdge::Left, 5.0, 120.0),
-            Some(BackGestureEvent::Progressed {
-                progress: 0.0,
-                edge: BackGestureEdge::Left,
-                touch_x: 5.0,
-                touch_y: 120.0,
-            })
+            waiting([at(0.1), at(0.2), BackCall::Cancelled, start, at(0.1)]),
+            [at(0.2), BackCall::Cancelled, start, at(0.1)],
+            "each gesture has its own place"
+        );
+    }
+
+    #[test]
+    fn a_gesture_that_ended_unheard_leaves_its_outcome() {
+        use BackCall::{Cancelled, Invoked};
+        let start = BackCall::Started(LEFT);
+        assert_eq!(waiting([start, at(0.4), Cancelled]), [Cancelled]);
+        assert_eq!(waiting([start, at(0.4), Invoked]), [Invoked]);
+        assert_eq!(
+            waiting([at(0.4), Invoked, start, Cancelled, start, Invoked]),
+            [at(0.4), Invoked, Invoked],
+            "the one the owner follows ends, and one Back comes after it"
         );
         assert_eq!(
-            state.on_progressed(1.75, BackGestureEdge::Left, 50.0, 120.0),
-            Some(BackGestureEvent::Progressed {
-                progress: 1.0,
-                edge: BackGestureEdge::Left,
-                touch_x: 50.0,
-                touch_y: 120.0,
-            })
+            waiting([at(0.4), start, at(0.0), Cancelled]),
+            [at(0.4), Cancelled],
+            "Android 14 says late that the first was cancelled"
         );
+        assert_eq!(waiting([start, at(0.4), start]), [start], "a lost end");
+    }
 
-        // Progress preserves the edge pinned at Started even if a callback reports another edge.
+    /// Android may say how a gesture ended to a callback that was unregistered under it
+    /// and registered again: the page went back already, and no Back comes of it.
+    #[test]
+    fn a_gesture_cut_off_by_unregistering_is_over() {
+        use BackCall::{Cancelled, Invoked, Started};
+        let mut line = BackCalls::default();
+        let heard = |line: &mut BackCalls, calls: &[BackCall]| -> Vec<BackCall> {
+            for call in calls {
+                line.push(*call);
+            }
+            std::iter::from_fn(|| line.pop()).collect()
+        };
+        let start = Started(LEFT);
+        assert_eq!(heard(&mut line, &[start, at(0.2)]), [start, at(0.2)]);
+        line.cut_off();
+        assert_eq!(heard(&mut line, &[at(0.3), Cancelled]), [Cancelled]);
+        assert_eq!(heard(&mut line, &[at(0.4), Invoked]), []);
+        assert_eq!(heard(&mut line, &[start, Invoked]), [Invoked], "the next");
+        line.cut_off();
+        assert_eq!(heard(&mut line, &[Invoked]), [Invoked], "none went on");
+        let key = Started(BackSwipe { edge: 2, ..LEFT });
+        assert_eq!(heard(&mut line, &[key]), [key]);
+        line.cut_off();
         assert_eq!(
-            state.on_progressed(0.5, BackGestureEdge::Right, 20.0, 120.0),
-            Some(BackGestureEvent::Progressed {
-                progress: 0.5,
-                edge: BackGestureEdge::Left,
-                touch_x: 20.0,
-                touch_y: 120.0,
-            })
+            heard(&mut line, &[Invoked]),
+            [Invoked],
+            "a key moves no page"
         );
+    }
 
-        // Commit ends the gesture.
-        assert_eq!(state.on_committed(), Some(BackGestureEvent::Committed));
-        assert!(!state.is_in_gesture());
-        assert_eq!(
-            state.on_progressed(0.3, BackGestureEdge::Left, 0.0, 0.0),
-            None
-        );
-
-        // Transient detach cancels an active gesture without retiring the state permanently.
-        assert!(
-            state
-                .on_started(BackGestureEdge::Left, 10.0, 10.0)
-                .is_some()
-        );
-        assert_eq!(state.cancel_if_active(), Some(BackGestureEvent::Cancelled));
-        assert_eq!(state.cancel_if_active(), None);
-
-        // Start again and retire mid-gesture -> synthesizes Cancelled once.
-        assert!(
-            state
-                .on_started(BackGestureEdge::Right, 10.0, 10.0)
-                .is_some()
-        );
-        assert_eq!(state.retire(), Some(BackGestureEvent::Cancelled));
-        assert_eq!(state.retire(), None);
-        assert_eq!(state.on_started(BackGestureEdge::Left, 0.0, 0.0), None);
+    /// The line does not grow with a user who presses on, nor with a system that
+    /// calls out of order.
+    #[test]
+    fn only_so_many_backs_wait() {
+        use BackCall::{Cancelled, Invoked, Started};
+        let most = BackCalls::MAX_BACKS;
+        let many = std::iter::repeat_n(Invoked, 3 * most);
+        assert_eq!(waiting(many.clone()).len(), most);
+        let then = waiting(many.chain([Started(LEFT), at(0.1)]));
+        assert_eq!(then.len(), most + 2);
+        let endless = [Cancelled, at(0.1)].into_iter().cycle().take(most);
+        assert_eq!(waiting(endless), [Cancelled], "no gesture is there to end");
+        let mut line = BackCalls::default();
+        line.push(Invoked);
+        line.clear();
+        assert_eq!(line.pop(), None, "the window ended");
     }
 }
