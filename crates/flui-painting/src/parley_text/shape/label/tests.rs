@@ -4,7 +4,7 @@
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Size};
 
-use crate::parley_text::shape::InkBox;
+use crate::display_list::InkBox;
 use crate::parley_text::shape::{
     ClusterSite, Dropped, Moved, ParagraphLayout, ParagraphSpec, Purpose,
 };

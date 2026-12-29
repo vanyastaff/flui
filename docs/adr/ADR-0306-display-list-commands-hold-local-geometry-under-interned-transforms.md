@@ -12,6 +12,8 @@
   [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
   for the `xtask panic-messages` gate only (Confirmation): the rule stands and its reader confirms
   it.
+  [ADR-0562](ADR-0562-a-recording-of-a-long-text-holds-the-lines-in-a-window-around-the-target.md)
+  for how many glyphs §2's kept recording holds; §2 below states the current rule
 - **Supersedes:** [ADR-0066](ADR-0066-display-list-command-representation.md) "The command is
   `{ transform, op }`" and "The op has a budget" only (the absolute matrix stored in every command,
   `draw_picture` as a per-command re-stamp, and the unasserted 128- and 192-byte budget with a
@@ -148,7 +150,9 @@ replays it.
 The engine's kept recording of a chunk (ADR-0304 §9) holds none of that clip either, as Flutter's
 raster cache keys an entry on its matrix and picture alone and the parent clip layer applies when
 the entry is drawn. A chunk is recorded in its own pixel frame: no scissor and no SDF clip from
-outside it, and no culling by them. Where the recording is spliced, each region's scissor is
+outside it. Its glyphs are culled by neither, but a text that reaches past a
+window around the target keeps only the lines in it, and is recorded again where the chunk can show past it
+([ADR-0562](ADR-0562-a-recording-of-a-long-text-holds-the-lines-in-a-window-around-the-target.md)). Where the recording is spliced, each region's scissor is
 intersected with the entry scissor, the entry SDF clip fills the instances that set none, the
 chunk's own clip links are re-appended over the entry clip chain with their affines moved by the
 whole-pixel difference between the two origins (exact in `f64`), and the glyphs wholly outside

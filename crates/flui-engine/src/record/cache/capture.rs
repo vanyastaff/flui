@@ -2,6 +2,8 @@
 //! [`ChunkRecording`].
 
 use super::tail::{Covering, Tail, relative};
+use super::window::CaptureWindow;
+use crate::pixel_space::RootRect;
 use crate::record::clip_slot::ClipSlot;
 use crate::record::command_ir::{
     CachedImageDraw, DrawRun, DrawSegment, GradientRun, ResidentMeshBatch, ResidentMeshDraw,
@@ -101,6 +103,9 @@ pub(crate) struct ChunkRecording {
     /// The whole device pixels the chunk was recorded at, which every device
     /// position it holds is relative to.
     pub(super) origin: PixelOrigin,
+    /// The pixels outside of which glyphs of its text were left out, about the origin; `None` when
+    /// none was.
+    pub(super) window: Option<RootRect>,
     /// How far from the origin of the device the farthest position it holds
     /// lies along either axis, in pixels.
     pub(super) farthest: f32,
@@ -150,6 +155,16 @@ impl ChunkRecording {
     pub(crate) fn stands_under(&self, chain: &crate::record::clip_chain::ClipChain) -> bool {
         self.cut
             .is_none_or(|is_cut| is_cut == chain.has_antialias())
+    }
+
+    /// Whether the recording holds every glyph that can change `shown` with the chunk at `origin`: it
+    /// was captured whole, or `shown` lies in the window it was captured in.
+    pub(crate) fn shows(&self, shown: ScissorRect, origin: PixelOrigin) -> bool {
+        let Some(window) = self.window else {
+            return true;
+        };
+        let window = self.origin.carried(origin, window);
+        shown.is_some_and(|shown| shown.is_empty() || window.intersection(shown) == shown)
     }
 
     /// The tiles the recording's glyphs lie on, each at its generation.
@@ -441,6 +456,7 @@ impl DrawSegment {
         clip: ClipSlot,
         cut: Option<bool>,
         origin: PixelOrigin,
+        window: &CaptureWindow,
         glyph_placements: GlyphPlacements,
     ) -> Option<ChunkRecording> {
         let Self {
@@ -651,6 +667,7 @@ impl DrawSegment {
             clip,
             cut,
             origin,
+            window: window.limit(),
             farthest: 0.0,
             glyph_placements,
             glyph_extent: None,
@@ -739,6 +756,7 @@ fn farthest_position(recording: &ChunkRecording) -> f32 {
         clip: _,
         cut: _,
         origin: _,
+        window: _,
         farthest: _,
         glyph_placements: _,
         glyph_extent: _,
@@ -826,6 +844,7 @@ fn recording_bytes(recording: &ChunkRecording) -> usize {
         clip: _,
         cut: _,
         origin: _,
+        window: _,
         farthest: _,
         glyph_placements,
         glyph_extent: _,
@@ -907,6 +926,7 @@ fn shrink_to_fit(recording: &mut ChunkRecording) {
         clip: _,
         cut: _,
         origin: _,
+        window: _,
         farthest: _,
         glyph_placements: _,
         glyph_extent: _,

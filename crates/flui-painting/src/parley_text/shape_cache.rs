@@ -57,10 +57,8 @@ use super::glyph_fills::SpanFill;
 use super::inline_box::{self, InlineBoxSpec};
 use super::line_ends::LineEnds;
 use super::once_bool::OnceBool;
-use super::shape::{
-    InkBox, KeptLine, Label, ParagraphLayout, ParagraphSpec, ShapedSpan, Unpainted,
-};
-use crate::display_list::{PlacedGradient, ShapedParagraph};
+use super::shape::{KeptLine, Label, ParagraphLayout, ParagraphSpec, ShapedSpan, Unpainted};
+use crate::display_list::{InkBox, PlacedGradient, ShapedParagraph};
 use crate::styling::Gradient;
 use crate::text_layout::TextLayoutError;
 use crate::typography::{TextAlign, TextFill, TextOverflow, TextStyle};
