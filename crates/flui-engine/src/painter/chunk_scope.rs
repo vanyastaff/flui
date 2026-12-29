@@ -175,7 +175,7 @@ impl FramePainter {
         {
             return self.record_settled(None);
         }
-        let ctm = self.state.ctm().settled();
+        let ctm = self.state.ctm();
         let (Some(epoch), Some((raster, origin))) =
             (self.recording_cache.epoch(), RasterKey::from_ctm(&ctm))
         else {

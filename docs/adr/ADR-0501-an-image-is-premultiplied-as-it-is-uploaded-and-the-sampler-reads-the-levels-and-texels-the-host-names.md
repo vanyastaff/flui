@@ -21,6 +21,8 @@
   a chained texture lies in whole cells and an odd side of a generated level is averaged by area, §2)
 - **Revised:** 2026-12-25 (§1, and with it option 1, Consequences and Confirmation: the texels of a `KTX2`
   image are premultiplied too, and its blocks say whether it is opaque)
+- **Revised:** 2026-12-29 (§1, and with it Consequences and Confirmation: a 3D card's image and a material's
+  base colour are premultiplied too, where they were read as given)
 - **Sources:** `crates/flui-engine/src/resources/texture_cache.rs` (`TextureKey`, `TexelAlpha`),
   `crates/flui-engine/src/record/texel_read.rs` (`TexelRead`),
   `crates/flui-engine/src/shaders/{texture_image,texture_sampled,texture_walked,image_shader}.wgsl`;
@@ -104,10 +106,14 @@ pixel and every picture is still the one the walk draws.
   `BC7`, `BC3`, `BC1` RGBA, `ETC2` RGBA and `ASTC` blocks each say whether a texel of theirs lets light
   through, and an answer that would take a whole decoder is "translucent", so a wrong one costs time and
   no picture. An opaque photograph in any of them is read by the sampler.
-- A shader that takes the image's texels as they are given (a fragment program, a 3D material) asks for
-  `TextureKey::as_given`, which is never premultiplied. The key says which of the two an entry is, so an
-  image used both ways has two entries, but for a `KTX2` image that is opaque or whose blocks the device
-  samples, which has one.
+- A 3D card's image and a material's base colour are read through the sampler too, from the texture an
+  image shader tiles (`TextureKey::standalone`), so a cut-out in a scene takes nothing from its transparent
+  texels. One that stays straight, of half floats or of blocks, is interpolated there as it is: the 3D
+  shaders have no walk.
+- A shader that takes the image's texels as they are given (a fragment program, a material's normal and
+  metallic-roughness maps) asks for `TextureKey::as_given`, which is never premultiplied. The key
+  says which of the two an entry is, so an image used both ways has two entries, but for a `KTX2` image that
+  is opaque or whose blocks the device samples, which has one.
 - `CachedTexture::route` answers `TexelRoute::Sampled` for opaque and premultiplied texels and
   `TexelRoute::Walked` for straight ones. The route is part of the pipeline's key, so a batch breaks
   where it changes and neither shader carries the other's code. The likely list of the warm-up holds the
@@ -257,9 +263,10 @@ pixel and every picture is still the one the walk draws.
 - **Bad:** an image whose side is no multiple of 16 takes up to 15 more columns and rows with a chain, 3 %
   of 1000 texels a side, and one drawn by an image draw and by an image shader at `Medium` or `High` then
   holds two textures.
-- **Bad:** an image drawn both by an image draw and by a fragment program or a 3D material holds two
-  textures, even where every texel of a decoded one is opaque: the key is made before the bytes are read. So does
-  one drawn by an image draw, from the atlas, and by an image shader, which tiles a texture of its own.
+- **Bad:** an image drawn both by an image draw and by a fragment program holds two textures, even where
+  every texel of a decoded one is opaque: the key is made before the bytes are read. So does a small one
+  drawn by an image draw, from the atlas, and by an image shader or in a 3D scene, which read a texture of
+  its own.
 - **Bad:** a small image drawn both at `Low` and at `Medium` is on a page of each kind, and the first small
   image at `Medium` takes a page of 5.6 MB.
 - **Bad:** a translucent image of half floats is walked.
@@ -304,6 +311,7 @@ pixel and every picture is still the one the walk draws.
   - the unit tests of `record/texel_read.rs`, which read the level, the share, the points and the
     clamps of a draw, and hold the constants the host packs a read with to the shader's;
   - `a_premultiplied_channel_is_the_nearest_code` (`resources/texture_cache.rs`);
+  - `a_cut_out_in_a_3d_scene_shows_no_hidden_colour_along_its_edge` (`tests/scene3d_images_readback.rs`);
   - `a_gain_applies_to_the_interpolated_sample`, `an_hdr_colour_is_scaled_after_it_is_interpolated` and
     `the_cubic_keeps_a_highlight` (`tests/image_range_readback.rs`);
   - `an_image_shader_reads_its_tiled_plane` (`painter/tests/image_sampling.rs`), which draws every quality
