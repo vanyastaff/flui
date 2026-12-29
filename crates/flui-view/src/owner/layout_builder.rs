@@ -44,7 +44,7 @@ use flui_objects::BuildDuringLayoutCell;
 #[cfg(any(test, feature = "testing"))]
 use flui_objects::LayoutConstraintsCell;
 use flui_rendering::error::RenderError;
-use flui_rendering::pipeline::PipelineCell;
+use flui_rendering::pipeline::{NotedLayouts, PipelineCell};
 use smallvec::SmallVec;
 
 use super::{BuildOwner, build_owner::BuildScopeTarget};
@@ -89,11 +89,11 @@ pub(crate) const MAX_LAZY_BAND_PASSES: usize = 6;
 /// What one pass of the layout↔build fixpoint did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PassOutcome {
-    /// Nothing rebuilt, no lazy band was serviced and no node was asked for a
-    /// layout for the first time: the tree is settled.
+    /// Nothing rebuilt, no lazy band was serviced, no node was asked for a
+    /// layout for the first time and no animation ticked: the tree is settled.
     Settled,
     /// Another pass is needed and this one made progress (see [`classify_pass`]),
-    /// or left a layout mark on a node not marked since something was built.
+    /// or left a layout mark or an unread tick on a node that had none since something was built.
     Advanced,
     /// Another pass is needed and nothing but a scope rebuilding on its own
     /// explains it.
@@ -553,7 +553,7 @@ impl BuildOwner {
     /// The loop drives `run_layout` → `service_layout_builders` +
     /// `service_child_requests` until no builder needs a build, no lazy
     /// sliver requested or evicted a child and no render object asked another
-    /// node for a layout, then delegates to
+    /// node for a layout or ticked an animation that may ask for one, then delegates to
     /// [`PipelineOwner::run_frame`](flui_rendering::pipeline::PipelineOwner::run_frame)
     /// for the full
     /// layout → paint → semantics sequence. `run_frame`'s own
@@ -680,9 +680,9 @@ impl BuildOwner {
         // Per settle call, so the focus re-settle of a frame has its own.
         let mut built_earlier: SlotSet<ElementId> = SlotSet::new();
         let mut previous: SlotSet<ElementId> = SlotSet::new();
-        // The nodes marked for layout by the passes since the last one that
+        // The nodes marked for layout, or with an animation to read, by the passes since the last that
         // built something.
-        let mut asked: SlotSet<RenderId> = SlotSet::new();
+        let mut noted = NotedLayouts::default();
         let converged: Result<
             FixpointEnd,
             flui_foundation::TreeError<flui_rendering::error::RenderError>,
@@ -739,14 +739,14 @@ impl BuildOwner {
                 match outcome {
                     // A layout asked for in this pass would be done by the final
                     // `run_frame`, after the last build (ADR-0538 §3).
-                    PassOutcome::Settled if pipeline.note_layout_marks(&mut asked) => {
+                    PassOutcome::Settled if pipeline.note_layout_marks(&mut noted) => {
                         Ok(PassOutcome::Advanced)
                     }
                     PassOutcome::Settled => Ok(PassOutcome::Settled),
                     // What was built may give a node marked before a reason to be
                     // marked again. This pass has a bound of its own.
                     PassOutcome::Advanced | PassOutcome::Charged => {
-                        asked.clear();
+                        noted.clear();
                         Ok(outcome)
                     }
                 }
