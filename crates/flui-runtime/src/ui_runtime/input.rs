@@ -400,7 +400,8 @@ impl UiRuntime {
 
     /// Whether something in `presentation_id`'s window takes a pointer where `event` is, as the
     /// window was laid out last: `false` over what lets the pointer through to whatever the host
-    /// shows under the window, before the first frame, and for an event with no place. It
+    /// shows under the window, before the first frame, and for an event with no place. A scroll goes
+    /// on being taken where the pointer left what scrolls. It
     /// delivers nothing, and reads each motion track where the event's own hit test will.
     #[must_use]
     pub fn takes_pointer_event(
@@ -414,6 +415,13 @@ impl UiRuntime {
         else {
             return false;
         };
+        if let PointerEvent::Scroll(scroll) = event
+            && presentation
+                .gestures()
+                .is_scroll_claimed(InputSurface::Window, scroll)
+        {
+            return true;
+        }
         let kind = event
             .pointer_kind()
             .unwrap_or(flui_interaction::events::PointerKind::Unknown);

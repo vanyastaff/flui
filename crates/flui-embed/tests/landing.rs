@@ -2,18 +2,22 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use flui_embed::InputHandled::{self, No, Yes};
 use flui_foundation::geometry::Offset;
 use flui_interaction::events::{
-    PointerEvent, PointerId, PointerKind, make_cancel_event_for_id, make_down_event_for_id,
-    make_move_event_for_id, make_up_event_for_id,
+    PanZoomEvent, PanZoomPhase, PanZoomTransform, PointerButtons, PointerEvent, PointerId,
+    PointerKind, PointerPosition, PointerSource, make_cancel_event_for_id, make_down_event_for_id,
+    make_move_event_for_id, make_scroll_event, make_up_event_for_id,
 };
 use flui_interaction::pointer::HitTestBehavior;
 use flui_painting::styling::Color;
-use flui_platform::{PlatformInput, PointerFrame};
+use flui_platform::{EventTime, PlatformInput, PointerFrame};
 
-use flui_widgets::{ColoredBox, Listener, Positioned, SizedBox, Stack, Text};
+use flui_widgets::{
+    ColoredBox, Listener, Positioned, SingleChildScrollView, SizedBox, Stack, Text,
+};
 
 use crate::support::{Application, Panel};
 
@@ -102,16 +106,98 @@ fn a_hover_is_whose_it_is_over() {
     assert_eq!(heard_by_the_veil.get(), 1);
 }
 
-/// A hidden interface takes no pointer, and has let go of the contact that was on it.
+/// A hidden interface takes no press. The contacts of before keep to whom they were: the
+/// application never had the press of the interface's, and has not lifted its own.
 #[test]
-fn a_hidden_interface_takes_no_pointer() {
+fn a_hidden_interface_takes_no_press() {
     let mut app = Application::new(Panel::default());
     app.settle();
     assert_eq!(heard(&mut app, down(1, ON)), Yes);
+    assert_eq!(heard(&mut app, down(2, OFF)), No);
     app.ui.set_visible(false);
-    assert_eq!(heard(&mut app, moved(1, ON)), No);
-    assert_eq!(heard(&mut app, down(2, ON)), No);
+    assert_eq!(heard(&mut app, down(3, ON)), No);
     app.ui.set_visible(true);
     app.settle();
-    assert_eq!(heard(&mut app, moved(1, OFF)), No);
+    for (id, whose) in [(1, Yes), (2, No), (3, No)] {
+        assert_eq!(heard(&mut app, moved(id, ON)), whose, "contact {id}");
+        assert_eq!(heard(&mut app, up(id, OFF)), whose, "contact {id}");
+        assert_eq!(heard(&mut app, down(id, ON)), Yes, "contact {id}");
+    }
+}
+
+/// A mouse that comes back with no button held hovers, though its release was told to another
+/// window.
+#[test]
+fn a_mouse_released_elsewhere_hovers_again() {
+    let mut app = Application::new(Panel::default());
+    app.settle();
+    let mouse = |at| make_down_event_for_id(finger(1), at, PointerKind::Mouse).expect("a place");
+    let hover = |at| {
+        let mut event = make_move_event_for_id(finger(1), at, PointerKind::Mouse).expect("a place");
+        if let PointerEvent::Move(motion) = &mut event {
+            motion.buttons = PointerButtons::default();
+        }
+        event
+    };
+    for (began, back, whose) in [(ON, OFF, No), (OFF, ON, Yes)] {
+        heard(&mut app, mouse(began));
+        app.ui.set_focused(false);
+        app.ui.set_focused(true);
+        assert_eq!(heard(&mut app, hover(back)), whose);
+    }
+}
+
+/// A pinch belongs to whichever it began on, as a contact does.
+#[test]
+fn a_pinch_is_whose_it_began_on() {
+    let mut app = Application::new(Panel::default());
+    app.settle();
+    for (began, went, whose) in [(ON, OFF, Yes), (OFF, ON, No)] {
+        for (at, phase) in [
+            (began, PanZoomPhase::Start),
+            (went, PanZoomPhase::Update(PanZoomTransform::IDENTITY)),
+            (went, PanZoomPhase::End),
+        ] {
+            let pointer = PointerSource::new(finger(9), PointerKind::Trackpad);
+            let at = PointerPosition::try_new(at.dx, at.dy).expect("a place");
+            let pinch = PanZoomEvent::new(pointer, EventTime::from_nanos(0), at, phase);
+            assert_eq!(heard(&mut app, PointerEvent::PanZoom(pinch)), whose);
+        }
+    }
+}
+
+/// A wheel is whose it is over, whoever has the button that is held; the one that turns a list
+/// goes on turning it where the pointer has left it, and is the interface's until it rests.
+#[test]
+fn a_wheel_is_of_what_it_turns() {
+    let long = ColoredBox::new(Color::RED).child(SizedBox::new(100.0, 1000.0));
+    let list = SizedBox::new(100.0, 100.0).child(SingleChildScrollView::new().child(long));
+    let mut app = Application::new(Stack::new((Positioned::new(list).left(0.0).top(0.0),)));
+    app.settle();
+    let wheel = |at| make_scroll_event(at, Offset::new(0.0, -20.0)).expect("a place");
+    assert_eq!(heard(&mut app, down(1, OFF)), No);
+    assert_eq!(heard(&mut app, wheel(OFF)), No);
+    app.turn_after(Duration::from_secs(5));
+    assert_eq!(
+        heard(&mut app, wheel(ON)),
+        Yes,
+        "under the application's drag"
+    );
+    assert_eq!(heard(&mut app, wheel(OFF)), Yes, "the list turns on");
+    app.turn_after(Duration::from_secs(5));
+    assert_eq!(heard(&mut app, wheel(OFF)), No, "the wheel had rested");
+}
+
+/// Before the first picture there is nothing to press: a press then is the application's alone.
+#[test]
+fn a_press_before_the_first_picture_is_not_heard_later() {
+    let panel = Panel::default();
+    let mut app = Application::new(panel.clone());
+    assert_eq!(heard(&mut app, down(1, ON)), No);
+    app.settle();
+    assert_eq!(panel.presses.get(), 0);
+    assert_eq!(heard(&mut app, up(1, ON)), No);
+    assert_eq!(heard(&mut app, down(1, ON)), Yes);
+    app.settle();
+    assert_eq!(panel.presses.get(), 1);
 }

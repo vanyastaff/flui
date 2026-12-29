@@ -144,6 +144,27 @@ impl ScrollSequences {
         ScrollAdmission::Active(sequence)
     }
 
+    /// Whether `event` goes on with a sequence that has its consumer, a route or a contact: it is
+    /// that one's wherever the pointer is by `now`.
+    pub(super) fn is_claimed(
+        &self,
+        surface: InputSurface,
+        event: &ScrollEvent,
+        now: flui_platform::EventTime,
+    ) -> bool {
+        if matches!(
+            event.phase,
+            Some(ScrollPhase::Began | ScrollPhase::MomentumBegan)
+        ) {
+            return false;
+        }
+        let key = (surface, SignalSource::from(event.pointer));
+        self.latches.borrow().get(&key).is_some_and(|sequence| {
+            now.saturating_duration_since(sequence.last_packet.get()) < sequence.idle.get()
+                && (sequence.route.borrow().is_some() || sequence.contact.borrow().is_some())
+        })
+    }
+
     pub(super) fn is_current(
         &self,
         surface: InputSurface,

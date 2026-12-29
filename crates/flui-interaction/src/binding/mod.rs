@@ -850,6 +850,15 @@ impl GestureBinding {
             || self.pan_zooms.any_claimed()
     }
 
+    /// Whether `scroll` on `surface` goes on with a sequence something already took: that gets it
+    /// though the pointer has left it since. For a host that shows the surface over content of its
+    /// own, which scrolls too.
+    #[must_use]
+    pub fn is_scroll_claimed(&self, surface: InputSurface, scroll: &ScrollEvent) -> bool {
+        let now = crate::events::interaction_now(self.clock.as_ref());
+        self.scrolls.is_claimed(surface, scroll, now)
+    }
+
     /// The paths a hit test of this presentation walks into.
     #[inline]
     #[must_use]

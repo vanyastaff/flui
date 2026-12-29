@@ -321,7 +321,8 @@ impl RenderingBinding {
     /// ([`HitTestBehavior::Translucent`](flui_interaction::pointer::HitTestBehavior::Translucent))
     /// takes nothing. `None` when the tree cannot answer now ([`ViewHitTest::TreeBusy`]).
     ///
-    /// Of a render object that panics the event's own hit test tells. Here it counts as a miss.
+    /// Of a render object that panics the event's own hit test tells. Here what was hit before it, a
+    /// translucent region too, answers for it.
     pub(crate) fn takes_pointer_at(
         &self,
         position: Offset,
@@ -335,7 +336,7 @@ impl RenderingBinding {
         });
         match shown {
             ViewHitTest::Answered { panic: None } => Some(taken),
-            // The walk unwound with its answer: what it hit besides is in the path.
+            // The walk unwound with its answer.
             ViewHitTest::Answered {
                 panic: Some(caught),
             } => {

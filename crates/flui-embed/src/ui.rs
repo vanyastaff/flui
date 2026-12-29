@@ -45,10 +45,11 @@ pub enum EmbedError {
 /// Whether an input is the interface's.
 ///
 /// A key is, when the shortcut or the focused widget it reached handled it. A pointer is, when
-/// something of the interface takes it where it is, and so is the rest of a contact that began
-/// there. Over a place that shows nothing, or that lets pointers through, it is the application's,
-/// and stays that until it is lifted. Of everything else the interface does not say, and the answer
-/// is [`No`](Self::No).
+/// something of the interface takes it where it is, and so is the rest of a contact or a pinch
+/// that began there; a wheel is, for as long as what it scrolls goes on taking it. Over a place
+/// that shows nothing, or that lets pointers through, a pointer is the application's, and a contact
+/// stays that until it is lifted. Of everything else the interface does not say, and the answer is
+/// [`No`](Self::No).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_enums,
@@ -80,6 +81,8 @@ pub struct EmbeddedUi {
     unsettled: Unsettled,
     /// Whose each contact is that has not ended.
     landings: Landings,
+    /// Whether a frame of the interface was given: until then there is nothing to point at.
+    pictured: bool,
 }
 
 impl std::fmt::Debug for EmbeddedUi {
@@ -177,6 +180,7 @@ impl EmbeddedUi {
             fonts,
             unsettled: Unsettled::new(now),
             landings: Landings::default(),
+            pictured: false,
         })
     }
 
@@ -294,7 +298,9 @@ impl EmbeddedUi {
             frame: None,
         };
         let _ = self.runtime.pump(&mut self.clock.clone(), &mut sink);
-        sink.frame
+        let frame = sink.frame;
+        self.pictured |= frame.is_some();
+        frame
     }
 
     /// Gives the interface an input: a pointer, a key, text an input method composed.
@@ -309,6 +315,10 @@ impl EmbeddedUi {
     /// drawn and a turn has taken note of it, and otherwise by the turn after that, so that it meets
     /// the picture the user saw. An application that always has a frame on its render thread has it
     /// one frame late.
+    ///
+    /// Several contacts in one [`PointerFrame`](flui_platform::PointerFrame) have one answer, and it is
+    /// the interface's when one of them is. An application whose own scene is touched too gives each
+    /// contact's event by itself.
     pub fn input(&mut self, input: PlatformInput) -> InputHandled {
         let happened = platform_input_time(&input).and_then(|time| {
             let since = Duration::from_nanos(time.as_nanos());
@@ -320,6 +330,10 @@ impl EmbeddedUi {
         let address = self.runtime.presentation_id();
         // Asked before the event is heard: what it reaches may move what lies under it.
         let landed = self.lands(&input);
+        if landed.is_some() && !self.pictured {
+            // Held for the first frame, it would be the application's and the interface's.
+            return InputHandled::No;
+        }
         let handled = self
             .runtime
             .enter(|runtime| runtime.handle_input_addressed(address, input));
@@ -338,15 +352,13 @@ impl EmbeddedUi {
             PlatformInput::PointerFrame(frame) => frame.events(),
             _ => return None,
         };
-        if !self.window.is_visible() {
-            return Some(false);
-        }
-        let (runtime, address) = (&self.runtime, self.runtime.presentation_id());
+        let (runtime, visible) = (&self.runtime, self.window.is_visible());
+        let address = runtime.presentation_id();
         // Each is asked, so that each contact is remembered.
         Some(events.iter().fold(false, |landed, event| {
             landed
                 | self.landings.takes(event, || {
-                    runtime.enter(|runtime| runtime.takes_pointer_event(address, event))
+                    visible && runtime.enter(|runtime| runtime.takes_pointer_event(address, event))
                 })
         }))
     }
@@ -395,8 +407,6 @@ impl EmbeddedUi {
     /// here. One that drops the frames instead is offered each again.
     pub fn set_visible(&mut self, visible: bool) {
         if self.window.set_visible(visible) {
-            // Hidden, it ends the contacts that were on it.
-            self.landings.clear();
             self.observe(WindowObservation::State);
             self.observe(WindowObservation::Visibility(visible));
         }
