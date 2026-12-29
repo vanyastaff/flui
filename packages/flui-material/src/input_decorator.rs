@@ -331,7 +331,7 @@ fn helper_or_error_line(decoration: &InputDecoration) -> Option<(&str, Supportin
 /// The container's fill and underline and the colour of the label are read at paint (ADR-0423 §5), so a
 /// pointer that enters or leaves repaints them and builds nothing, unless the
 /// theme gives the hint or the supporting line another style for it, or the label one that differs
-/// in more than its colour. The M3 defaults do neither.
+/// in more than a plain colour. The M3 defaults do neither.
 ///
 /// # Supporting line
 ///

@@ -287,19 +287,14 @@ pub fn a_label_keeps_the_text_style_around_its_field() {
             decorator_window(),
         )
     };
-    let height = |t: &mut Tester| {
-        let label = t.frame().only::<RenderParagraph>().expect("one text");
-        label.size.expect("the label is laid out").height
-    };
-
     let mut plain = mounted(|_| TextStyle::new());
     assert_eq!(text_colors(&mut plain), [IDLE]);
-    let around = height(&mut plain);
+    let around = label_height(&mut plain);
     plain.finish();
 
     let mut coloured = mounted(|_| TextStyle::new().with_color(HOVERED));
     assert_eq!(text_colors(&mut coloured), [HOVERED]);
-    assert_eq!(height(&mut coloured), around);
+    assert_eq!(label_height(&mut coloured), around);
     coloured.finish();
 
     let mut grown = mounted(|hovered| {
@@ -310,10 +305,54 @@ pub fn a_label_keeps_the_text_style_around_its_field() {
             style
         }
     });
-    assert_eq!(height(&mut grown), around);
+    assert_eq!(label_height(&mut grown), around);
     HeldPointer::mouse().move_to(&mut grown, ON);
-    assert!(height(&mut grown) > around, "the larger label is laid out");
+    assert!(
+        label_height(&mut grown) > around,
+        "the larger label is laid out"
+    );
     grown.finish();
+}
+
+/// A label follows the text style around its field when that changes under it.
+///
+/// Red-check: the field reads the style around it and does not depend on it.
+/// ```diff
+/// src/input_decorator.rs
+/// -                DefaultTextStyle::merge(ctx, &label_style, Text::new(label_text))
+/// +                DefaultTextStyle::new(label_style, Text::new(label_text))
+/// ```
+pub fn a_label_follows_a_new_text_style_around_its_field() {
+    let around = |size: f64| {
+        let mut theme = ThemeData::light();
+        theme.input_decoration_theme = Some(InputDecorationThemeData {
+            label_style: Some(WidgetStateProperty::all(Some(
+                TextStyle::new().with_color(HOVERED),
+            ))),
+            ..InputDecorationThemeData::default()
+        });
+        let decoration = InputDecoration {
+            helper_text: None,
+            ..filled()
+        };
+        let style = TextStyle::new().with_font_size(size);
+        Theme::new(
+            theme,
+            DefaultTextStyle::new(style, InputDecorator::new(decoration).child(child_stub())),
+        )
+    };
+    let mut t = Tester::mount_in(around(20.0), decorator_window());
+    let small = label_height(&mut t);
+    t.replace_root(around(40.0));
+    assert!(label_height(&mut t) > small, "the larger style reaches it");
+    assert_eq!(text_colors(&mut t), [HOVERED]);
+    t.finish();
+}
+
+/// The height of the one text of the frame.
+fn label_height(t: &mut Tester) -> f64 {
+    let label = t.frame().only::<RenderParagraph>().expect("one text");
+    label.size.expect("the label is laid out").height
 }
 
 /// A field disabled under the pointer shows no hover, and one enabled again shows it at once: the

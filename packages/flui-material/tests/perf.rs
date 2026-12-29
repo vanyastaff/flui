@@ -1,4 +1,5 @@
-//! What a Material control costs to mount, counted rather than timed.
+//! What a Material control costs to mount, and a checkbox and a button to hover and press, counted
+//! rather than timed.
 //!
 //! The control-cost scenarios of `crates/flui-widgets/tests/perf.rs`
 //! (`perf_raw_button_over_text`), for the controls of this catalog, measured
@@ -59,6 +60,7 @@ const SCENARIOS: &[&str] = &[
     "checkbox_alone",
     "checkbox_hovered_and_pressed",
     "chip_over_text",
+    "elevated_button_hovered_and_pressed",
     "elevated_button_over_text",
     "filter_chip_over_text",
     "ink_well_over_text",
@@ -210,21 +212,37 @@ fn visited(control: BoxedView) -> (FrameReport, Cost) {
     (work, measured.cost())
 }
 
-/// Every colour of a checkbox is read at paint (ADR-0423 §5), so a visit of the mouse builds what
-/// it builds of a bare well, which attaches its ink and lets it go at rest, and lays nothing out.
-#[test]
-fn perf_checkbox_hovered_and_pressed() {
-    let checkbox = Checkbox::new(false).on_changed(|_ctx, _value| {});
-    let (work, cost) = visited(checkbox.boxed());
-    let _baseline =
-        baselines().hold_measured("checkbox_hovered_and_pressed", &work.counters(), &cost);
+/// `scenario`'s visit of the mouse to `control`, held to its file: every colour is read at paint
+/// (ADR-0423), so it builds what a visit builds of a bare well, which attaches its ink and lets it
+/// go at rest, and lays nothing out.
+fn visit_cost(scenario: &str, control: BoxedView) {
+    let (work, cost) = visited(control);
+    let _baseline = baselines().hold_measured(scenario, &work.counters(), &cost);
     let well = InkWell::new()
         .on_tap(|_ctx| {})
         .child(SizedBox::new(48.0, 48.0));
     let (of_a_well, _) = visited(well.boxed());
     assert!(of_a_well.build.builds_run > 0, "the mouse reaches the well");
-    assert_eq!(work.build.builds_run, of_a_well.build.builds_run);
-    assert_eq!(work.pipeline.layout_passes, 0, "nothing is laid out");
+    assert_eq!(
+        work.build.builds_run, of_a_well.build.builds_run,
+        "{scenario}: only the well builds"
+    );
+    assert_eq!(
+        work.pipeline.layout_passes, 0,
+        "{scenario}: nothing is laid out"
+    );
+}
+
+#[test]
+fn perf_checkbox_hovered_and_pressed() {
+    let checkbox = Checkbox::new(false).on_changed(|_ctx, _value| {});
+    visit_cost("checkbox_hovered_and_pressed", checkbox.boxed());
+}
+
+#[test]
+fn perf_elevated_button_hovered_and_pressed() {
+    let button = ElevatedButton::new(Text::new("Save")).on_pressed(|_ctx| {});
+    visit_cost("elevated_button_hovered_and_pressed", button.boxed());
 }
 
 #[test]

@@ -794,6 +794,10 @@ fn text_input_contracts() {
             input_decorator::a_label_keeps_the_text_style_around_its_field,
         ),
         (
+            "input_decorator::a label follows a new text style around its field",
+            input_decorator::a_label_follows_a_new_text_style_around_its_field,
+        ),
+        (
             "input_decorator::a field disabled under the pointer shows no hover",
             input_decorator::a_field_disabled_under_the_pointer_shows_no_hover,
         ),

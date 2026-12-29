@@ -520,7 +520,7 @@ the listener, and so does `FloatingActionButton`, whose surface reads the elevat
 `FillAndBorder`, and its label reads its colour, through a `DefaultTextStyle::merge` of the label's
 style over the text style around the field. The text styles, which the build reads, are the
 resolution's other half (`PaintedStyle::Composed`), the label's without its colour, so a hover builds
-only where a theme varies the hint, the supporting line or more of the label than its colour. The
+only where a theme varies the hint, the supporting line or more of the label than a plain colour. The
 states a field's view gives (`Disabled`, `Focused`, `Error`) are the
 style's, and its controller holds `Hovered` alone.
 Each gives what it paints (`PaintedStyle`); a selection control's painter reads them from the source and

@@ -1,7 +1,7 @@
 ### Added
 
 - `DefaultTextStyle::merge` gives the texts below it the style around it with another merged over it,
-  and keeps the alignment, the line cap and the overflow, as Flutter's constructor of that name does.
+  and keeps the rest of that scope, as Flutter's constructor of that name does.
 
 ### Changed
 
