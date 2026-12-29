@@ -130,16 +130,25 @@ pub(crate) fn held_pixels(
         return None;
     }
     let bounds = affine.map_bounds(rect).ok()??;
-    let corners = [
-        on_grid(dvec2(bounds.left(), bounds.top())),
-        on_grid(dvec2(bounds.right(), bounds.bottom())),
-    ];
     let whole = |corner: &DVec2| corner.as_vec2().fract() == Vec2::ZERO;
-    if !hard && !corners.iter().all(whole) {
+    if !hard && !corners_of(bounds).iter().all(whole) {
         return None;
     }
-    let [first, last] = corners.map(|corner| (corner - 0.5).ceil());
-    Some(Rect::from_ltrb(first.x, first.y, last.x, last.y))
+    Some(pixels_centred_in(bounds))
+}
+
+/// The left top and right bottom corners of `bounds` on a mask's grid.
+fn corners_of(bounds: Rect<f64>) -> [DVec2; 2] {
+    [
+        on_grid(dvec2(bounds.left(), bounds.top())),
+        on_grid(dvec2(bounds.right(), bounds.bottom())),
+    ]
+}
+
+/// The pixels whose centres `bounds` holds, as [`held_pixels`] tells them.
+pub(crate) fn pixels_centred_in(bounds: Rect<f64>) -> Rect<f64> {
+    let [first, last] = corners_of(bounds).map(|corner| (corner - 0.5).ceil());
+    Rect::from_ltrb(first.x, first.y, last.x, last.y)
 }
 
 #[derive(Clone, Debug, Default)]

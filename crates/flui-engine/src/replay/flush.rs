@@ -785,7 +785,7 @@ impl GpuReplay {
             if let ExternalSource::Backdrop(shown) = &image.texture
                 && let Some(pane) = self.pane_binding(shown.run)
             {
-                instance.src_uv = pane.holds.uv(shown.pixels());
+                instance.src_uv = pane.holds.uv(shown.output);
             }
             let _ = self.texture_batch.add(instance);
         }

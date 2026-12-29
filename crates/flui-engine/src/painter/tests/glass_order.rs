@@ -188,17 +188,24 @@ fn a_page_of_cards_is_its_panes_and_one_segment() {
 /// between them.
 #[test]
 fn a_pane_after_one_that_shows_nothing_reads_what_is_drawn_before_it() {
-    let group = BackdropGroupKey::new();
-    let items = items_of(|painter| {
-        painter.save();
-        painter.clip_rect(card(4), Clip::HardEdge);
-        pane(painter, card(0), &group);
-        painter.restore();
-        fill(painter, card(1));
-        pane(painter, card(2), &group);
-        fill(painter, card(3));
-    });
-    assert_eq!(items, ["pane", "segment over 0", "pane", "segment over 1"]);
+    let under = |clip: Rect<f64>, first: Rect<f64>| {
+        let group = BackdropGroupKey::new();
+        items_of(|painter| {
+            painter.save();
+            painter.clip_rect(clip, Clip::HardEdge);
+            pane(painter, first, &group);
+            painter.restore();
+            fill(painter, card(1));
+            pane(painter, card(2), &group);
+            fill(painter, card(3));
+        })
+    };
+    let read = ["pane", "segment over 0", "pane", "segment over 1"];
+    assert_eq!(under(card(4), card(0)), read, "a clip apart from it");
+    let beside = Rect::from_xywh(card(0).right(), 4.0, 90.0, 90.0);
+    assert_eq!(under(beside, card(0)), read, "a clip that touches it");
+    let thin = Rect::from_ltrb(10.6, 4.0, 11.4, 90.0);
+    assert_eq!(under(thin, card(0)), read, "a clip that holds no centre");
 }
 
 /// The pass of a rect of a partial frame draws no pane of the rect before it.

@@ -39,6 +39,7 @@ use crate::{
         backdrop_plan as backdrop,
         backdrop_share::SharedRuns,
         blur_plan::{BlurPlan, MAX_PASSES, Texels},
+        clip_chain::pixels_centred_in,
         command_ir::{
             AdvancedShapeOp, BackdropOp, ChainStep, DrawItem, FilterOp, ImageFilterPass,
             LayerFilter, LayerFilterChain, PathShadowOp, PendingOpacityLayer, SealedSegment,
@@ -673,7 +674,7 @@ impl FrameGraphBuilder<'_> {
         for GroupMember { item, shows } in members.drain(..) {
             let shows = shows.map(|(filter, output)| ShownBackdrop {
                 run: runs.place(filter),
-                output,
+                output: pixels_centred_in(output),
             });
             let makes = std::mem::replace(&mut makes, 0..0);
             let stage = self.push_plan(StagePlan::Backdrop { makes, shows });

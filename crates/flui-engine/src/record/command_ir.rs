@@ -1769,9 +1769,11 @@ impl BackdropOp {
             // Replay reports a clip whose bounds are refused.
             self.clip.chain.root_pixels().ok().flatten(),
         ];
-        (shown.into_iter().flatten()).try_fold(self.output_bounds, |written, shown| {
-            written.intersect(&shown)
-        })
+        (shown.into_iter().flatten())
+            .try_fold(self.output_bounds, |written, shown| {
+                written.intersect(&shown)
+            })
+            .filter(|written| !written.is_empty())
     }
 }
 
