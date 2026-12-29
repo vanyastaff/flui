@@ -13,6 +13,7 @@
 
 ### Changed
 
+- **`flui-painting`**: `PaintValue::paints_alike` is gone: `==` asks the same.
 - **`flui-widgets`**: `IconThemeData::color` is an `Option<PaintValue<Color>>` and the method of that
   name takes a colour or a live value. A reader that wants the colour of the moment calls
   `PaintValue::get`.

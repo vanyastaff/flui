@@ -199,7 +199,7 @@ pub fn hovering_and_pressing_a_button_repaints_without_building() {
 }
 
 /// A foreground that varies by state repaints the label and an icon in it and
-/// builds nothing, on a text button and on an icon button alike; an icon size
+/// builds nothing, on a text button and on an icon button alike; an icon size and an opacity
 /// set above the button reaches the icon, for which the button names none.
 ///
 /// Red-check: the label takes the foreground of the last build.
@@ -229,7 +229,7 @@ pub fn a_foreground_that_varies_by_state_repaints_the_label_and_the_icon() {
     let sized = |button: BoxedView| {
         Theme::new(
             ThemeData::light(),
-            IconTheme::new(IconThemeData::default().size(18.0), button),
+            IconTheme::new(IconThemeData::default().size(18.0).opacity(0.5), button),
         )
     };
     let label = || Row::new(vec![icon().boxed(), Text::new("Save").boxed()]);
@@ -246,21 +246,26 @@ pub fn a_foreground_that_varies_by_state_repaints_the_label_and_the_icon() {
         }
         colors
     };
-    for (view, drawn, side) in [
-        (text_button.style(style()).boxed(), 2, 18.0),
-        (icon_button.style(style()).boxed(), 1, 24.0),
+    for (view, has_text, side) in [
+        (text_button.style(style()).boxed(), true, 18.0),
+        (icon_button.style(style()).boxed(), false, 24.0),
     ] {
+        // The icon comes first and takes half of the colour, the text the whole of it.
+        let drawn = |color: Color| {
+            let icon = std::iter::once(color.with_opacity(0.5));
+            icon.chain(has_text.then_some(color)).collect::<Vec<_>>()
+        };
         let mut t = Tester::mount_in(sized(view), window());
-        assert_eq!(glyphs(&mut t), vec![IDLE; drawn]);
+        assert_eq!(glyphs(&mut t), drawn(IDLE));
         let shown = t.frame().only::<RenderIcon>().expect("one icon").rect();
         assert_eq!(shown.expect("it is laid out").width(), side);
 
         let mouse = HeldPointer::mouse();
         let hovered = builds(&mut t, |t| mouse.move_to(t, ON));
-        assert_eq!(glyphs(&mut t), vec![HOVERED; drawn]);
+        assert_eq!(glyphs(&mut t), drawn(HOVERED));
         assert_eq!(hovered, attach, "a hover builds what a well's does");
         let pressed = builds(&mut t, |t| mouse.press(t, ON));
-        assert_eq!(glyphs(&mut t), vec![PRESSED; drawn]);
+        assert_eq!(glyphs(&mut t), drawn(PRESSED));
         assert_eq!(pressed, 0, "a press builds nothing");
         t.finish();
     }

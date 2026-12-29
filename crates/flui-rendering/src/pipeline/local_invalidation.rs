@@ -321,7 +321,7 @@ impl LocalRenderNode {
         self.id
     }
 
-    /// The handle of the node's present attachment; `None` once it is detached or its owner is
+    /// The handle of the node's present attachment; `None` while it is detached and once its owner is
     /// gone.
     #[must_use]
     pub fn handle(&self) -> Option<LocalRenderInvalidationHandle> {

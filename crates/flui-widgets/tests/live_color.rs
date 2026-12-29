@@ -3,10 +3,12 @@
 //! nothing.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use flui_animation::ConstantAnimation;
 use flui_foundation::geometry::Size;
 use flui_objects::MainAxisSize;
+use flui_painting::DrawOp;
 use flui_painting::styling::Color;
 use flui_painting::typography::{TextSpan, TextStyle};
 use flui_painting::{PaintRecord, PaintSource, PaintValue, RecordField};
@@ -45,13 +47,34 @@ fn live(ink: &Ink) -> PaintValue<Color> {
     PaintValue::live(Rc::clone(ink), RecordField::<0>)
 }
 
-/// Mounts `view` over a source of [`INK`] and gives what it draws in, then what it draws in once
-/// the source holds [`NEXT`], holding that the change built and laid out nothing.
+/// The colour of each run of text and of each icon, in the order they are drawn.
+fn colors(t: &mut Tester) -> Vec<Color> {
+    let commands = t.frame().draw_list();
+    let mut colors = Vec::new();
+    for command in &commands {
+        match &command.op {
+            DrawOp::Paragraph {
+                paragraph, fill, ..
+            } => colors.extend(
+                paragraph
+                    .runs()
+                    .map(|run| run.fill().unwrap_or(fill).color().expect("one colour")),
+            ),
+            DrawOp::Path { paint, .. } => colors.push(paint.color),
+            _ => {}
+        }
+    }
+    colors
+}
+
+/// Mounts `view` over a source of [`INK`] and gives the colour of each run of text and of each icon
+/// it draws, then the same once the source holds [`NEXT`], holding that the change built and laid
+/// out nothing.
 fn repainted(view: impl FnOnce(PaintValue<Color>) -> BoxedView) -> [Vec<Color>; 2] {
     let ink: Ink = PaintRecord::source((INK,), ());
     let space = Constrain::loose(Size::new(400.0, 400.0)).child(view(live(&ink)));
     let mut t = Tester::mount(space);
-    let before = t.frame().draw_list().colors();
+    let before = colors(&mut t);
     let step = t.measure(|t| {
         ink.replace_record((NEXT,));
         ink.notify();
@@ -60,7 +83,7 @@ fn repainted(view: impl FnOnce(PaintValue<Color>) -> BoxedView) -> [Vec<Color>; 
     let report = step.report().expect("the window is open");
     assert_eq!(report.build.builds_run, 0, "nothing is built");
     assert_eq!(report.pipeline.nodes_laid_out, 0, "nothing is laid out");
-    let after = t.frame().draw_list().colors();
+    let after = colors(&mut t);
     t.finish();
     [before, after]
 }
@@ -92,15 +115,14 @@ pub(crate) fn text_that_names_no_colour_repaints_in_the_live_one() {
             .live_color(ink)
             .boxed()
     });
-    // A span's own colour is a run's, beside the paragraph's fill.
-    assert_eq!(before, [INK, Color::GREEN, INK, Color::BLACK]);
-    assert_eq!(after, [NEXT, Color::GREEN, NEXT, Color::BLACK]);
+    assert_eq!(before, [INK, Color::GREEN, Color::BLUE, Color::BLACK]);
+    assert_eq!(after, [NEXT, Color::GREEN, Color::BLUE, Color::BLACK]);
 }
 
 /// The style that animates carries the live colour, which applies at once.
 pub(crate) fn an_animated_style_carries_the_live_colour() {
     let [before, after] = repainted(|ink| {
-        AnimatedDefaultTextStyle::new(TextStyle::new(), Text::new("title"))
+        AnimatedDefaultTextStyle::new(TextStyle::new().with_color(Color::RED), Text::new("title"))
             .live_color(ink)
             .boxed()
     });
@@ -139,4 +161,27 @@ pub(crate) fn icons_that_name_no_colour_repaint_in_the_live_one() {
     let half = |color: Color| color.with_opacity(0.5);
     assert_eq!(before, [half(INK), half(Color::GREEN), INK, Color::BLUE]);
     assert_eq!(after, [half(NEXT), half(Color::GREEN), NEXT, Color::BLUE]);
+}
+
+/// A colour of the style that the live one replaces is in no run: a change of it animates nothing.
+///
+/// Red-check: the animated style keeps its fill beside the live colour.
+/// ```diff
+/// src/text/animated_default_text_style.rs
+/// -        self.style = self.style.with_fill(None);
+/// ```
+pub(crate) fn a_replaced_colour_of_an_animated_style_does_not_animate() {
+    let ink: Ink = PaintRecord::source((INK,), ());
+    let title = |ignored: Color| {
+        let style = TextStyle::new().with_color(ignored);
+        AnimatedDefaultTextStyle::new(style, Text::new("title")).live_color(live(&ink))
+    };
+    let mut t = Tester::mount(title(Color::RED));
+    t.replace_root(title(Color::GREEN));
+    t.pump(); // the first tick would anchor a run
+    let step = t.measure(|t| t.pump_for(Duration::from_millis(50)));
+    let report = step.report().expect("the window is open");
+    assert_eq!(report.build.builds_run, 0, "no tick builds the text anew");
+    assert_eq!(colors(&mut t), [INK]);
+    t.finish();
 }

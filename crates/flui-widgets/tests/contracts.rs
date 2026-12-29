@@ -1770,6 +1770,7 @@ fn animation_and_visibility() {
             ("animated_icon::icon_mirrors_under_rtl", crate::animated_icon::icon_mirrors_under_rtl),
             ("live_color::text_that_names_no_colour_repaints_in_the_live_one", crate::live_color::text_that_names_no_colour_repaints_in_the_live_one),
             ("live_color::an_animated_style_carries_the_live_colour", crate::live_color::an_animated_style_carries_the_live_colour),
+            ("live_color::a_replaced_colour_of_an_animated_style_does_not_animate", crate::live_color::a_replaced_colour_of_an_animated_style_does_not_animate),
             ("live_color::icons_that_name_no_colour_repaint_in_the_live_one", crate::live_color::icons_that_name_no_colour_repaint_in_the_live_one),
             ("symbol_effect::each_effect_peaks_where_its_timing_says", crate::symbol_effect::each_effect_peaks_where_its_timing_says),
             ("symbol_effect::a_one_shot_effect_plays_per_change_and_repeat", crate::symbol_effect::a_one_shot_effect_plays_per_change_and_repeat),

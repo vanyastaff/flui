@@ -65,6 +65,7 @@ impl AnimatedDefaultTextStyle {
     /// [`DefaultTextStyle::live_color`]. It applies at once, and the rest of the style animates.
     #[must_use]
     pub fn live_color(mut self, color: PaintValue<Color>) -> Self {
+        self.style = self.style.with_fill(None);
         self.live_color = Some(color);
         self
     }
