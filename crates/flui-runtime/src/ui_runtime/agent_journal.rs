@@ -14,6 +14,7 @@
 use std::collections::VecDeque;
 
 use flui_foundation::geometry::Offset;
+use flui_foundation::panic::FirstPanic;
 use flui_interaction::events::PointerEventExt;
 use flui_interaction::ids::InputSurface;
 use flui_platform::input::keyboard::{ImeComposition, Key, KeyEvent, KeyPress, KeyState};
@@ -280,22 +281,29 @@ impl UiRuntime {
     /// Journals `input`, routed to `state`, once an agent has been handed the window, and sends
     /// each entry to the window's subscribers. A point `surface`, a popup, reports is written where it is
     /// in the window, so that an agent finds there what it aimed at. Answers how far the journal had
-    /// come before.
+    /// come before, and the panic of a render object asked where the popup stands: the entry then names no
+    /// point.
     pub(super) fn journal_input(
         &self,
         state: &PresentationState,
         surface: InputSurface,
         input: &PlatformInput,
         injected: bool,
-    ) -> u64 {
+    ) -> (u64, FirstPanic) {
+        let mut first = FirstPanic::new();
+        if state.dev_agent.borrow().is_none() {
+            return (0, first);
+        }
         let corner = match surface {
-            InputSurface::Popup(popup) => state.pipeline().with(|tree| tree.popup_corner(popup)),
+            InputSurface::Popup(popup) => first
+                .contain(|| state.pipeline().with(|tree| tree.popup_corner(popup)))
+                .flatten(),
             InputSurface::Window | InputSurface::Embedded(_) => Some(Offset::ZERO),
         };
         let (before, entries) = {
             let mut slot = state.dev_agent.borrow_mut();
             let Some(slot) = slot.as_mut() else {
-                return 0;
+                return (0, first);
             };
             let before = slot.journal.last_seq();
             let steps = steps_of(input, || {
@@ -317,7 +325,7 @@ impl UiRuntime {
         for entry in entries {
             state.emit_agent_event(Event::InputEntryAdded(InputEvent::new(window, entry)));
         }
-        before
+        (before, first)
     }
 }
 

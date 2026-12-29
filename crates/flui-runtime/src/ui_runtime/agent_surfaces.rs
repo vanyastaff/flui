@@ -94,7 +94,14 @@ impl AgentSurfaces {
         if let (Some((course, step)), Some(pointer)) = (course_of(event), event.pointer_id()) {
             let at = self.position(event, course);
             let began = at.map(|at| self.begun.remove(at)).is_some();
-            if step == Step::Begins || (step == Step::GoesOn && began) {
+            let opens = match step {
+                Step::Begins => true,
+                // A pointer moves with no contact as well. A gesture that goes on with none open opens it,
+                // as the binding that latches it does.
+                Step::GoesOn => began || course != Course::Contact,
+                Step::Ends => false,
+            };
+            if opens {
                 self.begun.push(Begun {
                     pointer,
                     course,

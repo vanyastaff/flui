@@ -260,7 +260,7 @@ const ON_PAGE: LogicalPoint = LogicalPoint::new(45.0, 130.0);
 /// A pointer of a scenario is on the surface under it, as a system's is. A mouse that goes from the
 /// window to a popup leaves the window, and back again, after a cancelled press and whatever its
 /// source is named; a wheel moves no mouse. A contact and a scroll in phases that began on the
-/// popup stay its own wherever they go, in the coordinates of its page.
+/// popup stay its own wherever they go, in the coordinates of its page, a scroll without its `Began` too.
 ///
 /// Red-check: send no `Leave` to the surface a pointer goes from; send a contact, or a scroll in
 /// phases, to the surface under each of its events; forget the mouse at a cancel.
@@ -309,6 +309,9 @@ fn a_scenario_pointer_is_on_the_surface_under_it() {
         (IN_WINDOW, ScrollPhase::Ended, "scroll 125 -80"),
         (IN_WINDOW, ScrollPhase::Began, "window scroll 150 20"),
         (ON_PAGE, ScrollPhase::Ended, "window scroll 45 130"),
+        (ON_PAGE, ScrollPhase::Changed, "scroll 20 30"),
+        (IN_WINDOW, ScrollPhase::Changed, "scroll 125 -80"),
+        (IN_WINDOW, ScrollPhase::Cancelled, "scroll 125 -80"),
     ] {
         let heard_of = hears_of(&|t| t.perform(&phase(at, step)));
         assert_eq!(heard_of, [heard], "{step:?}");

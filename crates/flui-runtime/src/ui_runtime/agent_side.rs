@@ -146,7 +146,8 @@ pub(crate) trait AgentSide {
     fn answer_from_runtime_half(&self, ui_runtime: &UiRuntime, now: Instant);
 
     /// Platform input reached `presentation`: its agent's journal records it. Answers how far
-    /// the journal had come before.
+    /// the journal had come before, and the panic of a render object it asked, for the caller to
+    /// resume once the input is routed.
     fn journal_input(
         &self,
         ui_runtime: &UiRuntime,
@@ -154,7 +155,7 @@ pub(crate) trait AgentSide {
         surface: InputSurface,
         input: &PlatformInput,
         injected: bool,
-    ) -> u64;
+    ) -> (u64, FirstPanic);
 
     /// The runtime reports a failure `presentation` contained: its agent's log journal
     /// records it, with the text `detail` keeps. The readers it queued an event for are
@@ -333,7 +334,7 @@ impl AgentSide for AgentOwnerSide {
         surface: InputSurface,
         input: &PlatformInput,
         injected: bool,
-    ) -> u64 {
+    ) -> (u64, FirstPanic) {
         ui_runtime.journal_input(presentation, surface, input, injected)
     }
 

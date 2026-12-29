@@ -1062,8 +1062,8 @@ impl UiRuntime {
         let mut first = FirstPanic::new();
         for input in batch {
             first.contain(|| {
-                let mut first = FirstPanic::new();
-                for (surface, input) in report(state, input) {
+                let (reported, mut first) = report(state, input);
+                for (surface, input) in reported {
                     first.contain(|| {
                         self.handle_input_from(state.id(), surface, input, InputOrigin::Agent);
                     });
@@ -1152,22 +1152,38 @@ pub(super) fn widen(a: Option<JournalSpan>, b: Option<JournalSpan>) -> Option<Jo
     }
 }
 
-/// `input`, aimed at a point of `state`'s window, as the surfaces of the window report it. Where a
-/// page stands is asked with nothing borrowed: a render object on the way places it.
-fn report(state: &PresentationState, input: PlatformInput) -> SmallVec<[Reported; 2]> {
+/// `input`, aimed at a point of `state`'s window, as the surfaces of the window report it, and the
+/// panic of a render object asked where a page stands. That is asked with nothing borrowed. One
+/// that panics under a contact leaves the corner known last, so its end still goes out.
+fn report(
+    state: &PresentationState,
+    input: PlatformInput,
+) -> (SmallVec<[Reported; 2]>, FirstPanic) {
+    let mut first = FirstPanic::new();
     let PlatformInput::Pointer(event) = &input else {
-        return SmallVec::from_iter([(InputSurface::Window, input)]);
+        return (SmallVec::from_iter([(InputSurface::Window, input)]), first);
     };
     let aim = state.agent_input.borrow().surfaces.aim(event);
-    let on = state.pipeline().with(|pipeline| match aim {
-        Aim::At(point) => {
-            let popup = pipeline.popup_at(point)?;
-            Some((popup, pipeline.popup_corner(popup)?))
-        }
-        Aim::On(popup, last) => {
-            let popup = popup?;
-            Some((popup, pipeline.popup_corner(popup).unwrap_or(last)))
-        }
-    });
-    state.agent_input.borrow_mut().surfaces.report(event, on)
+    let on = match aim {
+        // A page no frame has shown yet has no surface, and a system reports the window there.
+        Aim::At(point) => first
+            .contain(|| {
+                state.pipeline().with(|pipeline| {
+                    let popup = pipeline.popup_at(point)?;
+                    Some((popup, pipeline.popup_corner(popup)?))
+                })
+            })
+            .flatten()
+            .filter(|&(popup, _)| state.shows_surface(InputSurface::Popup(popup))),
+        Aim::On(popup, last) => popup.map(|popup| {
+            let now = first.contain(|| state.pipeline().with(|tree| tree.popup_corner(popup)));
+            (popup, now.flatten().unwrap_or(last))
+        }),
+    };
+    if matches!(aim, Aim::At(_)) && first.is_held() {
+        // Nobody knows whose the point is.
+        return (SmallVec::new(), first);
+    }
+    let reported = state.agent_input.borrow_mut().surfaces.report(event, on);
+    (reported, first)
 }
