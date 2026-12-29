@@ -21,8 +21,8 @@ use crate::{
     events::{PointerEvent, PointerEventExt, PointerKind, TouchpadSwipePhase},
     gesture::arena::{
         AdmissionContext, ContactRole, GestureArena, GestureArenaEntry, GestureArenaMember,
-        GestureDeadlineRegistration, GestureDisposition, HeldOut, MotionFrame, MotionRole,
-        SweepModel,
+        GestureDeadlineRegistration, GestureDisposition, HeldOut, LiftRole, MotionFrame,
+        MotionRole, SweepModel,
     },
     gesture::observer::GestureContest,
     gesture::settings::GestureSettings,
@@ -37,6 +37,7 @@ pub struct ArenaMembership {
     arena: GestureArena,
     this: Weak<dyn GestureArenaMember>,
     role: ContactRole,
+    lift: LiftRole,
 }
 
 impl std::fmt::Debug for ArenaMembership {
@@ -54,6 +55,7 @@ impl ArenaMembership {
             arena,
             this,
             role: ContactRole::Discrete,
+            lift: LiftRole::None,
         }
     }
 
@@ -75,6 +77,13 @@ impl ArenaMembership {
     #[must_use]
     pub fn holding_contact(mut self) -> Self {
         self.role = ContactRole::Hold;
+        self
+    }
+
+    /// Say what a platform's lift of a contact means to the member (ADR-0577 §2).
+    #[must_use]
+    pub(crate) fn with_lift(mut self, lift: LiftRole) -> Self {
+        self.lift = lift;
         self
     }
 
@@ -117,6 +126,7 @@ impl ArenaMembership {
                 role: self.role,
                 feeder,
                 frame,
+                lift: self.lift.clone(),
             },
         )
     }

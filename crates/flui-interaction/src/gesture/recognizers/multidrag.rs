@@ -12,7 +12,8 @@ use crate::{
     containment::{FirstPanic, catch, caught},
     events::{PointerEvent, PointerEventExt, PointerKind},
     gesture::arena::{
-        GestureArena, GestureArenaEntry, GestureArenaMember, MotionFrame, MotionRole,
+        GestureArena, GestureArenaEntry, GestureArenaMember, LiftRole, LiftsContact, MotionFrame,
+        MotionRole, PreparedLift,
     },
     gesture::settings::{GestureSettings, GestureSettingsProvider},
     gesture::{PublishedPosition, VelocityTracker},
@@ -24,7 +25,7 @@ use flui_platform::input::capabilities::PointerKindSet;
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 use web_time::Instant;
 
@@ -69,6 +70,13 @@ impl MultiDragAxis {
 /// and root positions. Returning `None` rejects that contact.
 pub type MultiDragStartCallback =
     Rc<dyn Fn(PointerId, Offset<f64>) -> Option<Rc<dyn MultiDragHandle>>>;
+/// A drag made ready for a contact and not started yet: the call starts it and gives its
+/// client, or `None`, which rejects the contact.
+pub type MultiDragLiftStart = Box<dyn FnOnce() -> Option<Rc<dyn MultiDragHandle>>>;
+/// Asked for the drag a contact starts when the platform lifts it, with the same position as
+/// [`MultiDragStartCallback`]. It changes nothing: `None` leaves the contact as it was, and the
+/// returned start may never be called.
+pub type MultiDragLiftCallback = Rc<dyn Fn(PointerId, Offset<f64>) -> Option<MultiDragLiftStart>>;
 /// Movement delivered to one drag client.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -106,10 +114,11 @@ pub struct MultiDragEndDetails {
 #[derive(Default)]
 struct MultiDragCallbacks {
     on_start: Option<MultiDragStartCallback>,
+    on_lift: Option<MultiDragLiftCallback>,
 }
 impl Drop for MultiDragCallbacks {
     fn drop(&mut self) {
-        retire_callbacks!(self; on_start);
+        retire_callbacks!(self; on_start, on_lift);
     }
 }
 /// Collects immutable multi-drag policy and its client factory.
@@ -155,21 +164,47 @@ impl MultiDragGestureRecognizerBuilder {
         finish_containment(failure, std::thread::panicking());
         self
     }
+    /// Answer a platform that lifts the contacts of its own drag gesture (ADR-0577): what this
+    /// makes ready starts in place of [`on_start`](Self::on_start), with no movement delivered
+    /// first. Without it a contact is never given to the platform.
+    #[must_use]
+    pub fn on_lift(
+        mut self,
+        callback: impl Fn(PointerId, Offset<f64>) -> Option<MultiDragLiftStart> + 'static,
+    ) -> Self {
+        let outgoing = self.callbacks.on_lift.replace(Rc::new(callback));
+        let mut failure = FirstPanic::new();
+        retire_callback(outgoing, &mut failure);
+        finish_containment(failure, std::thread::panicking());
+        self
+    }
     /// Build the recognizer on its UI owner.
     #[must_use]
     pub fn build(self) -> Rc<MultiDragGestureRecognizer> {
-        Rc::<MultiDragGestureRecognizer>::new_cyclic(|this| MultiDragGestureRecognizer {
-            membership: ArenaMembership::new(self.arena, this.clone())
-                .with_motion_role(self.axis.motion_role()),
-            axis: self.axis,
-            settings: self.settings,
-            allowed_devices: self.allowed_devices,
-            callbacks: self.callbacks,
-            pointers: RefCell::new(BTreeMap::new()),
-            generation: Cell::new(0),
+        Rc::<MultiDragGestureRecognizer>::new_cyclic(|this| {
+            let drag: Weak<dyn LiftsContact> = this.clone();
+            let lift = if self.callbacks.on_lift.is_some() {
+                LiftRole::Drag(drag)
+            } else {
+                LiftRole::None
+            };
+            MultiDragGestureRecognizer {
+                membership: ArenaMembership::new(self.arena, this.clone())
+                    .with_motion_role(self.axis.motion_role())
+                    .with_lift(lift),
+                axis: self.axis,
+                settings: self.settings,
+                allowed_devices: self.allowed_devices,
+                callbacks: self.callbacks,
+                pointers: RefCell::new(BTreeMap::new()),
+                generation: Cell::new(0),
+            }
         })
     }
 }
+
+/// A start prepared for one lift, taken by the acceptance that follows.
+struct ReadyLift(Cell<Option<MultiDragLiftStart>>);
 
 struct MultiDragPointerState {
     id: ContactId,
@@ -191,6 +226,9 @@ struct MultiDragPointerState {
     /// Published position, smoothed after acceptance when the contact's
     /// settings select it.
     published: PublishedPosition,
+    /// What starts when the contact is accepted because the platform lifted it: alive while the
+    /// arena gives it the contact.
+    lift: Weak<ReadyLift>,
 }
 
 /// Recognizes independent drags for all admitted contacts.
@@ -414,7 +452,7 @@ impl MultiDragGestureRecognizer {
     }
 
     fn start_accepted_drag(&self, pointer: PointerId) {
-        let (id, initial_position) = {
+        let (id, initial_position, lifted) = {
             let mut pointers = self.pointers.borrow_mut();
             let Some(state) = pointers.get_mut(&pointer) else {
                 return;
@@ -423,19 +461,25 @@ impl MultiDragGestureRecognizer {
                 return;
             }
             state.accepted = true;
-            (state.id, state.initial_position)
+            let lifted = state.lift.upgrade().and_then(|ready| ready.0.take());
+            (state.id, state.initial_position, lifted)
         };
-        let callback = self.callbacks.on_start.clone();
+        let is_lifted = lifted.is_some();
         let mut client = None;
-        let mut failure = caught(|| {
-            invoke_callback(
-                callback,
-                || {},
-                |callback| {
-                    client = callback(pointer, initial_position);
-                },
-            );
-        });
+        let mut failure = if let Some(start) = lifted {
+            caught(|| client = start())
+        } else {
+            let callback = self.callbacks.on_start.clone();
+            caught(|| {
+                invoke_callback(
+                    callback,
+                    || {},
+                    |callback| {
+                        client = callback(pointer, initial_position);
+                    },
+                );
+            })
+        };
         if failure.is_held() || client.is_none() {
             if let Some(state) = self.remove_current(pointer, id) {
                 self.finish_pointer(pointer, state, None, &mut failure);
@@ -476,9 +520,12 @@ impl MultiDragGestureRecognizer {
         if self.is_current(pointer, id)
             && let Some(update) = update
         {
-            failure = caught(|| {
-                invoke_callback(Some(client.clone()), || {}, |client| client.update(update));
-            });
+            // The platform has the item: the movement before its lift stays unsaid.
+            if !is_lifted {
+                failure = caught(|| {
+                    invoke_callback(Some(client.clone()), || {}, |client| client.update(update));
+                });
+            }
         } else {
             failure = caught(|| {
                 invoke_callback(Some(client.clone()), || {}, MultiDragHandle::cancel);
@@ -571,6 +618,7 @@ impl GestureRecognizer for MultiDragGestureRecognizer {
                 last_time: now,
                 arena_entry: entry,
                 published,
+                lift: Weak::new(),
             },
         );
     }
@@ -609,6 +657,26 @@ impl GestureRecognizer for MultiDragGestureRecognizer {
         }
         finish_containment(failure, std::thread::panicking());
         CancelOutcome::Cancelled
+    }
+}
+impl LiftsContact for MultiDragGestureRecognizer {
+    fn prepare_lift(&self, contest: GestureContest) -> Option<PreparedLift> {
+        let pointer = contest.pointer();
+        let (id, position) = self
+            .pointers
+            .borrow()
+            .get(&pointer)
+            .filter(|state| !state.accepted && state.arena_entry.contest() == contest)
+            .map(|state| (state.id, state.initial_position))?;
+        let prepare = self.callbacks.on_lift.clone()?;
+        let start = prepare(pointer, position)?;
+        let ready = Rc::new(ReadyLift(Cell::new(Some(start))));
+        self.pointers
+            .borrow_mut()
+            .get_mut(&pointer)
+            .filter(|state| state.id == id && !state.accepted)?
+            .lift = Rc::downgrade(&ready);
+        Some(PreparedLift::new(&ready))
     }
 }
 impl GestureArenaMember for MultiDragGestureRecognizer {

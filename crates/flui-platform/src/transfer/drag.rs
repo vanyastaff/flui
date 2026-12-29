@@ -16,6 +16,7 @@ use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
 
 use flui_foundation::generation::Generation;
+use flui_foundation::geometry::Rect;
 use flui_foundation::{DragSessionId, IdExhausted, PressId, UiRuntimeId};
 
 use crate::transfer::data::{
@@ -281,6 +282,10 @@ pub type OsDragProvider =
 /// Told once, on the owner thread, how the OS session ended.
 pub type OsDragEndHook = Box<dyn FnOnce(OsDragEnd)>;
 
+/// Told once the platform carries a lifted item away from its place, before the
+/// session's [`OsDragEndHook`]. A lift that ends where it began never calls it.
+pub type OsDragBeginHook = Box<dyn FnOnce()>;
+
 /// Why the terms of an OS drag session could not be built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -515,6 +520,8 @@ pub struct OsDragRequest {
     provider: OsDragProvider,
     on_end: OsDragEndHook,
     image: Option<DragImage>,
+    bounds: Option<Rect>,
+    on_begin: Option<OsDragBeginHook>,
 }
 
 /// An [`OsDragRequest`] taken apart by the backend that starts it.
@@ -531,6 +538,11 @@ pub struct OsDragParts {
     pub on_end: OsDragEndHook,
     /// Optional RGBA8 drag preview image and hotspot for the OS drag session.
     pub image: Option<DragImage>,
+    /// Where the item is in its window ([`OsDragRequest::bounds`]).
+    pub bounds: Option<Rect>,
+    /// Told that the platform began to carry a lifted item. `None` for a session a
+    /// [`PlatformDragSource`] starts: that item has left its place already.
+    pub on_begin: Option<OsDragBeginHook>,
 }
 
 impl OsDragRequest {
@@ -549,6 +561,8 @@ impl OsDragRequest {
             provider,
             on_end,
             image: None,
+            bounds: None,
+            on_begin: None,
         }
     }
 
@@ -557,6 +571,25 @@ impl OsDragRequest {
     pub fn with_image(mut self, image: DragImage) -> Self {
         self.image = Some(image);
         self
+    }
+
+    /// Say where the item is in its window.
+    pub const fn with_bounds(mut self, bounds: Rect) -> Self {
+        self.bounds = Some(bounds);
+        self
+    }
+
+    /// Tell `on_begin` when the platform begins to carry the item it lifted.
+    pub fn with_begin_hook(mut self, on_begin: OsDragBeginHook) -> Self {
+        self.on_begin = Some(on_begin);
+        self
+    }
+
+    /// Where the item is in its window, for a platform that lifts a picture of it;
+    /// `None` when its source did not say.
+    #[must_use]
+    pub const fn bounds(&self) -> Option<Rect> {
+        self.bounds
     }
 
     /// The optional drag preview image attached to this request.
@@ -589,6 +622,8 @@ impl OsDragRequest {
             provider,
             on_end,
             image,
+            bounds,
+            on_begin,
         } = self;
         OsDragParts {
             terms,
@@ -596,6 +631,8 @@ impl OsDragRequest {
             provider,
             on_end,
             image,
+            bounds,
+            on_begin,
         }
     }
 }

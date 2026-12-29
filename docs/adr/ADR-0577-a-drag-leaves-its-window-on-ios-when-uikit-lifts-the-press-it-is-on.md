@@ -100,7 +100,7 @@ A lift is not yet a drag: the finger may come up without a move.
 ```rust
 impl OsDragRequest {
     /// Where the item is in its window, for a platform that lifts a picture of it.
-    pub fn bounds(&self) -> Option<Rect<LogicalPixels>>;
+    pub fn bounds(&self) -> Option<Rect>;
 }
 
 struct OsDragParts {

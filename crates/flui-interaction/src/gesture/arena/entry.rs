@@ -8,6 +8,7 @@ use smallvec::SmallVec;
 use super::{
     Admission, AdmissionContext, ContactRole, GestureArenaMember, GestureDisposition,
     composition::{BranchLink, CompositionKind, CompositionNode},
+    lift::LiftRole,
     ownership::{MotionCandidate, PanClaimNode, motion_owner},
 };
 use crate::pointer::pointer_capture::ContactFeeder;
@@ -54,6 +55,7 @@ pub(super) struct CarriedSuccessor {
     /// Whether it was admitted with a motion role.
     pub(super) moves: bool,
     pub(super) feeder: Option<ContactFeeder>,
+    pub(super) lift: LiftRole,
 }
 
 /// Arena entry for a single pointer.
@@ -124,6 +126,24 @@ impl ArenaEntryData {
 
     fn branch_of(&self, member: &Member) -> Option<&BranchLink> {
         self.admission(member)?.branch.as_ref()
+    }
+
+    /// How `member` answers a platform's lift of the contact.
+    pub(super) fn lift_role(&self, member: &Member) -> Option<&LiftRole> {
+        self.admission(member).map(|admission| &admission.lift)
+    }
+
+    /// The successor a hand-off of this contact goes to: the earliest that asked for
+    /// it, or else the earliest.
+    pub(super) fn chosen_successor(&self) -> Option<&Member> {
+        let mut successors = self
+            .members
+            .iter()
+            .filter(|member| self.is_successor(member));
+        let first = successors.clone().next();
+        successors
+            .find(|member| contains(&self.requested, member))
+            .or(first)
     }
 
     /// A `Sequenced` successor: it never wins the arena itself.
@@ -458,6 +478,7 @@ impl ArenaEntryData {
                 dormant: false,
                 feeder: context.feeder,
                 frame: context.frame,
+                lift: context.lift,
             },
         ));
         Some(rejected)
@@ -603,15 +624,16 @@ impl ArenaEntryData {
                 .filter(|node| hold.as_ref().is_some_and(|hold| hold.is_hold_of(node)))
                 .map(Rc::downgrade);
             if let Some(node) = node {
-                let feeder = self
-                    .admission(&member)
-                    .and_then(|admission| admission.feeder.clone());
+                let admission = self.admission(&member);
+                let feeder = admission.and_then(|admission| admission.feeder.clone());
+                let lift = admission.map_or_default(|admission| admission.lift.clone());
                 self.carried.push(CarriedSuccessor {
                     node,
                     requested: contains(&self.requested, &member),
                     moves: self.moves(&member),
                     member,
                     feeder,
+                    lift,
                 });
             } else {
                 losers.push((member, GestureDisposition::Rejected));

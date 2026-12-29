@@ -1640,6 +1640,19 @@ impl GestureBinding {
         });
     }
 
+    /// Give the contact of `press` to the drag a platform's lift of it starts (ADR-0577 §2):
+    /// the drag that succeeds a hold on it, or else an immediate drag that no long press
+    /// waits beside. Returns whether one took it; otherwise the contact goes on as it was.
+    pub(crate) fn lift(&self, press: flui_foundation::PressId) -> bool {
+        if self.close.is_closed() || self.contacts.is_retiring_any() {
+            return false;
+        }
+        let Some(pointer) = self.contacts.contact_of_press(press) else {
+            return false;
+        };
+        self.dispatch(|| self.arena.arena().lift(pointer))
+    }
+
     /// Whether any recognizer in the arena has an armed time-based deadline.
     ///
     /// The frame loop reads this right after [`tick_deadlines`](Self::tick_deadlines)

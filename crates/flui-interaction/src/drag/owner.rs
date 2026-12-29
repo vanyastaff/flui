@@ -9,23 +9,22 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use flui_foundation::geometry::Offset;
+use flui_foundation::geometry::{Offset, Rect};
 use flui_foundation::{DataTransferId, DragSessionId, PresentationId, UiRuntimeId};
 use flui_platform::input::pointer::{PointerSource, PressId};
 use flui_platform::transfer::data::{
-    DataTransferOffer, DragTransport, DropConclusion, DropFeedback, Mime, RepresentationDescriptor,
-    RepresentationIndex, TransferActions, TransferError, TransferPayload,
+    DataTransferOffer, DragTransport, DropConclusion, DropFeedback, TransferActions,
 };
 use flui_platform::transfer::drag::{
-    AllowedActions, DragError, DragMoment, DragReach, DragSessionKey, OsDragEnd, OsDragRequest,
-    OsDragStart, OsDragTerms, OsOffer, PlatformDragSource, ProcessNonce, plan_os_session,
-    validate_session,
+    AllowedActions, DragError, DragMoment, DragReach, DragSessionKey, OsDragEnd, OsDragStart,
+    PlatformDragSource, ProcessNonce, validate_session,
 };
 use flui_platform::{
     DragDropEvent, EventTime, PlatformWindow, Unsupported, UnsupportedReason, WindowAt, WindowId,
 };
 
 use super::cursor::{DragCursor, drag_cursor};
+use super::escalation::{Decided, decide, leave_window};
 use super::item::{DragItem, SessionData};
 use super::receiver::{DragPoint, DropReceiverSlot, ResolvedReceiver, receivers_on_path};
 use super::requests::OwnerWake;
@@ -73,6 +72,15 @@ pub trait DragObserver {
     fn escalation_refused(&self, error: DragError) {
         let _ = error;
     }
+
+    /// The platform draws the drag from here on: a session that ran in its window was lifted
+    /// out of it, and what the window shows of it goes. A drag that starts at the lift hears
+    /// nothing, having shown nothing.
+    fn lifted(&self) {}
+
+    /// The platform carries the item it lifted away from where it was. Until then the item may
+    /// come back to its place, and what it was lifted from stays.
+    fn left(&self) {}
 
     /// The drag is over.
     fn ended(&self, outcome: DragOutcome) {
@@ -126,6 +134,7 @@ pub struct DragStart {
     hit_test: Option<HitTestHandle>,
     capture: Option<PointerCapture>,
     observer: Option<Rc<dyn DragObserver>>,
+    bounds: Option<Rect>,
     /// The presentation cursor a mouse or pen drag shows its state on.
     pub(super) cursor: Option<WeakMouseTracker>,
 }
@@ -144,6 +153,7 @@ impl DragStart {
             hit_test: None,
             capture: None,
             observer: None,
+            bounds: None,
             cursor: None,
         }
     }
@@ -193,6 +203,12 @@ impl DragStart {
         self
     }
 
+    /// Where the item is in its window, for a platform that lifts a picture of it.
+    pub fn bounds(mut self, bounds: Rect) -> Self {
+        self.bounds = Some(bounds);
+        self
+    }
+
     /// Who hears about the session.
     pub fn observer(mut self, observer: Rc<dyn DragObserver>) -> Self {
         self.observer = Some(observer);
@@ -233,6 +249,10 @@ impl std::fmt::Debug for DragOwner {
 }
 
 impl DragOwner {
+    pub(super) fn shared(&self) -> &Shared {
+        &self.shared
+    }
+
     /// The machinery of `runtime`, in the platform instance named by `nonce`,
     /// answering the OS through `source`.
     ///
@@ -1555,7 +1575,7 @@ impl Drop for StartGuard<'_> {
 }
 
 /// Everything a [`DragView`] borrows, owned, so the view outlives no borrow.
-struct ViewParts {
+pub(super) struct ViewParts {
     data: Option<Rc<SessionData>>,
     offer: Option<DataTransferOffer>,
     key: Option<DragSessionKey>,
@@ -1565,7 +1585,7 @@ struct ViewParts {
 }
 
 impl ViewParts {
-    fn of_entry(state: &DragSessions, entry: &Entry) -> Self {
+    pub(super) fn of_entry(state: &DragSessions, entry: &Entry) -> Self {
         Self {
             data: Some(Rc::clone(&entry.data)),
             offer: None,
@@ -1591,7 +1611,7 @@ impl ViewParts {
         }
     }
 
-    fn with_view<R>(
+    pub(super) fn with_view<R>(
         &self,
         source: &Rc<dyn DragTransport>,
         run: impl FnOnce(&DragView<'_>) -> R,
@@ -1623,6 +1643,10 @@ impl std::fmt::Debug for DragHandle {
 }
 
 impl DragHandle {
+    pub(super) fn shared(&self) -> Option<Shared> {
+        self.shared.upgrade()
+    }
+
     /// Start a session.
     ///
     /// # Errors
@@ -1634,62 +1658,9 @@ impl DragHandle {
         if shared.borrow().stopped {
             return Err(DragError::SessionClosed);
         }
-        let DragStart {
-            source,
-            items,
-            allowed,
-            reach,
-            pointer,
-            press,
-            window,
-            hit_test,
-            capture,
-            observer,
-            cursor,
-        } = start;
-        let cursor = cursor
-            .zip(pointer)
-            .and_then(|(tracker, pointer)| DragCursor::for_pointer(tracker, pointer))
-            .map(Rc::new);
-        let reach = reach.unwrap_or_else(|| allowed.derived_reach());
-        let data = Rc::new(SessionData::new(items));
-        validate_session(allowed, reach, data.has_serialized())?;
-        let (timing, available) = window
-            .as_ref()
-            .and_then(std::rc::Weak::upgrade)
-            .and_then(|window| window.drag_source())
-            .map_or((OsDragStart::OnLeavingWindow, false), |drag_source| {
-                (drag_source.start_timing(), true)
-            });
-        let slot = {
-            let mut state = shared.borrow_mut();
-            let id = state.mint.next()?;
-            let slot = state.entries.insert(Entry {
-                id,
-                data,
-                allowed,
-                reach,
-                source,
-                pointer,
-                press,
-                window,
-                hit_test,
-                capture,
-                observer,
-                cursor: cursor.clone(),
-                held: None,
-                last_position: None,
-                tracker: DropTracker::default(),
-                over: source,
-                phase: DragPhase::Armed,
-                timing,
-                available,
-                refusal_told: false,
-                released: false,
-            });
-            (slot, id)
-        };
-        let (slot, id) = slot;
+        let entry = admit_start(&shared, start)?;
+        let (id, timing, cursor) = (entry.id, entry.timing, entry.cursor.clone());
+        let slot = shared.borrow_mut().entries.insert(entry);
         let mut guard = StartGuard {
             shared: &shared,
             slot,
@@ -1910,6 +1881,14 @@ impl std::fmt::Debug for DragSession {
 }
 
 impl DragSession {
+    pub(super) fn of(shared: &Shared, slot: usize, id: DragSessionId) -> Self {
+        Self {
+            shared: Rc::downgrade(shared),
+            slot,
+            id,
+        }
+    }
+
     fn shared(&self) -> Result<Shared, DragError> {
         self.shared.upgrade().ok_or(DragError::SessionClosed)
     }
@@ -2103,7 +2082,7 @@ fn scope_over(entry: &Entry, presentation: PresentationId) -> DragScope {
 /// Whether the sessions of a runtime reach its other presentations themselves,
 /// or only through an OS session.
 #[derive(Clone, Copy)]
-enum Siblings {
+pub(super) enum Siblings {
     /// The backend placed the pointer: a sibling window under it is reached on
     /// the source's capture, so none needs an OS session.
     InProcess,
@@ -2197,7 +2176,7 @@ fn locate(shared: &Shared, running: &Running, global: Offset<f64>) -> Over {
 }
 
 /// A no-op view source: a window-scope view never asks the platform.
-fn no_source() -> Rc<dyn DragTransport> {
+pub(super) fn no_source() -> Rc<dyn DragTransport> {
     Rc::new(flui_platform::transfer::data::NullDragTransport)
 }
 
@@ -2606,13 +2585,13 @@ fn conclude(shared: &Shared, slot: usize, id: DragSessionId, outcome: DragOutcom
 /// The end hook an OS session's backend holds. It ends the session once:
 /// with the outcome the backend reports, or cancelled when the backend drops
 /// the hook without reporting one, so a session the OS took always ends.
-struct OsEnd {
-    session: SessionRef,
-    reported: bool,
+pub(super) struct OsEnd {
+    pub(super) session: SessionRef,
+    pub(super) reported: bool,
 }
 
 impl OsEnd {
-    fn report(mut self, end: OsDragEnd) {
+    pub(super) fn report(mut self, end: OsDragEnd) {
         self.reported = true;
         let outcome = match end {
             OsDragEnd::Dropped(action) => DragOutcome::Dropped { action },
@@ -2771,6 +2750,67 @@ impl PendingOsDrag {
     }
 }
 
+/// The session `start` describes, in the table's form and not in it yet.
+///
+/// # Errors
+///
+/// Every [`DragError`] a configuration can earn.
+pub(super) fn admit_start(shared: &Shared, start: DragStart) -> Result<Entry, DragError> {
+    let DragStart {
+        source,
+        items,
+        allowed,
+        reach,
+        pointer,
+        press,
+        window,
+        hit_test,
+        capture,
+        observer,
+        cursor,
+        bounds,
+    } = start;
+    let cursor = cursor
+        .zip(pointer)
+        .and_then(|(tracker, pointer)| DragCursor::for_pointer(tracker, pointer))
+        .map(Rc::new);
+    let reach = reach.unwrap_or_else(|| allowed.derived_reach());
+    let data = Rc::new(SessionData::new(items));
+    validate_session(allowed, reach, data.has_serialized())?;
+    let (timing, available) = window
+        .as_ref()
+        .and_then(std::rc::Weak::upgrade)
+        .and_then(|window| window.drag_source())
+        .map_or((OsDragStart::OnLeavingWindow, false), |drag_source| {
+            (drag_source.start_timing(), true)
+        });
+    let id = shared.borrow_mut().mint.next()?;
+    Ok(Entry {
+        id,
+        data,
+        allowed,
+        reach,
+        source,
+        pointer,
+        press,
+        window,
+        hit_test,
+        capture,
+        observer,
+        cursor,
+        held: None,
+        last_position: None,
+        bounds,
+        tracker: DropTracker::default(),
+        over: source,
+        phase: DragPhase::Armed,
+        timing,
+        available,
+        refusal_told: false,
+        released: false,
+    })
+}
+
 /// Decide at `moment` whether the session becomes an OS session, and if so
 /// record the request for the host and leave every receiver of the window.
 fn escalate(
@@ -2780,65 +2820,14 @@ fn escalate(
     moment: DragMoment,
     siblings: Siblings,
 ) -> Result<bool, DragError> {
-    let (plan, running, request_parts) = {
-        let state = shared.borrow();
-        let entry = state.entry(slot, id).ok_or(DragError::SessionClosed)?;
-        if matches!(
-            entry.phase,
-            DragPhase::Dropping
-                | DragPhase::EscalationPending
-                | DragPhase::System { .. }
-                | DragPhase::Concluded { .. }
-        ) {
-            return Ok(false);
-        }
-        // A sibling the session reaches on its own capture needs no OS session.
-        let sibling = matches!(siblings, Siblings::ByOs)
-            && state
-                .presentations
-                .iter()
-                .any(|surface| surface.presentation != entry.source);
-        let Some(plan) = plan_os_session(
-            entry.timing,
-            moment,
-            entry.reach,
-            entry.allowed,
-            sibling,
-            entry.available,
-        )?
-        else {
-            return Ok(false);
-        };
-        (
-            plan,
-            (entry.tracker.clone(), ViewParts::of_entry(&state, entry)),
-            (
-                entry.source,
-                state.key_of(id),
-                Rc::clone(&entry.data),
-                entry.press,
-            ),
-        )
+    let Some(decided) = decide(shared, slot, id, moment, siblings)? else {
+        return Ok(false);
     };
-    let (presentation, key, data, press) = request_parts;
-    let (serialized, offered) = match plan.offer {
-        OsOffer::Full => first_of_each_type(data.descriptors()),
-        OsOffer::IdentityOnly => (Vec::new(), Vec::new()),
-    };
-    // Terms that cannot be offered refuse the OS session; the drag stays in
-    // its window.
-    let terms = OsDragTerms::try_new(key, serialized, plan.advertised)?;
-    let session = SessionRef {
-        shared: Rc::downgrade(shared),
-        slot,
-        id,
-    };
-    let request = os_request(terms, data, offered, press, session.clone());
-    let pending = PendingOsDrag {
-        presentation,
-        request,
-        session,
-    };
+    let Decided {
+        pending,
+        tracker,
+        parts,
+    } = decided;
     let cursor = {
         let mut state = shared.borrow_mut();
         let Some(entry) = state.entry_mut(slot, id) else {
@@ -2850,68 +2839,8 @@ fn escalate(
         state.pending.push_back((id, pending));
         cursor
     };
-    // Leaving the window leaves every receiver in it, and hides the in-window
-    // cursor override even if a receiver's `drag_left` panics.
-    let (tracker, parts) = running;
     let mut failure = ClosePanic::new();
-    failure.invoke(|| {
-        parts.with_view(&no_source(), |view| tracker.finish(view, None));
-    });
-    if let Some(cursor) = cursor {
-        failure.invoke(|| cursor.hide());
-    }
-    failure.retire(parts);
+    leave_window(&mut failure, &tracker, parts, cursor);
     failure.finish();
     Ok(true)
-}
-
-/// The serialized representations an OS session offers: the first of each
-/// media type, in offer order, since a transport offers each type once (a drag
-/// of two items with text offers the first item's). Returns them with the
-/// position each has among the drag's own representations.
-fn first_of_each_type(
-    descriptors: Vec<RepresentationDescriptor>,
-) -> (Vec<RepresentationDescriptor>, Vec<usize>) {
-    let mut seen = std::collections::BTreeSet::new();
-    let mut kept: Vec<RepresentationDescriptor> = Vec::with_capacity(descriptors.len());
-    let mut positions = Vec::with_capacity(descriptors.len());
-    for (position, descriptor) in descriptors.into_iter().enumerate() {
-        if seen.insert(descriptor.format.essence().to_owned()) {
-            kept.push(descriptor);
-            positions.push(position);
-        }
-    }
-    (kept, positions)
-}
-
-fn os_request(
-    terms: OsDragTerms,
-    data: Rc<SessionData>,
-    offered: Vec<usize>,
-    press: Option<PressId>,
-    session: SessionRef,
-) -> OsDragRequest {
-    // The identity is the terms' last representation, after the `offered`
-    // ones.
-    let serialized = offered.len();
-    let end = OsEnd {
-        session,
-        reported: false,
-    };
-    OsDragRequest::new(
-        terms,
-        press,
-        Box::new(move |RepresentationIndex(index)| {
-            let index = usize::from(index);
-            match index.cmp(&serialized) {
-                std::cmp::Ordering::Less => data.serialized(offered[index]),
-                std::cmp::Ordering::Equal => Ok(TransferPayload::Custom {
-                    mime: Mime::new(flui_platform::transfer::drag::IDENTITY_ESSENCE),
-                    bytes: Arc::from(Vec::new()),
-                }),
-                std::cmp::Ordering::Greater => Err(TransferError::Cancelled),
-            }
-        }),
-        Box::new(move |outcome| end.report(outcome)),
-    )
 }
