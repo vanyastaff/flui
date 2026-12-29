@@ -40,7 +40,7 @@ base=$(git merge-base "$head" "$main")
 # package's own sources included.
 packages=()
 while IFS= read -r package; do packages+=("$package"); done < <(
-  git -c core.quotePath=false diff --name-only --diff-filter=d "$base" "$head" -- '*.rs' '*.toml' '*.wgsl' |
+  git -c core.quotePath=false diff --name-only "$base" "$head" -- '*.rs' '*.toml' '*.wgsl' |
     while IFS= read -r path; do
       dir=$path
       while [[ "$dir" == */* ]]; do
