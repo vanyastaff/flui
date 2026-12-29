@@ -4,7 +4,7 @@
 //!
 //! [`InkWell`] already provides the hover/focus/press wiring and `Disabled`
 //! derivation, so it is reused here rather than re-deriving that composition
-//! from scratch. `Checkbox` shares the states of its [`SelectionControl`] with the
+//! from scratch. `Checkbox` shares the states of its [`PaintedControl`] with the
 //! `InkWell` it builds (via [`InkWell::states_controller`]): `InkWell`
 //! manages `Hovered`/`Focused`/`Pressed`/`Disabled` on it, `Checkbox` manages
 //! `Selected` on it (a `None` value counts as selected) — both read the same
@@ -26,7 +26,7 @@
 //! # Colours are read at paint (ADR-0423)
 //!
 //! The fill, the mark's colour and the outline are one record in the
-//! [`SelectionControl`] the state shares with its controller's
+//! [`PaintedControl`] the state shares with its controller's
 //! listener. The painter reads it at each paint and returns the source from
 //! `repaint`, so a hover or a press repaints the box and builds nothing. The
 //! theme reaches the source in `build`, which every change of it runs.
@@ -51,8 +51,8 @@ use flui_sdk::{
 
 use crate::color_scheme::ColorScheme;
 use crate::ink_well::{FocusIndicator, InkWell};
+use crate::painted_control::{ControlSource, PaintedControl, PaintedStyle};
 use crate::ripple::StateLayerAlpha;
-use crate::selection_control::{ControlColors, ControlSource, SelectionControl};
 use crate::shape::MaterialShape;
 use crate::state_color::resolve_state_color;
 use crate::theme::Theme;
@@ -314,7 +314,7 @@ struct CheckboxColors {
     theme: Rc<ThemeData>,
 }
 
-impl ControlColors for CheckboxColors {
+impl PaintedStyle for CheckboxColors {
     /// The box's fill, the mark's colour and the box's outline.
     type Painted = (Color, Color, BorderSide);
 
@@ -358,7 +358,7 @@ impl ControlColors for CheckboxColors {
 /// "Composition" section for why `Selected` lives here while
 /// `Hovered`/`Focused`/`Pressed`/`Disabled` are `InkWell`'s to manage.
 pub struct CheckboxState {
-    control: SelectionControl<CheckboxColors>,
+    control: PaintedControl<CheckboxColors>,
 }
 
 impl std::fmt::Debug for CheckboxState {
@@ -374,7 +374,7 @@ impl StatefulView for Checkbox {
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         CheckboxState {
-            control: SelectionControl::mount(self.mode.is_selected(), self.is_interactive(), ctx),
+            control: PaintedControl::mount(self.mode.is_selected(), self.is_interactive(), ctx),
         }
     }
 }

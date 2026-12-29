@@ -2,7 +2,7 @@
 //!
 //! # Composition: same InkWell-sharing shape as `Checkbox`/`Switch`
 //!
-//! [`RadioState`] owns one [`SelectionControl`], whose states it shares with the
+//! [`RadioState`] owns one [`PaintedControl`], whose states it shares with the
 //! [`InkWell`] it builds — `InkWell` manages
 //! `Hovered`/`Focused`/`Pressed`/`Disabled`, `Radio` manages `Selected`
 //! (`value == group_value`, recomputed on every `did_update_view`).
@@ -30,7 +30,7 @@
 //! no override surface in this crate, so it is not painted at all rather than
 //! drawn as a no-op transparent fill.
 //!
-//! The colour is read at paint from the [`SelectionControl`] the state holds
+//! The colour is read at paint from the [`PaintedControl`] the state holds
 //! (ADR-0423), so a hover or a press repaints the radio and builds nothing.
 
 use std::any::Any;
@@ -49,8 +49,8 @@ use flui_sdk::widgets::{CustomPaint, WidgetState, WidgetStateProperty, WidgetSta
 
 use crate::color_scheme::ColorScheme;
 use crate::ink_well::{FocusIndicator, InkWell};
+use crate::painted_control::{ControlSource, PaintedControl, PaintedStyle};
 use crate::ripple::StateLayerAlpha;
-use crate::selection_control::{ControlColors, ControlSource, SelectionControl};
 use crate::shape::MaterialShape;
 use crate::state_color::resolve_state_color;
 use crate::theme::Theme;
@@ -251,7 +251,7 @@ impl<T: PartialEq + Clone + 'static> Radio<T> {
 /// `Selected` lives here while `Hovered`/`Focused`/`Pressed`/`Disabled` are
 /// `InkWell`'s to manage.
 pub struct RadioState {
-    control: SelectionControl<RadioColors>,
+    control: PaintedControl<RadioColors>,
 }
 
 /// What the radio's colour resolves from, as its last build read it.
@@ -260,7 +260,7 @@ struct RadioColors {
     theme: Rc<ThemeData>,
 }
 
-impl ControlColors for RadioColors {
+impl PaintedStyle for RadioColors {
     /// The colour of the ring and of the dot.
     type Painted = Color;
 
@@ -292,7 +292,7 @@ impl<T: PartialEq + Clone + 'static> StatefulView for Radio<T> {
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         RadioState {
-            control: SelectionControl::mount(self.is_selected(), self.is_interactive(), ctx),
+            control: PaintedControl::mount(self.is_selected(), self.is_interactive(), ctx),
         }
     }
 }

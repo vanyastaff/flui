@@ -21,7 +21,7 @@ use flui_sdk::view::environment::{MediaQuery, PlatformConvention};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::WindowBackground;
 use flui_sdk::widgets::{
-    AppBuilder, BoxedLocalizationsDelegate, DefaultSelectionControls, PageTransitions,
+    AppBuilder, BoxedLocalizationsDelegate, DefaultPaintedControls, PageTransitions,
     RefreshIndicatorPhase, RefreshIndicatorStyle, Routable, Router, SizedBox, WidgetsApp,
 };
 
@@ -172,7 +172,7 @@ fn resolve_theme(
 ///
 /// 1. [`Theme`](crate::Theme) — publishing the [`ThemeData`] resolved by
 ///    [`ThemeMode`] × ambient platform brightness and contrast preference.
-/// 2. [`DefaultSelectionControls`], so the selection areas and text fields
+/// 2. [`DefaultPaintedControls`], so the selection areas and text fields
 ///    below show Material's touch handles: drops in the theme's primary
 ///    colour, each with its square corner on the end it moves, and Material's
 ///    toolbar over a touch selection on Android: a card with round ends, 44 px
@@ -436,7 +436,7 @@ impl StatelessView for MaterialApp {
             );
             // Every selection below takes Material's drops, in the primary
             // colour of the theme this builder publishes, and its toolbar.
-            let routes = DefaultSelectionControls::new(routes)
+            let routes = DefaultPaintedControls::new(routes)
                 .handles(MaterialHandles)
                 .menu(MaterialSelectionMenu);
             // The window clears to the colour a `Scaffold` paints by default,

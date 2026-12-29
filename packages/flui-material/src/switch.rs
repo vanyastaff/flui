@@ -2,7 +2,7 @@
 //!
 //! # Composition: same InkWell-sharing shape as `Checkbox`
 //!
-//! [`SwitchState`] owns one [`SelectionControl`], whose states it shares with the
+//! [`SwitchState`] owns one [`PaintedControl`], whose states it shares with the
 //! [`InkWell`] it builds — `InkWell` manages
 //! `Hovered`/`Focused`/`Pressed`/`Disabled`, `Switch` manages `Selected`
 //! (`Switch` has no tristate `null` to special-case, unlike `Checkbox`).
@@ -44,8 +44,8 @@ use flui_sdk::widgets::{
 
 use crate::color_scheme::ColorScheme;
 use crate::ink_well::{FocusIndicator, InkWell};
+use crate::painted_control::{ControlSource, PaintedControl, PaintedStyle};
 use crate::ripple::StateLayerAlpha;
-use crate::selection_control::{ControlColors, ControlSource, SelectionControl};
 use crate::shape::MaterialShape;
 use crate::state_color::resolve_state_color;
 use crate::theme::Theme;
@@ -255,7 +255,7 @@ impl Switch {
 /// `Hovered`/`Focused`/`Pressed`/`Disabled` are `InkWell`'s to manage.
 /// It also owns the animated toggle position (see [`Switch`]'s docs).
 pub struct SwitchState {
-    control: SelectionControl<SwitchStyle>,
+    control: PaintedControl<SwitchStyle>,
     position: AnimatedValue<f64>,
     /// What the painter reads, made once.
     paint: Rc<SwitchPaint>,
@@ -267,7 +267,7 @@ struct SwitchStyle {
     theme: Rc<ThemeData>,
 }
 
-impl ControlColors for SwitchStyle {
+impl PaintedStyle for SwitchStyle {
     type Painted = SwitchEnds;
 
     const UNRESOLVED: SwitchEnds = SwitchEnds {
@@ -362,7 +362,7 @@ impl StatefulView for Switch {
             .debug_label("Switch")
             .build_on(None)
             .expect("BUG: a switch position is 0 or 1, always finite");
-        let control = SelectionControl::mount(self.value, self.is_interactive(), ctx);
+        let control = PaintedControl::mount(self.value, self.is_interactive(), ctx);
         let paint = Rc::new(SwitchPaint {
             position: position.animation(),
             colors: Rc::clone(control.source()),

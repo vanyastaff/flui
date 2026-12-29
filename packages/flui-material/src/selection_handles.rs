@@ -1,7 +1,7 @@
 //! Material's touch handles: a drop in the theme's primary colour, a
 //! circle with one square corner that points at the end it moves.
 //!
-//! Flutter 3.50.2 draws the same shape in `MaterialTextSelectionControls`
+//! Flutter 3.50.2 draws the same shape in `MaterialTextPaintedControls`
 //! (`material/text_selection.dart:75-118`, `_TextSelectionHandlePainter` at
 //! 290-311): a 22 px circle joined with the square of its top-left quarter,
 //! rotated to point up-right for the handle left of its end, up-left for the

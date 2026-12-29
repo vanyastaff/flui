@@ -503,9 +503,9 @@ listener and the mounted surface's relay included
 `CountingAllocator` around each state change). This is the first step of ADR-0423:
 §4 adds the label's foreground to the record.
 The resolve, its commit and the listener are `src/state_source.rs`'s, generic over the family's
-`StateStyle`. `Checkbox`, `Radio` and `Switch` share `src/selection_control.rs`'s
-`SelectionControl` over it: the controller seeded with `Selected` and `Disabled`, the source and
-the listener. Each gives its colours (`ControlColors`); its painter reads them from the source and
+`StateStyle`. `Checkbox`, `Radio` and `Switch` share `src/painted_control.rs`'s
+`PaintedControl` over it: the controller seeded with `Selected` and `Disabled`, the source and
+the listener. Each gives its colours (`PaintedStyle`); its painter reads them from the source and
 repaints for it, and a switch's painter for its toggle position too (`SwitchPaint`), the record
 holding the colours of both ends. The state reads the theme in `build`, so such a control adds no
 element, and `did_update_view` writes the states under `FollowStates::before_build`, so that no
@@ -674,7 +674,7 @@ column its full horizontal padding. Only the absence of both tiers selects
 the default half-padding beside the checkbox. Heading and data cells consume
 the same resolved choice.
 
-The `selection_control_contracts` rows
+The `painted_control_contracts` rows
 `themed_checkbox_margin_matches_the_same_widget_margin` and
 `checkbox_margin_override_beats_the_theme_without_changing_default_spacing`
 compare actual mounted heading/data text insets and checkbox-column widths;

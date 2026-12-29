@@ -1,13 +1,12 @@
-//! [`SelectionControl`]: the states and the painted colours of a control whose
-//! `CustomPaint` painter draws it (`Checkbox`, `Radio`, `Switch`), read at
-//! paint (ADR-0423 §5).
+//! [`PaintedControl`]: the states of a control and what it paints for them, for
+//! a control whose build reads no state (ADR-0423 §5).
 //!
 //! The control writes `Selected` and `Disabled`, and the `InkWell` it builds
 //! writes `Hovered`, `Pressed` and the focus states on the same controller.
-//! What a family adds is its colours ([`ControlColors`]). Its painter reads
-//! them from the source and returns a listenable of that source from
-//! `repaint`, so a hover or a press repaints and builds nothing. No field of
-//! such a build follows the states: the well resolves its overlay itself.
+//! What a family adds is how its painted values resolve ([`PaintedStyle`]).
+//! What draws it reads them from the source at paint and repaints for it, so a
+//! hover or a press repaints and builds nothing. The well resolves its overlay
+//! itself.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -18,39 +17,39 @@ use flui_sdk::widgets::{WidgetState, WidgetStates, WidgetStatesController};
 
 use crate::state_source::{FollowStates, StateSource, StateStyle, follow_listener, state_source};
 
-/// What a selection control's painted colours resolve from, as its last build
+/// What a control's painted values resolve from, as its last build
 /// read them: the overrides of its view and the theme.
-pub(crate) trait ControlColors: 'static {
-    /// What the painter reads.
+pub(crate) trait PaintedStyle: 'static {
+    /// What is read at paint.
     type Painted: Copy + PartialEq + 'static;
 
     /// What the source holds until the first build commits, before the
-    /// painter that reads it is created.
+    /// render object that reads it is created.
     const UNRESOLVED: Self::Painted;
 
-    /// The colours for the controller's `states`. The theme's resolvers,
+    /// The painted values for the controller's `states`. The theme's resolvers,
     /// which are application code, run in it.
     fn resolve(&self, states: WidgetStates) -> Self::Painted;
 }
 
-/// The colours of the last build, `None` before the first.
-pub(crate) struct ControlStyle<C>(RefCell<Option<C>>);
+/// The style of the last build, `None` before the first.
+pub(crate) struct LastStyle<C>(RefCell<Option<C>>);
 
-/// What a selection control's state, its controller's listener and its painter
+/// What a control's state, its controller's listener and what draws it
 /// share.
-pub(crate) type ControlSource<C> = StateSource<ControlStyle<C>>;
+pub(crate) type ControlSource<C> = StateSource<LastStyle<C>>;
 
-impl<C: ControlColors> StateStyle for ControlStyle<C> {
+impl<C: PaintedStyle> StateStyle for LastStyle<C> {
     type Painted = C::Painted;
     type Build = ();
     type Built = ();
 
     fn resolve(&self, states: &WidgetStates) -> (C::Painted, ()) {
-        let colors = self.0.borrow();
+        let style = self.0.borrow();
         (
-            colors
+            style
                 .as_ref()
-                .map_or(C::UNRESOLVED, |colors| colors.resolve(*states)),
+                .map_or(C::UNRESOLVED, |style| style.resolve(*states)),
             (),
         )
     }
@@ -62,16 +61,16 @@ impl<C: ControlColors> StateStyle for ControlStyle<C> {
     }
 }
 
-/// The states of a mounted selection control and the source its painter
-/// reads, which follows them until this drops.
-pub(crate) struct SelectionControl<C: ControlColors> {
+/// The states of a mounted control and the source it is painted from
+/// at paint, which follows them until this drops.
+pub(crate) struct PaintedControl<C: PaintedStyle> {
     states: WidgetStatesController,
     source: Rc<ControlSource<C>>,
-    /// Resolves the colours on every change of `states` and commits them.
+    /// Resolves the style on every change of `states` and commits its values.
     _states_listener: Subscription,
 }
 
-impl<C: ControlColors> SelectionControl<C> {
+impl<C: PaintedStyle> PaintedControl<C> {
     /// A control mounting `selected` and `interactive`, both seeded so that
     /// the first build reads them: the well's node writes the same `Disabled`
     /// after it (ADR-0322 §3).
@@ -84,7 +83,7 @@ impl<C: ControlColors> SelectionControl<C> {
             initial = initial.with_state(WidgetState::Disabled);
         }
         let states = WidgetStatesController::new(initial);
-        let source = state_source(C::UNRESOLVED, ControlStyle(RefCell::new(None)));
+        let source = state_source(C::UNRESOLVED, LastStyle(RefCell::new(None)));
         let rebuild = ctx.rebuild_handle();
         let states_listener = states.listen(follow_listener(&states, &source, move || {
             rebuild.schedule(RebuildReason::StateChange);
@@ -105,13 +104,13 @@ impl<C: ControlColors> SelectionControl<C> {
         });
     }
 
-    /// The build's resolve: the painted record takes `colors`, which every
+    /// The build's resolve: the painted record takes `style`, which every
     /// change of the view or of the theme makes again.
     ///
-    /// The replaced colours drop last: a theme's resolvers hold application
-    /// values, whose `Drop` runs with the new colours committed.
-    pub(crate) fn compose(&self, colors: C) {
-        let replaced = self.source.style.0.replace(Some(colors));
+    /// The replaced style drops last: a theme's resolvers hold application
+    /// values, whose `Drop` runs with the new values committed.
+    pub(crate) fn compose(&self, style: C) {
+        let replaced = self.source.style.0.replace(Some(style));
         self.source.compose(&self.states);
         drop(replaced);
     }
@@ -121,7 +120,7 @@ impl<C: ControlColors> SelectionControl<C> {
         &self.states
     }
 
-    /// The source the control's painter reads.
+    /// The source the control is painted from.
     pub(crate) fn source(&self) -> &Rc<ControlSource<C>> {
         &self.source
     }

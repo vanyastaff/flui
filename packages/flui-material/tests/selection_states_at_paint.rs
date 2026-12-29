@@ -4,7 +4,7 @@
 //! an override that changes with no state change repaints too; a switch
 //! hovered while it toggles keeps its motion.
 //!
-//! What the three selection controls share (`SelectionControl`: a replaced
+//! What the three selection controls share (`PaintedControl`: a replaced
 //! theme, a removal while pressed, a resolver that panics) is pinned on the
 //! checkbox, in `checkbox_states_at_paint.rs`.
 
