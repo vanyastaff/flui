@@ -793,7 +793,7 @@ fn check_the_key_space(context: impl Fn() -> GpuContext, expected: &[(&str, usiz
 }
 
 /// What the queue holds and the scenes of [`builds_of_every_scene`] do not reach: the clear of
-/// the part a partial frame draws, two of the three formats a mip level is made in, an opaque
+/// the part a partial frame draws, the levels of an image with straight alpha, an opaque
 /// `baked` shape in a pass of one sample, where it is drawn only if the device holds no
 /// four-sample target of the frame's size, and `resident` ones, whose mesh of 256 vertices or
 /// more is drawn on two frames in a row, or in a gradient in a frame that draws its paths from
@@ -801,7 +801,7 @@ fn check_the_key_space(context: impl Fn() -> GpuContext, expected: &[(&str, usiz
 fn undrawn_but_for_shapes(resident: usize) -> [(&'static str, usize); 5] {
     [
         ("Background Clear Pipeline", 1),
-        ("FLUI Mipmap Downsample Pipeline", 2),
+        ("FLUI Mipmap Downsample Pipeline", 1),
         ("Instanced Gradient Shape Pipeline", 3),
         ("Instanced Resident Shape Pipeline", resident),
         ("Specialized Shape Pipeline", 1),

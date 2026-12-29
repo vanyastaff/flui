@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
+- **Revised:** 2026-12-29: §3, a surface has levels, and a material is read anisotropically.
 - **Related:** [ADR-0436](ADR-0436-a-tilted-card-is-its-live-subtree-under-a-perspective-transform-and-a-scene-view-picks-meshes-by-raycast.md)
   §3 (the decision this builds: a mesh's surface is a child subtree of the scene view),
   [ADR-0432](ADR-0432-a-frames-3d-scenes-record-on-an-encode-worker-and-bind-one-group-per-material.md)
@@ -152,6 +153,16 @@ that names an id no walk recorded binds the material's fallback texture. A guard
 leaves, a panic included, and drops recordings no scene took; the same call runs when a walk
 starts.
 
+A material's surface has a mip chain, down to a thirty-second of its sides at most, made in the frame
+that draws it (`surface_levels`, `crates/flui-engine/src/replay/scene3d/pbr.rs`): a face far from the
+camera shows the mean of the texels a pixel covers. Its size stays the one the walk recorded it at,
+since the walk meets the surface before the scene, and no camera is known by then. The sampler of a
+material's textures reads up to eight points along the way a face recedes (`MATERIAL_ANISOTROPY`), so a
+turned face keeps the detail it does not shorten. Two adapters may place those points apart, which
+[ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md)
+§5 rules out for an image drawn in 2D: there one map holds for the whole draw and the host names the
+points, where a face under a perspective camera has another at each pixel.
+
 ### 4. `RenderScene3dView` holds the child and the hit enters it
 
 `RenderScene3dView` takes one optional child (`Single` arity) and a `SurfaceBinding { instance,
@@ -183,9 +194,10 @@ Scene3dView::new(scene)
 - Bad, because the child's paint transform, `RenderGeometry::to_window` and semantics bounds are
   its flat layout at the view's origin, not where the mesh shows it: the surface is not projected
   for assistive technology, and an input method's caret rectangle under it is wrong.
-- Bad, because one view binds one surface, to one instance, and the surface's resolution is the
-  device scale of the view, with no mip chain: a surface far smaller on screen than its size
-  aliases.
+- Bad, because one view binds one surface, to one instance.
+- Bad, because the surface's resolution is the device scale of the view: a surface shown larger than its
+  size is magnified. Its levels cost a pass each in every frame that draws the scene, five for a surface
+  of 32 texels a side or more.
 - Neutral, because a `Card3d` whose content is `SurfaceContent::Layer` draws nothing: a card scene
   has no view to hold the child, and live content on a card is `Transform3d` (ADR-0436 §1).
 - `docs/gaps.md` ("ADR-0438, what a mesh surface does not carry yet") lists what is left.
@@ -208,5 +220,7 @@ Scene3dView::new(scene)
   each half of a red and green child shows on an orthographic quad, and a repaint of the left half
   to blue is a retained partial frame that updates it, compiles no pipeline and leaves a sentinel
   outside the view); it fails when the scene does not take the recorded surface.
+- `flui-engine`: `a_live_surface_shown_small_is_the_mean_of_its_texels` (a detail of one texel at a fifth
+  of its size) and `a_turned_face_keeps_the_detail_it_does_not_shorten` (`src/tests/surface_levels_readback.rs`).
 - `flui-gallery`: the `scene3d-view` page's "A counter drawn on the cube's faces" story, under
   `every_page_opens_at_its_route_and_settles`.

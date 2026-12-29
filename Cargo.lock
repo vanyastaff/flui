@@ -2098,6 +2098,7 @@ name = "flui-embed"
 version = "0.1.0-dev"
 dependencies = [
  "flui-embed",
+ "flui-engine",
  "flui-foundation",
  "flui-interaction",
  "flui-layer",
@@ -2110,10 +2111,12 @@ dependencies = [
  "flui-testing",
  "flui-view",
  "flui-widgets",
+ "pollster",
  "raw-window-handle",
  "smallvec",
  "static_assertions",
  "thiserror 2.0.24",
+ "tracing",
  "web-time",
 ]
 
@@ -2193,6 +2196,23 @@ version = "0.1.0-dev"
 dependencies = [
  "flui",
  "toml",
+]
+
+[[package]]
+name = "flui-host-loop"
+version = "0.1.0-dev"
+dependencies = [
+ "flui-embed",
+ "flui-foundation",
+ "flui-objects",
+ "flui-painting",
+ "flui-platform",
+ "flui-view",
+ "flui-widgets",
+ "png",
+ "pollster",
+ "thiserror 2.0.24",
+ "web-time",
 ]
 
 [[package]]

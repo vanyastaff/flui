@@ -9,7 +9,7 @@ use crate::{
     device::{encoder::FrameEncoder, samples::Samples},
     error::Result,
     replay::{GpuReplay, ReplayContext},
-    resources::texture_pool::PooledTexture,
+    resources::{mipmap::PendingMipmaps, texture_pool::PooledTexture},
 };
 
 use super::{
@@ -60,7 +60,7 @@ impl GpuReplay {
         let mut live_textures =
             std::mem::take(&mut ctx.replay_resources.scene3d_mut().live_textures);
         let prepared = self
-            .rasterize_live_surfaces(live_surfaces, &mut live_textures, ctx)
+            .rasterize_live_surfaces(live_surfaces, surface_levels, &mut live_textures, ctx)
             .map(|()| {
                 self.prepare_scene3d_passes(
                     scene,
@@ -129,6 +129,20 @@ impl GpuReplay {
         resources
             .texture_cache_mut()
             .encode_pending_mipmaps(encoder);
+        for surface in &*live_textures {
+            let texture = surface.texture();
+            resources.texture_cache().mipmaps().encode_with(
+                &pipes_3d.surface_levels,
+                device,
+                encoder,
+                &PendingMipmaps {
+                    texture: texture.clone(),
+                    image: [texture.width(), texture.height()],
+                    levels: texture.mip_level_count(),
+                    straight: false,
+                },
+            );
+        }
         for inst in drawn {
             scenes.ensure_mesh(device, &inst.mesh);
         }
@@ -236,6 +250,14 @@ impl GpuReplay {
             recording: Some(recording),
         }
     }
+}
+
+/// The most levels of a live surface: the last is a thirty-second of its sides.
+const MOST_SURFACE_LEVELS: u32 = 6;
+
+/// How many levels a live surface of `size` texels has: down to a texel on its shorter side.
+fn surface_levels((width, height): (u32, u32)) -> u32 {
+    (width.min(height).max(1).ilog2() + 1).min(MOST_SURFACE_LEVELS)
 }
 
 /// What every step that binds needs of the device.

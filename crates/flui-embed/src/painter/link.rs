@@ -1,0 +1,396 @@
+//! What a painter says to its interface, and what the interface lends every painter of its own.
+
+use std::sync::Arc;
+
+use flui_foundation::panic::CaughtPanic;
+use flui_foundation::sync::CrossThreadMutex;
+use flui_layer::{TextureRegistry, TextureUpdates};
+use flui_runtime::sink::{FrameSettlement, SubmitVerdict};
+
+use crate::frame::{EmbeddedFrame, FrameLink};
+use crate::wake::LoopWake;
+
+/// The end of an interface its painter holds, from [`EmbeddedUi::link`](crate::EmbeddedUi::link).
+///
+/// It is `Send`: the application moves it to the thread it draws on and gives it to
+/// [`EmbeddedPainter::try_new`](super::EmbeddedPainter::try_new). An interface listens to the
+/// newest one it made and to no other.
+#[must_use = "an interface is drawn by the painter this is given to"]
+pub struct PaintLink {
+    shared: Arc<PainterLink>,
+    ticket: u64,
+}
+
+impl std::fmt::Debug for PaintLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PaintLink")
+            .field("newest", &self.is_newest())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PaintLink {
+    pub(super) fn frames(&self) -> &Arc<FrameLink> {
+        &self.shared.frames
+    }
+
+    /// Whether the interface made no link after this one.
+    pub(super) fn is_newest(&self) -> bool {
+        self.shared.said.lock().newest == self.ticket
+    }
+
+    /// Asks the interface for a frame that draws the whole picture, for `owed`.
+    pub(super) fn owe(&self, owed: PictureOwed) {
+        self.shared.say(self.ticket, |said| {
+            said.owe(owed);
+        });
+    }
+
+    /// Settles `frame` with `verdict` and what `with` adds to it, and wakes the application.
+    ///
+    /// A failure of an older painter settles as skipped: it says nothing of the one that draws
+    /// now, whose first frame would wait for it. The settlement is left under the lock that a new
+    /// link and [`owe`](Self::owe) take, so the interface hears a failure before the word that
+    /// ends its wait ([`PainterLink::take_owed`]).
+    pub(super) fn settle(
+        &self,
+        mut frame: EmbeddedFrame,
+        verdict: SubmitVerdict,
+        with: impl FnOnce(FrameSettlement) -> FrameSettlement,
+    ) {
+        {
+            let said = self.shared.said.lock();
+            let verdict = match verdict {
+                SubmitVerdict::Presented | SubmitVerdict::NoPresent => verdict,
+                _ if said.newest != self.ticket => SubmitVerdict::Skipped,
+                _ => verdict,
+            };
+            frame.leave(verdict, with);
+        }
+        // Outside the lock, as is the end of the frame, which may hold a scene: both run the
+        // application's code.
+        self.shared.wake.wake();
+    }
+
+    /// Hands the interface a panic of the code a frame drew, for it to report as its own.
+    pub(super) fn report(&self, caught: CaughtPanic) {
+        self.shared
+            .say(self.ticket, move |said| said.panics.push(caught));
+    }
+
+    /// What a late answer of the browser asks for, from whatever thread hears it.
+    pub(super) fn fault_told_late(&self) -> impl Fn() + Send + Sync + 'static {
+        let (shared, ticket) = (Arc::clone(&self.shared), self.ticket);
+        move || {
+            shared.say(ticket, |said| {
+                said.owe(PictureOwed::Again);
+            });
+        }
+    }
+
+    /// The images of the interface's external textures that changed since the last call; all it
+    /// has for a painter that was given none yet. None for a painter of an older link, which would
+    /// take them from the one that draws.
+    pub(super) fn textures(&self, first: bool) -> TextureUpdates {
+        self.shared.textures.take(self.ticket, first)
+    }
+}
+
+/// Why the interface owes its painter the whole picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum PictureOwed {
+    /// The picture that stands lacks something, or holds a fault, that the next draw repairs.
+    Again,
+    /// Nothing stands: the painter or its device is new. A frame the last one failed waits for
+    /// nothing any more.
+    Anew,
+}
+
+/// What the painters of an interface said since its last turn.
+#[derive(Default)]
+struct Said {
+    /// The ticket of the newest link.
+    newest: u64,
+    owed: Option<PictureOwed>,
+    /// How many times a picture was owed.
+    words: u64,
+    panics: Vec<CaughtPanic>,
+}
+
+impl Said {
+    fn owe(&mut self, owed: PictureOwed) {
+        self.owed = self.owed.max(Some(owed));
+        self.words += 1;
+    }
+}
+
+/// The side of the link the interface keeps, shared with each [`PaintLink`] it makes.
+pub(crate) struct PainterLink {
+    frames: Arc<FrameLink>,
+    said: CrossThreadMutex<Said>,
+    textures: LentTextures,
+    wake: Arc<LoopWake>,
+}
+
+impl PainterLink {
+    pub(crate) fn new(
+        frames: Arc<FrameLink>,
+        textures: TextureRegistry,
+        wake: Arc<LoopWake>,
+    ) -> Self {
+        Self {
+            frames,
+            said: CrossThreadMutex::default(),
+            textures: LentTextures {
+                registry: textures,
+                kept: CrossThreadMutex::default(),
+            },
+            wake,
+        }
+    }
+
+    /// Makes the link the interface listens to from now on, for a painter that holds nothing.
+    pub(crate) fn link(self: &Arc<Self>) -> PaintLink {
+        let ticket = {
+            let mut said = self.said.lock();
+            said.newest += 1;
+            said.owe(PictureOwed::Anew);
+            said.newest
+        };
+        // Outside the lock: the wake is the application's code.
+        self.wake.wake();
+        PaintLink {
+            shared: Arc::clone(self),
+            ticket,
+        }
+    }
+
+    /// Leaves word for the interface's next turn and asks for it; one of an older link is not
+    /// heard.
+    fn say(&self, ticket: u64, word: impl FnOnce(&mut Said)) {
+        {
+            let mut said = self.said.lock();
+            if said.newest != ticket {
+                return;
+            }
+            word(&mut said);
+        }
+        // Outside the lock: the wake is the application's code.
+        self.wake.wake();
+    }
+
+    /// Whether something was said that no turn has heard.
+    pub(crate) fn has_word(&self) -> bool {
+        let said = self.said.lock();
+        said.owed.is_some() || !said.panics.is_empty()
+    }
+
+    /// How many times a picture was owed so far, for [`take_owed`](Self::take_owed).
+    pub(crate) fn words(&self) -> u64 {
+        self.said.lock().words
+    }
+
+    /// The picture owed, unless more was said than the `words` read before the settlements were
+    /// taken: a frame may have failed since, and the word that ends its wait stays for the turn
+    /// that hears of it.
+    pub(crate) fn take_owed(&self, words: u64) -> Option<PictureOwed> {
+        let mut said = self.said.lock();
+        if said.words == words {
+            said.owed.take()
+        } else {
+            None
+        }
+    }
+
+    /// The oldest panic not taken yet. One at a time: a report of one may unwind, which leaves the
+    /// rest for the next turn.
+    pub(crate) fn take_panic(&self) -> Option<CaughtPanic> {
+        let mut said = self.said.lock();
+        (!said.panics.is_empty()).then(|| said.panics.remove(0))
+    }
+}
+
+/// The external textures of the interface, taken from its registry by whichever painter draws.
+///
+/// A registry gives each image once, and a painter made again needs those the one before it took:
+/// the newest of each is kept here, beside the engine's own hold on it.
+struct LentTextures {
+    registry: TextureRegistry,
+    kept: CrossThreadMutex<KeptTextures>,
+}
+
+#[derive(Default)]
+struct KeptTextures {
+    updates: TextureUpdates,
+    /// The ticket of the newest painter that was given any.
+    given_to: u64,
+}
+
+impl LentTextures {
+    fn take(&self, ticket: u64, all: bool) -> TextureUpdates {
+        // What the newer images replace is dropped once the lock is let go: a surface may be the
+        // application's to release.
+        let (_replaced, given) = {
+            // Held over the registry's too, so that no other painter takes an image between the
+            // two and has an older one kept over it.
+            let mut kept = self.kept.lock();
+            if ticket < kept.given_to {
+                return TextureUpdates::default();
+            }
+            kept.given_to = ticket;
+            let newer = self.registry.take_updates();
+            if newer.is_empty() && !all {
+                return newer;
+            }
+            let kept = &mut kept.updates;
+            let replaced = shared(kept);
+            let changed = shared(&newer);
+            kept.merge(newer);
+            kept.retired.clear();
+            let given = if all { shared(kept) } else { changed };
+            (replaced, given)
+        };
+        given
+    }
+}
+
+/// The same images and surfaces, held once more.
+fn shared(updates: &TextureUpdates) -> TextureUpdates {
+    let mut same = TextureUpdates::from_frames(updates.frames.clone());
+    same.surfaces.clone_from(&updates.surfaces);
+    same.retired.clone_from(&updates.retired);
+    same
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use flui_foundation::panic::FirstPanic;
+    use flui_foundation::{PresentationAddress, PresentationId, UiRuntimeId};
+
+    use flui_painting::paint::Image;
+
+    use super::*;
+
+    fn lent() -> LentTextures {
+        LentTextures {
+            registry: TextureRegistry::new(Arc::new(|| {})),
+            kept: CrossThreadMutex::default(),
+        }
+    }
+
+    fn image(side: u32) -> Image {
+        Image::solid_color(side, side, flui_painting::styling::Color::RED)
+    }
+
+    /// A painter made again is given the newest image of every texture still registered, and one
+    /// that has them what changed alone.
+    #[test]
+    fn a_painter_made_again_is_given_every_texture() {
+        let textures = lent();
+        let first = textures.registry.register().expect("an id");
+        let second = textures.registry.register().expect("an id");
+        first.submit_frame(image(1));
+        second.submit_frame(image(2));
+        assert_eq!(textures.take(1, true).frames.len(), 2);
+        assert!(textures.take(1, false).is_empty());
+
+        first.submit_frame(image(3));
+        let changed = textures.take(1, false);
+        assert_eq!(changed.changed().collect::<Vec<_>>(), [first.id()]);
+
+        let gone = second.id();
+        drop(second);
+        assert_eq!(textures.take(1, false).retired, [gone]);
+        let all = textures.take(1, true);
+        assert_eq!(all.changed().collect::<Vec<_>>(), [first.id()]);
+        assert_eq!(all.frames[0].1.width(), 3);
+    }
+
+    /// A painter of an older link, still drawing on its thread, takes no image from the one that
+    /// has its place.
+    #[test]
+    fn an_older_painter_takes_no_texture() {
+        let textures = lent();
+        let texture = textures.registry.register().expect("an id");
+        texture.submit_frame(image(1));
+        assert_eq!(textures.take(1, true).frames.len(), 1);
+        assert_eq!(textures.take(2, true).frames.len(), 1);
+
+        texture.submit_frame(image(2));
+        assert!(textures.take(1, false).is_empty());
+        assert!(textures.take(1, true).is_empty());
+        let given = textures.take(2, false);
+        assert_eq!(given.frames[0].1.width(), 2);
+    }
+
+    /// A link and the wakes of its application.
+    fn linked() -> (Arc<PainterLink>, Arc<AtomicUsize>) {
+        let woken = Arc::new(AtomicUsize::new(0));
+        let wakes = Arc::clone(&woken);
+        let wake = Arc::new(LoopWake::new(Some(Box::new(move || {
+            wakes.fetch_add(1, Ordering::SeqCst);
+        }))));
+        let address = PresentationAddress {
+            ui_runtime_id: UiRuntimeId::new(1),
+            presentation_id: PresentationId::new(1),
+        };
+        let frames = Arc::new(FrameLink::new(address, Arc::clone(&wake)));
+        let link = PainterLink::new(frames, TextureRegistry::new(Arc::new(|| {})), wake);
+        (Arc::new(link), woken)
+    }
+
+    /// A fault a browser tells late asks for the picture and wakes the application, until the
+    /// interface is linked again.
+    #[test]
+    fn a_fault_told_late_asks_for_the_picture() {
+        let (shared, woken) = linked();
+        let first = shared.link();
+        let told = first.fault_told_late();
+        assert_eq!(shared.take_owed(shared.words()), Some(PictureOwed::Anew));
+        woken.store(0, Ordering::SeqCst);
+        told();
+        assert_eq!(woken.load(Ordering::SeqCst), 1);
+        assert_eq!(shared.take_owed(shared.words()), Some(PictureOwed::Again));
+
+        let _second = shared.link();
+        assert_eq!(shared.take_owed(shared.words()), Some(PictureOwed::Anew));
+        told();
+        assert_eq!(shared.take_owed(shared.words()), None);
+    }
+
+    /// A panic the engine held is the interface's to report, and wakes it. Each stays until it is
+    /// taken: a report that unwinds costs the others nothing.
+    #[test]
+    fn a_panic_is_left_for_the_interface() {
+        let (shared, woken) = linked();
+        let link = shared.link();
+        woken.store(0, Ordering::SeqCst);
+        for painter in ["first", "second"] {
+            let mut caught = FirstPanic::new();
+            caught.contain(|| std::panic::panic_any(painter));
+            link.report(caught.into_caught().expect("it panicked"));
+        }
+        assert_eq!(woken.load(Ordering::SeqCst), 2);
+        for painter in ["first", "second"] {
+            assert!(shared.has_word(), "{painter}");
+            let caught = shared.take_panic().expect("the interface has it");
+            assert_eq!(caught.payload().downcast_ref(), Some(&painter));
+        }
+        assert!(shared.take_panic().is_none());
+    }
+
+    /// A word said after a turn read how many there were stays for the next one, whose
+    /// settlements hold what failed before it.
+    #[test]
+    fn a_word_said_during_a_turn_waits_for_the_next() {
+        let (shared, _) = linked();
+        let link = shared.link();
+        let read = shared.words();
+        link.owe(PictureOwed::Anew);
+        assert_eq!(shared.take_owed(read), None);
+        assert!(shared.has_word());
+        assert_eq!(shared.take_owed(shared.words()), Some(PictureOwed::Anew));
+    }
+}
