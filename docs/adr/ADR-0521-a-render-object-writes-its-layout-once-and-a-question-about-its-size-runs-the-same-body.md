@@ -179,7 +179,7 @@ impl Room {
 |---|---|---|
 | `()` | nothing | runs the body |
 | `One<P, K>` | `Option<Kid>` | runs the body |
-| `Many<D, P>` | `Kids`: an iterator in child order, and `child(slot)`; `D` is the parent data, lent by `Kid::data` | runs the body |
+| `Many<D, P>` | `Kids`: an iterator in child order, which is all a body with a fixed role for each child needs, and `child(slot)`; `D` is the parent data, lent by `Kid::data` | runs the body |
 | `Through` | no body | is asked of the child |
 | `Repeated<D>` | `Passes`: sliver children, lent afresh for each pass of a box that scrolls | is refused |
 | `Built<I, P>` | `Building::built_for(input)`: the child, once its element built it for that input | is refused |
@@ -328,7 +328,7 @@ forwards it: its method is `#[doc(hidden)]`.
 
 | Hook | Holds, of today's methods |
 |---|---|
-| `line` | `compute_distance_to_actual_baseline`, `forwards_baseline_to_only_child`: a function of the kind of line that answers `None`, `Child`, `At(f64)`, `First` or `Highest`; by default the child's for `One` and `Through`, none for `Many`, and none without a child |
+| `line` | `compute_distance_to_actual_baseline`, `forwards_baseline_to_only_child`: a function of the kind of line that answers `None`, `Child`, which is the first one of several, `At(f64)` or `Highest`; by default the child's for `One` and `Through`, none for `Many`, and none without a child |
 | `fills_without_child` | the size `perform_layout` and `compute_dry_layout` give a `Through` box without a child: the largest of its constraints, in place of the least |
 | `answers` | none: the size for a room without running the body, or a refusal |
 | `paint`, `skip_paint` | the same; `paint` stands in place of painting the child, which it paints itself, and answers `RenderObject::draws_itself` |
@@ -341,11 +341,13 @@ forwards it: its method is `#[doc(hidden)]`.
 | `adds_regions`, `claims_presses`, `passes_presses` | `describe_input_regions`; `REPORTS_INPUT_REGIONS` holds for a type with the first |
 | `effects` | `paint_effects`. The opacity and the filter are left out while the node has no child and no `paint`: over nothing, a filter or a blend mode changes the empty pixels up to the clip |
 | `clip` | the clip of `paint_effects`, the part of the box `hit_test` accepts, and `describe_approximate_paint_clip`: one `PaintClip` cuts the picture, the hits and the semantics alike, and none of them at `Clip::None`, where it is still a layer; `None` is neither a cut nor a layer. Of a box alone, until a sliver has its laid-out rectangle; `describe_semantics_clip` comes with the viewport |
+| `clip_in_paint` | as `clip`, with the clip recorded in the node's own picture in place of a layer. The clip of a layer may change without a paint, so nothing is known of how far such a node reaches out of view; a clip in the picture bounds it (ADR-0490) |
 | `boundary` | `is_repaint_boundary`, `is_paint_anchor`: a constant, `Repaint` or `PaintAnchor` |
 | `present` | `drawn_transform`, `apply_paint_transform`, `hit_test_transform`: one matrix over the place of the child, or `None` for a child shown nowhere. The picture, the coordinates and, unless it says otherwise, the hits follow it; a plain move has no layer. Of a box alone, whose kind of children knows the place, and without `paint` |
 | `order` | none: a paint order other than the child order |
 | `semantics`, `excludes_semantics` | `describe_semantics_configuration` and `semantics_regions`; `excludes_semantics_subtree` |
 | `visits` | `visits_child_for_semantics` |
+| `only_drawn` | `visits_child_for_semantics` and the part of `hit_test` that passes a child over: a child in a slot is a part of the picture alone, painted, neither hit nor presented |
 | `inspect` | `inspect_layout` |
 | `stays_inside` | `HIT_TEST_STAYS_IN_SIZE` (ADR-0440) of a type that places its children; a `Through` box holds it unless it has `hit_area`, `bounds_no_hits` or `asks_child_outside_size` |
 | `same_room` | `constraints_hold`: two rooms the node cannot tell apart |

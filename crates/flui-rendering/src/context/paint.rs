@@ -833,6 +833,13 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         }
     }
 
+    /// Splices child `index` at a custom offset, whatever the arity.
+    pub(crate) fn paint_slot_at(&mut self, index: usize, offset: Offset) {
+        if index < self.child_count {
+            self.rec.child(index, Some(offset));
+        }
+    }
+
     /// Clips everything recorded inside `f` — self draws AND child
     /// subtrees — to `clip` (local coordinates).
     ///

@@ -159,13 +159,17 @@ pub(super) fn harness_blend_group_with_no_child_pushes_no_layer() {
 }
 
 fn mask() -> TreeNode {
-    box_node(RenderMask::new()).label("mask")
+    box_node(Mounted::new(RenderMask)).label("mask")
 }
 
 /// The clip, the isolated group and the mask's group stand in that order, the clip at the box.
 pub(super) fn harness_mask_opens_a_clip_and_two_groups() {
     let shape = box_node(RenderColoredBox::blue(10.0, 10.0)).label("shape");
-    let run = mounted(box_node(RenderMask::new()).child(child()).child(shape));
+    let run = mounted(
+        box_node(Mounted::new(RenderMask))
+            .child(child())
+            .child(shape),
+    );
     assert_eq!(
         effects(&run),
         (
