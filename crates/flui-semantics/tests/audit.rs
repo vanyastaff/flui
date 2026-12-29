@@ -162,7 +162,7 @@ fn each_rule_finds_the_elements_that_break_it_and_spares_their_twins() {
 
     let unreachable = f
         .owner
-        .audit_unreachable(placement(), |_| false)
+        .audit_unreachable(placement())
         .expect("the published tree reads");
 
     type Row = (
@@ -245,12 +245,16 @@ fn a_control_is_unreachable_only_where_nothing_shows_it() {
     });
     f.flush();
 
-    let popup = element(8);
+    let popup = f.id_of(8);
+    let node = f
+        .owner
+        .get_mut(popup)
+        .expect("the fixture has the menu item");
+    node.set_popup_page(true);
+    f.flush();
     let findings = f
         .owner
-        .audit_unreachable(placement(), |element| {
-            flui_protocol::tree::ElementRef::new(popup.window, element) == popup
-        })
+        .audit_unreachable(placement())
         .expect("the published tree reads");
     let nodes: Vec<_> = findings.iter().map(|finding| finding.node).collect();
     assert_eq!(nodes, [element(2), element(3)], "{findings:#?}");
@@ -550,4 +554,34 @@ fn a_minimum_target_is_a_finite_positive_extent() {
             "a {width} × {height} region is not admitted"
         );
     }
+}
+
+/// A small button on a popup past the window shows there, so its size is judged; one as far out
+/// on the window's own page does not.
+///
+/// Red-check: cut what a popup's page holds to the window.
+#[test]
+fn a_small_target_on_a_popup_past_the_window_is_found() {
+    let mut f = Fixture::new();
+    f.add(None, 1, (0.0, 0.0, 400.0, 300.0), |c| c.set_label("Page"));
+    f.add(Some(1), 2, (0.0, 320.0, 100.0, 100.0), |c| {
+        c.set_label("Menu");
+    });
+    f.add(Some(2), 3, (0.0, 320.0, 20.0, 20.0), |c| {
+        button(c, Some("On the menu"));
+    });
+    f.add(Some(1), 4, (0.0, 320.0, 20.0, 20.0), |c| {
+        button(c, Some("Under the window"));
+    });
+    let menu = f.id_of(2);
+    let menu = f.owner.get_mut(menu).expect("the fixture has the menu");
+    menu.set_popup_page(true);
+    f.flush();
+    let minimum = MinimumTarget::try_new(44.0).expect("44 px is a minimum");
+    let findings = f
+        .owner
+        .audit_target_size(minimum, placement(), |_, rect| Some(rect.size()))
+        .expect("the published tree reads");
+    let nodes: Vec<_> = findings.iter().map(|finding| finding.node).collect();
+    assert_eq!(nodes, [element(3)], "{findings:#?}");
 }

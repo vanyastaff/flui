@@ -68,7 +68,8 @@ use flui_protocol::{
 };
 
 use crate::agent::{
-    AgentFilter, Placement, Published, WireReadError, element_id, shown_bounds, wire_node,
+    AgentFilter, Placement, Published, WireReadError, element_id, is_on_popup, shown_bounds,
+    wire_node,
 };
 use crate::owner::SemanticsOwner;
 
@@ -180,7 +181,6 @@ impl SemanticsOwner {
         revealed: impl Fn(RenderId, Rect<f64>) -> Option<Size>,
     ) -> Result<Vec<AuditFinding>, WireReadError> {
         let filter = AgentFilter::of(self);
-        let published_ratio = self.device_pixel_ratio();
         // The size `element` was laid out with, and what a pointer reaches of it.
         let reached = |element: ElementId| {
             let bounds = self.tree().window_reveal_rect(self.node_of(element)?)?;
@@ -200,9 +200,8 @@ impl SemanticsOwner {
                 if !is_target(&node, &wire) {
                     continue;
                 }
-                // The window shows none of it, and it is not judged; one on a popup out there is
-                // passed over too (https://github.com/vanyastaff/flui/issues/4939).
-                if shown_bounds(state, &node, published_ratio).is_none() {
+                // Nothing shows it, and it is not judged.
+                if shown_bounds(self, state, &node).is_none() {
                     continue;
                 }
                 let Some((bounds, Size { width, height })) = reached(id) else {
@@ -249,8 +248,7 @@ impl SemanticsOwner {
     /// scrollable above it: scrolling may reveal it. A scrollable itself, whose size is that of a
     /// panel, closed or open, while what is to be reached is its content. And one a clip hides
     /// whole, which the assembly publishes as hidden and an agent does not read: screens park a
-    /// closed drawer or the next page there on purpose. An element on a popup shows past the
-    /// window, which only the render tree knows: `on_popup` answers it.
+    /// closed drawer or the next page there on purpose. An element on a popup shows past the window.
     ///
     /// # Errors
     ///
@@ -258,7 +256,6 @@ impl SemanticsOwner {
     pub fn audit_unreachable(
         &self,
         placement: Placement,
-        on_popup: impl Fn(ElementId) -> bool,
     ) -> Result<Vec<AuditFinding>, WireReadError> {
         let filter = AgentFilter::of(self);
         let published_ratio = self.device_pixel_ratio();
@@ -284,7 +281,7 @@ impl SemanticsOwner {
                         if window.intersect(&bounds).is_none_or(|seen| seen.is_empty())
                             && !std::iter::successors(node.parent(), NodeRef::parent)
                                 .any(|above| scrolls(&above))
-                            && !on_popup(id) =>
+                            && !is_on_popup(self, &node) =>
                     {
                         format!(
                             "this {}, {} × {} logical px at ({}, {}), stands outside the window, \

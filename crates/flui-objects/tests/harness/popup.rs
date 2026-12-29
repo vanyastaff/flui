@@ -231,8 +231,8 @@ fn a_popup_page_is_published_whole_past_the_window() {
             "{name}: no edge of the window cuts it"
         );
     }
-    for (name, on_popup) in [("page", true), ("popup", true), ("holder", false)] {
-        assert_eq!(run.owner().is_on_popup(run.id(name)), on_popup, "{name}");
+    for (name, is_page) in [("page", false), ("popup", true), ("holder", false)] {
+        assert_eq!(published(&run, name).1.is_popup_page(), is_page, "{name}");
     }
     for name in ["route", "holder"] {
         assert!(!published(&run, name).1.clips_children(), "{name}");
