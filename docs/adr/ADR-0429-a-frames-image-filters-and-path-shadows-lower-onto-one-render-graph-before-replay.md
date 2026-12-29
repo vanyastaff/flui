@@ -160,7 +160,12 @@ attachment has at most, or one layer's; the layer past that begins another segme
 shape has no room in the segment's table of clips. A layer that a mask cuts, or that is mixed by
 another mode than `SrcOver`, keeps a composite pass of its own, and nothing is joined past it, nor
 past the end of a rect of a partial frame. The segment that ends a layer or a filter's input takes the
-quads that end its items.
+quads that end its items. Segments with no layer between them, as a group that fades without a target
+leaves behind, are joined alike.
+
+A segment whose edges four samples smooth stays apart from one drawn at one sample: a pass has one
+sample count, and at four none of its draws is told apart by depth
+([ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) §3).
 
 **Layers that share no pixel share a target.** `record::layer_share` runs once the frame is recorded:
 the content of a layer is added to that of an earlier one (`DrawSegment::append`), whose target then

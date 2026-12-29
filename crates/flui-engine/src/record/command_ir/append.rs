@@ -298,7 +298,14 @@ impl DrawSegment {
                 bases.shadows,
             ),
         ] {
-            spans.extend_unbounded(more.iter().map(|span| ScissorRegion {
+            let mut more = more.iter().peekable();
+            // By the rule a recording goes by (`DrawSegment::push_scissor_span`).
+            if let Some(last) = spans.last_mut()
+                && let Some(first) = more.next_if(|first| first.scissor == last.scissor)
+            {
+                last.count += first.count;
+            }
+            spans.extend_unbounded(more.map(|span| ScissorRegion {
                 start: span.start + base as u32,
                 ..span.clone()
             }));
