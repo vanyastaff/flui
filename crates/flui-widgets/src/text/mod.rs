@@ -50,7 +50,7 @@ pub use selection_menu::{
     DefaultSelectionControls, MagnifierInfo, PlainMagnifier, PopupOrigin, SelectionMagnifier,
     SelectionMenu, SelectionMenuPolicy, SelectionPopup, ToolbarItems, ToolbarItemsController,
     ToolbarItemsState, ToolbarPageStep, ToolbarPages, ToolbarPagesState, ToolbarPlacement,
-    ToolbarPlacementWatch, ToolbarSide,
+    ToolbarPlacementWatch, ToolbarSide, ToolbarUnfold, ToolbarUnfoldState,
 };
 pub(crate) use selection_menu::{
     MagnifierChoice, MenuHost, MenuOpening, MenuSettings, ShowSelectionMenu, ToolbarAnchors,
