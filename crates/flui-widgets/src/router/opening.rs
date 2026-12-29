@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use super::guard::NavigationCause;
-use super::parked::{Parked, branched_run, opening_of_one_branch};
+use super::parked::{Parked, opening_of_one_branch};
 use super::placement::StartedRuns;
 use super::restore::SavedLevel;
 use super::routable::Routable;
@@ -90,7 +90,7 @@ impl<R: Routable> Opening<R> {
         }
         for run in &level.parked.0 {
             // It was checked as it was attached.
-            let Some(holds) = branched_run(routes, starts, run.at(), run.depth()) else {
+            let Some(holds) = level.branched_run(run.at(), run.depth()) else {
                 continue;
             };
             opening.parked.0.push(OpeningRun {

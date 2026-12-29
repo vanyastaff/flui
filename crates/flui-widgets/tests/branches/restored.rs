@@ -415,3 +415,73 @@ fn a_restored_parked_run_is_guarded_after_the_stack() {
     let expected = expected.map(|it| (it.to_owned(), NavigationCause::Restore));
     assert_eq!(asked, expected);
 }
+
+thread_local! {
+    /// How often a [`Shop`] was printed or compared.
+    static SHOPS_READ: Cell<u32> = const { Cell::new(0) };
+}
+
+/// The parameter of a branched run's prefix, which counts how often it is read.
+#[derive(Debug, Clone)]
+struct Shop(u32);
+
+impl std::fmt::Display for Shop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        SHOPS_READ.set(SHOPS_READ.get() + 1);
+        self.0.fmt(f)
+    }
+}
+
+impl std::str::FromStr for Shop {
+    type Err = std::num::ParseIntError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        text.parse().map(Self)
+    }
+}
+
+impl PartialEq for Shop {
+    fn eq(&self, other: &Self) -> bool {
+        SHOPS_READ.set(SHOPS_READ.get() + 1);
+        self.0 == other.0
+    }
+}
+
+impl Eq for Shop {}
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum MallRoute {
+    #[nest("/shop/:shop", branches)]
+    Shop { shop: Shop, tab: Nested<TabRoute> },
+}
+
+/// What a run of a restore reads does not grow with the stack around it: twice
+/// the shops, each with a parked tab, read their prefixes about twice as often, and
+/// not four times.
+///
+/// Red-check: each run reads the whole level again.
+/// ```diff
+/// src/router/restore.rs
+/// -        let placed = if let Some(placed) = self.placed.get() {
+/// +        let placed = if let Some(placed) = None {
+/// ```
+#[test]
+fn a_restore_reads_its_stack_once_for_all_that_is_parked() {
+    let reads = |shops: u32| {
+        let at = |shop: u32, tab: &str| -> MallRoute {
+            MallRoute::parse(&format!("/shop/{shop}{tab}")).expect("a location")
+        };
+        let mut restore = Restore::new((0..shops).map(|shop| at(shop, "")).collect());
+        let parked: Vec<_> = (0..shops)
+            .map(|shop| ParkedRun::new(shop as usize, 1, vec![at(shop, "/search")]))
+            .collect();
+        SHOPS_READ.set(0);
+        for run in parked {
+            restore.park(run).expect("the run fits");
+        }
+        SHOPS_READ.get()
+    };
+    let (some, twice) = (reads(16), reads(32));
+    assert!(some > 0, "a prefix is read");
+    assert!(twice < 3 * some, "{some} reads grew to {twice}");
+}

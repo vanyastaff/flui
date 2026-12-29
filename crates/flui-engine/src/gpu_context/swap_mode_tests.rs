@@ -19,7 +19,7 @@ use super::tests::{
     square_and_glyph, window_frame,
 };
 use crate::executor::{PresentOutcome, RasterBackend, SlotConfig, SlotMint, SlotTarget};
-use crate::surface::slot::{SurfaceOffer, WindowSlot};
+use crate::surface::{configuration::SurfaceOffer, slot::WindowSlot};
 use crate::testing::{AcquireScript, FakeWindow, RefusedCalls, ScriptedAcquire, ScriptedConfigure};
 
 /// An 8-bit sRGB surface offering `present_modes`.
@@ -89,8 +89,8 @@ fn a_window_attached_through_the_context_resolves_its_swap_mode_against_its_paci
             .expect("the window attaches");
         {
             let (window, _) = context.window_slot(slot).expect("a window slot");
-            window.offered = Some(offer(EVERY_MODE));
-            window.configure_script = Some(ScriptedConfigure::refusing(&[]));
+            window.doubles.offered = Some(offer(EVERY_MODE));
+            window.doubles.configure_script = Some(ScriptedConfigure::refusing(&[]));
         }
         context
             .resize(slot, DeviceSize::new(32, 16))
@@ -125,15 +125,15 @@ fn a_fallen_mode_survives_resize_latency_change_release_and_rebuild() {
         (32, 16),
         ScriptedAcquire::Success,
     );
-    window.offered = Some(offer(EVERY_MODE));
+    window.doubles.offered = Some(offer(EVERY_MODE));
     window.request_swap_mode(SwapMode::Tearing);
-    window.configure_script = Some(ScriptedConfigure::refusing(&[Immediate]));
+    window.doubles.configure_script = Some(ScriptedConfigure::refusing(&[Immediate]));
     window
         .rebuild_unchecked(&gpu)
         .expect("the slot configures from the offer");
     assert_eq!(window.configured_present_mode(), Some(Mailbox));
 
-    window.configure_script = Some(ScriptedConfigure::refusing(&[]));
+    window.doubles.configure_script = Some(ScriptedConfigure::refusing(&[]));
     window
         .resize(&gpu, (64, 32))
         .expect("the resize configures");
@@ -184,9 +184,9 @@ fn a_surface_lost_under_immediate_keeps_immediate_after_recovery() {
             (32, 16),
             ScriptedAcquire::Success,
         );
-        window.offered = Some(offer(EVERY_MODE));
+        window.doubles.offered = Some(offer(EVERY_MODE));
         window.request_swap_mode(SwapMode::Tearing);
-        window.configure_script = script.clone();
+        window.doubles.configure_script = script.clone();
         let _ = refused.take();
         window
             .rebuild_unchecked(&gpu)
@@ -203,7 +203,7 @@ fn a_surface_lost_under_immediate_keeps_immediate_after_recovery() {
         );
 
         window.release();
-        window.configure_script = Some(ScriptedConfigure::refusing(&[]));
+        window.doubles.configure_script = Some(ScriptedConfigure::refusing(&[]));
         window
             .restore_unchecked(&gpu, new_surface(8))
             .expect("the restored surface configures");
@@ -263,8 +263,8 @@ fn a_presented_paced_window() -> super::tests::WindowUnderTest {
             (32, 16),
             ScriptedAcquire::Success,
         );
-        window.offered = Some(offer(EVERY_MODE));
-        window.configure_script = Some(ScriptedConfigure::refusing(&[]));
+        window.doubles.offered = Some(offer(EVERY_MODE));
+        window.doubles.configure_script = Some(ScriptedConfigure::refusing(&[]));
         window
     });
     {
@@ -355,6 +355,7 @@ fn a_swap_mode_change_whose_configure_unwinds_leaves_the_grant_true() {
         .window_slot(slot)
         .expect("a window slot")
         .0
+        .doubles
         .panic_in_next_configure = true;
     let mut caught = FirstPanic::new();
     assert!(
@@ -403,10 +404,10 @@ fn a_configure_failure_under_immediate_falls_back_and_does_not_advance_the_fault
             (32, 16),
             AcquireScript::new([ScriptedAcquire::Outdated], ScriptedAcquire::Success),
         );
-        window.offered = Some(offer(EVERY_MODE));
+        window.doubles.offered = Some(offer(EVERY_MODE));
         window.request_swap_mode(SwapMode::Tearing);
         // The surface takes every mode until the frame below.
-        window.configure_script = Some(ScriptedConfigure::refusing(&[]));
+        window.doubles.configure_script = Some(ScriptedConfigure::refusing(&[]));
         window
     });
     {
@@ -415,7 +416,7 @@ fn a_configure_failure_under_immediate_falls_back_and_does_not_advance_the_fault
             .rebuild_unchecked(&gpu)
             .expect("the slot configures from the offer");
         assert_eq!(window.configured_present_mode(), Some(Immediate));
-        window.configure_script = Some(ScriptedConfigure::refusing(&[Immediate]));
+        window.doubles.configure_script = Some(ScriptedConfigure::refusing(&[Immediate]));
     }
     let _ = refused.take();
 
