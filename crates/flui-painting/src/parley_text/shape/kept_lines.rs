@@ -119,8 +119,8 @@ impl KeptLines {
         let set = layout
             .lines()
             .take(self.count - cuts.len())
-            .map(|line| ParagraphLayout::visible_line_width(&line, of));
-        let cut = cuts.iter().map(|cut| cut.shown);
+            .map(|line| line.metrics().indent + ParagraphLayout::visible_line_width(&line, of));
+        let cut = cuts.iter().map(|cut| cut.indent + cut.shown);
         Self {
             widest: set.chain(cut).fold(0.0_f32, f32::max),
             ..self

@@ -1837,3 +1837,27 @@ pub(crate) fn a_text_and_its_paragraph_share_one_string() {
     assert!(Arc::ptr_eq(shown.as_arc(), &given), "{shown:?}");
     t.finish();
 }
+
+/// The lines a text's indent names stand in by its font size, as the system scales it.
+#[test]
+fn an_indent_grows_with_the_text() {
+    use flui_painting::typography::TextIndent;
+
+    let lefts = |t: &mut Tester| {
+        let mut all = t.frame().read_all::<RenderParagraph, _>(|paragraph| {
+            let lines = paragraph.painter().line_metrics();
+            lines.iter().map(|line| line.left).collect::<Vec<f64>>()
+        });
+        all.remove(0).1
+    };
+    let text = Text::new("One paragraph\nand another")
+        .style(TextStyle::new().with_font_size(20.0))
+        .indent(TextIndent::EachParagraph(1.5));
+    let mut t = Tester::mount(loose_space(600.0, text.clone()));
+    assert_eq!(lefts(&mut t), [30.0, 30.0]);
+    scale_system_text(&mut t, 2.0);
+    assert_eq!(lefts(&mut t), [60.0, 60.0]);
+    t.replace_root(loose_space(600.0, text.indent(TextIndent::FirstLine(1.0))));
+    assert_eq!(lefts(&mut t), [40.0, 0.0]);
+    t.finish();
+}

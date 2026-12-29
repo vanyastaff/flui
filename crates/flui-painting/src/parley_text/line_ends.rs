@@ -37,6 +37,7 @@ use parley::{GlyphRun, Layout};
 use smallvec::SmallVec;
 
 use super::cut::{Unit, units_of};
+use super::indent::{After, Indent, box_for};
 use super::shape::{Hyphen, Hyphenated, Unpainted, longest_line};
 use super::stable_widths::{StableWidths, is_wrapped};
 use crate::text_boundaries::{is_line_break, line_segmenter};
@@ -127,10 +128,9 @@ pub(super) fn lines_reach(
         let metrics = line.metrics();
         metrics.advance - metrics.hanging_advance + hyphen(line)
     };
-    let widest = layout
-        .lines()
-        .take(kept)
-        .fold(0.0, |widest: f32, line| widest.max(visible(&line)));
+    let widest = layout.lines().take(kept).fold(0.0, |widest: f32, line| {
+        widest.max(visible(&line) + line.metrics().indent)
+    });
     // The whitespace is taken off a sum that was rounded with it.
     let near = widest * (1.0 - ROUNDED);
     let mut reach = Reach {
@@ -139,9 +139,10 @@ pub(super) fn lines_reach(
     };
     for line in layout.lines().take(kept) {
         let (visible, metrics) = (visible(&line), line.metrics());
-        if visible < near {
+        if visible + metrics.indent < near {
             continue;
         }
+        let room = width - metrics.indent;
         let sum = if metrics.hanging_advance == 0.0 {
             Some(metrics.advance + hyphen(&line))
         } else if justified {
@@ -152,19 +153,20 @@ pub(super) fn lines_reach(
         let shown = sum.unwrap_or_else(|| {
             let above = visible * (1.0 + ROUNDED);
             // A line that fits the box fits it whatever its sum rounds to.
-            if visible <= width && width < above {
+            if visible <= room && room < above {
                 reach.of_box = true;
-                width
+                room
             } else {
                 above
             }
         });
-        let hangs = is_wrapped(line.break_reason()) || shown > width;
-        reach.width = reach.width.max(if hangs {
+        let hangs = is_wrapped(line.break_reason()) || shown > room;
+        let shown = if hangs {
             shown
         } else {
-            metrics.advance.min(width)
-        });
+            metrics.advance.min(room)
+        };
+        reach.width = reach.width.max(box_for(shown, metrics.indent));
     }
     reach
 }
@@ -256,6 +258,8 @@ pub(super) struct LineEnds {
     steps: Box<[f32]>,
     /// The units an ellipsis may hide some of; empty where none may.
     units: Box<[Unit]>,
+    /// How far the lines stand in.
+    indent: Indent,
 }
 
 /// What the lines a paragraph keeps at one width measure.
@@ -296,13 +300,16 @@ impl Lines {
         } else {
             line.shown
         };
+        let needs = box_for(needs, line.indent);
         self.fits = self.fits.max(needs);
-        self.longer = self.longer.min(line.longer);
+        self.longer = self.longer.min(box_for(line.longer, line.indent));
         self.total += 1;
         if kept {
             self.kept += 1;
             self.text_end = line.end.bytes as usize;
-            self.reach = self.reach.max(needs.min(width));
+            // An empty line stands in even where the box has no room for its indent.
+            let shown = box_for(line.shown, line.indent);
+            self.reach = self.reach.max(needs.min(width)).max(shown);
             self.hang = self.hang.max(line.whole - line.shown);
         }
     }
@@ -318,9 +325,19 @@ impl Lines {
     }
 }
 
+/// The text of a table after some of its lines.
+pub(super) struct Rest<'e> {
+    /// What an ellipsis may hide of it.
+    pub(super) units: &'e [Unit],
+    /// How far its first line stands in.
+    pub(super) indent: f32,
+}
+
 /// One line of a paragraph.
 struct CountedLine {
     end: End,
+    /// How far it stands in from its side.
+    indent: f32,
     /// How wide it is to the end of its last cluster that does not hang.
     shown: f32,
     /// How wide it is with the whitespace that ends it.
@@ -330,6 +347,15 @@ struct CountedLine {
 }
 
 impl CountedLine {
+    /// What it is to the line that comes after it.
+    fn as_before(&self) -> After {
+        if self.ends_hard() {
+            After::HardBreak
+        } else {
+            After::WrappedLine
+        }
+    }
+
     /// Whether it ends the text or at a hard break: the whitespace before one counts
     /// as far as it fits.
     fn ends_hard(&self) -> bool {
@@ -343,7 +369,12 @@ impl LineEnds {
     /// by a sum of its own, a line may end inside one or where a dictionary says, the
     /// runs give lines boxes of several heights, or a word changes at a line's edge.
     /// With `cut` it holds the units an ellipsis may hide too.
-    pub(super) fn read(mut layout: Layout<Unpainted>, text: &str, cut: bool) -> Option<Self> {
+    pub(super) fn read(
+        mut layout: Layout<Unpainted>,
+        text: &str,
+        indent: Indent,
+        cut: bool,
+    ) -> Option<Self> {
         if text.chars().any(needs_a_dictionary) {
             return None;
         }
@@ -352,6 +383,9 @@ impl LineEnds {
             layout.break_all_lines(None);
         }
         let mut ends = Self::of(&layout, text)?;
+        ends.indent = indent;
+        // Each word is told by its own width.
+        Indent::NONE.set(&mut layout);
         if cut {
             let mut units = Vec::with_capacity(ends.steps.len());
             for line in layout.lines() {
@@ -417,6 +451,7 @@ impl LineEnds {
             ends: ends.into_boxed_slice(),
             steps: steps.into_boxed_slice(),
             units: Box::default(),
+            indent: Indent::NONE,
         })
     }
 
@@ -498,11 +533,17 @@ impl LineEnds {
     /// The first `above` lines in a box `width` wide, all of them kept, and the
     /// units of the text after them; `None` in its place where they are all the
     /// lines the text has.
-    pub(super) fn lines_above(&self, width: f32, above: usize) -> Option<(Lines, Option<&[Unit]>)> {
+    pub(super) fn lines_above(
+        &self,
+        width: f32,
+        above: usize,
+    ) -> Option<(Lines, Option<Rest<'_>>)> {
         let mut lines = Lines::NONE;
-        let (mut start, mut next) = (0, 0);
+        let (mut start, mut next, mut before) = (0, 0, After::Nothing);
         while lines.total < above && next < self.ends.len() {
-            let (line, words) = self.line_from(start, &self.ends[next..], width)?;
+            let indent = self.indent.of_line(before);
+            let (line, words) = self.line_from(start, &self.ends[next..], width, indent)?;
+            before = line.as_before();
             lines.add(&line, width, true);
             next += words;
             start = line.end.clusters as usize;
@@ -511,7 +552,10 @@ impl LineEnds {
             let after = self
                 .units
                 .partition_point(|unit| unit.start() < lines.text_end);
-            &self.units[after..]
+            Rest {
+                units: &self.units[after..],
+                indent: self.indent.of_line(before),
+            }
         });
         Some((lines, rest))
     }
@@ -519,30 +563,38 @@ impl LineEnds {
     /// The lines in a box `width` wide, from the first; the last is `None` where
     /// sums do not tell it.
     fn lines(&self, width: f32) -> impl Iterator<Item = Option<CountedLine>> + '_ {
-        let (mut start, mut next) = (0, 0);
+        let (mut start, mut next, mut before) = (0, 0, After::Nothing);
         std::iter::from_fn(move || {
             let ends = self.ends.get(next..).filter(|ends| !ends.is_empty())?;
             // Past the end, so that nothing follows a line sums do not tell.
             next = self.ends.len();
-            let line = self.line_from(start, ends, width);
+            let line = self.line_from(start, ends, width, self.indent.of_line(before));
             if let Some((line, words)) = &line {
                 next = next - ends.len() + words;
                 start = line.end.clusters as usize;
+                before = line.as_before();
             }
             Some(line.map(|(line, _)| line))
         })
     }
 
     /// The line that starts at the cluster `start` and may end at any of `ends`, in a
-    /// box `width` wide, and how many of them it takes.
-    fn line_from(&self, start: usize, ends: &[End], width: f32) -> Option<(CountedLine, usize)> {
+    /// box `width` wide, `indent` of which it leaves free, and how many of them it takes.
+    fn line_from(
+        &self,
+        start: usize,
+        ends: &[End],
+        width: f32,
+        indent: f32,
+    ) -> Option<(CountedLine, usize)> {
+        let room = width - indent;
         let (mut at, mut pen, mut shown) = (start, 0.0, 0.0);
         let mut line = None;
         for (index, &end) in ends.iter().enumerate() {
             let to = end.shown as usize;
             if to > at {
                 pen = self.steps[at..to].iter().fold(pen, |pen, step| pen + step);
-                if pen > width {
+                if pen > room {
                     let (line, words): (CountedLine, usize) = line?;
                     // Parley takes no opportunity before the pen has moved.
                     return (line.end.last == Last::Space && line.whole != 0.0).then_some((
@@ -559,6 +611,7 @@ impl LineEnds {
             pen = self.steps[at..to].iter().fold(pen, |pen, step| pen + step);
             at = to;
             let here = CountedLine {
+                indent,
                 end,
                 shown,
                 whole: pen,
