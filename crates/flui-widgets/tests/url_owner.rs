@@ -2396,26 +2396,37 @@ pub(crate) fn a_frame_that_goes_nowhere_prints_no_location() {
     let asked = || PATHS_ASKED.with(Cell::get);
     let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
     let window = host.primary_window();
-    let captured = Captured::default();
-    host.attach(&router(EqRoute::Home, &captured))
-        .expect("a fresh window");
+    let changed = Rc::new(ChangeNotifier::new());
+    let builds = Rc::new(Cell::new(0));
+    let app = {
+        let (changed, builds) = (Rc::clone(&changed), Rc::clone(&builds));
+        Router::new(EqRoute::Home, move |_: &EqRoute, _: &dyn BuildContext| {
+            let builds = Rc::clone(&builds);
+            AnimatedBuilder::new(
+                Rc::clone(&changed) as Rc<dyn flui_foundation::Listenable>,
+                move || {
+                    builds.set(builds.get() + 1);
+                    SizedBox::new(10.0, 10.0).into_view().boxed()
+                },
+            )
+            .into_view()
+            .boxed()
+        })
+    };
+    host.attach(&app).expect("a fresh window");
     settle(&mut host);
     assert_eq!(host.navigate(window, push("/note/7")), Ok(()));
     settle(&mut host);
-    assert_eq!(
-        host.window().system_navigation_state().stack,
-        ["/", "/note/7"]
-    );
 
-    let before = asked();
-    let deliveries = host.window().system_navigation_delivery_count();
-    settle(&mut host);
-    assert_eq!(asked(), before, "nothing moved");
-    assert_eq!(host.window().system_navigation_delivery_count(), deliveries);
+    let (paths, built) = (asked(), builds.get());
+    for _ in 0..3 {
+        changed.notify_listeners();
+        let _ = host.pump(FRAME);
+    }
+    assert!(builds.get() >= built + 3, "each frame builds the page");
+    assert_eq!(asked(), paths, "and goes nowhere");
 
-    let handle = captured.borrow().clone().expect("the Router built a page");
-    handle.push(EqRoute::Note(8)).expect("the router is idle");
-    settle(&mut host);
+    assert_eq!(host.navigate(window, push("/note/8")), Ok(()));
     assert_eq!(
         host.window().system_navigation_state().stack,
         ["/", "/note/7", "/note/8"]
