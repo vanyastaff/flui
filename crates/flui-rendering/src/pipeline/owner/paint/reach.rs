@@ -210,7 +210,7 @@ impl ScopeReach {
             FragmentScope::Opacity(group) if group.composite().reaches_past_its_content() => {
                 Self::Everywhere
             }
-            FragmentScope::Opacity(_) => Self::Through,
+            FragmentScope::Opacity(_) | FragmentScope::Tint(_) => Self::Through,
             FragmentScope::Clip(clip) => match clip {
                 PaintClip::Rect { rect, behavior } if *behavior != Clip::None => {
                     Self::bounded(rect.translate_offset(origin))

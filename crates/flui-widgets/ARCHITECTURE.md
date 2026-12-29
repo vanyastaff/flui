@@ -744,13 +744,16 @@ the lifecycle fault boundary retires both owners and a fresh collapse completes.
 ### Independent implicit property motion
 
 `AnimatedContainer` uses the same independent property ownership for alignment,
-insets, Oklab color and both sizes. Its transform has separate normalized motion
+insets, Oklab color and both sizes. The color is a `TrackedMotion`, stated as a motion track where the
+raster side can draw it, and staged in one `MotionUpdate` with the others, so a refused motion leaves all of them
+as they were. Its transform has separate normalized motion
 and a concrete `TransformTween` using ADR-0149 decomposition. Changing color
 does not restart size or transform. Matrix replacement guarantees C⁰ continuity;
 numeric components retain C¹ motion. Absent endpoints snap. Non-finite initial
 optional properties are omitted; non-finite live targets preserve the existing
 numeric update as a whole. Plain `Lerp` keeps its own NaN contract.
 
+`container_refused_colour_motion_preserves_the_admitted_goals` pins the shared update.
 `container_retarget_preserves_the_laid_out_size_velocity` measures both axes
 with layout quantization included in its tolerance. The painted alpha row
 `container_color_retarget_preserves_painted_alpha_progress` reads display-list
@@ -803,7 +806,7 @@ the spring path of the motions that run as animations,
 state.
 
 `AnimatedSlide`, `AnimatedScale`, `AnimatedRotation`, `AnimatedOpacity`, `AnimatedBlur`,
-`AnimatedBackdropBlur` and `AnimatedClip` own a
+`AnimatedBackdropBlur`, `AnimatedClip` and, for its color, `AnimatedContainer` own a
 `TrackedMotion` (`src/animated/tracked_motion.rs`). Under a spring, a cubic curve or a linear one it holds the
 animation at the new target and states the whole run from the value shown, its velocity kept, as a
 motion track (ADR-0439 §2): the raster side draws the track and the hit test reads it at the event's
