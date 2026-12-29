@@ -653,8 +653,9 @@ struct DrawerControllerCore {
 
 impl DrawerControllerCore {
     /// Rebuild the drawer to drop the panel it still shows over a closed
-    /// position.
+    /// position, which has no focus to hold.
     fn rebuild_closed(&self) {
+        self.focus.follow(false);
         self.rebuild
             .schedule(flui_sdk::view::RebuildReason::AnimationTick);
     }
@@ -674,7 +675,6 @@ impl DrawerControllerCore {
     /// Records `opened` as reported, then calls `on_open_changed` with it.
     fn notify_open_changed(&self, opened: bool) {
         self.reported_open.set(opened);
-        self.focus.follow(opened);
         let callback = self.on_open_changed.borrow().clone();
         if let Some(callback) = callback {
             callback(opened);
@@ -716,7 +716,7 @@ impl DrawerControllerCore {
         if width.is_finite() && width > 0.0 && primary_velocity.abs() >= MIN_FLING_VELOCITY {
             let directed_velocity = primary_velocity * self.direction_factor();
             let _ = self.controller.fling_across(directed_velocity, width);
-            self.notify_open_changed(directed_velocity > 0.0);
+            self.settled(directed_velocity > 0.0);
         } else if self.controller.value() < 0.5 {
             self.close();
         } else {
@@ -741,17 +741,24 @@ impl DrawerControllerCore {
         }
     }
 
+    /// Reports the end the drawer now goes to, after the focus went there. A drag that only
+    /// crosses the middle reports and leaves the focus: it may cross it again.
+    fn settled(&self, opened: bool) {
+        self.focus.follow(opened);
+        self.notify_open_changed(opened);
+    }
+
     /// Fires `on_open_changed` immediately — the first firing path,
     /// independent of the fling animation that follows.
     fn open(&self) {
         let _ = self.controller.fling(1.0);
-        self.notify_open_changed(true);
+        self.settled(true);
     }
 
     /// The mirror of [`Self::open`].
     fn close(&self) {
         let _ = self.controller.fling(-1.0);
-        self.notify_open_changed(false);
+        self.settled(false);
     }
 }
 
@@ -979,7 +986,8 @@ fn open_panel(
     )
     .animate(animation);
     let panel = Align::new(side.center_alignment()).child(
-        SlideTransition::new(Rc::new(position)).child(core.focus.host(view.child.clone(), dismiss)),
+        SlideTransition::new(Rc::new(position))
+            .child(core.focus.host(view.child.clone().boxed(), dismiss)),
     );
 
     DrawerSideScope {

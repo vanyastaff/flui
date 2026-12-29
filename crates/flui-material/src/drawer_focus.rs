@@ -57,11 +57,7 @@ impl DrawerFocus {
     }
 
     /// `panel` with the focus of the drawer inside it. Escape runs `dismiss`, if there is one.
-    pub(crate) fn host(
-        &self,
-        panel: impl IntoView,
-        dismiss: Option<impl Fn() + 'static>,
-    ) -> impl IntoView + use<> {
+    pub(crate) fn host(&self, panel: BoxedView, dismiss: Option<impl Fn() + 'static>) -> BoxedView {
         // Above the scope, which has the focus itself while the panel has no control.
         let mut actions = Actions::new(FocusScope::with_external_node(
             Rc::clone(&self.scope),
@@ -73,7 +69,7 @@ impl DrawerFocus {
                 ActionOutcome::Performed
             }));
         }
-        actions
+        actions.boxed()
     }
 }
 

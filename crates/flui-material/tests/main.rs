@@ -817,6 +817,10 @@ fn text_input_contracts() {
             input_decorator::a_field_given_another_theme_repaints,
         ),
         (
+            "input_decorator::a labelled field keeps its height as its label floats",
+            input_decorator::a_labelled_field_keeps_its_height_as_its_label_floats,
+        ),
+        (
             "selection_handles::a selection shows material drops pointing at its ends",
             selection_handles::a_selection_shows_material_drops_pointing_at_its_ends,
         ),

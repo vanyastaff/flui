@@ -11,10 +11,11 @@ use flui_protocol::tree::outline;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::{BorderSide, BorderStyle, Color};
 use flui_sdk::painting::typography::TextStyle;
+use flui_sdk::rendering::objects::CrossAxisAlignment;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    DefaultTextStyle, SizedBox, TextEditingController, WidgetState, WidgetStateProperty,
-    WidgetStates,
+    Column, DefaultTextStyle, SizedBox, Text, TextEditingController, WidgetState,
+    WidgetStateProperty, WidgetStates,
 };
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
 
@@ -358,10 +359,13 @@ pub fn a_label_follows_a_new_text_style_around_its_field() {
     t.finish();
 }
 
-/// The height of the one text of the frame.
+/// The height of the tallest text of the frame, the label at the size it is shown.
 fn label_height(t: &mut Tester) -> f64 {
-    let label = t.frame().only::<RenderParagraph>().expect("one text");
-    label.size.expect("the label is laid out").height
+    let texts = t.frame().render_all::<RenderParagraph>();
+    let heights = texts
+        .iter()
+        .map(|text| text.size.expect("the text is laid out").height);
+    heights.fold(0.0, f64::max)
 }
 
 /// A field disabled under the pointer shows no hover, and one enabled again shows it at once: the
@@ -416,5 +420,69 @@ pub fn a_field_given_another_theme_repaints() {
     let filled =
         commands.count(|op| matches!(op, DrawOp::RRect { paint, .. } if paint.color == FILL));
     assert_eq!((filled, lines), (1, 0));
+    t.finish();
+}
+
+/// A labelled field is 56 px, whether its label rests on the input's line or floats above it, and
+/// 40 px without a label. The hint lies on the input's line, so that it changes no height, and the
+/// text under it is where it was.
+pub fn a_labelled_field_keeps_its_height_as_its_label_floats() {
+    const INPUT: f64 = 24.0;
+    let field = |labelled: bool, hinted: bool, focused: bool, is_empty: bool| {
+        let decoration = InputDecoration {
+            label_text: labelled.then(|| "Email".to_string()),
+            hint_text: hinted.then(|| "name@example.com".to_string()),
+            filled: true,
+            ..InputDecoration::default()
+        };
+        let input = SizedBox::new(100.0, INPUT).child(Text::new("Input"));
+        Theme::new(
+            ThemeData::light(),
+            Column::new((InputDecorator::new(decoration)
+                .focused(focused)
+                .is_empty(is_empty)
+                .child(input),))
+            .cross_axis_alignment(CrossAxisAlignment::Stretch),
+        )
+    };
+    let mut t = Tester::mount_in(field(true, true, false, true), decorator_window());
+    let mut measure = |labelled, hinted, focused, is_empty| {
+        t.replace_root(field(labelled, hinted, focused, is_empty));
+        t.pump();
+        let commands = t
+            .frame()
+            .draw_commands(&find::root())
+            .expect("the field paints");
+        let height = commands.iter().find_map(|command| match &command.op {
+            DrawOp::RRect { rrect, .. } => Some(command.payload(*rrect).rect.height()),
+            _ => None,
+        });
+        let height = height.expect("the container is filled");
+        let input = t.rect(&find::text("Input")).y;
+        let label = labelled.then(|| {
+            let label = t.rect(&find::text("Email"));
+            (label.y, label.height)
+        });
+        (height, input, label)
+    };
+    let at_rest = measure(true, true, false, true);
+    assert_eq!(at_rest, (56.0, 24.0, Some((16.0, 24.0))), "in the middle");
+    let floats = (56.0, 24.0, Some((8.0, 16.0)));
+    assert_eq!(
+        measure(true, true, true, true),
+        floats,
+        "focused, with its hint"
+    );
+    assert_eq!(
+        measure(true, true, true, false),
+        floats,
+        "focused and filled"
+    );
+    assert_eq!(measure(true, false, false, false), floats, "filled");
+    assert_eq!(
+        measure(false, true, false, true),
+        (40.0, 8.0, None),
+        "no label"
+    );
     t.finish();
 }

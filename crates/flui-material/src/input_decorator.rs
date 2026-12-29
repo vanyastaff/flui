@@ -24,15 +24,15 @@ use flui_sdk::geometry::Radius;
 use flui_sdk::painting::styling::{
     Border, BorderRadius, BorderSide, BorderStyle, BoxDecoration, Color, FillAndBorder,
 };
-use flui_sdk::painting::typography::{TextFill, TextStyle};
-use flui_sdk::painting::{PaintValue, RecordField};
+use flui_sdk::painting::typography::{TextFill, TextOverflow, TextStyle};
+use flui_sdk::painting::{AlignmentDirectional, PaintValue, RecordField};
 use flui_sdk::platform::Brightness;
 use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisSize};
 use flui_sdk::semantics::LiveSetting;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Column, DecoratedBox, DefaultTextStyle, ExcludeSemantics, IgnorePointer, MouseRegion, Padding,
-    Semantics, Text, WidgetState, WidgetStates,
+    Align, Column, DecoratedBox, DefaultTextStyle, ExcludeSemantics, IgnorePointer, MouseRegion,
+    Padding, Positioned, Semantics, Stack, Text, WidgetState, WidgetStates,
 };
 
 use crate::color_scheme::ColorScheme;
@@ -177,6 +177,22 @@ fn default_label_style(colors: &ColorScheme, base: TextStyle, states: &WidgetSta
         // to `onSurfaceVariant` (`flutter/flutter@3.50.1 packages/flutter/lib/src/material/input_decorator.dart:6054-6057`).
         base.with_color(colors.on_surface_variant)
     }
+}
+
+/// The size of a floating label, of its size at rest: `_kFinalLabelScale`
+/// (`flutter/flutter@3.50.1 packages/flutter/lib/src/material/input_decorator.dart:42`).
+const FLOATING_LABEL_SCALE: f64 = 0.75;
+
+/// The line of a floating label, of its font size: 16 px for the 12 px of the M3 text field, so
+/// that the label's room, the input's 24 px line and the padding make its 56 px.
+const FLOATING_LABEL_LINE: f64 = 4.0 / 3.0;
+
+/// `label`, the style of a label at rest, as it floats.
+fn floating_label_style(label: &TextStyle) -> TextStyle {
+    label
+        .clone()
+        .with_font_size(label.font_size().map(|size| size * FLOATING_LABEL_SCALE))
+        .with_height(FLOATING_LABEL_LINE)
 }
 
 /// M3 default `helperStyle` — `_InputDecoratorDefaultsM3.helperStyle`
@@ -352,17 +368,10 @@ fn helper_or_error_line(decoration: &InputDecoration) -> Option<(&str, Supportin
 ///
 /// # Named divergences / deferrals
 ///
-/// - **Baseline slot layout** — Flutter's `_RenderDecoration` positions
-///   the hint, label, and input text at a shared baseline, overlaid at the
-///   same rect. This crate composes plain [`flui_sdk::widgets::Column`] rows
-///   instead: at most one of the label/hint rows renders per build (see
-///   `should_show_hint`), and the input content is its own row below them
-///   — not overlaid at the input's rect.
-/// - **Exact float metrics + the 167ms/0.75-scale label animation** —
-///   Flutter animates the label's position/size over `_kTransitionDuration`
-///   (167ms) between 1.0 and `_kFinalLabelScale` (0.75,
-///   `flutter/flutter@3.50.1 packages/flutter/lib/src/material/input_decorator.dart:42`). This crate snaps: the floating label is scaled by
-///   0.75 instantly, no interpolation, no exact pixel position.
+/// - **The label does not animate**: Flutter moves and scales it over 167 ms, and here it is at
+///   its new place at once. At rest it lies in the middle of the container; floating it is
+///   [`FLOATING_LABEL_SCALE`] of its size on a line above the input. That line's room is kept in
+///   both states, so the field's height does not move with the focus.
 /// - **`isDense`** — no compact content-padding tier.
 /// - **`OutlineInputBorder` + label gap** — a real `input_border.dart` port
 ///   later; never faked here.
@@ -569,13 +578,18 @@ impl PaintedStyle for FieldStyle {
                 .unwrap_or_default()
         });
         let hint = self.has_hint.then(|| {
-            theme
+            let style = theme
                 .and_then(|theme| theme.hint_style.as_ref())
                 .map_or_else(
                     || Some(default_hint_style(colors, &states)),
                     |p| p.resolve(&states),
                 )
-                .unwrap_or_default()
+                .unwrap_or_default();
+            // The style of the input under it, so that both stand on one baseline.
+            match &text_theme.body_large {
+                Some(input) => input.merge(&style),
+                None => style,
+            }
         });
         let line = self.line.map(|line| {
             let base = || text_theme.body_small.clone().unwrap_or_default();
@@ -649,7 +663,7 @@ impl ViewState<InputDecorator> for InputDecoratorState {
             .or_else(|| theme.input_decoration_theme.as_ref()?.content_padding)
             .unwrap_or_else(default_content_padding);
 
-        // Label / hint rows.
+        // Label and hint.
         let float = label_should_float(view.is_empty, view.focused, decoration.enabled);
         let hint_text = decoration
             .hint_text
@@ -664,51 +678,79 @@ impl ViewState<InputDecorator> for InputDecoratorState {
         let box_decoration =
             BoxDecoration::new().set_border_radius(Some(BorderRadius::top(Radius::circular(4.0))));
 
-        let mut rows: Vec<BoxedView> = Vec::new();
-        if let (Some(label_text), Some(mut label_style)) =
-            (decoration.label_text.clone(), styles.label)
-        {
-            if float {
-                // Flutter's `_kFinalLabelScale` (`flutter/flutter@3.50.1 packages/flutter/lib/src/material/input_decorator.dart:42`) —
-                // applied as a snap, not Flutter's
-                // 167ms-animated interpolation. See [`InputDecorator`]'s docs.
-                if let Some(font_size) = label_style.font_size() {
-                    label_style = label_style.with_font_size(font_size * 0.75);
-                }
-            }
-            let label = if styles.label_color_is_live {
-                let color = PaintValue::live(Rc::clone(self.control.source()), LABEL_COLOR);
-                DefaultTextStyle::merge(ctx, &label_style, Text::new(label_text))
-                    .live_color(color)
-                    .boxed()
-            } else {
-                Text::new(label_text).style(label_style).boxed()
-            };
-            // A field that names itself announces the label; otherwise the
-            // label stays readable here.
-            rows.push(
-                ExcludeSemantics::new()
-                    .excluding(view.child_names_itself)
-                    .child(label)
-                    .boxed(),
-            );
+        // The input's line, with the hint laid over it. The child is the first of the stack
+        // whatever the field shows, so it keeps its state.
+        let mut line: Vec<BoxedView> = Vec::new();
+        if let Some(child) = view.child.clone().into_inner() {
+            line.push(child);
         }
         if let (Some(hint_text), Some(hint_style)) = (hint_text, styles.hint) {
             // A field that names itself announces the hint as its
             // placeholder; otherwise the hint stays readable here.
-            rows.push(
-                ExcludeSemantics::new()
-                    .excluding(view.child_names_itself)
-                    .child(Text::new(hint_text).style(hint_style))
+            line.push(
+                IgnorePointer::new()
+                    .child(
+                        ExcludeSemantics::new()
+                            .excluding(view.child_names_itself)
+                            .child(Text::new(hint_text).style(hint_style)),
+                    )
                     .boxed(),
             );
         }
-        if let Some(child) = view.child.clone().into_inner() {
-            rows.push(child);
-        }
 
-        let content = Padding::new(content_padding)
-            .child(Column::new(rows).cross_axis_alignment(CrossAxisAlignment::Start));
+        let mut rows: Vec<BoxedView> = Vec::new();
+        let mut resting_label = None;
+        if let (Some(label_text), Some(label_style)) = (decoration.label_text.clone(), styles.label)
+        {
+            let label_of = |text: String, style: &TextStyle| {
+                let text = Text::new(text)
+                    .max_lines(1)
+                    .overflow(TextOverflow::Ellipsis);
+                let label = if styles.label_color_is_live {
+                    let color = PaintValue::live(Rc::clone(self.control.source()), LABEL_COLOR);
+                    DefaultTextStyle::merge(ctx, style, text)
+                        .live_color(color)
+                        .boxed()
+                } else {
+                    text.style(style.clone()).boxed()
+                };
+                // A field that names itself announces the label; otherwise the
+                // label stays readable here.
+                ExcludeSemantics::new()
+                    .excluding(view.child_names_itself)
+                    .child(label)
+                    .boxed()
+            };
+            let floating = floating_label_style(&label_style);
+            if float {
+                rows.push(label_of(label_text, &floating));
+            } else {
+                // An empty line of the floating label keeps its room.
+                rows.push(
+                    ExcludeSemantics::new()
+                        .child(Text::new("").style(floating))
+                        .boxed(),
+                );
+                resting_label = Some(
+                    Positioned::fill(
+                        IgnorePointer::new().child(
+                            Align::new(AlignmentDirectional::CENTER_START)
+                                .child(label_of(label_text, &label_style)),
+                        ),
+                    )
+                    .boxed(),
+                );
+            }
+        }
+        rows.push(Stack::new(line).boxed());
+
+        let mut layers = vec![
+            Column::new(rows)
+                .cross_axis_alignment(CrossAxisAlignment::Start)
+                .boxed(),
+        ];
+        layers.extend(resting_label);
+        let content = Padding::new(content_padding).child(Stack::new(layers));
 
         let hover_on_enter = self.control.states().clone();
         let hover_on_exit = self.control.states().clone();
