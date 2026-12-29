@@ -505,7 +505,8 @@ listener and the mounted surface's relay included
 The resolve, its commit and the listener are `src/state_source.rs`'s, generic over the family's
 `StateStyle`. `Checkbox`, `Radio` and `Switch` share `src/painted_control.rs`'s
 `PaintedControl` over it: the controller seeded with `Selected` and `Disabled`, the source and
-the listener. Each gives its colours (`PaintedStyle`); its painter reads them from the source and
+the listener, and so does `FloatingActionButton`, whose surface reads the elevation alone from it.
+Each gives what it paints (`PaintedStyle`); a selection control's painter reads them from the source and
 repaints for it, and a switch's painter for its toggle position too (`SwitchPaint`), the record
 holding the colours of both ends. The state reads the theme in `build`, so such a control adds no
 element, and `did_update_view` writes the states under `FollowStates::before_build`, so that no

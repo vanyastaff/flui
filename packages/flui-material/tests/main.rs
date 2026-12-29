@@ -379,6 +379,10 @@ fn action_component_contracts() {
             ink_well::a_well_is_hit_over_its_whole_box_and_hides_what_is_behind,
         ),
         (
+            "floating_action_button::hovering and pressing a fab repaints without building",
+            floating_action_button::hovering_and_pressing_a_fab_repaints_without_building,
+        ),
+        (
             "floating_action_button::fab theme slot reaches the mounted materials color and elevation",
             floating_action_button::fab_theme_slot_reaches_the_mounted_materials_color_and_elevation,
         ),

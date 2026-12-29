@@ -5,14 +5,19 @@
 //! out. Each FAB's icon is labelled, as an application labels an icon-only button, since the end
 //! of a test audits the window and refuses an unnamed control.
 
+use std::time::Duration;
+
 use flui_material::{FabThemeData, FloatingActionButton, Scaffold, Theme, ThemeData};
 use flui_objects::RenderPhysicalModel;
-use flui_protocol::geometry::LogicalRect;
+use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::tree::outline;
 use flui_protocol::wire::{ActionName, Role};
+use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::widgets::{Icon, SizedBox};
-use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
+use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
+
+use crate::button_states_at_paint::{builds, well_painter_builds};
 
 /// A 24-point icon labelled "Add", the FAB's child.
 fn add_icon() -> Icon {
@@ -137,4 +142,63 @@ pub fn a_floating_action_button_is_a_button_node_enabled_or_disabled() {
         }
         t.finish();
     }
+}
+
+/// Hovering and pressing a FAB repaint its surface at the state's elevation,
+/// 8 under a hover and 6 pressed, and build nothing beyond the inner well's
+/// attach and detach of its painter; a theme that changes with no state change
+/// repaints too.
+///
+/// Red-check: give the surface the elevation the build resolves, and the hover
+/// leaves the shadow at rest.
+pub fn hovering_and_pressing_a_fab_repaints_without_building() {
+    let themed = |elevation| {
+        let mut theme = ThemeData::light();
+        theme.floating_action_button_theme = Some(FabThemeData {
+            elevation: Some(elevation),
+            ..FabThemeData::default()
+        });
+        let fab = FloatingActionButton::new().child(add_icon());
+        Theme::new(theme, fab.on_pressed(|_ctx| {}))
+    };
+    let shadow = |t: &mut Tester| {
+        t.frame()
+            .draw_list()
+            .iter()
+            .find_map(|command| match &command.op {
+                DrawOp::Shadow { elevation, .. } => Some(*elevation),
+                _ => None,
+            })
+    };
+    let (attach, detach) = well_painter_builds();
+    let mut t = Tester::mount_in(themed(12.0), fab_window());
+    assert_eq!(shadow(&mut t), Some(12.0));
+    let mouse = HeldPointer::mouse();
+    let (on, off) = (
+        LogicalPoint::new(28.0, 28.0),
+        LogicalPoint::new(500.0, 500.0),
+    );
+
+    let hovered = builds(&mut t, |t| mouse.move_to(t, on));
+    assert_eq!(shadow(&mut t), Some(8.0));
+    let pressed = builds(&mut t, |t| mouse.press(t, on));
+    assert_eq!(shadow(&mut t), Some(6.0));
+    let released = builds(&mut t, |t| {
+        mouse.release(t);
+        t.pump_for(Duration::from_millis(150));
+    });
+    assert_eq!(shadow(&mut t), Some(8.0));
+    let left = builds(&mut t, |t| mouse.move_to(t, off));
+    assert_eq!(shadow(&mut t), Some(12.0));
+    let at_rest = builds(&mut t, |t| t.pump_for(Duration::from_secs(2)));
+    assert_eq!(
+        (hovered, pressed, released, left, at_rest),
+        (attach, 0, 0, 0, detach),
+        "only the well's attach and detach of its painter build"
+    );
+
+    t.replace_root(themed(3.0));
+    t.pump();
+    assert_eq!(shadow(&mut t), Some(3.0), "another theme");
+    t.finish();
 }
