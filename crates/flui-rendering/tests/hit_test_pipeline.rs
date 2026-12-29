@@ -37,7 +37,8 @@ fn hits(
 
 pub(crate) fn padding_child_hits_leaf_first_at_laid_out_offset() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-    let padding_id = owner.insert(Box::new(RenderPadding::all(5.0)) as BoxedRenderObject);
+    let padding_id =
+        owner.insert(Box::new(Mounted::new(RenderPadding::all(5.0))) as BoxedRenderObject);
     let child_id = owner
         .insert_child_render_object(padding_id, Box::new(RenderColoredBox::red(40.0, 40.0)))
         .expect("child insert");
@@ -66,7 +67,8 @@ pub(crate) fn a_subtree_walk_hits_in_its_roots_local_coordinates() {
     use flui_interaction::{events::PointerKind, pointer::HitTestResult};
 
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-    let padding_id = owner.insert(Box::new(RenderPadding::all(30.0)) as BoxedRenderObject);
+    let padding_id =
+        owner.insert(Box::new(Mounted::new(RenderPadding::all(30.0))) as BoxedRenderObject);
     let child_id = owner
         .insert_child_render_object(padding_id, Box::new(RenderColoredBox::red(40.0, 40.0)))
         .expect("child insert");
@@ -254,7 +256,7 @@ pub(crate) fn a_subtree_walk_from_under_a_hidden_follower_hits_nothing() {
                     ))
                     .label("follower")
                     .child(
-                        box_node(RenderPadding::all(5.0))
+                        box_node(Mounted::new(RenderPadding::all(5.0)))
                             .child(box_node(RenderColoredBox::red(20.0, 20.0)).label("under")),
                     ),
                 ),
@@ -307,7 +309,7 @@ pub(crate) fn a_subtree_walk_hits_nothing_only_where_the_window_does_not_show_it
             box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(RenderFlex::row()).child(
                     policy.child(
-                        box_node(RenderPadding::all(5.0))
+                        box_node(Mounted::new(RenderPadding::all(5.0)))
                             .child(box_node(RenderColoredBox::red(20.0, 20.0)).label("under")),
                     ),
                 ),
@@ -1616,7 +1618,7 @@ pub(crate) fn the_hit_revision_moves_only_with_what_a_hit_test_reads() {
     let (root, registry) = tree::mount(
         &mut owner,
         box_node(Mounted::new(RenderRepaintBoundary)).child(
-            box_node(RenderPadding::all(5.0))
+            box_node(Mounted::new(RenderPadding::all(5.0)))
                 .child(box_node(RenderColoredBox::red(20.0, 20.0)).label("leaf")),
         ),
     );

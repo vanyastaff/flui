@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+#[cfg(not(target_arch = "wasm32"))]
 use flui_foundation::testing::goals::Goals;
 use flui_platform::transfer::data::{Mime, TransferError, TransferFormat, TransferPayload};
 
@@ -126,9 +127,9 @@ fn a_payload_past_its_limit_is_too_large() {
     );
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 /// What a drag source may send: a byte-order mark or none, then any bytes or
 /// text in the encoding the mark names, as often as not with a NUL at the end.
+#[cfg(not(target_arch = "wasm32"))]
 fn source_bytes() -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
     use proptest::prelude::*;
     let mark = proptest::sample::select(vec![&[][..], &[0xFF, 0xFE][..], &[0xFE, 0xFF][..]]);
@@ -151,6 +152,7 @@ fn source_bytes() -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
 /// What a drag source sends becomes a payload of exactly the length
 /// `decoded_len` measured, in every kind
 /// ([`source_bytes_make_their_measured_length`]).
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_measured_length_is_the_payload_length() {
     let goals = Goals::new();

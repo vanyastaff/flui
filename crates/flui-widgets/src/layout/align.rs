@@ -5,7 +5,7 @@ use flui_foundation::CreationSite;
 use flui_objects::RenderAlign;
 use flui_painting::AlignmentGeometry;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 use crate::Directionality;
 
@@ -67,8 +67,17 @@ impl Align {
         self.child = child;
         self
     }
+}
 
-    fn build_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> RenderAlign {
+impl ConfiguredView for Align {
+    type Protocol = BoxProtocol;
+    type Render = RenderAlign;
+
+    fn configure(
+        &self,
+        ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderAlign>,
+    ) -> RenderAlign {
         let mut render_object =
             RenderAlign::new(Directionality::resolve_alignment(ctx, self.alignment));
         if let Some(factor) = self.width_factor {
@@ -78,27 +87,6 @@ impl Align {
             render_object = render_object.with_height_factor(factor);
         }
         render_object
-    }
-}
-
-impl RenderView for Align {
-    type Protocol = BoxProtocol;
-    type RenderObject = RenderAlign;
-
-    fn create_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> Self::RenderObject {
-        self.build_render_object(ctx)
-    }
-
-    fn update_render_object(
-        &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.update_configuration(
-            Directionality::resolve_alignment(ctx, self.alignment),
-            self.width_factor,
-            self.height_factor,
-        )
     }
 
     flui_view::single_child_view_children!();

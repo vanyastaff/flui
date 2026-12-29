@@ -187,8 +187,10 @@ pub(super) fn harness_a_filter_with_no_child_pushes_no_layer() {
 pub(super) fn harness_a_filtered_subtree_is_hit_where_it_is_laid_out() {
     let filtered = |node: TreeNode| {
         RenderTester::mount(
-            box_node(RenderPadding::new(EdgeInsets::new(10.0, 0.0, 0.0, 20.0)))
-                .child(node.child(box_node(RenderColoredBox::red(40.0, 30.0)).label("child"))),
+            box_node(Mounted::new(RenderPadding::new(EdgeInsets::new(
+                10.0, 0.0, 0.0, 20.0,
+            ))))
+            .child(node.child(box_node(RenderColoredBox::red(40.0, 30.0)).label("child"))),
         )
         .with_constraints(BoxConstraints::loose(Size::new(200.0, 200.0)))
         .run_frame()
@@ -246,9 +248,10 @@ pub(super) fn harness_image_filtered_keeps_its_pivot_in_the_box() {
     };
     for (left, top) in [(0.0, 0.0), (20.0, 10.0)] {
         let padding = EdgeInsets::new(top, 0.0, 0.0, left);
-        let mut run = RenderTester::mount(box_node(RenderPadding::new(padding)).child(node()))
-            .with_constraints(BoxConstraints::loose(Size::new(200.0, 200.0)))
-            .run_frame();
+        let mut run =
+            RenderTester::mount(box_node(Mounted::new(RenderPadding::new(padding))).child(node()))
+                .with_constraints(BoxConstraints::loose(Size::new(200.0, 200.0)))
+                .run_frame();
         still(&run, (left + 20.0, top + 15.0));
 
         let child = run.id("child");

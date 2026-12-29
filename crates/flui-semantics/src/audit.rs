@@ -2,7 +2,7 @@
 //!
 //! Each rule reads the tree an agent reads, the AccessKit tree the platform
 //! adapter is handed, and answers the elements that break it as the protocol's
-//! [`AuditFinding`]s. The development agent's `audit.accessibility` is their caller. The
+//! [`AuditFinding`]s. The development agent's `audit.screen` is their caller. The
 //! testing kit's gesture-alternatives check shares only [`MinimumTarget::admits`],
 //! against a minimum of its own (`flui-testing`'s `gesture_alternatives`).
 //!
@@ -11,6 +11,8 @@
 //! - [`SemanticsOwner::audit_target_size`]: an interactive element whose hit
 //!   region inside the clips that do not scroll is smaller than the minimum
 //!   target.
+//! - [`SemanticsOwner::audit_unreachable`]: an interactive element with no size, or outside the
+//!   window with nothing to scroll it in.
 //!
 //! An element is interactive when it advertises an action that operates it
 //! (`invoke`, `toggle`, `set_value`, `select`, `expand`, `collapse`); focus and
@@ -65,9 +67,11 @@
 //! part shown, and nothing else catches the miss. That is the framework's
 //! "clipped by ancestor" case, which it also reports, as a warning.
 
-use accesskit_consumer::{NodeRef, TreeState};
+use accesskit::{NodeId, TreeId};
+use accesskit_consumer::{FilterResult, NodeRef, TreeState};
 use flui_protocol::{
-    audit::AuditFinding, audit::AuditRule, tree::ElementRef, wire::ActionName, wire::Role,
+    audit::AuditFinding, audit::AuditRule, tree::ElementId, tree::ElementRef, wire::ActionName,
+    wire::Role,
 };
 
 use crate::agent::{
@@ -231,6 +235,88 @@ impl SemanticsOwner {
         })
     }
 
+    /// Every interactive element nothing can point at, in tree order: it was laid out with no
+    /// size, or lies wholly outside the window with no scrollable above it.
+    ///
+    /// Three kinds are not judged, since the tree does not say that they are lost. One with a
+    /// scrollable above it: scrolling may reveal it. A scrollable itself, whose size is that of a
+    /// panel, closed or open, while what is to be reached is its content. And one a clip hides
+    /// whole, which the assembly publishes as hidden and an agent does not read: screens park a
+    /// closed drawer or the next page there on purpose. An element on a popup shows past the
+    /// window, which only the render tree knows: `on_popup` answers it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::audit_unnamed`].
+    pub fn audit_unreachable(
+        &self,
+        placement: Placement,
+        on_popup: impl Fn(ElementId) -> bool,
+    ) -> Result<Vec<AuditFinding>, WireReadError> {
+        let filter = AgentFilter::of(self);
+        let published_ratio = self.device_pixel_ratio();
+        self.audit(|state, _| {
+            let window = crate::agent::logical_bounds(&state.root(), published_ratio);
+            let mut findings = Vec::new();
+            for node in agent_nodes(state, filter) {
+                let Some(id) = element_id(&node) else {
+                    continue;
+                };
+                let wire = wire_node(&node, id, false);
+                if !is_interactive(&wire.actions) || scrolls(&node) {
+                    continue;
+                }
+                let bounds = crate::agent::logical_bounds(&node, published_ratio)
+                    .filter(|bounds| !bounds.is_empty());
+                let detail = match (bounds, window) {
+                    (None, _) => format!(
+                        "this {} was laid out with no size, so no pointer can reach it",
+                        role_name(wire.role)
+                    ),
+                    (Some(bounds), Some(window))
+                        if window.intersect(&bounds).is_none_or(|seen| seen.is_empty())
+                            && !std::iter::successors(node.parent(), NodeRef::parent)
+                                .any(|above| scrolls(&above))
+                            && !on_popup(id) =>
+                    {
+                        format!(
+                            "this {}, {} × {} logical px at ({}, {}), stands outside the window, \
+                             and nothing scrolls it into view",
+                            role_name(wire.role),
+                            px(bounds.width()),
+                            px(bounds.height()),
+                            px(bounds.left()),
+                            px(bounds.top()),
+                        )
+                    }
+                    _ => continue,
+                };
+                findings.push(AuditFinding::new(
+                    AuditRule::Unreachable,
+                    ElementRef::new(placement.window, id),
+                    detail,
+                ));
+            }
+            findings
+        })
+    }
+
+    /// `element` when an agent reads it, else the nearest element above it that one does: a node a
+    /// clip hides and a plain container are in the published tree and in no agent's snapshot.
+    /// `None` when the tree holds no such element.
+    #[must_use]
+    pub fn read_element_at(&self, element: ElementId) -> Option<ElementId> {
+        let filter = AgentFilter::of(self);
+        self.audit(|state, _| {
+            let node = state.node_by_tree_local_id(NodeId(element.as_u64()), TreeId::ROOT)?;
+            std::iter::successors(Some(node), NodeRef::parent)
+                .find(|node| filter.apply(node) == FilterResult::Include)
+                .and_then(|node| element_id(&node))
+        })
+        .ok()
+        .flatten()
+    }
+
     /// Runs `rule` over the published tree.
     fn audit<R>(&self, rule: impl FnOnce(&TreeState, bool) -> R) -> Result<R, WireReadError> {
         self.with_published(rule)
@@ -324,6 +410,21 @@ impl AxisExtent {
     fn extent(&self) -> f64 {
         self.cap.min(self.length())
     }
+}
+
+/// Whether `node` scrolls its children: it publishes a scroll position or extent.
+fn scrolls(node: &NodeRef<'_>) -> bool {
+    let data = node.data();
+    [
+        data.scroll_x(),
+        data.scroll_x_min(),
+        data.scroll_x_max(),
+        data.scroll_y(),
+        data.scroll_y_min(),
+        data.scroll_y_max(),
+    ]
+    .iter()
+    .any(Option::is_some)
 }
 
 /// Whether `node`, of `role`, is a link set inline in text (module docs): a

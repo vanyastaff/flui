@@ -13,6 +13,7 @@ use flui_foundation::geometry::{Angle, EdgeInsets};
 use flui_objects::RenderConstrainedBox;
 use flui_objects::TranslationFraction;
 use flui_painting::Alignment;
+use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{Tester, find};
 use flui_view::{BoxedView, ViewExt};
@@ -116,7 +117,7 @@ pub(crate) fn optional_child_is_a_builder_and_may_be_absent() {
         // The fixture's box takes the size of the view it holds.
         let size = empty
             .frame()
-            .render_all::<RenderConstrainedBox>()
+            .render_all::<Mounted<RenderConstrainedBox>>()
             .first()
             .and_then(|fixture| fixture.size);
         if !size.is_some_and(|size| size.width.is_finite() && size.height.is_finite()) {

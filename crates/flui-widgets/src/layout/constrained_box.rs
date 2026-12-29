@@ -4,7 +4,7 @@ use flui_foundation::CreationSite;
 use flui_objects::RenderConstrainedBox;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Imposes additional [`BoxConstraints`] on its child.
 ///
@@ -36,25 +36,16 @@ impl ConstrainedBox {
     }
 }
 
-impl RenderView for ConstrainedBox {
+impl ConfiguredView for ConstrainedBox {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderConstrainedBox;
+    type Render = RenderConstrainedBox;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderConstrainedBox>,
+    ) -> RenderConstrainedBox {
         RenderConstrainedBox::new(self.constraints)
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_additional_constraints(self.constraints);
-        impact
     }
 
     flui_view::single_child_view_children!();

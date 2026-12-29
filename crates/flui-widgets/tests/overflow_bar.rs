@@ -10,6 +10,7 @@ use flui_foundation::panic::{discard_payload, payload_text};
 use flui_objects::{
     MainAxisAlignment, OverflowBarAlignment, RenderConstrainedBox, VerticalDirection,
 };
+use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{Tester, find};
 use flui_view::prelude::*;
@@ -116,7 +117,7 @@ impl ViewState<FlippingBar> for FlippingBarState {
 
 /// The offsets of the bar's two children in the bar, told apart by their sizes.
 fn child_offsets(tester: &mut Tester) -> [Offset; 2] {
-    let boxes = tester.frame().render_all::<RenderConstrainedBox>();
+    let boxes = tester.frame().render_all::<Mounted<RenderConstrainedBox>>();
     [Size::new(30.0, 20.0), Size::new(40.0, 10.0)].map(|size| {
         let [child] = boxes
             .iter()
