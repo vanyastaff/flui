@@ -12,7 +12,7 @@
 
 use std::time::Duration;
 
-use flui_foundation::MonotonicClock;
+use flui_foundation::{FrameEpoch, MonotonicClock};
 use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::HitRevision;
 use flui_layer::{SceneVersion, TrackCadence, TrackTime};
@@ -42,6 +42,8 @@ pub(super) struct TracksStated {
     settles: TrackTime,
     /// The time of the frame that submitted it.
     submitted_at: TrackTime,
+    /// That frame, which a refusal names.
+    epoch: FrameEpoch,
     /// Whether frames alone move them (`RuntimeHostServices::with_tracks_in_frames`).
     in_frames: bool,
 }
@@ -56,6 +58,7 @@ impl PresentationState {
         frame_time: TrackTime,
         interval: Duration,
         in_frames: bool,
+        epoch: FrameEpoch,
     ) -> Option<TrackCadence> {
         let cadence = TrackCadence::try_new(frame_time, interval).map(|cadence| {
             let seen = self.frame_seen_at.get();
@@ -74,6 +77,7 @@ impl PresentationState {
             interval,
             settles,
             submitted_at: frame_time,
+            epoch,
             in_frames,
         }));
         cadence
@@ -112,24 +116,23 @@ impl PresentationState {
             .is_some_and(|stated| stated.in_frames && stated.submitted_at < stated.settles)
     }
 
-    /// Whether a frame now shows those tracks elsewhere than the frame submitted last did. While the
+    /// Whether a frame of `at` shows those tracks elsewhere than the frame submitted last did. While the
     /// host's time stands still it does not, and there is nothing to publish.
-    pub(crate) fn tracks_moved(&self) -> bool {
-        let now = TrackTime::now(self.clock().source());
+    pub(crate) fn tracks_moved(&self, at: TrackTime) -> bool {
         self.owes_tracks()
             && self
                 .tracks_stated
                 .get()
-                .is_some_and(|stated| stated.submitted_at < now)
+                .is_some_and(|stated| stated.submitted_at < at)
     }
 
-    /// The window refused the frame submitted last: its scene is not published again until something
-    /// else changes it, so tracks that only frames move wait for that.
-    pub(crate) fn tracks_refused(&self) {
+    /// The window refused the frame `epoch`. When it is the one submitted last, its scene is not published
+    /// again until something else changes it, so tracks that only frames move wait for that.
+    pub(crate) fn tracks_refused(&self, epoch: FrameEpoch) {
         if self
             .tracks_stated
             .get()
-            .is_some_and(|stated| stated.in_frames)
+            .is_some_and(|stated| stated.in_frames && stated.epoch == epoch)
         {
             self.tracks_stated.set(None);
         }

@@ -2,7 +2,7 @@
 //! states (ADR-0439 §3), and the report that a scene came to rest, handed to the render objects
 //! whose tracks it settled (ADR-0439 §6).
 
-use flui_foundation::{MonotonicClock, PresentationAddress};
+use flui_foundation::{FrameEpoch, MonotonicClock, PresentationAddress};
 use flui_layer::{SceneVersion, TrackCadence, TrackTime};
 
 use super::{UiRuntime, display::track_interval_of};
@@ -17,17 +17,19 @@ impl UiRuntime {
         presentation: &PresentationState,
         scene: &SceneVersion,
         frame_time: web_time::Instant,
+        epoch: FrameEpoch,
     ) -> Option<TrackCadence> {
         presentation.state_track_cadence(
             scene,
             self.track_time(frame_time),
             track_interval_of(presentation),
             self.tracks_in_frames,
+            epoch,
         )
     }
 
     /// `frame_time` as tracks read it.
-    fn track_time(&self, frame_time: web_time::Instant) -> TrackTime {
+    pub(super) fn track_time(&self, frame_time: web_time::Instant) -> TrackTime {
         let epoch = MonotonicClock::epoch(&self.clock);
         TrackTime::since_epoch(frame_time.saturating_duration_since(epoch))
     }
