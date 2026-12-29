@@ -346,7 +346,7 @@ macro_rules! app_plugin {
                                     );
                                 }
                                 // No seal for the plugin's render owner: the frame is
-                                // skipped, and the next build mounts again (ADR-0548 §3).
+                                // skipped, and the next build mounts again (ADR-0565 §3).
                                 ::std::result::Result::Err(refusal) => {
                                     $crate::__private_tracing::error!(
                                         %refusal,

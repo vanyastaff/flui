@@ -13,7 +13,8 @@
   [ADR-0488](ADR-0488-a-sealed-segment-draws-each-run-with-the-last-of-its-kind-when-it-meets-no-draw-between-them.md)
   (how the runs of a segment are joined)
 - **Revised:** 2026-12-28 (§1: how a circle and an oval reach the instance, and which square corners
-  of a stroke are a band)
+  of a stroke are a band, and a fill bounded by both pairs of its sides; §3: the solid part
+  of a rounded box); 2026-12-29 (§3: the letters' instance)
 - **Sources:** `google/skia@main src/gpu/graphite/geom/BoundsManager.h` and
   `src/gpu/graphite/render/AnalyticRRectRenderStep.cpp`; `zed-industries/zed@gpui-0.2.0
   crates/gpui/src/scene.rs` (`BoundsTree`, `Quad`)
@@ -97,7 +98,7 @@ outer shape and the outer shape deflated by `w`. The recorder routes there:
 
 A box whose corners are not all circular draws through `EllipticalRectInstance`, the light
 variant beside `RectInstance` (`rect_elliptical.wgsl`), so a circular box keeps its one-radius
-field. It carries four independent `(rx, ry)` corners and draws four forms:
+field. It carries four independent `(rx, ry)` corners and draws five forms:
 
 - the fill of a solid `SrcOver` `draw_rrect`;
 - a stroked `draw_rrect` that is no band, with a solid `SrcOver` paint and no dash (corners all
@@ -114,7 +115,9 @@ field. It carries four independent `(rx, ry)` corners and draws four forms:
   and inner corners of their own all take it. A corner of the hole that a band leaves of the box's
   may be longer than the hole's side, which cuts the arc (`fitted_hole` in `rings.rs`). A ring that
   does not nest is the path of their difference, and so is one whose hole has such an arc and is
-  under two device pixels on both axes.
+  under two device pixels on both axes;
+- the band of a border whose sides differ, each side in its colour
+  ([ADR-0561](ADR-0561-a-border-whose-sides-differ-is-one-band-and-each-pixel-takes-the-colour-of-its-nearest-side.md)).
 
 A stroke is the band half its width out of the contour, drawn as a band is (`bandCoverage`), and
 off the grid a stroke thinner than a pixel in a box too small for its two sides to stay apart is drawn as a
@@ -129,6 +132,14 @@ instance (`RectInstance::disc`). Under a similarity it is a box in device pixels
 pass draws it as it draws a rounded box, under a rounded clip too; under any other map it is the
 unit circle and the map stretches it, whose coverage `discCoverage` in `sdf.wgsl` takes chord by
 chord where it is under two pixels thick.
+
+A fill covers no more of a pixel than either pair of its sides leaves, measured on the screen, nor does a
+band at least a pixel wide across every side, its hole taking no more than its own sides leave
+(`sideCoverage` in `sdf.wgsl`, for circular, elliptical and superellipse corners).
+The field names the side nearest in the box's own units, which under a skew or an uneven scale may
+lie farther on the screen than the other: beside a corner its coverage alone drew the pixel whole.
+Under any other map the two agree. A band asks which map it is (`isUneven`), since two edges cost it
+more, and the early-Z shader, whose boxes are all upright, holds nothing of the sides.
 
 ### §2 Arcs read the clip table
 
@@ -147,16 +158,31 @@ draw before the other, or past `MAX_REORDERED_RUNS` runs, the segment takes the 
 Shadows are a family whose depth rides in `ShadowInstance`'s second flag word (zero outside
 early-Z), drawn by `shadow_z` from the same shader.
 
+An opaque rounded box or circle that no slot may cut hides what lies beneath it as a rectangle
+does: its solid part, the box inset at each side by `r (1 - 1/√2)` of the longer corner there and
+taken in to whole pixels (`solid_part`, `replay/flush/early_z.rs`), joins the opaque rectangles one
+step of depth nearer than the box. So what stands under that part of a card, a dialog or a menu, its
+own shadow included, is not shaded, and of the box itself only what lies outside the part is. A part
+of which the scissor leaves under 1024 pixels is left out, since it hides less than its vertices cost,
+and so is that of the first box painted, which has nothing beneath it.
+
 A clipped run is admitted when its scissor or its slot is the clip
 ([ADR-0489](ADR-0489-a-draw-under-one-rounded-clip-is-cut-by-the-slot-it-carries-in-every-pass.md)):
 its chain is rectangles on whole pixels its instances' scissors hold, with at most one rounded
 shape among them, which its instances' `clip_id` names. A clip table entry carries both semi-axes of
 each corner (`ClipSlot`), so the table names any rounded rectangle with positive area up to 2^62
 across, circular or elliptical. A box without area installs no entry, and its segment takes the ordered
-path. Compact rounded and glyph instances carry `clip_id` and their scissor, packed as
+path. Compact rounded instances and letters carry `clip_id` and their scissor, packed as
 four `u16` attachment texels, which the vertex shader applies by clamping the quad; a segment
 with a clip table draws them with the clipped Z variants, and an unclipped segment keeps the
 unclipped ones, so the common case pays no clip arithmetic.
+
+A letter of ordinary text (`GlyphInstance`, 28 bytes: a whole device pixel, a size and a place in the
+atlas in texels, a colour of 16 bits a channel, its page and its slot) is one the pass can always draw:
+to it the pass adds a depth and the scissor (`CompactGlyphInstance`, 40 bytes). A paragraph one glyph
+of which is mapped, read off a distance field or in a gradient is `PlacedGlyphInstance`s of 80 bytes, a
+run of its own kind that sends its segment down the ordered path
+([ADR-0509](ADR-0509-a-text-is-filled-with-a-colour-or-a-gradient-and-the-glyph-pipeline-draws-both.md) §5).
 
 ### §4 A stroke's miter limit is the paint's
 
@@ -170,7 +196,7 @@ fails the stroke.
 - Good, because a rounded rectangle's shader gains one flat varying; the shadow's registers stay
   in the shadow pipeline.
 - Bad, because `RectInstance` grows by 4 bytes on every rectangle, compact rounded instances by
-  16 and compact glyph instances by 12, and an elliptical fill carries the 52 bytes of a ring
+  16, and an elliptical fill carries the 52 bytes of a ring
   and a stroke it does not use.
 - Bad, because a fragment in an elliptical corner's radius box, or inside the box level with
   one, runs three steps of the nearest-point iteration for each such corner, in the clip table's
@@ -192,6 +218,10 @@ fails the stroke.
   overlaps drawn in paint order, `a_family_batches_after_the_family_it_is_painted_over` a family
   whose batch moves after its first appearance, and `interleaved_families_apart_batch_once_each`
   counts one call per family.
+- `a_solid_part_hides_what_is_under_it_and_changes_no_pixel`
+  (`crates/flui-engine/src/painter/tests/solid_parts.rs`) reads a stack of boxes back from the
+  early-Z pass and from the ordered one, and holds the depth of each solid part between its box and
+  the next.
 - `concentric_borders_match_the_area_oracle` (`crates/flui-engine/src/tests/aa_oracle.rs`)
   compares concentric bands, circular corners, under a rotation and a non-uniform scale, against
   the 8x8 supersampled oracle.

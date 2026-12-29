@@ -30,6 +30,7 @@ use flui_foundation::{Leaf, RenderId, Single, Variable};
 use flui_objects::{
     RenderConstrainedBox, RenderFlex, RenderPadding, RenderStack, RenderViewport, StackFit,
 };
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     RenderResult,
     constraints::{AxisDirection, BoxConstraints, SliverGeometry},
@@ -146,7 +147,7 @@ fn mount_failing_with(
 ) -> (FrameRun, RenderId, RenderId, Arc<AtomicUsize>) {
     let attempts = Arc::new(AtomicUsize::new(0));
     let run = RenderTester::mount(
-        box_node(RenderPadding::all(5.0)).child(
+        box_node(Mounted::new(RenderPadding::all(5.0))).child(
             box_node(FlakyLeaf {
                 attempts: Arc::clone(&attempts),
                 fail: true,
@@ -303,9 +304,10 @@ pub(crate) fn a_child_inserted_under_a_poisoned_node_lifts_its_poison() {
         "precondition: the node is poisoned, a relayout of its parent does not try it",
     );
 
-    let child = run
-        .owner_mut()
-        .insert_child_render_object::<BoxProtocol>(leaf, Box::new(RenderPadding::all(1.0)));
+    let child = run.owner_mut().insert_child_render_object::<BoxProtocol>(
+        leaf,
+        Box::new(Mounted::new(RenderPadding::all(1.0))),
+    );
     assert!(child.is_some(), "the poisoned node is live");
     run.pump();
     assert_eq!(
@@ -421,12 +423,16 @@ pub(crate) fn a_failed_dirty_root_keeps_the_rest_of_its_batch() {
         // Each leaf sits under a tight 40×40 box, so each is its own relayout
         // root; the healthy one is one level deeper, so the batch, sorted
         // shallow-first, reaches the failing root first.
-        let tight = || RenderConstrainedBox::new(BoxConstraints::tight(Size::new(40.0, 40.0)));
+        let tight = || {
+            Mounted::new(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+                40.0, 40.0,
+            ))))
+        };
         let mut run =
             RenderTester::mount(
                 box_node(RenderFlex::column())
                     .child(box_node(tight()).child(box_node(leaf(&bad_attempts)).label("bad")))
-                    .child(box_node(RenderPadding::all(0.0)).child(
+                    .child(box_node(Mounted::new(RenderPadding::all(0.0))).child(
                         box_node(tight()).child(box_node(leaf(&good_attempts)).label("good")),
                     )),
             )
@@ -613,16 +619,20 @@ pub(crate) fn a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero() 
     let size_on_success = Rc::new(Cell::new(s1));
 
     let mut run = RenderTester::mount(
-        box_node(RenderPadding::all(5.0)).label("root").child(
-            box_node(RenderPadding::all(5.0)).label("parent").child(
-                box_node(RetainingLeaf {
-                    calls: Arc::clone(&calls),
-                    panic: Arc::clone(&panic),
-                    size_on_success: Rc::clone(&size_on_success),
-                })
-                .label("leaf"),
+        box_node(Mounted::new(RenderPadding::all(5.0)))
+            .label("root")
+            .child(
+                box_node(Mounted::new(RenderPadding::all(5.0)))
+                    .label("parent")
+                    .child(
+                        box_node(RetainingLeaf {
+                            calls: Arc::clone(&calls),
+                            panic: Arc::clone(&panic),
+                            size_on_success: Rc::clone(&size_on_success),
+                        })
+                        .label("leaf"),
+                    ),
             ),
-        ),
     )
     .with_constraints(BoxConstraints::new(0.0, 200.0, 0.0, 200.0))
     .run_frame();
@@ -715,21 +725,25 @@ fn retaining_leaf() -> (RetainingLeaf, LeafHandles) {
 pub(crate) fn a_recovery_below_a_relayout_boundary_lays_out_the_degraded_nodes_above_it() {
     let (leaf_object, handles) = retaining_leaf();
     let mut run = RenderTester::mount(
-        box_node(RenderPadding::all(5.0)).label("root").child(
-            box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-                50.0, 50.0,
-            ))))
-            .label("outer")
+        box_node(Mounted::new(RenderPadding::all(5.0)))
+            .label("root")
             .child(
-                box_node(RenderPadding::all(5.0)).label("parent").child(
-                    box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-                        40.0, 40.0,
-                    ))))
-                    .label("sized")
-                    .child(box_node(leaf_object).label("leaf")),
+                box_node(Mounted::new(RenderConstrainedBox::new(
+                    BoxConstraints::tight(Size::new(50.0, 50.0)),
+                )))
+                .label("outer")
+                .child(
+                    box_node(Mounted::new(RenderPadding::all(5.0)))
+                        .label("parent")
+                        .child(
+                            box_node(Mounted::new(RenderConstrainedBox::new(
+                                BoxConstraints::tight(Size::new(40.0, 40.0)),
+                            )))
+                            .label("sized")
+                            .child(box_node(leaf_object).label("leaf")),
+                        ),
                 ),
             ),
-        ),
     )
     .with_constraints(BoxConstraints::new(0.0, 200.0, 0.0, 200.0))
     .run_frame();
@@ -793,9 +807,9 @@ pub(crate) fn a_recovery_beside_a_child_that_still_fails_settles() {
         box_node(RenderFlex::column())
             .label("column")
             .child(
-                box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-                    40.0, 40.0,
-                ))))
+                box_node(Mounted::new(RenderConstrainedBox::new(
+                    BoxConstraints::tight(Size::new(40.0, 40.0)),
+                )))
                 .label("sized")
                 .child(box_node(mended_object).label("mended")),
             )
@@ -863,7 +877,7 @@ pub(crate) fn a_walk_that_recovers_nothing_marks_nothing_above_its_root() {
             .child(box_node(broken_object).label("broken"))
             .child(box_node(sibling_object).label("sibling"))
             .child(
-                box_node(RenderPadding::all(5.0))
+                box_node(Mounted::new(RenderPadding::all(5.0)))
                     .label("padding")
                     .child(box_node(inner_object).label("inner")),
             ),
@@ -950,15 +964,19 @@ pub(crate) fn a_walk_that_recovers_nothing_marks_nothing_above_its_root() {
 pub(crate) fn a_degraded_node_that_loses_its_children_is_healthy_again() {
     let (leaf_object, handles) = retaining_leaf();
     let mut run = RenderTester::mount(
-        box_node(RenderPadding::all(5.0)).label("root").child(
-            box_node(RenderPadding::all(5.0)).label("parent").child(
-                box_node(RenderConstrainedBox::new(BoxConstraints::new(
-                    0.0, 500.0, 0.0, 500.0,
-                )))
-                .label("node")
-                .child(box_node(leaf_object).label("leaf")),
+        box_node(Mounted::new(RenderPadding::all(5.0)))
+            .label("root")
+            .child(
+                box_node(Mounted::new(RenderPadding::all(5.0)))
+                    .label("parent")
+                    .child(
+                        box_node(Mounted::new(RenderConstrainedBox::new(
+                            BoxConstraints::new(0.0, 500.0, 0.0, 500.0),
+                        )))
+                        .label("node")
+                        .child(box_node(leaf_object).label("leaf")),
+                    ),
             ),
-        ),
     )
     .with_constraints(BoxConstraints::new(0.0, 200.0, 0.0, 200.0))
     .run_frame();
@@ -1053,29 +1071,31 @@ pub(crate) fn an_unsettled_parent_is_neither_hit_nor_published_until_it_settles(
     let retriable_attempts = Arc::new(AtomicUsize::new(0));
     let structural_attempts = Arc::new(AtomicUsize::new(0));
     let mut run = RenderTester::mount(
-        box_node(RenderPadding::all(0.0)).label("root").child(
-            box_node(RenderStack::new().with_fit(StackFit::Loose))
-                .label("parent")
-                .child(box_node(HealthyTarget { label: "healthy" }).label("healthy"))
-                .child(
-                    box_node(FlakyLeaf {
-                        attempts: Arc::clone(&structural_attempts),
-                        fail: false,
-                        mode: FailMode::Structural,
-                        reload_hook_panics: false,
-                    })
-                    .label("structural"),
-                )
-                .child(
-                    box_node(FlakyLeaf {
-                        attempts: Arc::clone(&retriable_attempts),
-                        fail: false,
-                        mode: FailMode::Retriable,
-                        reload_hook_panics: false,
-                    })
-                    .label("retriable"),
-                ),
-        ),
+        box_node(Mounted::new(RenderPadding::all(0.0)))
+            .label("root")
+            .child(
+                box_node(RenderStack::new().with_fit(StackFit::Loose))
+                    .label("parent")
+                    .child(box_node(HealthyTarget { label: "healthy" }).label("healthy"))
+                    .child(
+                        box_node(FlakyLeaf {
+                            attempts: Arc::clone(&structural_attempts),
+                            fail: false,
+                            mode: FailMode::Structural,
+                            reload_hook_panics: false,
+                        })
+                        .label("structural"),
+                    )
+                    .child(
+                        box_node(FlakyLeaf {
+                            attempts: Arc::clone(&retriable_attempts),
+                            fail: false,
+                            mode: FailMode::Retriable,
+                            reload_hook_panics: false,
+                        })
+                        .label("retriable"),
+                    ),
+            ),
     )
     .with_constraints(BoxConstraints::new(0.0, 200.0, 0.0, 200.0))
     .with_semantics_enabled()
@@ -1542,7 +1562,7 @@ pub(crate) fn a_failed_layout_is_not_served_from_the_one_before_it() {
         let mut run = RenderTester::mount(
             box_node(Offers(Arc::clone(&width))).label("root").child(
                 box_node(FailsAfterItsChild(Rc::clone(&failing)))
-                    .child(box_node(RenderPadding::all(1.0)).label("leaf")),
+                    .child(box_node(Mounted::new(RenderPadding::all(1.0))).label("leaf")),
             ),
         )
         .with_constraints(BoxConstraints::tight(Size::new(200.0, 200.0)))

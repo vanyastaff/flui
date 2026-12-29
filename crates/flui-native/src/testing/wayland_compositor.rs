@@ -110,6 +110,7 @@ use wayland_server::backend::{ClientData, ClientId, DisconnectReason, GlobalId};
 use wayland_server::protocol::wl_buffer::{self, WlBuffer};
 use wayland_server::protocol::wl_callback::WlCallback;
 use wayland_server::protocol::wl_compositor::{self, WlCompositor};
+use wayland_server::protocol::wl_data_device_manager::WlDataDeviceManager;
 use wayland_server::protocol::wl_keyboard::{self, WlKeyboard};
 use wayland_server::protocol::wl_output::{self, WlOutput};
 use wayland_server::protocol::wl_pointer::{self, WlPointer};
@@ -123,6 +124,7 @@ use wayland_server::{
     Resource,
 };
 
+mod drag;
 mod popup;
 mod screen;
 mod text_input;
@@ -237,6 +239,7 @@ pub struct Offer {
     icon_sizes: Option<Vec<i32>>,
     idle_inhibit: bool,
     text_input: bool,
+    drags: bool,
     refreshes: Option<Refreshes>,
 }
 
@@ -261,6 +264,7 @@ impl Default for Offer {
             icon_sizes: None,
             idle_inhibit: false,
             text_input: false,
+            drags: false,
             refreshes: None,
         }
     }
@@ -398,6 +402,13 @@ impl Offer {
         self
     }
 
+    /// Offer `wl_data_device_manager`: [`Step::DragEnter`] brings another client's drag.
+    #[must_use]
+    pub fn drags(mut self) -> Self {
+        self.drags = true;
+        self
+    }
+
     /// Offer `zwp_text_input_manager_v3`: [`Heard::carets`] is where its client's carets are.
     #[must_use]
     pub fn text_input(mut self) -> Self {
@@ -526,6 +537,25 @@ pub enum Step {
         /// The popup ([`AskedPopup::number`]).
         popup: u32,
     },
+    /// A drag of another client, which offers text to be copied, leaves the surface it is over and
+    /// enters another at this point.
+    DragEnter {
+        /// The popup it enters ([`AskedPopup::number`]); `None` for the toplevel's surface.
+        popup: Option<u32>,
+        /// Logical x on the surface.
+        x: f64,
+        /// Logical y on the surface.
+        y: f64,
+    },
+    /// The drag moves to this point of the surface it is over.
+    DragMotion {
+        /// Logical x on the surface.
+        x: f64,
+        /// Logical y on the surface.
+        y: f64,
+    },
+    /// The drag leaves the surface it is over.
+    DragLeave,
     /// The seat's text input enters a popup's surface.
     TextInputEnterPopup {
         /// The popup ([`AskedPopup::number`]).
@@ -1122,6 +1152,9 @@ struct Compositor {
     popups: Vec<Popup>,
     popups_made: u32,
     text_inputs: Vec<text_input::TextInput>,
+    data_devices: Vec<drag::DataDevice>,
+    /// Whether a drag is over a surface.
+    dragged_over: bool,
     /// The surface the pointer is on.
     pointed: Option<WlSurface>,
     outputs: Vec<OutputSlot>,
@@ -1162,6 +1195,9 @@ impl Compositor {
         }
         if offer.icon_sizes.is_some() {
             display.create_global::<Self, XdgToplevelIconManagerV1, ()>(1, ());
+        }
+        if offer.drags {
+            display.create_global::<Self, WlDataDeviceManager, ()>(3, ());
         }
         if offer.text_input {
             display.create_global::<Self, ZwpTextInputManagerV3, ()>(1, ());
@@ -1204,6 +1240,8 @@ impl Compositor {
             popups: Vec::new(),
             popups_made: 0,
             text_inputs: Vec::new(),
+            data_devices: Vec::new(),
+            dragged_over: false,
             pointed: None,
             outputs,
             pointers: Vec::new(),
@@ -1415,6 +1453,9 @@ impl Compositor {
                 }
             }
             Step::TextInputEnterPopup { popup } => self.text_input_enters_popup(popup),
+            Step::DragEnter { popup, x, y } => self.drag_enters(popup, (x, y)),
+            Step::DragMotion { x, y } => self.drag_moves((x, y)),
+            Step::DragLeave => self.drag_leaves(),
             Step::InputMethodWrites(text) => self.input_method_writes(text),
             Step::Key { code, down } => {
                 let serial = self.next_serial();

@@ -706,7 +706,7 @@ mod form {
 pub enum PlainKey {}
 
 /// A sealed key: a 26-bit slot, a [`Count`] above it and the arena's
-/// [`ArenaSeal`] above that, `seal << 51 | count << 26 | slot` (ADR-0548 §1).
+/// [`ArenaSeal`] above that, `seal << 51 | count << 26 | slot` (ADR-0565 §1).
 #[derive(Debug)]
 #[expect(
     clippy::exhaustive_enums,
@@ -776,14 +776,14 @@ pub trait GenDomain: Marker {
 }
 
 /// A generational domain whose arenas each lease a seal from the domain's one
-/// table, so an id of one arena resolves in no other (ADR-0548).
+/// table, so an id of one arena resolves in no other (ADR-0565).
 pub trait SealedDomain: GenDomain<Key = SealedKey> + Sized {
     /// The domain's table in this image.
     fn seals() -> &'static SealPool<Self>;
 }
 
 /// The seal table of the render id domain: one per image, 16 KiB of zeroed
-/// data. Permanent process state that ADR-0097 §2 lists (ADR-0548 §3).
+/// data. Permanent process state that ADR-0097 §2 lists (ADR-0565 §3).
 static RENDER_SEALS: SealPool<markers::Render> = SealPool::new();
 
 impl SealedDomain for markers::Render {
@@ -800,7 +800,7 @@ impl SealedDomain for markers::Render {
 ///   as `(generation << 32) | index`, the scheme of [`ElementId`];
 /// - a [`SealedKey`], the form of [`RenderId`], packs a 26-bit slot, its
 ///   [`Count`] and the [`ArenaSeal`] its arena leased, so an id of one arena
-///   resolves in no other (ADR-0548). A sealed key gives no integer that holds
+///   resolves in no other (ADR-0565). A sealed key gives no integer that holds
 ///   its seal: outside its owner it is named by its [`SlotName`].
 ///
 /// # Why generational
@@ -997,7 +997,7 @@ impl<T: GenDomain<Key = SealedKey>> GenId<T> {
     }
 
     /// The name of this occupant outside its owner: its slot and count, with
-    /// no seal (ADR-0548 §4).
+    /// no seal (ADR-0565 §4).
     #[inline]
     #[must_use]
     pub fn name(self) -> SlotName {
@@ -1099,7 +1099,7 @@ const _: () = assert!(
 
 const _: () = assert!(
     core::mem::size_of::<RenderId>() == 8,
-    "a render id is 64 bits (ADR-0548)"
+    "a render id is 64 bits (ADR-0565)"
 );
 
 // =========================================================================

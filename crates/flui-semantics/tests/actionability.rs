@@ -807,7 +807,7 @@ fn a_reader_stops_past_a_scroll_views_edge_and_an_agent_reads_every_row() {
 }
 
 /// A render object of an owner carries the owner's seal; outside the owner it is named by its
-/// slot and count, so a hit path of sealed ids reaches the node it owns (ADR-0548 §4).
+/// slot and count, so a hit path of sealed ids reaches the node it owns (ADR-0565 §4).
 #[test]
 fn a_pointer_act_reaches_the_node_of_a_sealed_render_object() {
     use flui_foundation::generation::{SealPool, SealedGenSlots};

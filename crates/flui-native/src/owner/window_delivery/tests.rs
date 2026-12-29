@@ -722,6 +722,11 @@ fn a_failed_frame_counts_and_does_not_unwind() {
         fn location_requested(&self, _: String) {}
         fn back_gesture(&self, _: flui_platform::BackGestureEvent) {}
 
+        fn menu_bar(&self, _: flui_platform::menu::MenuBarEvent) {}
+        fn is_menu_entry_enabled(&self, _: flui_platform::menu::MenuEntryId) -> bool {
+            false
+        }
+
         fn popup_input(
             &self,
             _: flui_foundation::PopupId,
@@ -872,17 +877,65 @@ fn the_run_hook_follows_every_run_an_unwinding_one_too() {
     assert_eq!(runs(), 3, "a run that unwinds");
 }
 
-/// A predictive back gesture delivered through `WindowDelivery` reaches the
-/// handler in FIFO order.
-fn a_back_gesture_reaches_the_handler_in_order() {
+/// Location requests and predictive-back gestures delivered through
+/// `WindowDelivery` ride the window's FIFO behind any running handler method,
+/// run configured reactions with no borrow held, and drop cleanly after `closed`.
+fn a_location_request_and_back_gesture_ride_the_windows_fifo() {
     let (delivery, handler) = window();
-    let event = flui_platform::BackGestureEvent::Started {
+    delivery.deliver_capability_snapshot();
+    let started = flui_platform::BackGestureEvent::Started {
         edge: flui_platform::BackGestureEdge::Left,
         touch_x: 4.0,
         touch_y: 120.0,
     };
-    delivery.dispatch_back_gesture(event);
-    assert_eq!(handler.take_calls(), [HandlerCall::BackGesture(event)]);
+    let committed = flui_platform::BackGestureEvent::Committed;
+
+    let nested_from_input = Rc::downgrade(&delivery);
+    handler.react_to_input(move |_| {
+        if let Some(delivery) = nested_from_input.upgrade() {
+            delivery.dispatch_location_requested("/note/7".to_owned());
+            delivery.dispatch_back_gesture(started);
+        }
+        DispatchEventResult::default()
+    });
+    let nested_from_location = Rc::downgrade(&delivery);
+    let seen_locations = Rc::new(RefCell::new(Vec::new()));
+    let sl = Rc::clone(&seen_locations);
+    handler.react_to_location_request(move |loc| {
+        sl.borrow_mut().push(loc);
+        if let Some(delivery) = nested_from_location.upgrade() {
+            delivery.dispatch_back_gesture(committed);
+        }
+    });
+    let seen_gestures = Rc::new(RefCell::new(Vec::new()));
+    let sg = Rc::clone(&seen_gestures);
+    handler.react_to_back_gesture(move |ev| {
+        sg.borrow_mut().push(ev);
+    });
+
+    let _ = delivery.dispatch_input(ime());
+    assert_eq!(
+        handler.take_calls(),
+        [
+            snapshot(),
+            HandlerCall::Input(ime()),
+            HandlerCall::LocationRequested("/note/7".to_owned()),
+            HandlerCall::BackGesture(started),
+            HandlerCall::BackGesture(committed),
+        ],
+        "location and back-gesture dispatches follow FIFO order across nested reactions"
+    );
+    assert_eq!(*seen_locations.borrow(), ["/note/7".to_owned()]);
+    assert_eq!(*seen_gestures.borrow(), [started, committed]);
+
+    delivery.dispatch_close();
+    delivery.dispatch_location_requested("/after-close".to_owned());
+    delivery.dispatch_back_gesture(flui_platform::BackGestureEvent::Cancelled);
+    assert_eq!(
+        handler.take_calls(),
+        [HandlerCall::Closed],
+        "nothing reaches the handler after closed"
+    );
 }
 
 /// The run hook follows each run whatever it delivered: input alone, a state
@@ -908,6 +961,11 @@ fn the_run_hook_follows_each_run_whatever_it_delivered() {
         fn back_requested(&self) {}
         fn location_requested(&self, _: String) {}
         fn back_gesture(&self, _: flui_platform::BackGestureEvent) {}
+
+        fn menu_bar(&self, _: flui_platform::menu::MenuBarEvent) {}
+        fn is_menu_entry_enabled(&self, _: flui_platform::menu::MenuEntryId) -> bool {
+            false
+        }
 
         fn popup_input(
             &self,
@@ -1151,8 +1209,8 @@ fn window_handler_obligation_table() {
             a_clear_settles_the_native_window_after_the_release,
         ),
         (
-            "a back gesture reaches the handler in order",
-            a_back_gesture_reaches_the_handler_in_order,
+            "a location request and back gesture ride the window's FIFO",
+            a_location_request_and_back_gesture_ride_the_windows_fifo,
         ),
     ];
     let mut failures = Vec::new();

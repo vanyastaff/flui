@@ -2,7 +2,7 @@
 
 - **`flui-foundation`**: a `RenderId` is a sealed key, the seal its owner leased, a 25-bit
   `Count` and a 26-bit slot, and resolves in no other owner of the process
-  ([ADR-0548](/docs/adr/ADR-0548-a-render-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md)).
+  ([ADR-0565](/docs/adr/ADR-0565-a-render-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md)).
   It has no `as_u64`, `from_u64`, `generation` or `new_gen`: outside its owner it is named by
   `name()`, a `SlotName`, and a test builds `RenderId::fixture(slot, count)`. A generational
   marker names its key form through `GenDomain`.

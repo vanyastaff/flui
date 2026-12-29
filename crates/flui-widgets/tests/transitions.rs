@@ -27,8 +27,8 @@ use flui_foundation::geometry::Matrix4;
 use flui_foundation::geometry::{RelativeRect, Size};
 use flui_foundation::{RenderId, TextDirection};
 use flui_objects::{
-    RenderAnimatedAlign, RenderAnimatedInset, RenderAnimatedTransform, RenderSemanticsAnnotations,
-    TranslationFraction,
+    RenderAnimatedAlign, RenderAnimatedDecoratedBox, RenderAnimatedInset, RenderAnimatedTransform,
+    RenderSemanticsAnnotations, TranslationFraction,
 };
 use flui_painting::styling::BoxDecoration;
 use flui_painting::styling::Color;
@@ -736,6 +736,54 @@ pub(crate) fn swapping_the_animation_keeps_the_render_object() {
         scale_by(0.75),
         "the new animation drives the node",
     );
+}
+
+/// The same of a decoration, whose animation is a field of the render object: the new one is shown
+/// on the frame of the swap, and a side that changed with it is too.
+pub(crate) fn swapping_the_decoration_keeps_the_render_object() {
+    let (first, second) = (controller(), controller());
+    let fading = |c: &AnimationController, end| -> std::rc::Rc<dyn Animation<BoxDecoration>> {
+        let tween = Tween::new(
+            BoxDecoration::with_color(Color::RED),
+            BoxDecoration::with_color(end),
+        );
+        std::rc::Rc::new(tween.animate(scalar(c)))
+    };
+    second.set_value(1.0).expect("no build is running");
+    let node = |t: &mut Tester| {
+        t.frame()
+            .render_all::<Mounted<RenderAnimatedDecoratedBox>>()[0]
+            .render
+    };
+    let mut t = Tester::mount(loosely(DecoratedBoxTransition::new(
+        fading(&first, Color::BLUE),
+        child_box(),
+    )));
+    let before = node(&mut t);
+    assert_eq!(decoration_fill(&mut t), Color::RED);
+
+    t.replace_root(loosely(
+        DecoratedBoxTransition::new(fading(&second, Color::GREEN), child_box()).foreground(),
+    ));
+    assert_eq!(node(&mut t), before, "the swap keeps the node");
+    let last = t
+        .frame()
+        .draw_list()
+        .iter()
+        .filter_map(|command| match &command.op {
+            DrawOp::Rect { paint, .. } => Some(paint.color),
+            _ => None,
+        })
+        .next_back();
+    assert_eq!(last, Some(Color::GREEN), "drawn over the child now");
+    assert_eq!(decoration_fill(&mut t), Color::GREEN);
+
+    first.set_value(1.0).expect("no build is running");
+    t.pump();
+    assert_eq!(decoration_fill(&mut t), Color::GREEN, "the old one is left");
+    second.set_value(0.0).expect("no build is running");
+    t.pump();
+    assert_eq!(decoration_fill(&mut t), Color::RED, "the new one drives it");
 }
 
 /// Removing one of two transitions on a shared controller leaves the other

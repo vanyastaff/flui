@@ -12,15 +12,15 @@ beside this one.
 | Keep the first of several caught panics and resume it after cleanup | `FirstPanic`; a payload nobody resumes goes to `discard_payload` (ADR-0281); `PanicRecovery` only where a seam lends its `RecoveryScope`: a notifier, `commit_into` (ADR-0287 §3) | a crate-local fold, `PanicRecovery` as one, a payload kept or `mem::forget`ten |
 | Go on with a caught panic, or hand it to another thread | `FirstPanic::resume`, `CaughtPanic::raise`, and a `CaughtPanic` in what carries it there, so the next catch keeps where it was raised (ADR-0537) | `into_payload()` then `resume_unwind`, a bare `Box<dyn Any + Send>` between a catch and its report ([gaps](../gaps.md#panic-holders-that-hand-a-payload-on-without-its-location)) |
 | State only the owner thread touches | `Rc` with `Cell` or `RefCell`; a re-entry that finds it busy gets a typed outcome (ADR-0323 §1) | `Arc<Mutex<_>>`, atomics, `try_lock` as a re-entrancy detector, `Send + Sync` on a callback that never leaves the thread |
-| State two threads share, for a crossing ADR-0323 §2 names | `flui_foundation::sync::CrossThreadMutex`, `CrossThreadCondvar`, or `CrossThreadReentrantMutex` where the holder may lock again (ADR-0418) | a raw `parking_lot` or std lock, a lock around state one thread touches |
+| State two threads share, for a crossing ADR-0323 §2 names | `flui_foundation::sync::CrossThreadMutex`, `CrossThreadCondvar`, or `CrossThreadReentrantMutex` where the holder may lock again (ADR-0418); the atomics of `flui_foundation::sync::atomic`, `sync::thread::start` and `sync::crossing` where `Schedules` explores the protocol | a raw `parking_lot` or std lock, a lock around state one thread touches |
 | A list of listeners | `Notifier<Arg>` or `ChangeNotifier`, whose `listen` and `subscribe` return a `Subscription`; `flui_foundation::Hosted` for a value shared through one `Rc` that tells its readers; `flui_painting::PaintSource` for a record read at paint (ADR-0423 §1) | a `Vec` of callbacks behind a `notifying: bool` |
 | A hash table keyed by ids or fingerprints the process mints | `rustc_hash::FxHashMap` or `FxHashSet`; a per-frame set over tree ids is `flui_foundation::SlotSet` or `SlotIndex` | `FxHash*` for keys an application or its content supplies (view keys, authored sizes, font names, paths): those keep std with `#[expect(clippy::disallowed_types, reason = "…")]` |
-| A new identity | `flui_foundation::sequence::IdMint`, `AtomicIdMint` where two threads mint from one domain, a generational key over `GenSlots` (ADR-0313), or, for a domain whose ids must resolve in one arena alone, a sealed key over `SealedGenSlots` (ADR-0548) | `wrapping_add`, a `pub` integer field, an ID taken from an OS handle or a pointer, `GenSlots` with an owner check beside the id |
+| A new identity | `flui_foundation::sequence::IdMint`, `AtomicIdMint` where two threads mint from one domain, a generational key over `GenSlots` (ADR-0313), or, for a domain whose ids must resolve in one arena alone, a sealed key over `SealedGenSlots` (ADR-0565) | `wrapping_add`, a `pub` integer field, an ID taken from an OS handle or a pointer, `GenSlots` with an owner check beside the id |
 | Read or write a local pipe or socket without blocking | `flui_protocol::endpoint::PolledStream` | a write probe, chunking or `Ok(0)` mapping of your own; `set_recv_timeout` on a Windows pipe, which has none |
 
 **ID offset.** `ViewId`, `LayerId` and `SemanticsId` hold `slab_index + 1`. `ElementId` and
 `UiRuntimeId` are generational: minted with `new_gen(slab_index, generation)`, read with
-`.index()`. `RenderId` is sealed (ADR-0548): its owner's `SealedGenSlots` mints it, a test builds
+`.index()`. `RenderId` is sealed (ADR-0565): its owner's `SealedGenSlots` mints it, a test builds
 `RenderId::fixture(slot, count)`, and outside its owner it is named by `name()`, a `SlotName`.
 
 ## Rules a reader holds
@@ -33,7 +33,7 @@ beside this one.
   its release notes, not recalled.
 - **No process-global state.** A `static` or `thread_local!` outside tests is immutable data, a
   private ID counter, or granted by ADR-0097, for `OWNER_VALUES` by ADR-0419 §3, or for the seal
-  table of a sealed id domain by ADR-0548 §3. State belongs to a UI runtime.
+  table of a sealed id domain by ADR-0565 §3. State belongs to a UI runtime.
 - **Threads.** No new `unsafe impl Send` or `Sync` (ADR-0323 §3). A `Send` or `Sync` in the facade's
   API sits at one of the seven kinds of value ADR-0323 §2 lets cross.
 - **Public API.** A Stable crate names an upstream type only as ADR-0089 §2 allows. No snapshot

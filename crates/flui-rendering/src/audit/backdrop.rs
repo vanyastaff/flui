@@ -41,8 +41,9 @@ const MAX_SURE_RECTS: usize = 8;
 /// generous bound on the blur a shadow of that elevation spreads.
 const SHADOW_SPREAD_PER_ELEVATION: f64 = 4.0;
 
-/// How far past its glyphs' box a text shadow, or past its silhouette a box shadow, may darken,
-/// per unit of blur sigma: three sigma hold all but a negligible part of a Gaussian.
+/// How far past its glyphs' box a text shadow, or past its silhouette a box shadow or a blurred
+/// shape, may darken, per unit of blur sigma: three sigma hold all but a negligible part of a
+/// Gaussian.
 const SHADOW_SPREAD_PER_SIGMA: f64 = 3.0;
 
 /// Whether a paragraph's spans are bold for the large-text threshold.
@@ -581,10 +582,6 @@ impl Walk<'_> {
         let mut saved: Vec<Scope> = Vec::new();
         for command in chunk.commands() {
             let transform = scope.transform * *command.transform;
-            let stroke = |paint: &Paint| match paint.style {
-                PaintStyle::Stroke => paint.stroke_width.abs(),
-                PaintStyle::Fill => 0.0,
-            };
             match command.op {
                 DrawOp::Save => saved.push(current.clone()),
                 DrawOp::SaveLayer { bounds, paint } => {
@@ -657,20 +654,10 @@ impl Walk<'_> {
                     self.paint_blurred(&transform, glyphs, spread, &current);
                 }
                 DrawOp::Rect { rect, paint } => {
-                    self.fill(
-                        Region::of_rect(&transform, *rect),
-                        paint,
-                        stroke(paint),
-                        &current,
-                    );
+                    self.fill(&transform, &RRect::from_rect(*rect), paint, &current);
                 }
                 DrawOp::RRect { rrect, paint } => {
-                    self.fill(
-                        Region::of_rrect(&transform, command.payload(*rrect)),
-                        paint,
-                        stroke(paint),
-                        &current,
-                    );
+                    self.fill(&transform, command.payload(*rrect), paint, &current);
                 }
                 DrawOp::RSuperellipse {
                     rsuperellipse,
@@ -689,12 +676,7 @@ impl Walk<'_> {
                         rse.br_radius(),
                         rse.bl_radius(),
                     );
-                    self.fill(
-                        Region::of_rrect(&transform, &inscribed),
-                        paint,
-                        stroke(paint),
-                        &current,
-                    );
+                    self.fill(&transform, &inscribed, paint, &current);
                 }
                 DrawOp::Color { color, blend_mode } => {
                     let solid = (*blend_mode == BlendMode::SrcOver).then_some(*color);
@@ -706,7 +688,7 @@ impl Walk<'_> {
                     radius,
                     paint,
                 } => {
-                    let reach = radius.abs() + stroke(paint);
+                    let reach = radius.abs() + reach(paint);
                     let local = Rect::from_ltrb(
                         center.x - reach,
                         center.y - reach,
@@ -716,19 +698,20 @@ impl Walk<'_> {
                     self.paint_other(Some(transform.transform_rect(&local)), &current);
                 }
                 DrawOp::Oval { rect, paint } | DrawOp::Arc { rect, paint, .. } => {
-                    let reach = stroke(paint);
+                    let reach = reach(paint);
                     self.paint_other(
                         Some(transform.transform_rect(&rect.inflate(reach, reach))),
                         &current,
                     );
                 }
                 DrawOp::Line { p1, p2, paint } => {
-                    let reach = stroke(paint).max(paint.stroke_width.abs());
+                    // A line is stroked whatever the style.
+                    let reach = paint.stroke_width.abs() + blur_reach(paint);
                     let local = Rect::from_points(*p1, *p2).inflate(reach, reach);
                     self.paint_other(Some(transform.transform_rect(&local)), &current);
                 }
                 DrawOp::Path { path, paint } => {
-                    let reach = stroke(paint);
+                    let reach = reach(paint);
                     let local = command
                         .payload(*path)
                         .compute_bounds()
@@ -736,9 +719,19 @@ impl Walk<'_> {
                     self.paint_other(Some(transform.transform_rect(&local)), &current);
                 }
                 DrawOp::DRRect { rrects, paint } => {
-                    let reach = stroke(paint);
-                    let local = command.payload(*rrects).outer.rect.inflate(reach, reach);
-                    self.paint_other(Some(transform.transform_rect(&local)), &current);
+                    let rrects = command.payload(*rrects);
+                    let reach = reach(paint);
+                    self.paint_ring(
+                        &transform,
+                        rrects.outer.rect,
+                        Some(rrects.inner),
+                        reach,
+                        &current,
+                    );
+                }
+                DrawOp::Border { band } => {
+                    let band = command.payload(*band);
+                    self.paint_ring(&transform, band.outer.rect, band.hole(), 0.0, &current);
                 }
                 DrawOp::Shadow {
                     path, elevation, ..
@@ -808,21 +801,24 @@ impl Walk<'_> {
         }
     }
 
-    /// A fill of `region` with `paint`, stroked `stroke` wide (0 for a fill).
-    fn fill(&mut self, region: Region, paint: &Paint, stroke: f64, current: &Scope) {
-        let color = solid(paint).filter(|_| stroke == 0.0);
+    /// `shape` drawn with `paint`: a sharp fill surely covers it, and a stroke or a blur leaves no
+    /// one colour as far as it reaches.
+    fn fill(&mut self, transform: &Matrix4, shape: &RRect, paint: &Paint, current: &Scope) {
+        let reach = reach(paint);
+        if reach > 0.0 {
+            let around = shape.rect.inflate(reach, reach);
+            self.paint_other(Some(transform.transform_rect(&around)), current);
+            return;
+        }
+        let color = solid(paint);
         if color.is_some_and(|color| color.is_transparent()) {
             return;
         }
-        let may = if stroke > 0.0 {
-            region.may.inflate(stroke, stroke)
-        } else {
-            region.may
-        };
+        let region = Region::of_rrect(transform, shape);
         let sure = current.clip.sure.within(&region.sure);
         let unresolved_shape = current.clip.unresolved_shape || !region.exact;
         self.push(
-            Some(may),
+            Some(region.may),
             solid_mark(color, sure, unresolved_shape, current),
             current,
         );
@@ -849,6 +845,62 @@ impl Walk<'_> {
             Mark::Other(ContrastUnknown::UnresolvedBackdrop),
             current,
         );
+    }
+
+    /// A ring between the box `outer` and `hole`, moved out by `reach` on either side of its edges:
+    /// its four sides, and what the corners of the hole leave of the hole's box. `None` for a ring
+    /// without a hole, and one whose hole is not inside `outer` is taken for the whole box.
+    fn paint_ring(
+        &mut self,
+        transform: &Matrix4,
+        outer: Rect<f64>,
+        hole: Option<RRect>,
+        reach: f64,
+        current: &Scope,
+    ) {
+        let mut paint = |part: Rect<f64>| {
+            let part = part.inflate(reach, reach);
+            self.paint_other(Some(transform.transform_rect(&part)), current);
+        };
+        let Some(hole) = hole.filter(|hole| {
+            let hole = hole.rect;
+            hole.left() >= outer.left()
+                && hole.top() >= outer.top()
+                && hole.right() <= outer.right()
+                && hole.bottom() <= outer.bottom()
+                && hole.width() > 0.0
+                && hole.height() > 0.0
+        }) else {
+            paint(outer);
+            return;
+        };
+        let (x0, y0, x1, y1) = (outer.left(), outer.top(), outer.right(), outer.bottom());
+        let (left, top) = (hole.rect.left(), hole.rect.top());
+        let (right, bottom) = (hole.rect.right(), hole.rect.bottom());
+        for side in [
+            Rect::from_ltrb(x0, y0, left, y1),
+            Rect::from_ltrb(right, y0, x1, y1),
+            Rect::from_ltrb(x0, y0, x1, top),
+            Rect::from_ltrb(x0, bottom, x1, y1),
+        ] {
+            if side.width() > 0.0 && side.height() > 0.0 {
+                paint(side);
+            }
+        }
+        for (radius, x, y) in [
+            (hole.top_left, left, top),
+            (hole.top_right, right - hole.top_right.x, top),
+            (
+                hole.bottom_right,
+                right - hole.bottom_right.x,
+                bottom - hole.bottom_right.y,
+            ),
+            (hole.bottom_left, left, bottom - hole.bottom_left.y),
+        ] {
+            if radius.x > 0.0 && radius.y > 0.0 {
+                paint(Rect::from_xywh(x, y, radius.x, radius.y));
+            }
+        }
     }
 
     /// A shadow of `silhouette`, in the space `transform` maps from, whose blur reaches `spread`
@@ -981,6 +1033,23 @@ fn solid_mark(color: Option<Color>, sure: Cover, unresolved_shape: bool, current
         Some(_) => Mark::Other(ContrastUnknown::UnresolvedEffect),
         None => Mark::Other(ContrastUnknown::UnresolvedBackdrop),
     }
+}
+
+/// How far past the outline of its shape `paint` may draw, in the units the shape is given in: the
+/// width of a stroke and the spread of a mask filter's blur.
+fn reach(paint: &Paint) -> f64 {
+    let stroke = match paint.style {
+        PaintStyle::Stroke => paint.stroke_width.abs(),
+        PaintStyle::Fill => 0.0,
+    };
+    stroke + blur_reach(paint)
+}
+
+/// How far past its ink the blur of a mask filter of `paint` spreads.
+fn blur_reach(paint: &Paint) -> f64 {
+    paint
+        .mask_filter
+        .map_or(0.0, |filter| SHADOW_SPREAD_PER_SIGMA * filter.sigma().abs())
 }
 
 /// The colour `paint` fills with when it is one solid colour composited source-over.

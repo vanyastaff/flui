@@ -564,6 +564,18 @@ impl ElementOwner<'_> {
             .is_some_and(super::build_owner::InactiveElement::holds_detached_render_subtrees)
     }
 
+    /// The render-relocation token of the queued entry for `id`, for a retake
+    /// that takes part of what it holds.
+    pub(crate) fn inactive_detached_render_subtrees(
+        &mut self,
+        id: ElementId,
+    ) -> Option<&mut flui_rendering::pipeline::DetachedRenderSubtrees> {
+        self.inactive_elements
+            .iter_mut()
+            .find(|entry| entry.id() == id)?
+            .detached_render_subtrees_mut()
+    }
+
     /// Remove an element from the inactive queue.
     ///
     /// Used when an element is re-activated mid-frame (reparenting via

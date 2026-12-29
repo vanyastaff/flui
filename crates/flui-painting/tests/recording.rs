@@ -5,14 +5,14 @@
 use std::sync::Arc;
 use std::thread;
 
-use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect};
+use flui_foundation::geometry::{DevicePixelRatio, Matrix4, Offset, Point, RRect, Rect};
 use flui_painting::glyphs::Synthesis;
 use flui_painting::paint::Path;
 use flui_painting::styling::{Color, Shadow};
 use flui_painting::typography::{TextSpan, TextStyle};
 use flui_painting::{
-    BlurSigma, BoxShadowSide, Canvas, DamageExtent, DisplayList, DrawCommand, DrawOp,
-    MeasuringCanvas, PayloadId, RecordingCanvas, RefusedOps, paint::Paint,
+    BlurSigma, BoxShadowSide, BoxShape, Canvas, DamageExtent, DisplayList, DrawCommand, DrawOp,
+    EdgePlacement, MeasuringCanvas, PayloadId, RecordingCanvas, RefusedOps, paint::Paint,
 };
 
 pub(crate) fn save_restore_tracks_the_save_count() {
@@ -671,7 +671,7 @@ fn non_finite_rows() -> Vec<(&'static str, Record, Refusal)> {
             Box::new(move |c| {
                 c.draw_box_shadow(
                     RRect::from_rect_circular(rect, 4.0),
-                    BoxShadowSide::Inset { spread: 1.0 },
+                    BoxShadowSide::inset(1.0),
                     Offset::new(NAN, 2.0),
                     BlurSigma::ZERO,
                     Color::BLACK,
@@ -867,23 +867,11 @@ fn non_finite_box_shadow_rows() -> Vec<(&'static str, Record, Refusal)> {
         });
         (name, record, Refusal::Omitted)
     };
-    let blur = |shadow: BoxShadow| BoxShadow {
-        blur_radius: NAN,
-        ..shadow
-    };
-    let spread = |shadow: BoxShadow| BoxShadow {
-        spread_radius: NAN,
-        ..shadow
-    };
-    let offset = |shadow: BoxShadow| BoxShadow {
-        offset: Offset::new(NAN, 0.0),
-        ..shadow
-    };
+    let blur = |shadow: BoxShadow| shadow.with_blur_radius(NAN);
+    let spread = |shadow: BoxShadow| shadow.with_spread_radius(NAN);
+    let offset = |shadow: BoxShadow| shadow.with_offset(Offset::new(NAN, 0.0));
     // A spread would give the shadow of an empty box an area.
-    let spreadless = BoxShadow {
-        spread_radius: 0.0,
-        ..offset(outer)
-    };
+    let spreadless = offset(outer).with_spread_radius(0.0);
     vec![
         row("outer shadow (blur)", rect, 0.0, blur(outer)),
         row("inset shadow (blur)", rect, 0.0, blur(inset)),
@@ -1409,11 +1397,8 @@ pub(crate) fn a_painter_that_reads_or_replaces_a_measure_is_told_of() {
 /// Fails against a drawing that says a measure would have answered: the painter's node is
 /// measured again before each of its paints.
 pub(crate) fn a_count_a_shadow_may_not_be_in_is_told_of() {
-    let shadowed = TextStyle::new().with_shadow(Shadow {
-        color: Color::BLACK,
-        offset: Offset::new(0.0, 40.0),
-        blur_radius: 0.0,
-    });
+    let shadowed =
+        TextStyle::new().with_shadow(Shadow::new(Color::BLACK, Offset::new(0.0, 40.0), 0.0));
     let text = laid_out(
         flui_painting::TextPainter::new()
             .with_text(TextSpan::new("Ag\n").with_child(TextSpan::styled("cut", shadowed)))
@@ -2135,10 +2120,7 @@ pub(crate) fn a_fingerprint_reads_what_the_commands_draw() {
                 .expect("fixture font ids fit u64"),
         )
     };
-    let emboldened = Synthesis {
-        embolden_weight: Synthesis::FULL_EMBOLDEN_WEIGHT,
-        ..Synthesis::default()
-    };
+    let emboldened = Synthesis::new(Synthesis::FULL_EMBOLDEN_WEIGHT, 0);
     let changed = [
         ("the face", faced(1).fingerprint(), faced(2).fingerprint()),
         (
@@ -2255,7 +2237,7 @@ pub(crate) fn a_list_draws_as_another_that_holds_the_same_values() {
             );
         })
     };
-    let (outer, inset) = (BoxShadowSide::Outer, BoxShadowSide::Inset { spread: 0.0 });
+    let (outer, inset) = (BoxShadowSide::Outer, BoxShadowSide::inset(0.0));
     let base = shadow(inset, 4.0, 1.0, 3.0, Color::BLACK);
     assert!(
         same(&base, &shadow(inset, 4.0, 1.0, 3.0, Color::BLACK)),
@@ -2265,8 +2247,15 @@ pub(crate) fn a_list_draws_as_another_that_holds_the_same_values() {
         ("side", shadow(outer, 4.0, 1.0, 3.0, Color::BLACK)),
         (
             "spread",
+            shadow(BoxShadowSide::inset(2.0), 4.0, 1.0, 3.0, Color::BLACK),
+        ),
+        (
+            "cut",
             shadow(
-                BoxShadowSide::Inset { spread: 2.0 },
+                BoxShadowSide::Inset {
+                    spread: 0.0,
+                    cut: EdgePlacement::AsRecorded,
+                },
                 4.0,
                 1.0,
                 3.0,
@@ -2283,6 +2272,58 @@ pub(crate) fn a_list_draws_as_another_that_holds_the_same_values() {
             base.fingerprint(),
             list.fingerprint(),
             "a box shadow's {what} is hashed"
+        );
+    }
+
+    let border = |radius: f64, left: f64, top: Color, shape: BoxShape| {
+        use flui_painting::styling::{
+            Border, BorderRadius, BorderRadiusExt as _, BorderSide, BorderStyle, BoxDecoration,
+            DecorationPaintOptions,
+        };
+        let side = |color, width| Some(BorderSide::new(color, width, BorderStyle::Solid));
+        let decoration = BoxDecoration::new()
+            .set_shape(shape)
+            .set_border(Some(Border {
+                top: side(top, 2.0),
+                right: side(Color::RED, 2.0),
+                bottom: side(Color::BLACK, 2.0),
+                left: side(Color::BLACK, left),
+            }));
+        let decoration = match shape {
+            BoxShape::Circle => decoration,
+            BoxShape::Rectangle => {
+                decoration.set_border_radius(Some(BorderRadius::circular(radius)))
+            }
+        };
+        flui_painting::testing::record(|canvas| {
+            decoration.paint(
+                canvas,
+                Rect::from_ltrb(0.0, 0.0, 30.0, 30.0),
+                DevicePixelRatio::ONE,
+                DecorationPaintOptions::default(),
+            );
+        })
+    };
+    let base = border(15.0, 3.0, Color::RED, BoxShape::Rectangle);
+    assert!(
+        same(&base, &border(15.0, 3.0, Color::RED, BoxShape::Rectangle)),
+        "the same border"
+    );
+    for (what, list) in [
+        ("corners", border(4.0, 3.0, Color::RED, BoxShape::Rectangle)),
+        ("width", border(15.0, 4.0, Color::RED, BoxShape::Rectangle)),
+        (
+            "colour",
+            border(15.0, 3.0, Color::BLUE, BoxShape::Rectangle),
+        ),
+        // The same band but for the grid.
+        ("grid", border(15.0, 3.0, Color::RED, BoxShape::Circle)),
+    ] {
+        assert!(!same(&base, &list), "a border's {what} reads apart");
+        assert_ne!(
+            base.fingerprint(),
+            list.fingerprint(),
+            "a border's {what} is hashed"
         );
     }
 
@@ -2411,10 +2452,7 @@ pub(crate) fn a_list_draws_as_another_that_holds_the_same_values() {
     };
     let plain = text(styled(Synthesis::default()));
     assert!(same(&plain, &text(shaped.clone())));
-    let emboldened = Synthesis {
-        embolden_weight: Synthesis::FULL_EMBOLDEN_WEIGHT,
-        ..Synthesis::default()
-    };
+    let emboldened = Synthesis::new(Synthesis::FULL_EMBOLDEN_WEIGHT, 0);
     assert!(!same(&plain, &text(styled(emboldened))));
 }
 

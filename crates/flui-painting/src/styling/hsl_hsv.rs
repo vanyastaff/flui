@@ -9,6 +9,10 @@ use super::color::Color;
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[doc(alias = "HSLColor")]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the colour space has three channels, and an alpha"
+)]
 pub struct HslColor {
     /// Hue in degrees (0.0-360.0).
     pub hue: f32,
@@ -133,6 +137,10 @@ impl From<HslColor> for Color {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[doc(alias = "HSVColor")]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the colour space has three channels, and an alpha"
+)]
 pub struct HsvColor {
     /// Hue in degrees (0.0-360.0).
     pub hue: f32,

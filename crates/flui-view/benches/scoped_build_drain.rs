@@ -56,7 +56,7 @@ struct Fixture {
 }
 
 /// Inputs a batch keeps alive at once: each holds a render owner, and a process holds at most
-/// 4 095 (ADR-0548 §3), where `BatchSize::SmallInput` keeps a tenth of a round.
+/// 4 095 (ADR-0565 §3), where `BatchSize::SmallInput` keeps a tenth of a round.
 const OWNER_BATCH: u64 = 1024;
 
 fn constraints() -> BoxConstraints {

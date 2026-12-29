@@ -119,7 +119,7 @@ use super::subtree::{RouteSubtreeAnchor, RouteSubtreeCell};
 use super::transition_route::{
     TransitionHandle, TransitionRoute, unit_end_animation, unit_start_animation,
 };
-use flui_interaction::focus::FocusScopeNode;
+use flui_interaction::focus::{FocusScopeNode, TraversalEdgeBehavior};
 
 use flui_objects::StackFit;
 use flui_platform::TargetPlatform;
@@ -133,6 +133,10 @@ use crate::{
     AbsorbPointer, AnimatedBuilder, ColoredBox, FocusScope, GestureDetector, Offstage, Semantics,
     SizedBox, Stack, TapRegionScope,
 };
+
+/// Places the focus as a popup over the page closes; `false` leaves it to the
+/// route.
+type RegainFocus = Rc<dyn Fn() -> bool>;
 
 /// Wraps or replaces a route's barrier: given the route's primary animation
 /// and the barrier the route built (its colour, its dismissal and its
@@ -308,9 +312,14 @@ struct ModalInner {
     /// it restores the focus the user left, which is final.
     entered: Cell<bool>,
 
+    /// For a page that shows what is on the page around the navigator
+    /// ([`PageRoute::showing_host`](super::PageRoute::showing_host)): where
+    /// the focus goes when a popup over it closes.
+    host: OnceCell<RegainFocus>,
+
     /// Ambient [`InheritedTheme`](crate::InheritedTheme) overrides captured
     /// from the context that opened a popup, replayed above the route's scope.
-    captured_themes: OnceCell<Box<crate::app::CapturedThemes>>,
+    captured_themes: OnceCell<Box<super::inherited_theme::CapturedThemes>>,
 }
 
 impl Drop for ModalInner {
@@ -510,11 +519,13 @@ impl ModalInner {
     /// still run, its page still lays out at real size, and nothing of it paints.
     /// Inside it, `FocusScope::with_external_node` over
     /// [`focus_scope`](Self::focus_scope): heroes, text fields and `Focus`
-    /// widgets in the page attach under the route's own scope, so traversal stays
-    /// within the route (ADR-0026).
+    /// widgets in the page attach under the route's own scope. Tab stays within a
+    /// dialog or a menu and goes on from a page to what is around its navigator
+    /// (ADR-0026).
     fn build_scope(self: &Rc<Self>) -> BoxedView {
         let scope = match self.transition.get() {
             Some(transition) => ModalScope {
+                shows_host: self.host.get().is_some(),
                 page: super::lifecycle::Terminal::new(Rc::clone(&self.page)),
                 transitions: super::lifecycle::Terminal::new(Rc::clone(
                     &self.transitions.borrow_mut(),
@@ -556,6 +567,9 @@ impl ModalInner {
     fn activate_focus_scope(&self, take_focus: bool) {
         let first_entry = !self.entered.replace(true);
         if !take_focus {
+            return;
+        }
+        if self.host.get().is_some_and(|regain| regain()) {
             return;
         }
         let _ = if first_entry {
@@ -660,6 +674,9 @@ impl ModalInner {
 /// `AnimatedBuilder` could not be used: its builder takes no `BuildContext`, and
 /// the page builder needs one.
 struct ModalScope {
+    /// Whether the page is part of the one around the navigator, and so has
+    /// no heroes, `PopScope`s or local history of its own.
+    shows_host: bool,
     page: super::lifecycle::Terminal<RoutePageBuilder>,
     transitions: super::lifecycle::Terminal<RouteTransitionsBuilder>,
     transition: super::lifecycle::Terminal<TransitionHandle>,
@@ -690,6 +707,7 @@ struct ModalScope {
 impl Clone for ModalScope {
     fn clone(&self) -> Self {
         Self {
+            shows_host: self.shows_host,
             page: super::lifecycle::Terminal::new(self.page.clone()),
             transitions: super::lifecycle::Terminal::new(self.transitions.clone()),
             transition: super::lifecycle::Terminal::new(self.transition.clone()),
@@ -786,17 +804,19 @@ impl ViewState<ModalScope> for ModalScopeState {
             primary: super::lifecycle::Terminal::new(Rc::clone(&view.primary)),
             secondary: super::lifecycle::Terminal::new(Rc::clone(&view.secondary)),
         };
-        let anchored = RouteSubtreeAnchor::new(
-            view.subtree.clone(),
+        let scoped = if view.shows_host {
+            page.boxed()
+        } else {
             HeroScope::new(
                 view.heroes.clone(),
                 PopEntryScope::new(
                     view.pop_entries.clone(),
                     LocalHistoryScope::new(view.local_history.clone(), page),
                 ),
-            ),
-        )
-        .boxed();
+            )
+            .boxed()
+        };
+        let anchored = RouteSubtreeAnchor::new(view.subtree.clone(), scoped).boxed();
         self.page_generation = Some(view.page_generation);
         // The replaced page is dropped after the new one is in place: its
         // `Drop` may run captures the application owns.
@@ -845,14 +865,19 @@ impl ViewState<ModalScope> for ModalScopeState {
         };
         let page = (view.transitions)(ctx, &primary, &secondary, anchored);
         // The transition runs inside: on the popup's surface, where the page is on one.
-        match &view.anchor {
-            Some(anchor) => AnchoredPage {
-                anchor: anchor.clone(),
-                inside_window: view.inside_window,
-                page,
-            }
-            .boxed(),
-            None => page,
+        let Some(anchor) = &view.anchor else {
+            return page;
+        };
+        let hung = AnchoredPage {
+            anchor: anchor.clone(),
+            inside_window: view.inside_window,
+            page,
+        };
+        match &anchor.beside {
+            Some(beside) => Stack::new([hung.boxed(), beside.clone()])
+                .fit(StackFit::Expand)
+                .boxed(),
+            None => hung.boxed(),
         }
     }
 }
@@ -1009,6 +1034,7 @@ impl<T: 'static> ModalRoute<T> {
             pop_entries: super::lifecycle::Terminal::new(PopEntryRegistry::new()),
             local_history: super::lifecycle::Terminal::new(LocalHistoryRegistry::new()),
             entered: Cell::new(false),
+            host: OnceCell::new(),
             focus_scope: super::lifecycle::Terminal::new(FocusScopeNode::with_debug_label(
                 "ModalRoute Focus Scope",
             )),
@@ -1035,7 +1061,7 @@ impl<T: 'static> ModalRoute<T> {
                 // built in one: this page is current only while that one is, and
                 // the dependency rebuilds the entry, and its `PageScope` with it,
                 // when the host's answer changes.
-                let _host = PageHandle::of(ctx);
+                let host = PageHandle::of(ctx);
                 // Barrier first: it paints below the page and is hit-tested after
                 // it.
                 let children = vec![
@@ -1046,7 +1072,14 @@ impl<T: 'static> ModalRoute<T> {
                 // reaches no tap region the last frame painted beneath the route (ADR-0424 §5).
                 let modal = TapRegionScope::new(Stack::new(children).fit(StackFit::Expand)).boxed();
                 let scoped = match page {
-                    Some(page) => PageScope::new(page, modal).boxed(),
+                    Some(page) => {
+                        let offered = if inner.host.get().is_some() {
+                            host
+                        } else {
+                            Some(page.clone())
+                        };
+                        PageScope::new(page, offered, modal).boxed()
+                    }
                     None => modal,
                 };
                 match inner.captured_themes.get() {
@@ -1068,6 +1101,18 @@ impl<T: 'static> ModalRoute<T> {
             inner: super::lifecycle::Terminal::new(inner),
             explicit: ExplicitTransition::default(),
         }
+    }
+
+    /// Let Tab go on past the last control of the route to what is around its
+    /// navigator, as a page does. A dialog or a menu keeps it inside.
+    pub(super) fn let_traversal_leave(&self) {
+        let edge = TraversalEdgeBehavior::ParentScope;
+        self.inner.focus_scope.set_traversal_edge_behavior(edge);
+    }
+
+    /// The page shows what is on the page around the navigator.
+    pub(super) fn show_host(&self, regain: RegainFocus) {
+        let _first = self.inner.host.set(regain);
     }
 
     /// The builders below mutate `inner` *before* the route is pushed, so no
@@ -1281,7 +1326,7 @@ impl<T: 'static> ModalRoute<T> {
     /// Wrap this route's content in captured [`InheritedTheme`](crate::InheritedTheme)
     /// overrides from the opening context.
     #[must_use]
-    pub(crate) fn captured_themes(self, themes: crate::app::CapturedThemes) -> Self {
+    pub(crate) fn captured_themes(self, themes: super::inherited_theme::CapturedThemes) -> Self {
         if !themes.is_empty() {
             let _ = self.inner.captured_themes.set(Box::new(themes));
         }

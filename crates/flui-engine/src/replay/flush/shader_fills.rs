@@ -14,9 +14,10 @@ use flui_painting::paint::{FilterQuality, FragmentShader, ImageShader};
 use smallvec::SmallVec;
 
 use super::{
-    GpuReplay, ImageRangeBinding, OpenPass,
+    GpuReplay, ImageRangeBinding, MeshBuffers, OpenPass,
     coverage::{CoverageCrop, crop, isolation_pass},
     ordered::PreparedSegment,
+    path_meshes::SHEET_GROUP,
     scissor_texels,
 };
 use crate::{
@@ -41,18 +42,23 @@ use crate::{
             ShaderFillPaint,
         },
         ink::Reach,
+        path_tiles::pages::PlacedTiles,
         stage_geometry::invert_3x3_affine,
     },
     replay::{
-        ReplayContext, clip::MaskFootprint, composite::GroupCompositeSpec,
-        pipeline_set::PipelineSet, portable_coverage::PreparedCoverage,
-        sample_pass::RenderTargetPass as _,
+        ReplayContext,
+        clip::MaskFootprint,
+        composite::GroupCompositeSpec,
+        pipeline_set::PipelineSet,
+        portable_coverage::PreparedCoverage,
+        sample_pass::{RenderTargetPass as _, TessellatedEdges},
     },
     resources::{
         generation::Generation,
         texture_cache::{TexelRoute, TextureKey, TextureLoadError, WholeImageReader},
         uniform_pool::{DynamicUniformBinding, RingBlock},
     },
+    shaders::keys::ShaderGeometryKind,
 };
 
 /// What a [`ShaderFill`] binds for its draw.
@@ -66,6 +72,23 @@ pub(crate) enum PreparedFill {
         /// Group 2: what is this draw's own.
         block: DynamicUniformBinding,
     },
+}
+
+/// The vertices a fill is drawn from.
+enum FillVertices<'a> {
+    /// None: its vertex stage gives the corners of its box.
+    None,
+    /// Those of the segment's meshes of its kind.
+    Mesh(Option<&'a MeshBuffers>),
+    /// The tiles of a path.
+    Tiles(PlacedTiles<'a>),
+}
+
+/// Whose vertices and indices are bound, and with tiles the sheet of their pieces.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BoundVertices {
+    Mesh(ShaderGeometryKind),
+    Tiles([u16; 3]),
 }
 
 /// An image placed on the device for an image shader.
@@ -208,7 +231,7 @@ impl GpuReplay {
         let (inv_row0, inv_row1) = invert_3x3_affine(shader.transform);
         let inv_row0 = inv_row0.map(|texels| texels * (width as f32 / image.width() as f32));
         let inv_row1 = inv_row1.map(|texels| texels * (height as f32 / image.height() as f32));
-        let (corner_radii, product) = corners_or_factors(fill);
+        let (corner_radii, product) = corners_or_placement(fill);
         let [x, y] = fill.translate;
         let uniforms = ImageShaderUniforms {
             bounds: fill.bounds,
@@ -286,7 +309,7 @@ impl GpuReplay {
         let [x, y] = fill.translate;
         let mut host = FragmentProgramHostUniforms::of(shader, used);
         host.bounds = fill.bounds;
-        (host.corner_radii, host.paint_meta[1]) = corners_or_factors(fill);
+        (host.corner_radii, host.paint_meta[1]) = corners_or_placement(fill);
         host.corner_radii_y = fill.corner_radii_y;
         host.transform = fill.transform;
         host.transform_translate = [x, y, 0.0, 0.0];
@@ -334,7 +357,7 @@ impl GpuReplay {
         let stroke_depth = pass.stroke_depth();
         let mut bound_pipeline = None;
         let mut bound_textures = None;
-        let mut bound_mesh = None;
+        let mut bound_vertices = None;
         let fills = inputs.segment.shader_fills[range.clone()].iter();
         for (fill, prepared) in fills.zip(&inputs.shader_fills[range]) {
             let PreparedFill::Drawn { textures, block } = prepared else {
@@ -343,12 +366,24 @@ impl GpuReplay {
             let Some(scissor) = scissor_texels(fill.scissor, *size, self.attachment_origin) else {
                 continue;
             };
-            // The mesh of a fill is uploaded with it; one the budget refused was not recorded.
-            let mesh = match &fill.geometry {
-                ShaderFillGeometry::Box => None,
-                ShaderFillGeometry::Mesh(indices) => Some((inputs.gradient_mesh, indices)),
+            // The mesh of a fill is uploaded with it; one the budget refused was not recorded. The
+            // tiles of a path are the path cache's, which keeps what the frame draws.
+            let (drawn, geometry) = match &fill.geometry {
+                ShaderFillGeometry::Box => (0..6, FillVertices::None),
+                ShaderFillGeometry::Mesh(indices) => {
+                    (indices.clone(), FillVertices::Mesh(inputs.gradient_mesh))
+                }
                 ShaderFillGeometry::TexturedMesh { indices, .. } => {
-                    Some((inputs.textured_mesh, indices))
+                    (indices.clone(), FillVertices::Mesh(inputs.textured_mesh))
+                }
+                ShaderFillGeometry::Tiles(placed) => {
+                    let cache = inputs.path_cache;
+                    let Some(tiles) =
+                        cache.and_then(|cache| cache.placed_tiles(placed.slot, placed.generation))
+                    else {
+                        continue;
+                    };
+                    (tiles.drawn.clone(), FillVertices::Tiles(tiles))
                 }
             };
             let pipeline = match pipeline_of(pipelines, device, fill, stroke_depth) {
@@ -371,16 +406,29 @@ impl GpuReplay {
             if fill.single_coverage == SingleCoverage::Required {
                 pass.step_single_coverage(PassDepth::single_coverage(stroke_depth), *size);
             }
-            let Some((buffers, indices)) = mesh else {
-                pass.draw(0..6, 0..1);
-                continue;
-            };
-            let buffers = buffers.expect("BUG: a segment with the mesh of a fill uploads it");
-            if bound_mesh != Some(fill.geometry.kind()) {
-                buffers.bind(pass);
-                bound_mesh = Some(fill.geometry.kind());
+            match geometry {
+                FillVertices::None => pass.draw(drawn, 0..1),
+                FillVertices::Mesh(buffers) => {
+                    let buffers =
+                        buffers.expect("BUG: a segment with the mesh of a fill uploads it");
+                    let bound = Some(BoundVertices::Mesh(fill.geometry.kind()));
+                    if bound_vertices != bound {
+                        buffers.bind(pass);
+                        bound_vertices = bound;
+                    }
+                    pass.draw_indexed(drawn, 0, 0..1);
+                }
+                FillVertices::Tiles(tiles) => {
+                    let bound = Some(BoundVertices::Tiles(tiles.pages));
+                    if bound_vertices != bound {
+                        pass.set_vertex_buffer(0, tiles.vertices.slice(..));
+                        pass.set_index_buffer(tiles.indices.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.set_bind_group(SHEET_GROUP, tiles.sheet, &[]);
+                        bound_vertices = bound;
+                    }
+                    pass.draw_indexed(drawn, 0, 0..1);
+                }
             }
-            pass.draw_indexed(indices.clone(), 0, 0..1);
         }
     }
 
@@ -560,9 +608,10 @@ impl GpuReplay {
             |replay, ctx| {
                 let pass = isolation_pass(
                     ctx.encoder,
-                    ctx.resources,
+                    (ctx.device, ctx.resources),
                     &scratch,
                     cropped,
+                    TessellatedEdges::Absent,
                     fill.single_coverage,
                 );
                 let size = ctx.viewport_size;
@@ -639,15 +688,20 @@ impl GpuReplay {
     }
 }
 
-/// The corners of the box `fill` covers and nothing, or of a vertex mesh, which has none, how its
+/// The corners of the box `fill` covers and nothing, or, of a shape that has none, where tile space
+/// lies in its bounds, and of a vertex mesh how its
 /// vertex colours are combined.
-fn corners_or_factors(fill: &ShaderFill) -> ([f32; 4], f32) {
+fn corners_or_placement(fill: &ShaderFill) -> ([f32; 4], f32) {
     match &fill.geometry {
         ShaderFillGeometry::TexturedMesh { blend, .. } => {
             let combined = VertexBlendFactors::of(*blend);
             (combined.factors, combined.product)
         }
         ShaderFillGeometry::Box | ShaderFillGeometry::Mesh(_) => (fill.corner_radii, 0.0),
+        ShaderFillGeometry::Tiles(placed) => {
+            let [x, y] = placed.origin;
+            ([placed.unit, x, y, 0.0], 0.0)
+        }
     }
 }
 

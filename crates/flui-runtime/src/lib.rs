@@ -56,6 +56,7 @@
 //! - `testing` (with the `testing` feature): a scripted sink and a
 //!   presentation's scene totals, for driving a UI runtime headlessly.
 
+#![deny(unsafe_code)]
 #![cfg_attr(
     test,
     allow(
@@ -106,7 +107,7 @@ mod table_test;
 pub use host_input::{HostInput, ShownFrame};
 pub use input_record::{
     DeadlineRow, DecisionRow, InputRecord, InputRow, PreferencesRow, RecordedMember,
-    RecordedSequence, RecordedSurface, RecordingStart, RecordingWindow,
+    RecordedSequence, RecordedSurface, RecordingStart, RecordingWindow, platform_input_time,
 };
 pub use input_tap::{
     InputTap, InputTapFactory, InputTapHandle, InputTaps, RecordingIncomplete, TapFailure,

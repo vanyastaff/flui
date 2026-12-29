@@ -1,9 +1,10 @@
 //! [`Center`] — centers its child within itself.
 
 use flui_foundation::CreationSite;
-use flui_objects::RenderCenter;
+use flui_objects::RenderAlign;
+use flui_painting::Alignment;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Centers its child within itself.
 ///
@@ -49,17 +50,6 @@ impl Center {
         self.child = Child::some(child.into_view());
         self
     }
-
-    fn build_render_object(&self) -> RenderCenter {
-        let mut render_object = RenderCenter::new();
-        if let Some(factor) = self.width_factor {
-            render_object = render_object.with_width_factor(factor);
-        }
-        if let Some(factor) = self.height_factor {
-            render_object = render_object.with_height_factor(factor);
-        }
-        render_object
-    }
 }
 
 impl Default for Center {
@@ -69,23 +59,23 @@ impl Default for Center {
     }
 }
 
-impl RenderView for Center {
+impl ConfiguredView for Center {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderCenter;
+    type Render = RenderAlign;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        self.build_render_object()
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.update_factors(self.width_factor, self.height_factor)
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderAlign>,
+    ) -> RenderAlign {
+        let mut render_object = RenderAlign::new(Alignment::CENTER);
+        if let Some(factor) = self.width_factor {
+            render_object = render_object.with_width_factor(factor);
+        }
+        if let Some(factor) = self.height_factor {
+            render_object = render_object.with_height_factor(factor);
+        }
+        render_object
     }
 
     flui_view::single_child_view_children!();

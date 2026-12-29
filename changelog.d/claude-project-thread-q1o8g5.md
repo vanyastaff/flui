@@ -29,12 +29,27 @@
   mounted, alone in a field, in an `Option` or in a `Vec`: a change it tells of marks what
   `#[affects(..)]` of the field names, and an update keeps the subscription of a source that stays.
   `layout::Source` is what can be watched.
+- **`flui-rendering`**: `layout::Tracked`, the value of an animation in a field of a configuration,
+  with the motion track that may draw it alone. All the ticks before a frame cost one read of the
+  animation, and a changed value marks what `#[affects(..)]` of the field names. `layout::Sampled` is a
+  value that can be read so and `layout::Track` a track; `RenderObject::sample_animations` reads them.
+- **`flui-rendering`**: the hook `offstage`, for a wrapper that takes itself and its child out of the
+  picture and keeps the child laid out.
+- **`flui-rendering`**: a field of a configuration can be a configuration itself: `#[affects(part)]`
+  updates it, marks what its own fields say and listens to its sources, and
+  `#[affects(part = semantics)]` holds one in an `Option` and names what its arrival and departure mark.
 - **`flui-foundation`**: `ChangeNotifier::is_same`, whether two notifiers are clones of one.
 - **`flui-objects`**: `ClipShape`, the trait of a shape that `RenderClip` cuts its child to, open to
   an application's own shape.
 - **`flui-view`**: `ConfiguredView`, a render view that answers what its render object is configured
   with, in place of a function that creates it and one that updates it. `unmounted` releases what
   `configure` registered, and the targets registered by an update that panics are withdrawn.
+- **`flui-rendering`**: `layout::BoxLayout`, the layout of a box of one child in one body. The walk
+  runs it to lay the box out and to answer an intrinsic size, a dry layout and a dry baseline, so a
+  size asked is the size taken. The body is given a `Room`, whose `limit` tells no limit from a
+  question about the content, and with the kind of children `One` a `Kid`, which is laid out once,
+  has a size only then, and is hidden unless it is placed. The hook `same_room` names two rooms the
+  box cannot tell apart.
 
 ### Changed
 
@@ -94,15 +109,22 @@
 - **`flui-objects`**: `RenderListener` and `RenderMouseRegion` are configurations.
   `RenderListener::new` takes the behaviour, and `with_targets` and `with_claims_presses` set the
   rest; `RenderMouseRegion` is built by `with_target`, `with_cursor`, `with_opaque` and
-  `with_behavior`. `RenderInteractive` takes its parts by `set_pointer` and `set_mouse`, in place of
-  `pointer_mut` and `mouse_mut`.
+  `with_behavior`.
 - **`flui-objects`**: `RenderSubtreeAnchor` is a configuration and serves a sliver tree as well: its
   setter and its `Default` are gone.
 - **`flui-objects`**: `RenderSemanticsAnnotations` is a configuration: `with_custom_actions`,
-  `with_refresh_sources`, `with_scroll_source` and `with_action_route` stand in place of its setters,
-  and `RenderInteractive::set_semantics` takes the next part whole, in place of `semantics_mut`, and
-  answers the impact alone. A new refresh source describes the node again.
-  The getters of its four switches are gone, and so is the `Clone` of `RenderInteractive`.
+  `with_refresh_sources`, `with_scroll_source` and `with_action_route` stand in place of its setters. A
+  new refresh source describes the node again. The getters of its four switches are gone.
+- **`flui-objects`**: `RenderAnimatedOpacity` is a configuration and serves a sliver tree as well,
+  where it is inspected under this name. `new` takes the `Rc<dyn Animation<f64>>` itself, and
+  `with_always_include_semantics` the switch. An opacity that is not finite leaves the last one.
+- **`flui-objects`**: `RenderAnimatedBlur` and `RenderAnimatedBackdropBlur` are configurations too:
+  `new` takes the `Rc<dyn Animation<f64>>`, and `with_track` and `with_group` stand in
+  place of the setters.
+- **`flui-objects`**: `RenderOffstage` is a configuration and serves a sliver tree as well, where it is
+  inspected under this name.
+- **`flui-widgets`**: `FadeTransition` and `SliverFadeTransition` are views of their render object, with
+  no state.
 - **`flui-widgets`**: `ClipOval::clipper` takes the `Rect` the ellipse is inscribed in, in place of an
   `Oval`.
 - **`flui-objects`**: `RenderPhysicalShape` takes its path as one `PathClip`, by `with_path_clip` and
@@ -113,6 +135,11 @@
   `RenderIgnorePointer`.
 - **`flui-rendering`**: a sliver that answers `joins_hits_below` joins the path of a hit below it, as a
   box does.
+- **`flui-objects`**: `RenderPadding`, `RenderAlign`, `RenderConstrainedBox`, `RenderLimitedBox`,
+  `RenderAspectRatio`, `RenderFractionallySizedBox`, `RenderIntrinsicWidth` and
+  `RenderIntrinsicHeight` are configurations, mounted as `Mounted::new(RenderPadding::new(insets))`
+  and changed by `Mounted::update`.
+  `RenderAlign` is inspected with its `alignment`, and a `Center` as a `RenderAlign`.
 
 ### Fixed
 
@@ -153,6 +180,12 @@
   former ones come back, not served the layout from before the failure.
 - **`flui-widgets`**: a `Listener` whose captured value panics when it is dropped still releases the
   rest of its claims.
+- **`flui-objects`**: a `RenderConstrainedBox` or a `RenderLimitedBox` asked for its height at no width in
+  particular, or for its width at no height, asks its child within its own limits, as its layout does. So
+  the answer above a text held to a width is the height the text takes. A `RenderIntrinsicWidth` with a
+  step for the height asks its child for it as its layout does too.
+- **`flui-rendering`**: a box whose parent laid it out and left it out of the picture lends the parent
+  no baseline.
 
 ### Removed
 
@@ -172,6 +205,11 @@
 - **`flui-objects`**: the setters of `RenderListener` and of `RenderMouseRegion`, the switch
   `valid_for_mouse_tracker`, which nothing turned off, and the type `MouseRegionCallback`, which
   nothing took.
+- **`flui-objects`**: `RenderSliverOffstage`, in place of which `RenderOffstage` serves both trees, and
+  `set_offstage`, `Clone` and `Default` of the latter.
+- **`flui-objects`**: `RenderSliverAnimatedOpacity`, in place of which `RenderAnimatedOpacity` serves
+  both trees, and the setter `set_always_include_semantics` of the latter.
+- **`flui-widgets`**: `FadeTransitionState` and `SliverFadeTransitionState`.
 - **`flui-testing`**: `sliver_opacity_paint_alpha` and `sliver_opacity_skip_paint` of a widget test,
   which `opacity_paint_alpha` and `opacity_skip_paint` answer for both trees.
 - **`flui-rendering`**: the compositing phase of a frame (ADR-0529): `FramePass::into_compositing`,
@@ -202,3 +240,9 @@
   create_default_parent_data}`. `RenderObject::sized_by_parent` goes too: an object that answered `true`
   was a relayout boundary under loose constraints, and now only tight constraints or the root make one.
 - **`flui-rendering`**: `RenderAbstractViewport`, `RevealedOffset` and further items without a caller.
+- **`flui-objects`**: `RenderCenter`, in place of which stands `RenderAlign::new(Alignment::CENTER)`,
+  with `with_width_factor` and `with_height_factor`.
+- **`flui-objects`**: the setters of the eight boxes of one child that are configurations now.
+- **`flui-objects`**: `RenderLimitedBox::DEFAULT_MAX_WIDTH` and `DEFAULT_MAX_HEIGHT`, which were `None`.
+- **`flui-rendering`**: `context::DryBaselineChildRequest` and `context::DryBaselineChildResponse`: a dry
+  baseline asks its child by `DryLayoutChildRequest`.

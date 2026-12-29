@@ -118,7 +118,7 @@ macro_rules! place_handle {
             }
 
             /// The handle as one number, `(generation << 32) | slot`: the form of the generational id,
-            /// or of the name of a render object (`count << 32 | slot`, ADR-0548 §4),
+            /// or of the name of a render object (`count << 32 | slot`, ADR-0565 §4),
             /// a FLUI app keeps the thing under.
             #[must_use]
             pub const fn as_u64(self) -> u64 {

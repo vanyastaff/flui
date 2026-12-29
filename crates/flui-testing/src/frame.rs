@@ -40,8 +40,9 @@ use std::panic::Location;
 use flui_foundation::RenderId;
 use flui_foundation::generation::SlotName;
 use flui_foundation::geometry::{Matrix4, RRect};
-use flui_layer::TrackTime;
+use flui_layer::{SceneBackground, TrackTime};
 use flui_painting::paint::ImageFilter;
+use flui_painting::styling::Color;
 use flui_protocol::locator::Match;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner, SemanticsAssembly};
 use flui_rendering::testing::frame as reads;
@@ -238,6 +239,19 @@ where
             .map_or_default(|tree| flui_rendering::testing::inspect::clip_rrects_at(tree, at))
     }
 
+    /// The colour of every tint of the scene the window presented last, depth first, as the raster
+    /// side draws it at [`shown_at`](Self::shown_at): what a painter or a fill draws in a moving
+    /// colour is recorded in white, inside a tint (ADR-0439 §2). Empty when no scene was presented.
+    #[must_use]
+    pub fn tints(&self) -> Vec<Color> {
+        let at = self.shown_at().unwrap_or(TrackTime::REST);
+        self.tester
+            .connection()
+            .host()
+            .and_then(|host| host.sink().layer_tree())
+            .map_or_default(|tree| flui_rendering::testing::inspect::tints_at(tree, at))
+    }
+
     /// The time the raster side samples the scene presented last at the clock's reading now: the
     /// tick of the cadence the window stated with that scene that is drawn then (ADR-0439 §4), the
     /// time a pointer event dispatched now hits the scene's tracks at. `None` before a scene
@@ -245,6 +259,13 @@ where
     #[must_use]
     pub fn shown_at(&self) -> Option<TrackTime> {
         self.tester.connection().host()?.shown_at()
+    }
+
+    /// What the frame clears the window to before it draws; `None` before a frame was submitted.
+    #[must_use]
+    pub fn background(&self) -> Option<SceneBackground> {
+        let version = self.tester.connection().host()?.sink().version()?;
+        Some(version.background())
     }
 
     /// Every draw command of the scene the window presented last, in paint order, each placed in

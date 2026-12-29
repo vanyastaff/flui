@@ -2,7 +2,7 @@
 //! and `FrameRun`'s draw list. `flui_testing`'s `Frame` makes the same reads of a window's frame
 //! through the same selection.
 
-use flui_foundation::geometry::{Offset, Point, Rect, Size};
+use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_objects::{RenderColoredBox, RenderOpacity, RenderPadding};
 use flui_painting::DrawOp;
 use flui_rendering::layout::Mounted;
@@ -16,11 +16,11 @@ fn found(count: RenderObjectCount) -> usize {
 /// A padding of 10 over a row of two swatches, the second under another padding of 5.
 fn two_swatches() -> RenderTester {
     RenderTester::mount(
-        box_node(RenderPadding::all(10.0)).child(
+        box_node(Mounted::new(RenderPadding::all(10.0))).child(
             box_node(flui_objects::RenderFlex::row())
                 .child(box_node(RenderColoredBox::red(50.0, 40.0)).label("first"))
                 .child(
-                    box_node(RenderPadding::all(5.0))
+                    box_node(Mounted::new(RenderPadding::all(5.0)))
                         .label("inner")
                         .child(box_node(RenderColoredBox::red(20.0, 30.0)).label("second")),
                 ),
@@ -81,7 +81,8 @@ fn every_render_object_of_a_type_is_read_in_tree_order_and_placed_in_the_root() 
         ]
     );
 
-    let paddings = run.read_all::<RenderPadding, f64>(|padding| padding.padding().left);
+    let paddings = run
+        .read_all::<Mounted<RenderPadding>, f64>(|padding| padding.configuration().padding().left);
     assert_eq!(
         paddings
             .iter()
@@ -104,7 +105,10 @@ fn a_read_at_a_node_selects_at_and_under_it() {
         "one swatch stands under the inner padding"
     );
     assert_eq!(
-        run.read::<RenderPadding, f64>(inner, |padding| padding.padding().top)
+        run.read::<Mounted<RenderPadding>, f64>(inner, |padding| padding
+            .configuration()
+            .padding()
+            .top)
             .map_err(found),
         Ok(5.0),
         "the node itself is read, not the padding above it"
@@ -116,7 +120,10 @@ fn a_read_at_a_node_selects_at_and_under_it() {
         Err(2)
     );
     assert_eq!(
-        run.read::<RenderPadding, f64>(run.id("second"), |padding| padding.padding().top)
+        run.read::<Mounted<RenderPadding>, f64>(run.id("second"), |padding| padding
+            .configuration()
+            .padding()
+            .top)
             .map_err(found),
         Err(0),
         "a node's ancestors are not under it"
@@ -150,7 +157,7 @@ fn a_frames_draw_list_places_each_command_in_the_root_and_selects_by_painter() {
 
 #[test]
 fn a_frame_that_paints_nothing_has_an_empty_draw_list() {
-    let run = RenderTester::mount(box_node(RenderPadding::all(10.0)))
+    let run = RenderTester::mount(box_node(Mounted::new(RenderPadding::all(10.0))))
         .with_size(Size::new(40.0, 40.0))
         .run_frame();
 
@@ -170,7 +177,9 @@ fn a_draw_list_counts_clips_and_reads_the_colour_of_a_fill() {
     use flui_layer::{Layer, LayerNode, LayerTree, OffsetLayer, PictureLayer, SceneVersion};
     use flui_painting::Canvas;
     use flui_painting::paint::{BlendMode, Paint};
-    use flui_painting::styling::Color;
+    use flui_painting::styling::{
+        Border, BorderSide, BorderStyle, BoxDecoration, Color, DecorationPaintOptions,
+    };
     use flui_rendering::testing::DrawList;
 
     let mut canvas = Canvas::new();
@@ -179,6 +188,20 @@ fn a_draw_list_counts_clips_and_reads_the_colour_of_a_fill() {
     canvas.clip_rect(frame);
     canvas.draw_rect(frame, &Paint::fill(Color::RED));
     canvas.draw_color(Color::BLUE, BlendMode::SrcOver);
+    let side = |color| Some(BorderSide::new(color, 2.0, BorderStyle::Solid));
+    BoxDecoration::new()
+        .set_border(Some(Border {
+            top: side(Color::GREEN),
+            right: None,
+            bottom: None,
+            left: side(Color::RED),
+        }))
+        .paint(
+            &mut canvas,
+            frame,
+            DevicePixelRatio::ONE,
+            DecorationPaintOptions::default(),
+        );
     let mut tree = LayerTree::new(Layer::Offset(OffsetLayer::zero()));
     let root = tree.root();
     tree.push_child(
@@ -191,18 +214,26 @@ fn a_draw_list_counts_clips_and_reads_the_colour_of_a_fill() {
         .into_iter()
         .collect::<DrawList>();
 
-    assert_eq!(list.len(), 4, "two clips, the rectangle and the fill");
+    assert_eq!(
+        list.len(),
+        5,
+        "two clips, the rectangle, the fill and a border"
+    );
     assert_eq!(list.clips(), 2);
     assert_eq!(
         list.count(|op| !matches!(op, DrawOp::ClipRect { .. })),
-        2,
-        "the rectangle and the fill"
+        3,
+        "the rectangle, the fill and the border"
     );
     assert_eq!(
         list.position(|op| matches!(op, DrawOp::Color { .. })),
         Some(3)
     );
-    assert_eq!(list.colors(), [Color::RED, Color::BLUE]);
+    assert_eq!(
+        list.colors(),
+        [Color::RED, Color::BLUE, Color::RED, Color::GREEN],
+        "of the border the left and the top side, which are there"
+    );
     assert_eq!(list.rects_of(Color::RED), [frame]);
     assert_eq!(
         list.rects_of(Color::BLUE),

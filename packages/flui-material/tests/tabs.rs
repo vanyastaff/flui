@@ -24,6 +24,7 @@ use flui_material::{
 use flui_objects::{RenderConstrainedBox, RenderInteractive, RenderParagraph};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role;
+use flui_rendering::layout::Mounted;
 use flui_sdk::animation::{MotionOverride, MotionSpec, SharedCurve, Vsync, curves};
 use flui_sdk::foundation::RenderId;
 use flui_sdk::foundation::TextDirection;
@@ -139,9 +140,9 @@ fn mount_loose(bar: impl IntoView, width: u32, max_height: u32) -> Tester {
 fn mounted_height(t: &mut Tester, constraints: BoxConstraints) -> f64 {
     let boxes: Vec<f64> = t
         .frame()
-        .read_all::<RenderConstrainedBox, BoxConstraints>(
-            RenderConstrainedBox::additional_constraints,
-        )
+        .read_all::<Mounted<RenderConstrainedBox>, BoxConstraints>(|node| {
+            node.configuration().additional_constraints()
+        })
         .into_iter()
         .filter(|(_, held)| *held == constraints)
         .map(|(laid_out, _)| laid_out.size.expect("a laid-out box").height)
@@ -985,7 +986,7 @@ where
         found.into_iter().map(|geometry| geometry.render).collect()
     };
     (
-        ids(frame.render_all::<RenderInteractive>()),
+        ids(frame.render_all::<Mounted<RenderInteractive>>()),
         ids(frame.render_all::<RenderParagraph>()),
     )
 }
@@ -996,7 +997,9 @@ where
     Headless<S>: Target,
 {
     t.frame()
-        .read_all::<RenderInteractive, bool>(|well| well.semantics().is_some())
+        .read_all::<Mounted<RenderInteractive>, bool>(|well| {
+            well.configuration().semantics().is_some()
+        })
         .into_iter()
         .map(|(_, part)| part)
         .collect()

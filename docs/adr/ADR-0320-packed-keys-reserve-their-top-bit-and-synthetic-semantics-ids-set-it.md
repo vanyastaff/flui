@@ -9,7 +9,7 @@
   [ADR-0204](ADR-0204-synthetic-semantics-nodes.md) §1 only (synthetic ids in `1..2^32`, a
   released value never reissued); [ADR-0223](ADR-0223-authored-semantics-regions.md) only for the
   identity source's monotonic `1..=u32::MAX` range and its never-returned values
-- **Superseded-by:** [ADR-0548](ADR-0548-a-render-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md)
+- **Superseded-by:** [ADR-0565](ADR-0565-a-render-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md)
   for §1 for a sealed key only (63 bits are a seal, a 25-bit `Count` and a 26-bit slot), for the
   context's sentence that a render-backed `AccessibilityNodeId` is the packed `RenderId` (it is
   the packed `SlotName`), and for §2's "and `RenderId::from_u64` refuses a synthetic value" (a

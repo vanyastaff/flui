@@ -122,6 +122,9 @@ pub(super) struct Placed {
     /// The paint anchor in force at the slot when the anchor is a node of the
     /// parent's region; an inherited one is derived from the parent's record.
     pub(super) slot_anchor: Option<AnchorFrame>,
+    /// Where the layer space `origin` is in begins in the parent's content: not at its origin when
+    /// a sliver placed a node around the slot under a transform.
+    pub(super) space: Offset,
     /// The boundary that slots it, `None` for the frame node.
     pub(super) parent: Option<RenderId>,
     /// Its node's offset in the parent's content: `origin` plus its position.
@@ -137,6 +140,7 @@ impl Placed {
         origin: Offset::ZERO,
         offset_override: None,
         slot_anchor: None,
+        space: Offset::ZERO,
         parent: None,
         placement: Offset::ZERO,
         clipped: false,

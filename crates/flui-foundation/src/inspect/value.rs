@@ -591,7 +591,7 @@ macro_rules! to_value_link {
 }
 
 impl ToValue for RenderId {
-    /// A render object outside its owner is its name (ADR-0548 §4).
+    /// A render object outside its owner is its name (ADR-0565 §4).
     fn to_value(&self) -> Value<'_> {
         Value::Link(Link::Render(self.name()))
     }

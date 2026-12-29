@@ -8,10 +8,10 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use flui_foundation::ElementId;
+use flui_foundation::PagedSlab;
 #[cfg(test)]
 use flui_foundation::generation::Generation;
 use flui_foundation::generation::{GenSlots, Release};
-use slab::Slab;
 
 use crate::element::ElementKind;
 use crate::owner::LifecycleHook;
@@ -51,13 +51,13 @@ pub(crate) use render_place::RenderPlace;
 ///
 /// ```text
 /// ElementTree {
-///     nodes: Slab<ElementNode>,  // Contiguous storage
+///     nodes: PagedSlab<ElementNode>,  // In pages
 ///     root: Option<ElementId>,   // Root element
 /// }
 /// ```
 pub struct ElementTree {
     /// Slab storage for element nodes.
-    nodes: Slab<ElementNode>,
+    nodes: PagedSlab<ElementNode>,
     /// Per-slot generations (`GenSlots`), parallel to `nodes`: an id minted
     /// against a slot carries its live generation, so a straggler id refuses
     /// instead of naming the slot's next occupant; an exhausted generation
@@ -106,19 +106,7 @@ impl ElementTree {
     /// Create a new empty ElementTree.
     pub fn new() -> Self {
         Self {
-            nodes: Slab::new(),
-            generations: GenSlots::new(),
-            root: None,
-            dirty_render_order: render_children::DirtyRenderOrder::default(),
-            reconcile_state: Rc::new(ReconcileState::default()),
-            removal_scratch: RemovalScratch::default(),
-        }
-    }
-
-    /// Create an ElementTree with pre-allocated capacity.
-    pub fn with_capacity(capacity: usize) -> Self {
-        Self {
-            nodes: Slab::with_capacity(capacity),
+            nodes: PagedSlab::new(),
             generations: GenSlots::new(),
             root: None,
             dirty_render_order: render_children::DirtyRenderOrder::default(),

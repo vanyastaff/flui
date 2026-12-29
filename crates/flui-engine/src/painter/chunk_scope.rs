@@ -134,7 +134,7 @@ impl ChunkScope {
         painter.glyph_atlas.commit_scope();
         match capture {
             Some(capture) => painter.keep_recording(&entry, &capture, origin),
-            None => painter.capturing = false,
+            None => painter.capture_window = None,
         }
         None
     }
@@ -144,15 +144,16 @@ impl FramePainter {
     /// Opens `chunk` at the current state: splices its kept recording when
     /// one matches, `policy` allows it and every glyph and image it names is
     /// still placed at the generation it drew (ADR-0461 §3), and otherwise
-    /// answers the scope
-    /// its commands record in, which captures the recording for the cache
-    /// when the chunk can be kept at all: no external texture, a finite
-    /// planar transform in range, a live resource epoch, and a key drawn on
-    /// enough frames to be admitted ([`Admission`]), outside a mesh surface,
+    /// answers the scope its commands record in, which captures the recording
+    /// for the cache when the chunk can be kept at all: no external texture, a
+    /// finite planar transform in range, a live resource epoch, and a key drawn
+    /// on enough frames to be admitted ([`Admission`]), outside a mesh surface,
     /// whose subtree records anew each time it is walked. The scissor and SDF
     /// clip it is entered under are not in the key: a recording takes the
-    /// entry's at the splice (ADR-0306 §2). One with a stroke that asked how
-    /// its clip cuts pixels is dropped under a clip that cuts them otherwise.
+    /// entry's at the splice (ADR-0306 §2). One that left out text past its
+    /// window is made again where such text can show (ADR-0562), and one with a
+    /// stroke that asked how its clip cuts pixels under a clip that cuts them
+    /// otherwise.
     ///
     /// [`Admission`]: crate::record::cache::Admission
     pub(crate) fn begin_chunk(
@@ -160,8 +161,10 @@ impl FramePainter {
         chunk: &flui_layer::Chunk,
         policy: crate::record::cache::CachePolicy,
     ) -> ChunkStart {
-        use crate::record::cache::{Admission, AmbientKey, CachePolicy, RasterKey};
-        self.capturing = false;
+        use crate::record::cache::{
+            Admission, AmbientKey, CachePolicy, CaptureWindow, Kept, RasterKey,
+        };
+        self.capture_window = None;
         self.hold_budget();
         #[cfg(test)]
         self.note_chunk_boundary();
@@ -170,13 +173,13 @@ impl FramePainter {
             || self.suppressed_layer_depth != 0
             || self.mesh_surfaces.is_recording()
         {
-            return ChunkStart::Record(self.open_scope(ScopeEnd::Closed, None));
+            return self.record_settled(None);
         }
         let ctm = self.state.ctm();
         let (Some(epoch), Some((raster, origin))) =
             (self.recording_cache.epoch(), RasterKey::from_ctm(&ctm))
         else {
-            return ChunkStart::Record(self.open_scope(ScopeEnd::Closed, None));
+            return self.record_settled(None);
         };
         let key = RecordingKey {
             content: chunk.version(),
@@ -184,7 +187,23 @@ impl FramePainter {
             ambient: AmbientKey::new(self.size, self.stripes.is_some()),
             epoch,
         };
-        if let Some(recording) = self.recording_cache.get(&key) {
+        let shown = self.shown_pixels();
+        // Whether the chunk is captured now, whatever its admission says.
+        let mut again = false;
+        let kept = match self.recording_cache.kept(&key, shown, origin) {
+            Kept::Here(recording) => Some(recording),
+            Kept::Nothing => None,
+            // It stands at two places of this frame further apart than a window:
+            // the recording stays the first one's.
+            Kept::Elsewhere { drawn: true } => return self.record_settled(None),
+            // It scrolled out of its window, and is drawn frame after frame.
+            Kept::Elsewhere { drawn: false } => {
+                self.recording_cache.remove(&key);
+                again = true;
+                None
+            }
+        };
+        if let Some(recording) = kept {
             // Its glyphs, images and resident path meshes stay placed for the
             // rest of the frame, as drawing them would keep them; one evicted
             // or placed again since means a miss, and the recording is made
@@ -197,10 +216,7 @@ impl FramePainter {
                     .resources
                     .texture_cache_mut()
                     .retain(recording.image_placements())
-                && self
-                    .batcher
-                    .path_cache
-                    .retain(recording.resident_mesh_placements())
+                && self.batcher.path_cache.retain(recording.path_placements())
             {
                 let active_clip = self.state.active_clip();
                 let clip_full =
@@ -229,6 +245,7 @@ impl FramePainter {
                     recording,
                     &crate::record::cache::SpliceAmbient {
                         scissor: self.state.current_scissor(),
+                        shown,
                         clip: active_clip,
                         chain: &chain,
                         origin,
@@ -239,24 +256,35 @@ impl FramePainter {
             }
             self.recording_cache.remove(&key);
         }
-        if self.recording_cache.admission(key) == Admission::RecordOnly {
-            return ChunkStart::Record(self.open_scope(ScopeEnd::Closed, None));
+        if !again && self.recording_cache.admission(key) == Admission::RecordOnly {
+            return self.record_settled(None);
         }
         let _ = self.state.take_clip_opened();
         let _ = self.state.take_cut_asked();
         self.glyph_atlas.log_slots();
-        self.capturing = true;
+        self.capture_window = Some(CaptureWindow::around(self.size, shown));
         let capture = Capture {
             key,
             clip: self.state.active_clip(),
             origin,
         };
-        ChunkStart::Record(self.open_scope(ScopeEnd::Closed, Some(capture)))
+        self.record_settled(Some(capture))
+    }
+
+    /// Opens the scope a chunk's commands record in, under its transform settled on the lattice
+    /// its key holds ([`Ctm::settled`]): a chunk no recording is kept of draws as the replay of
+    /// one that is. The scope's end gives back the transform it was entered with.
+    ///
+    /// [`Ctm::settled`]: crate::record::ctm::Ctm::settled
+    fn record_settled(&mut self, capture: Option<Capture>) -> ChunkStart {
+        let scope = self.open_scope(ScopeEnd::Closed, capture);
+        self.state.set_ctm(self.state.ctm().settled());
+        ChunkStart::Record(scope)
     }
 
     /// Opens the scope a picture layer's list records in: never kept.
     pub(crate) fn begin_list(&mut self) -> ChunkScope {
-        self.capturing = false;
+        self.capture_window = None;
         self.open_scope(ScopeEnd::Closed, None)
     }
 
@@ -394,7 +422,7 @@ impl FramePainter {
         let _ = self.current_segment.budget.close_faults();
         self.state.rewind(&entry.state);
         self.truncate_walk_scopes(entry.walk_scopes);
-        self.capturing = false;
+        self.capture_window = None;
         self.glyph_atlas.release_scope();
         drop(self.glyph_atlas.take_slot_log());
     }
@@ -411,11 +439,11 @@ impl FramePainter {
         capture: &Capture,
         origin: Option<ChunkOrigin<'_>>,
     ) {
-        self.capturing = false;
+        let window = self.capture_window.take();
         let glyph_placements = self.glyph_atlas.take_slot_log();
         let clip_opened = self.state.take_clip_opened();
         let cut_asked = self.state.take_cut_asked();
-        let Some(glyph_placements) = glyph_placements else {
+        let (Some(glyph_placements), Some(window)) = (glyph_placements, window) else {
             return;
         };
         if clip_opened
@@ -435,6 +463,7 @@ impl FramePainter {
             capture.clip,
             cut,
             capture.origin,
+            &window,
             glyph_placements,
         ) {
             self.recording_cache

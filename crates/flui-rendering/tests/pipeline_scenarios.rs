@@ -25,6 +25,7 @@
 //! 8. churn stress — 20 remove+reinsert cycles.
 
 use flui_objects::{RenderColoredBox, RenderPadding};
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     constraints::BoxConstraints,
     testing::{Probe, RenderTester, SceneHost, box_node},
@@ -262,7 +263,7 @@ fn loose(width: f64, height: f64) -> BoxConstraints {
 
 pub(crate) fn repeated_churn_cycles_stay_clean_and_generations_protect_every_round() {
     let mut run = RenderTester::mount(
-        box_node(RenderPadding::all(5.0))
+        box_node(Mounted::new(RenderPadding::all(5.0)))
             .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("initial")),
     )
     .with_constraints(loose(200.0, 200.0))
@@ -319,7 +320,7 @@ fn a_pipeline_cell_runs_frame_after_frame() {
         flui_rendering::TextContextHandle::standalone(),
     ));
     let child = cell.with_mut(|owner| {
-        let root = owner.set_root_render_object(Box::new(RenderPadding::all(2.0)));
+        let root = owner.set_root_render_object(Box::new(Mounted::new(RenderPadding::all(2.0))));
         let child = owner
             .insert_child_render_object(root, Box::new(RenderColoredBox::red(10.0, 10.0)))
             .expect("child attaches");
@@ -352,7 +353,7 @@ fn a_pipeline_cell_layout_pass_takes_the_marks_handles_sent() {
         flui_rendering::TextContextHandle::standalone(),
     ));
     let child = cell.with_mut(|owner| {
-        let root = owner.set_root_render_object(Box::new(RenderPadding::all(2.0)));
+        let root = owner.set_root_render_object(Box::new(Mounted::new(RenderPadding::all(2.0))));
         let child = owner
             .insert_child_render_object(root, Box::new(RenderColoredBox::red(10.0, 10.0)))
             .expect("child attaches");

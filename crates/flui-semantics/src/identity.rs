@@ -46,7 +46,7 @@ impl AccessibilityNodeId {
 }
 
 /// A render-backed identity is the packed [`SlotName`](flui_foundation::generation::SlotName)
-/// of its render object, which carries no seal (ADR-0548 §4).
+/// of its render object, which carries no seal (ADR-0565 §4).
 impl From<RenderId> for AccessibilityNodeId {
     #[inline]
     fn from(render_id: RenderId) -> Self {

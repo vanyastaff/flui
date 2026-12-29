@@ -10,7 +10,6 @@
 //! the area, the reading direction and colour of the labels and the hand-off to a drag run
 //! on the scenario `Tester`. The rest keep the widget harness for a read or
 //! verb the tester lacks, which the `Harness` entry of `docs/gaps.md` lists:
-//! `the_menu_opens_below_the_row_for_assistive_technology`,
 //! `assistive_technology_reads_a_menu_of_menu_items` and
 //! `a_missing_navigator_is_reported` send a node an action; `escape_and_an_outside_tap_close_the_menu_and_restore_focus`
 //! reads the focus through a node's custom actions;
@@ -31,12 +30,11 @@ use flui_platform::{EventTime, KeyboardPlacement, SoftKeyboard, WindowInsets};
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::input::PointerButton as WireButton;
 use flui_protocol::locator::Locator;
-use flui_protocol::wire::Role as WireRole;
+use flui_protocol::wire::{ActionName, Role as WireRole};
 use flui_testing::a11y::{A11yRect, A11yTree, Action, ActionRequest, Role, TreeId};
 use flui_testing::gesture_alternatives::{
     AlternativesSubject, GestureAlternativesCheck, assert_gesture_alternatives,
 };
-use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::replay::{MouseScript, PointerScript};
 use flui_testing::scenario::tree::nodes_below_window;
 use flui_testing::scenario::{Find, TestWindow, Tester, WindowSpec, find};
@@ -46,8 +44,9 @@ use flui_view::prelude::*;
 use flui_widgets::__test_access::{Navigator, NavigatorHandle};
 use flui_widgets::{
     Actions, Alternative, AlternativeKind, CallbackAction, ColoredBox, CommandAppearance,
-    ContextMenuArea, Directionality, DragCommands, Draggable, GestureAlternatives, GestureCommand,
-    Intent, MenuSpec, Padding, PageRoute, Positioned, SizedBox, Stack,
+    ContextMenuArea, Directionality, DragCommands, Draggable, GestureAlternatives,
+    GestureAlternativesError, GestureCommand, Intent, MenuEntry, MenuSpec, Padding, PageRoute,
+    Positioned, SizedBox, Stack,
 };
 
 use crate::common::paragraphs::paragraph_with;
@@ -87,6 +86,8 @@ struct Scene {
     inset: (f64, f64),
     /// Whether Pin's action panics.
     pin_panics: bool,
+    /// Whether Pin is a choice, and on.
+    pin_is_on: bool,
 }
 
 impl Scene {
@@ -96,7 +97,13 @@ impl Scene {
             row: Offset::new(0.0, 0.0),
             inset: (0.0, 0.0),
             pin_panics: false,
+            pin_is_on: false,
         }
+    }
+
+    const fn pin_is_on(mut self) -> Self {
+        self.pin_is_on = true;
+        self
     }
 
     const fn rtl(mut self) -> Self {
@@ -121,12 +128,13 @@ impl Scene {
 
     /// Alice's area, with Delete, Archive and Pin.
     fn area() -> ContextMenuArea {
+        Self::area_with(GestureCommand::new(PIN, Pin))
+    }
+
+    fn area_with(pin: GestureCommand) -> ContextMenuArea {
         ContextMenuArea::try_new(
             GestureCommand::new(DELETE, Delete),
-            [
-                GestureCommand::new(ARCHIVE, Archive),
-                GestureCommand::new(PIN, Pin),
-            ],
+            [GestureCommand::new(ARCHIVE, Archive).into(), pin.into()],
         )
         .expect("three labelled commands")
         .target("Alice")
@@ -152,9 +160,15 @@ impl Scene {
         let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
         let (page_log, shown) = (Rc::clone(&log), shown.clone());
         navigator.seed_initial(PageRoute::<()>::new(move |_, _, _| {
+            let pin = GestureCommand::new(PIN, Pin);
+            let pin = if self.pin_is_on {
+                pin.checked(true)
+            } else {
+                pin
+            };
             let row = Shown {
                 shown: shown.clone(),
-                child: Self::area().boxed(),
+                child: Self::area_with(pin).boxed(),
             };
             let (delete, archive, pin) = (
                 Rc::clone(&page_log),
@@ -389,6 +403,13 @@ impl Live {
         mouse.press_button(&mut self.t, at, WireButton::Secondary);
         self.t.pump_for(Duration::from_millis(16));
         mouse.release_button(&mut self.t, WireButton::Secondary);
+        self.settle();
+    }
+
+    /// Open the menu as assistive technology does.
+    fn show_context_menu(&mut self) {
+        let row = Find::from_locator(Locator::role(WireRole::Group).name("Alice"));
+        self.t.semantics_action(&row, ActionName::ShowContextMenu);
         self.settle();
     }
 
@@ -708,13 +729,11 @@ pub(crate) fn the_menu_keeps_its_side_until_its_preferred_side_has_room_to_spare
 
 /// A menu a keyboard pushed over its row stays there, through the rebuilds
 /// each move of the keyboard causes, while under the row has room only just,
-/// and goes back under the row once the room there has some to spare. It
-/// runs on `HeadlessHost`: a scenario `Tester` window cannot move a keyboard.
+/// and goes back under the row once the room there has some to spare.
 ///
 /// Red-check: give each build of the menu a new memory (it goes back under
 /// the row at the first lowering of the keyboard).
 pub(crate) fn the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes() {
-    const FRAME: Duration = Duration::from_millis(16);
     let docked = |bottom: f64| {
         WindowInsets::ZERO.with_keyboard(
             SoftKeyboard::try_at_rest(KeyboardPlacement::Docked {
@@ -723,37 +742,14 @@ pub(crate) fn the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes() {
             .expect("a docked keyboard"),
         )
     };
-    let settle = |host: &mut HeadlessHost| {
-        host.pump_until_settled(FRAME, 32)
-            .expect("the menu settles");
-    };
     let height = menu_height();
     let row_top = (height + 20.0).round();
     let row_bottom = row_top + ROW.1;
     let window = (2.0 * height + 200.0).ceil() as u32;
-    let shown = SharedSignal::new(true);
-    let (view, _log) = Scene::new().row_at(0.0, row_top).view(&shown);
-    let mut host = HeadlessHost::new(HeadlessWindow::new(400, window));
-    host.enable_semantics();
-    host.attach(&view).expect("a fresh host has no root yet");
-    settle(&mut host);
-    let row = host
-        .published_a11y_tree(host.primary_window())
-        .expect("semantics are on")
-        .nodes()
-        .find(|node| node.supports_action(Action::ShowContextMenu))
-        .expect("the row offers ShowContextMenu")
-        .id();
-    let listener = host
-        .accessibility_action_listener()
-        .expect("the window takes assistive technology's actions");
-    listener(ActionRequest {
-        action: Action::ShowContextMenu,
-        target_tree: TreeId::ROOT,
-        target_node: row,
-        data: None,
-    });
-    settle(&mut host);
+    let mut live = Scene::new()
+        .row_at(0.0, row_top)
+        .live_in(WindowSpec::new(400, window));
+    live.show_context_menu();
     // Under the row the room is the menu's height and 130, then less 10,
     // plus 10 and plus 30.
     for (keyboard, over, what) in [
@@ -771,28 +767,25 @@ pub(crate) fn the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes() {
         ),
     ] {
         if let Some(keyboard) = keyboard {
-            host.set_window_insets(host.primary_window(), docked(keyboard));
-            settle(&mut host);
+            live.t.platform().set_window_insets(docked(keyboard));
+            live.settle();
         }
-        let tree = host
-            .published_a11y_tree(host.primary_window())
-            .expect("semantics are on");
-        let menu = tree
-            .find(Role::Menu)
-            .unwrap_or_else(|error| panic!("{what}: the menu stays open: {error}"));
-        let menu = tree.window_bounds(&menu).expect("the menu has bounds");
+        let Some(menu) = live.menu() else {
+            panic!("{what}: the menu closed");
+        };
         let (edge, expected) = if over {
-            (menu.y1, row_top)
+            (menu.y + menu.height, row_top)
         } else {
-            (menu.y0, row_bottom)
+            (menu.y, row_bottom)
         };
         assert!((edge - expected).abs() < 0.5, "{what}: {menu:?}");
     }
+    live.t.finish();
 }
+
 /// Assistive technology's `ShowContextMenu`, which carries no position,
 /// opens the menu below the row from its leading edge, mirrored
-/// right-to-left. It stays on the widget harness: the tester has no verb that
-/// sends a node an action.
+/// right-to-left.
 pub(crate) fn the_menu_opens_below_the_row_for_assistive_technology() {
     let rows: [(&str, Scene, Edges); 2] = [
         (
@@ -807,12 +800,14 @@ pub(crate) fn the_menu_opens_below_the_row_for_assistive_technology() {
         ),
     ];
     for (name, scene, expected) in rows {
-        let mut mounted = scene.mount();
-        mounted.show_context_menu();
-        let menu = mounted
+        let mut live = scene.live();
+        live.show_context_menu();
+        let menu = live
             .menu()
-            .unwrap_or_else(|| panic!("{name}: the menu opens:\n{}", mounted.tree().describe()));
-        assert_placed(name, (menu.x0, menu.x1, menu.y0, menu.y1), expected);
+            .unwrap_or_else(|| panic!("{name}: the menu opens"));
+        let placed = (menu.x, menu.x + menu.width, menu.y, menu.y + menu.height);
+        assert_placed(name, placed, expected);
+        live.t.finish();
     }
 }
 
@@ -1272,13 +1267,13 @@ pub(crate) fn context_menu_area() {
 }
 
 /// Matrix row: `ContextMenuArea` in a right-to-left locale, whose menu grows
-/// leftwards from the pointer.
+/// leftwards from the pointer, with a choice that is on among its items.
 pub(crate) fn context_menu_area_right_to_left() {
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "ContextMenuArea / right-to-left",
         tight(400.0, 300.0),
         click_the_first_item(Offset::new(150.0, 25.0), Offset::new(130.0, 40.0)),
-        || subject(Scene::new().rtl()),
+        || subject(Scene::new().rtl().pin_is_on()),
     ));
 }
 
@@ -1322,5 +1317,50 @@ impl std::fmt::Debug for Shown {
 impl std::fmt::Debug for ShownState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("ShownState")
+    }
+}
+
+/// Two submenus may have an entry of one name, which assistive technology hears
+/// with the name of its submenu; one menu may not.
+#[test]
+fn entries_of_two_submenus_may_share_a_name() {
+    let command = |label: &str| GestureCommand::new(label, Archive);
+    let csv = || [MenuEntry::from(command("CSV"))];
+    let area = ContextMenuArea::try_new(
+        command("Open"),
+        [
+            MenuEntry::submenu("Import", csv()),
+            MenuEntry::submenu("Export", csv()),
+        ],
+    )
+    .expect("each is in a menu of its own");
+    let row = area.child(SizedBox::new(100.0, 40.0));
+    let mut laid = lay_out(flui_widgets::WidgetsApp::new(row), tight(400.0, 300.0));
+    laid.enable_semantics();
+    laid.pump();
+    let tree = laid.a11y_tree().expect("semantics enabled");
+    let offered = tree.nodes().find_map(|node| {
+        let actions = node.raw().custom_actions();
+        let names = actions.iter().map(|action| action.description.clone());
+        (!actions.is_empty()).then(|| names.collect::<Vec<_>>())
+    });
+    let names = ["Open", "Import, CSV", "Export, CSV"].map(str::to_owned);
+    assert_eq!(offered, Some(names.to_vec()));
+
+    let twice = [command("CSV").into(), command("CSV").into()];
+    for (entry, error) in [
+        (
+            MenuEntry::submenu("Export", twice),
+            GestureAlternativesError::DuplicateLabel {
+                label: "Export, CSV".to_owned(),
+            },
+        ),
+        (
+            MenuEntry::submenu("", csv()),
+            GestureAlternativesError::EmptyLabel,
+        ),
+    ] {
+        let refused = ContextMenuArea::try_new(command("Open"), [entry]);
+        assert_eq!(refused.map(drop), Err(error));
     }
 }

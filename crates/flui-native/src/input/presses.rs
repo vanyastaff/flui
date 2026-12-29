@@ -15,7 +15,7 @@ const KEPT: usize = 32;
 
 /// What the window was told of a key an input method may keep to itself.
 #[cfg_attr(
-    not(target_os = "linux"),
+    not(x11_host),
     allow(dead_code, reason = "an input method answers for its keys on X11")
 )]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,16 +88,15 @@ impl<N: Copy> Presses<N> {
     ) -> KeyEvent {
         let of_it = |kept: &Kept<N>| kept.is_of(key) && by(&kept.named);
         if event.state == KeyState::Down(KeyPress::First) {
-            let Some(press) = minted() else {
-                // What follows is of no press before it either.
-                self.kept.retain(|kept| !of_it(kept));
-                return event;
-            };
+            // What follows is of no press before it, whether or not this one has a name.
             for kept in self.kept.iter_mut().filter(|kept| of_it(kept)) {
                 if let Some(held) = &mut kept.key {
                     held.ended = true;
                 }
             }
+            let Some(press) = minted() else {
+                return event;
+            };
             self.keep(Kept {
                 press,
                 key: Some(PressedKey {
@@ -138,7 +137,7 @@ impl<N: Copy> Presses<N> {
 
     /// The window is told `event`, a key no input method kept.
     #[cfg_attr(
-        not(target_os = "linux"),
+        not(x11_host),
         allow(dead_code, reason = "an input method answers for its keys on X11")
     )]
     pub fn told(&mut self, event: &KeyEvent) {
@@ -160,7 +159,7 @@ impl<N: Copy> Presses<N> {
     /// now; with none where the input method made the key up. A key-down of a press that a button
     /// followed is taken for one made up: the X server refuses a grab older than the button's.
     #[cfg_attr(
-        not(target_os = "linux"),
+        not(x11_host),
         allow(dead_code, reason = "an input method answers for its keys on X11")
     )]
     pub fn given_back(&mut self, key: u32, event: KeyEvent) -> KeyEvent {
@@ -303,6 +302,19 @@ mod tests {
         let up = presses.of_key(38, key(KeyState::Up), 6, |_| true, || None);
         assert_eq!(up.press(), None, "the focus left the key");
         assert_eq!(presses.named(down.press().expect("minted")), Some(5));
+    }
+
+    /// A press with no name of its own ends the one of its key before it, which stays the name of
+    /// what it opened. Red-check: forget the older press as `of_key` finds none to mint.
+    #[test]
+    fn a_press_of_no_name_ends_the_one_before_it() {
+        let (mint, mut presses) = (IdMint::new(), Presses::default());
+        let down = presses.of_key(38, key(DOWN), 1, |_| true, || mint.next().ok());
+        let nameless = presses.of_key(38, key(DOWN), 2, |_| true, || None);
+        assert_eq!(nameless.press(), None);
+        let up = presses.of_key(38, key(KeyState::Up), 3, |_| true, || None);
+        assert_eq!(up.press(), None, "it is of the press without a name");
+        assert_eq!(presses.named(down.press().expect("minted")), Some(1));
     }
 
     /// Red-check: keep keys and buttons in one count.

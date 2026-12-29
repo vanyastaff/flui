@@ -14,13 +14,14 @@
 //! [`ParentData::inspect`](crate::parent_data::ParentData::inspect)'s, written after the tree's
 //! facts.
 
-use flui_foundation::geometry::{Offset, Rect};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
 use flui_foundation::inspect::{
     Fields, Inspect, InspectId, InspectTree, Level, Link, Links, NodeView, Unit, Untyped, Value,
 };
 use flui_foundation::{RenderId, SemanticsId};
 use rustc_hash::FxHashMap;
 
+use crate::input_regions::map_rect;
 use crate::pipeline::PipelineOwner;
 use crate::storage::{RenderNode, RenderTree};
 
@@ -111,7 +112,7 @@ impl PipelineOwner {
 
 impl RenderInspect<'_> {
     /// The node a render link names in this tree: the link holds the name, which the tree
-    /// resolves to its own id while the slot holds that count (ADR-0548 §4).
+    /// resolves to its own id while the slot holds that count (ADR-0565 §4).
     fn render_id(&self, id: InspectId) -> Option<RenderId> {
         match id.link() {
             Link::Render(name) => self.tree.named(name),
@@ -131,14 +132,16 @@ impl InspectTree for RenderInspect<'_> {
         let id = self.render_id(id)?;
         let node = self.tree.get(id)?;
         let rect = node.as_box().and_then(|entry| {
-            let size = entry.state().geometry()?;
+            let own = Rect::from_origin_size(Point::ZERO, entry.state().geometry()?);
+            let Some(transform) = self.tree.child_transform(id, node) else {
+                return Some(own.translate_offset(node.offset()));
+            };
             let offset = node.offset();
-            Some(Rect::from_ltwh(
-                offset.dx,
-                offset.dy,
-                size.width,
-                size.height,
-            ))
+            map_rect(
+                &(Matrix4::translation(offset.dx, offset.dy, 0.0) * transform),
+                own,
+            )
+            .ok()
         });
         Some(NodeView {
             object: node,

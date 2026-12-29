@@ -39,6 +39,7 @@
   (a restart composes the application again);
   [ADR-0402](ADR-0402-a-binary-links-the-development-agent-only-where-a-hook-is-installed.md)
   (how a new read reaches the runtime)
+- **Revised:** 2026-12-28 (§1, §5: the group `dialog`, `window.dialog` and two events of [ADR-0558](ADR-0558-a-windows-dialog-is-a-question-its-development-client-may-answer-in-the-systems-place.md))
 - **Revised:** 2026-12-23 (§4: a tree is one list whose nodes say their depth, where its nodes held
   their children, and an entry of `app.trail` is named by a handle; §6: where the preference mapping
   and the policy's kind come from, the bound of a language tag, no version of the application, what
@@ -156,16 +157,17 @@ pub const GROUPS: &[(&str, GroupKind)];
 |-------|------|----|-------|
 | `session` | subject | the client's connection to one target | `attach`, `capabilities`, `close` |
 | `app` | subject | the application: its process, its build, its launch configuration | `launch`, `process`, `reload`, `build`, `config` |
-| `window` | subject | one window | `list`, `placement`, `environment`, `snapshot`, `screenshot`, `rendered_screenshot`, `announcements`, `log` |
+| `window` | subject | one window | `list`, `placement`, `environment`, `snapshot`, `screenshot`, `rendered_screenshot`, `announcements`, `log`, `dialog` |
 | `element` | subject | one element, named by a target | `locate`, `actionability`, the gestures, `type_text`, `press_keys`, `perform_action` |
 | `input` | instrument | the input a client plays, what of it is held, and the journal of what a window was delivered | `inject`, `perform_actions`, `release_actions`, `journal` |
 | `events` | instrument | the connection's event streams | `subscribe`, `unsubscribe` |
 | `clock` | instrument | a window's animation clock, the presentation's `MotionClock` (ADR-0176) | `set` |
+| `dialog` | instrument | answers what a window asks a person | `answer`, `answer_path`, `set_answerer` |
 | `overlay` | instrument | what development tools draw over a window | `show_build_status` |
 | `perf` | instrument | frame performance over a span | `start`, `stop`, `expect` |
 | `recording` | instrument | the input recording of ADR-0215: what a runtime applied, row by row | `start`, `stop` |
 | `inspect` | examination (`InspectReading`) | the framework's own trees | `widget_tree`, `render_tree`, `layer_tree` |
-| `audit` | examination (`AuditReport`) | rule checks that answer findings | `accessibility`, `screen`; the spec's `layout`, and its `text_scale` and `alternatives`, which act |
+| `audit` | examination (`AuditReport`) | rule checks that answer findings | `screen`; the spec's `text_scale` and `alternatives`, which act |
 | `wait` | examination (`WaitOutcome`) | a request held until a condition answers | `until`, `settled`, `frames` |
 
 Names reserved for groups that have no row yet. Each joins `GROUPS`, with its kind, in the
@@ -246,11 +248,9 @@ AppProcess = "app.process", Supervisor, ReadOnly, Control,
 /// Rebuild the application and apply the build at a tier, at least the one asked for.
 AppReload = "app.reload", Supervisor, Destructive, Control,
     $crate::reload::ReloadParams => $crate::reload::ReloadReport;
-/// Accessibility rules over a window's published tree.
-AuditAccessibility = "audit.accessibility", Agent(window), ReadOnly, Audit,
-    $crate::audit::AuditParams => $crate::audit::AuditReport;
-/// Every rule this build applies, saying what was checked and what was not.
-AuditScreen = "audit.screen", Driver, ReadOnly, Core,
+/// What is wrong with the screen a window shows: content with no room, cut text, controls
+/// nobody can reach, name or read. Says what was checked and what was not.
+AuditScreen = "audit.screen", Agent(window), ReadOnly, Core,
     $crate::audit::AuditParams => $crate::audit::AuditReport;
 /// Change, step or read a window's animation clock (ADR-0176).
 ClockSet = "clock.set", Agent(window), Acts, Control,
@@ -408,7 +408,7 @@ What changed, and the term each new name takes:
 
 | Was | Is | The field's term |
 |-----|----|------------------|
-| `audit.a11y` | `audit.accessibility` | `appium/appium-xcuitest-driver` `execute-methods.md:2444`, `mobile: performAccessibilityAudit`; the DevTools protocol's `Accessibility` domain (`browser_protocol.json:8`) |
+| `audit.a11y` | `audit.accessibility`, one method with `audit.screen` since 0.86 (ADR-0238 §10) | `appium/appium-xcuitest-driver` `execute-methods.md:2444`, `mobile: performAccessibilityAudit`; the DevTools protocol's `Accessibility` domain (`browser_protocol.json:8`) |
 | `build.report` | `overlay.show_build_status` | the DevTools protocol's `Overlay` domain (`browser_protocol.json:20479`); the "error overlay" ADR-0395 cites; `flui run --no-build-overlay` |
 | `capture.presented`, `capture.rendered` | `window.screenshot`, `window.rendered_screenshot` | A screenshot is a command of the window or page in each protocol read: BiDi `browsingContext.captureScreenshot` (`index.bs:3877`), the DevTools protocol's `Page.captureScreenshot` (`browser_protocol.json:23742`), Playwright `Page.screenshot` (`docs/src/api/class-page.md:4094`). BiDi's `origin` chooses the viewport or the document, not where the pixels come from; the DevTools protocol's `fromSurface` (`:23769`, experimental) does choose that, as a parameter. FLUI keeps a row for each source because the two differ in tier and in which hosts answer them |
 | `element.scroll_until` | `element.scroll_until_visible` | Maestro `scrollUntilVisible` (`YamlFluentCommand.kt:142`); `flutter_test` (`controller.dart:2381`) and `flutter_driver` (`driver.dart:422`) |
@@ -513,6 +513,8 @@ vocabulary! {
         WindowSnapshotChanged => "window.snapshot_changed",
         /// An announcement joined the journal `window.announcements` reads.
         WindowAnnouncementAdded => "window.announcement_added",
+        WindowDialogOpened => "window.dialog_opened",
+        WindowDialogClosed => "window.dialog_closed",
         /// An entry joined the journal `window.log` reads.
         WindowLogEntryAdded => "window.log_entry_added",
         /// An entry joined the journal `input.journal` reads.
@@ -559,7 +561,7 @@ Which events an app emits, the names do not change:
 
 | Name | Today |
 |------|-------|
-| `window.frame`, `window.snapshot_changed`, `window.closed`, `window.announcement_added`, `window.log_entry_added`, `input.entry_added` | emitted to a subscription that selects it |
+| `window.frame`, `window.snapshot_changed`, `window.closed`, `window.announcement_added`, `window.dialog_opened`, `window.dialog_closed`, `window.log_entry_added`, `input.entry_added` | emitted to a subscription that selects it |
 | `events.gap`, `recording.row`, `recording.native_line` | sent unasked (ADR-0288 §11); a filter that names one is refused (ADR-0421 §8) |
 | `window.opened` | named, emitted by nothing, and refused in a filter and in a wait (ADR-0421 §8). It is the half of the old `window` event that no code sends (`closed_event` in `crates/flui-runtime/src/ui_runtime/agent_events.rs` is the close alone) |
 

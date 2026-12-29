@@ -13,6 +13,7 @@
 
 use std::ops::Range;
 
+use flui_foundation::testing::goals::Goals;
 use flui_interaction::text_input::{CompositionLedger, committed_text};
 use proptest::prelude::*;
 
@@ -604,15 +605,31 @@ fn shifted(
     }
 }
 
+/// What a sequence of [`check`] came to.
+#[derive(Debug, Default)]
+struct Seen {
+    uncommitted: bool,
+    edited: bool,
+    moved: bool,
+}
+
 /// Run `ops` on `text` with `composition`, checking the ledger against the
 /// reference after each; the first difference.
-fn check(text: &str, composition: Option<(Range<usize>, &str)>, ops: &[Op]) -> Result<(), String> {
+fn check(
+    text: &str,
+    composition: Option<(Range<usize>, &str)>,
+    ops: &[Op],
+) -> Result<Seen, String> {
+    let mut seen = Seen::default();
     let composition = composition.map(|(range, origin)| (range, origin.to_owned()));
     let mut text = text.to_owned();
     let mut composing = composition.as_ref().map(|(range, _)| range.clone());
     let mut ledger = CompositionLedger::open(&text, composition.clone());
     let mut reference = Reference::open(&text, composition);
     for (step, op) in ops.iter().enumerate() {
+        let gives_back =
+            |reference: &Reference| reference.origin().is_some_and(|it| !it.is_empty());
+        let (gave, was) = (gives_back(&reference), composing.clone());
         match op {
             Op::Replace(edit, inserted) => {
                 ledger.replace(&text, edit.clone(), inserted);
@@ -654,8 +671,14 @@ fn check(text: &str, composition: Option<(Range<usize>, &str)>, ops: &[Op]) -> R
                 reference.origin()
             ));
         }
+        seen.uncommitted |= want != text;
+        match op {
+            Op::Replace(..) => seen.edited |= gave && gives_back(&reference),
+            Op::Mark(range) => seen.moved |= gave && range.is_some() && *range != was,
+            Op::Reopen => {}
+        }
     }
-    Ok(())
+    Ok(seen)
 }
 
 /// The cases a property run found against the range-based ledger, and the
@@ -1032,18 +1055,21 @@ fn cases() -> u32 {
         .unwrap_or(3000)
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig {
+#[test]
+fn the_ledger_follows_the_reference() {
+    let goals = Goals::new();
+    let uncommitted = goals.must("an unfinished composition stood over other text");
+    let edited = goals.must("an edit left a composition with text to give back");
+    let moved = goals.must("a mark moved a composition with text to give back");
+    let config = ProptestConfig {
         cases: cases(),
         failure_persistence: None,
         ..ProptestConfig::default()
-    })]
-
-    #[test]
-    fn the_ledger_follows_the_reference(
+    };
+    proptest!(config, |(
         (text, composition, origin) in start(),
         steps in prop::collection::vec(step(), 1..12),
-    ) {
+    )| {
         let points = boundaries(&text);
         let composition = composition.map(|(a, b)| (range_of(&points, a, b), INSERTS[origin]));
         let ops = resolve(&text, composition.clone().map(|(range, _)| range), &steps);
@@ -1054,7 +1080,11 @@ proptest! {
                 Err(format!("panicked: {:?}", payload.downcast_ref::<String>()))
             });
         prop_assert!(outcome.is_ok(), "{:?} on {:?} with {:?}: {:?}", ops, text, composition, outcome);
-    }
+        let seen = outcome.unwrap_or_default();
+        uncommitted.reach_if(seen.uncommitted);
+        edited.reach_if(seen.edited);
+        moved.reach_if(seen.moved);
+    });
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! A render tree leases a seal, which can be refused, so no `Default` builds one (ADR-0548 §3).
+//! A render tree leases a seal, which can be refused, so no `Default` builds one (ADR-0565 §3).
 
 use flui_rendering::storage::RenderTree;
 

@@ -28,7 +28,7 @@
 //! raw generation read back from a wire or a trace enters through
 //! `Generation::try_from`, which refuses the reserved bit.
 //!
-//! A sealed domain's key (ADR-0548) puts the [`ArenaSeal`] its arena leased
+//! A sealed domain's key (ADR-0565) puts the [`ArenaSeal`] its arena leased
 //! above a [`Count`] and a 26-bit slot, and its arena keeps a
 //! [`SealedGenSlots`]: the same per-slot bookkeeping, minting from the floor
 //! its lease was taken at, so an id of another arena of the process names no

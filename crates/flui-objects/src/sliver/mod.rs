@@ -10,7 +10,6 @@ mod max_paint_rect;
 pub(crate) mod pass_through;
 mod pinned;
 mod placement;
-mod sliver_animated_opacity;
 mod sliver_clip;
 mod sliver_constrained_cross_axis;
 mod sliver_cross_axis_group;
@@ -23,7 +22,6 @@ mod sliver_grid;
 mod sliver_layout_builder;
 mod sliver_list;
 mod sliver_main_axis_group;
-mod sliver_offstage;
 mod sliver_padding;
 mod sliver_persistent_header;
 mod sliver_semantics;
@@ -33,6 +31,7 @@ mod sliver_varied_extent_list;
 mod sticky_rows;
 mod viewport;
 mod virtualized_band;
+mod wheel;
 
 pub use carousel::{
     CarouselConfig, CarouselGeometry, CarouselItemFrames, CarouselItemPlacement, CarouselLayout,
@@ -45,7 +44,6 @@ pub use child_sized_header::{
 pub use floating_header_state::{FloatingHeaderSnapConfiguration, SnapAction, SnapCommand};
 pub use item_extent::{EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions};
 pub use placement::{Placement, PlacementSlot};
-pub use sliver_animated_opacity::*;
 pub use sliver_clip::{
     ClipOverlapBehavior, RenderSliverClip, RenderSliverClipRRect, RenderSliverClipRect,
     SliverClipGeometry,
@@ -63,7 +61,6 @@ pub use sliver_grid::*;
 pub use sliver_layout_builder::RenderSliverLayoutBuilder;
 pub use sliver_list::*;
 pub use sliver_main_axis_group::*;
-pub use sliver_offstage::*;
 pub use sliver_padding::*;
 pub use sliver_persistent_header::{
     FloatingHeaderMode, FloatingMode, FloatingPinnedMode, OverScrollHeaderStretchConfiguration,
@@ -80,3 +77,8 @@ pub use sliver_tree::{
 pub use sliver_varied_extent_list::RenderSliverVariedExtentList;
 pub use sticky_rows::{StickyRows, StickyRowsError};
 pub use viewport::*;
+pub use wheel::{
+    RenderSliverWheel, WheelConfig, WheelDiameterRatio, WheelGeometry, WheelItemExtent,
+    WheelMagnification, WheelOffAxisFraction, WheelOpacity, WheelParameterError, WheelPerspective,
+    WheelPose, WheelShape, WheelSqueeze,
+};

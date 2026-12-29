@@ -59,7 +59,10 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
             "a clip cuts its overflowing child",
             box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(RenderFlex::row()).child(
-                    box_node(RenderPadding::new(EdgeInsets::only_left(20.0))).child(
+                    box_node(Mounted::new(RenderPadding::new(EdgeInsets::only_left(
+                        20.0,
+                    ))))
+                    .child(
                         box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge))).child(
                             box_node(RenderSizedOverflowBox::centered(50.0, 50.0))
                                 .child(box_node(RenderColoredBox::red(120.0, 120.0)).label("cut")),
@@ -109,7 +112,7 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
                 box_node(RenderFlex::row())
                     .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("shown"))
                     .child(
-                        box_node(RenderOffstage::new(true))
+                        box_node(Mounted::new(RenderOffstage::new(true)))
                             .child(box_node(RenderColoredBox::red(30.0, 30.0)).label("hidden")),
                     ),
             ),

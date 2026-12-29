@@ -10,6 +10,7 @@ use flui_foundation::geometry::Size;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::panic::catch;
 use flui_foundation::{MemoryHolderKind, PresentationId};
+use flui_layer::TrackTime;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::pipeline::PipelineOwner;
 use flui_scheduler::__runtime::DriveFrame as _;
@@ -172,6 +173,7 @@ impl UiRuntime {
                     constraints,
                     &self.text,
                     fresh,
+                    self.track_time(now),
                 )
             });
 
@@ -593,7 +595,13 @@ impl UiRuntime {
         constraints: BoxConstraints,
         text: &flui_rendering::TextContextHandle,
     ) -> Result<FramePaintOutcome, flui_foundation::TreeError<flui_rendering::RenderError>> {
-        Self::draw_prepared_frame_for_presentation(presentation, constraints, text, true)
+        Self::draw_prepared_frame_for_presentation(
+            presentation,
+            constraints,
+            text,
+            true,
+            TrackTime::REST,
+        )
     }
 
     fn draw_prepared_frame_for_presentation(
@@ -601,6 +609,7 @@ impl UiRuntime {
         constraints: BoxConstraints,
         text: &flui_rendering::TextContextHandle,
         fresh: bool,
+        at: TrackTime,
     ) -> Result<FramePaintOutcome, flui_foundation::TreeError<flui_rendering::RenderError>> {
         presentation.enter_segment_phase(SegmentPhase::Build);
         let mut phases = PhaseStopwatch::start(presentation);
@@ -763,11 +772,13 @@ impl UiRuntime {
             // version: the surface withheld it, a texture update it owes a publication for
             // waits for the raster host, which takes it with the publication and damages the
             // texture's users alone (ADR-0304 §7, §8), or the window lost what it showed, and
-            // the submit draws the whole window (`PresentationState::carry_lost_content`).
+            // the submit draws the whole window (`PresentationState::carry_lost_content`), or its
+            // tracks are on their way, only frames move them and time has passed.
             if held_retry != crate::presentation_scene::HeldRetry::Republish
                 && !textures_republish
                 && !presentation.owes_lost_content()
                 && !presentation.owes_debug_overlays()
+                && !presentation.tracks_moved(at)
             {
                 return Ok(FramePaintOutcome::Idle);
             }
@@ -884,23 +895,27 @@ impl UiRuntime {
     }
 
     /// Replays the input `presentation` held for a commit: its pointer input, then the OS drag
-    /// hovers it held. A failure in the pointer replay does not strand the hovers; the first
-    /// failure resumes after both.
+    /// hovers it held. A commit that is not the one the input waits for (an older frame settled, a
+    /// text barrier, a segment in flight) leaves it held for the one that is
+    /// ([`PresentationState::held_input_is_due`]). A failure in the pointer replay does not strand
+    /// the hovers, and a handler that takes the layout away leaves them held; the first failure
+    /// resumes after both.
     pub(super) fn replay_committed_held_input(&self, presentation: &PresentationState) {
         let mut held = FirstPanic::new();
-        held.contain(|| self.replay_committed_held_pointer_input(presentation));
-        held.contain(|| self.release_committed_held_drags(presentation));
+        if presentation.held_input_is_due() {
+            held.contain(|| self.replay_committed_held_pointer_input(presentation));
+        }
+        if presentation.held_input_is_due() {
+            held.contain(|| self.release_committed_held_drags(presentation));
+        }
+        if !self.holds_input(presentation) {
+            presentation.release_input_commit();
+        }
         held.resume();
     }
 
-    /// Replays the pointer input `presentation` held for a commit, by the rule that held it:
-    /// only while the presentation is `Committed`. A commit that leaves it uncommitted (an older
-    /// frame settled while a later one waits, a text barrier, a segment in flight) leaves the
-    /// input held for the commit that clears it.
+    /// Replays the pointer input `presentation` held for a commit it has had.
     fn replay_committed_held_pointer_input(&self, presentation: &PresentationState) {
-        if presentation.frame_commit_state() != FrameCommitState::Committed {
-            return;
-        }
         let Some(mut replay) = HeldPointerReplay::begin(presentation.held_pointer_input()) else {
             return;
         };
@@ -1125,7 +1140,7 @@ impl UiRuntime {
                 // The raster side samples the frame's tracks from the frame's time on, and
                 // the events that follow are hit-tested at the same ticks (ADR-0439 §3).
                 publication.cadence =
-                    self.state_track_cadence(producer, &publication.scene, frame_time);
+                    self.state_track_cadence(producer, &publication.scene, frame_time, epoch);
                 submitted = Some((epoch, sink.submit(epoch, publication)));
             });
             let (epoch, render_verdict) = match (submitted, span_outcome) {
@@ -1174,7 +1189,8 @@ impl UiRuntime {
                 | SubmitVerdict::SurfaceStale
                 | SubmitVerdict::DeviceLost
                 | SubmitVerdict::Failed
-                | SubmitVerdict::Refused => None,
+                | SubmitVerdict::Refused
+                | SubmitVerdict::Skipped => None,
             };
             if let Some(replaces) = queued {
                 // The sink took the frame and settles it later, by its stamp: the record waits

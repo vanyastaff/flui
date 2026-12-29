@@ -97,7 +97,7 @@ impl PipelineOwner {
     /// Sets the root render object ID, and answers whether the root slot holds what was asked:
     /// `true` for `None` and for an id this owner's tree holds, `false` for an id of another
     /// owner, of a removed node or of no node, which leaves the root slot, the layout premise and
-    /// the hit records as they were (ADR-0548 §2). A node never laid out is queued, as
+    /// the hit records as they were (ADR-0565 §2). A node never laid out is queued, as
     /// [`insert`](Self::insert) queues one: it has no parent whose layout reaches it.
     pub fn set_root_id(&mut self, id: Option<RenderId>) -> bool {
         let held = match id {
@@ -208,7 +208,7 @@ impl PipelineOwner {
 
     /// The id of this owner's render object that `name` names: its slot holds a node at
     /// `name`'s count. A name carries no seal, so the owner the name was sent from resolves it;
-    /// a name whose count has passed is gone (ADR-0548 §4).
+    /// a name whose count has passed is gone (ADR-0565 §4).
     #[must_use]
     pub fn render_id_named(&self, name: SlotName) -> Option<RenderId> {
         self.render_tree.named(name)

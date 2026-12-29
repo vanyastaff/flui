@@ -3,7 +3,7 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use flui_foundation::geometry::Bounds;
+use flui_foundation::geometry::{Axis, Bounds};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{Listenable, TextDirection};
 use flui_interaction::pointer::HitTestBehavior;
@@ -19,6 +19,7 @@ use super::{
     CaretHandle, CursorAreaLoop, EditableText, EditableTextState, FieldCommands, HandleParts,
     ImeFocusTransition, LongPressSelection, claim_primary,
 };
+use crate::interaction::focus_reveal::SharedRevealTarget;
 use crate::text::primary_selection::PrimarySelectionOwner;
 use crate::text::selection_area::handles::Look;
 use crate::text::selection_style::DefaultSelectionStyle;
@@ -310,6 +311,7 @@ impl ViewState<EditableText> for EditableTextState {
 
     fn did_update_view(&mut self, _old_view: &EditableText, new_view: &EditableText) {
         self.accepts_semantics_actions.set(new_view.enabled);
+        self.claims.follow(&new_view.anchors);
         // A disabled field shows no handles and finishes no long press, and a
         // replaced controller's selection is not the one shown handles were
         // for.
@@ -592,6 +594,13 @@ impl ViewState<EditableText> for EditableTextState {
         let press_probe = Rc::clone(&self.press_probe);
         let lines = view.shown_lines();
         let scroll = self.scroll.position();
+        let axis = if lines.is_one() {
+            Axis::Horizontal
+        } else {
+            Axis::Vertical
+        };
+        (self.chip_reveal).of_control(&self.focus_node, &self.scroll, axis, ctx);
+        let chip_reveal = Rc::clone(&self.chip_reveal) as SharedRevealTarget;
         let reveals_caret = Rc::clone(&self.reveals_caret);
         // The handles look as the area's do: given, a default's, else dots
         // in the opaque active selection colour.
@@ -640,6 +649,7 @@ impl ViewState<EditableText> for EditableTextState {
         };
         (self.touch_handles).menu_configured(ctx, &menu, chain, &origin);
         let touch_handles = Rc::clone(&self.touch_handles);
+        let anchored: Vec<_> = self.claims.leaders(&view.anchors).collect();
 
         // While the platform draws the selection UI, its gestures place the
         // caret and make the selection inside the field: the field's own
@@ -647,19 +657,24 @@ impl ViewState<EditableText> for EditableTextState {
         // The listener stays opaque, so a touch on the field still reaches
         // nothing behind it.
         let gestures = enabled && !appearance.platform_selection;
+        let placeholders = self.placeholder_press();
         // OUTSIDE the inner `AnchoredBox`, not inside it: the IME cursor-area
         // loop reaches the editable by taking `inner_anchor`'s FIRST child,
         // so anything inserted between the two would break that walk.
         let field = crate::interaction::Listener::new()
             .behavior(HitTestBehavior::Opaque)
-            .recognizer_when(&self.long_press.attachment, move |_down| gestures)
+            .recognizer_when(&self.long_press.attachment, move |down| {
+                gestures && placeholders.is_the_fields(down)
+            })
             .child(crate::__private::AnchoredBox::new(
                 self.anchor.clone(),
                 AnimatedBuilder::new(
                     Rc::clone(&self.rebuild_notifier) as Rc<dyn flui_foundation::Listenable>,
                     move || {
+                        // A content builds its child in here and may edit the controller.
+                        let controller = controller.borrow().clone();
                         build_field_view(
-                            &controller.borrow(),
+                            &controller,
                             &focus_node,
                             enabled,
                             &appearance,
@@ -668,7 +683,9 @@ impl ViewState<EditableText> for EditableTextState {
                                 press_probe: Rc::clone(&press_probe),
                                 lines,
                                 scroll: scroll.clone(),
+                                chip_reveal: Rc::clone(&chip_reveal),
                                 reveals_caret: reveals_caret.get(),
+                                anchored: anchored.clone(),
                             },
                             &semantics_actions,
                             &touch_handles,
@@ -706,6 +723,7 @@ impl ViewState<EditableText> for EditableTextState {
         // reaches the presentation): every later step still runs, and the
         // first failure is resumed once dispose is complete.
         let mut calls = OwnerCalls::new();
+        calls.run(|| self.claims.withdraw());
         // No edit from here on reaches the owner: the field is going away
         // (ADR-0142 item 4).
         self.reports_edits.set(false);

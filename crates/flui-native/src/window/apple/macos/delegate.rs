@@ -423,6 +423,7 @@ impl MacOSWindow {
         // The application came forward: an `Activate` owes no attention.
         self.attention.borrow_mut().settle();
         self.text_key_window_changed();
+        self.take_menu_bar();
         self.publish_state();
         // Key-window status is what VoiceOver treats as view focus; the
         // delegate delivers this on the main thread.
@@ -518,6 +519,7 @@ impl MacOSWindow {
         // A closed window owes no attention.
         attention::put_away(&self.attention, self.main, self.id);
         self.dock.ask(self.main, None);
+        self.leave_menu_bar();
         self.screen_on.let_go();
         failure.contain(|| {
             self.delivery.dispatch_close();

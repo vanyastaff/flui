@@ -144,11 +144,12 @@ impl UiRuntime {
             window_snapshot,
             track_ticks,
             render_owners,
+            tracks_in_frames,
         } = services;
 
         // The primary presentation's render owner leases its seal before anything else of the
         // runtime exists, the scheduler's wake hook included, so a refusal leaves nothing behind
-        // (ADR-0548 §3).
+        // (ADR-0565 §3).
         let pipeline_owner = render_owners
             .build(text.clone())
             .map_err(UiRuntimeError::RenderOwners)?;
@@ -260,10 +261,12 @@ impl UiRuntime {
             input_taps: crate::InputTaps::new(Arc::clone(&wake)),
             decision_recorder: super::recording::DecisionRecorder::default(),
             agent_side: Cell::new(None),
+            agent_dialogs: std::cell::OnceCell::new(),
             composes_host_half,
             floor_owed,
             window_snapshot,
             track_ticks,
+            tracks_in_frames,
             native_lines: RefCell::new(None),
             wake,
             owner_turn,

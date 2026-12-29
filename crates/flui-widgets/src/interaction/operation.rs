@@ -2,6 +2,7 @@
 //! above the control, as it is or with some fields set by the call (ADR-0526).
 
 use std::any::Any;
+use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 
@@ -34,6 +35,47 @@ pub(super) enum Availability {
     Off,
     /// No action is bound to the intent's type.
     Unbound,
+}
+
+/// Whether an action is being asked for its [`Availability`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Asked {
+    #[default]
+    No,
+    Now,
+    /// It is, and the action told of a change meanwhile.
+    AndTold,
+}
+
+/// Asks one action, for one that watches it. The action is the application's code, and may tell of a change from
+/// within its own answer: the watcher that asks at each such word would ask without end.
+#[derive(Debug, Default)]
+pub(crate) struct Asker(Cell<Asked>);
+
+impl Asker {
+    /// What `answer` gives now, or none where it is being asked already. An action that tells of a change from
+    /// within its answer may give the answer from before it: it is asked once more then, and no third time.
+    pub(crate) fn ask<T>(&self, answer: impl Fn() -> T) -> Option<T> {
+        /// Asked for as long as it lives, also where the action panics.
+        struct Asking<'a>(&'a Cell<Asked>);
+        impl Drop for Asking<'_> {
+            fn drop(&mut self) {
+                self.0.set(Asked::No);
+            }
+        }
+
+        if self.0.get() != Asked::No {
+            self.0.set(Asked::AndTold);
+            return None;
+        }
+        let _asking = Asking(&self.0);
+        self.0.set(Asked::Now);
+        let first = answer();
+        Some(match self.0.get() {
+            Asked::AndTold => answer(),
+            Asked::Now | Asked::No => first,
+        })
+    }
 }
 
 impl Operation {

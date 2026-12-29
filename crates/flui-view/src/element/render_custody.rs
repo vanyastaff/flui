@@ -343,10 +343,8 @@ fn push_any(
     }
 }
 
-/// Hands the live render object to the update of the element's [`RenderView`], as [`push`] does.
-///
-/// What a [`ConfiguredView`](crate::ConfiguredView) replaced is dropped last, with the object
-/// back in its slot, its impact applied and no borrow held.
+/// Hands the live render object to the update of the element's [`RenderView`], as [`push_lent`]
+/// does.
 pub(crate) fn push_view<V, A>(
     render_id: RenderId,
     core: &ElementCore<V, A>,
@@ -355,44 +353,85 @@ pub(crate) fn push_view<V, A>(
     V: RenderView,
     A: ElementArity,
 {
-    let mut updated = false;
+    push_lent(render_id, core, owner, |apply| {
+        core.view().lend_update(apply);
+    });
+}
+
+/// Hands the live render object to the update that `lend` lends, as [`push`] does.
+///
+/// What the update of a configuration replaced is held by `lend` and dropped last, with the object
+/// back in its slot, its impact applied and no borrow held.
+pub(crate) fn push_lent<V, A, R>(
+    render_id: RenderId,
+    core: &ElementCore<V, A>,
+    owner: &mut crate::ElementOwner<'_>,
+    lend: impl FnOnce(&mut dyn FnMut(&mut RenderUpdate<'_, R>)),
+) where
+    V: Clone + 'static,
+    A: ElementArity,
+    R: 'static,
+{
+    let mut reached = Reached::Nothing;
     let mut caught = FirstPanic::new();
     caught.contain(|| {
-        core.view().lend_update(&mut |update| {
+        lend(&mut |update| {
+            reached = Reached::Update;
             push(render_id, core, owner, |ctx, render_object| {
                 update(ctx, render_object)
             });
-            updated = true;
+            reached = Reached::End;
         });
     });
     if caught.is_held() {
-        update_unwound(core.state(), owner, TypeId::of::<V>(), updated, caught);
+        update_unwound(core.state(), owner, TypeId::of::<V>(), reached, caught);
     }
 }
 
-/// The failure half of [`push_view`], compiled once. A failed update goes on, staged by [`push`].
-/// After a complete one a replaced value panicked in its `Drop`: that is recorded, and the
-/// element stays, configured by its new view.
+/// How far an update went before it unwound.
+#[derive(Clone, Copy)]
+enum Reached {
+    /// It failed before the render object was handed to it.
+    Nothing,
+    /// It failed on the render object.
+    Update,
+    /// It was applied, and what it replaced panicked in its `Drop`.
+    End,
+}
+
+/// The failure half of [`push_lent`], compiled once. A failed update goes on, staged for the
+/// `ErrorView` of the element here or by [`push`]. After a complete one the failure is recorded, and
+/// the element stays, configured by its new view.
 #[inline(never)]
 #[cold]
 fn update_unwound(
     core: &CoreState,
     owner: &mut crate::ElementOwner<'_>,
     view_type: TypeId,
-    updated: bool,
+    reached: Reached,
     caught: FirstPanic,
 ) {
-    if updated {
-        owner.record_hook_panic(
+    match reached {
+        Reached::Nothing => {
+            stage_hook_panic(
+                core,
+                owner,
+                view_type,
+                LifecycleHook::Update,
+                "updating the render object of RenderElement",
+                &caught,
+            );
+            caught.resume();
+        }
+        Reached::Update => caught.resume(),
+        Reached::End => owner.record_hook_panic(
             core.self_id,
             core.site,
             view_type,
             LifecycleHook::Update,
             &caught,
             "dropping what an update of RenderElement replaced",
-        );
-    } else {
-        caught.resume();
+        ),
     }
 }
 

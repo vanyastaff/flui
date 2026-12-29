@@ -19,9 +19,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_protocol::geometry::LogicalPoint;
-use flui_testing::host::{HeadlessHost, HeadlessWindow, HeadlessWindowId};
 use flui_testing::scenario::gesture::{Gesture, Pointer};
-use flui_testing::scenario::{HeldPointer, Tester};
+use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec};
 use flui_widgets::__test_access::LocalHistoryEntry;
 use flui_widgets::prelude::*;
 use flui_widgets::{
@@ -146,13 +145,12 @@ impl StatelessView for Bar {
 
 /// The app under test in its one window.
 struct App {
-    host: HeadlessHost,
-    window: HeadlessWindowId,
+    t: Tester,
 }
 
 impl App {
     fn back(&mut self) -> bool {
-        self.host.simulate_system_back(self.window)
+        self.t.platform().system_back()
     }
 }
 
@@ -215,17 +213,16 @@ fn router(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> Router<AppRoute> {
 
 fn open(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> App {
     let router = router(stack, seen);
-    let host = HeadlessHost::new(HeadlessWindow::new(200, 200));
-    host.attach(&router).expect("a fresh window");
-    let window = host.primary_window();
-    let mut host = App { host, window };
-    settle(&mut host);
-    host
+    let window = TestWindow::new(WindowSpec::new(200, 200));
+    let t = Tester::mount_in(router, window);
+    let mut app = App { t };
+    settle(&mut app);
+    app
 }
 
 fn settle(app: &mut App) {
     for _ in 0..10 {
-        let _ = app.host.pump(FRAME);
+        app.t.pump_for(FRAME);
     }
 }
 
@@ -238,17 +235,17 @@ fn the_runs_bottom_page_can_pop_when_back_would_pop_the_shell() {
     // The run alone: its bottom page and its shell have nothing below them,
     // until an entry joins the run.
     let seen = Rc::new(Seen::default());
-    let mut host = open(vec![index()], &seen);
+    let mut app = open(vec![index()], &seen);
     assert!(!button(&seen.shell) && !button(&seen.index));
     assert_eq!(page(&seen.index).pop(), Ok(false), "the last page stays");
     assert!(!page(&seen.shell).maybe_pop());
     assert_eq!(seen.router().push(privacy()), Ok(()));
-    settle(&mut host);
+    settle(&mut app);
     assert!(button(&seen.shell), "the shell goes back to Index");
     assert!(button(&seen.privacy) && !page(&seen.index).can_pop());
     assert!(!page(&seen.index).maybe_pop(), "another page is above it");
     assert_eq!(page(&seen.shell).pop(), Ok(true));
-    settle(&mut host);
+    settle(&mut app);
     assert_eq!(seen.stack(), [index()]);
     assert!(!button(&seen.shell), "nothing is left to go back to");
 }
@@ -271,16 +268,16 @@ fn each_way_back_takes_one_entry_and_the_shell_with_the_last() {
     ];
     for (name, back) in ways {
         let seen = Rc::new(Seen::default());
-        let mut host = open(vec![AppRoute::Home, index(), privacy()], &seen);
+        let mut app = open(vec![AppRoute::Home, index(), privacy()], &seen);
         let shell = page(&seen.shell);
-        assert!(back(&seen, &seen.privacy, &mut host), "{name}");
-        settle(&mut host);
+        assert!(back(&seen, &seen.privacy, &mut app), "{name}");
+        settle(&mut app);
         assert_eq!(seen.stack(), [AppRoute::Home, index()], "{name}");
         assert_eq!(page(&seen.shell), shell, "{name}: the shell stays");
         assert!(shell.is_current(), "{name}");
         assert_eq!(seen.asked.get(), 0, "{name}: the shell's scope");
-        assert!(back(&seen, &seen.index, &mut host), "{name}");
-        settle(&mut host);
+        assert!(back(&seen, &seen.index, &mut app), "{name}");
+        settle(&mut app);
         assert_eq!(seen.stack(), [AppRoute::Home], "{name}");
         assert_eq!(seen.asked.get(), 1, "{name}: the shell's scope");
     }
@@ -290,12 +287,12 @@ fn each_way_back_takes_one_entry_and_the_shell_with_the_last() {
 fn a_scope_of_the_shell_refuses_the_back_that_would_take_the_shell() {
     let seen = Rc::new(Seen::default());
     seen.refuses.set(true);
-    let mut host = open(vec![AppRoute::Home, index(), privacy()], &seen);
+    let mut app = open(vec![AppRoute::Home, index(), privacy()], &seen);
     assert!(page(&seen.privacy).maybe_pop());
-    settle(&mut host);
+    settle(&mut app);
     assert_eq!(seen.stack(), [AppRoute::Home, index()]);
     assert!(page(&seen.index).maybe_pop(), "refused, so handled");
-    settle(&mut host);
+    settle(&mut app);
     assert_eq!(seen.stack(), [AppRoute::Home, index()]);
     assert_eq!(seen.asked.get(), 1);
 }
@@ -303,15 +300,15 @@ fn a_scope_of_the_shell_refuses_the_back_that_would_take_the_shell() {
 #[test]
 fn a_result_of_the_run_is_delivered_by_a_pop_of_its_page_and_of_its_shell() {
     let seen = Rc::new(Seen::default());
-    let mut host = open(vec![AppRoute::Home], &seen);
+    let mut app = open(vec![AppRoute::Home], &seen);
     let router = seen.router();
     let first = router.push_for_result::<u8>(index()).expect("a push");
-    settle(&mut host);
+    settle(&mut app);
     let second = router.push_for_result::<i32>(privacy()).expect("a push");
-    settle(&mut host);
+    settle(&mut app);
     assert_eq!(page(&seen.shell).pop_with(1), Ok(true));
     assert_eq!(page(&seen.index).pop_with(2_u8), Ok(true));
-    settle(&mut host);
+    settle(&mut app);
     assert_eq!(second.try_take(), Some(Some(1)));
     assert_eq!(first.try_take(), Some(Some(2)));
     assert_eq!(seen.stack(), [AppRoute::Home]);
@@ -331,12 +328,12 @@ fn an_entry_no_outlet_placed_goes_back_alone() {
     for (name, back) in ways {
         let seen = Rc::new(Seen::default());
         seen.no_outlet.set(true);
-        let mut host = open(vec![AppRoute::Home, index(), privacy()], &seen);
-        assert!(back(&seen, &seen.shell, &mut host), "{name}");
-        settle(&mut host);
+        let mut app = open(vec![AppRoute::Home, index(), privacy()], &seen);
+        assert!(back(&seen, &seen.shell, &mut app), "{name}");
+        settle(&mut app);
         assert_eq!(seen.stack(), [AppRoute::Home, index()], "{name}");
-        assert!(back(&seen, &seen.shell, &mut host), "{name}");
-        settle(&mut host);
+        assert!(back(&seen, &seen.shell, &mut app), "{name}");
+        settle(&mut app);
         assert_eq!(seen.stack(), [AppRoute::Home], "{name}");
     }
 }
@@ -499,7 +496,7 @@ fn a_back_asks_the_scope_of_a_page_whose_outlet_is_hidden() {
         seen.index_refuses.set(true);
         let stack = [below, vec![index()]].concat();
         let mut app = open(stack.clone(), &seen);
-        assert!(app.host.window().system_navigation_state().handles_back);
+        assert!(app.t.platform().handles_back());
         assert!(app.back(), "refused, so handled");
         settle(&mut app);
         assert_eq!(seen.stack(), stack);
@@ -514,7 +511,7 @@ fn a_run_whose_outlet_is_hidden_goes_back_one_entry_at_a_time() {
     assert!(app.back());
     settle(&mut app);
     assert_eq!(seen.stack(), [AppRoute::Home, index()]);
-    assert!(app.host.window().system_navigation_state().handles_back);
+    assert!(app.t.platform().handles_back());
     assert!(app.back());
     settle(&mut app);
     assert_eq!(seen.stack(), [AppRoute::Home]);
@@ -527,12 +524,12 @@ fn the_window_handles_a_back_while_a_run_that_is_the_whole_stack_has_two_entries
         seen.no_outlet.set(!hidden);
         seen.hidden_outlet.set(hidden);
         let mut app = open(vec![index(), privacy()], &seen);
-        let handles = |app: &App| app.host.window().system_navigation_state().handles_back;
-        assert!(handles(&app), "hidden: {hidden}");
+        let handles = |app: &mut App| app.t.platform().handles_back();
+        assert!(handles(&mut app), "hidden: {hidden}");
         assert!(app.back(), "hidden: {hidden}");
         settle(&mut app);
         assert_eq!(seen.stack(), [index()], "hidden: {hidden}");
-        assert!(!handles(&app), "hidden: {hidden}");
+        assert!(!handles(&mut app), "hidden: {hidden}");
         assert!(!app.back(), "hidden: {hidden}: the last entry stays");
     }
 }

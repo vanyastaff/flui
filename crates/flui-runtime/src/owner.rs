@@ -252,7 +252,7 @@ pub enum PublicationError {
     /// This host has shut down and cannot publish more membership.
     #[error("the owner host is closed")]
     Closed,
-    /// The render id domain's table leased the presentation's owner no seal (ADR-0548 §3).
+    /// The render id domain's table leased the presentation's owner no seal (ADR-0565 §3).
     #[error("the presentation's render owner was refused: {0}")]
     RenderOwners(flui_foundation::generation::SealRefused),
 }

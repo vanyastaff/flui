@@ -293,19 +293,19 @@ fn a_fill_is_cut_by_a_slot_as_by_a_mask() {
         return;
     };
     let clip = RRect::from_rect_circular(Rect::from_xywh(5.0, 7.0, 36.0, 30.0), 11.0);
-    let covers_it = RRect::from_rect_circular(Rect::from_xywh(1.0, 1.0, 46.0, 46.0), 1.0);
     for shader in [flat_image(SOURCE), flat_program(SOURCE)] {
         for mode in [BlendMode::SrcOver, BlendMode::Src, BlendMode::Multiply] {
-            let mut clipped = |clips: &[RRect]| {
+            let mut clipped = |masked: bool| {
                 frames.draw(|painter| {
                     painter.draw_rect(
                         Rect::from_xywh(0.0, 0.0, 48.0, 48.0),
                         &Paint::fill(DESTINATION),
                     );
                     painter.save();
-                    for clip in clips {
-                        painter.clip_rrect(*clip, Clip::AntiAlias);
+                    if masked {
+                        painter.clip_path(&crate::tests::support::path_around());
                     }
+                    painter.clip_rrect(clip, Clip::AntiAlias);
                     painter.draw_rrect(
                         RRect::from_rect_circular(Rect::from_xywh(3.0, 3.0, 40.0, 25.0), 5.0),
                         &white_paint(&shader).with_blend_mode(mode),
@@ -313,12 +313,12 @@ fn a_fill_is_cut_by_a_slot_as_by_a_mask() {
                     painter.restore();
                 })
             };
-            let (slot, by_slot) = clipped(&[clip]);
-            let (mask, by_mask) = clipped(&[covers_it, clip]);
+            let (slot, by_slot) = clipped(false);
+            let (mask, by_mask) = clipped(true);
             assert_eq!(slot.clip_masks, 0, "{mode:?}: one clip is read in place");
             assert_eq!(
                 mask.clip_masks, 1,
-                "{mode:?}: precondition, two take a mask"
+                "{mode:?}: precondition, a path takes a mask"
             );
             let off = by_slot
                 .iter()
@@ -346,13 +346,17 @@ fn a_shaders_stroke_covers_once_between_two_fills() {
     crossed.line_to(Point::new(44.0, 4.0));
     crossed.line_to(Point::new(24.0, 4.0));
     crossed.line_to(Point::new(24.0, 44.0));
-    for stroked in [flat_image(SOURCE), flat_program(SOURCE)] {
+    let shaders = [flat_image(SOURCE), flat_program(SOURCE)];
+    // In triangles, which overlap, and in tiles, which do not.
+    for (stroked, in_triangles) in shaders.iter().flat_map(|it| [(it, true), (it, false)]) {
         let (_, pixels) = frames.draw(|painter| {
             painter.draw_rect(
                 Rect::from_xywh(0.0, 0.0, 48.0, 48.0),
                 &white_paint(&flat_image(Color::BLACK)),
             );
-            let paint = Paint::stroke(Color::WHITE, 8.0).with_shader(stroked);
+            let paint = Paint::stroke(Color::WHITE, 8.0)
+                .with_shader(stroked.clone())
+                .with_shared_edges(in_triangles);
             painter.draw_path(&crossed, &paint);
             painter.draw_rect(
                 Rect::from_xywh(0.0, 32.0, 48.0, 16.0),

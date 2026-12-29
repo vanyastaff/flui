@@ -150,6 +150,8 @@ vocabulary! {
         Subscription => "subscription",
         /// What the development tools draw over the window: the build status.
         Overlay => "overlay",
+        /// The window's dialogs, answered by the lease in the system's place.
+        Dialog => "dialog",
     }
 }
 
@@ -181,6 +183,7 @@ pub const GROUPS: &[(&str, GroupKind)] = &[
     ("app", GroupKind::Subject),
     ("audit", GroupKind::Examination),
     ("clock", GroupKind::Instrument),
+    ("dialog", GroupKind::Instrument),
     ("element", GroupKind::Subject),
     ("events", GroupKind::Instrument),
     ("input", GroupKind::Instrument),
@@ -298,6 +301,9 @@ addressed_by_window_field!(
     crate::input::JournalParams,
     crate::inspect::InspectParams,
     crate::clock::ClockParams,
+    crate::dialog::AnswererParams,
+    crate::dialog::DialogAnswerParams,
+    crate::dialog::DialogAnswerPathParams,
     crate::perf::PerfStartParams,
     crate::events::AnnouncementsParams,
     crate::session::WindowParams,
@@ -645,16 +651,23 @@ macro_rules! __method_table {
             /// built again and the marks.
             AppTrail = "app.trail", Agent, ReadOnly, leaves nothing, Control,
                 $crate::trail::TrailParams => $crate::trail::Trail;
-            /// Accessibility rules over a window's published tree.
-            AuditAccessibility = "audit.accessibility", Agent(window), ReadOnly, leaves nothing, Audit,
-                $crate::audit::AuditParams => $crate::audit::AuditReport;
-            /// The screen audit: every rule this build applies, saying what was checked and
-            /// what was not.
-            AuditScreen = "audit.screen", Driver, ReadOnly, leaves nothing, Core,
+            /// What is wrong with the screen a window shows: content with no room, cut text, controls
+            /// nobody can reach, name or read. Says what was checked and what was not.
+            AuditScreen = "audit.screen", Agent(window), ReadOnly, leaves nothing, Core,
                 $crate::audit::AuditParams => $crate::audit::AuditReport;
             /// Change, step or read a window's animation clock (ADR-0176).
             ClockSet = "clock.set", Agent(window), Acts, touches clock, Control,
                 $crate::clock::ClockParams => $crate::clock::ClockState;
+            /// Answer a window's open dialog: a button, files by their contents, a name to save under, or
+            /// `cancelled`.
+            DialogAnswer = "dialog.answer", Agent(window), Acts, leaves nothing, Control,
+                $crate::dialog::DialogAnswerParams => $crate::dialog::DialogAnswered;
+            /// Answer a window's open file dialog with paths on the application's machine.
+            DialogAnswerPath = "dialog.answer_path", Agent(window), Acts, leaves nothing needs files, Control,
+                $crate::dialog::DialogAnswerPathParams => $crate::dialog::DialogAnswered;
+            /// Choose who is asked a window's dialogs from now on: the system, or this client.
+            DialogSetAnswerer = "dialog.set_answerer", Agent(window), Acts, touches dialog, Control,
+                $crate::dialog::AnswererParams => $crate::session::Empty;
             /// Attached, visible, stable, enabled and receives, from one frame.
             ElementActionability = "element.actionability", Agent(window), ReadOnly, leaves nothing, Input,
                 $crate::act::ActionabilityParams => $crate::act::Actionability;
@@ -778,6 +791,9 @@ macro_rules! __method_table {
             /// The announcements spoken since a sequence number.
             WindowAnnouncements = "window.announcements", Agent(window), ReadOnly, leaves nothing, Record,
                 $crate::events::AnnouncementsParams => $crate::events::AnnouncementJournal;
+            /// The dialog a window has open: what it asks, and whether the system shows it.
+            WindowDialog = "window.dialog", Agent(window), ReadOnly, leaves nothing, Control,
+                $crate::session::WindowParams => $crate::dialog::DialogReading;
             /// What the runtime installs above a window's root: the preferences the host observed,
             /// what the application made of them, and the platform whose conventions its widgets follow.
             WindowEnvironment = "window.environment", Agent(window), ReadOnly, leaves nothing, Control,
@@ -849,6 +865,9 @@ macro_rules! hold {
     (overlay) => {
         Hold::Overlay
     };
+    (dialog) => {
+        Hold::Dialog
+    };
 }
 
 /// A row's `needs` word: the [`Authority`] of that name, `None` for a row that needs none.
@@ -864,6 +883,9 @@ macro_rules! needs {
     };
     (attach) => {
         Some(Authority::Attach)
+    };
+    (files) => {
+        Some(Authority::Files)
     };
 }
 
@@ -922,12 +944,12 @@ macro_rules! declare_methods {
                 change!($verb $kind);
             }
 
-            // An observer holds no input and no clock rate (ADR-0421 §1): a row that plays,
-            // touches or makes either changes the app, which only a driver may.
+            // An observer holds no input, no clock rate and no dialogs (ADR-0421 §1): a row that plays,
+            // touches or makes one changes the app, which only a driver may.
             const _: () = assert!(
-                !matches!(<$ty as Method>::LEAVES.hold(), Some(Hold::Input | Hold::Clock))
+                !matches!(<$ty as Method>::LEAVES.hold(), Some(Hold::Input | Hold::Clock | Hold::Dialog))
                     || <$ty as Method>::EFFECT.changes_app(),
-                concat!($name, " holds input or the clock and must change the app"),
+                concat!($name, " holds input, the clock or the dialogs and must change the app"),
             );
             // A lane reaches the operating system's input queue, which the person grants as `os`
             // (ADR-0421 §9).

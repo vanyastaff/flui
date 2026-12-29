@@ -154,7 +154,7 @@ impl RenderingBinding {
     /// # Errors
     ///
     /// [`SealRefused`] when the render id domain's table leases the owner no seal
-    /// (ADR-0548 §3).
+    /// (ADR-0565 §3).
     pub fn new(text: TextContextHandle) -> Result<Self, SealRefused> {
         PipelineOwner::try_new(text).map(|owner| Self::new_with_pipeline(PipelineCell::new(owner)))
     }
@@ -320,6 +320,17 @@ impl RenderingBinding {
     ) -> ViewHitTest {
         let query = query.into();
         self.contained_walk(|owner| owner.hit_test(position, query, result))
+    }
+
+    /// Hit tests what the window shows at `position` of its content, the pages of its popups over
+    /// its tree and past its edge ([`PipelineOwner::hit_test_with_popups`]): where a drag is told of.
+    pub(crate) fn hit_test_with_popups(
+        &self,
+        result: &mut HitTestResult,
+        position: Offset,
+        query: flui_rendering::pipeline::HitQuery,
+    ) -> ViewHitTest {
+        self.contained_walk(|owner| owner.hit_test_with_popups(position, query, result))
     }
 
     /// [`hit_test`](Self::hit_test) of the subtree under `root`, at

@@ -1,4 +1,4 @@
-//! No function answers an integer that holds a seal (ADR-0548 §1): a render id has no packed
+//! No function answers an integer that holds a seal (ADR-0565 §1): a render id has no packed
 //! value, no generation and no raw constructor, and a seal or a sealed count gives no number.
 
 use flui_foundation::RenderId;

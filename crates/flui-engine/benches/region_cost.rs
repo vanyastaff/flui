@@ -149,10 +149,10 @@ impl Grid {
             content: Arc::new(content.finish()),
         });
         owner
-            .apply(SurfaceKey {
-                size: (self.side, self.side),
-                generation: flui_foundation::SurfaceGeneration::ZERO,
-            })
+            .apply(SurfaceKey::new(
+                (self.side, self.side),
+                flui_foundation::SurfaceGeneration::ZERO,
+            ))
             .expect("the scene applies");
         Scene::from_version(owner.current().clone())
     }

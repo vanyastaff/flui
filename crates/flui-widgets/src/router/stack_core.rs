@@ -14,7 +14,10 @@ use super::blocker::{BlockerCallback, BlockerId, BlockerPredicate};
 use super::guard::NavigationCause;
 use super::handle::RouterError;
 use super::level::{LevelHost, RouteValue, RunRouter};
+use super::level_routes::LevelRoutes;
+use super::placement::OWN_TYPE;
 use super::recheck::Recheck;
+use super::restore::Restore;
 use super::routable::Routable;
 use super::router::{RouterRetiredValues, RouterShared, clone_routes, paths};
 use super::run::NestLevel;
@@ -34,6 +37,9 @@ pub(super) trait StackCore<R: Routable> {
 
     /// The routes, bottom to top.
     fn stack(&self) -> Vec<R>;
+
+    /// The routes, with the stacks of the branches their runs do not show.
+    fn save(&self) -> Restore<R>;
 
     /// The top route; `None` for a stack that holds none.
     fn current(&self) -> Option<R>;
@@ -107,6 +113,15 @@ impl<R: Routable> StackCore<R> for RouterShared<R> {
 
     fn stack(&self) -> Vec<R> {
         clone_routes(self.routes().0.iter().map(|route| &**route))
+    }
+
+    fn save(&self) -> Restore<R> {
+        let (level, above) = self.level_routes(None);
+        let route = |route: &RouteValue| {
+            let route = route.downcast_ref::<R>();
+            route.expect(OWN_TYPE).clone()
+        };
+        Restore::saved(level.read(above, &route))
     }
 
     fn current(&self) -> Option<R> {
@@ -244,6 +259,18 @@ impl<P: Nest<M>, M: 'static> StackCore<P::Child> for NestLevel<P, M> {
 
     fn stack(&self) -> Vec<P::Child> {
         clone_routes(self.routes().0.iter().map(|route| self.child(route)))
+    }
+
+    fn save(&self) -> Restore<P::Child> {
+        let router = self.host.router().upgrade();
+        let level = router.map(|router| router.level_in(self.run));
+        let (level, above) = level
+            .filter(|(level, _)| !level.is_empty())
+            .unwrap_or_else(|| {
+                let mut routes = self.routes();
+                (LevelRoutes::left(std::mem::take(&mut routes.0)), 0)
+            });
+        Restore::saved(level.read(above, &|route| self.child(route).clone()))
     }
 
     fn current(&self) -> Option<P::Child> {

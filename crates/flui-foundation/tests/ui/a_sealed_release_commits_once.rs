@@ -1,4 +1,4 @@
-//! A sealed step commits once: `commit` takes it by value (ADR-0548 §2).
+//! A sealed step commits once: `commit` takes it by value (ADR-0565 §2).
 
 use flui_foundation::generation::SealedGenSlots;
 use flui_foundation::markers::Render;

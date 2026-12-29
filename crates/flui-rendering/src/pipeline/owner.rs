@@ -174,7 +174,7 @@ pub struct PipelineOwner {
     /// between batches.
     child_edit_marks: tree_edit::ChildEditMarks,
 
-    /// The root render object of this pipeline, resolved when it was set (ADR-0548 §2).
+    /// The root render object of this pipeline, resolved when it was set (ADR-0565 §2).
     root_id: Option<crate::storage::Held>,
 
     /// The visual-update callback

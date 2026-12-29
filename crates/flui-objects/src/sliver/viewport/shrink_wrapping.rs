@@ -25,8 +25,8 @@ use flui_rendering::{
 };
 
 use super::core::{
-    LayoutChildSequenceParams, MAX_LAYOUT_CYCLES_PER_CHILD, PassRecord, StagedPosition,
-    ViewportCore, default_cross_axis_direction,
+    LayoutChildSequenceParams, MAX_LAYOUT_CYCLES_PER_CHILD, PassRecord, ScrollRange,
+    StagedPosition, ViewportCore, default_cross_axis_direction,
 };
 
 /// A Box-protocol viewport that shrink-wraps its sliver children in the main axis.
@@ -333,20 +333,18 @@ impl<O: ViewportOffset + 'static> RenderShrinkWrappingViewport<O> {
         // The corrections this pass handed the proposal, each applied whatever the pass reads
         // later and kept on every exit below (see `RenderViewport`'s pass).
         let mut corrected = 0.0;
+        let ratio = ctx.device_pixel_ratio();
         for _ in 0..max_layout_cycles {
-            self.core.layout.scroll_offset = layout_offset.pixels();
-            let correction = match self.attempt_layout(
-                ctx,
-                main_axis_extent,
-                cross_axis_extent,
-                layout_offset.pixels(),
-            ) {
-                Ok(correction) => correction,
-                Err(error) => {
-                    self.core.keep_corrections(corrected);
-                    return Err(error);
-                }
-            };
+            let laid_out_at = self.core.range.layout_pixels(layout_offset.pixels(), ratio);
+            self.core.layout.scroll_offset = laid_out_at;
+            let correction =
+                match self.attempt_layout(ctx, main_axis_extent, cross_axis_extent, laid_out_at) {
+                    Ok(correction) => correction,
+                    Err(error) => {
+                        self.core.keep_corrections(corrected);
+                        return Err(error);
+                    }
+                };
             effective_extent =
                 self.constrain_main_axis_extent(&constraints, self.core.layout.shrink_wrap_extent);
             if correction != 0.0 {
@@ -369,13 +367,19 @@ impl<O: ViewportOffset + 'static> RenderShrinkWrappingViewport<O> {
 
             let did_accept_viewport_dimension =
                 layout_offset.apply_viewport_dimension(effective_extent);
-            let did_accept_content_dimension = layout_offset.apply_content_dimensions(
+            let range = ScrollRange::new(
                 0.0,
                 (self.core.layout.max_scroll_extent - effective_extent).max(0.0),
             );
+            self.core.range = range;
+            let did_accept_content_dimension =
+                layout_offset.apply_content_dimensions(range.min(), range.max());
             if did_accept_viewport_dimension && did_accept_content_dimension {
-                accepted = true;
-                break;
+                // The new range can move the end the attempt was laid out within.
+                if range.layout_pixels(layout_offset.pixels(), ratio) == laid_out_at {
+                    accepted = true;
+                    break;
+                }
             }
         }
         // A budget spent on corrections over a stand-in is a degraded pass as well.

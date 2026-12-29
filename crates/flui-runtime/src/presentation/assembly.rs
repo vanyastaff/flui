@@ -107,7 +107,7 @@ impl PresentationState {
     /// — all before the caller ever attaches/mounts a root widget.
     ///
     /// Takes the presentation's pipeline owner, which its caller built from the UI runtime's
-    /// text context and render owners (ADR-0548 §3), so no presentation pipeline measures on
+    /// text context and render owners (ADR-0565 §3), so no presentation pipeline measures on
     /// another runtime's context, and this leases nothing that could be refused. Its pipeline
     /// and animation registry take `device_pixel_ratio`, or
     /// `DevicePixelRatio::ONE` for `None`, once both exist (ADR-0415 §3).
@@ -429,6 +429,7 @@ impl PresentationState {
             segment_phases: Cell::new(FramePhaseDurations::default()),
             tree_revision: Cell::new(TreeRevision::ZERO),
             presented_revision: Cell::new(TreeRevision::ZERO),
+            input_waits_for: Cell::new(None),
             frame_failure_streak: Cell::new(0),
             recent_shown_frames: Cell::default(),
             failure_retry: Cell::new(FailureRetry::default()),
@@ -612,6 +613,7 @@ impl PresentationState {
             segment_phases: Cell::new(FramePhaseDurations::default()),
             tree_revision: Cell::new(TreeRevision::ZERO),
             presented_revision: Cell::new(TreeRevision::ZERO),
+            input_waits_for: Cell::new(None),
             frame_failure_streak: Cell::new(0),
             recent_shown_frames: Cell::default(),
             failure_retry: Cell::new(FailureRetry::default()),

@@ -110,6 +110,7 @@ const MAX_NOT_SHOWN_RETRIES: u32 = 128;
 
 mod agent;
 mod agent_audit;
+mod agent_dialog;
 mod agent_environment;
 mod agent_events;
 mod agent_gesture;
@@ -148,6 +149,7 @@ mod sampling;
 mod settlement;
 mod tracks;
 mod unsettled;
+pub use unsettled::TurnDue;
 
 pub use crate::runtime_services::RuntimeHostServices;
 pub(crate) use agent::AgentError;
@@ -193,7 +195,7 @@ pub enum UiRuntimeError {
         bits: u64,
     },
     /// The render id domain's table leased the primary presentation's owner no seal
-    /// (ADR-0548 §3).
+    /// (ADR-0565 §3).
     #[error("the UI runtime's render owner was refused: {0}")]
     RenderOwners(flui_foundation::generation::SealRefused),
 }
@@ -328,6 +330,9 @@ pub struct UiRuntime {
     /// The development agent's owner side, once [`Self::dev_agent_window`] vended a window here:
     /// until then nothing of the agent's exists to serve (ADR-0402).
     agent_side: Cell<Option<&'static dyn agent_side::AgentSide>>,
+    /// The agent's side of the questions windows ask a person (ADR-0558), once
+    /// [`Self::dev_agent_window`] vended a window here.
+    agent_dialogs: std::cell::OnceCell<std::rc::Rc<agent_dialog::AgentDialogs>>,
     /// Whether the host answers settledness after each of its turns
     /// ([`RuntimeHostServices::composes_host_half`]); fixed at construction, so no order of
     /// events answers a settled wait from the runtime's half on a host that composes one.
@@ -341,6 +346,8 @@ pub struct UiRuntime {
     window_snapshot: Option<crate::snapshot::WindowSnapshotHandler>,
     /// The ticks of a window's motion tracks ([`RuntimeHostServices::with_track_ticks`]).
     track_ticks: Option<crate::runtime_services::TrackTicksSource>,
+    /// Whether frames move the motion tracks ([`RuntimeHostServices::with_tracks_in_frames`]).
+    tracks_in_frames: bool,
     /// The fan-out of the host's native journal, once the host attached one: the recordings of
     /// the `native` layer join it.
     native_lines: RefCell<Option<agent_record::NativeLines>>,
@@ -364,7 +371,7 @@ pub struct UiRuntime {
     /// UI runtime and its presentations.
     text: flui_rendering::TextContextHandle,
     /// Where this runtime's render owners lease; every presentation factory copies it
-    /// (ADR-0548 §3).
+    /// (ADR-0565 §3).
     render_owners: crate::render_owners::RenderOwners,
     /// Test-only injectable clock, stored as the f64 bits in a u64 atomic
     /// (rather than an `Option<f64>`/`Cell<f64>`) so [`Self::raw_frame_time`] can

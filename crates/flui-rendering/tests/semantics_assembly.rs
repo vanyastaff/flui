@@ -1620,7 +1620,7 @@ pub(crate) fn describing_marked_subtrees_again_refuses_like_the_whole_tree() {
         .try_pump()
         .expect_err("describing the marked subtrees again must refuse a non-finite reading order");
 
-    // The two errors come from two owners, whose seals differ (ADR-0548): each prints its host's
+    // The two errors come from two owners, whose seals differ (ADR-0565): each prints its host's
     // id with its own owner's seal, so the texts are compared with the seal left out.
     let without_seal = |text: String| {
         let mut out = String::with_capacity(text.len());

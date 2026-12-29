@@ -20,7 +20,8 @@ use flui_platform::popup::{
 };
 use flui_platform::text::store::TextStore;
 use flui_platform::{
-    CloseDecision, PlatformInput, WindowCapability, WindowCommand, WindowExtent, WindowOptions,
+    CloseDecision, DragDropEvent, PlatformInput, WindowCapability, WindowCommand, WindowExtent,
+    WindowOptions,
 };
 use flui_testing::text_store_kit::InMemoryTextStore;
 use flui_testing::window_commands::AdmitAndApply as _;
@@ -256,6 +257,66 @@ pub(crate) fn popup_done_reaches_the_route() {
     no_errors(&session);
 }
 
+/// A submenu stands on its menu's popup: the compositor is asked for it once the menu is on the
+/// screen, to place it from the menu's page, and both answers reach the handler in the window's
+/// coordinates, the submenu's again as the menu moves. The menu taken away takes the submenu first,
+/// as the protocol has it.
+///
+/// Red-check: make it a popup of the window, ask before the menu is shown, or destroy the menu
+/// first.
+pub(crate) fn a_submenu_is_a_popup_of_its_menu() {
+    let session = open(Offer::default());
+    show(&session, 1, 1, menu(100.0, 50.0));
+    let page = PopupPage::new(
+        WindowExtent::try_new(Size::new(80.0, 30.0)).expect("an extent"),
+        Rect::from_ltrb(0.0, 10.0, 100.0, 30.0),
+        PopupPlacement::new(PlacementSide::End).fallback(PlacementSide::Start),
+    );
+    let submenu = PopupShow::new(popup(2), page).child_of(popup(1));
+    let command = PopupCommand::Show(Box::new(submenu));
+    apply(&session, WindowCommand::Popup(command));
+    asked(&session, 0, |_| true);
+    place(&session, 0, (20, 58, 100, 50));
+    session.turn_until("the menu's place", |session| events(session).len() == 1);
+    run_for(&session.platform, Duration::from_millis(50)).expect("the loop turns");
+    assert_eq!(
+        session.compositor.heard().popups.len(),
+        1,
+        "no frame of the menu is on the screen"
+    );
+    assert!(present_popup(session.window.as_ref(), popup(1)));
+
+    let of_menu = asked(&session, 1, |_| true);
+    assert_eq!(of_menu.parent, Some(0));
+    assert_eq!(of_menu.place.anchor_rect, (0, 10, 100, 20));
+    place(&session, 1, (100, 10, 80, 30));
+    session.turn_until("the submenu's place", |session| events(session).len() == 2);
+    let placed = |id, rect, side| {
+        let event = PopupEvent::Placed {
+            generation: generation(1),
+            rect,
+            side,
+        };
+        (popup(id), event)
+    };
+    let beside = Rect::from_ltwh(120.0, 68.0, 80.0, 30.0);
+    assert_eq!(events(&session)[1], placed(2, beside, PlacementSide::End));
+
+    place(&session, 0, (0, 58, 100, 50));
+    session.turn_until("both moved", |session| events(session).len() == 4);
+    let moved = Rect::from_ltwh(100.0, 68.0, 80.0, 30.0);
+    assert!(events(&session)[2..].contains(&placed(2, moved, PlacementSide::End)));
+
+    session.compositor.play(Step::DismissPopup(0));
+    session.heard_until("the end of both", |heard| {
+        heard.ended == [Ended::Popup(1), Ended::Popup(0)]
+    });
+    let gone = PopupEvent::Dismissed(PopupDismissal::System);
+    session.turn_until("both dismissed", |session| events(session).len() == 6);
+    assert_eq!(events(&session)[4..], [(popup(2), gone), (popup(1), gone)]);
+    no_errors(&session);
+}
+
 /// A window takes its popups with it as it hides and as it closes, the one on top first and each
 /// before the window's own toplevel. The owner of a popup hears that the window took it, unless the
 /// window closed.
@@ -384,6 +445,85 @@ pub(crate) fn a_press_on_the_surface_of_a_popup_is_its_input() {
     session.compositor.play(Step::PointerButton { down: true });
     no_errors(&session);
     assert_eq!(pointer(&session).len(), 5, "it is gone");
+}
+
+/// A drag over a popup is told to its window, at the point of the window's content it is over; one
+/// over a popup that goes leaves the window, and is told nothing more of it.
+///
+/// Red-check: leave out the call of `WaylandDrag::popup_placed`, or of `popup_gone`.
+pub(crate) fn a_drag_over_a_popup_is_its_windows() {
+    let session = open(Offer::default().seat(5).drags());
+    show(&session, 7, 1, menu(100.0, 50.0));
+    asked(&session, 0, |_| true);
+    place(&session, 0, (20, 58, 100, 50));
+    session.turn_until("the place", |session| events(session).len() == 1);
+    let drags = |session: &Session| -> Vec<(&'static str, Option<Point<f64>>)> {
+        (session.handler.calls().into_iter())
+            .filter_map(|call| match call {
+                HandlerCall::Input(PlatformInput::DragDrop(event)) => Some(event),
+                _ => None,
+            })
+            .filter_map(|event| match event {
+                DragDropEvent::Entered { position, .. } => Some(("entered", position)),
+                DragDropEvent::Moved { position, .. } => Some(("moved", Some(position))),
+                DragDropEvent::Exited { .. } => Some(("exited", None)),
+                DragDropEvent::Dropped { .. } => None,
+            })
+            .collect()
+    };
+    let corner = f64::from(SHADOW);
+    for step in [
+        Step::DragEnter {
+            popup: None,
+            x: 5.0,
+            y: 6.0,
+        },
+        Step::DragEnter {
+            popup: Some(0),
+            x: corner + 10.0,
+            y: corner + 5.0,
+        },
+        Step::DragMotion {
+            x: corner + 90.0,
+            y: corner + 40.0,
+        },
+    ] {
+        session.compositor.play(step);
+    }
+    session.turn_until("the drag on the popup", |session| drags(session).len() == 4);
+    let mut heard = vec![
+        ("entered", Some(Point::new(5.0, 6.0))),
+        ("exited", None),
+        ("entered", Some(Point::new(30.0, 63.0))),
+        ("moved", Some(Point::new(110.0, 98.0))),
+    ];
+    assert_eq!(drags(&session), heard);
+    apply(
+        &session,
+        WindowCommand::Popup(PopupCommand::Close(popup(7))),
+    );
+    session.heard_until("the end of the popup", |heard| {
+        heard.ended == [Ended::Popup(0)]
+    });
+    heard.push(("exited", None));
+    session.turn_until("the drag to leave", |session| drags(session).len() == 5);
+    // What the compositor said before it heard of the end, and the drag back on the window.
+    for step in [
+        Step::DragMotion { x: 50.0, y: 50.0 },
+        Step::DragEnter {
+            popup: None,
+            x: 7.0,
+            y: 8.0,
+        },
+    ] {
+        session.compositor.play(step);
+    }
+    heard.push(("entered", Some(Point::new(7.0, 8.0))));
+    session.turn_until("the drag on the window", |session| {
+        drags(session).len() == 6
+    });
+    assert_eq!(drags(&session), heard);
+    no_errors(&session);
 }
 
 /// A popup is drawn at its window's scale, and again as that changes.

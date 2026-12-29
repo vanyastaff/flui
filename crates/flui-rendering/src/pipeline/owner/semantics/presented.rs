@@ -3,13 +3,18 @@
 use flui_foundation::RenderId;
 
 use super::clips::visits_child_for_semantics;
+use super::presents_children;
 use crate::pipeline::PipelineOwner;
 
 impl PipelineOwner {
-    /// Whether what stands between `within` and `id`, both included, presents `id` to assistive
-    /// technology: no node leaves its subtree out of the semantics tree, none has a paint that
+    /// Whether what stands above `id`, up to `within` and with it, presents `id` to assistive
+    /// technology: no node there leaves its subtree out of the semantics tree, none has a paint that
     /// panicked, and each shows the child towards `id`
     /// ([`visits_child_for_semantics`](crate::traits::RenderObject::visits_child_for_semantics)).
+    ///
+    /// `id` itself is not asked the first two. They keep the walk from the children of a node, and
+    /// the node is read with what it says of itself (ADR-0478 §4), so a node is presented within
+    /// itself.
     ///
     /// The answer is that of the render objects as they are now, and is there whether or not the
     /// owner collects semantics. The walk also leaves out what the last layout did not place, what a
@@ -20,17 +25,11 @@ impl PipelineOwner {
     #[must_use]
     pub fn presents_to_semantics(&self, id: RenderId, within: RenderId) -> bool {
         let tree = self.render_tree();
+        if tree.get(id).is_none() {
+            return false;
+        }
         let mut at = id;
-        loop {
-            let Some(node) = tree.get(at) else {
-                return false;
-            };
-            if node.excludes_semantics_subtree() || self.paint_poison.contains(at) {
-                return false;
-            }
-            if at == within {
-                return true;
-            }
+        while at != within {
             let Some(parent_id) = tree.parent(at) else {
                 return false;
             };
@@ -38,10 +37,13 @@ impl PipelineOwner {
             else {
                 return false;
             };
-            if !visits_child_for_semantics(parent, slot) {
+            if !presents_children(parent_id, parent, &self.paint_poison)
+                || !visits_child_for_semantics(parent, slot)
+            {
                 return false;
             }
             at = parent_id;
         }
+        true
     }
 }

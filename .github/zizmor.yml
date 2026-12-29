@@ -3,3 +3,8 @@ rules:
   # actionlint 1.7.12 (the `checks` job), so local actions keep `./`.
   self-repository:
     disable: true
+  # The project takes a version once it is three days old, in cargo's resolver
+  # (`.cargo/config.toml`) and in dependabot alike; the audit's own figure is 7.
+  dependabot-cooldown:
+    config:
+      days: 3

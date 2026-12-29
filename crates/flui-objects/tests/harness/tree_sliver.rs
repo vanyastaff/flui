@@ -1289,10 +1289,12 @@ pub(super) fn harness_tree_sliver_a_walk_that_fails_owes_what_its_answers_moved(
             !run.owner().is_layout_poisoned(tree_id),
             "{failure}: precondition, laid out"
         );
-        assert_eq!(
-            read(&run, |sliver| sliver.row_offset(6_000)),
-            Some(tree_scroll_offset(&run)),
-            "{failure}: row 6,000 stays on top"
+        // The correction leaves a fraction, and the viewport stands on the nearest whole pixel.
+        let row = read(&run, |sliver| sliver.row_offset(6_000)).expect("a stored offset");
+        let from_the_top = row - tree_scroll_offset(&run);
+        assert!(
+            from_the_top.abs() <= 0.5,
+            "{failure}: row 6,000 stays on top, {from_the_top} from it"
         );
     }
 }

@@ -17,10 +17,12 @@
 
 use flui_foundation::geometry::Offset;
 use flui_foundation::inspect::{Fields, Inspect, Unit};
-use flui_layer::{FollowerLayer, LayerLink, LeaderClip};
+use flui_layer::{FollowerLayer, LayerLink, LeaderClip, LeaderPart};
 use flui_painting::Alignment;
 use flui_rendering::context::PaintContext;
-use flui_rendering::layout::{Hooks, Render, RenderConfig, Through};
+use flui_rendering::layout::{Hooks, Render, RenderConfig, Through, Watched};
+
+use super::link_claims::LinkClaims;
 
 /// A render object that positions its subtree relative to a
 /// [`RenderLeaderLayer`](super::leader::RenderLeaderLayer) linked via the
@@ -32,10 +34,16 @@ use flui_rendering::layout::{Hooks, Render, RenderConfig, Through};
 pub struct RenderFollowerLayer {
     #[affects(paint)]
     link: LayerLink,
+    /// Read at each paint in place of `link`, where the leader may be another one while the node
+    /// is mounted.
+    #[affects(paint)]
+    claims: Option<Watched<LinkClaims>>,
     #[affects(paint)]
     show_when_unlinked: bool,
     #[affects(paint)]
     offset: Offset,
+    #[affects(paint)]
+    leader_part: LeaderPart,
     #[affects(paint)]
     leader_anchor: Alignment,
     #[affects(paint)]
@@ -52,12 +60,30 @@ impl RenderFollowerLayer {
     pub const fn new(link: LayerLink) -> Self {
         Self {
             link,
+            claims: None,
             show_when_unlinked: true,
             offset: Offset::ZERO,
+            leader_part: LeaderPart::Whole,
             leader_anchor: Alignment::TOP_LEFT,
             follower_anchor: Alignment::TOP_LEFT,
             leader_clip: LeaderClip::Escape,
         }
+    }
+
+    /// As [`new`](Self::new), standing by the newest of `claims` at each paint. While nothing claims
+    /// the name the follower has no leader.
+    #[must_use]
+    pub fn of_claims(claims: LinkClaims) -> Self {
+        let mut follower = Self::new(claims.followed());
+        follower.claims = Some(Watched::new(claims));
+        follower
+    }
+
+    /// The link followed now.
+    fn followed(&self) -> LayerLink {
+        self.claims
+            .as_ref()
+            .map_or(self.link, |claims| claims.source().followed())
     }
 
     /// Whether the subtree stays visible while no leader publishes under the
@@ -76,7 +102,18 @@ impl RenderFollowerLayer {
         self
     }
 
-    /// The anchor point on the leader's rect. Default `TOP_LEFT`.
+    /// The part of the leader the follower aligns within. Default
+    /// [`LeaderPart::Whole`].
+    ///
+    /// See [`FollowerLayer::with_leader_part`] for how an end in right-to-left text mirrors the
+    /// anchors and the offset.
+    #[must_use]
+    pub const fn with_leader_part(mut self, leader_part: LeaderPart) -> Self {
+        self.leader_part = leader_part;
+        self
+    }
+
+    /// The anchor point on that part of the leader. Default `TOP_LEFT`.
     #[must_use]
     pub const fn with_leader_anchor(mut self, leader_anchor: Alignment) -> Self {
         self.leader_anchor = leader_anchor;
@@ -106,10 +143,12 @@ impl Inspect for RenderFollowerLayer {
     }
 
     fn inspect(&self, out: &mut Fields<'_>) {
-        out.field("link", &self.link);
+        out.field("link", &self.followed());
         out.field("show_when_unlinked", &self.show_when_unlinked)
             .default(&true);
         out.field("offset", &self.offset).unit(Unit::LogicalPx);
+        out.field("leader_part", &self.leader_part)
+            .default(&LeaderPart::Whole);
         out.field("leader_anchor", &self.leader_anchor)
             .unit(Unit::Fraction);
         out.field("follower_anchor", &self.follower_anchor)
@@ -125,9 +164,10 @@ impl Render for RenderFollowerLayer {
         .paint(|shown, ctx| {
             let node = shown.node;
             ctx.with_follower(
-                FollowerLayer::new(node.link)
+                FollowerLayer::new(node.followed())
                     .with_target_offset(node.offset)
                     .with_show_when_unlinked(node.show_when_unlinked)
+                    .with_leader_part(node.leader_part)
                     .with_leader_anchor(node.leader_anchor)
                     .with_follower_anchor(node.follower_anchor)
                     .with_leader_clip(node.leader_clip),

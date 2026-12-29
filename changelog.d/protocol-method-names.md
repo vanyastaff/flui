@@ -4,7 +4,7 @@
   groups (`GROUPS`, each a `GroupKind`) and every event as a method is named
   ([ADR-0403](/docs/adr/ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md)).
   An app that speaks 0.43 refuses older clients and every old name, with no alias.
-  - Methods: `audit.a11y` is `audit.accessibility`, `build.report` is
+  - Methods: `audit.a11y` is `audit.screen`, `build.report` is
     `overlay.show_build_status`, `capture.presented` and `capture.rendered` are
     `window.screenshot` and `window.rendered_screenshot`, `element.scroll_until` is
     `element.scroll_until_visible`, `input.perform` and `input.release` are

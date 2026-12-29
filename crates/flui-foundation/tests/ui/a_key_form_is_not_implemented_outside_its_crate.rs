@@ -1,4 +1,4 @@
-//! The two key forms are the only ones: no crate writes a third (ADR-0548 §1).
+//! The two key forms are the only ones: no crate writes a third (ADR-0565 §1).
 
 use flui_foundation::KeyForm;
 

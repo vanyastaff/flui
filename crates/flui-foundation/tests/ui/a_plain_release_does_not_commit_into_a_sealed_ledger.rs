@@ -1,4 +1,4 @@
-//! A plain ledger's step does not commit into a sealed ledger (ADR-0548 §2).
+//! A plain ledger's step does not commit into a sealed ledger (ADR-0565 §2).
 
 use flui_foundation::generation::{GenSlots, SealedGenSlots};
 use flui_foundation::markers::Render;

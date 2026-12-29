@@ -1,4 +1,4 @@
-//! The sealed key of a generational domain and its ledger (ADR-0548).
+//! The sealed key of a generational domain and its ledger (ADR-0565).
 //!
 //! A sealed key is `seal << 51 | count << 26 | slot` below [`DOMAIN_BIT`]:
 //! the [`ArenaSeal`] its arena leased, the slot's [`Count`] and a 26-bit
@@ -377,18 +377,29 @@ impl<T: SealedDomain> SealedGenSlots<T> {
     }
 
     /// Whether the slot `id` names carries `id`'s seal and count: the compare
-    /// a resolve makes. The XOR clears this ledger's seal from the id's word
-    /// and leaves a bit above the count for any other, so a foreign or
-    /// fixture id equals no stored count.
+    /// of [`Self::count_of`] against the count this ledger stores, for an
+    /// arena that keeps no header of its own.
     #[inline]
     #[must_use]
     pub fn carries(&self, id: GenId<T>) -> bool {
-        let word = id.word();
-        let slot = (word & SEALED_SLOT_MASK) as u32;
-        match self.counts.get(slot) {
-            Some(count) => u64::from(count.get()) == (word ^ self.seal_word) >> SEALED_SLOT_BITS,
-            None => false,
-        }
+        let slot = (id.word() & SEALED_SLOT_MASK) as u32;
+        self.counts
+            .get(slot)
+            .is_some_and(|count| u64::from(count.get()) == self.count_of(id))
+    }
+
+    /// The count `id` carries under this ledger's seal, read from the id
+    /// alone. For an id of this ledger it is the id's count, at least 1. The
+    /// XOR clears this ledger's seal from the id's word and leaves a bit above
+    /// the count for any other seal, seal 0 of a fixture id among them, so for
+    /// such an id the value is above [`Count::LAST`] and never 0. An arena that
+    /// keeps its occupant's count beside each slot, 0 while it has none,
+    /// resolves an id by comparing that count with this value: no empty slot
+    /// and no foreign id passes (ADR-0565 §2).
+    #[inline]
+    #[must_use]
+    pub fn count_of(&self, id: GenId<T>) -> u64 {
+        (id.word() ^ self.seal_word) >> SEALED_SLOT_BITS
     }
 
     /// The id of `slot` at the count the ledger carries for it, or `None`

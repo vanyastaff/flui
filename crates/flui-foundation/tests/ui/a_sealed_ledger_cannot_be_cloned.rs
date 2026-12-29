@@ -1,4 +1,4 @@
-//! A sealed ledger is not `Clone`: a copy would be a second arena on one seal (ADR-0548 §2).
+//! A sealed ledger is not `Clone`: a copy would be a second arena on one seal (ADR-0565 §2).
 
 use flui_foundation::generation::SealedGenSlots;
 use flui_foundation::markers::Render;

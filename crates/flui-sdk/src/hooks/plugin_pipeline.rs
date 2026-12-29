@@ -122,7 +122,7 @@ impl PluginPipeline {
     /// # Errors
     ///
     /// [`SealRefused`] when the render id domain's table of the plugin image leases its owner
-    /// no seal (ADR-0548 §3); nothing is mounted then.
+    /// no seal (ADR-0565 §3); nothing is mounted then.
     pub fn mount<V>(root: V, text: TextContextHandle) -> Result<Self, SealRefused>
     where
         V: View + StatelessView + Clone + 'static,
@@ -259,10 +259,10 @@ impl PluginPipeline {
                         content: Arc::new(root.finish()),
                     });
                 }
-                let surface = SurfaceKey {
-                    size: (whole_pixels(size.width), whole_pixels(size.height)),
-                    generation: flui_foundation::SurfaceGeneration::ZERO,
-                };
+                let surface = SurfaceKey::new(
+                    (whole_pixels(size.width), whole_pixels(size.height)),
+                    flui_foundation::SurfaceGeneration::ZERO,
+                );
                 scene
                     .apply(surface)
                     .map_err(PluginFrameError::PatchRefused)?;

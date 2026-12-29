@@ -19,7 +19,7 @@ impl PipelineOwner {
     /// Creates a new pipeline owner with the
     /// default dirty-channel capacity (`DEFAULT_DIRTY_CHANNEL_CAPACITY`,
     /// 256), measuring text through `text`, on a seal of the render id
-    /// domain's table: an id it mints resolves in no other owner (ADR-0548).
+    /// domain's table: an id it mints resolves in no other owner (ADR-0565).
     ///
     /// `text` is lent to every measurement this pipeline makes: layout,
     /// intrinsics, dry layout and dry baselines (ADR-0416 §3). A

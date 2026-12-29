@@ -22,7 +22,8 @@ use flui_painting::typography::{FontStyle, FontVariation, OpenTypeTag, TextSpan,
 use flui_painting::{FontCollection, ShapedParagraph};
 
 use crate::record::batches::COLOR_MAX_DEVICE_SIZE;
-use crate::record::instancing::{GlyphInstance, GlyphPage, GlyphPageKind};
+use crate::record::glyph_quad::GlyphQuad;
+use crate::record::instancing::{GlyphPage, GlyphPageKind, PlacedGlyphInstance};
 use crate::resources::glyph_atlas::{GlyphSlot, GlyphSlotKind};
 use crate::tests::support::shaped_paragraph;
 
@@ -50,7 +51,9 @@ fn colr_test(text: &str) -> Arc<ShapedParagraph> {
 /// atlas keys it asked for with the slots the atlas holds for them, and the
 /// glyphs it rasterized.
 struct Recorded {
-    instances: Vec<GlyphInstance>,
+    instances: Vec<PlacedGlyphInstance>,
+    /// How many of them the segment holds in the short form.
+    letters: usize,
     slots: Vec<(GlyphKey, GlyphSlot)>,
     misses: u64,
 }
@@ -67,7 +70,8 @@ fn recorded(
     set_up: impl FnOnce(&mut FramePainter),
 ) -> Recorded {
     record_frame(paragraph, position, set_up, |painter| Recorded {
-        instances: painter.current_glyph_instances().to_vec(),
+        instances: painter.current_glyphs(),
+        letters: painter.current_letters().len(),
         slots: painter
             .glyph_atlas
             .placed_keys()
@@ -91,7 +95,7 @@ const COLOR_PAGE: Option<GlyphPage> = Some(GlyphPage::new(GlyphPageKind::Color))
 
 /// The device pixels an instance covers, `[x, y, w, h]`: its quad through
 /// its transform about its origin, which on the grid is the quad itself.
-fn device_rect(instance: &GlyphInstance) -> [f32; 4] {
+fn device_rect(instance: &PlacedGlyphInstance) -> [f32; 4] {
     let [left, top, width, height] = instance.dst_rect;
     let [scale_x, shear_y, shear_x, scale_y] = instance.transform;
     assert!(
@@ -150,6 +154,8 @@ fn a_resting_colour_glyph_draws_at_its_device_size() {
         let [instance] = at_128.instances.as_slice() else {
             panic!("{row}, 128 px: one instance, {:?}", at_128.instances);
         };
+        // So a page that shows it stays in the early-Z pass (ADR-0427 §3).
+        assert_eq!(at_128.letters, 1, "{row}, 128 px: it is a letter");
         assert_eq!(
             instance.page(),
             COLOR_PAGE,
@@ -299,12 +305,9 @@ fn a_resting_colour_glyph_is_culled_by_the_box_its_image_lies_in() {
     let texels = [strike(72, (3, -2)), strike(160, (-5, 4))];
     let strikes: Vec<SbixStrike<'_>> = texels
         .iter()
-        .map(|(ppem, origin, rgba)| SbixStrike {
-            ppem: *ppem,
-            width: u32::from(*ppem),
-            height: u32::from(*ppem),
-            origin: *origin,
-            rgba,
+        .map(|(ppem, origin, rgba)| {
+            let side = u32::from(*ppem);
+            SbixStrike::new(*ppem, side, side, rgba).with_origin(*origin)
         })
         .collect();
     let colr = |size: f64| {

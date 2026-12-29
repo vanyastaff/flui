@@ -63,6 +63,7 @@ mod leader_watch;
 mod child_geometry;
 #[path = "child_parent_data.rs"]
 mod child_parent_data;
+mod child_transforms;
 #[path = "layout_poison.rs"]
 mod layout_poison;
 mod lazy_demand;
@@ -172,4 +173,7 @@ mod frame_reads;
 
 #[path = "configured_objects.rs"]
 mod configured_objects;
+mod one_body_layout;
+#[path = "tracked_values.rs"]
+mod tracked_values;
 mod unpainted_marks;

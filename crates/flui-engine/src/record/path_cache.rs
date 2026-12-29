@@ -46,7 +46,7 @@ use mesh_pages::{MeshPages, MeshPlacement};
 
 use crate::record::gpu_pages::PageUploads;
 use crate::record::path_tiles::{
-    PathTiler, TileScale, contours,
+    MAX_HALF_BOX, PathTiler, TileScale, contours,
     pages::{PlacedTiles, TilePages, TilePlacement},
     stroke::{Stroke, StrokeOutliner},
 };
@@ -98,6 +98,15 @@ pub(crate) struct TileHit {
     /// Where the drawn path's first contour starts, in the path's own space:
     /// the origin of the tile space its instance places.
     pub(crate) anchor: [f64; 2],
+}
+
+impl TileHit {
+    /// The box of the path's contour, `[left, top, right, bottom]` in tile space.
+    pub(crate) fn contour(&self) -> [f64; 4] {
+        let grown = f64::from(MAX_HALF_BOX);
+        let [left, top, right, bottom] = self.bounds.map(f64::from);
+        [left + grown, top + grown, right - grown, bottom - grown]
+    }
 }
 
 /// Whether pages of `bytes` more may be made. What needs none has room in a
@@ -157,8 +166,9 @@ enum CutFor {
     /// Triangles, flattened for this bucket of the world scale
     /// ([`quantize_scale`]).
     Mesh(i32),
-    /// Tiles, in the tile space of this scale.
-    Tiles(TileScale),
+    /// Tiles, in the tile space of this scale, whose edges are smooth or, for a paint without
+    /// anti-aliasing, whole pixels.
+    Tiles { scale: TileScale, smooth: bool },
 }
 
 /// The path of `commands`, filled by the non-zero rule.
@@ -400,7 +410,7 @@ impl CachedPath {
             && same_dash(self.dash.as_ref(), key.dash)
             && match self.params.cut_for {
                 CutFor::Mesh(_) => same_geometry(&self.path, key.path),
-                CutFor::Tiles(scale) => same_shape(&self.path, key.path, scale),
+                CutFor::Tiles { scale, .. } => same_shape(&self.path, key.path, scale),
             }
     }
 }
@@ -507,6 +517,10 @@ impl<S: BuildHasher> PathCache<S> {
         scale: TileScale,
         max_scale: f32,
     ) -> TessellationKey<'a> {
+        let cut_for = CutFor::Tiles {
+            scale,
+            smooth: paint.anti_alias,
+        };
         if paint.style == PaintStyle::Fill {
             let params = GeometryParams {
                 style: PaintStyle::Fill,
@@ -515,11 +529,11 @@ impl<S: BuildHasher> PathCache<S> {
                 stroke_join: StrokeJoin::default(),
                 stroke_miter_limit_bits: 0,
                 dash: None,
-                cut_for: CutFor::Tiles(scale),
+                cut_for,
             };
             return self.hashed(path, params, None);
         }
-        let (params, dash) = self.params(paint, max_scale, CutFor::Tiles(scale));
+        let (params, dash) = self.params(paint, max_scale, cut_for);
         self.hashed(path, params, dash)
     }
 
@@ -581,7 +595,7 @@ impl<S: BuildHasher> PathCache<S> {
                     hash_command(command, &mut hasher);
                 }
             }
-            CutFor::Tiles(scale) => {
+            CutFor::Tiles { scale, .. } => {
                 let from = ShapeFrom::of(path, scale);
                 for command in path.commands() {
                     from.steps(command).hash(&mut hasher);
@@ -695,6 +709,9 @@ impl<S: BuildHasher> PathCache<S> {
             };
             let fill = match cut {
                 Ok(tiles) => {
+                    if !paint.anti_alias {
+                        tiles.harden();
+                    }
                     let bounds = tiles.bounds;
                     self.tile_pages.place(tiles, &mut self.dropped).map_or(
                         TileFill::Refused,
@@ -777,7 +794,7 @@ impl<S: BuildHasher> PathCache<S> {
         if entry.generation != Some(generation) {
             return Some(gone);
         }
-        let (Some(TileFill::Placed { mesh, .. }), CutFor::Tiles(scale)) =
+        let (Some(TileFill::Placed { mesh, .. }), CutFor::Tiles { scale, .. }) =
             (&mut entry.tiles, entry.params.cut_for)
         else {
             return Some(gone);
@@ -912,6 +929,26 @@ impl<S: BuildHasher> PathCache<S> {
         sheet_layout: &wgpu::BindGroupLayout,
     ) -> crate::error::Result<u64> {
         self.tile_pages.prepare(uploads, sheet_layout)
+    }
+
+    /// [`Self::prepare_tiles`] of the tiles at `(slot, generation)` alone, for a frame that draws
+    /// its other paths from triangles. Nothing where the slot holds another generation.
+    pub(crate) fn prepare_tiles_at(
+        &mut self,
+        slot: EntryId,
+        generation: Generation,
+        uploads: &mut PageUploads<'_>,
+        sheet_layout: &wgpu::BindGroupLayout,
+    ) -> crate::error::Result<u64> {
+        let placement = match self.recency.peek(slot) {
+            Some(entry) if entry.generation == Some(generation) => match &entry.tiles {
+                Some(TileFill::Placed { placement, .. }) => placement,
+                _ => return Ok(0),
+            },
+            _ => return Ok(0),
+        };
+        self.tile_pages
+            .prepare_placed(placement, uploads, sheet_layout)
     }
 
     /// What a draw of the tiles at `(slot, generation)` binds, if the slot

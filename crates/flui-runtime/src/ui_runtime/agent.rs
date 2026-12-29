@@ -28,8 +28,8 @@ use flui_protocol::input::STEP;
 use flui_protocol::method::{self, Method as _};
 use flui_protocol::{
     act::ActOutcome, act::ActionRequest, act::ActionabilityCheck, act::ActionabilityParams,
-    act::Effect, act::EffectKind, act::EffectUnit, arguments::WrongArguments, error::ErrorCode,
-    error::ErrorObject, error::HandleKind, error::Retry, geometry::LogicalPoint,
+    act::Effect, act::EffectKind, act::EffectUnit, arguments::WrongArguments, dialog::DialogId,
+    error::ErrorCode, error::ErrorObject, error::HandleKind, error::Retry, geometry::LogicalPoint,
     geometry::LogicalRect, input::Direction, input::InputPath, inspect::InspectHandle,
     locator::Ambiguity, locator::DerivedLocator, locator::LocateParams, locator::Locator,
     locator::Matches, locator::Pick, locator::STRICT_CANDIDATES, locator::resolve_strict,
@@ -311,6 +311,28 @@ pub(crate) enum AgentError {
          was ahead of it"
     )]
     InputTimedOut,
+    /// The window asks a person something in a dialog, and takes no other act until it is answered
+    /// (ADR-0558 §3).
+    #[error(
+        "the window has a dialog open and takes no other act until it is answered: window.dialog says \
+         what it asks, dialog.answer answers it"
+    )]
+    UnderADialog {
+        /// The dialog.
+        dialog: DialogId,
+    },
+    /// The window has no open dialog of that name any more: it was answered, left or never asked.
+    #[error("the dialog named is not open in this window any more")]
+    DialogEnded {
+        /// The dialog named.
+        dialog: DialogId,
+    },
+    /// The open dialog cannot have that answer, in the words of the rule it breaks.
+    #[error("{0}")]
+    WrongAnswer(String),
+    /// The paths of an answer could not be looked at yet: too much work runs off the owner thread.
+    #[error("the application has no place free to look at the paths of an answer")]
+    DialogBusy,
     /// Another act of the window was giving its own target the keyboard focus, which one act has at
     /// a time, until this one's timeout ran out.
     #[error("another act was giving its target the keyboard focus until this act's timeout")]
@@ -334,10 +356,11 @@ impl AgentError {
             | Self::RuntimeLeasesFull
             | Self::NumbersSpent { .. }
             | Self::TreeBusy(_)
+            | Self::DialogBusy
             | Self::SnapshotBusy => ErrorCode::Busy,
             Self::InputPartial { failure, .. } | Self::AfterFocus(failure) => failure.code(),
             Self::InputFailed(answer) => answer.code,
-            Self::NotActionable { .. } => ErrorCode::NotActionable,
+            Self::NotActionable { .. } | Self::UnderADialog { .. } => ErrorCode::NotActionable,
             Self::InputTimedOut | Self::FocusTaken | Self::SnapshotTimedOut => ErrorCode::Timeout,
             Self::RuntimeGone => ErrorCode::ShuttingDown,
             Self::DriverSeatTaken | Self::NotDriver { .. } => ErrorCode::NotDriver,
@@ -345,7 +368,8 @@ impl AgentError {
             | Self::LeaseEnded
             | Self::NodeNotFound { issued: true, .. }
             | Self::NodeGone { .. }
-            | Self::SnapshotGone { .. } => ErrorCode::Gone,
+            | Self::SnapshotGone { .. }
+            | Self::DialogEnded { .. } => ErrorCode::Gone,
             Self::NodeNotFound { issued: false, .. } | Self::UnknownHold { .. } => {
                 ErrorCode::UnknownHandle
             }
@@ -353,9 +377,10 @@ impl AgentError {
                 ErrorCode::ActionUnsupported
             }
             Self::Disabled { .. } => ErrorCode::Disabled,
-            Self::InvalidArgument { .. } | Self::WrongArguments(_) | Self::UnplayableInput(_) => {
-                ErrorCode::InvalidArgument
-            }
+            Self::InvalidArgument { .. }
+            | Self::WrongArguments(_)
+            | Self::WrongAnswer(_)
+            | Self::UnplayableInput(_) => ErrorCode::InvalidArgument,
             Self::NoMatch | Self::ScrollEnded => ErrorCode::NotFound,
             Self::Ambiguous { .. } | Self::CommandAmbiguous { .. } => ErrorCode::Ambiguous,
             Self::NotSupported { .. } => ErrorCode::NotSupported,
@@ -387,6 +412,7 @@ impl AgentError {
             | Self::RuntimeLeasesFull
             | Self::DriverSeatTaken
             | Self::TreeBusy(_)
+            | Self::DialogBusy
             | Self::SnapshotBusy
             | Self::SnapshotTimedOut => Retry::Soon,
             Self::NoMatch | Self::NotActionable { .. } => Retry::WhenAppears,
@@ -448,6 +474,13 @@ impl AgentError {
                 ErrorObject::not_actionable(message, failed, covered_by)
             }
             Self::Ambiguous { candidates, .. } => ErrorObject::ambiguous(message, candidates),
+            Self::UnderADialog { dialog } => {
+                ErrorObject::not_actionable(message, ActionabilityCheck::Unblocked, None)
+                    .handle(HandleKind::Dialog, dialog.to_string())
+            }
+            Self::DialogEnded { dialog } => {
+                ErrorObject::new(code, message).handle(HandleKind::Dialog, dialog.to_string())
+            }
             Self::WrongArguments(arguments) => ErrorObject::wrong_arguments(arguments),
             Self::PresentationGone => {
                 ErrorObject::new(code, message).handle(HandleKind::Window, window.to_string())
@@ -603,7 +636,7 @@ pub(super) fn issued_of(state: &PresentationState) -> Rc<RefCell<IssuedHandles>>
 /// went.
 ///
 /// An element handle is the accessibility id of its render object, its name
-/// (ADR-0548 §4): the render slot in the low 32 bits, the slot's count in the
+/// (ADR-0565 §4): the render slot in the low 32 bits, the slot's count in the
 /// high 32 (`SlotName::as_u64`), and a removed element's slot is reused only
 /// under a higher count. So the record keeps, per slot, the runs of
 /// consecutive generations reads reported, as inclusive ranges: a handle in
@@ -742,7 +775,7 @@ pub(crate) struct DevAgentSlot {
     /// The failures the window contained since the slot was made.
     pub(super) log: super::agent_log::WindowLog,
     /// The window's leases: the one record of what each client holds in it (ADR-0421 §1).
-    pub(super) leases: RefCell<super::agent_lease::Leases>,
+    pub(super) leases: Rc<RefCell<super::agent_lease::Leases>>,
 }
 
 /// The development seam's port: a [`flui_view::dev_agent::AgentWindow`] and its leases enqueue
@@ -1660,7 +1693,7 @@ impl UiRuntime {
                     trail: follow(state, trail),
                     journal: super::agent_journal::InputJournal::since(state.written.so_far()),
                     log: super::agent_log::WindowLog::default(),
-                    leases: RefCell::default(),
+                    leases: Rc::default(),
                 }
             });
             let kept = slot.collecting.upgrade();
@@ -1682,6 +1715,10 @@ impl UiRuntime {
             // subscriber hears only what follows it.
             state.begin_agent_events();
             self.request_redraw_for(state);
+        }
+        let leases = (state.dev_agent.borrow().as_ref()).map(|slot| Rc::clone(&slot.leases));
+        if let Some(leases) = leases {
+            self.serve_dialogs(state, &leases);
         }
         let port: Weak<dyn AgentPort> = Arc::downgrade(&port) as _;
         Some(flui_view::__runtime::agent_window(

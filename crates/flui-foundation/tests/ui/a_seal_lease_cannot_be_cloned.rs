@@ -1,4 +1,4 @@
-//! A seal lease is not `Clone`: two live arenas never share a seal (ADR-0548 §3).
+//! A seal lease is not `Clone`: two live arenas never share a seal (ADR-0565 §3).
 
 use flui_foundation::generation::SealPool;
 use flui_foundation::markers::Render;

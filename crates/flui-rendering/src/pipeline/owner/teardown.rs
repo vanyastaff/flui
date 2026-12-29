@@ -25,7 +25,7 @@ pub(super) struct Teardown {
     /// The render nodes of the elements the teardown unmounts, empty between
     /// teardowns and kept for its room. Each of those elements asks for its
     /// node and for that node's parent, so the answer costs no search. A member
-    /// is an id the tree held when the teardown opened (ADR-0548 §2).
+    /// is an id the tree held when the teardown opened (ADR-0565 §2).
     members: SlotSet<Held>,
 }
 

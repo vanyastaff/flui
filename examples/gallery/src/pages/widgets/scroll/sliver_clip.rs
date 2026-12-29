@@ -44,7 +44,7 @@ fn rows() -> SliverToBoxAdapter {
                 .map(|row| {
                     SizedBox::height(ROW)
                         .child(
-                            Padding::symmetric(12.0, 6.0)
+                            Padding::symmetric(12.0, 5.0)
                                 .child(Text::new(format!("Clipped row {row}"))),
                         )
                         .boxed()

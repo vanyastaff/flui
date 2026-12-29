@@ -268,8 +268,10 @@ impl PipelineSet {
     }
 
     pub(crate) fn path_shadow(&self, device: &wgpu::Device) -> &PathShadowPipeline {
-        self.path_shadow
-            .get_or_init(|| PathShadowPipeline::new(self.frame_device(device), self.surface_format))
+        self.path_shadow.get_or_init(|| {
+            let sheet = self.path_tile_sheet_layout();
+            PathShadowPipeline::new(self.frame_device(device), self.surface_format, sheet)
+        })
     }
 
     pub(crate) fn portable_coverage(&self, device: &wgpu::Device) -> &PortableCoveragePipeline {
@@ -336,10 +338,11 @@ impl PipelineSet {
         &mut self,
         device: &wgpu::Device,
         geometry: ShapeGeometry,
+        samples: Samples,
         stroke_depth: StrokeDepth,
     ) -> &wgpu::RenderPipeline {
         let gpu = self.source.on_frame(device, &self.demanded);
-        self.shapes[geometry as usize].isolation(gpu, stroke_depth)
+        self.shapes[geometry as usize].isolation(gpu, samples, stroke_depth)
     }
 
     /// The layout of the clip chain an isolated shape reads.
@@ -366,10 +369,11 @@ impl PipelineSet {
         &mut self,
         device: &wgpu::Device,
         kind: GradientKind,
+        samples: Samples,
         stroke_depth: StrokeDepth,
     ) -> &wgpu::RenderPipeline {
         let gpu = self.source.on_frame(device, &self.demanded);
-        self.gradients.isolation(gpu, kind, stroke_depth)
+        self.gradients.isolation(gpu, kind, samples, stroke_depth)
     }
 
     /// The layout of the clip chain an isolated gradient reads.

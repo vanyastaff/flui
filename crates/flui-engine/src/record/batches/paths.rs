@@ -4,16 +4,17 @@
 use crate::shaders::keys::PipelineKey;
 use flui_foundation::geometry::{Offset, Point, Rect};
 use flui_painting::{
-    BoxShadowSide,
+    BoxShadowSide, EdgePlacement,
     paint::{BlendMode, DeviceKernel, Paint, PaintStyle},
 };
 use flui_painting::{paint::Path, paint::Shader, styling::Color};
 
 use super::{
     super::{
-        command_ir::{DrawItem, DrawSegment, GroupClip, PathShadowOp},
+        command_ir::{DrawItem, DrawSegment, GroupClip, PathShadowOp, Silhouette, TilePlacement},
         path_cache::TileHit,
         path_tiles::TileScale,
+        stage_geometry::ShadowTile,
         state_stack::{GpuStateStack, NotSnapped},
         vertex::Vertex,
     },
@@ -174,7 +175,7 @@ impl DrawBatcher {
     ///
     /// Unedited rectangles, ovals, rounded rectangles and rounded
     /// superellipses take the analytic instance (`shadow.wgsl`); any other
-    /// path is tessellated once into a [`DrawItem::PathShadow`], whose replay
+    /// path is cast as a [`DrawItem::PathShadow`], whose replay
     /// blurs its silhouette on the GPU with the same Gaussian (ADR-0428).
     pub(crate) fn draw_shadow(
         &mut self,
@@ -216,81 +217,62 @@ impl DrawBatcher {
             .with_opacity(f64::from(color.opacity()) * 0.32)
             .to_rgba_f32_array();
 
-        // Flatten at the transform's scale so curves do not facet on a scaled frame.
-        self.prime_tessellator_scale(state);
-        if let Some((vertices, indices)) = tessellate_outline(
-            &mut self.tessellator,
-            target.segment,
+        self.cast_silhouette(
+            target,
+            state,
             path,
             &Paint::fill(Color::WHITE),
-        ) {
-            Self::divert_path_shadow(
-                target,
-                state,
-                vertices.iter().copied(),
-                indices,
-                PathShadowStyle {
-                    blur,
-                    offset: elevation_offset(blur),
-                    color: shadow_color,
-                    blur_style: flui_painting::paint::BlurStyle::Normal,
-                    blend_mode: BlendMode::SrcOver,
-                },
-            );
-        }
+            PathShadowStyle {
+                blur,
+                offset: elevation_offset(blur),
+                color: shadow_color,
+                blur_style: flui_painting::paint::BlurStyle::Normal,
+                blend_mode: BlendMode::SrcOver,
+            },
+        );
     }
 
-    /// Seal the current segment and push the shadow of the silhouette
-    /// `vertices` (in the path's local space) as a [`DrawItem::PathShadow`],
-    /// on the frame's budget and the pool's recycled buffers.
-    fn divert_path_shadow(
+    /// Casts the silhouette of `path`, a fill or a stroke drawn with `paint`, blurred as `style`:
+    /// seals the current segment and pushes a [`DrawItem::PathShadow`]. The silhouette is the
+    /// tiles of the path, or its triangles, on the frame's budget and in the pool's recycled
+    /// buffers, where the tiles refuse it.
+    fn cast_silhouette(
+        &mut self,
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
-        vertices: impl IntoIterator<Item = Vertex>,
-        indices: &[u32],
+        path: &Path,
+        paint: &Paint,
         style: PathShadowStyle,
     ) {
-        if indices.is_empty() {
-            return;
-        }
-        target.seal();
-
-        let transform = state.current_transform();
-        let (m00, m01, m10, m11) = (
-            transform.x_axis.x,
-            transform.x_axis.y,
-            transform.y_axis.x,
-            transform.y_axis.y,
-        );
-        let (tx, ty) = (transform.w_axis.x, transform.w_axis.y);
-        let (mut shadow_vertices, mut shadow_indices) = target
-            .pool
-            .take_path_shadow_buffers(&mut target.segment.budget);
-        shadow_vertices.extend(
-            &mut target.segment.budget,
-            vertices.into_iter().map(|mut v| {
-                let [x, y] = v.position;
-                v.position = [m00 * x + m10 * y + tx, m01 * x + m11 * y + ty];
-                v
-            }),
-        );
-        shadow_indices.extend_from_slice(&mut target.segment.budget, indices);
-        let device_bounds = super::vertices_aabb(&shadow_vertices);
-        if !(shadow_vertices.iter().all(Vertex::has_finite_position)
-            && device_bounds.is_finite()
+        let tiled = self.tiled_silhouette(state, path, paint, style.blur);
+        let (silhouette, device_bounds) = if let Some(tiled) = tiled {
+            target.seal();
+            tiled
+        } else {
+            // Flatten at the transform's scale so curves do not facet on a scaled frame.
+            self.prime_tessellator_scale(state);
+            let Some((vertices, indices)) =
+                tessellate_outline(&mut self.tessellator, target.segment, path, paint)
+            else {
+                return;
+            };
+            if indices.is_empty() {
+                return;
+            }
+            target.seal();
+            Self::triangle_silhouette(target, state, vertices, indices)
+        };
+        if !(device_bounds.is_finite()
             && device_bounds.width() > 0.0
             && device_bounds.height() > 0.0)
         {
-            target
-                .pool
-                .park_path_shadow_buffers(shadow_vertices, shadow_indices);
+            target.pool.park_silhouette(silhouette);
             return;
         }
         let record_error = target.segment.budget.error();
         let chain = state.clip_chain_ref();
         target.order.push(DrawItem::PathShadow(PathShadowOp {
-            vertices: shadow_vertices,
-            indices: shadow_indices,
+            silhouette,
             device_bounds,
             blur: style.blur,
             offset: style.offset,
@@ -304,6 +286,86 @@ impl DrawBatcher {
             record_error,
             stage: None,
         }));
+    }
+
+    /// The tiles of `path` for a mask that `blur` softens, and the box they fill on the device;
+    /// `None` where the tiles refuse the path.
+    fn tiled_silhouette(
+        &mut self,
+        state: &GpuStateStack,
+        path: &Path,
+        paint: &Paint,
+        blur: DeviceKernel,
+    ) -> Option<(Silhouette, Rect<f64>)> {
+        let transform = state.current_transform();
+        let [x, y, w] = [transform.x_axis, transform.y_axis, transform.w_axis]
+            .map(|column| [column.x, column.y].map(f64::from));
+        // The tiles are cut for the texel of the mask, which a wide blur makes wider than a
+        // device pixel: a texel is then no wider than a tile's reach allows.
+        let texel = ShadowTile::texel_of(blur);
+        let scale = TileScale::of([
+            x[0] / texel[0],
+            x[1] / texel[1],
+            y[0] / texel[0],
+            y[1] / texel[1],
+        ])?;
+        let tiles = self
+            .path_cache
+            .tiles(path, paint, scale, state.max_scale())?;
+        let unit = scale.units().recip();
+        let [across, down] = tiles.anchor;
+        let place = TilePlacement {
+            linear: [x[0] * unit, x[1] * unit, y[0] * unit, y[1] * unit],
+            origin: [0, 1].map(|axis| x[axis] * across + y[axis] * down + w[axis]),
+        };
+        let bounds = place.bounds_of(tiles.contour());
+        let silhouette = Silhouette::Tiles {
+            slot: tiles.slot,
+            generation: tiles.generation,
+            place,
+        };
+        Some((silhouette, bounds))
+    }
+
+    /// The triangles `vertices` and `indices`, in the path's local space, on the device, and
+    /// their box there, which is not finite where a vertex is not.
+    fn triangle_silhouette(
+        target: &mut RecordTarget<'_>,
+        state: &GpuStateStack,
+        vertices: &[Vertex],
+        indices: &[u32],
+    ) -> (Silhouette, Rect<f64>) {
+        let transform = state.current_transform();
+        let (m00, m01, m10, m11) = (
+            transform.x_axis.x,
+            transform.x_axis.y,
+            transform.y_axis.x,
+            transform.y_axis.y,
+        );
+        let (tx, ty) = (transform.w_axis.x, transform.w_axis.y);
+        let budget = &mut target.segment.budget;
+        let (mut placed, mut kept) = target.pool.take_path_shadow_buffers(budget);
+        placed.extend(
+            budget,
+            vertices.iter().map(|vertex| {
+                let [x, y] = vertex.position;
+                Vertex {
+                    position: [m00 * x + m10 * y + tx, m01 * x + m11 * y + ty],
+                    ..*vertex
+                }
+            }),
+        );
+        kept.extend_from_slice(budget, indices);
+        let bounds = if placed.iter().all(Vertex::has_finite_position) {
+            super::vertices_aabb(&placed)
+        } else {
+            Rect::from_ltrb(f64::NAN, f64::NAN, f64::NAN, f64::NAN)
+        };
+        let silhouette = Silhouette::Triangles {
+            vertices: placed,
+            indices: kept,
+        };
+        (silhouette, bounds)
     }
 
     /// Emit an outer box/oval/superellipse drop shadow through `shadow.wgsl` under any
@@ -595,7 +657,7 @@ impl DrawBatcher {
         }
         let spread = match side {
             BoxShadowSide::Outer => 0.0,
-            BoxShadowSide::Inset { spread } => spread,
+            BoxShadowSide::Inset { spread, .. } => spread,
         };
         if ![offset.dx, offset.dy, spread]
             .into_iter()
@@ -617,9 +679,12 @@ impl DrawBatcher {
 
         let fitted = match side {
             BoxShadowSide::Outer => Self::fit_shadow_rrect(&silhouette),
-            // The canvas records it with the corners it has, some of them longer than a side
-            // (`BoxShadowSide::Inset`).
-            BoxShadowSide::Inset { .. } => silhouette.is_finite().then_some(silhouette),
+            // Cut where the fill of its box ends (ADR-0425 §4). The canvas records it with the
+            // corners it has, some of them longer than a side (`BoxShadowSide::Inset`).
+            BoxShadowSide::Inset { cut, .. } => silhouette.is_finite().then(|| match cut {
+                EdgePlacement::DeviceGrid => state.fit_rrect_bounds(silhouette),
+                EdgePlacement::AsRecorded => silhouette,
+            }),
         };
         let Some(fitted) = fitted else {
             return;
@@ -930,21 +995,23 @@ impl DrawBatcher {
         );
     }
 
-    /// Record a filled or stroked path: one in a colour or a gradient as tiles
-    /// of its contour or its outline, any other from the per-frame tessellation
-    /// cache.
+    /// Record a filled or stroked path as tiles of its contour or its outline, whatever shades
+    /// it, and one the tiles do not draw from the per-frame tessellation cache.
     ///
     /// # Branch ordering (must be preserved for byte-identical output)
     ///
     /// 1. Prime the tessellator flatten-tolerance from the current CTM scale.
-    /// 2. An anti-aliased path in a colour or a gradient, in a mode [`PipelineKey::for_tiles`] has a
-    ///    key for, whose paint does not share its edges, is an instance of
+    /// 2. A path in a colour or a gradient, in a mode [`PipelineKey::for_tiles`] has a
+    ///    key for, whose paint does not share smooth edges, is an instance of
     ///    its tiles (`draw_as_tiles`, ADR-0512, ADR-0520). What the tiles
     ///    refuse goes on.
-    /// 3. **Cache hit**: reconstruct `Vertex`s from UNTRANSFORMED cached
+    /// 3. A path in an image or a program, whose paint does not share smooth edges, is
+    ///    a fill over its tiles in every mode (`shade_tiles`, ADR-0555). What the tiles refuse
+    ///    goes on.
+    /// 4. **Cache hit**: reconstruct `Vertex`s from UNTRANSFORMED cached
     ///    positions with the *current* `paint.color`, then submit. A dashed
     ///    stroke is cached under its pattern.
-    /// 4. **Cache miss**: refuse a path the tessellator cannot take
+    /// 5. **Cache miss**: refuse a path the tessellator cannot take
     ///    ([`tessellate_outline`]), tessellate the fill, stroke or dashed
     ///    stroke, store its untransformed positions, then submit.
     pub(crate) fn draw_path(
@@ -986,34 +1053,33 @@ impl DrawBatcher {
                 return;
             }
 
-            if let Some(blur) = state.carried_blur(filter.sigma())
-                && let Some((vertices, indices)) =
-                    tessellate_outline(&mut self.tessellator, target.segment, path, paint)
-            {
-                Self::divert_path_shadow(
-                    target,
-                    state,
-                    vertices.iter().copied(),
-                    indices,
-                    PathShadowStyle {
-                        blur,
-                        offset: [0.0, 0.0],
-                        color: paint.color.to_rgba_f32_array(),
-                        blur_style: filter.style(),
-                        blend_mode: paint.blend_mode,
-                    },
-                );
+            if let Some(blur) = state.carried_blur(filter.sigma()) {
+                let style = PathShadowStyle {
+                    blur,
+                    offset: [0.0, 0.0],
+                    color: paint.color.to_rgba_f32_array(),
+                    blur_style: filter.style(),
+                    blend_mode: paint.blend_mode,
+                };
+                self.cast_silhouette(target, state, path, paint, style);
             }
             return;
         }
 
-        // An anti-aliased path in a colour or a gradient is drawn as tiles at one
+        // The pixels of a stroke without anti-aliasing are whole, so one thinner than a pixel would
+        // miss some: it is a hairline of a fainter colour whatever draws it (ADR-0454 §5).
+        let whole_pixels = (!paint.anti_alias).then(|| effective_stroke_paint(paint, state));
+        let paint = whole_pixels.as_deref().unwrap_or(paint);
+        // Whole pixels leave no seam between two paths that meet, so such a path is tiles where a
+        // smooth one that shares its edges is triangles.
+        let tiles_draw_it = !(paint.anti_alias && paint.shares_edges);
+
+        // A path in a colour or a gradient is drawn as tiles at one
         // sample, a stroke as the tiles of its outline (ADR-0520), unless its
         // paint asks for edges without seams (`Paint::shares_edges`), under a
         // blend mode its coverage folds into (ADR-0512). What the tiles refuse is
         // drawn from triangles below.
-        if paint.anti_alias
-            && !paint.shares_edges
+        if tiles_draw_it
             && let Some(ink) = TileInk::of(paint)
             && let Some(key) = PipelineKey::for_tiles(paint.blend_mode, target.blends)
             && self.draw_as_tiles(target, state, path, paint, ink, key)
@@ -1021,9 +1087,19 @@ impl DrawBatcher {
             return;
         }
 
+        // So is one in an image or a program, whose shader reads the tiles (ADR-0555): under any
+        // blend mode, since what cannot fold a coverage keeps it beside the colour.
+        if tiles_draw_it && self.shade_tiles(target, state, path, paint) {
+            return;
+        }
+
         // A tessellated stroke thinner than a pixel draws at the hairline's
         // width with its alpha scaled, or at its true width (ADR-0454 §5).
-        let paint_cow = effective_stroke_paint(paint, state);
+        let paint_cow = if paint.anti_alias {
+            effective_stroke_paint(paint, state)
+        } else {
+            std::borrow::Cow::Borrowed(paint)
+        };
         let paint = paint_cow.as_ref();
 
         if Self::shades_with_gradient_pipeline(paint) {
@@ -1225,7 +1301,11 @@ impl DrawBatcher {
             ResidentMeshBatch {
                 slot: tiles.slot,
                 generation: tiles.generation,
-                geometry: PathGeometry::Tiles,
+                geometry: if paint.anti_alias {
+                    PathGeometry::Tiles
+                } else {
+                    PathGeometry::HardTiles
+                },
                 fill,
                 mesh_bounds: tiles.bounds,
                 pipeline_key,
@@ -1241,13 +1321,13 @@ impl DrawBatcher {
         true
     }
 
-    /// Record a path whose paint carries a gradient shader.
+    /// Record the triangles of a path whose paint carries a shader and that no tiles draw.
     ///
-    /// The tessellated outline — fill, stroke or dashed stroke, in local
-    /// space — is the coverage; the gradient pipeline evaluates the shader
-    /// where it lands, under the current transform, clip and blend mode,
-    /// exactly as it does for a rounded box. The outline draws in a four-sample
-    /// pass, like the solid tessellated route (ADR-0454 §2).
+    /// The tessellated outline (a fill, a stroke or a dashed stroke, in local space) is the
+    /// coverage; the shader is evaluated where it lands, under the current transform, clip and
+    /// blend mode, as it is for a rounded box. In a gradient the outline draws in a four-sample
+    /// pass, like the solid tessellated route (ADR-0454 §2); in an image or a program at one
+    /// sample, in whole pixels (ADR-0555 §1).
     ///
     /// Outlines share the solid route's path cache: an entry is local
     /// geometry, independent of how it is painted.
@@ -1277,7 +1357,7 @@ impl DrawBatcher {
             .insert(&key, &self.scratch_positions, indices);
     }
 
-    /// Paint local-space triangles with `paint`'s gradient shader; the
+    /// Paint local-space triangles with the shader of `paint`; the
     /// triangles are the coverage.
     fn draw_shaded_mesh(
         target: &mut RecordTarget<'_>,
@@ -1692,7 +1772,9 @@ mod tests {
 
             let (error, lyon_calls) = record_path(&path_through(60.0), &paint, budget(), &state);
             assert!(error.is_none(), "{error:?}");
-            assert_eq!(lyon_calls, 1, "{:?}", paint.dash_pattern);
+            // The mask of a blur is cut from tiles, and from triangles where they refuse the path.
+            let is_tessellated = paint.mask_filter.is_none();
+            assert_eq!(lyon_calls, u64::from(is_tessellated), "{paint:?}");
         }
 
         // Non-finite path coordinates (`NaN` and `INFINITY`) fault with
@@ -1789,7 +1871,11 @@ mod tests {
         assert!(error.is_none(), "{error:?}");
         assert_eq!(lyon_calls, 1);
 
-        // `draw_shadow` enforces the same pre-lyon element budget.
+        // `draw_shadow` enforces the same pre-lyon element budget on a path that leans too far
+        // for tiles.
+        let mut state = state;
+        let lean = flui_foundation::geometry::Matrix4::skew_2d(1.0, 0.0);
+        state.concat(&lean, flui_layer::Motion::AtRest);
         let mut batcher = DrawBatcher::new();
         let mut segment = Box::new(DrawSegment::new());
         segment.budget = crate::record::budget::RecordingBudget::new(usize::MAX, commands - 1);

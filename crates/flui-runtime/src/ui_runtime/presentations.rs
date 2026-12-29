@@ -161,7 +161,7 @@ impl UiRuntime {
     /// # Errors
     ///
     /// [`RefusedAssembly`](super::RefusedAssembly) with the window when the render id
-    /// domain's table leased the presentation's owner no seal (ADR-0548 §3).
+    /// domain's table leased the presentation's owner no seal (ADR-0565 §3).
     pub fn assemble_presentation(
         &self,
         window: impl Into<PresentationWindow>,

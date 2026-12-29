@@ -30,6 +30,7 @@ use flui_rendering::context::{
     BoxDryBaselineContext, BoxDryLayoutContext, BoxIntrinsicsContext, BoxLayoutContext,
     PaintContext,
 };
+use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::testing::{
     BoxQueryRun, FrameRun, Probe, RenderTester, TreeNode, box_node, sliver_node,
@@ -270,8 +271,8 @@ enum Host {
 /// Mounts `wrap` at the root's origin in a 300×300 window, under the constraints `limit`
 /// enforces (the node labelled `limit`), and runs a frame with semantics on.
 fn mount_in(host: Host, limit: BoxConstraints, wrap: TreeNode) -> FrameRun {
-    let aligned = box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
-        box_node(RenderConstrainedBox::new(limit))
+    let aligned = box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT))).child(
+        box_node(Mounted::new(RenderConstrainedBox::new(limit)))
             .label("limit")
             .child(wrap),
     );
@@ -298,8 +299,8 @@ fn up_to(width: f64) -> BoxConstraints {
 /// Sets the constraints the node labelled `limit` enforces.
 fn limit_to(run: &mut FrameRun, limit: BoxConstraints) {
     let id = run.id("limit");
-    update_render_object::<RenderConstrainedBox>(run.owner_mut(), id, |object| {
-        object.set_additional_constraints(limit)
+    update_render_object::<Mounted<RenderConstrainedBox>>(run.owner_mut(), id, |object| {
+        object.update(&mut RenderConstrainedBox::new(limit))
     });
 }
 

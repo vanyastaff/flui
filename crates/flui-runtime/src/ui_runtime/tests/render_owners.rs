@@ -1,4 +1,4 @@
-//! A runtime's render owners lease their seals through one `RenderOwners` (ADR-0548 §3): a table
+//! A runtime's render owners lease their seals through one `RenderOwners` (ADR-0565 §3): a table
 //! that leases none refuses the runtime, or the presentation, typed.
 
 use flui_foundation::generation::{SealLease, SealPool, SealRefused};

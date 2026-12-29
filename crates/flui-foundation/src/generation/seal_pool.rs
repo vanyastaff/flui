@@ -1,4 +1,4 @@
-//! The table a sealed domain leases its arenas' seals from (ADR-0548 §3).
+//! The table a sealed domain leases its arenas' seals from (ADR-0565 §3).
 //!
 //! One atomic per seal holds the floor its last arena returned it with and a
 //! leased bit. A lease takes the free seal with the lowest floor, then the

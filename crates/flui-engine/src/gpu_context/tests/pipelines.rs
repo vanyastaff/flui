@@ -237,12 +237,15 @@ fn a_device_rebuild_ends_the_warm_up_and_orders_the_new_devices_pipelines() {
     let _slot = attach_rgba(&sender);
     let _ = executor.step();
     assert!(executor.backend().warmup.is_some());
+    // Held, since a device answered within the step is installed by it, with a warm-up of its own.
+    let answer = executor.backend_mut().hold_next_device_request();
     executor.backend().lose_device();
     let _ = executor.step();
     assert!(
         executor.backend().warmup.is_none(),
         "the warm-up is joined before the new device is asked for"
     );
+    drop(answer);
     executor.backend_mut().await_device_request();
     let _ = executor.step();
     let context = executor.backend_mut();

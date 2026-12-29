@@ -64,7 +64,7 @@ fn names_and_values(object: &dyn Inspect) -> Vec<(String, String)> {
 }
 
 /// The fixture id a test tree keys the node `name` names by: the tree resolves a link's name
-/// as an owner does (ADR-0548 §4).
+/// as an owner does (ADR-0565 §4).
 fn fixture_named(name: SlotName) -> RenderId {
     RenderId::fixture(name.slot(), name.count())
 }

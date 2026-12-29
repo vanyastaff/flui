@@ -1833,7 +1833,7 @@ fn names_from_contents(role: Role) -> bool {
     )
 }
 
-/// The name of the render object an `inspect.render_tree` node names (ADR-0548 §4).
+/// The name of the render object an `inspect.render_tree` node names (ADR-0565 §4).
 fn render_of(node: &InspectNode) -> SlotName {
     match node.id.as_str().parse::<flui_foundation::inspect::Link>() {
         Ok(flui_foundation::inspect::Link::Render(name)) => name,

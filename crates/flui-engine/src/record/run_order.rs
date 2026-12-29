@@ -11,10 +11,10 @@
 //!
 //! A run joins only the last run of its kind. The kind's instances therefore
 //! keep the order they were recorded in: joining moves no instance, and every
-//! range and offset into an arena stays as it was. Glyphs in a colour and glyphs in
+//! range and offset into an arena stays as it was. Placed glyphs in a colour and in
 //! a gradient lie in one arena and are one kind here: the pipeline that draws the
-//! second draws the first too, so labels with a gradient text among them stay one
-//! draw (ADR-0509 §5).
+//! second draws the first too (ADR-0509 §5). Letters on the device grid are a kind
+//! of their own.
 //!
 //! What cuts a draw is mostly in the draw itself, a scissor and the slot it
 //! names, so runs under different clips join as well ([`cut_alike`]).
@@ -40,7 +40,7 @@ const BLOCK: usize = 16;
 const MAX_BLOCKS: usize = 64;
 
 /// How many kinds of run there are ([`kind_index`]).
-const KINDS: usize = 14;
+const KINDS: usize = 15;
 
 /// A run already in its place.
 #[derive(Clone, Copy, Debug)]
@@ -133,7 +133,7 @@ pub(crate) struct RunOrder {
     drawn: Vec<PixelBox>,
     /// What the spans of one arena share.
     shares: Vec<SpanShare>,
-    /// Leaves [`Self::uncut_held_draws`] out.
+    /// Leaves [`Self::name_what_cuts`] out.
     #[cfg(test)]
     pub(crate) keeps_every_slot: bool,
     /// Leaves [`Self::share_scissors`] out.
@@ -142,9 +142,9 @@ pub(crate) struct RunOrder {
 }
 
 impl RunOrder {
-    /// Has the draws of `segment` that their clip holds whole name no slot
-    /// ([`DrawSegment::uncut_held_draws`]), while each run is still under one chain.
-    pub(crate) fn uncut_held_draws(&mut self, segment: &mut DrawSegment) {
+    /// Has each draw of `segment` name the one shape of its clip that cuts it, or none
+    /// ([`DrawSegment::name_what_cuts`]), while each run is still under one chain.
+    pub(crate) fn name_what_cuts(&mut self, segment: &mut DrawSegment) {
         debug_assert!(
             segment
                 .runs
@@ -156,7 +156,7 @@ impl RunOrder {
         if self.keeps_every_slot {
             return;
         }
-        segment.uncut_held_draws(&mut self.drawn);
+        segment.name_what_cuts(&mut self.drawn);
     }
 
     /// Joins each run of `segment` with the last run of its kind where one of
@@ -273,7 +273,7 @@ fn extend(runs: &mut [RecordedRun], last: usize, next: usize, ink: PixelBox) {
     first.reach_further(Some(ink));
     if let Some(clip) = slot {
         first.clip = clip;
-        first.uncut = false;
+        first.form = ClipForm::Slot;
     }
 }
 
@@ -297,9 +297,10 @@ const fn kind_index(run: &DrawRun) -> usize {
         DrawRun::ResidentMesh(_) => 8,
         DrawRun::CachedImage(_) => 9,
         DrawRun::ExternalImage(_) => 10,
-        DrawRun::Glyph(_) | DrawRun::GradientGlyph(_) => 11,
+        DrawRun::Glyph(_) => 11,
         DrawRun::PathTiles(_) => 12,
         DrawRun::ShaderFill(_) => 13,
+        DrawRun::PlacedGlyph(_) | DrawRun::GradientGlyph(_) => 14,
     }
 }
 
@@ -332,6 +333,7 @@ fn joins(segment: &DrawSegment, run: &DrawRun) -> bool {
         | DrawRun::Shadow(_)
         | DrawRun::ExternalImage(_)
         | DrawRun::Glyph(_)
+        | DrawRun::PlacedGlyph(_)
         | DrawRun::GradientGlyph(_) => true,
     }
 }
@@ -347,18 +349,20 @@ fn follows(last: &RecordedRun, next: &RecordedRun) -> bool {
         && (!matches!(next.kind, DrawRun::ShaderFill(_)) || (before > 0) == (after > 0))
 }
 
-/// Whether one run can hold the draws of both: under one chain, or each under
-/// a chain its own scissor and slot are, so that no mask is read for either.
-/// The run then holds the chain of a draw with a slot, if it has one, which
-/// says that its draws are asked for theirs.
+/// Whether one run can hold the draws of both: each is cut by its own scissor and slot, whatever
+/// their chains are, or both read the mask of one chain. The run then holds the chain of a draw
+/// with a slot, if it has one, which says that its draws are asked for theirs.
 fn cut_alike(last: &RecordedRun, next: &RecordedRun) -> bool {
-    let in_its_draws = |run: &RecordedRun| run.clip.form() != ClipForm::Mask;
-    last.clip == next.clip || (in_its_draws(last) && in_its_draws(next))
+    match [last, next].map(|run| run.form == ClipForm::Mask) {
+        [false, false] => true,
+        [true, true] => last.clip == next.clip,
+        _ => false,
+    }
 }
 
 /// Whether a draw of `run` may name a slot.
 fn has_a_slot(run: &RecordedRun) -> bool {
-    run.clip.form() == ClipForm::Slot && !run.uncut
+    run.form == ClipForm::Slot
 }
 
 #[cfg(test)]
@@ -375,7 +379,7 @@ mod tests {
         pixel_space::RootRect,
         record::{
             budget::RecordingBudget,
-            cache::{ChunkRecording, SpliceAmbient},
+            cache::{CaptureWindow, ChunkRecording, SpliceAmbient},
             clip_chain::{ClipChain, ClipForm, ClipOp},
             clip_geometry::{ValidatedAffine, ValidatedClip},
             clip_slot::ClipSlot,
@@ -383,8 +387,9 @@ mod tests {
                 DrawRun, DrawSegment, RecordError, ResidentMeshBatch, ResidentMeshDraw,
                 ScissorRect, TessEdges, TessellatedBatch,
             },
+            glyph_quad::GlyphInstance,
             ink::PixelBox,
-            instancing::{GlyphInstance, GlyphPage, GlyphPageKind, RectInstance},
+            instancing::{GlyphPage, GlyphPageKind, RectInstance},
             pixel_shift::PixelOrigin,
             vertex::Vertex,
         },
@@ -439,12 +444,10 @@ mod tests {
         };
         let run = match draw {
             Draw::Glyph(_) => {
-                let glyph = GlyphInstance::with_rgba(
-                    [x, y, width, height],
-                    [0, 0],
-                    GlyphPage::new(GlyphPageKind::Mask),
-                    [1.0; 4],
-                );
+                let [_, _, width, height] = draw.area().map(u32::from);
+                let page = GlyphPage::new(GlyphPageKind::Mask);
+                let glyph = GlyphInstance::new([x, y], [width, height], [0, 0], page, [1.0; 4])
+                    .expect("a test's box is small");
                 let _ = segment.glyph_batch.add_budgeted(&mut segment.budget, glyph);
                 DrawSegment::push_scissor_region(
                     &mut segment.budget,
@@ -720,6 +723,7 @@ mod tests {
                 ClipSlot::NONE,
                 None,
                 PixelOrigin::from_bounded(0.0, 0.0),
+                &CaptureWindow::around((1000, 1000), None),
                 GlyphPlacements::default(),
             )
             .expect("the draws replay alone")
@@ -733,6 +737,7 @@ mod tests {
     ) {
         let ambient = SpliceAmbient {
             scissor,
+            shown: scissor,
             clip: ClipSlot::NONE,
             chain: &ClipChain::default(),
             origin: PixelOrigin::from_bounded(x, y),

@@ -6,6 +6,8 @@ use std::fmt;
 
 use flui_foundation::TextDirection;
 
+use crate::StandardMenu;
+
 /// Interface for localized resource values consumed by the lowest levels of
 /// the widget catalog (reorderable-list semantics labels, text-editing menu
 /// labels, and the resolved reading [`TextDirection`] for a locale).
@@ -104,6 +106,8 @@ pub trait WidgetsLocalizations: Any + fmt::Debug {
     fn modal_barrier_dismiss_label(&self) -> &'static str;
     /// Semantics label of the barrier behind an open popup menu.
     fn menu_dismiss_label(&self) -> &'static str;
+    /// The title of `menu` in a [`MenuBar`](crate::MenuBar).
+    fn menu_title(&self, menu: StandardMenu) -> &'static str;
     /// Semantics label of the checkbox that selects data row `row` (1-based,
     /// below the heading) of a table. Flutter 3.50.1's `DataTable` leaves its
     /// row checkboxes unnamed (`_buildCheckbox`); the heading's checkbox is
@@ -242,6 +246,16 @@ impl WidgetsLocalizations for DefaultWidgetsLocalizations {
 
     fn menu_dismiss_label(&self) -> &'static str {
         "Dismiss menu"
+    }
+
+    fn menu_title(&self, menu: StandardMenu) -> &'static str {
+        match menu {
+            StandardMenu::File => "File",
+            StandardMenu::Edit => "Edit",
+            StandardMenu::View => "View",
+            StandardMenu::Window => "Window",
+            StandardMenu::Help => "Help",
+        }
     }
 
     fn select_row_label(&self, row: usize) -> String {

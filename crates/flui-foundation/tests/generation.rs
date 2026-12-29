@@ -172,7 +172,7 @@ fn a_packed_key_never_carries_or_decodes_the_reserved_domain_bit() {
 }
 
 // ---------------------------------------------------------------------------
-// The sealed key, its ledger and the seal table (ADR-0548). Each test declares
+// The sealed key, its ledger and the seal table (ADR-0565). Each test declares
 // its own table, a `static` inside the test function, so no two tests share one.
 // ---------------------------------------------------------------------------
 
@@ -487,7 +487,7 @@ fn a_leaked_ledger_keeps_its_seal_leased() {
     let leaked_seal = leaked.mint_fresh().expect("a fresh slot").seal();
     #[expect(
         clippy::mem_forget,
-        reason = "the test leaks a ledger on purpose (ADR-0548 §7)"
+        reason = "the test leaks a ledger on purpose (ADR-0565 §7)"
     )]
     std::mem::forget(leaked);
     let held = hold_every_free_seal(&TABLE);
@@ -555,6 +555,37 @@ fn a_fixture_id_names_no_slot_of_a_sealed_ledger() {
     assert!(!ledger.carries(fixture), "seal 0 is no ledger's seal");
     assert_eq!(RenderId::new(1), fixture, "`new` builds the same fixture");
     assert_eq!(ledger.named(fixture.name()), Some(minted));
+}
+
+#[test]
+fn the_count_an_id_carries_under_a_ledger_is_its_own_or_above_every_count() {
+    static TABLE: SealPool<Render> = SealPool::new();
+    let mut a = ledger_on(&TABLE);
+    let mut b = ledger_on(&TABLE);
+    let a_first = a.mint_fresh().expect("a fresh slot");
+    let b_first = b.mint_fresh().expect("a fresh slot");
+    let release = a.peek(0).expect("a first count steps");
+    a.commit(release);
+    let a_next = a.id_at(0).expect("the slot is carried");
+    assert_eq!(a.count_of(a_first), u64::from(Count::FIRST.get()));
+    assert_eq!(a.count_of(a_next), u64::from(a_next.name().count().get()));
+    let last = u64::from(Count::LAST.get());
+    for (id, what) in [
+        (b_first, "another seal"),
+        (RenderId::fixture(0, Count::FIRST), "seal 0"),
+        (
+            RenderId::fixture(0, Count::LAST),
+            "seal 0 at the last count",
+        ),
+    ] {
+        let value = a.count_of(id);
+        assert!(
+            value > last,
+            "{what} compares above every count, got {value}"
+        );
+        assert_ne!(value, 0, "{what} is never 0");
+    }
+    assert_ne!(b.count_of(a_first), u64::from(a_first.name().count().get()));
 }
 
 #[test]

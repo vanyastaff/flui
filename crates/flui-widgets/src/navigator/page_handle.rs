@@ -14,7 +14,7 @@
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 
-use crate::app::CapturedThemes;
+use super::inherited_theme::CapturedThemes;
 
 use super::lifecycle::Terminal;
 use super::maybe_pop::{MaybePopped, PopRequest};
@@ -95,14 +95,23 @@ impl PageHandle {
     /// the handle inherit local theme overrides active at `ctx`.
     #[must_use]
     pub fn of(ctx: &dyn BuildContext) -> Option<Self> {
-        let mut handle = ctx.depend_on::<PageScope, _>(|scope| scope.page.clone())?;
+        let mut handle = ctx.depend_on::<PageScope, _>(|scope| scope.offered.clone())??;
         handle.captured_themes = CapturedThemes::capture(ctx);
         Some(handle)
     }
 
-    /// The route `ctx` is on, read without recording a rebuild dependency.
+    /// The type of the value the route [`of`](Self::of) names returns, read
+    /// without recording a rebuild dependency.
+    pub(super) fn result_type_at(ctx: &dyn BuildContext) -> Option<ResultType> {
+        let page = ctx.get::<PageScope, _>(|scope| scope.offered.clone())??;
+        page.result_type()
+    }
+
+    /// The route whose page `ctx` is built in, read without recording a
+    /// rebuild dependency: that of the nearest navigator, also where
+    /// [`of`](Self::of) names the one around it.
     #[must_use]
-    pub(super) fn get_of(ctx: &dyn BuildContext) -> Option<Self> {
+    pub(crate) fn get_of(ctx: &dyn BuildContext) -> Option<Self> {
         let mut handle = ctx.get::<PageScope, _>(|scope| scope.page.clone())?;
         handle.captured_themes = CapturedThemes::peek(ctx);
         Some(handle)
@@ -110,7 +119,7 @@ impl PageHandle {
 
     /// The route this handle names.
     #[must_use]
-    pub(super) fn route(&self) -> RouteId {
+    pub(crate) fn route(&self) -> RouteId {
         self.route
     }
 
@@ -130,6 +139,12 @@ impl PageHandle {
         self.mounted()
     }
 
+    /// How many navigators the route's own is built in.
+    pub(crate) fn depth(&self) -> usize {
+        let above = |navigator: &NavigatorHandle| super::back_root::host_page(navigator);
+        std::iter::successors(self.mounted(), |navigator| Some(above(navigator)?.0)).count()
+    }
+
     /// Whether this route is on top of its navigator and, for a navigator
     /// built in another route's page (an `Outlet`'s, for one), whether that
     /// page is on top of its own, up to the outermost navigator.
@@ -137,6 +152,25 @@ impl PageHandle {
     pub fn is_current(&self) -> bool {
         self.mounted()
             .is_some_and(|navigator| super::back_root::is_shown_on_top(&navigator, self.route))
+    }
+
+    /// Whether this route is the active page of its navigator (ignoring
+    /// pageless `PopupRoute`s pushed above it) and every enclosing host page
+    /// up to the outermost navigator is likewise the active page of its own.
+    #[must_use]
+    pub(crate) fn is_active_page(&self) -> bool {
+        self.mounted().is_some_and(|navigator| {
+            super::back_root::is_shown_as_active_page(&navigator, self.route)
+        })
+    }
+
+    /// Whether this route is `target` itself or an active page inside a nested
+    /// navigator hosted by `target`.
+    #[must_use]
+    pub(crate) fn is_active_within_route(&self, target: RouteId) -> bool {
+        self.mounted().is_some_and(|navigator| {
+            super::back_root::is_active_within_route(&navigator, self.route, target)
+        })
     }
 
     /// [`is_current`](Self::is_current), the popups over the page aside: it is
@@ -379,14 +413,21 @@ impl PageHandle {
     /// covers it, completing its [`RouteResult`] with `None`.
     ///
     /// Returns `Ok(false)` when removing this route would take a Router's last
-    /// page or is blocked by an active [`NavigationBlocker`](crate::NavigationBlocker).
+    /// page, when the Router's guard is deciding an edit, or when blocked by an
+    /// active [`NavigationBlocker`](crate::NavigationBlocker).
     ///
     /// # Errors
     ///
     /// [`PageError::DuringBuild`] while the UI runtime builds, and
     /// [`PageError::Gone`] once this route has left its navigator.
     pub fn dismiss(&self) -> Result<bool, PageError> {
-        Ok(self.editable()?.remove_route(self.route))
+        let navigator = self.editable()?;
+        if let Some(stack) = stack_of(&navigator, self.route) {
+            return Ok(stack
+                .dismiss(&navigator, self.route, &mut None)
+                .unwrap_or(false));
+        }
+        Ok(navigator.remove_route(self.route))
     }
 
     /// Remove this route from its navigator even when another popup or route
@@ -400,13 +441,26 @@ impl PageHandle {
     pub fn dismiss_with<T: 'static>(&self, value: T) -> Result<bool, PageError> {
         let navigator = self.editable()?;
         let asked = ResultType::of::<T>();
-        if let Some(declared) = self.result_type()
+        let mut result = Some(AnyResult::new(value));
+        if let Some(stack) = stack_of(&navigator, self.route) {
+            return match stack.dismiss(&navigator, self.route, &mut result) {
+                Ok(removed) => {
+                    drop(result);
+                    Ok(removed)
+                }
+                Err(declared) => {
+                    drop(result);
+                    Err(PageError::ResultType { declared, asked })
+                }
+            };
+        }
+        if let Some(declared) = navigator.result_type(self.route)
             && declared != asked
         {
-            drop(value);
+            drop(result);
             return Err(PageError::ResultType { declared, asked });
         }
-        Ok(navigator.remove_route_erased(self.route, Some(AnyResult::new(value))))
+        Ok(navigator.remove_route_erased(self.route, result))
     }
 
     /// Take the route away at once, with no value and no exit transition, from
@@ -499,6 +553,12 @@ pub enum PageError {
 /// another page depends on that page's scope.
 pub(crate) struct PageScope {
     page: PageHandle,
+    /// What [`PageHandle::of`] gives below: `page`, or for a page that shows
+    /// what is on another ([`PageRoute::showing_host`]) that other one, where
+    /// there is one.
+    ///
+    /// [`PageRoute::showing_host`]: super::PageRoute::showing_host
+    offered: Option<PageHandle>,
     status: PageStatus,
     child: Terminal<BoxedView>,
 }
@@ -511,13 +571,14 @@ struct PageStatus {
 }
 
 impl PageScope {
-    pub(crate) fn new(page: PageHandle, child: BoxedView) -> Self {
+    pub(crate) fn new(page: PageHandle, offered: Option<PageHandle>, child: BoxedView) -> Self {
         let status = PageStatus {
-            is_current: page.is_current(),
-            can_pop: page.can_pop(),
+            is_current: offered.as_ref().is_some_and(PageHandle::is_current),
+            can_pop: offered.as_ref().is_some_and(PageHandle::can_pop),
         };
         Self {
             page,
+            offered,
             status,
             child: Terminal::new(child),
         }
@@ -528,6 +589,7 @@ impl Clone for PageScope {
     fn clone(&self) -> Self {
         Self {
             page: self.page.clone(),
+            offered: self.offered.clone(),
             status: self.status,
             child: Terminal::new(self.child.clone()),
         }
@@ -553,7 +615,7 @@ impl InheritedView for PageScope {
     }
 
     fn update_should_notify(&self, old: &Self) -> bool {
-        self.page != old.page || self.status != old.status
+        self.page != old.page || self.offered != old.offered || self.status != old.status
     }
 }
 

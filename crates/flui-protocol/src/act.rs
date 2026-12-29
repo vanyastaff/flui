@@ -411,6 +411,9 @@ vocabulary! {
         /// The window's keyboard focus is on it, on an element under it or on the field it is part
         /// of. Asked by an act that types, once it gave the element the focus.
         Focused => "focused",
+        /// No dialog is open over the window: it takes no act until its question is answered
+        /// (`window.dialog`).
+        Unblocked => "unblocked",
         /// The field that holds the focus takes text. Asked by `element.type_text`.
         Editable => "editable",
     }

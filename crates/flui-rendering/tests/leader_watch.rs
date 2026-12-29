@@ -4,10 +4,13 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_foundation::Listenable;
 use flui_foundation::geometry::Size;
+use flui_foundation::{Listenable, TextDirection};
 use flui_layer::LayerLink;
-use flui_objects::{RenderFlex, RenderLeaderLayer, RenderSizedBox};
+use flui_objects::{
+    AnchoredText, RenderFlex, RenderLeaderLayer, RenderParagraph, RenderSizedBox, TextLeader,
+};
+use flui_painting::typography::TextSpan;
 use flui_rendering::layout::Mounted;
 use flui_rendering::{
     constraints::BoxConstraints,
@@ -153,6 +156,50 @@ fn a_watch_hears_only_changes() {
     scene.paint();
     scene.complete();
     assert_eq!((heard.get(), height(&watch)), (2, Some(30.0)));
+}
+
+/// A leader in a text is read with its ends and boxes, and a frame that draws it in other boxes
+/// inside the same rectangle is heard; one that repaints the text is not.
+///
+/// Red-check: compare the watched leaders' geometry alone (the second text is not heard).
+#[test]
+fn a_watch_hears_other_boxes_in_the_same_rectangle() {
+    let link = LayerLink::new();
+    let text = |words: &str| {
+        let mut text = RenderParagraph::new(TextSpan::new(words), TextDirection::Ltr);
+        let _ = text.set_leaders(&[TextLeader::new(link, AnchoredText::Range(0..words.len()))]);
+        text
+    };
+    let first = "mmmmmm\na\nmm";
+    let scene = Scene::with_leader(10.0, |_| box_node(text(first)).label("sized"));
+    let watch = scene.watch(link);
+    let (heard, _listening) = counted(&watch);
+    let frame = || {
+        scene.paint();
+        scene.complete();
+    };
+    let edit = |change: &dyn Fn(&mut RenderParagraph) -> flui_rendering::RenderUpdateImpact| {
+        scene.cell.with_mut(|owner| {
+            update_render_object::<RenderParagraph>(owner, scene.sized, change);
+        });
+    };
+    frame();
+    let boxes = |watch: &LeaderWatch| {
+        let parts = watch.parts().expect("a place in a text has its ends");
+        parts.fragments.to_vec()
+    };
+    let (place, before) = (watch.geometry(), boxes(&watch));
+    assert_eq!((heard.get(), before.len()), (1, 3));
+
+    edit(&|text| text.set_selection(Some(0..2)));
+    frame();
+    assert_eq!(heard.get(), 1, "a repaint moves no box");
+
+    edit(&|text| text.set_text(TextSpan::new("mmmmmm\naa\nm")));
+    frame();
+    assert_eq!(watch.geometry(), place, "premise: the same rectangle");
+    assert_ne!(boxes(&watch), before);
+    assert_eq!(heard.get(), 2, "other boxes");
 }
 
 /// A frame run on the owner itself, as a harness does, is heard as one of its cell is.
@@ -523,10 +570,12 @@ fn absence_epoch_advances_across_deferred_offstage_round_trip() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root, registry) = tree::mount(
         &mut owner,
-        box_node(RenderOffstage::new(false)).label("gate").child(
-            box_node(Mounted::new(RenderLeaderLayer::new(link)))
-                .child(box_node(RenderSizedBox::fixed(10.0, 20.0))),
-        ),
+        box_node(Mounted::new(RenderOffstage::new(false)))
+            .label("gate")
+            .child(
+                box_node(Mounted::new(RenderLeaderLayer::new(link)))
+                    .child(box_node(RenderSizedBox::fixed(10.0, 20.0))),
+            ),
     );
     owner.set_root_id(Some(root));
     owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(200.0, 200.0))));
@@ -550,11 +599,15 @@ fn absence_epoch_advances_across_deferred_offstage_round_trip() {
     // Leave the scene without draining the post-frame lane (simulating a
     // deferred delivery), then return at the exact same geometry.
     cell.with_mut(|owner| {
-        update_render_object::<RenderOffstage>(owner, gate, |g| g.set_offstage(true));
+        update_render_object::<Mounted<RenderOffstage>>(owner, gate, |gate| {
+            gate.update(&mut RenderOffstage::new(true))
+        });
     });
     host.run_cell_frame(&cell).expect("frame 2 (offstage)");
     cell.with_mut(|owner| {
-        update_render_object::<RenderOffstage>(owner, gate, |g| g.set_offstage(false));
+        update_render_object::<Mounted<RenderOffstage>>(owner, gate, |gate| {
+            gate.update(&mut RenderOffstage::new(false))
+        });
     });
     host.run_cell_frame(&cell).expect("frame 3 (returned)");
 
@@ -586,7 +639,7 @@ fn a_leader_watch_reports_a_change_of_its_clip_and_transform() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root, registry) = tree::mount(
         &mut owner,
-        box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
+        box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT))).child(
             box_node(Mounted::new(RenderClipRect::of(
                 RectClip(Some(Rect::from_ltrb(0.0, 0.0, 100.0, 100.0))),
                 Clip::HardEdge,
@@ -721,9 +774,9 @@ fn a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow(
     use flui_rendering::view::ScrollPosition;
 
     fn sized(width: f64, height: f64) -> TreeNode {
-        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-            width, height,
-        ))))
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::tight(Size::new(width, height)),
+        )))
     }
 
     let leader = |link: LayerLink| {
@@ -745,13 +798,21 @@ fn a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow(
     let scenes: [(&str, Build, ClipAgreement); 6] = [
         (
             "no clip",
-            |leader| box_node(RenderPadding::new(EdgeInsets::only_left(20.0))).child(leader),
+            |leader| {
+                box_node(Mounted::new(RenderPadding::new(EdgeInsets::only_left(
+                    20.0,
+                ))))
+                .child(leader)
+            },
             ClipAgreement::Same,
         ),
         (
             "a clip cuts it",
             |leader| {
-                box_node(RenderPadding::new(EdgeInsets::only_left(20.0))).child(
+                box_node(Mounted::new(RenderPadding::new(EdgeInsets::only_left(
+                    20.0,
+                ))))
+                .child(
                     box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge)))
                         .child(sized(50.0, 30.0).child(leader)),
                 )
@@ -763,7 +824,10 @@ fn a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow(
             |leader| {
                 box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge))).child(
                     sized(70.0, 70.0).child(
-                        box_node(RenderPadding::new(EdgeInsets::only_left(30.0))).child(
+                        box_node(Mounted::new(RenderPadding::new(EdgeInsets::only_left(
+                            30.0,
+                        ))))
+                        .child(
                             box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge)))
                                 .child(sized(60.0, 40.0).child(leader)),
                         ),
@@ -838,7 +902,8 @@ fn a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow(
             let (root, registry) = tree::mount(
                 &mut owner,
                 box_node(Mounted::new(RenderRepaintBoundary)).child(
-                    box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(build(leader(link))),
+                    box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT)))
+                        .child(build(leader(link))),
                 ),
             );
             owner.set_root_id(Some(root));
@@ -946,7 +1011,7 @@ fn geometry_in(
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root, _registry) = tree::mount(
         &mut owner,
-        box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(build(
+        box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT))).child(build(
             box_node(Mounted::new(RenderLeaderLayer::new(link)))
                 .child(box_node(RenderColoredBox::red(80.0, 60.0))),
         )),
@@ -1106,7 +1171,7 @@ impl Watched {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let (root, registry) = tree::mount(
             &mut owner,
-            box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
+            box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT))).child(
                 box_node(RenderTransform::new(perspective)).child(
                     box_node(Mounted::new(RenderClipRect::of(
                         RectClip(Some(clip)),

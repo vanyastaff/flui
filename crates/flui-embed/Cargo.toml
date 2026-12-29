@@ -1,0 +1,77 @@
+[package]
+autotests = false
+publish = ["crates-io"]
+name = "flui-embed"
+# Evolving: versioned `0.N` apart from the train (ADR-0238 §8), as `flui-sdk` is.
+version = "0.1.0-dev"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Runs a FLUI interface inside an application that has a loop of its own: a game engine, a CAD viewport, a video player"
+keywords = ["gui", "ui", "embedding", "game", "flui"]
+categories = ["gui", "game-development"]
+
+
+[features]
+default = []
+# Test support: settling a frame as drawn with no painter (`testing::draw`), for this crate's
+# tests and an application's.
+testing = []
+
+[dependencies]
+# The runtime a turn moves, the sink a frame leaves it through and the list of what keeps it
+# from being at rest.
+flui-runtime = { workspace = true }
+# `app_root`, the keyboard traversal every host puts above its root widget.
+flui-widgets = { workspace = true }
+# The root view.
+flui-view = { workspace = true }
+# The window contract the application's surface plays, its input and its cursor.
+flui-platform = { workspace = true }
+# The clock, identities, metrics and geometry.
+flui-foundation = { workspace = true }
+# The published scene a frame carries.
+flui-layer = { workspace = true }
+# The fonts text is shaped with.
+flui-painting = { workspace = true }
+# The gesture presets of a platform.
+flui-interaction = { workspace = true }
+# `ClockSource`, through which the runtime reads the application's time.
+flui-scheduler = { workspace = true }
+# The handles a window with no native surface refuses.
+raw-window-handle = { workspace = true }
+smallvec = { workspace = true }
+thiserror = { workspace = true }
+web-time = { workspace = true }
+
+[dev-dependencies]
+flui-embed = { path = ".", features = ["testing"] }
+flui-foundation = { workspace = true, features = ["testing"] }
+flui-interaction = { workspace = true, features = ["testing"] }
+# `DrawList`, what a scene draws.
+flui-rendering = { workspace = true, features = ["testing"] }
+# The fraction a slide is stated in.
+flui-objects = { workspace = true }
+# The headless host the embedded run is compared with, and the counting allocator.
+flui-testing = { path = "../flui-testing" }
+static_assertions = { workspace = true }
+
+[[test]]
+name = "embed_it"
+path = "tests/main.rs"
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
+# Tier H, beside `flui-app`: a host whose loop is the application's (ADR-0554).
+[package.metadata.flui]
+tier = "H"
+tier-kind = "evolving"
+order = 6
+# The application has a window system of its own, and its graph takes none of FLUI's (ADR-0554 §1).
+reach-forbid = ["flui-native", "flui-app"]

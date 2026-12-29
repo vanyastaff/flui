@@ -109,6 +109,11 @@ impl LayerDispatcher<'_> {
         });
     }
 
+    /// Record the band of a border whose sides differ.
+    pub(crate) fn render_border(&mut self, band: &flui_painting::BorderBand, transform: &Matrix4) {
+        self.with_transform(transform, |painter| painter.draw_border(band));
+    }
+
     /// Record a set of points; each mode reads `paint` whatever its style.
     ///
     /// - `Points`: a filled disc for a round cap, else a filled square, `stroke_width` across;

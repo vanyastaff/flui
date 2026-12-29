@@ -29,10 +29,12 @@ tier pkg ── flui-material [1], flui-cupertino [2], flui-devtools [3],
         │     devtools; flui-system is the capability crate)
         │
 tier H  ── flui-native [1], flui-app [2], flui-driver [3], flui-cli [4],
-        │    flui [5]
+        │    flui [5], flui-embed [6]
         │    (flui-native = the core host; only flui-app depends on it;
         │     flui-driver = the driver's client, never linked into an
         │     app: it reaches neither flui-native nor flui-app;
+        │     flui-embed = the host of an application's own loop: it
+        │     reaches neither of the two either;
         │     flui = the facade, the root package)
         │
 tier K  ── flui-view [1], flui-widgets [3], flui-runtime [4],
@@ -98,18 +100,18 @@ One owner thread hosts every UI runtime ([ADR-0266](adr/ADR-0266-one-owner-threa
 
 ## Type-Safe Children: the Arity System
 
-Every `RenderBox` declares its child count as an associated type, `type Arity`, drawn from the sealed `flui_foundation::Arity` markers; the layout context it receives, `BoxLayoutContext<'_, A, PD>`, is typed by that arity.
+A `RenderBox` declares its child count as an associated type, `type Arity`, drawn from the sealed `flui_foundation::Arity` markers; the layout context it receives, `BoxLayoutContext<'_, A, PD>`, is typed by that arity.
 
 | Arity | Children | Used by (for example) |
 |-------|----------|---------|
 | `Leaf` | 0 | `RenderImage`, `RenderColoredBox` |
 | `Optional` | 0 or 1 | — |
-| `Single` (`Exact<1>`) | exactly 1 | `RenderPadding` |
+| `Single` (`Exact<1>`) | exactly 1 | `RenderFittedBox` |
 | `Exact<N>`, `AtLeast<N>`, `Range<MIN, MAX>` | a fixed count, a minimum, a range | — |
 | `Variable` | 0..n | `RenderFlex`, `RenderFlow`, `RenderListBody` |
 
 ```rust
-impl RenderBox for RenderPadding {
+impl RenderBox for RenderFittedBox {
     type Arity = Single;
     type ParentData = BoxParentData;
 
@@ -119,13 +121,15 @@ impl RenderBox for RenderPadding {
 }
 ```
 
+A box of one child is moving to a second form, which has no arity and no `perform_layout`: a struct of what it is configured with, whose `Render::Children` names the kind of children and whose one `BoxLayout::layout` body lays the child out and answers every question about the size ([ADR-0521](adr/ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)). `RenderPadding` and `RenderAlign` are written so.
+
 ## ID Offset Pattern
 
 Slab-based storage uses 0-based indices internally. Every public ID has a niche (a `NonZero*` payload), so `Option<Id>` costs no extra space, but only the plain slab-backed IDs are the slot plus one. There are three shapes:
 
 - **Plain IDs** (`flui_foundation::id`) wrap a `NonZeroUsize` and address slab storage (`ViewId`, `LayerId`, `SemanticsId`): the slot plus one, so insert `slab_index + 1`, look up `id.get() - 1`.
 - **Minted IDs** (`flui_foundation::sequence`) have no slot behind them (`ListenerId`, `FrameCallbackId`, `PressId`, `InputSequenceId`): an opaque `NonZeroU64`, 64-bit on every target, whose only constructor is the `IdMint` family (`IdMint` owner-local, `AtomicIdMint` where two threads mint one domain). No value is built from a number, an id is never issued twice, and an exhausted mint refuses, typed (`IdExhausted`), forever.
-- **Generational IDs** (`flui_foundation::id`: `ElementId`, `RenderId`, `UiRuntimeId`, …) pack the slab index with a non-zero value the owning tree steps at each release, in a `NonZeroU64` whose top bit is reserved for a domain tag (a synthetic semantics identity sets it; ADR-0320), so an id held across a slot's reuse fails the check instead of addressing the new occupant. A plain key holds a 31-bit `Generation` above a 32-bit slot. A `RenderId` is sealed (ADR-0548): a 12-bit seal its owner leased, a 25-bit `Count` and a 26-bit slot, so an id of one owner resolves in no other; outside its owner it is named by its `SlotName`. They have no `get()`; the owning tree's accessors use `.index()` (0-based). A slot never returns to circulation under a value an id has carried: `RenderTree` and the signal arena retire a slot whose generations or counts are exhausted, and `ElementTree` refuses that removal with a panic before any teardown.
+- **Generational IDs** (`flui_foundation::id`: `ElementId`, `RenderId`, `UiRuntimeId`, …) pack the slab index with a non-zero value the owning tree steps at each release, in a `NonZeroU64` whose top bit is reserved for a domain tag (a synthetic semantics identity sets it; ADR-0320), so an id held across a slot's reuse fails the check instead of addressing the new occupant. A plain key holds a 31-bit `Generation` above a 32-bit slot. A `RenderId` is sealed (ADR-0565): a 12-bit seal its owner leased, a 25-bit `Count` and a 26-bit slot, so an id of one owner resolves in no other; outside its owner it is named by its `SlotName`. They have no `get()`; the owning tree's accessors use `.index()` (0-based). A slot never returns to circulation under a value an id has carried: `RenderTree` and the signal arena retire a slot whose generations or counts are exhausted, and `ElementTree` refuses that removal with a panic before any teardown.
 
 ```rust
 let slab_index = self.nodes.insert(node);
@@ -176,7 +180,22 @@ Text shaping is **not** a `Platform` method: a platform text-system binding (`Pl
 
 ## Confinement of `unsafe`
 
-The workspace sets `unsafe_code = "warn"`; `flui-painting` and `flui-platform` forbid it outright, and `flui-native` allows it for its OS bindings. Outside `flui-native`, compiled production code uses `unsafe` at a few narrow sites: `flui-rendering`'s subtree arena, `flui-foundation`'s unchecked id constructor, `flui-log`'s subscriber backends, `flui-hot-reload`'s dynamic-library loading and `flui-cli`'s Windows std-handle inheritance and private session-file DACL calls (`src/proc.rs`, `src/agent/`). `flui-engine` denies `unsafe` in its hand-written production code; its `*/generated.rs` bridges allow it for the included `wgsl_bindgen` output (its `unsafe impl` of `Pod` and `Zeroable`), and its test code has a fake window target; the one allocation-counting `GlobalAlloc` is `flui-foundation`'s test support (`testing::heap::CountingAllocator`, behind its `testing` feature), which every test that counts allocations installs; the `transmute` in `flui-cli`'s hot-reload template is source text emitted into a generated project, not code the CLI runs. Each `unsafe` block carries a `// SAFETY:` comment naming the invariant it relies on. The widget catalog, the design systems and application code are `unsafe`-free.
+The workspace sets `unsafe_code = "warn"`: outside the OS bindings each use carries an `#[expect]` with its reason, and every block a `// SAFETY:` comment with the invariant it relies on. A crate whose shipped code needs none says so to the compiler, with `#![forbid(unsafe_code)]`, or with `deny` where a `flui-view` macro writes the adopter entry of a development build. Those are the widget catalog, the design systems, painting, the platform contract, the runtime and every other crate not named here. `flui-app` only passes on the promises of the pipeline cache and of a loaded scene, and `flui-macros` writes the entry points of the libraries below. An application needs none either, unless it lends the engine memory of its own.
+
+What the rest takes on trust, and who checks it:
+
+| Where | What it trusts | Checked by |
+|-------|----------------|------------|
+| Memory FLUI manages itself: the frame arena (`flui-foundation`, `arena/`), the slots of the render tree (`flui-rendering`, `storage/node_slab.rs`) and the guard of an OS callback (`flui-foundation`, `panic/os_boundary.rs`) | the rules in each module's own comment | Miri, in the full lane; the arena's allocator also by Kani, once a week, for every order of the calls its harnesses bound |
+| OS calls: `flui-native`, `flui-system`, the lanes of `flui-driver`, `flui-cli` on Windows, the Android log of `flui-log` | the signatures in `windows`, `objc2`, `jni` and `libc`, and what each system's documentation says of the call: who owns a handle, which thread may ask, how long a pointer lives | the compiler, for the types; for the rest a run on that system, in `nightly-platforms.yml` or on a device |
+| Compiled pipelines read back from the application's storage (`flui-engine`, `pipelines/store.rs`) | that the engine wrote them: the driver reads the bytes unchecked. The envelope's digest finds a damaged value and not a forged one, so whoever can write to the application's data directory is trusted | tests over damaged envelopes; the storage an application is handed refuses the name |
+| Pictures lent to the engine: DMA-BUF and `AHardwareBuffer` (`flui-layer`, `external_surface.rs`; `flui-engine`, `resources/external_textures/`) | the application: the address is live and the layout is the exporter's. The constructors are `unsafe fn`, so the caller signs for it | nobody inside FLUI |
+| What `wgpu` does not wrap: swap chains and composition surfaces, shader bytecode, the system's shader compiler (the engine's own list is in its [`ARCHITECTURE.md`](../crates/flui-engine/ARCHITECTURE.md)) | a borrowed handle is not kept past its owner, and Direct3D returns what it documents | a read of the code, and a run on Windows |
+| Uniforms of the shaders (`flui-engine`, the `wgsl_bindgen` output) | `Pod` and `Zeroable` for each generated struct | the generated assertions of every offset and size, at compile time |
+| Code loaded into a running application (`flui-hot-reload`, `dev_reload/` of `flui-view`) | a library built by the same compiler from the same sources. Equal tokens do not prove that: they compare the compiler, the crate's version and the size of a `Scene` | the token, before the first call of a plugin. Development builds only |
+| Counting the heap (`flui-foundation`, `testing/heap.rs`) | the system allocator it forwards to | the tests that use it. Never in a shipped build |
+
+The second row is the largest and the least checked: no tool reads an operating system's documentation. So a change there names the system it was run on.
 
 ## Logging and Errors
 

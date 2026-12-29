@@ -6,7 +6,8 @@
 //! ([`PipelineOwner::child_placement`]) follow the paint walk and the composite after it: a node the
 //! paint walk skips and a follower the composite hides are not drawn, a transform step is
 //! [`RenderObject::apply_paint_transform`](crate::traits::RenderObject::apply_paint_transform)
-//! with the follower placement the last composite resolved, and a clip is the parent's
+//! with the transform a sliver's layout placed the child under and the follower placement the last
+//! composite resolved, and a clip is the parent's
 //! [`describe_approximate_paint_clip`](crate::traits::RenderObject::describe_approximate_paint_clip),
 //! which the page of a popup replaces with its own box, being shown on a surface of its own.
 //! The input-region walk and the presented-node walk compose through them, and
@@ -29,7 +30,8 @@ use super::subtree_arena::ensure_stack;
 #[non_exhaustive]
 pub struct PresentedPlacement {
     /// The mapping from the node's local coordinates into the window, as the paint walk
-    /// composes it for the node: every ancestor's paint transform and the follower placement
+    /// composes it for the node: every ancestor's paint transform, the transform a sliver placed a
+    /// child under and the follower placement
     /// the last composite resolved, not the node's own drawn transform.
     pub transform: Matrix4,
     /// The part of the window every ancestor's approximate paint clip
@@ -119,7 +121,7 @@ impl PipelineOwner {
     /// order painted every child; one that did lists the slots it drew, and leaves out a
     /// child it does not show (an `Offstage` child, an overlay entry an opaque one covers). Before a
     /// parent's first paint, every slot counts as drawn.
-    pub(super) fn last_paint_drew_slot(&self, parent_id: RenderId, slot: usize) -> bool {
+    pub(crate) fn last_paint_drew_slot(&self, parent_id: RenderId, slot: usize) -> bool {
         self.last_child_paint_orders
             .get(&parent_id)
             .is_none_or(|order| order.iter().any(|entry| entry.slot == slot))
@@ -203,7 +205,8 @@ impl PipelineOwner {
     /// The placement of `child` (`child_id`), which `parent` (`parent_id`) draws in `slot`,
     /// from `parent`'s own `placement`: the parent's clip for the slot mapped through the
     /// parent's transform (an unmappable clip hides the child rather than lifting the
-    /// limit), then the parent's paint transform for the slot and the child's follower
+    /// limit), then the parent's paint transform for the slot, the transform the parent's layout
+    /// placed the child under and the child's follower
     /// placement. `tracked` stands in for the parent's paint transform where a motion track
     /// moves its content and the caller reads it at a time of its own; without it a track is
     /// read at rest. A popup is shown whole on its own surface: it keeps the place of its corner
@@ -228,13 +231,9 @@ impl PipelineOwner {
             clip = clip.intersect(&mapped).unwrap_or(Rect::ZERO);
         }
         let mut transform = placement.transform;
-        if let Some(tracked) = tracked {
-            let offset = child.offset();
-            // A layer is drawn on the plane of the one around it, as `apply_paint_transform` has it.
-            transform *= tracked.flattened() * Matrix4::translation(offset.dx, offset.dy, 0.0);
-        } else {
-            parent.apply_paint_transform(slot, child.offset(), &mut transform)?;
-        }
+        transform *= self
+            .render_tree
+            .child_step(parent, slot, (child_id, child), tracked)?;
         self.compose_follower_placement(child_id, &mut transform);
         if transform
             .to_col_major_array()

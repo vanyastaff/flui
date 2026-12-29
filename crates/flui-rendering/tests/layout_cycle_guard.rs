@@ -8,6 +8,7 @@
 
 use flui_foundation::geometry::Size;
 use flui_objects::{RenderColoredBox, RenderPadding};
+use flui_rendering::layout::Mounted;
 use flui_rendering::{constraints::BoxConstraints, error::RenderError};
 
 use crate::common::fresh_layout_pipeline;
@@ -43,12 +44,12 @@ pub(crate) fn callback_reentry_poisons_structural_cycle() {
     let mut pipeline = fresh_layout_pipeline();
     let p1 = flui_rendering::testing::raw_tree::insert_box(
         &mut pipeline,
-        Box::new(RenderPadding::all(5.0)),
+        Box::new(Mounted::new(RenderPadding::all(5.0))),
     );
     let p2 = flui_rendering::testing::raw_tree::insert_box_child(
         &mut pipeline,
         p1,
-        Box::new(RenderPadding::all(2.0)),
+        Box::new(Mounted::new(RenderPadding::all(2.0))),
     )
     .expect("p2 insert");
     flui_rendering::testing::raw_tree::append_unlinked_child(&mut pipeline, p2, p1);

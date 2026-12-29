@@ -35,7 +35,10 @@ use crate::{
     traits::SemanticsClip,
 };
 
-use super::{PipelineOwner, placement::popup_placement, subtree_arena::ensure_stack};
+use super::{
+    PipelineOwner, paint_poison::PaintPoison, placement::popup_placement,
+    subtree_arena::ensure_stack,
+};
 
 #[cfg(any(test, feature = "testing"))]
 mod assembly_record;
@@ -788,8 +791,8 @@ fn assembly_decisions(
 /// Whether `node`, which is `id`'s, lets the walk at its children. One whose paint panicked keeps its
 /// own semantics node, and the frame drew none of its children: the accessibility tree leaves them out
 /// with it (ADR-0478 §4).
-fn presents_children(id: RenderId, node: &RenderNode, regions: &AssemblyRegions<'_>) -> bool {
-    !node.excludes_semantics_subtree() && !regions.paint_poison.contains(id)
+fn presents_children(id: RenderId, node: &RenderNode, paint_poison: &PaintPoison) -> bool {
+    !node.excludes_semantics_subtree() && !paint_poison.contains(id)
 }
 
 /// How many nodes of its own an only child may contribute and still be recorded for them.
@@ -835,7 +838,7 @@ fn present_child<'a>(
     {
         return None;
     }
-    let child_transform = child_transform(node, child, child_slot, transform)?;
+    let child_transform = child_transform(tree, node, (child_id, child), child_slot, transform)?;
     // A popup is shown whole on a surface of its own: no clip above it takes anything from it
     // (ADR-0536 §6).
     if child.is_popup_boundary() {
@@ -994,7 +997,7 @@ fn build_semantics_fragments_impl<'f>(
     // Read with one cursor, before the first child at or past an entry's slot, whether or not that
     // child is presented.
     let mut among = authored.among_children.into_iter().peekable();
-    if presents_children(id, node, regions) {
+    if presents_children(id, node, regions.paint_poison) {
         // An only child is walked with its parent, and its subtrees are kept below, where the tree
         // branches, unless there was a mark at one of the two: another is likely to follow, as in an
         // animation, and then either what it moves is kept whole or the change stops there. One with
@@ -1847,12 +1850,13 @@ fn node_semantics_rect(node: &RenderNode, transform: Matrix4) -> Option<Rect<f64
 
 /// Compose the same committed mapping used by paint and coordinate queries.
 fn child_transform(
+    tree: &RenderTree,
     parent: &RenderNode,
-    child: &RenderNode,
+    child: (RenderId, &RenderNode),
     slot: usize,
     mut transform: Matrix4,
 ) -> Option<Matrix4> {
-    parent.apply_paint_transform(slot, child.offset(), &mut transform)?;
+    transform *= tree.child_step(parent, slot, child, None)?;
     transform
         .to_col_major_array()
         .iter()

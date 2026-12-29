@@ -60,6 +60,9 @@ pub struct DetachedRenderSubtrees {
     /// Whether the semantics tree was owed a fresh assembly before this detach vacated the
     /// owner root: reattaching the same root restores that, since the root it built is back.
     semantics_root_vacated_before: bool,
+    /// The nodes of the batch a split took a child from: reattached, they owe a layout the
+    /// closed interval could not mark them for.
+    split_from: Vec<RenderId>,
 }
 
 impl DetachedRenderSubtrees {
@@ -351,6 +354,83 @@ impl PipelineOwner {
             nodes,
             vacated_owner_root,
             semantics_root_vacated_before,
+            split_from: Vec::new(),
+        })
+    }
+
+    /// Splits the subtrees under `root_ids` off a detached batch, as a batch of their own.
+    ///
+    /// For a subtree that goes to another parent while the one around it waits: `token` keeps
+    /// the right to the rest, which may be attached or released before the split part or after.
+    ///
+    /// # Errors
+    ///
+    /// The conditions of [`Self::detach_render_subtrees`], where a node counts as detached
+    /// already unless `token` holds it. A failure changes neither the tree nor `token`.
+    pub fn split_detached_render_subtrees(
+        &mut self,
+        token: &mut DetachedRenderSubtrees,
+        root_ids: &[RenderId],
+    ) -> Result<DetachedRenderSubtrees, DetachRenderSubtreesError> {
+        let held: FxHashMap<RenderId, AttachmentEpoch> = token
+            .nodes
+            .iter()
+            .filter(|_| Rc::ptr_eq(&self.relocation_owner_seal, &token.owner_seal))
+            .map(|record| (record.render_id, record.attachment_epoch))
+            .collect();
+        let nodes = self.collect_batch(root_ids, |render_id, node| {
+            held.get(&render_id)
+                .copied()
+                .filter(|epoch| node.is_detached_after(*epoch))
+        })?;
+
+        for &root_id in root_ids {
+            if let Some(parent_id) = self.render_tree.parent(root_id) {
+                self.render_tree.drop_child(parent_id, root_id);
+                if !token.split_from.contains(&parent_id) {
+                    token.split_from.push(parent_id);
+                }
+            }
+            if let Some(root) = self.render_tree.get_mut(root_id) {
+                let _ = root.clear_parent_data();
+            }
+        }
+
+        let membership: SlotSet<_> = nodes.iter().map(|record| record.render_id).collect();
+        let split_from;
+        (split_from, token.split_from) = std::mem::take(&mut token.split_from)
+            .into_iter()
+            .partition(|parent| membership.contains(*parent));
+        // The roots that stay keep their order, and their nodes name them by it.
+        let stays: Vec<Option<usize>> = token
+            .roots
+            .iter()
+            .scan(0, |next, root| {
+                let stays = !membership.contains(*root);
+                let index = stays.then_some(*next);
+                *next += usize::from(stays);
+                Some(index)
+            })
+            .collect();
+        token.roots.retain(|root| !membership.contains(*root));
+        token
+            .nodes
+            .retain(|record| !membership.contains(record.render_id));
+        for record in &mut token.nodes {
+            record.root_index = stays[record.root_index]
+                .expect("BUG: a node outside the split subtrees is under a root that stays");
+        }
+        let vacated_owner_root = token
+            .vacated_owner_root
+            .take_if(|root| membership.contains(*root));
+
+        Ok(DetachedRenderSubtrees {
+            owner_seal: Rc::clone(&token.owner_seal),
+            roots: root_ids.to_vec(),
+            nodes,
+            vacated_owner_root,
+            semantics_root_vacated_before: token.semantics_root_vacated_before,
+            split_from,
         })
     }
 
@@ -458,6 +538,10 @@ impl PipelineOwner {
             }
         }
 
+        for &parent_id in &token.split_from {
+            self.note_render_child_membership_changed(parent_id);
+        }
+
         for &root_id in &token.roots {
             // The destination edge was written while the batch was detached;
             // the subtree takes the depth of its new position.
@@ -524,6 +608,16 @@ impl PipelineOwner {
         &self,
         root_ids: &[RenderId],
     ) -> Result<Vec<DetachedRenderNode>, DetachRenderSubtreesError> {
+        self.collect_batch(root_ids, |_, node| node.attachment_epoch())
+    }
+
+    /// The nodes under `root_ids`, each with the interval `epoch_of` answers for it: `None`
+    /// refuses the batch as one with a node that is detached already.
+    fn collect_batch(
+        &self,
+        root_ids: &[RenderId],
+        epoch_of: impl Fn(RenderId, &crate::storage::RenderNode) -> Option<AttachmentEpoch>,
+    ) -> Result<Vec<DetachedRenderNode>, DetachRenderSubtreesError> {
         if root_ids.is_empty() {
             return Err(DetachRenderSubtreesError::Empty);
         }
@@ -556,8 +650,7 @@ impl PipelineOwner {
                 .render_tree
                 .get(render_id)
                 .ok_or(DetachRenderSubtreesError::NodeNotFound { render_id })?;
-            let attachment_epoch = node
-                .attachment_epoch()
+            let attachment_epoch = epoch_of(render_id, node)
                 .ok_or(DetachRenderSubtreesError::AlreadyDetached { render_id })?;
             records.push(DetachedRenderNode {
                 render_id,

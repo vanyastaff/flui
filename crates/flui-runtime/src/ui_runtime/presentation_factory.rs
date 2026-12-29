@@ -81,7 +81,7 @@ impl PresentationFactory {
     ///
     /// [`RefusedAssembly`] with the untouched window and the reason: the scheduler has already
     /// been retired ([`AssemblyRefusal::RuntimeRetired`]), or the render id domain's table leased
-    /// the presentation's owner no seal ([`AssemblyRefusal::RenderOwners`], ADR-0548 §3).
+    /// the presentation's owner no seal ([`AssemblyRefusal::RenderOwners`], ADR-0565 §3).
     /// Successful assembly still requires host authorization before publication.
     pub fn assemble(
         &self,
@@ -140,7 +140,7 @@ pub enum AssemblyRefusal {
     /// The runtime's scheduler has been retired.
     #[error("the UI runtime has retired")]
     RuntimeRetired,
-    /// The render id domain's table leased the presentation's owner no seal (ADR-0548 §3).
+    /// The render id domain's table leased the presentation's owner no seal (ADR-0565 §3).
     #[error("the presentation's render owner was refused: {0}")]
     RenderOwners(flui_foundation::generation::SealRefused),
 }

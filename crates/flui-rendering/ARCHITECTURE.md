@@ -20,7 +20,7 @@ residency; offsets expose no unused implicit-scrolling policy flag
 | Box protocol | [`src/protocol/box_protocol.rs`](src/protocol/box_protocol.rs), [`src/parent_data/box_parent_data.rs`](src/parent_data/box_parent_data.rs) | `BoxConstraints`, `BoxParentData`, `Size`-based geometry. |
 | Sliver protocol | [`src/protocol/sliver_protocol.rs`](src/protocol/sliver_protocol.rs), [`src/parent_data/sliver_parent_data.rs`](src/parent_data/sliver_parent_data.rs) | Sliver protocol for scrollable layout. |
 | Child storage | [`src/storage/links.rs`](src/storage/links.rs) | Single-child + variable-children storage; the parent stores `Vec<RenderId>`. |
-| Render objects written as a configuration | [`src/layout.rs`](src/layout.rs), [`src/layout/`](src/layout/) | `Render`, the derived `RenderConfig`, `Hooks` and `Mounted`, the node the tree holds. One kind of children is built, `Through` ([ADR-0521](../../docs/adr/ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)). |
+| Render objects written as a configuration | [`src/layout.rs`](src/layout.rs), [`src/layout/`](src/layout/) | `Render`, the derived `RenderConfig`, `Hooks` and `Mounted`, the node the tree holds. Two kinds of children are built, `Through` and `One`, whose layout is one `BoxLayout` body ([ADR-0521](../../docs/adr/ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)). |
 | Concrete render objects | [`flui-objects`](../flui-objects/src/) crate | `Padding`, `Center`, `ColoredBox`, `Flex`, `Opacity`, `SizedBox`, `Transform`, …; this crate keeps only the protocol/pipeline machinery. |
 | Compositing layers | `flui-layer` crate | A sibling crate per the layered DAG ([`docs/architecture.md`](../../docs/architecture.md)). |
 
@@ -127,7 +127,8 @@ A field of `Watched` sources holds its subscriptions itself, and `Mounted` ends 
 of the node. The derive writes one line for both ways the field changes: another source, and a change
 the source tells of. An update hands the subscription of a source that stays over to the next
 configuration, so the ones left out end when the caller drops what was replaced, after the borrow of
-the tree. A part of `RenderInteractive` is the exception: it drops what it replaces inside the update.
+the tree. A field that is a configuration itself (`#[affects(part)]`) is updated and listened to through
+the same two methods, for the node of the whole.
 `Watched` has no `PartialEq` on purpose: a field that hides one behind an alias would not be
 listened to, and does not compile instead (`a_watched_source_is_seen_by_the_derive`).
 
@@ -148,6 +149,29 @@ fields that differ and leaves what they replaced in its argument; the element of
 `flui_view::ConfiguredView` drops that after the object is back in the tree and the impact applied,
 since a `Drop` is user code. `tests/configured_objects.rs` holds the update and the node of both
 trees, `a_replaced_configuration_drops_after_the_update_is_applied` in `flui-view` the order.
+
+### A box of one child writes its layout once
+
+A box that gives its child another room than its own, or another place, has `Children =
+One<BoxProtocol>` and one body, `BoxLayout::layout(&self, Room, Option<Kid>)` (ADR-0521 §1, §2). The
+walk runs it to lay the box out, and with another `Walk` behind the child to answer an intrinsic size,
+a dry layout and a dry baseline. A question is a `Room` whose upper limit along an axis is
+`Limit::Content`, which `Room::limit` answers apart from no limit at all, so a body cannot take a
+question for an infinite width.
+
+- **A child is a token.** `Kid::layout` takes it and gives a `Laid`, which alone has a size;
+  `Laid::place` takes that. The walk hides every child before the body runs and shows it when it is
+  placed, so one dropped at either step is not painted, hit, described or read for a baseline
+  (`a_child_that_is_not_placed_is_hidden`). The generation of the layout that hid it is stamped on the
+  child too, since a child no layout has placed is otherwise taken for a shown one.
+- **A question leaves nothing.** The body has `&self` and no context, so a run has nothing to undo
+  (`a_question_answers_what_the_layout_does_and_leaves_nothing`).
+- **A box's own limits stay with it.** `Room::within` records them on an axis that asks, `clamp` obeys
+  them, and `Kid::layout` drops them before the child sees its room.
+- **Between the two forms** an old parent asks a configuration through the old queries. A
+  configuration asks an old child its intrinsic size along the axis asked and its dry layout across
+  that; it does not ask at all across a room that leaves no choice, which a child without a dry layout
+  could not answer.
 
 ### Single-child baseline forwarding uses committed layout edges
 
@@ -197,8 +221,9 @@ and relocation later reopens fresh intervals.
 ### Semantics geometry follows committed paint transforms
 
 The semantics walk composes parent edges from the root
-through `RenderNode::apply_paint_transform`, including the committed child
-offset. The resulting root transform projects node bounds, unclipped reveal
+through `RenderTree::child_step`, including the committed child
+offset and the transform a sliver placed the child under. The resulting
+root transform projects node bounds, unclipped reveal
 geometry and parent clips. Recomputing only layout offsets leaves animation
 bounds behind the painted child.
 
@@ -661,6 +686,33 @@ stale mark on the record. A test for any of them needs **two frames**: a child n
 size zero and paints nothing regardless, so a single-frame version passes with the gate removed.
 `FrameRun::run_frame_again` exists for it.
 
+### A transform a sliver places a child under is part of the placement
+
+A sliver's layout may name a matrix beside the offset (`SliverLayoutContext::place_child_under`,
+[ADR-0544](../../docs/adr/ADR-0544-a-lazy-slivers-layout-places-a-child-under-a-transform-and-a-list-wheel-is-one-such-sliver.md)
+§1). It is staged for the pass and committed with the offset, on success alone and under the same
+generation stamp, so no layout that failed and no paint writes one. The tree keeps the matrices by
+child (`storage/child_transforms.rs`) and each child one bit in its flags: a reader of a child without a
+transform pays for the flag test and nothing else, and `RenderState` has not grown (a `const`
+assertion in `storage/state.rs`).
+
+`RenderTree::child_step` is the one composition of the step from a child to its parent: the parent's
+paint transform, or the content a motion track moves, with the child's offset, then the child's
+transform. Coordinate queries, `child_placement` and the semantics walk multiply by it. The hit walk
+maps the other way (`hit_through_child_transform`), and paint opens a resting layer that holds the
+offset and the matrix and paints the child at its origin, so the child's recording is kept when either
+changes.
+
+Three rules follow for the paint walk. A clip open around the child is not asked whether it hides it
+(`FragmentReach::open_transform`), and a measure stops at it. A block of children that holds one learns
+nothing, so it is never stepped over. The layer space of the child begins at its place and not at the
+content's origin, so a slot records where (`Placed::space`), from which a boundary served alone derives
+its paint anchor.
+
+A placement that is not finite is refused, and its child is stamped one generation behind: a child
+nobody stamped counts as placed. A box places no child under a transform and clears what a sliver left on
+a child it takes over. `tests/child_transforms.rs` holds each of these.
+
 ### A composited-layer update republishes the enclosing boundary's content; no node is promoted to a boundary
 
 **Choice:** giving the render object its own layer to mutate in place would
@@ -747,8 +799,8 @@ outside a failed pass: **Unasserted:** no test pins this.
 
 **The static sliver opacity.** An alpha change is served as a layer update
 on every opacity node: `RenderOpacity`, the animated opacity nodes on BOTH
-protocols (`animated_opacity.rs` and `sliver_animated_opacity.rs` already mark
-layer updates), the static one in a sliver tree included. The static sliver node is
+protocols (one `RenderAnimatedOpacity`, whose value marks
+a layer update), the static one in a sliver tree included. The static sliver node is
 never a repaint boundary, so an update
 that only marks paint would cost a full subtree repaint on every alpha tick.
 
@@ -1431,7 +1483,7 @@ which every reader of the path would have had to sum and every new kind of hit s
 
 **Rule:** state only the owner thread touches is not shared through `Arc<Mutex<_>>` trees (`AGENTS.md`, "Current forms"); a tree is an arena addressed by generational ids ([ADR-0252](../../docs/adr/ADR-0252-layout-walk-leases-nodes-on-demand.md); ID offset and generation rules in [`docs/architecture.md`](../../docs/architecture.md)).
 
-**Choice:** `RenderTree` stores its nodes in a `NodeSlab` (`storage/node_slab.rs`), a `Vec` of slots with a free list. Each slot carries an occupancy bit, an in-flight bit and the parent link, its only copy, outside the `UnsafeCell` that holds the node, and the slot counts live in the `SealedGenSlots` ledger beside the slots, under the seal the tree leased when it was built (ADR-0313, ADR-0548); a layout walk takes one `TreeLease` and acquires nodes on demand. The slab mints every `RenderId`: emptying a slot commits the ledger's step, and a slot at its last count retires instead of issuing one again, so a stale id misses instead of naming a later occupant: an id resolves only while its slot is occupied and the ledger carries its seal and count, one compare, so an id of another owner, or a fixture id, misses too. The owner keeps what it holds of an argument (the root slot, a removal batch's parent, a teardown's members) as a `Held`, which only the tree's resolve makes. Removal takes the nodes out before any destructor runs, so a destructor that panics finds the tree and the owner already committed. The slab is reached from one strong root (`PipelineOwner::root_id`) and every other node is reached by walking child IDs in `NodeLinks`.
+**Choice:** `RenderTree` stores its nodes in a `NodeSlab` (`storage/node_slab.rs`), a `PagedVec` of slots with a free list: it grows by a page of 256 slots, so the tree holds less than a page of empty room and copies no node to grow, where a doubled `Vec` holds up to as much room again. Each slot carries the count of its occupant, 0 while it has none, an in-flight bit and the parent link, its only copy, outside the `UnsafeCell` that holds the node, and the `SealedGenSlots` ledger beside the slots mints the counts under the seal the tree leased when it was built (ADR-0313, ADR-0565); a layout walk takes one `TreeLease` and acquires nodes on demand. The slab mints every `RenderId`: emptying a slot commits the ledger's step, and a slot at its last count retires instead of issuing one again, so a stale id misses instead of naming a later occupant: an id resolves only while its slot's header equals the count the id carries under the ledger's seal, one compare, so an id of another owner, or a fixture id, misses too, at an empty slot as well. The owner keeps what it holds of an argument (the root slot, a removal batch's parent, a teardown's members) as a `Held`, which only the tree's resolve makes. Removal takes the nodes out before any destructor runs, so a destructor that panics finds the tree and the owner already committed. The slab is reached from one strong root (`PipelineOwner::root_id`) and every other node is reached by walking child IDs in `NodeLinks`.
 
 **Alternatives:** a graph of references with direct child pointers on every render object would need `Arc<RwLock<RenderObject>>` or `Rc<RefCell<RenderObject>>` for parent/child cycles. `typed-arena::Arena` cannot delete individual entries, which the element reconciler needs.
 
@@ -1575,6 +1627,28 @@ No other phase-misuse variant exists. The passes leave no site that could constr
 
 **Accepted trade-off:** the variant name reads per-node ("paint performed before layout") but its semantics is frame-level, as the variant's Display string ("paint phase began with layout work still pending") and doc state.
 
+### A box says whether it holds its content, and the audit measures
+
+**Rule.** `RenderBox::content_fit` answers one of four things of a laid-out box: its children are
+meant to stand inside it (`HoldsChildren`: a flex, a wrap, a grid, a table, an
+overflow bar), a text of its own has no room with
+nothing to say so (`Text`: a paragraph, and whether the rest is left out, clipped or painted past), its layout is not redone yet (`AwaitsLayout`), or
+nothing (`Unjudged`, the default). `PipelineOwner::audit_content_fit` compares the children's
+committed rects with the box's size over the nodes the last paint drew
+(`PipelineOwner::presented_nodes`, tracks at rest), and leaves out a group at no opacity and a box
+of which neither it nor a child has a visible part; a text squeezed to no size is judged only
+where it is painted past it in a parent that shows, since
+a box of no size is how a screen closes a panel. A child within 0.05 logical px of an edge is
+inside.
+
+**Why.** Layout and paint keep nothing for it: no field, no branch in `perform_layout`, no stripe
+drawn over the screen. A box that stored how far its children passed it would write that on every
+layout of every application for a question only a development client asks. The default is silence
+because most boxes let a child stand past them on purpose (a `Stack`, an `OverflowBox`, an `UnconstrainedBox`, a
+viewport), and a finding that is wrong once is a finding nobody reads.
+
+**Test.** `a_screen_is_judged_by_the_room_its_content_has` (`crates/flui-testing/tests/screen_audit.rs`).
+
 ### Text contrast is read from a finished frame's scene, and an unknown background is not a pass
 
 **Rule.** `audit` reads a frame the pipeline already produced and changes nothing.
@@ -1620,7 +1694,6 @@ the glyphs. The walk keeps its own stack.
 
 The structural shape of individual components in this crate is designed for Rust and informed by several Rust-side references:
 
-- `slab::Slab` storage pattern with `+1/-1` ID offset — internal precedent in [`src/storage/tree.rs`](src/storage/tree.rs); the offset rationale lives in [`docs/architecture.md`](../../docs/architecture.md).
 - Dirty and boundary flags in a `RenderFlagsCell` (`Cell<RenderFlags>`) and the offset in an `OffsetCell` (`Cell<Offset>`, two `f64` components; the tree is `!Send + !Sync`); geometry and constraints in the protocol's `LayoutRecord`, mutated via `&mut RenderState`: inline for a box, behind one allocation made on first write for a sliver, so a render-slab slot is sized by the box entry, pinned by `render_node_slot_stays_within_its_budget`), documented in the module documentation of [`src/storage/state.rs`](src/storage/state.rs).
 - Reference codebases (GPUI, Iced, Makepad, Vello, Skia) are cited where the structural pattern fits Rust idioms better than the alternative.
 
@@ -1647,15 +1720,12 @@ multi-child containers); the container downcasts to the type it declared itself.
 
 **Rule.** `BoxDryLayoutContext` and `BoxDryBaselineContext` expose the same `child_intrinsic` /
 `child_{min,max}_intrinsic_{width,height}` accessors as the layout context. Each context
-dispatches one `#[non_exhaustive]` request enum per context (`DryLayoutChildRequest`:
-`DryLayout`, `Intrinsic`, `Baseline`; `DryBaselineChildRequest`), because a context on the
+dispatches one `DryLayoutChildRequest` (`DryLayout`, `Intrinsic`, `Baseline`, and `Content`, the size
+in a `Room` that asks), because a context on the
 borrowed slot map can hold only one `&mut`-capturing child callback. The dry driver answers
 `Intrinsic` with the same take-out `intrinsic_query` it already uses (the queried child is a
 different node from the one taken out), sharing the per-node intrinsic cache with the layout
-path. `RenderIntrinsicWidth`/`RenderIntrinsicHeight` build child constraints in one helper
-parameterized by an intrinsic closure and call it from all three passes:
-IntrinsicWidth forces width to the intrinsic whenever
-width is not tight, queries with the raw cross-axis maximum, and steps before clamping.
+path.
 `BoxIntrinsicsContext` answers the other way round as well: `child_dry_layout` and `child_dry_baseline`
 measure a child dry inside an intrinsic computation, for a height that depends on how a line breaks
 around the child, as a paragraph's with widgets among its words does (ADR-0452 §5;
@@ -1728,7 +1798,7 @@ watches it: `PipelineCell::watch_leader(link, lane) -> LeaderWatch`, a `Listenab
 `geometry() -> Option<LeaderGeometry>`. The watches live in a registry the cell and the owner
 share, so registering never checks the owner out, and an owner replaced through `with_mut` takes
 the cell's registry. After a paint's patch is applied, the owner reads the leaders the patch may have moved
-(`flui_layer::WatchedLeaders`, below) from the applied `SceneVersion`: `leader_size(link)`, and `leader_placement(link)`, which walks the
+(`flui_layer::WatchedLeaders`, below) from the applied `SceneVersion`: `leader(link)`, its layer with the size and the parts, and `leader_placement(link)`, which walks the
 leader's chain to the scene root once for a transform and a clip in the surface's device pixels.
 The leader's corner under that transform is its origin; `leader_origin(link)` walks the chain again
 only where the placement is refused, since a clip with no rect leaves the origin readable. A watch
@@ -1797,7 +1867,8 @@ A box whose hooks name a `popup` shows its subtree on the surface of a popup of 
 (ADR-0536 §5, §6). It is always a repaint boundary, painted from its own origin, and each walk that
 carries something down the tree starts over at it, except the map between a follower and its leader, which keeps
 a scale or a turn above it. Paint opens a `PopupLayer` and resets the cull. The
-hit test and the input regions of the window skip it, and `PipelineOwner::hit_test_from` starts from it.
+hit test and the input regions of the window skip it, `PipelineOwner::hit_test_from` starts from it, and
+`PipelineOwner::hit_test_with_popups` finds it at the point of the window it is shown at, for a drag.
 `presented_nodes` and `presented_placement` keep the corner of the page alone (`popup_placement`), with
 the page for a clip. Semantics publishes the page at that corner under no clip, and a node that holds a
 popup, at any depth, neither clips its children nor is hidden by a clip, either of which would take the
@@ -1872,7 +1943,7 @@ the nodes that add regions (`RenderObject::reports_input_regions`, answered by t
 ancestors and their subtrees: the render tree registers those nodes as they enter and leave
 it, and a tree with none returns no regions without walking. A node that reported regions
 has its transform and clip composed along its path from the root, through
-`RenderNode::apply_paint_transform` (the same mapping semantics and coordinate queries use)
+`RenderTree::child_step` (the same mapping semantics and coordinate queries use)
 and each ancestor's `describe_approximate_paint_clip`, starting from the root's box as the
 window (ADR-0217 §5).
 
@@ -1944,7 +2015,7 @@ has no numeric getter or equality relation and uses no new identity registry.
 **Rule.** A `PipelineOwner` holds the UI runtime's `TextContextHandle`
 (`Rc<RefCell<flui_painting::TextContext>>`), a constructor argument: `PipelineOwner::try_new` and
 `try_new_with_capacity` take it, `new` and `new_with_capacity` exist in a testing build, and there
-is no `Default` (ADR-0416 §3, ADR-0548 §3). A pipeline with no
+is no `Default` (ADR-0416 §3, ADR-0565 §3). A pipeline with no
 UI runtime behind it (a hot-reload plugin image, a test) passes `TextContextHandle::standalone`, a
 context over a collection of its own. The layout walk passes the
 cell to every box node it lays out or measures — leaves through `layout_leaf_only`, parents
@@ -1997,7 +2068,7 @@ walk's `catch_unwind` turns it into `Poisoned`. Locked by
 
 ### A change of ratio re-lays out what read the ratio in layout, found by its reads
 
-**Rule.** The layout contexts answer `device_pixel_ratio()`: `BoxLayoutContext`, its erased
+**Rule.** The layout contexts answer `device_pixel_ratio()`: `SliverLayoutContext`, `BoxLayoutContext`, its erased
 form (`ErasedBoxLayoutContext::device_pixel_ratio`, which every implementor answers),
 `BoxIntrinsicsContext`, `BoxDryLayoutContext` and `BoxDryBaselineContext` (ADR-0425 §5). The
 walk carries the ratio in the node's `TextSource`, minted from a `RatioLender` beside the text
@@ -2008,8 +2079,9 @@ node and of the ancestors that consumed them. A node stays recorded while it liv
 cached from a read cannot outlive its invalidation; the record forgets removed nodes once they
 outnumber the live tree. A node that stops reading is laid out once more than it needs at the
 next change. A context the walk did not build answers `DevicePixelRatio::ONE`. The sliver
-layout context carries no ratio yet: its first reader is the viewport of ADR-0425 §6, which
-brings it ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
+layout context answers it by the same record (`ErasedSliverLayoutContext::device_pixel_ratio`,
+ADR-0544 §1.11, `a_sliver_that_read_the_ratio_is_laid_out_again_when_it_changes`). A viewport, which lays
+out at a whole device pixel of its offset (ADR-0425 §6), is a box and reads its own context.
 
 **Why.** A width a render object resolves in layout (a border folded into an inset) and the band
 its paint draws have to be one number, and layout had no way to read the ratio. Recording reads

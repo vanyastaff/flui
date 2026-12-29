@@ -42,6 +42,7 @@ pub struct RuntimeHostServices<'a> {
     pub(crate) window_snapshot: Option<crate::snapshot::WindowSnapshotHandler>,
     pub(crate) track_ticks: Option<TrackTicksSource>,
     pub(crate) render_owners: crate::render_owners::RenderOwners,
+    pub(crate) tracks_in_frames: bool,
 }
 
 impl fmt::Debug for RuntimeHostServices<'_> {
@@ -91,11 +92,12 @@ impl<'a> RuntimeHostServices<'a> {
             window_snapshot: None,
             track_ticks: None,
             render_owners: crate::render_owners::RenderOwners::default(),
+            tracks_in_frames: false,
         }
     }
 
     /// The services of a lib test whose render owners lease from `seals`, a table of its own
-    /// (ADR-0548 §3).
+    /// (ADR-0565 §3).
     #[cfg(test)]
     #[must_use]
     pub(crate) fn with_render_seals(
@@ -213,6 +215,17 @@ impl<'a> RuntimeHostServices<'a> {
         self
     }
 
+    /// Has the frames of this runtime move the motion tracks of its scenes (ADR-0554 §4): the host
+    /// draws a frame when it likes and has no clock beside it, so while a track is on its way each
+    /// frame publishes the scene again, painting nothing, and hit tests read the tracks where the
+    /// frame drawn last left them. Without it the raster side moves them between frames, or the
+    /// sink does in [`FrameSink::draw_tracks`](crate::sink::FrameSink::draw_tracks).
+    #[must_use]
+    pub fn with_tracks_in_frames(mut self) -> Self {
+        self.tracks_in_frames = true;
+        self
+    }
+
     /// Installs the host's live window snapshot handler for `window.screenshot`
     /// (ADR-0472 §4). Without it (for example on the headless host),
     /// `window.screenshot` answers `not_supported`.
@@ -285,8 +298,10 @@ pub(crate) struct RuntimeServices {
     pub(crate) window_snapshot: Option<crate::snapshot::WindowSnapshotHandler>,
     /// The ticks of a window's motion tracks ([`RuntimeHostServices::with_track_ticks`]).
     pub(crate) track_ticks: Option<TrackTicksSource>,
-    /// Where the runtime's render owners lease (ADR-0548 §3).
+    /// Where the runtime's render owners lease (ADR-0565 §3).
     pub(crate) render_owners: crate::render_owners::RenderOwners,
+    /// Whether frames move the motion tracks ([`RuntimeHostServices::with_tracks_in_frames`]).
+    pub(crate) tracks_in_frames: bool,
 }
 
 /// The count [`RuntimeHostServices::with_track_ticks`] installs.
@@ -318,6 +333,7 @@ impl RuntimeServices {
             window_snapshot,
             track_ticks,
             render_owners,
+            tracks_in_frames,
         } = host;
         // Frame times come from `clock`, so the scheduler measures frames on it.
         let scheduler = flui_scheduler::SchedulerBuilder::new()
@@ -347,6 +363,7 @@ impl RuntimeServices {
             window_snapshot,
             track_ticks,
             render_owners,
+            tracks_in_frames,
         }
     }
 }

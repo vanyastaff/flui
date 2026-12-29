@@ -75,7 +75,7 @@ fn eventually(what: &str, mut ready: impl FnMut() -> bool) {
 }
 
 /// The attach of `slot` as an offscreen target for window `presentation`.
-fn attach_command(slot: SlotId, presentation: usize) -> RasterCommand {
+pub(super) fn attach_command(slot: SlotId, presentation: usize) -> RasterCommand {
     RasterCommand::Attach {
         slot,
         address: PresentationAddress {
@@ -92,10 +92,10 @@ fn attach_command(slot: SlotId, presentation: usize) -> RasterCommand {
 
 /// A slot the thread attached, with what its frames are stamped with.
 #[derive(Clone, Copy)]
-struct Attached {
-    slot: SlotId,
-    address: PresentationAddress,
-    generation: SurfaceGeneration,
+pub(super) struct Attached {
+    pub(super) slot: SlotId,
+    pub(super) address: PresentationAddress,
+    pub(super) generation: SurfaceGeneration,
 }
 
 fn attach(sender: &RasterSender) -> Attached {
@@ -123,11 +123,11 @@ fn attach(sender: &RasterSender) -> Attached {
 }
 
 /// The `n`th epoch after zero.
-fn epoch(n: u64) -> FrameEpoch {
+pub(super) fn epoch(n: u64) -> FrameEpoch {
     (0..n).fold(FrameEpoch::ZERO, |epoch, _| epoch.next())
 }
 
-fn frame(at: Attached, epoch: u64) -> RasterCommand {
+pub(super) fn frame(at: Attached, epoch: u64) -> RasterCommand {
     let frame_epoch = self::epoch(epoch);
     RasterCommand::Frame {
         slot: at.slot,
@@ -1392,6 +1392,8 @@ fn a_raster_thread_that_gets_on_is_waited_for_past_the_deadline() {
     const DEADLINE: Duration = Duration::from_millis(300);
     let thread = spawn();
     let windows: Vec<_> = (0..WINDOWS).map(|_| attach(&thread.sender)).collect();
+    // Answers when the drawing began. A wait is timed from there: a loaded machine may start it
+    // late, and the drawing alone outlasts the deadline.
     let draw_all = |epoch| {
         let first = thread.backend.hold_next_render();
         for at in &windows {
@@ -1401,42 +1403,41 @@ fn a_raster_thread_that_gets_on_is_waited_for_past_the_deadline() {
         }
         assert!(first.has_begun_within(PATIENCE), "the thread draws");
         thread.backend.slow_next_renders(WINDOWS, DRAWS_FOR);
+        let drawing_since = Instant::now();
         first.release();
+        drawing_since
     };
 
-    draw_all(1);
+    let drawing_since = draw_all(1);
     let opened = thread.sender.mint_slot().expect("a slot id is left");
     thread
         .sender
         .send(attach_command(opened, 2))
         .expect("the attach is accepted");
-    let asked = Instant::now();
     assert_eq!(
         thread.handle.await_attach(&thread.sender, opened, DEADLINE),
         Ok(())
     );
     assert!(
-        asked.elapsed() > DEADLINE,
+        drawing_since.elapsed() > DEADLINE,
         "the wait outlasted the deadline"
     );
 
-    draw_all(2);
-    let asked = Instant::now();
+    let drawing_since = draw_all(2);
     assert_eq!(
         thread.handle.detach(&thread.sender, opened, DEADLINE),
         Ok(())
     );
     assert!(
-        asked.elapsed() > DEADLINE,
+        drawing_since.elapsed() > DEADLINE,
         "the wait outlasted the deadline"
     );
 
-    draw_all(3);
+    let drawing_since = draw_all(3);
     let Thread { mut handle, .. } = thread;
-    let asked = Instant::now();
     assert_eq!(handle.shutdown(DEADLINE), Ok(()));
     assert!(
-        asked.elapsed() > DEADLINE,
+        drawing_since.elapsed() > DEADLINE,
         "the wait outlasted the deadline"
     );
 }
@@ -1573,7 +1574,7 @@ fn a_scene_dropped_at_the_death_panics_into_its_own_slot() {
 ///
 /// Red-check: have `SharedState::wait_for_step` wait on its condition
 /// variable whatever the platform's wait, and the detach dies `Wedged`; have
-/// `ExecutorHandle::await_stop` wait on the stop channel alone, and the stop
+/// `ExecutorHandle::await_end` wait on the condition variable alone, and the stop
 /// answers `Wedged`.
 #[test]
 fn an_owner_that_waits_through_its_platforms_wait_serves_the_raster_thread() {

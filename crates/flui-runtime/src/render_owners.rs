@@ -1,4 +1,4 @@
-//! Where a UI runtime's render owners lease their seals (ADR-0548 §3).
+//! Where a UI runtime's render owners lease their seals (ADR-0565 §3).
 //!
 //! Every owner of a runtime is built by one [`RenderOwners`]: the primary presentation's in
 //! `UiRuntime::construct`, a later one in `PresentationFactory::assemble`. In a shipped build it

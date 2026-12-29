@@ -116,7 +116,7 @@ impl MotionTrack {
 }
 ```
 
-`flui_layer::track` holds the types. A track is `Copy`, holds no clock, no callback and no
+`flui_layer::track` holds the types. A `MotionTrack` is `Copy`. A track holds no clock, no callback and no
 interior state, and `evaluate` is a closed form: a spring's displacement in its under-damped,
 critically damped and over-damped cases, and a cubic Bézier easing whose parameter is found by
 Newton's method with a bisection behind it, as WebKit's `UnitBezier` does. A constructor that can
@@ -150,20 +150,30 @@ track's value clamped to `0.0..=1.0`. The track of an image filter layer or a ba
 is a `BlurTrack`, a Gaussian whose
 standard deviation follows a `MotionTrack`: `filter_at(at)` is the blur drawn then, and `filter()`,
 which every reader of a bound takes, the strongest of the motion. The track of a rounded clip layer, by arcs or by a
-superellipse, is a `CornerTrack`: a box that stands still, with the radius of its four corners on a `MotionTrack`;
-`clip_rrect_at(at)` is the shape drawn then and `clip_rrect()` the one at rest. There is no
+superellipse, is a `ClipTrack`: a box, and a `ClipMotion` that holds a `MotionTrack` for the inset of each side and the
+radius of each corner; `clip_rrect_at(at)` is the shape drawn then and `clip_rrect()` the one at rest. One progress between
+two shapes would be an eighth of the memory, and lose the speed of a side as a run is turned midway to a third shape. The track
+of a colour filter layer is a `ColorTrack`, a `MotionTrack` for each component of a colour in premultiplied Oklab, the space a
+colour is animated in: `ColorFilterLayer::tint(track)` gives all it draws the colour of the time in place of its own
+(`BlendMode::SrcIn`), so ink recorded once in opaque white, a fill, letters or an icon, changes its colour with no paint. The
+engine puts the colour into the instances of boxes and letters it draws, with no target of its own where their ink does not touch
+or the colour is opaque (`try_elide_opacity_segment`), so a tick is then the ordinary draw in another colour, to the pixel. Other ink
+takes a target and the filter's pass, its letters weighed by the contrast of the colour they are to get. There is no
 side table of animations keyed by node: the track is content of the scene version, published and
 retired with it, and a patch that replaces the layer replaces the track.
 
 `RenderTransform::set_track` states a track from the render tree. A change of track on a layer
 that stays is `COMPOSITED_LAYER_UPDATE`: the layer is patched and its subtree is not repainted.
 `RenderAnimatedTransform::set_track` states a `ValueTrack`, the motion of the animated value in its
-own units, which takes the animation's place until it settles, and `RenderAnimatedOpacity::set_track`
-the motion of an alpha in the same way (`PaintEffects::fade`). `RenderAnimatedBlur::set_track` states
+own units, which takes the animation's place until it settles, and `RenderAnimatedOpacity::with_track`
+the motion of an alpha in the same way (`PaintEffects::fade`). `RenderAnimatedBlur::with_track` states
 the one of a blur (`PaintFilter::image`),
-and `RenderAnimatedBackdropBlur::set_track` the one of the glass it paints (`PaintContext::with_backdrop_filter`), a fragment scope, so
-it is stated and settled by a paint of the boundary. `RenderAnimatedClip::set_track` states the one of the corners
-of its clip (`PaintClip`). A hit meets the corners at rest, whatever its time: the event's time moves what a track carries, and a
+and `RenderAnimatedBackdropBlur::with_track` the one of the glass it paints (`PaintContext::with_backdrop_filter`), a fragment scope, so
+it is stated and settled by a paint of the boundary. `RenderAnimatedClip::with_track` states the one of the sides
+and corners of its clip (`PaintClip`), and `RenderContainer::set_color_track` the one of its background, a fragment scope too
+(`PaintContext::with_tint`). A painter states the one of a colour it draws in
+(`CustomPaintContext::draw_in_moving_color`): it is told when its tracks rest (`CustomPainter::motion_settled`) and called to
+paint again, so it runs at the start and at the end of the motion. A hit meets the shape at rest, whatever its time: the event's time moves what a track carries, and a
 clip carries nothing.
 
 A widget states a run as a track only where the track is that run: its motion has a closed form of
@@ -190,7 +200,7 @@ refresh the frame is seen at, where the host names it
 (`FrameRequest::target_present`; an interval after the frame's time otherwise). While a track of the frame
 still moves, the slot keeps the frame (`executor::tracks::TrackedScene`) and draws it again once per tick,
 until the tick at or past `SceneVersion::tracks_settle_at()`. The tracks stand where the frame's animations
-do and move by whole refreshes beside them, in one of two ways:
+do and move by whole refreshes beside them, in one of three ways:
 
 - **A raster thread** draws by its clock (`Ticks::Due`): it waits for a ring or for the next tick,
   whichever is first, so it draws at the cadence while the owner sends nothing. A turn that comes several
@@ -206,6 +216,9 @@ do and move by whole refreshes beside them, in one of two ways:
   scene once. No timer
   does either: one that ends as a refresh begins races the display's callback of that refresh, and a frame
   it asks for too late waits for the next.
+- **Frames alone** move them where the host draws when it likes and has no clock beside its frames
+  (`RuntimeHostServices::with_tracks_in_frames`, an interface in an application's own loop, ADR-0554 §4). While
+  a track is on its way each frame at a later time publishes the scene again, painting nothing.
 
 A raster thread asks the slot's window before each tick but the last whether it has room
 (`RasterBackend::tick_has_room`), and draws none without. The window refuses while its swap chain is
@@ -254,7 +267,8 @@ draws from. Where a raster thread draws the ticks the owner maps an event's time
 it stated last (`TrackCadence::tick_drawn_at`), so the hit test reads the tick drawn at that time and
 not a time between two frames. Where the windows' frames draw them it reads the time of the last
 frame that did: while the owner stands still, or a draw fails, the picture does not move, and an
-event that waited meanwhile finds it so. A `PointerKind` alone converts to a query at rest, so a
+event that waited meanwhile finds it so. Where frames alone move them it reads the time of the frame
+settled as drawn last. A `PointerKind` alone converts to a query at rest, so a
 caller that names no time keeps the answer it had.
 
 A position outside an ancestor's box does not reach its children, tracked or not: a track moves a

@@ -155,7 +155,7 @@ pub(super) struct TargetState {
     /// The window's scale, which its procedure changes: OLE reports
     /// positions in device pixels.
     scale: WindowScale,
-    /// Set once the window is destroyed and the target revoked: a call
+    /// Set once the window is destroyed, or the popup it is for hidden, and the target revoked: a call
     /// OLE still makes reaches nothing.
     revoked: Cell<bool>,
     /// The offer of the drag over the window, and what its source
@@ -447,6 +447,23 @@ impl WindowDropTarget {
         }
     }
 
+    /// A target of the same window for a popup of it, which a drag enters and leaves by itself;
+    /// `None` once the window is destroyed.
+    pub(super) fn beside(&self) -> Option<Self> {
+        let state = self.state.get().ok()?;
+        let live = !state.revoked.get();
+        live.then(|| Self {
+            state: ComState::new(Rc::new(TargetState {
+                window: state.window,
+                transfer: Rc::clone(&state.transfer),
+                delivery: Rc::clone(&state.delivery),
+                scale: state.scale.clone(),
+                revoked: Cell::new(false),
+                over: Cell::new(None),
+            })),
+        })
+    }
+
     /// The scale the target reports positions at.
     #[cfg(test)]
     pub(super) fn scale(&self) -> flui_foundation::geometry::DevicePixelRatio {
@@ -457,7 +474,8 @@ impl WindowDropTarget {
             .ratio()
     }
 
-    /// The window is destroyed and OLE no longer offers it drags: a drag
+    /// The window is destroyed, or the popup the target is for hidden, and OLE no longer offers it
+    /// drags: a drag
     /// over it leaves it while its callbacks still exist, and a call OLE
     /// still makes reaches nothing. The window's thread destroys it, so the
     /// state is there to revoke.

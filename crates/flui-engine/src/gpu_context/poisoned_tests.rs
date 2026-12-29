@@ -240,10 +240,7 @@ impl Stage {
     fn show(&mut self, pieces: &[Piece]) -> Drawn {
         let ground = filled(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), Color::BLACK);
         let ground = self.list(900, ground);
-        let surface = SurfaceKey {
-            size: (SIDE, SIDE),
-            generation: self.generation,
-        };
+        let surface = SurfaceKey::new((SIDE, SIDE), self.generation);
         let damage = publish(
             &mut self.scene,
             surface,
@@ -619,10 +616,7 @@ fn a_window_draws_the_region_of_a_held_list_whose_texture_came() {
 fn a_window_draws_the_rest_of_an_effect_a_partial_frame_drew_again() {
     use super::refusal_tests::{Path, Rig};
 
-    let surface = SurfaceKey {
-        size: (32, 32),
-        generation: SurfaceGeneration::ZERO,
-    };
+    let surface = SurfaceKey::new((32, 32), SurfaceGeneration::ZERO);
     let mut rig = Rig::new();
     let mut scene = SceneOwner::new();
     let kept = list_of(&mut scene, 1, filled(square(1), Color::GREEN));

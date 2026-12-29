@@ -18,17 +18,19 @@ use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::{Leaf, Single};
 use flui_objects::{
     FloatingHeaderSnapConfiguration, FloatingHeaderSnapMode, HeaderFrameRecord, HeaderLayout,
-    HeaderPrototypes, RenderCenter, RenderColoredBox, RenderConstrainedBox,
+    HeaderPrototypes, RenderAlign, RenderColoredBox, RenderConstrainedBox,
     RenderPinnedHeaderSliver, RenderSemanticsAnnotations, RenderShrinkWrappingViewport,
     RenderSliverCrossAxisGroup, RenderSliverFloatingHeader, RenderSliverFloatingPersistentHeader,
     RenderSliverFloatingPinnedPersistentHeader, RenderSliverMainAxisGroup,
     RenderSliverPinnedPersistentHeader, RenderSliverResizingHeader, RenderSliverToBoxAdapter,
     RenderViewport, SnapAction, SnapCommand,
 };
+use flui_painting::Alignment;
 use flui_rendering::constraints::{AxisDirection, BoxConstraints, SliverGeometry};
 use flui_rendering::context::{
     BoxIntrinsicsContext, BoxLayoutContext, PaintContext, SliverLayoutContext,
 };
+use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::{BoxParentData, SliverPhysicalParentData};
 use flui_rendering::testing::{
     FrameRun, Probe, RenderTester, TreeNode, box_node, seam, sliver_node,
@@ -940,9 +942,9 @@ pub(super) fn harness_child_sized_header_keeps_its_measured_extents_over_a_stand
             [
                 resizing_over(
                     fragile(20.0, "min", 1),
-                    box_node(RenderConstrainedBox::new(BoxConstraints::tight(sized(
-                        axis, 100.0, CROSS,
-                    ))))
+                    box_node(Mounted::new(RenderConstrainedBox::new(
+                        BoxConstraints::tight(sized(axis, 100.0, CROSS)),
+                    )))
                     .label("max"),
                     &record,
                 ),
@@ -959,9 +961,10 @@ pub(super) fn harness_child_sized_header_keeps_its_measured_extents_over_a_stand
     let min = run.id("min");
     run.owner_mut().mark_needs_layout(min);
     let max = run.id("max");
-    run.update::<RenderConstrainedBox>(max, |max| {
-        let _impact =
-            max.set_additional_constraints(BoxConstraints::tight(sized(axis, 200.0, CROSS)));
+    run.update::<Mounted<RenderConstrainedBox>>(max, |max| {
+        let _impact = max.update(&mut RenderConstrainedBox::new(BoxConstraints::tight(
+            sized(axis, 200.0, CROSS),
+        )));
     });
     scroll_to(&mut run, 10.0);
     assert!(run.owner().is_layout_poisoned(min), "premise: it failed");
@@ -1029,10 +1032,10 @@ pub(super) fn harness_child_sized_header_keeps_its_measured_extents_over_a_stand
     .child(leaf(axis, 20.0, "min"));
     let mut run = frame(
         axis,
-        box_node(RenderCenter::new()).child(
-            box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-                CROSS, MAIN,
-            ))))
+        box_node(Mounted::new(RenderAlign::new(Alignment::CENTER))).child(
+            box_node(Mounted::new(RenderConstrainedBox::new(
+                BoxConstraints::tight(Size::new(CROSS, MAIN)),
+            )))
             .label("width")
             .child(viewport(axis, 0.0, [header, adapted(axis, 500.0, "after")])),
         ),
@@ -1091,9 +1094,10 @@ pub(super) fn harness_child_sized_header_keeps_its_measured_extents_over_a_stand
     assert_eq!(kept.max_extent(), 60.0, "premise: its answer was a measure");
     layout.set(AnsweredLayout::Measures);
     let width = run.id("width");
-    run.update::<RenderConstrainedBox>(width, |width| {
-        let _impact =
-            width.set_additional_constraints(BoxConstraints::tight(Size::new(60.0, MAIN)));
+    run.update::<Mounted<RenderConstrainedBox>>(width, |width| {
+        let _impact = width.update(&mut RenderConstrainedBox::new(BoxConstraints::tight(
+            Size::new(60.0, MAIN),
+        )));
     });
     run.pump();
     assert!(
@@ -1124,16 +1128,18 @@ pub(super) fn harness_child_sized_header_keeps_its_measured_extents_over_a_stand
     ))
     .label("header")
     .child(
-        box_node(RenderConstrainedBox::new(BoxConstraints::UNCONSTRAINED))
-            .child(AnsweredIntrinsic::node(70.0, &answer, &layout, "inner")),
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::UNCONSTRAINED,
+        )))
+        .child(AnsweredIntrinsic::node(70.0, &answer, &layout, "inner")),
     )
     .child(leaf(axis, 20.0, "min"));
     let mut run = frame(
         axis,
-        box_node(RenderCenter::new()).child(
-            box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-                CROSS, MAIN,
-            ))))
+        box_node(Mounted::new(RenderAlign::new(Alignment::CENTER))).child(
+            box_node(Mounted::new(RenderConstrainedBox::new(
+                BoxConstraints::tight(Size::new(CROSS, MAIN)),
+            )))
             .label("width")
             .child(viewport(axis, 0.0, [header, adapted(axis, 500.0, "after")])),
         ),
@@ -1153,9 +1159,10 @@ pub(super) fn harness_child_sized_header_keeps_its_measured_extents_over_a_stand
         "premise: the answer was asked before the descendant failed"
     );
     let width = run.id("width");
-    run.update::<RenderConstrainedBox>(width, |width| {
-        let _impact =
-            width.set_additional_constraints(BoxConstraints::tight(Size::new(60.0, MAIN)));
+    run.update::<Mounted<RenderConstrainedBox>>(width, |width| {
+        let _impact = width.update(&mut RenderConstrainedBox::new(BoxConstraints::tight(
+            Size::new(60.0, MAIN),
+        )));
     });
     run.pump();
     keeps_the_layout(&run, &record, kept, "a narrower viewport");
@@ -2707,7 +2714,7 @@ fn harness_resizing_header_does_not_cache_poisoned_descendant_intrinsic_across_r
     ))
     .label("header")
     .child(
-        box_node(RenderPadding::new(EdgeInsets::ZERO))
+        box_node(Mounted::new(RenderPadding::new(EdgeInsets::ZERO)))
             .label("wrapper")
             .child(
                 box_node(ResizeRecoveringLeaf {

@@ -455,6 +455,15 @@ enum Commands {
         #[arg(long, requires = "filter")]
         capture: bool,
 
+        /// Fail a golden this machine cannot verify, instead of going on: for a machine that has the
+        /// adapter `goldens.toml` names, such as CI's
+        #[arg(long)]
+        goldens: bool,
+
+        /// Take the frame of each golden that differs, or has no picture yet, as its picture
+        #[arg(long, conflicts_with_all = ["goldens", "watch"])]
+        bless: bool,
+
         /// Go on after the run: each save runs the tests it reaches, and a save of a source ends the
         /// run it overtakes
         #[arg(short, long, conflicts_with_all = ["failed", "shard", "junit"])]
@@ -1177,6 +1186,8 @@ fn main() {
             integration,
             release,
             capture,
+            goldens,
+            bless,
             harness_args,
             failed,
             jobs,
@@ -1202,6 +1213,11 @@ fn main() {
             integration,
             release,
             capture,
+            goldens: match (bless, goldens) {
+                (true, _) => commands::test::GoldenPolicy::Blessed,
+                (_, true) => commands::test::GoldenPolicy::Required,
+                _ => commands::test::GoldenPolicy::Verified,
+            },
             harness_args,
         }),
 

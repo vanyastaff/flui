@@ -4,6 +4,8 @@
 //! Windows (the rest of `drag::windows`); when that loop asks for frames
 //! is the owner's (`owner::modal_pace`).
 
+#[cfg(not(target_arch = "wasm32"))]
+use flui_foundation::testing::goals::Goals;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -310,7 +312,8 @@ fn ole_drag_drop_contracts() {
 }
 
 /// Bytes another process put in a clipboard format: anything, or for
-/// `CF_HTML` an offset header with arbitrary offsets ahead of anything.
+/// `CF_HTML` an offset header with arbitrary offsets ahead of anything, or for
+/// `CF_HDROP` a list of files with a few bytes changed.
 #[cfg(not(target_arch = "wasm32"))]
 fn foreign_bytes() -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
     use proptest::prelude::*;
@@ -325,15 +328,67 @@ fn foreign_bytes() -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
             bytes.extend_from_slice(&body);
             bytes
         });
-    prop_oneof![proptest::collection::vec(any::<u8>(), 0..256), html]
+    // A file list as Explorer writes one, or an older program in ANSI, with a few bytes changed.
+    let path = r"[A-Z]:\\[ -~é東]{0,12}".prop_map(PathBuf::from);
+    let edit = (any::<prop::sample::Index>(), any::<u8>());
+    let files = (
+        proptest::collection::vec(path, 1..4),
+        any::<bool>(),
+        proptest::collection::vec(edit, 0..3),
+    )
+        .prop_map(|(paths, is_wide, edits)| {
+            let mut bytes = if is_wide {
+                let paths: Vec<_> = paths.iter().map(PathBuf::as_path).collect();
+                encode_file_drop(&paths)
+            } else {
+                let mut bytes = encode_file_drop(&[]);
+                bytes.truncate(20);
+                bytes[16] = 0;
+                for path in &paths {
+                    bytes.extend_from_slice(path.as_os_str().as_encoded_bytes());
+                    bytes.push(0);
+                }
+                bytes.push(0);
+                bytes
+            };
+            for (at, byte) in edits {
+                let at = at.index(bytes.len());
+                bytes[at] = byte;
+            }
+            bytes
+        });
+    prop_oneof![proptest::collection::vec(any::<u8>(), 0..256), html, files]
 }
 
+/// What another process put in each clipboard format decodes within its
+/// size or fails typed ([`super::foreign_bytes_decode_within_their_size_or_fail_typed`]).
 #[cfg(not(target_arch = "wasm32"))]
-proptest::proptest! {
-    /// What another process put in each clipboard format decodes within its
-    /// size or fails typed ([`foreign_bytes_decode_within_their_size_or_fail_typed`]).
-    #[test]
-    fn foreign_bytes_decode_within_their_size_or_fail_typed(bytes in foreign_bytes()) {
+#[test]
+fn foreign_bytes_decode_within_their_size_or_fail_typed() {
+    let goals = Goals::new();
+    let outcomes = [
+        (NativeFormat::UnicodeText, TransferFormat::Text),
+        (NativeFormat::Html, TransferFormat::Html),
+        (NativeFormat::FileDrop, TransferFormat::UriList),
+    ]
+    .map(|(native, format)| {
+        let read = goals.must(format!("{native:?} was read"));
+        let refused = goals.must(format!("{native:?} was refused"));
+        (native, format, read, refused)
+    });
+    let ansi = goals.must("a list of files in the ANSI encoding was read");
+    let wide = goals.must("a list of files in UTF-16 was read");
+    proptest::proptest!(|(bytes in foreign_bytes())| {
         super::foreign_bytes_decode_within_their_size_or_fail_typed(&bytes);
-    }
+        for (native, format, read, refused) in &outcomes {
+            let is_read = decode(native, format, &bytes).is_ok();
+            read.reach_if(is_read);
+            refused.reach_if(!is_read);
+            if is_read && *native == NativeFormat::FileDrop {
+                let is_wide = bytes[16..20] != [0; 4];
+                wide.reach_if(is_wide);
+                ansi.reach_if(!is_wide);
+            }
+        }
+    });
 }

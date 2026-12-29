@@ -1,5 +1,5 @@
 //! A render id carries its owner's seal: an id of another owner, or of an owner that dropped,
-//! names no node and mints no capability in the receiver, and is kept nowhere (ADR-0548).
+//! names no node and mints no capability in the receiver, and is kept nowhere (ADR-0565).
 //!
 //! Each case builds its owners on a seal table of its own, a `static` inside the test, so the
 //! seals it holds leased never reach a neighbour.

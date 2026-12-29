@@ -70,7 +70,7 @@ let first_view = ViewId::zip(1);              // slot 0 → ID 1
 // `.get()` that would strip the generation); use `.index()` / `.generation()`.
 let element_id = ElementId::new(1);           // 1-based ctor → index 0, generation 1
 assert_eq!(element_id.index(), 0);
-// A `RenderId` is sealed (ADR-0548): its arena's seal, a `Count` and a 26-bit slot. Only its
+// A `RenderId` is sealed (ADR-0565): its arena's seal, a `Count` and a 26-bit slot. Only its
 // owner mints one; a test builds a fixture, whose seal 0 names no node of any owner, and the
 // world outside the owner sees its `SlotName`.
 let second = flui_foundation::generation::Count::FIRST.next().expect("a second count");
@@ -100,7 +100,7 @@ any_tree_id(render_id);
 | **Plain `Id<T>`**, slab slot + 1 | `ViewId`, `LayerId`, `SemanticsId` |
 | **Minted**, opaque `NonZeroU64` (no slot, no numeric constructor) | `ListenerId`, `FrameCallbackId`, `InputSequenceId` |
 | **Generational** (slab index + generation) | `ElementId`, `UiRuntimeId`, `DataTransferId`, `PresentationId` |
-| **Sealed generational** (seal + count + slab index, ADR-0548) | `RenderId` |
+| **Sealed generational** (seal + count + slab index, ADR-0565) | `RenderId` |
 | **Composite** | `PresentationAddress` (a `UiRuntimeId` plus a `PresentationId`) |
 
 ### Keys for Widget Identity

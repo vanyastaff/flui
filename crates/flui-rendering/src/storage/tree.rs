@@ -3,10 +3,12 @@
 //! This module provides efficient storage and tree operations for render
 //! objects.
 
+use super::child_transforms::ChildTransforms;
 use super::node_slab::{Ledger, NodeSlab, TreeLease};
 #[cfg(any(test, feature = "testing"))]
 use flui_foundation::generation::SealPool;
 use flui_foundation::generation::{SealRefused, SlotName};
+use flui_foundation::geometry::Matrix4;
 #[cfg(any(test, feature = "testing"))]
 use flui_foundation::markers;
 use flui_foundation::{RenderId, SlotKey, SlotSet};
@@ -55,6 +57,10 @@ pub struct RenderTree {
     /// slab, so collecting a window's regions starts from them instead of walking the tree.
     input_region_sources: SlotSet<RenderId>,
 
+    /// The transforms of the children a sliver placed under one, beside the
+    /// slab: see [`ChildTransforms`].
+    child_transforms: ChildTransforms,
+
     /// How many times the tree's nodes were opened for writing: each exclusive
     /// borrow of its slab ([`Self::slab_mut`]) counts one. The root a hit test
     /// starts from is the owner's, which counts its own changes. See
@@ -73,6 +79,7 @@ fn child_depth(parent_depth: u16) -> u16 {
 /// changed.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[must_use]
+#[non_exhaustive]
 pub struct ChildrenUpdate {
     /// The parent's child list differs from before, in order or membership.
     pub changed: bool,
@@ -85,7 +92,7 @@ pub struct ChildrenUpdate {
 
 /// An id its tree resolved when it was taken: what the owner keeps of an argument past the call
 /// (the root slot, the open removal batch's parent, the open teardown's members), so none of them
-/// keeps an id of another owner or of a removed node (ADR-0548 §2). It says the id resolved when it
+/// keeps an id of another owner or of a removed node (ADR-0565 §2). It says the id resolved when it
 /// was taken, not that it still does: a question put to kept state resolves first, then asks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Held(RenderId);
@@ -117,51 +124,31 @@ impl RenderTree {
     #[track_caller]
     #[expect(
         clippy::new_without_default,
-        reason = "a tree leases a seal, which can be refused, so no `Default` builds one (ADR-0548 §3)"
+        reason = "a tree leases a seal, which can be refused, so no `Default` builds one (ADR-0565 §3)"
     )]
     pub fn new() -> Self {
         Self::try_new().unwrap_or_else(|refusal| crate::pipeline::owner_bound_refused(refusal))
-    }
-
-    /// An empty tree with room for `capacity` nodes.
-    ///
-    /// # Panics
-    ///
-    /// As [`Self::new`].
-    #[must_use]
-    #[track_caller]
-    pub fn with_capacity(capacity: usize) -> Self {
-        Self::try_with_capacity(capacity)
-            .unwrap_or_else(|refusal| crate::pipeline::owner_bound_refused(refusal))
     }
 }
 
 impl RenderTree {
     /// An empty tree on a seal of the render id domain's table, so its ids resolve in no other
-    /// tree of the process (ADR-0548 §3).
+    /// tree of the process (ADR-0565 §3).
     ///
     /// # Errors
     ///
     /// [`SealRefused`] when the table has no seal to lease: 4 095 trees live, or every seal
     /// is spent.
     pub fn try_new() -> Result<Self, SealRefused> {
-        Self::try_with_capacity(0)
-    }
-
-    /// [`Self::try_new`] with room for `capacity` nodes.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::try_new`].
-    pub fn try_with_capacity(capacity: usize) -> Result<Self, SealRefused> {
-        Ledger::lease().map(|ledger| Self::on_ledger(capacity, ledger))
+        Ledger::lease().map(Self::on_ledger)
     }
 
     /// An empty tree whose slab keeps `ledger`.
-    fn on_ledger(capacity: usize, ledger: Ledger) -> Self {
+    fn on_ledger(ledger: Ledger) -> Self {
         Self {
-            nodes: NodeSlab::with_capacity(capacity, ledger),
+            nodes: NodeSlab::on(ledger),
             input_region_sources: SlotSet::new(),
+            child_transforms: ChildTransforms::default(),
             revision: 0,
         }
     }
@@ -173,7 +160,7 @@ impl RenderTree {
     ) -> Result<Self, SealRefused> {
         seals
             .lease()
-            .map(|lease| Self::on_ledger(0, Ledger::on(lease)))
+            .map(|lease| Self::on_ledger(Ledger::on(lease)))
     }
 
     /// `id` as an id this tree holds now, or `None` for an id of another owner, of a removed
@@ -183,7 +170,7 @@ impl RenderTree {
         self.contains(id).then_some(Held(id))
     }
 
-    /// The id `name` names in this tree: its slot holds a node at that count (ADR-0548 §4).
+    /// The id `name` names in this tree: its slot holds a node at that count (ADR-0565 §4).
     #[must_use]
     pub(crate) fn named(&self, name: SlotName) -> Option<RenderId> {
         self.nodes.named(name)
@@ -219,6 +206,13 @@ impl RenderTree {
     /// a time as it reaches them. See [`TreeLease`].
     pub(crate) fn lease(&mut self) -> TreeLease<'_> {
         self.slab_mut().lease()
+    }
+
+    /// [`Self::lease`] with the record its walk commits the transforms of
+    /// placed children to.
+    pub(crate) fn lease_with_child_transforms(&mut self) -> (TreeLease<'_>, &mut ChildTransforms) {
+        self.revision += 1;
+        (self.nodes.lease(), &mut self.child_transforms)
     }
 
     // ========================================================================
@@ -546,6 +540,7 @@ impl RenderTree {
         // Every id of the removed node goes stale: the slot advances its
         // generation, or retires when none is left.
         self.input_region_sources.remove(id);
+        self.child_transforms.forget(id);
         self.slab_mut().remove(id)
     }
 
@@ -638,6 +633,7 @@ impl RenderTree {
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn clear(&mut self) {
         self.input_region_sources.clear();
+        self.child_transforms.clear();
         let nodes = self.slab_mut().take_all();
         drop(nodes);
     }
@@ -682,6 +678,49 @@ impl RenderTree {
             self.nodes.set_index_in_parent(child, slot);
         }
         Some(index)
+    }
+
+    /// The transform the parent of `child` (`id`) placed it under, about the
+    /// child's own origin, as a map of the plane; `None` where it only
+    /// offset it. Costs one flag test for a child without one.
+    #[inline]
+    pub(crate) fn child_transform(&self, id: RenderId, child: &RenderNode) -> Option<Matrix4> {
+        self.child_transforms.of(id, child)
+    }
+
+    /// The map from `child`'s space into `parent`'s, as `parent` draws it in
+    /// `slot`: the parent's own paint transform with the child's offset, then
+    /// the transform the child was placed under. `content` stands in for the
+    /// parent's paint transform where a motion track moves its content.
+    ///
+    /// The one composition of this step. A layer is drawn on the plane of the
+    /// one around it and keeps no depth for it, so each part is the map its
+    /// matrix makes of the plane ([`Matrix4::flattened`], ADR-0437).
+    ///
+    /// `None` when `parent` has **not been laid out**, which is not "no
+    /// transform": see `RenderNode::paint_step`.
+    pub(crate) fn child_step(
+        &self,
+        parent: &RenderNode,
+        slot: usize,
+        (child_id, child): (RenderId, &RenderNode),
+        content: Option<Matrix4>,
+    ) -> Option<Matrix4> {
+        let offset = child.offset();
+        let step = match content {
+            Some(content) => content.flattened() * Matrix4::translation(offset.dx, offset.dy, 0.0),
+            None => parent.paint_step(slot, offset)?,
+        };
+        Some(match self.child_transform(child_id, child) {
+            Some(placed_under) => step * placed_under,
+            None => step,
+        })
+    }
+
+    /// How many nodes of the tree are placed under a transform.
+    #[cfg(test)]
+    pub(crate) fn child_transform_count(&self) -> usize {
+        self.child_transforms.len()
     }
 
     /// Returns the depth of a node in the tree.
@@ -812,7 +851,7 @@ impl RenderTree {
 // `PipelineOwner`, checked out through exactly one `PipelineCell` on
 // exactly one thread, so there is no cross-thread mutable access left to
 // guard. `Box<dyn RenderObject<P>>` auto-propagates `!Send`/`!Sync` up
-// through `RenderNode`/`Slab<RenderNode>` to `RenderTree` itself -- no
+// through `RenderNode`/`NodeSlab` to `RenderTree` itself -- no
 // `unsafe impl` needed in either direction; Rust's auto-trait
 // non-derivation does the right thing.
 //
@@ -961,6 +1000,35 @@ mod tests {
         let _ = tree.set_children(root, &[third, second]);
         assert_eq!(tree.child_index(root, third), Some(0));
         assert_eq!(tree.child_index(root, second), Some(1));
+    }
+
+    #[test]
+    fn a_removed_nodes_transform_leaves_with_it() {
+        let mut tree = RenderTree::new();
+        let root = tree.insert_box(make_leaf());
+        let kept = tree.insert_box_child(root, make_leaf()).expect("kept");
+        let removed = tree.insert_box_child(root, make_leaf()).expect("removed");
+        let below = tree.insert_box_child(removed, make_leaf()).expect("below");
+        let doubled = Matrix4::scaling(2.0, 2.0, 1.0);
+        {
+            let (lease, transforms) = tree.lease_with_child_transforms();
+            for id in [kept, removed, below] {
+                let entered = lease.enter(id).expect("BUG: the node is live");
+                transforms.write(id, entered.node(), Some(doubled));
+            }
+        }
+        assert_eq!(tree.child_transform_count(), 3);
+
+        drop(tree.remove_shallow(removed).expect("removed"));
+        assert_eq!(tree.child_transform_count(), 2, "one node");
+        assert_eq!(
+            tree.remove_recursive(root),
+            2,
+            "the root and the child it kept"
+        );
+        assert_eq!(tree.child_transform_count(), 1, "a subtree");
+        tree.clear();
+        assert_eq!(tree.child_transform_count(), 0, "the whole tree");
     }
 
     #[test]

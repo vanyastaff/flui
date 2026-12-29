@@ -464,9 +464,9 @@ fn mount_nested_under_opacity() -> (PipelineOwner, [flui_foundation::RenderId; 5
                 box_node(Mounted::new(RenderRepaintBoundary))
                     .label("g")
                     .child(
-                        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-                            50.0, 50.0,
-                        ))))
+                        box_node(Mounted::new(RenderConstrainedBox::new(
+                            BoxConstraints::tight(Size::new(50.0, 50.0)),
+                        )))
                         .child(
                             box_node(Mounted::new(RenderRepaintBoundary))
                                 .label("p")

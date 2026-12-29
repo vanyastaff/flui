@@ -107,7 +107,7 @@ impl CodegenOptions {
 ///   for in the main window, so what was done by handles is written as if by locators.
 /// - A wait becomes the `t.expect` that asks the same, and `wait.settled` becomes `t.wait_settled()`; both
 ///   hold out five seconds. An element that appeared alone is expected to be the only one. A wait that was
-///   given longer, one no expectation asks (`wait.frames`, another condition) and `audit.accessibility` are
+///   given longer, one no expectation asks (`wait.frames`, another condition) and `audit.screen` are
 ///   sent as recorded, and the test asserts that they held.
 /// - Any other command that does not repeat (ADR-0421 §4: an act, the start or the stop of a
 ///   recording, a span or a subscription) is sent as recorded, over the test's connection, its
@@ -763,6 +763,9 @@ impl Run {
                  `keep_text` to generate it",
             );
         }
+        if super::redact::lacks_a_file(method, params) {
+            return Err("it gave the application files, of which the trace keeps only the digest");
+        }
         let handles = self.schema.handles(method, false, params);
         let own = |position: &String| {
             let handle = params.pointer(position).and_then(Value::as_str);
@@ -771,7 +774,7 @@ impl Run {
         };
         if !handles.iter().all(own) {
             return Err(
-                "it names an element or a window by the recorded run's handle, which another run \
+                "it names an element, a window or a dialog by the recorded run's handle, which another run \
                  mints anew",
             );
         }
@@ -886,7 +889,7 @@ impl Check {
                 field: "end",
                 held: WaitEnd::Satisfied.name(),
             })
-        } else if method == method::AuditAccessibility::NAME {
+        } else if method == method::AuditScreen::NAME {
             Some(Self {
                 field: "verdict",
                 held: Verdict::Pass.name(),
