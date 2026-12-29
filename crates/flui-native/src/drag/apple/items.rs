@@ -79,8 +79,10 @@ struct Load {
     parts: Vec<Option<Arc<[u8]>>>,
     /// The bytes of the parts admitted, arrived or being copied.
     held: u64,
-    /// The largest limit a request set.
-    asked: Option<u64>,
+    /// The largest limit a request set, none before one.
+    asked: u64,
+    /// What it took of the drop's [`spare`](Loads::spare).
+    borrowed: u64,
     /// Why it will not arrive whole.
     failed: Option<TransferError>,
 }
@@ -88,7 +90,7 @@ struct Load {
 #[derive(Debug)]
 struct Loads {
     representations: Vec<Load>,
-    /// What the representations nobody asked for yet may still hold together.
+    /// The bytes the representations may still hold past what was asked of them.
     spare: u64,
     /// The target concluded the drop: nothing more is kept.
     closed: bool,
@@ -97,8 +99,8 @@ struct Loads {
 /// The representations of one drop, each arriving on a thread of UIKit's and waited for on a read's.
 ///
 /// UIKit loads only what is asked of it while the drop is performed, and a target may ask later, so
-/// every representation is loaded. One that a request waits for is held to that request's limit; the
-/// others share the limit of a request that sets none.
+/// every representation is loaded. Each is kept within the largest limit a request set for it, and past
+/// that all of them share the limit of a request that sets none.
 #[derive(Debug)]
 pub(super) struct Arrivals {
     loads: CrossThreadMutex<Loads>,
@@ -113,7 +115,8 @@ impl Arrivals {
             .map(|parts| Load {
                 parts: vec![None; parts],
                 held: 0,
-                asked: None,
+                asked: 0,
+                borrowed: 0,
                 failed: (parts == 0).then_some(TransferError::SourceGone),
             })
             .collect();
@@ -129,8 +132,17 @@ impl Arrivals {
 
     /// A request for representation `index` within `limits` was made.
     pub(super) fn ask(&self, index: usize, limits: TransferLimits) {
-        if let Some(load) = self.loads.lock().representations.get_mut(index) {
-            load.asked = load.asked.max(Some(limits.max_bytes));
+        let mut loads = self.loads.lock();
+        let Loads {
+            representations: loads,
+            spare,
+            ..
+        } = &mut *loads;
+        if let Some(load) = loads.get_mut(index) {
+            load.asked = load.asked.max(limits.max_bytes);
+            let borrowed = load.held.saturating_sub(load.asked);
+            *spare += load.borrowed - borrowed;
+            load.borrowed = borrowed;
         }
     }
 
@@ -162,20 +174,20 @@ impl Arrivals {
                 }
                 Some((len, copy)) => {
                     let held = load.held.saturating_add(len);
-                    let limit = load
-                        .asked
-                        .unwrap_or_else(|| load.held.saturating_add(*spare));
-                    if held > limit {
+                    let borrowed = held.saturating_sub(load.asked);
+                    let left = load.borrowed + *spare;
+                    if borrowed > left {
                         load.failed = Some(TransferError::TooLarge {
                             actual: held,
-                            limit,
+                            limit: load.asked.saturating_add(left),
                         });
                         load.parts.fill(None);
+                        *spare = left;
+                        load.borrowed = 0;
                         None
                     } else {
-                        if load.asked.is_none() {
-                            *spare -= len;
-                        }
+                        *spare = left - borrowed;
+                        load.borrowed = borrowed;
                         load.held = held;
                         Some(copy)
                     }
@@ -224,7 +236,14 @@ impl Arrivals {
             .flatten()
             .ok_or(TransferError::SourceGone)?;
         if let Some(failed) = &load.failed {
-            return Err(failed.clone());
+            return Err(match *failed {
+                // Refused for all that may ask, so for this request within its own limit.
+                TransferError::TooLarge { actual, limit } => TransferError::TooLarge {
+                    actual,
+                    limit: limit.min(limits.max_bytes),
+                },
+                _ => failed.clone(),
+            });
         }
         if end == WaitEnd::TimedOut {
             return Err(TransferError::TimedOut);

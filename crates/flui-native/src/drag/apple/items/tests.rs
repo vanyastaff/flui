@@ -101,24 +101,39 @@ fn a_representation_is_answered_once_all_its_parts_arrived() {
 #[test]
 fn a_part_is_copied_only_within_its_limit() {
     let default = TransferLimits::default().max_bytes;
-    let refuse = |len: u64| Some((len, || -> Arc<[u8]> { panic!("copied past its limit") }));
-    let arrivals = Arrivals::new([1, 1, 1, 1]);
-    let small = TransferLimits::default().with_max_bytes(4);
-    let large = TransferLimits::default().with_max_bytes(default * 2);
-
-    arrivals.ask(0, small);
-    arrivals.arrive(0, 0, refuse(5));
+    let within = |max| TransferLimits::default().with_max_bytes(max);
+    let takes = |len: u64| Some((len, || Arc::<[u8]>::from(&b"kept"[..])));
+    let refuses = |len: u64| Some((len, || -> Arc<[u8]> { panic!("copied past its limit") }));
     let too_large = |actual, limit| Err(TransferError::TooLarge { actual, limit });
-    assert_told(arrivals.wait(0, small, now()), too_large(5, 4));
 
-    // Those nobody asked for share one limit, and one asked for takes nothing of it.
-    arrivals.ask(1, large);
-    arrivals.arrive(1, 0, Some((default + 1, || Arc::from(&b"asked"[..]))));
-    assert!(arrivals.wait(1, large, now()).is_ok());
-    arrivals.arrive(2, 0, Some((default - 1, || Arc::from(&b"unasked"[..]))));
-    arrivals.arrive(3, 0, refuse(2));
-    assert_told(arrivals.wait(3, large, now()), too_large(2, 1));
-    assert_told(arrivals.wait(2, small, now()), too_large(default - 1, 4));
+    // What was asked for is kept within the largest limit asked, and takes nothing of the rest.
+    let arrivals = Arrivals::new([1, 1, 1]);
+    arrivals.ask(0, within(default * 2));
+    arrivals.ask(0, within(4));
+    arrivals.arrive(0, 0, takes(default * 2));
+    assert!(arrivals.wait(0, within(default * 2), now()).is_ok());
+    assert_told(
+        arrivals.wait(0, within(4), now()),
+        too_large(default * 2, 4),
+    );
+    // Those nobody asked for share one limit.
+    arrivals.arrive(1, 0, takes(default - 1));
+    arrivals.arrive(2, 0, refuses(2));
+    assert_told(arrivals.wait(2, within(default), now()), too_large(2, 1));
+
+    // Asked for once it arrived, a representation gives back what it took of that limit.
+    let arrivals = Arrivals::new([1, 1]);
+    arrivals.arrive(0, 0, takes(default));
+    arrivals.ask(0, within(default));
+    arrivals.arrive(1, 0, takes(default));
+    assert!(arrivals.wait(1, within(default), now()).is_ok());
+
+    // A request too small for what comes leaves it to a larger one.
+    let arrivals = Arrivals::new([1]);
+    arrivals.ask(0, within(4));
+    arrivals.arrive(0, 0, takes(5));
+    assert_told(arrivals.wait(0, within(4), now()), too_large(5, 4));
+    assert!(arrivals.wait(0, within(5), now()).is_ok());
 }
 
 #[test]

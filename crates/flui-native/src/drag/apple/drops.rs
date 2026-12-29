@@ -56,7 +56,7 @@ pub(super) struct Drops<V, D> {
     table: OfferTable,
     /// The answer each live offer's target last cached.
     feedback: FxHashMap<DataTransferId, DropFeedback>,
-    /// The system has one drag at a time.
+    /// One drag at a time: macOS has no more, and on an iPad, which may, the last to enter.
     hover: Option<Hover<V>>,
     dropped: FxHashMap<DataTransferId, (D, Arc<[RepresentationDescriptor]>)>,
 }
@@ -135,6 +135,13 @@ impl<V: Clone + PartialEq, D> Drops<V, D> {
         let hover = self.hover.take_if(|hover| gone(&hover.over))?;
         self.retire(hover.id);
         Some((hover.over, DragDropEvent::Exited { id: hover.id }))
+    }
+
+    /// The formats offered of the drag over `over`.
+    #[cfg(target_os = "ios")]
+    pub(super) fn formats(&self, over: &V) -> Option<Vec<TransferFormat>> {
+        let hover = self.hover.as_ref().filter(|hover| hover.over == *over)?;
+        Some(hover.formats.iter().map(|one| one.format.clone()).collect())
     }
 
     /// `performDragOperation:` of the view `over`: the event it delivers and whether the drop is

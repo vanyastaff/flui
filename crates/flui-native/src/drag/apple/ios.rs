@@ -24,7 +24,7 @@ use flui_platform::transfer::data::{
 };
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
 use objc2_foundation::{NSData, NSError, NSObject, NSObjectProtocol, NSProgress, NSString};
 use objc2_ui_kit::{
     UIDragDropSession, UIDropInteraction, UIDropInteractionDelegate, UIDropOperation,
@@ -42,13 +42,18 @@ use crate::owner::window_delivery::WindowDelivery;
 /// The items of one drag that are read: a drag of more offers what these hold.
 const MAX_ITEMS: usize = 1000;
 
-/// The window a drag is over.
-#[derive(Clone, Debug)]
-struct Over(Weak<WindowDelivery>);
+/// A drag over a window. An iPad runs several at once, each a session, which is kept so that no other
+/// takes its address.
+#[derive(Clone)]
+struct Over {
+    window: Weak<WindowDelivery>,
+    session: Retained<ProtocolObject<dyn UIDropSession>>,
+}
 
 impl PartialEq for Over {
     fn eq(&self, other: &Self) -> bool {
-        Weak::ptr_eq(&self.0, &other.0)
+        Weak::ptr_eq(&self.window, &other.window)
+            && std::ptr::eq(&raw const *self.session, &raw const *other.session)
     }
 }
 
@@ -62,8 +67,6 @@ struct Dropped {
 #[derive(Default)]
 pub(crate) struct UIKitDrops {
     drops: RefCell<Drops<Over, Rc<Dropped>>>,
-    /// The formats offered of the drag over a window.
-    hover: RefCell<Vec<TransferFormat>>,
     reads: ArrivalReads,
 }
 
@@ -78,7 +81,7 @@ impl UIKitDrops {
     fn deliver(events: impl IntoIterator<Item = Event<Over>>) {
         let mut failure = FirstPanic::new();
         for (over, event) in events {
-            if let Some(window) = over.0.upgrade() {
+            if let Some(window) = over.window.upgrade() {
                 // One window that panics on the drag leaving it takes nothing from the next.
                 failure.contain(|| {
                     let _result = window.dispatch_input(PlatformInput::DragDrop(event));
@@ -91,7 +94,6 @@ impl UIKitDrops {
     fn entered(&self, over: Over, at: At, types: &[Vec<String>]) {
         let formats: Vec<TransferFormat> =
             offered(types).into_iter().map(|one| one.format).collect();
-        self.hover.replace(formats.clone());
         let events = self.drops.borrow_mut().enter(over, formats, at);
         Self::deliver(events);
     }
@@ -114,8 +116,11 @@ impl UIKitDrops {
     /// The drop on `over`. UIKit loads only what is asked of it before this returns, and a target may
     /// ask later, so once the target heard of the drop every representation of it begins to load,
     /// unless the target is done with it already.
-    fn performed(&self, over: &Over, at: At, session: &ProtocolObject<dyn UIDropSession>) {
-        let parts = parts_of(&self.hover.take(), &types_of(session));
+    fn performed(&self, over: &Over, at: At) {
+        let Some(formats) = self.drops.borrow().formats(over) else {
+            return;
+        };
+        let parts = parts_of(&formats, &types_of(&over.session));
         let dropped = Rc::new(Dropped {
             arrivals: Arc::new(Arrivals::new(parts.iter().map(Vec::len))),
             loads: RefCell::default(),
@@ -130,7 +135,7 @@ impl UIKitDrops {
         let mut failure = FirstPanic::new();
         failure.contain(|| Self::deliver([event]));
         if taken {
-            dropped.load(&parts, session);
+            dropped.load(&parts, &over.session);
         }
         failure.resume();
     }
@@ -155,9 +160,7 @@ impl Dropped {
                             // SAFETY: UIKit lends the block a live `NSData`, or null where the load
                             // failed, for the length of the call.
                             let data = unsafe { data.as_ref() };
-                            let bytes = data.map(|data| {
-                                (data.len() as u64, || Arc::<[u8]>::from(data.to_vec()))
-                            });
+                            let bytes = data.map(|data| (data.len() as u64, || copied(data)));
                             arrivals.arrive(index, part, bytes);
                         },
                     );
@@ -274,7 +277,7 @@ impl ReadSource for ArrivalReads {
 }
 
 struct DelegateIvars {
-    over: Over,
+    window: Weak<WindowDelivery>,
     drops: Rc<UIKitDrops>,
 }
 
@@ -311,8 +314,8 @@ define_class!(
             session: &ProtocolObject<dyn UIDropSession>,
         ) {
             os_entry("dropInteraction:sessionDidEnter:", (), AfterPanic::Answer(|()| ()), || {
-                let DelegateIvars { over, drops } = self.parts();
-                drops.entered(over.clone(), at(interaction, session), &types_of(session));
+                let (over, drops) = self.parts(session);
+                drops.entered(over, at(interaction, session), &types_of(session));
             });
         }
 
@@ -322,27 +325,28 @@ define_class!(
             interaction: &UIDropInteraction,
             session: &ProtocolObject<dyn UIDropSession>,
         ) -> Retained<UIDropProposal> {
+            let main = self.mtm();
             let operation = os_entry(
                 "dropInteraction:sessionDidUpdate:",
                 (),
                 AfterPanic::Answer(|()| UIDropOperation::Cancel),
                 || {
-                    let DelegateIvars { over, drops } = self.parts();
-                    drops.updated(over, at(interaction, session))
+                let (over, drops) = self.parts(session);
+                    drops.updated(&over, at(interaction, session))
                 },
             );
-            UIDropProposal::initWithDropOperation(self.mtm().alloc(), operation)
+            UIDropProposal::initWithDropOperation(main.alloc(), operation)
         }
 
         #[unsafe(method(dropInteraction:sessionDidExit:))]
         fn exited(
             &self,
             _interaction: &UIDropInteraction,
-            _session: &ProtocolObject<dyn UIDropSession>,
+            session: &ProtocolObject<dyn UIDropSession>,
         ) {
             os_entry("dropInteraction:sessionDidExit:", (), AfterPanic::Answer(|()| ()), || {
-                let DelegateIvars { over, drops } = self.parts();
-                drops.left(over);
+                let (over, drops) = self.parts(session);
+                drops.left(&over);
             });
         }
 
@@ -351,11 +355,11 @@ define_class!(
         fn ended(
             &self,
             _interaction: &UIDropInteraction,
-            _session: &ProtocolObject<dyn UIDropSession>,
+            session: &ProtocolObject<dyn UIDropSession>,
         ) {
             os_entry("dropInteraction:sessionDidEnd:", (), AfterPanic::Answer(|()| ()), || {
-                let DelegateIvars { over, drops } = self.parts();
-                drops.left(over);
+                let (over, drops) = self.parts(session);
+                drops.left(&over);
             });
         }
 
@@ -366,8 +370,8 @@ define_class!(
             session: &ProtocolObject<dyn UIDropSession>,
         ) {
             os_entry("dropInteraction:performDrop:", (), AfterPanic::Answer(|()| ()), || {
-                let DelegateIvars { over, drops } = self.parts();
-                drops.performed(over, at(interaction, session), session);
+                let (over, drops) = self.parts(session);
+                drops.performed(&over, at(interaction, session));
             });
         }
     }
@@ -380,9 +384,21 @@ impl DropDelegate {
         unsafe { msg_send![super(this), init] }
     }
 
-    fn parts(&self) -> &DelegateIvars {
-        self.ivars().get(self.mtm())
+    /// Owned, since a window may close as it hears of the drag and let go of its delegate.
+    fn parts(&self, session: &ProtocolObject<dyn UIDropSession>) -> (Over, Rc<UIKitDrops>) {
+        let DelegateIvars { window, drops } = self.ivars().get(self.mtm());
+        let over = Over {
+            window: Weak::clone(window),
+            session: session.retain(),
+        };
+        (over, Rc::clone(drops))
     }
+}
+
+/// The bytes of `data`, copied once.
+fn copied(data: &NSData) -> Arc<[u8]> {
+    // SAFETY: a load answers with data of its own, which nobody changes while the block runs.
+    Arc::from(unsafe { data.as_bytes_unchecked() })
 }
 
 /// Where `session` is on the view of `interaction`. A copy alone is permitted: the source of a move
@@ -413,7 +429,7 @@ impl DropTarget {
     ) -> Self {
         let delegate = DropDelegate::new(
             DelegateIvars {
-                over: Over(Rc::downgrade(delivery)),
+                window: Rc::downgrade(delivery),
                 drops: Rc::clone(drops),
             },
             main,
