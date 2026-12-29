@@ -27,7 +27,9 @@ impl ViewState<Button> for Answers {
         Column::new((
             PressFeedbackMode::new(ElevatedButton::new(Text::new("Press")).on_pressed(|_ctx| {}))
                 .enabled(enabled),
-            Switch::new(enabled).on_changed(move |ctx, on| answers.set(ctx, on)),
+            Semantics::new()
+                .label("Press feedback")
+                .child(Switch::new(enabled).on_changed(move |ctx, on| answers.set(ctx, on))),
         ))
         .cross_axis_alignment(CrossAxisAlignment::Start)
         .spacing(8.0)
