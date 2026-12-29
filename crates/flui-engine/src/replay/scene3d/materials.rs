@@ -2,7 +2,7 @@
 //! samples, the group its batch binds and its per-instance vertex data.
 
 use flui_foundation::geometry::Matrix4;
-use flui_painting::scene3d::{MeshInstance3d, PbrMaterial, SurfaceContent};
+use flui_painting::scene3d::{MeshInstance3d, SurfaceContent};
 
 use crate::resources::{GpuResources, image_range::ImageRangeBinding, texture_pool::PooledTexture};
 

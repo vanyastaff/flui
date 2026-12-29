@@ -2326,10 +2326,9 @@ fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
             vertex.uv = vertex.uv.map(uv);
         }
         let mesh = Mesh3d::try_new(vertices, quad.indices().to_vec()).expect("a valid mesh");
-        let scene =
-            flui_painting::scene3d::Scene3d::new(cube_scene().camera().clone()).with_instance(
-                MeshInstance3d::new(mesh, PbrMaterial::default(), Matrix4::IDENTITY),
-            );
+        let scene = flui_painting::scene3d::Scene3d::new(*cube_scene().camera()).with_instance(
+            MeshInstance3d::new(mesh, PbrMaterial::default(), Matrix4::IDENTITY),
+        );
         let run = RenderTester::mount(
             box_node(RenderScene3dView::new(scene).surfaces(&[SurfaceBinding::new(0, surface)]))
                 .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("child")),

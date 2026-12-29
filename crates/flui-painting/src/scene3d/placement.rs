@@ -209,8 +209,9 @@ fn holds_all(plane: &Matrix4, mesh: &Mesh3d, size: Size) -> bool {
         .fold(0.0, f64::max);
     mesh.vertices().iter().all(|vertex| {
         let [u, v] = vertex.uv.map(f64::from);
-        let [x, y, z, _] = transform(plane, [u * size.width, v * size.height, 0.0, 1.0]);
-        let off = sub([x, y, z], vertex.position.map(f64::from));
+        let held = transform(plane, [u * size.width, v * size.height, 0.0, 1.0]);
+        let held = [held[0], held[1], held[2]];
+        let off = sub(held, vertex.position.map(f64::from));
         dot(off, off).sqrt() <= FLATNESS * side
     })
 }
