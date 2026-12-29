@@ -2,7 +2,8 @@
 
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
-- **Revised:** 2026-12-29: §3, a surface has levels, and a material is read anisotropically.
+- **Revised:** 2026-12-29: §3, a surface has levels, and a material is read anisotropically; §4, a view has
+  a child for each of several instances.
 - **Related:** [ADR-0436](ADR-0436-a-tilted-card-is-its-live-subtree-under-a-perspective-transform-and-a-scene-view-picks-meshes-by-raycast.md)
   §3 (the decision this builds: a mesh's surface is a child subtree of the scene view),
   [ADR-0432](ADR-0432-a-frames-3d-scenes-record-on-an-encode-worker-and-bind-one-group-per-material.md)
@@ -163,24 +164,34 @@ turned face keeps the detail it does not shorten. Two adapters may place those p
 §5 rules out for an image drawn in 2D: there one map holds for the whole draw and the host names the
 points, where a face under a perspective camera has another at each pixel.
 
-### 4. `RenderScene3dView` holds the child and the hit enters it
+### 4. `RenderScene3dView` holds the children and the hit enters the nearest
 
-`RenderScene3dView` takes one optional child (`Single` arity) and a `SurfaceBinding { instance,
-size }`. It mints its `MeshSurfaceId` at construction and keeps the painted scene, its scene with
-`with_layer_surface(instance, LayerSurface::new(id, size))`, so the scene it paints and the scene
-it raycasts are one value. Layout lays the child out tight at `size`. Paint is
-`ctx.with_mesh_surface(id, size, paint_child)` and then `draw_scene3d(box, painted)`. A hit raycasts
-the painted scene; on the bound instance it enters the child through
-`hit_test_child_at_offset(0, position - surface_2d_point)`, a translation entry whose inverse maps
-the pointer to `uv * size` in the child, and then reports the view hit, so a gesture recognizer in
-the child competes in the arena with the view's own `on_pick` and wins as the deeper detector.
-The widget's pick raycasts the scene with the same binding, so a `SceneHit` that `on_pick` reports
-on the bound instance carries its `surface_2d_point` in the child's logical pixels.
+`RenderScene3dView` takes any number of children and a `SurfaceBinding { instance, size }` for each,
+by index. It mints a `MeshSurfaceId` for each binding and keeps the scene it shows, its scene with
+`with_layer_surface(instance, LayerSurface::new(id, size))` for each binding that has a child, so the
+scene it paints and the scene it raycasts are one value. Layout lays each child out tight at its
+`size`. Paint is `ctx.with_mesh_surface(id, size, paint_child)` for each and then
+`draw_scene3d(box, shown)`. A hit raycasts the shown scene; on a bound instance it enters that
+instance's child through `hit_test_child_at_offset(index, position - surface_2d_point)`, a translation
+entry whose inverse maps the pointer to `uv * size` in the child, and then reports the view hit, so a
+gesture recognizer in the child competes in the arena with the view's own `on_pick` and wins as the
+deeper detector. The widget's pick raycasts the scene with the same bindings, so a `SceneHit` that
+`on_pick` reports on a bound instance carries its `surface_2d_point` in the child's logical pixels.
+
+The children share the scene's depth buffer, and the raycast answers the nearest mesh, so the faces of
+a cube and cards that cross each other are drawn and hit by one rule. This is what an application writes
+where CSS has `transform-style: preserve-3d`: that puts nested boxes in one 3D space by sorting and
+splitting their planes, which a depth buffer does for each pixel without either.
+
+A child without a key is keyed by its instance, so that a rebuild that leaves out another surface keeps
+its state; one with a key of its own keeps its state as it moves to another instance. Of two bindings
+that name one instance the later is shown; in the widget a second child for an instance replaces the first.
 
 ```rust
 Scene3dView::new(scene)
-    .surface(0, Size::new(200.0, 200.0), child)
-    .on_pick(|ctx, hit| { /* a hit the child did not take */ })
+    .surface(0, Size::new(200.0, 200.0), front)
+    .surface(1, Size::new(200.0, 200.0), side)
+    .on_pick(|ctx, hit| { /* a hit no child took */ })
 ```
 
 ### Consequences
@@ -194,7 +205,9 @@ Scene3dView::new(scene)
 - Bad, because the child's paint transform, `RenderGeometry::to_window` and semantics bounds are
   its flat layout at the view's origin, not where the mesh shows it: the surface is not projected
   for assistive technology, and an input method's caret rectangle under it is wrong.
-- Bad, because one view binds one surface, to one instance.
+- Good, because several children stand in one 3D space, seen and hit by the depth the scene draws by.
+- Bad, because every child is recorded and rasterised in each frame that draws the scene, one on a face
+  turned away from the camera included.
 - Bad, because the surface's resolution is the device scale of the view: a surface shown larger than its
   size is magnified. Its levels cost a pass each in every frame that draws the scene, five for a surface
   of 32 texels a side or more.
@@ -213,6 +226,10 @@ Scene3dView::new(scene)
 - `flui-objects`: `harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface` (the
   child's size is the binding's, one `MeshSurface` layer and no `DrawOp::Rect` in the window, the
   child's hit transform localizes the pointer within 1e-6 of `uv * size`, the corner hits nothing).
+- Several surfaces: `flui-objects`' `harness_scene3d_view_enters_the_child_of_the_nearest_mesh`, `flui-widgets`'
+  `scene3d_view::a_tap_enters_the_nearer_of_two_crossed_cards_and_each_keeps_its_state`, and `flui-engine`'s
+  `two_surfaces_of_a_scene_cross_by_depth` (a readback of two quads that cross, each seen where it is the
+  nearer).
 - `flui-layer`: `a_repaint_inside_a_mesh_surface_damages_its_viewport` (a child whose bounds pass
   the viewport damages the whole viewport and nothing more than 1 px outside it); it fails with the
   geometry's mesh-surface links removed.
