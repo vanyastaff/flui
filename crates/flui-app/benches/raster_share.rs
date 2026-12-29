@@ -815,9 +815,12 @@ mod grid {
             self.epoch = self.epoch.next();
             let epoch = self.epoch;
             let key = SurfaceKey::new((SIDE, SIDE), self.generation);
-            let damage = self
-                .base
-                .damage_for(&publication, key, [], &mut RedrawScratch::default());
+            let damage = self.base.damage_for(
+                &publication,
+                key,
+                [],
+                &mut flui_layer::RedrawScratch::default(),
+            );
             let damaged = match &damage {
                 DamageRegion::Full(reason) => Damaged::Full(*reason),
                 DamageRegion::Region(region) => {
