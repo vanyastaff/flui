@@ -54,12 +54,17 @@ fn material_json(material: &PbrMaterial) -> String {
         AlphaMode::Painted | AlphaMode::Opaque | AlphaMode::Blend => r#""OPAQUE""#.to_owned(),
     };
     format!(
-        r#"{{"pbrMetallicRoughness":{{"baseColorFactor":[{}],"metallicFactor":{},"roughnessFactor":{}}},"emissiveFactor":[{}],"doubleSided":{},"alphaMode":{alpha_mode}}}"#,
+        concat!(
+            r#"{{"pbrMetallicRoughness":{{"baseColorFactor":[{}],"metallicFactor":{},"#,
+            r#""roughnessFactor":{}}},"emissiveFactor":[{}],"doubleSided":{},"#,
+            r#""alphaMode":{alpha_mode}}}"#,
+        ),
         listed([red, green, blue, alpha]),
         finite(material.metallic).clamp(0.0, 1.0),
         finite(material.roughness).clamp(0.04, 1.0),
         listed(material.emissive.map(finite)),
         material.double_sided,
+        alpha_mode = alpha_mode,
     )
 }
 
