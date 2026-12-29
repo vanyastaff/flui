@@ -36,7 +36,7 @@ use crate::{
 /// use flui_engine::testing::WindowRenderers;
 /// use flui_layer::testing::{Present, RasterizeError};
 ///
-/// # async fn windows() -> flui_engine::error::Result<()> {
+/// # async fn windows() -> flui_engine::Result<()> {
 /// let windows = WindowRenderers::try_new().await?;
 /// // What `flui_testing`'s `TestWindow::drawn_by` takes.
 /// let open = move |size: (u32, u32)| -> Result<Box<dyn Present>, RasterizeError> {
