@@ -114,6 +114,8 @@ pub mod golden {
     use std::path::PathBuf;
 
     use flui_engine::HeadlessRenderer;
+    use flui_engine::testing::WindowRenderers;
+    pub use flui_testing::frame::Present;
     pub use flui_testing::golden::{
         GoldenError, GoldenStore, Goldens, Held, HoldFailure, RasterAdapter, Rasterize,
         RasterizeError, Screenshot,
@@ -153,6 +155,44 @@ pub mod golden {
             Ok(renderer) => Goldens::new(store, failures, renderer),
             Err(error) => Goldens::without_renderer(store, failures, error),
         }
+    }
+
+    /// What [`TestWindow::drawn_by`](super::scenario::TestWindow::drawn_by) takes to draw a
+    /// test's window by the engine: each call opens a renderer that has kept nothing, on one
+    /// device, the machine's software adapter where it has one (ADR-0406 §5).
+    ///
+    /// The window then keeps an image between its frames, and
+    /// [`Tester::recompute`](super::scenario::Tester::recompute) holds it to the scene drawn
+    /// whole:
+    ///
+    /// ```no_run
+    /// use flui::prelude::*;
+    /// use flui::testing::golden;
+    /// use flui::testing::scenario::{TestWindow, Tester, WindowSpec};
+    ///
+    /// let renderer = golden::window_renderer().expect("this machine draws");
+    /// let window = TestWindow::new(WindowSpec::new(160, 100)).drawn_by(renderer);
+    /// let mut t = Tester::mount_in(Center::new().child(Text::new("Hello")), window);
+    /// t.recompute();
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// When the machine has no usable GPU adapter, a software one included.
+    pub fn window_renderer() -> flui_engine::Result<
+        impl Fn((u32, u32)) -> Result<Box<dyn Present>, RasterizeError> + 'static,
+    > {
+        let renderers = pollster::block_on(async {
+            match WindowRenderers::try_new_in_software().await {
+                Ok(renderers) => Ok(renderers),
+                Err(_) => WindowRenderers::try_new().await,
+            }
+        })?;
+        Ok(
+            move |size: (u32, u32)| -> Result<Box<dyn Present>, RasterizeError> {
+                Ok(Box::new(renderers.open(size)?))
+            },
+        )
     }
 
     /// The renderer on the adapter of the machine that is `named`, else on its software one,

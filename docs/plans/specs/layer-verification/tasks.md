@@ -27,7 +27,7 @@
 | LV2. `recompute` | исправление `reassemble` сделано (кэш layout и layout-poison); глагол сделан со строками `Build`, `Configuration`, `Layout`, `Paint`, `Semantics` и `Scene` и пишет оба слепка, когда разошёлся; не сделан тест удержанной фоновой работы | LV1 |
 | LV3. Пересчёт в конце теста | опыты X2, X3 повторены 2026-12-29 (design.md): W5 не выполнено, `recompute` остаётся глаголом; остался прогон наборов в режиме пересчёта на `main` | LV2; опыты X2, X3 |
 | LV4. Перекрёстные проверки | сделана: проверка 1 стоит в конце теста, сильнее задуманной (весь опубликованный узел, а не один прямоугольник); проверка 2 не принята (X4) | LV1; опыт X4 |
-| LV5. Движок под тестом: `Raster` и `Pixels` | шаг 1 сделан: `RasterBase::damage_for` отдаёт весь damage кадра окну и `flui-embed` (`a_frame_s_damage_is_composed_in_one_place`); окно кита с рендерером и шов `Pixels` сделаны (`TestWindow::drawn_by`, `Present`; `a_window_s_kept_image_is_its_scene_drawn_whole`); остались `Rasterize::record`, реализация `Present` движком и шаг 5 | TP20; LV2 |
+| LV5. Движок под тестом: `Raster` и `Pixels` | шаг 1 сделан: `RasterBase::damage_for` отдаёт весь damage кадра окну и `flui-embed` (`a_frame_s_damage_is_composed_in_one_place`); окно кита с рендерером и шов `Pixels` сделаны (`TestWindow::drawn_by`, `Present`; `a_window_s_kept_image_is_its_scene_drawn_whole`); `Present` движком сделан (`flui_engine::testing::WindowRenderers`, `flui::testing::golden::window_renderer`; `a_window_s_renderer_draws_what_a_cold_one_draws`); остались `Rasterize::record` и шов `Raster` | TP20; LV2 |
 | LV6. Золотой набор примитивов движка | сделана: 13 листов `matrix_*` в `crates/flui-engine/tests/golden/matrix.rs`; ошибка, подложенная в `arc_instanced.wgsl`, сдвигает лист дуги один, а в общий шейдер (прямоугольник, тень, заливка пути, глиф) листы тех примитивов, что им рисуются | TP20 |
 | LV7. Контракт предсказаний бокса в ките | сделана: функция кита, её `Coverage` и строки каталога; бокс без сухого layout пока не может об этом сказать (`NO_DRY_LAYOUT` в `crates/flui-objects/tests/harness/predictions.rs`) | нет |
 | LV8. Корпус чисел Flutter | частично: 77 случаев, генератор и чтение; сравнение ждёт `layout.json` (X5: SDK Flutter в контейнере треда не запускается, файл порождается на машине владельца) | `every_corpus_case_builds_its_boxes`; `every_corpus_case_lays_out_as_flutter_does` под `#[ignore]` до файла |
@@ -106,13 +106,13 @@ more of its row» в `a_planted_change_moves_its_seam_and_its_readers`.
 
 - **Что:** по шагам, каждый своим PR. (1) сделан: весь damage кадра отдаёт `RasterBase::damage_for`.
   (2) В `flui_layer::testing`: метод `Rasterize::record`;
-  `Present`, `WindowFrame` и `RasterImage` там уже есть. (3) Фича `testing`
-  движка реализует оба трейта поверх `RetainedCapture`, которая сейчас закрыта `cfg(test)`:
-  холодный рендерер и рендерер окна делят только устройство; печать Command IR холодной записи
+  `Present`, `WindowFrame` и `RasterImage` там уже есть. (3) `Present` движком сделан
+  (`flui_engine::testing::WindowRenderers`, слот `Standing`):
+  холодный рендерер и рендерер окна делят только устройство; осталась печать Command IR холодной записи
   текстом без смещений буферов, позиций атласа и идентификаторов текстур. (4) Приёмник окна с
   рендерером в ките хранит картинку, шов `Pixels` и сравнение в `recompute` сделаны; остались шов
-  `Raster` в слепке и счётчики кадра в разделе отчёта. (5) Новые
-  цели добавлены в оба шага readback в `ci.yml`, к PR приложен прогон полной полосы.
+  `Raster` в слепке. (5) Тесты движка идут в readback-шагах `ci.yml` вместе с остальными,
+  тест фасада в шаге golden.
 - **Проверка:** строка `Pixels` таблицы LV2 на рендерере кита, который хранит первую картинку,
   без адаптера; `a_frame_s_damage_is_composed_in_one_place` (`flui-layer`); в `flui-engine`:
   `a_window_s_renderer_draws_what_a_cold_one_draws`,
