@@ -130,7 +130,7 @@ pub(super) struct Deed(u64);
 /// A deed on a kind of element: what an exploration tries, and remembers having tried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct Move {
-    on: Kind,
+    pub(super) on: Kind,
     pub(super) deed: Deed,
 }
 
@@ -224,6 +224,15 @@ pub(super) struct Shown {
     pub(super) state: State,
     /// In the order of the tree.
     pub(super) offers: Vec<Offer>,
+}
+
+/// Which screen it is, and in which state.
+pub(super) type Place = (Screen, State);
+
+impl Shown {
+    pub(super) const fn place(&self) -> Place {
+        (self.screen, self.state)
+    }
 }
 
 /// The elements of a tree that are left alone: what [`Explore::avoid`](super::Explore::avoid) takes, and

@@ -322,35 +322,54 @@ fn lamp_among_blocks() -> Scene3d {
     })
 }
 
-/// A windmill whose file turns its sails and its head: written for this page, and no more than cubes.
-const WINDMILL: &[u8] = include_bytes!("../../../../assets/windmill.glb");
-
-/// The windmill, which plays the animation of its file once for each of `presses`.
-fn windmill(presses: u64) -> BoxedView {
-    let model = Model3d::from_glb_bytes(WINDMILL).expect("BUG: the windmill is a valid file");
-    let length = turn_of_sails(&model).duration();
-    let played = AnimatedLerp::new(presses as f64, move |plays: &f64| {
-        let turn = turn_of_sails(&model);
-        let scene = turn.scene_at(turn.duration().mul_f64(plays.fract()));
-        let camera = Camera3d::perspective(
-            [0.0, 0.6, 4.1],
-            [0.0, 0.0, 0.0],
-            std::f64::consts::FRAC_PI_4,
-        );
-        Scene3dView::new(scene.with_camera(camera))
-    });
-    stage::ground(
-        260.0,
-        played
-            .duration(length)
-            .curve(flui::animation::curves::LINEAR),
-    )
-    .boxed()
+/// A model whose file moves it by an animation, each written for this page.
+struct Playing {
+    file: &'static [u8],
+    animation: &'static str,
+    eye: [f64; 3],
+    target: [f64; 3],
 }
 
-fn turn_of_sails(model: &Model3d) -> Animation3d<'_> {
-    let turn = model.animation("Turn");
-    turn.expect("BUG: the windmill turns")
+/// Its sails and its head turn, no more than cubes.
+const WINDMILL: Playing = Playing {
+    file: include_bytes!("../../../../assets/windmill.glb"),
+    animation: "Turn",
+    eye: [0.0, 0.6, 4.1],
+    target: [0.0; 3],
+};
+
+/// One mesh that bends at the eight joints of its skin.
+const DANCER: Playing = Playing {
+    file: include_bytes!("../../../../assets/tube-dancer.glb"),
+    animation: "Dance",
+    eye: [0.0, 1.5, 4.6],
+    target: [0.0, 1.1, 0.0],
+};
+
+impl Playing {
+    /// The model, which plays its animation once for each of `presses`.
+    fn played(&'static self, presses: u64) -> BoxedView {
+        let model = Model3d::from_glb_bytes(self.file).expect("BUG: a file of this page is valid");
+        let length = self.moves(&model).duration();
+        let played = AnimatedLerp::new(presses as f64, move |plays: &f64| {
+            let moves = self.moves(&model);
+            let scene = moves.scene_at(moves.duration().mul_f64(plays.fract()));
+            let camera = Camera3d::perspective(self.eye, self.target, std::f64::consts::FRAC_PI_4);
+            Scene3dView::new(scene.with_camera(camera))
+        });
+        stage::ground(
+            260.0,
+            played
+                .duration(length)
+                .curve(flui::animation::curves::LINEAR),
+        )
+        .boxed()
+    }
+
+    fn moves<'a>(&self, model: &'a Model3d) -> Animation3d<'a> {
+        let moves = model.animation(self.animation);
+        moves.expect("BUG: a file of this page has its animation")
+    }
 }
 
 pub(super) const PAGE: Page = Page {
@@ -385,7 +404,11 @@ pub(super) const PAGE: Page = Page {
         },
         Story {
             name: "A windmill that plays the animation of its .glb file",
-            build: || motion::on_press(windmill),
+            build: || motion::on_press(|presses| WINDMILL.played(presses)),
+        },
+        Story {
+            name: "A dancer whose skin bends at its joints",
+            build: || motion::on_press(|presses| DANCER.played(presses)),
         },
     ],
 };

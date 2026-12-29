@@ -639,13 +639,19 @@ macro_rules! __method_table {
             /// Look for what goes wrong in the application where nobody tried: build it as its sources
             /// are now, start it afresh as often as that takes and use it as somebody would who tries
             /// everything, until a failure is found or the time is over. Answers with the failure, the
-            /// fewest steps to it and a Rust test that takes them. The app that runs is left alone, but
+            /// fewest steps to it and a Rust test that takes them, and with the defects of the screens it came by,
+            /// each with its element and the way to it. The app that runs is left alone, but
             /// what the application writes to files or sends is written and sent.
             AppExplore = "app.explore", Supervisor, Destructive, leaves nothing, Control,
                 $crate::explore::ExploreParams => $crate::explore::ExploreReport;
             /// Start an app with the agent attached.
             AppLaunch = "app.launch", Driver, Acts, leaves nothing needs launch, Control,
                 $crate::session::LaunchParams => $crate::session::Attached;
+            /// How much memory the application holds now: the bytes its code asked for and did
+            /// not give back, or why nobody counts them. Read twice around something that should leave
+            /// nothing behind, it shows what was left.
+            AppMemory = "app.memory", Agent, ReadOnly, leaves nothing, Control,
+                $crate::session::Empty => $crate::app::AppMemoryReading;
             /// The application's current or last process, as the run that started it sees it:
             /// whether it runs, how it ended and the tail of its standard error.
             AppProcess = "app.process", Supervisor, ReadOnly, leaves nothing, Control,

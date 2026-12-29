@@ -121,6 +121,8 @@ mod run_order_readback;
 #[cfg(feature = "testing")]
 mod sample_pass_readback;
 #[cfg(feature = "testing")]
+mod scene3d_bent_readback;
+#[cfg(feature = "testing")]
 mod scene3d_composite_readback;
 #[cfg(feature = "testing")]
 mod scene3d_cutout_readback;

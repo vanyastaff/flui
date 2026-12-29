@@ -3,6 +3,7 @@
 mod action_span;
 mod activation_class;
 mod arguments;
+mod audit_wording;
 mod build_report;
 mod client;
 mod debug_overlays;

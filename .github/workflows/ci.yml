@@ -1431,25 +1431,35 @@ jobs:
             artifact=$(artifact_of "$@")
             stat -c %s "$artifact"
           }
-          # element_bytes <project> <binary>: the machine code whose symbol
-          # names `flui_view::element::`: the element's methods, compiled once
-          # per view type, and the helpers compiled once (ADR-0405), so a helper
-          # that names `V` again counts once per view type whether or not it is
-          # inlined. The same build linked again unstripped: the strip setting
-          # changes the link alone, so only the final fat-LTO link runs again.
-          element_bytes() {
+          # The machine code of the same build linked again unstripped, one
+          # `<bytes> <symbol>` line per function: the strip setting changes the
+          # link alone, so only the final fat-LTO link runs again.
+          functions_of() {  # functions_of <project> <binary>
             local artifact
             artifact=$(CARGO_PROFILE_RELEASE_STRIP=none artifact_of "$@")
             nm --defined-only --demangle --print-size --radix=d "$artifact" \
-              | awk '$3 ~ /^[tT]$/ && index($0, "flui_view::element::") \
-                  { sum += $2 } END { print sum + 0 }'
+              | awk '$3 ~ /^[tT]$/ { size = $2 + 0; $1 = $2 = $3 = ""; sub(/^ +/, ""); print size, $0 }'
+          }
+          # Those bytes by crate, the largest first. A function counts for the
+          # first flui crate its name holds, so a `Vec` of an engine's type
+          # counts for the engine, and for `dependencies` where it holds none.
+          by_crate() {
+            awk '{ crate = match($0, /flui_[a-z_]+::/) ? substr($0, RSTART, RLENGTH - 2) : "dependencies"
+                bytes[crate] += $1 } END { for (crate in bytes) print bytes[crate], crate }' | sort -rn
           }
           create perf-counter
           # One assignment each, so a failed build stops the step (`set -e`).
           declare -A bytes
           bytes[counter_release_bytes]=$(size_of perf-counter perf-counter)
           bytes[counter_wasm_bytes]=$(size_of perf-counter perf-counter wasm32-unknown-unknown)
-          bytes[counter_element_bytes]=$(element_bytes perf-counter perf-counter)
+          functions=$RUNNER_TEMP/counter-functions
+          functions_of perf-counter perf-counter > "$functions"
+          # The code whose symbol names `flui_view::element::`: the element's
+          # methods, compiled once per view type, and the helpers compiled once
+          # (ADR-0405), so a helper that names `V` again counts once per view
+          # type whether or not it is inlined.
+          bytes[counter_element_bytes]=$(awk 'index($0, "flui_view::element::") { sum += $1 }
+            END { print sum + 0 }' "$functions")
           failed=0
           {
             echo "### Release sizes"
@@ -1472,6 +1482,18 @@ jobs:
               echo "::warning::$counter is $current bytes, more than 2% under perf/size.toml's $base; lower the line"
             fi
           done
+          # Which crate a rise belongs to, for reading: no crate has a limit.
+          {
+            echo
+            echo "| code of the Linux counter | perf/size.toml | this commit | change |"
+            echo "|---|---:|---:|---:|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          while read -r current crate; do
+            base=$(sed -n "s/^$crate = \([0-9][0-9]*\)$/\1/p" perf/size.toml)
+            change=$((current - ${base:-0}))
+            echo "code of $crate = $current  (perf/size.toml: ${base:-none}, change: $change)"
+            echo "| \`$crate\` | ${base:--} | $current | $change |" >> "$GITHUB_STEP_SUMMARY"
+          done < <(by_crate < "$functions")
           exit "$failed"
 
   # ─────────────────────────────────────────────────────────────────────────

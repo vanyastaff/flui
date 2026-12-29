@@ -1,6 +1,6 @@
 ### Added
 
-- **`flui-painting`**: `typography::SharedText`, a string its copies share. `&str`, `String`, `Box<str>`, `Cow<str>`, `char` and `Arc<str>` convert into it, and an `Arc<str>` is taken without a copy. It is a `ViewValue`, so a derived view may hold one.
+- **`flui-painting`**: `typography::SharedText`, a string that a copy never allocates for: up to 23 bytes (`SharedText::IN_PLACE`) are held in the value, so a short label, a number or a cell of a table asks nothing of the heap, and a longer text is shared by its copies. `&str`, `String`, `Box<str>`, `Cow<str>`, `char` and `Arc<str>` convert into it. It is a `ViewValue`, so a derived view may hold one.
 
 ### Changed
 

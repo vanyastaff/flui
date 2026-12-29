@@ -345,8 +345,8 @@ fn what_a_node_holds_goes_with_it() {
 /// Red-check: a scene keeps the transform no shader can read
 /// ```diff
 /// src/scene3d/model.rs
-/// -            if is_drawable(&transform) {
-/// +            if !transform.m[0].is_nan() {
+/// -                    is_drawable(&transforms[node]).then_some((transforms[node], None))
+/// +                    Some((transforms[node], None))
 /// ```
 ///
 /// Red-check: a light past an `f32` shines from where its numbers fail
