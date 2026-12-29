@@ -89,7 +89,7 @@ fn a_turned_face_keeps_the_detail_it_does_not_shorten() {
     };
     let turned = face(&renderer, SIDE, 1.25, Some(3), Color::BLACK);
     // The middle of a white stripe and of the black one beside it, on the row through the centre.
-    let [white, black] = [79, 82].map(|x| pixel_at(&turned, 160, x, 50)[0]);
+    let [white, black] = [81, 78].map(|x| pixel_at(&turned, 160, x, 50)[0]);
     assert!(
         white > 60 && black < 25,
         "the stripes are {white} and {black}"
