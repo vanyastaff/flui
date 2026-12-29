@@ -68,7 +68,7 @@ fn load(material: &str) -> PbrMaterial {
 fn a_material_takes_its_maps_and_their_factors() {
     let texel = |image: &Option<Image>| {
         let image = image.as_ref()?;
-        image.content().pixel_bytes().map(|bytes| bytes.to_vec())
+        image.content().pixel_bytes().map(<[u8]>::to_vec)
     };
     let plain = load(
         r#"{"normalTexture":{"index":0},"occlusionTexture":{"index":1},"emissiveTexture":{"index":2},
