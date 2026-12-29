@@ -59,7 +59,7 @@ use rustc_hash::FxHashMap;
 use std::os::fd::AsFd as _;
 use std::sync::Arc;
 
-use flui_foundation::geometry::Point;
+use flui_foundation::geometry::{Offset, Point};
 use flui_foundation::panic::{CaughtPanic, FirstPanic};
 use flui_foundation::sync::CrossThreadMutex as Mutex;
 use flui_foundation::{DataTransferId, IdMint};
@@ -75,6 +75,7 @@ use wayland_client::protocol::wl_data_device_manager::DndAction;
 use wayland_client::protocol::wl_data_offer::WlDataOffer;
 use wayland_client::protocol::wl_data_source::WlDataSource;
 use wayland_client::protocol::wl_seat::WlSeat;
+use wayland_client::protocol::wl_surface::WlSurface;
 use web_time::Instant;
 
 use crate::drag::offers::{Kind, OfferTable, representations, too_large};
@@ -133,6 +134,8 @@ enum Over {
 #[derive(Debug)]
 struct Hover {
     seat: WlSeat,
+    /// The surface the drag entered: a window's or a popup's.
+    surface: WlSurface,
     over: Over,
 }
 
@@ -226,11 +229,20 @@ struct Fetch {
     completer: Option<TransferCompleter>,
 }
 
+/// Where a popup of a window is: a drag over it is the window's (ADR-0536 §6).
+struct PopupPlace {
+    surface: WlSurface,
+    window: WindowId,
+    /// The corner of its surface on the window's content.
+    corner: Offset<f64>,
+}
+
 /// The drag's state, on the owner thread.
 #[derive(Default)]
 struct State {
     table: OfferTable,
-    windows: Vec<(WindowId, wayland_client::protocol::wl_surface::WlSurface)>,
+    windows: Vec<(WindowId, WlSurface)>,
+    popups: Vec<PopupPlace>,
     hover: Option<Hover>,
     offers: FxHashMap<DataTransferId, Offer>,
     /// The fetches reading, at most [`MAX_TRANSFERS`].
@@ -317,15 +329,24 @@ impl State {
         }
     }
 
-    /// The window `surface` is.
-    fn window_of(
-        &self,
-        surface: &wayland_client::protocol::wl_surface::WlSurface,
-    ) -> Option<WindowId> {
-        self.windows
-            .iter()
-            .find(|(_, held)| held == surface)
-            .map(|(id, _)| *id)
+    /// The window that hears a drag over `surface`, its own or that of a popup of it, and where the
+    /// surface's corner is on the window's content.
+    fn shown_on(&self, surface: &WlSurface) -> Option<(WindowId, Offset<f64>)> {
+        let mut windows = self.windows.iter();
+        if let Some((id, _)) = windows.find(|(_, held)| held == surface) {
+            return Some((*id, Offset::ZERO));
+        }
+        let popup = self.popups.iter().find(|popup| popup.surface == *surface)?;
+        Some((popup.window, popup.corner))
+    }
+
+    /// The drag's offer is over nothing from now on, and is kept until the drag leaves.
+    fn over_nothing(&mut self, over: DataTransferId, after: &mut After) {
+        if let Some(offer) = self.retire(over, after)
+            && let Some(hover) = self.hover.as_mut()
+        {
+            hover.over = Over::Nothing(Some(offer.proxy));
+        }
     }
 
     /// The live offer the drag is over, when it hovers over a window.
@@ -631,7 +652,7 @@ impl SeatDrag {
         &self,
         seat: WlSeat,
         serial: u32,
-        surface: &wayland_client::protocol::wl_surface::WlSurface,
+        surface: &WlSurface,
         position: Point<f64>,
         offer: Option<WlDataOffer>,
     ) {
@@ -639,7 +660,7 @@ impl SeatDrag {
         let entered = {
             let mut state = self.state.borrow_mut();
             state.end_hover(&mut after);
-            let window = state.window_of(surface);
+            let shown = state.shown_on(surface);
             // An offer told nothing yet offers no type and permits copy.
             let (names, source_actions) = offer
                 .as_ref()
@@ -648,7 +669,8 @@ impl SeatDrag {
                         .told(offer, |told| (told.types().to_vec(), told.source_actions()))
                 })
                 .unwrap_or_default();
-            if let (Some(window), Some(proxy)) = (window, offer.clone()) {
+            if let (Some((window, corner)), Some(proxy)) = (shown, offer.clone()) {
+                let position = position + corner;
                 let named: Vec<(usize, &str)> = names
                     .iter()
                     .enumerate()
@@ -711,6 +733,9 @@ impl SeatDrag {
         let mut after = After::default();
         let moved = {
             let mut state = self.state.borrow_mut();
+            // A popup may have moved under the drag.
+            let shown = (state.hover.as_ref()).and_then(|hover| state.shown_on(&hover.surface));
+            let position = position + shown.map_or(Offset::ZERO, |(_, corner)| corner);
             state.hovering(seat).map(|(id, offer)| {
                 offer.allowed = allowed_by(
                     self.devices
@@ -930,6 +955,7 @@ impl WaylandDrag for SeatDrag {
                 return;
             };
             let removed = state.windows.remove(at);
+            state.popups.retain(|popup| popup.window != id);
             // The drag over it ends with nothing to tell, its offer kept
             // until the drag leaves; a drop it took stays until its target
             // concludes it.
@@ -942,16 +968,46 @@ impl WaylandDrag for SeatDrag {
                     .offers
                     .get(&over)
                     .is_some_and(|offer| offer.window == id)
-                && let Some(offer) = state.retire(over, &mut after)
-                && let Some(hover) = state.hover.as_mut()
             {
-                hover.over = Over::Nothing(Some(offer.proxy));
+                state.over_nothing(over, &mut after);
             }
             removed
         };
         let delivery = self.deliveries.borrow_mut().remove(&id);
         drop((removed, delivery));
         self.window_closed(id);
+        self.finish(after);
+    }
+
+    fn popup_placed(&self, window: WindowId, surface: &WlSurface, corner: (f64, f64)) {
+        let mut state = self.state.borrow_mut();
+        let corner = Offset::new(corner.0, corner.1);
+        let mut popups = state.popups.iter_mut();
+        match popups.find(|popup| popup.surface == *surface) {
+            Some(popup) => popup.corner = corner,
+            None => state.popups.push(PopupPlace {
+                surface: surface.clone(),
+                window,
+                corner,
+            }),
+        }
+    }
+
+    fn popup_gone(&self, surface: &WlSurface) {
+        let mut after = After::default();
+        {
+            let mut state = self.state.borrow_mut();
+            state.popups.retain(|popup| popup.surface != *surface);
+            let over = (state.hover.as_ref()).and_then(|hover| match hover.over {
+                Over::Offer(over) if hover.surface == *surface => Some(over),
+                _ => None,
+            });
+            let window = over.and_then(|over| Some((over, state.offers.get(&over)?.window)));
+            if let Some((id, window)) = window {
+                state.over_nothing(id, &mut after);
+                after.dispatch = Some((window, DragDropEvent::Exited { id }));
+            }
+        }
         self.finish(after);
     }
 
