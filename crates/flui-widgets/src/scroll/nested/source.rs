@@ -11,7 +11,7 @@ use flui_foundation::panic::FirstPanic;
 use flui_interaction::gesture::GestureArena;
 
 use super::ScrollSequence;
-use super::idle_end::follow_latch;
+use super::sequence_deadline::{WheelRest, follow_latch};
 
 /// The binding's sequence issuer as a leaf holds it: acquired in a
 /// lifecycle hook, read when input arrives.
@@ -40,21 +40,26 @@ impl SequenceSource {
         }
     }
 
-    /// The sequence the binding is dispatching input of, or a fresh one.
-    pub(crate) fn dispatched_or_mint(&self) -> Option<InputSequenceId> {
-        let dispatched = self
-            .arena
+    /// The sequence the binding is dispatching input of.
+    pub(crate) fn dispatched(&self) -> Option<InputSequenceId> {
+        self.arena
             .borrow()
             .as_ref()
-            .and_then(GestureArena::dispatched_sequence);
-        dispatched.or_else(|| self.mint())
+            .and_then(GestureArena::dispatched_sequence)
+    }
+
+    /// The sequence the binding is dispatching input of, or a fresh one.
+    pub(crate) fn dispatched_or_mint(&self) -> Option<InputSequenceId> {
+        self.dispatched().or_else(|| self.mint())
     }
 
     /// A wheel or trackpad packet was handled: the sequence `led` names for
     /// the packet's latch, the one the leaf leads for it, ends where the
-    /// binding says the latch ends, at its idle deadline or with this packet.
+    /// binding says the latch ends, at its idle deadline or with this packet,
+    /// and its leaf comes to rest as `rest` says.
     pub(crate) fn follow_dispatched_latch(
         &self,
+        rest: WheelRest,
         led: impl FnOnce(InputSequenceId) -> Option<Rc<ScrollSequence>>,
     ) {
         let Some(arena) = self.arena.borrow().clone() else {
@@ -66,7 +71,7 @@ impl SequenceSource {
         };
         if let Some(sequence) = led(id) {
             let mut failure = FirstPanic::new();
-            follow_latch(&sequence, &arena, end, &mut failure);
+            follow_latch(&sequence, &arena, end, rest, &mut failure);
             failure.resume();
         }
     }

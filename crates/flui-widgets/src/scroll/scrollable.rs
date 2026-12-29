@@ -120,6 +120,8 @@ use flui_view::environment::GestureArenaScope;
 use flui_view::environment::VsyncScope;
 
 use super::anchored_drag::AnchoredLeaf;
+use super::item_step::{CarriedDetents, ItemStep, StepUnit, WheelSource, wheel_steps};
+use super::nested::WheelRest;
 use super::scroll_controller::ScrollableHooks;
 use super::scroll_controller::{WheelHandler, WheelPort};
 use super::scroll_observer::{ObservedBy, ObservedScroll};
@@ -388,6 +390,9 @@ pub struct ScrollableState {
     fling_clock: Option<Vsync>,
     /// Owner-local accepted wheel work, independent of the displayed pixels.
     wheel_motion: Rc<RefCell<Option<Rc<WheelMotion>>>>,
+    /// The part of a detent turned since the last whole one, under a snap
+    /// policy that counts in steps.
+    carried_detents: Rc<CarriedDetents>,
     /// This scrollable's place in the nested scroll channel, for the
     /// current configuration (`scroll_owner.rs`).
     owner: Rc<RefCell<Option<Rc<ScrollOwner>>>>,
@@ -536,6 +541,7 @@ impl StatefulView for Scrollable {
             fling_controller,
             fling_clock: None,
             wheel_motion: Rc::new(RefCell::new(None)),
+            carried_detents: Rc::default(),
             autoscroll: Rc::new(DragAutoscroll::new(Rc::clone(&owner))),
             owner,
             env,
@@ -1332,68 +1338,59 @@ impl ScrollableState {
         let ctrl_wheel = self.scroll_controller.clone();
         let fling_wheel = self.fling_controller.controller().clone();
         let wheel_motion = Rc::clone(&self.wheel_motion);
+        let carried = Rc::clone(&self.carried_detents);
         let owner_wheel = Rc::clone(&applied.owner);
         move |data: &ScrollEvent| {
+            let mut rest = WheelRest::WhereItIs;
             let handled = (|| {
                 // A wheel does not drag to an anchor: it scrolls what
                 // encloses the anchored drag.
                 if anchored {
                     return EventPropagation::Continue;
                 }
+                // Platform deltas arrive already normalized —
+                // positive = content scrolls down (each backend converts its native axes
+                // and units at its own boundary). Only the reversed-axis
+                // flip the drag arms use applies here.
+                let forward = if axis_direction.is_reversed() {
+                    -1.0
+                } else {
+                    1.0
+                };
                 // Deliberately modifier-agnostic: a ctrl+wheel tick over a
                 // plain list scrolls like any other. The ctrl+wheel-zooms contract needs no
                 // decline here: a chord-gated zoom consumer sits INSIDE
                 // the scrollable, and the leaf-first claim walk asks it
                 // first.
-                let axis_delta = wheel_axis_delta(
-                    scroll_direction,
-                    data,
-                    ctrl_wheel.position().viewport_dimension(),
-                    &wheel_preferences.snapshot(),
-                    wheel_distances,
-                );
-                // Platform deltas arrive already normalized —
-                // positive = content scrolls down (each backend converts its native axes
-                // and units at its own boundary). Only the reversed-axis
-                // flip the drag arms use applies here.
-                let mut delta = axis_delta;
-                if axis_direction.is_reversed() {
-                    delta = -delta;
-                }
-                if delta == 0.0 || !delta.is_finite() {
-                    return EventPropagation::Continue;
-                }
+                let distance = forward
+                    * wheel_axis_delta(
+                        scroll_direction,
+                        data,
+                        ctrl_wheel.position().viewport_dimension(),
+                        &wheel_preferences.snapshot(),
+                        wheel_distances,
+                    );
                 let position = ctrl_wheel.position();
                 let pixels = ctrl_wheel.pixels();
-                let notched = data.precision == ScrollPrecision::Notched;
                 let accepted = wheel_motion.borrow().clone();
-                let base = if notched {
-                    accepted
-                        .filter(|motion| {
-                            motion.generation.get().is_none_or(|generation| {
-                                generation == fling_wheel.run_generation()
-                                    && fling_wheel.status().is_directional()
-                            })
-                        })
-                        .map_or(pixels, |motion| {
-                            // The run knows its destination in the viewport as it is now.
-                            owner_wheel.heading().unwrap_or(motion.target)
-                        })
-                } else {
-                    pixels
-                };
-                let proposed = base + delta;
-                if !proposed.is_finite() {
-                    return EventPropagation::Continue;
+                let live = accepted.filter(|motion| {
+                    motion.generation.get().is_none_or(|generation| {
+                        generation == fling_wheel.run_generation()
+                            && fling_wheel.status().is_directional()
+                    })
+                });
+                // The run knows its destination in the viewport as it is now.
+                let heading = live.map(|motion| owner_wheel.heading().unwrap_or(motion.target));
+                // The target the wheel stands on or goes to, where the snap
+                // policy counts in them.
+                let item = owner_wheel.step_from(heading.unwrap_or(pixels), 0);
+                if item != ItemStep::Distance {
+                    rest = if data.phase.is_none() {
+                        WheelRest::WhenQuiet
+                    } else {
+                        WheelRest::AtLatchEnd
+                    };
                 }
-                let target =
-                    proposed.clamp(position.min_scroll_extent(), position.max_scroll_extent());
-                tracing::trace!(
-                    delta,
-                    target,
-                    pixels = ctrl_wheel.pixels(),
-                    "pointer-scroll tick"
-                );
                 let pointer = data.position.get();
                 let pointer = Point::new(pointer.x, pointer.y);
                 let device = ScrollDevice::Pointer {
@@ -1408,16 +1405,84 @@ impl ScrollableState {
                     ) => ScrollCause::Momentum,
                     _ => ScrollCause::UserInput,
                 };
-                if target == base {
-                    // At its extent the leaf still carries the packet to
-                    // a participant above it (a collapsing header), which
-                    // has no claim of its own.
-                    return if owner_wheel.wheel_at_extent(device, cause, delta, pointer) {
+                // At its extent the leaf still carries the packet to
+                // a participant above it (a collapsing header), which
+                // has no claim of its own.
+                let at_extent = || {
+                    if distance != 0.0
+                        && owner_wheel.wheel_at_extent(device, cause, distance, pointer)
+                    {
                         EventPropagation::Stop
                     } else {
                         EventPropagation::Continue
+                    }
+                };
+                let steps = match item {
+                    ItemStep::Distance => None,
+                    _ => wheel_steps(data, forward * wheel_axis_part(scroll_direction, data)),
+                };
+                let (target, delta, eased) = if let Some(detents) = steps {
+                    let ItemStep::To(item) = item else {
+                        return EventPropagation::Continue;
                     };
-                }
+                    if detents == 0.0 {
+                        return EventPropagation::Continue;
+                    }
+                    // Asked before anything is counted: at the end of the
+                    // range a packet is the enclosing scrollable's.
+                    let ItemStep::To(next) =
+                        owner_wheel.step_from(item, if detents > 0.0 { 1 } else { -1 })
+                    else {
+                        return EventPropagation::Continue;
+                    };
+                    if next == item {
+                        carried.clear();
+                        return at_extent();
+                    }
+                    let source = WheelSource {
+                        device,
+                        latch: owner_wheel.dispatched_sequence(),
+                    };
+                    let target = match carried.add(source, item, detents) {
+                        0 => {
+                            // A part of a detent is the wheel's all the same:
+                            // it stops what moves it, but a notch's run.
+                            if heading.is_none()
+                                && let Some(sequence) = owner_wheel.wheel_sequence(device)
+                            {
+                                sequence.aim(pointer);
+                                owner_wheel.halt(&sequence);
+                                let _ = fling_wheel.stop();
+                            }
+                            return EventPropagation::Stop;
+                        }
+                        1 | -1 => next,
+                        steps => match owner_wheel.step_from(item, steps) {
+                            ItemStep::To(target) => target,
+                            _ => return EventPropagation::Continue,
+                        },
+                    };
+                    carried.moved_to(target);
+                    (target, target - item, true)
+                } else {
+                    if distance == 0.0 || !distance.is_finite() {
+                        return EventPropagation::Continue;
+                    }
+                    let eased =
+                        item == ItemStep::Distance && data.precision == ScrollPrecision::Notched;
+                    let base = heading.filter(|_| eased).unwrap_or(pixels);
+                    let proposed = base + distance;
+                    if !proposed.is_finite() {
+                        return EventPropagation::Continue;
+                    }
+                    let target =
+                        proposed.clamp(position.min_scroll_extent(), position.max_scroll_extent());
+                    if target == base {
+                        return at_extent();
+                    }
+                    (target, distance, eased)
+                };
+                tracing::trace!(delta, target, pixels, "pointer-scroll tick");
                 // Commit admission before callbacks. A nested tick inherits
                 // this destination and replaces its owner; the older handler
                 // then stops without overwriting the newer accepted work.
@@ -1451,7 +1516,7 @@ impl ScrollableState {
                 if !is_current() {
                     return EventPropagation::Stop;
                 }
-                if notched {
+                if eased {
                     // Start at the displayed position, never at the previous
                     // destination or a stale programmatic animation value.
                     let _ = fling_wheel.set_value(pixels);
@@ -1485,7 +1550,7 @@ impl ScrollableState {
             })();
             // Moved or not, the packet tells the sequence this leaf
             // leads for its latch where the latch ends.
-            owner_wheel.wheel_latch();
+            owner_wheel.wheel_latch(rest);
             handled
         }
     }
@@ -1567,7 +1632,7 @@ impl ScrollableState {
                     scroll_direction,
                     axis_direction.is_reversed(),
                     key_item_step,
-                    &position,
+                    &key_owner,
                     key_snap.as_deref(),
                 )
             };
@@ -1606,7 +1671,8 @@ enum SemanticTarget {
     Reveal(f64),
     /// This far on, or back where it is negative. A step too short to leave the target a snapping view
     /// stands on, or settles to, takes the next one, as a key does.
-    Step(f64),
+    /// Under a policy that counts in targets the distance is its sign and `unit`.
+    Step { distance: f64, unit: StepUnit },
 }
 
 /// Moves the scroll view for a semantics action, and answers whether it did or stood there.
@@ -1632,27 +1698,56 @@ fn semantic_scroll_mover(
                 offset.clamp(position.min_scroll_extent(), position.max_scroll_extent())
             }
             SemanticTarget::Reveal(distance) => owner.controller().pixels() + distance,
-            SemanticTarget::Step(distance) => step_target(&owner, distance, device_pixel_ratio),
+            SemanticTarget::Step { distance, unit } => {
+                let Some(target) = step_target(&owner, distance, unit, device_pixel_ratio) else {
+                    return ActionOutcome::NotPerformed;
+                };
+                target
+            }
         };
         owner.move_to(target, cause, device_pixel_ratio)
     })
 }
 
-/// Where a step of `distance` takes the leaf of `owner`: as far as it says, or to the next target of a snap policy
-/// that would leave it on the one it stands on or settles to.
-fn step_target(owner: &ScrollOwner, distance: f64, device_pixel_ratio: DevicePixelRatio) -> f64 {
-    let there = owner.controller().pixels() + distance;
+/// What an assistive scroll of `unit` moves by under a policy that counts in targets.
+fn counted_unit(unit: SemanticsScrollUnit) -> StepUnit {
+    match unit {
+        SemanticsScrollUnit::Item => StepUnit::Item,
+        _ => StepUnit::Page,
+    }
+}
+
+/// Where a step of `distance` takes the leaf of `owner`: to the next target of a snap policy that counts in them,
+/// else as far as it says, or to the next target of a snap policy that would leave it on the one it stands on or
+/// settles to. `None` where the policy has no target further on.
+fn step_target(
+    owner: &ScrollOwner,
+    distance: f64,
+    unit: StepUnit,
+    device_pixel_ratio: DevicePixelRatio,
+) -> Option<f64> {
+    let pixels = owner.controller().pixels();
+    let page = owner.controller().position().viewport_dimension() * A11Y_SCROLL_STEP;
+    match owner.step_by(unit, distance > 0.0, page) {
+        ItemStep::To(target) => {
+            let stands = owner.rests() && (target - pixels).abs() < AT_TARGET;
+            return (!stands).then_some(target);
+        }
+        ItemStep::Refused => return None,
+        ItemStep::Distance => {}
+    }
+    let there = pixels + distance;
     let Some(snap) = owner.snap() else {
-        return there;
+        return Some(there);
     };
     let rest = owner.comes_to_rest_at(device_pixel_ratio);
     let leaves = |to: f64| (to - rest) * distance.signum() > AT_TARGET;
     if leaves(owner.rests_at(there, device_pixel_ratio)) {
-        return there;
+        return Some(there);
     }
     let metrics = ScrollMetrics::from(&owner.controller().position());
     let next = snap_target_beyond(rest, metrics, &*snap, distance > 0.0);
-    if leaves(next) { next } else { there }
+    Some(if leaves(next) { next } else { there })
 }
 
 /// How a scroll view moves to reveal: the semantic mover and the
@@ -1910,7 +2005,9 @@ impl ScrollReveal {
             move_to: Rc::new(move |target, _cause| {
                 let to = match target {
                     SemanticTarget::Offset(offset) => offset,
-                    SemanticTarget::Reveal(by) | SemanticTarget::Step(by) => moved.pixels() + by,
+                    SemanticTarget::Reveal(by) | SemanticTarget::Step { distance: by, .. } => {
+                        moved.pixels() + by
+                    }
                 };
                 match moved.jump_to(to) {
                     Ok(()) => ActionOutcome::Performed,
@@ -1992,7 +2089,10 @@ impl RevealTarget for ScrollReveal {
 /// orientation (`reversed` includes RTL); PageUp, PageDown and Space move a
 /// page of the viewport along a vertical axis; Home and End go to the extents.
 ///
-/// A scrollable with a `snap` policy turns the policy's pages instead: every
+/// Under a policy that counts in targets an arrow goes to the next one, and a
+/// page key at least that far ([`ScrollOwner::step_by`]).
+///
+/// A scrollable with any other `snap` policy turns the policy's pages instead: every
 /// arrow along the axis, PageUp, PageDown and Space (on either axis) is a
 /// nominal flick toward the next target in that direction, so the key lands
 /// where a release would. Along a horizontal axis PageDown and Space go to
@@ -2003,7 +2103,7 @@ fn key_target(
     axis: Axis,
     reversed: bool,
     item_step: f64,
-    position: &ScrollPosition,
+    owner: &ScrollOwner,
     snap: Option<&dyn SnapPolicy>,
 ) -> Option<f64> {
     let commands = command_modifiers(event.modifiers);
@@ -2011,16 +2111,25 @@ fn key_target(
     if !(commands.is_empty() || shifted && event.code == Code::Space) {
         return None;
     }
+    let position = &owner.controller().position();
     let page = (position.viewport_dimension() * A11Y_SCROLL_STEP).max(0.0);
     let pixels = position.extents_snapshot().pixels;
     // `forward`: the way the offset grows.
-    let step = |forward: bool, distance: f64| {
+    let step = |forward: bool, unit: StepUnit| {
+        match owner.step_by(unit, forward, page) {
+            ItemStep::To(target) => return Some(target),
+            ItemStep::Refused => return None,
+            ItemStep::Distance => {}
+        }
+        let distance = match unit {
+            StepUnit::Item => item_step.min(page.max(1.0)),
+            StepUnit::Page => page,
+        };
         Some(match snap {
             Some(snap) => next_snap_target(position, snap, forward),
             None => pixels + if forward { distance } else { -distance },
         })
     };
-    let item = item_step.min(page.max(1.0));
     let named = match &event.key {
         Key::Named(named) => Some(*named),
         _ => None,
@@ -2029,17 +2138,17 @@ fn key_target(
     let page_reversed = axis == Axis::Vertical && reversed;
     match (axis, named) {
         (Axis::Vertical, Some(NamedKey::ArrowDown))
-        | (Axis::Horizontal, Some(NamedKey::ArrowRight)) => step(!reversed, item),
+        | (Axis::Horizontal, Some(NamedKey::ArrowRight)) => step(!reversed, StepUnit::Item),
         (Axis::Vertical, Some(NamedKey::ArrowUp))
-        | (Axis::Horizontal, Some(NamedKey::ArrowLeft)) => step(reversed, item),
+        | (Axis::Horizontal, Some(NamedKey::ArrowLeft)) => step(reversed, StepUnit::Item),
         (axis, Some(NamedKey::PageDown)) if axis == Axis::Vertical || snap.is_some() => {
-            step(!page_reversed, page)
+            step(!page_reversed, StepUnit::Page)
         }
         (axis, Some(NamedKey::PageUp)) if axis == Axis::Vertical || snap.is_some() => {
-            step(page_reversed, page)
+            step(page_reversed, StepUnit::Page)
         }
         (axis, _) if event.code == Code::Space && (axis == Axis::Vertical || snap.is_some()) => {
-            step(shifted == page_reversed, page)
+            step(shifted == page_reversed, StepUnit::Page)
         }
         (_, Some(NamedKey::Home)) => Some(position.min_scroll_extent()),
         (_, Some(NamedKey::End)) => Some(position.max_scroll_extent()),
@@ -2148,16 +2257,19 @@ fn scroll_semantics(
         .scroll_source(controller.position(), direction);
     let reveal_controller = controller.clone();
     let offset_controller = controller.clone();
-    let step: Rc<dyn Fn(bool, SemanticsScrollUnit) -> ActionOutcome> = {
+    let step: Rc<dyn Fn(bool, SemanticsScrollUnit, StepUnit) -> ActionOutcome> = {
         let move_to = Rc::clone(&move_to);
-        Rc::new(move |increase, unit| {
+        Rc::new(move |increase, unit, counted| {
             let page = controller.position().viewport_dimension() * A11Y_SCROLL_STEP;
             let delta = match unit {
                 SemanticsScrollUnit::Item => item_step.min(page),
                 _ => page,
             };
             move_to(
-                SemanticTarget::Step(if increase { delta } else { -delta }),
+                SemanticTarget::Step {
+                    distance: if increase { delta } else { -delta },
+                    unit: counted,
+                },
                 ScrollCause::UserInput,
             )
         })
@@ -2244,21 +2356,21 @@ fn scroll_semantics(
         .on_set_numeric_value(move |_ctx, value| {
             set(SemanticTarget::Offset(value), ScrollCause::UserInput)
         })
-        .on_increment(move |_ctx| increase(true, SemanticsScrollUnit::Page))
-        .on_decrement(move |_ctx| decrease(false, SemanticsScrollUnit::Page));
+        .on_increment(move |_ctx| increase(true, SemanticsScrollUnit::Page, StepUnit::Item))
+        .on_decrement(move |_ctx| decrease(false, SemanticsScrollUnit::Page, StepUnit::Item));
     let forward = Rc::clone(&step);
     let semantics = match axis {
         Axis::Vertical => semantics
-            .on_scroll_down(move |_ctx, unit| forward(!reversed, unit))
-            .on_scroll_up(move |_ctx, unit| step(reversed, unit)),
+            .on_scroll_down(move |_ctx, unit| forward(!reversed, unit, counted_unit(unit)))
+            .on_scroll_up(move |_ctx, unit| step(reversed, unit, counted_unit(unit))),
         Axis::Horizontal => semantics
-            .on_scroll_right(move |_ctx, unit| forward(!reversed, unit))
-            .on_scroll_left(move |_ctx, unit| step(reversed, unit)),
+            .on_scroll_right(move |_ctx, unit| forward(!reversed, unit, counted_unit(unit)))
+            .on_scroll_left(move |_ctx, unit| step(reversed, unit, counted_unit(unit))),
     };
     (semantics, adjustment)
 }
 
-/// The part of a wheel tick that moves a scrollable along `axis`.
+/// How far a packet turns along `axis`, in its own unit.
 ///
 /// A plain mouse wheel only reports vertical ticks. With Shift held, a tick
 /// that carries no horizontal component scrolls horizontally instead, the
@@ -2266,6 +2378,18 @@ fn scroll_semantics(
 /// nothing from it, so an enclosing horizontal one can. A device that already
 /// reports horizontal motion (a trackpad, a tilt wheel, or macOS, which swaps
 /// the axes itself) is passed through unchanged.
+fn wheel_axis_part(axis: Axis, data: &ScrollEvent) -> f64 {
+    let shifted = data.modifiers.contains(Modifiers::SHIFT) && data.delta.x() == 0.0;
+    match axis {
+        Axis::Vertical if shifted => 0.0,
+        Axis::Vertical => data.delta.y(),
+        Axis::Horizontal if shifted => data.delta.y(),
+        Axis::Horizontal => data.delta.x(),
+    }
+}
+
+/// The part of a wheel tick that moves a scrollable along `axis`
+/// ([`wheel_axis_part`]), in pixels.
 pub(crate) fn wheel_axis_delta(
     axis: Axis,
     data: &ScrollEvent,
@@ -2279,13 +2403,7 @@ pub(crate) fn wheel_axis_delta(
     {
         return 0.0;
     }
-    let shifted = data.modifiers.contains(Modifiers::SHIFT) && data.delta.x() == 0.0;
-    let delta = match axis {
-        Axis::Vertical if shifted => 0.0,
-        Axis::Vertical => data.delta.y(),
-        Axis::Horizontal if shifted => data.delta.y(),
-        Axis::Horizontal => data.delta.x(),
-    };
+    let delta = wheel_axis_part(axis, data);
     let pixels_per_unit = match data.delta.unit() {
         ScrollUnit::Pixels => 1.0,
         // Environment-translated lines bypass native lines-per-detent counts.

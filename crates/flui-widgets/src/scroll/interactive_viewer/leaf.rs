@@ -19,7 +19,7 @@ use super::InteractiveViewer;
 use super::types::{EndCallback, StartCallback, UpdateCallback};
 use crate::scroll::nested::{
     ChainNode, PlaneSource, ScrollCause, ScrollDevice, ScrollEndReason, ScrollSequence,
-    SequenceSource,
+    SequenceSource, WheelRest,
 };
 
 /// The in-flight gesture's bookkeeping across the scale updates of one
@@ -301,13 +301,14 @@ impl ViewerLeaf {
     /// the sequence it leads for the packet's latch ends where the binding
     /// says the latch ends (ADR-0209 §5).
     pub(super) fn wheel_latch(&self) {
-        self.sequences.follow_dispatched_latch(|id| {
-            self.contactless
-                .borrow()
-                .as_ref()
-                .filter(|current| current.key.is_none() && current.sequence.id() == id)
-                .map(|current| Rc::clone(&current.sequence))
-        });
+        self.sequences
+            .follow_dispatched_latch(WheelRest::WhereItIs, |id| {
+                self.contactless
+                    .borrow()
+                    .as_ref()
+                    .filter(|current| current.key.is_none() && current.sequence.id() == id)
+                    .map(|current| Rc::clone(&current.sequence))
+            });
     }
 
     /// The key sequence `code` held is continued by its auto-repeat.

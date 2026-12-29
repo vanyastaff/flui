@@ -24,7 +24,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use flui_animation::{Animation, AnimationController, AnimationRunFuture, Simulation};
-use flui_animation::{SpringDescription, SpringSimulation};
+use flui_animation::{
+    BoundedFrictionSimulation, SimulationBounds, SpringDescription, SpringSimulation,
+};
 use flui_foundation::InputSequenceId;
 use flui_foundation::geometry::{Axis, DevicePixelRatio, Point, Vec2};
 use flui_foundation::panic::FirstPanic;
@@ -40,6 +42,7 @@ use super::nested::presentation_device_pixel_ratio;
 use super::nested::{
     Acceptance, ChainNode, Handoff, OverscrollBehavior, Participant, PlaneSource, ScrollCause,
     ScrollDevice, ScrollEndReason, ScrollSequence, ScrollStep, SequenceSource, SnapPolicy,
+    SnapTravel, WheelRest,
 };
 use super::scroll_activity::ScrollActivity;
 use super::scroll_controller::PendingScrollCommand;
@@ -106,16 +109,20 @@ impl OwnerEnv {
 pub(crate) type MotionHook = Rc<dyn Fn(f64, f64, ScrollCause)>;
 
 /// Where `snap` rests a release from `metrics` at `velocity` of a scroll that
-/// began at `origin`, within the
-/// extents: a target that is not finite is replaced by the extent it points
-/// past, with a diagnostic.
+/// began at `origin`, within the extents ([`within_range`]).
 pub(crate) fn snap_target(
     snap: &dyn SnapPolicy,
     metrics: &ScrollMetrics,
     velocity: f64,
     origin: f64,
 ) -> f64 {
-    let target = snap.target_from(metrics, velocity, origin);
+    within_range(metrics, snap.target_from(metrics, velocity, origin))
+}
+
+/// The offset nearest to the `target` of a snap policy within the extents: a
+/// target that is not finite is replaced by the extent it points past, with a
+/// diagnostic.
+fn within_range(metrics: &ScrollMetrics, target: f64) -> f64 {
     if target.is_finite() {
         target.clamp(metrics.min_scroll_extent, metrics.max_scroll_extent)
     } else {
@@ -129,6 +136,34 @@ pub(crate) fn snap_target(
             metrics.min_scroll_extent
         }
     }
+}
+
+/// The speed, logical px/s, a coast passes its target at: a third of a pixel
+/// a frame. Friction that comes to rest on the target creeps up to it for
+/// seconds.
+const COAST_ARRIVAL: f64 = 20.0;
+
+/// The friction that carries `velocity` from `metrics` to `target` and stops
+/// on it; none where the target is behind, or the release too slow to pass it.
+fn coast(metrics: &ScrollMetrics, target: f64, velocity: f64) -> Option<BoundedFrictionSimulation> {
+    let distance = target - metrics.pixels;
+    let spare = velocity.abs() - COAST_ARRIVAL;
+    if distance * velocity.signum() <= 0.0 || spare <= 0.0 {
+        return None;
+    }
+    // Friction loses speed in proportion to the way it covers, so this drag
+    // leaves the arrival's speed at the target.
+    let drag = (-spare / distance.abs()).exp();
+    let bounds =
+        SimulationBounds::try_new(metrics.pixels.min(target), metrics.pixels.max(target)).ok()?;
+    BoundedFrictionSimulation::try_new(
+        drag,
+        metrics.pixels,
+        velocity,
+        bounds,
+        metrics.ballistic_tolerance(),
+    )
+    .ok()
 }
 
 /// The spring a snap settles on `target` with, from `metrics` at
@@ -234,7 +269,11 @@ enum ReleaseMode {
     Physics(SharedScrollPhysics),
     /// A settle on the snap policy's target as the release chose it, in a viewport this long, clamped to
     /// the extents the run is built for.
-    Snap { target: f64, viewport: f64 },
+    Snap {
+        target: f64,
+        viewport: f64,
+        travel: SnapTravel,
+    },
 }
 
 /// What a run [`ScrollOwner::start_release`] starts carries on.
@@ -275,7 +314,9 @@ impl RunTag {
                 Some((way.end(), viewport))
             }
             Course::Release(release) => match release.mode {
-                ReleaseMode::Snap { target, viewport } => Some((target, viewport)),
+                ReleaseMode::Snap {
+                    target, viewport, ..
+                } => Some((target, viewport)),
                 ReleaseMode::Physics(_) => None,
             },
         }
@@ -720,6 +761,11 @@ impl ScrollOwner {
     /// dispatch named.
     fn mint(&self) -> Option<InputSequenceId> {
         self.env.sequences.mint()
+    }
+
+    /// The sequence the binding is dispatching input of.
+    pub(crate) fn dispatched_sequence(&self) -> Option<InputSequenceId> {
+        self.env.sequences.dispatched()
     }
 
     /// The sequence the binding is dispatching input of, or a fresh one.
@@ -1247,7 +1293,7 @@ impl ScrollOwner {
     /// Whether nothing carries a scroll of this owner on: no contact is
     /// down, the owner drives no run and its fling controller runs none
     /// (a programmatic animation is the controller's own).
-    fn rests(&self) -> bool {
+    pub(crate) fn rests(&self) -> bool {
         self.contact().is_none() && !self.runs_motion() && !self.fling.status().is_directional()
     }
 
@@ -1503,11 +1549,23 @@ impl ScrollOwner {
             ReleaseMode::Physics(ref physics) => {
                 physics.create_ballistic_simulation(metrics, velocity)
             }
-            ReleaseMode::Snap { target, viewport } => {
-                let target = position.offset_from_viewport(target, viewport);
+            ReleaseMode::Snap {
+                target,
+                viewport,
+                travel,
+            } => {
+                let aim = position.offset_from_viewport(target, viewport);
                 let target = metrics
                     .ordered_extents()
-                    .map_or(target, |(min, max)| target.clamp(min, max));
+                    .map_or(aim, |(min, max)| aim.clamp(min, max));
+                // Cut short by the extents, the run is no longer the one the
+                // policy planned: the spring brings it to their end.
+                if travel == SnapTravel::Coast
+                    && target == aim
+                    && let Some(coast) = coast(metrics, target, velocity)
+                {
+                    return Some(Box::new(coast));
+                }
                 Some(Box::new(settle_spring(metrics, target, velocity)?))
             }
         }
@@ -1572,6 +1630,7 @@ impl ScrollOwner {
             ReleaseStart::Release => velocity != 0.0,
             ReleaseStart::Rebuild(_) => false,
         };
+        let mut planned = None;
         let chosen = match start {
             ReleaseStart::Rebuild(mode) => Some(mode),
             ReleaseStart::Release => failure.contain(|| match self.snap() {
@@ -1581,17 +1640,30 @@ impl ScrollOwner {
                         .get()
                         .filter(|&(id, _)| id == sequence.id())
                         .map_or(metrics.pixels, |(_, origin)| origin);
+                    let aim = snap.target_from(&metrics, velocity, origin);
+                    let target = within_range(&metrics, aim);
+                    // The policy plans the way to the target it chose, not to
+                    // the end that stands in for one out of range.
+                    planned = (velocity != 0.0 && target == aim).then_some((snap, target));
                     ReleaseMode::Snap {
-                        target: snap_target(&*snap, &metrics, velocity, origin),
+                        target,
                         viewport: metrics.viewport_dimension,
+                        travel: SnapTravel::Spring,
                     }
                 }
                 None => ReleaseMode::Physics(self.physics()),
             }),
         };
-        let Some(mode) = chosen else {
+        let Some(mut mode) = chosen else {
             return stopped();
         };
+        // A policy that panics here still settles, on the spring.
+        if let Some((snap, target)) = planned
+            && let Some(way) = failure.contain(|| snap.travel(&metrics, velocity, target))
+            && let ReleaseMode::Snap { travel, .. } = &mut mode
+        {
+            *travel = way;
+        }
         // Determine transfer policy before owning a returned simulation. A
         // failing custom callback must not unwind through its arbitrary Drop.
         let residual = failure.contain(|| match &mode {
@@ -1634,7 +1706,7 @@ impl ScrollOwner {
             failure.retire(simulation);
             return RunStart::TakenOver;
         }
-        let is_cut_short = matches!(mode, ReleaseMode::Snap { target, viewport }
+        let is_cut_short = matches!(mode, ReleaseMode::Snap { target, viewport, .. }
         if !holds(
             (metrics.min_scroll_extent, metrics.max_scroll_extent),
             scroll_position.offset_from_viewport(target, viewport),
@@ -1862,16 +1934,35 @@ impl ScrollOwner {
     /// A wheel or trackpad packet reached this leaf, moving it or not: the
     /// sequence it leads for the packet's latch ends where the binding says
     /// the latch ends, at its idle deadline or with this packet (ADR-0209
-    /// §5). Call once the packet is handled, so a last packet's delta is
-    /// still a step of the sequence.
-    pub(crate) fn wheel_latch(&self) {
-        self.env.sequences.follow_dispatched_latch(|id| {
+    /// §5), and the leaf comes to rest as `rest` says. Call once the packet
+    /// is handled, so a last packet's delta is still a step of the sequence.
+    pub(crate) fn wheel_latch(&self, rest: WheelRest) {
+        self.env.sequences.follow_dispatched_latch(rest, |id| {
             self.driving
                 .borrow()
                 .as_ref()
                 .filter(|driving| driving.position == 0 && driving.sequence.id() == id)
                 .map(|driving| Rc::clone(&driving.sequence))
         });
+    }
+
+    /// The packets of `sequence` fell quiet, or its latch ended, and left the
+    /// leaf between two targets of its snap policy: it settles from rest, as
+    /// a run of the sequence. Nothing where something else moves the leaf by
+    /// now, or holds it.
+    pub(crate) fn settle_wheel(
+        self: &Rc<Self>,
+        sequence: &Rc<ScrollSequence>,
+        failure: &mut FirstPanic,
+    ) {
+        let leads = self.driving.borrow().as_ref().is_some_and(|driving| {
+            driving.position == 0
+                && driving.run.is_none()
+                && Rc::ptr_eq(&driving.sequence, sequence)
+        });
+        if self.alive.get() && leads && self.rests() {
+            let _ = self.start_run(sequence, 0, 0.0, self.device_pixel_ratio(), failure);
+        }
     }
 
     /// Detach the run the owner drives before new input of `sequence`
@@ -2214,6 +2305,14 @@ impl ScrollOwner {
         self.heading_of(run)
     }
 
+    /// The offset a notched wheel's eased run takes this leaf to, while it is live.
+    pub(crate) fn notch_heading(&self) -> Option<f64> {
+        let driving = self.driving.borrow();
+        let run = driving.as_ref()?.run.as_ref()?;
+        let is_notch = run.cause == ScrollCause::UserInput && matches!(run.course, Course::To(_));
+        is_notch.then(|| self.heading_of(run)).flatten()
+    }
+
     fn heading_of(&self, run: &RunTag) -> Option<f64> {
         if !self.fling.is_animating() {
             return None;
@@ -2324,7 +2423,9 @@ impl ScrollOwner {
         let position = self.controller.position();
         let target = target.clamp(position.min_scroll_extent(), position.max_scroll_extent());
         let old = self.controller.pixels();
-        if target == old {
+        // On the way of a notch the key still counts: it takes the leaf back
+        // to where it stands.
+        if target == old && self.notch_heading().is_none_or(|heading| heading == old) {
             return MoveOutcome::Unmoved;
         }
         let mut failure = FirstPanic::new();
