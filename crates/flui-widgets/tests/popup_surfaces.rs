@@ -11,14 +11,14 @@ use std::time::Duration;
 use flui_foundation::geometry::{EdgeInsets, Offset, Point, Rect, Size, Vec2};
 use flui_foundation::{IdMint, PopupId, PressId, TextDirection};
 use flui_interaction::events::{
-    PointerButton, PointerEvent, PointerKind, make_down_event_for_id,
+    PointerButton, PointerEvent, PointerEventExt as _, PointerKind, make_down_event_for_id,
     make_down_event_for_id_with_button, make_move_event, make_move_event_for_id,
     make_up_event_for_id, make_up_event_for_id_with_button,
 };
 use flui_interaction::focus::FocusNode;
 use flui_interaction::gesture::MultiTapCount;
 use flui_interaction::ids::PointerId;
-use flui_interaction::pointer::HitTestBehavior;
+use flui_interaction::pointer::{HitTestBehavior, PointerDispatch};
 use flui_interaction::testing::input::KeyEventBuilder;
 use flui_painting::typography::TextSpan;
 use flui_platform::input::keyboard::{Code, Key, KeyPress, KeyState, Modifiers, NamedKey};
@@ -30,7 +30,7 @@ use flui_platform::{EventTime, PlatformInput, TargetPlatform, WindowExtent, Wind
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role;
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
-use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
+use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
 use flui_testing::widgets::SharedSignal;
 use flui_view::environment::PlatformConvention;
 use flui_view::prelude::*;
@@ -38,9 +38,9 @@ use flui_view::{BoxedView, WindowHandle};
 use flui_widgets::{
     Actions, Align, CallbackAction, ContextMenuArea, DefaultTextStyle, Directionality, DragSlot,
     EditableText, GestureCommand, GestureDetector, Intent, LayoutBuilder, Listener, MenuAnchor,
-    MenuBar, MenuEntry, Padding, PageHandle, PlacementSide, PopupPlacement, PopupRoute, RawButton,
-    SelectionArea, SelectionController, SizedBox, Stack, TapRegion, Text, TextEditingController,
-    WidgetsApp,
+    MenuBar, MenuEntry, MouseRegion, Padding, PageHandle, PlacementSide, PopupPlacement,
+    PopupRoute, RawButton, SelectionArea, SelectionController, SizedBox, Stack, TapRegion, Text,
+    TextEditingController, WidgetsApp,
 };
 
 const TICK: Duration = Duration::from_millis(16);
@@ -196,6 +196,80 @@ fn a_scenario_taps_an_item_past_the_window_edge() {
     settle(&mut t);
     assert_eq!(exports.get(), 1);
     assert!(shows_none(&mut t), "choosing closes the menu");
+    t.finish();
+}
+
+/// The agent's pointer is on the surface under it, as a system's is: a mouse that goes from the
+/// window to a popup leaves the window, and back again; a contact that began on the popup stays
+/// its own wherever it moves, in the coordinates of its page, and so does its cancel; a wheel
+///
+/// Red-check: send no `Leave` to the surface a pointer goes from; send a contact to the surface
+/// under each of its events.
+#[test]
+fn a_scenario_pointer_is_on_the_surface_under_it() {
+    let log = Rc::new(RefCell::new(Vec::<String>::new()));
+    let region = |name: &'static str, child: BoxedView| {
+        let (enters, exits) = (Rc::clone(&log), Rc::clone(&log));
+        MouseRegion::new()
+            .on_enter(move |_, _, _| enters.borrow_mut().push(format!("{name} enter")))
+            .on_exit(move |_, _, _| exits.borrow_mut().push(format!("{name} exit")))
+            .child(child)
+    };
+    let hears = {
+        let log = Rc::clone(&log);
+        move |name: &'static str| {
+            let log = Rc::clone(&log);
+            move |_: &mut EventContext<'_>, heard: PointerDispatch<'_>| {
+                let at = heard.local.position();
+                let at = at.map_or_else(String::new, |at| format!(" {} {}", at.dx, at.dy));
+                log.borrow_mut().push(format!("{name}{at}"));
+            }
+        }
+    };
+    let page = Listener::new()
+        .behavior(HitTestBehavior::Opaque)
+        .on_pointer_down(hears("down"))
+        .on_pointer_move(hears("move"))
+        .on_pointer_up(hears("up"))
+        .on_pointer_cancel(hears("cancel"))
+        .child(SizedBox::new(50.0, 50.0));
+    let page = region("page", page.boxed()).boxed();
+    let opener = Opener::new(move || {
+        let page = page.clone();
+        below(move |_| page.clone())
+    });
+    let app = region("window", WidgetsApp::new(opener.clone()).boxed());
+    let mut t = mount(app, Some(screen()));
+    opener.push();
+    settle(&mut t);
+    let place = rect(&shown(&mut t));
+    assert_eq!((place.left(), place.top()), (25.0, 100.0), "premise");
+
+    let mut hears_of = |step: &dyn Fn(&mut Tester)| {
+        step(&mut t);
+        settle(&mut t);
+        log.take()
+    };
+    let (window, popup) = (
+        LogicalPoint::new(150.0, 20.0),
+        LogicalPoint::new(45.0, 130.0),
+    );
+    let mouse = HeldPointer::mouse();
+    assert_eq!(hears_of(&|t| mouse.move_to(t, window)), ["window enter"]);
+    let onto = hears_of(&|t| mouse.move_to(t, popup));
+    assert_eq!(onto, ["window exit", "page enter"]);
+    let back = hears_of(&|t| mouse.move_to(t, window));
+    assert_eq!(back, ["page exit", "window enter"]);
+
+    let finger = HeldPointer::touch();
+    let pressed = hears_of(&|t| finger.press(t, popup));
+    assert_eq!(pressed, ["down 20 30"]);
+    let dragged = hears_of(&|t| finger.move_to(t, window));
+    assert_eq!(dragged, ["move 125 -80"]);
+    assert_eq!(hears_of(&|t| finger.release(t)), ["up 125 -80"]);
+    let _ = hears_of(&|t| finger.press(t, popup));
+    let _ = hears_of(&|t| finger.move_to(t, window));
+    assert_eq!(hears_of(&|t| finger.cancel(t)), ["cancel"]);
     t.finish();
 }
 

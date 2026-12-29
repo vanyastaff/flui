@@ -10,13 +10,17 @@ use flui_foundation::geometry::Offset;
 use flui_interaction::events::PointerEventExt;
 use flui_interaction::ids::{InputSurface, PointerId};
 use flui_platform::PlatformInput;
-use flui_platform::input::pointer::{PointerEvent, PointerSignal};
+use flui_platform::input::pointer::{PointerEvent, PointerKind, PointerSignal};
 use smallvec::SmallVec;
+
+/// How many pointers are remembered. One that hovers is forgotten for a newer one, and is then not told
+/// that it left.
+const POINTERS: usize = 16;
 
 /// A popup and the corner of its page in the window; `None` for the window itself.
 type On = Option<(PopupId, Offset)>;
 
-/// Where the pointers of a window's agent are, those on a popup or in a contact.
+/// Where the pointers of a window's agent are: those in a contact, and those that hover.
 #[derive(Debug, Default)]
 pub(super) struct AgentSurfaces {
     pointers: SmallVec<[Place; 1]>,
@@ -36,7 +40,7 @@ pub(super) type Reported = (InputSurface, PlatformInput);
 impl AgentSurfaces {
     /// `input`, aimed at a point of the window, as the surfaces of the window report it:
     /// `popup_at` answers the popup shown at a point and the corner of its page. A pointer that
-    /// goes from a popup to another surface leaves the popup first.
+    /// goes from one surface to another leaves the first.
     pub(super) fn report(
         &mut self,
         input: PlatformInput,
@@ -52,26 +56,37 @@ impl AgentSurfaces {
             return reported;
         };
         let at = self.pointers.iter().position(|at| at.pointer == source.id);
-        let before = at.map(|at| self.pointers.swap_remove(at));
+        let before = at.map(|at| self.pointers.remove(at));
         let on = match (before, event.position()) {
             (Some(before), _) if before.pressed => before.on,
             (_, Some(position)) => popup_at(position),
             (before, None) => before.and_then(|before| before.on),
         };
-        if let Some((popup, _)) = before.and_then(|before| before.on)
-            && on.is_none_or(|(now, _)| now != popup)
+        let surface = |on: On| {
+            on.map_or(InputSurface::Window, |(popup, _)| {
+                InputSurface::Popup(popup)
+            })
+        };
+        if let Some(left) = before.map(|before| surface(before.on))
+            && left != surface(on)
             && let Some(time) = event.time()
         {
-            let left = PointerEvent::Leave(PointerSignal::new(source, time));
-            reported.push((InputSurface::Popup(popup), PlatformInput::Pointer(left)));
+            let leave = PointerEvent::Leave(PointerSignal::new(source, time));
+            reported.push((left, PlatformInput::Pointer(leave)));
         }
         let pressed = match event {
             PointerEvent::Down(_) => true,
             PointerEvent::Up(_) | PointerEvent::Cancel(_) => false,
             _ => before.is_some_and(|before| before.pressed),
         };
-        let gone = matches!(event, PointerEvent::Leave(_) | PointerEvent::Cancel(_));
-        if pressed || (on.is_some() && !gone) {
+        // A finger that is lifted is nowhere; a mouse or a pen hovers on.
+        let gone = matches!(event, PointerEvent::Leave(_) | PointerEvent::Cancel(_))
+            || (matches!(event, PointerEvent::Up(_)) && source.kind == PointerKind::Touch);
+        if pressed || !gone {
+            if self.pointers.len() == POINTERS {
+                let hovers = self.pointers.iter().position(|at| !at.pressed);
+                self.pointers.remove(hovers.unwrap_or(0));
+            }
             self.pointers.push(Place {
                 pointer: source.id,
                 on,
