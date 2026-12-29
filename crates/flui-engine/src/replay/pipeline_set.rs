@@ -88,6 +88,8 @@ pub(crate) struct PipelineSet {
     external_yuv: PerPass<OnceCell<wgpu::RenderPipeline>>,
     /// A pane of glass over its bent backdrop (ADR-0576).
     lens: PerPass<OnceCell<wgpu::RenderPipeline>>,
+    /// Of the quads mixed with a copy of what is under them.
+    reading: PerPass<OnceCell<wgpu::RenderPipeline>>,
     path_shadow: OnceCell<PathShadowPipeline>,
     /// A partial frame's clear of its damage, blending off (ADR-0469 §2).
     background_clear: OnceCell<BackgroundClearPipeline>,
@@ -169,6 +171,7 @@ impl PipelineSet {
             portable_coverage: OnceCell::new(),
             external_yuv: Default::default(),
             lens: Default::default(),
+            reading: Default::default(),
             path_shadow: OnceCell::new(),
             background_clear: OnceCell::new(),
             clip_mask: ClipMaskPipeline::default(),
@@ -314,6 +317,18 @@ impl PipelineSet {
             self.textures
                 .lens(self.frame_device(device), samples, depth_use)
         })
+    }
+
+    /// The pipeline of a quad mixed with a copy of what is under it, for a pass at `samples` and
+    /// `depth_use`.
+    pub(crate) fn reading(
+        &self,
+        device: &wgpu::Device,
+        samples: Samples,
+        depth_use: DepthUse,
+    ) -> &wgpu::RenderPipeline {
+        self.reading[samples.index()][depth_use.index()]
+            .get_or_init(|| (self.textures).reading(self.frame_device(device), samples, depth_use))
     }
 
     /// The 3D pipelines, or `None` where the device's limits or the format

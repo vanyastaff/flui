@@ -125,6 +125,8 @@ impl WindowContext {
             // contract); no pointer is passed.
             let _was_visible = unsafe { ShowWindow(hwnd, SW_HIDE) };
         }
+        // Out of sight by now, and before the surface that shows them.
+        self.close_native_views(hwnd);
         // The window outlives this context when a keep holds it: it shows its
         // class's icon from here, so the application's can be destroyed.
         failure.contain(|| {

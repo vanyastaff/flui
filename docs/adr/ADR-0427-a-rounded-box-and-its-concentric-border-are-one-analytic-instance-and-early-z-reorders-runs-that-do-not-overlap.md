@@ -180,7 +180,9 @@ two runs on.
 Of a run of boxes in which compact ones and others alternate, what follows the fourth change is one draw,
 whose opaque boxes hide only what is painted before it. The ordered pass
 keeps a segment that holds a draw at four samples, a mesh, a shader fill or a draw whose coverage its
-blend mode keeps apart (`Plus` over a smooth edge). Another blend mode or an image's filter changes nothing: a
+blend mode keeps apart (`Plus` over a smooth edge). A quad mixed with a copy of what is under it ends the
+pass to take the copy (ADR-0429 §4): the occluders are those of the runs before the first such quad, and what
+follows is drawn in order. Another blend mode or an image's filter changes nothing: a
 pixel an opaque box covers ends in the colour of that box, whatever was mixed there. Dropping what is hidden before it is sent was the
 alternative: it saves the vertices as well, but only of a draw that lies wholly under one box, which a
 shadow under its card does not.

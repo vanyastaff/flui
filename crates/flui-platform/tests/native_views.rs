@@ -6,14 +6,14 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use flui_foundation::geometry::{Matrix4, Rect, Size};
+use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{IdMint, NativeViewId};
 use flui_platform::native_view::{
     FocusSide, MountedNativeView, NativeContainer, NativeViewCommand, NativeViewError,
-    NativeViewEvent, NativeViewEvents, NativeViewHost, NativeViewLayer, NativeViewMount,
-    NativeViewPlacement, NativeViewPlaces, NativeViewSource, NativeViewTransforms, NativeViews,
-    NativeViewsOfFrame, NotPlaced,
+    NativeViewEvent, NativeViewEvents, NativeViewHost, NativeViewLayer, NativeViewMessage,
+    NativeViewMount, NativeViewPlacement, NativeViewPlaces, NativeViewSource, NativeViewTransforms,
+    NativeViews, NativeViewsOfFrame, NotPlaced,
 };
 use flui_platform::{AdmissionError, WindowCommand};
 
@@ -214,8 +214,20 @@ impl MountedNativeView for Page {
         self.0.borrow_mut().push(line);
     }
 
+    fn moved(&mut self, origin: Point<f64>) {
+        let line = format!("moved to {},{}", origin.x, origin.y);
+        self.0.borrow_mut().push(line);
+    }
+
     fn focus(&mut self, from: FocusSide) {
         self.0.borrow_mut().push(format!("focus from {from:?}"));
+    }
+
+    fn message(&mut self, message: &NativeViewMessage) -> Option<isize> {
+        self.0
+            .borrow_mut()
+            .push(format!("message {}", message.number));
+        Some(message.lparam)
     }
 }
 
@@ -255,7 +267,10 @@ fn a_view_is_made_at_the_owners_turn_and_lives_until_no_frame_shows_it() {
     window.frame(&[at(id, 10.0, larger)], true);
     assert_eq!(window.told(), ["place 1 at 10"], "with the frame itself");
     window.turn();
-    assert_eq!(window.told(), ["resized 120x50 @2", "Placed"]);
+    assert_eq!(
+        window.told(),
+        ["resized 120x50 @2", "moved to 5,0", "Placed"]
+    );
 
     window.wakes();
     window.frame(&[at(id, 10.0, larger)], true);
@@ -266,14 +281,23 @@ fn a_view_is_made_at_the_owners_turn_and_lives_until_no_frame_shows_it() {
     );
     window.frame(&[at(id, 20.0, larger)], true);
     window.turn();
-    assert_eq!(window.told(), ["place 1 at 20"], "a move is no news to it");
+    assert_eq!(
+        window.told(),
+        ["place 1 at 20", "moved to 10,0"],
+        "in logical pixels, and no news to the window"
+    );
+    window.wakes();
+    window.views.window_moved(&window.host);
+    assert_eq!(window.wakes(), 1);
+    window.turn();
+    assert_eq!(window.told(), ["moved to 10,0"], "elsewhere on the screen");
 
     window.ask(NativeViewCommand::Unmount(id));
     window.turn();
     assert_eq!(window.told(), [""; 0], "the frame on the screen shows it");
     window.frame(&[], true);
     window.turn();
-    assert_eq!(window.told(), ["hide 1", "gone", "close 1"]);
+    assert_eq!(window.told(), ["hide 1", "hide 1", "gone", "close 1"]);
     assert_eq!(window.places.layer(), None);
 }
 
@@ -332,7 +356,7 @@ fn a_window_off_the_screen_keeps_no_view_for_its_last_frame() {
     assert_eq!(window.told(), [""; 0]);
     window.frame(&[], true);
     window.turn();
-    assert_eq!(window.told(), ["hide 1", "close 1"]);
+    assert_eq!(window.told(), ["hide 1", "hide 1", "close 1"]);
 }
 
 #[test]
@@ -353,7 +377,17 @@ fn the_window_hears_once_why_a_frame_shows_a_view_no_more() {
     window.turn();
     window.turn();
     let hidden = format!("{:?}", NativeViewEvent::NotPlaced(NotPlaced::NotInTheFrame));
-    assert_eq!(window.told(), ["place 1 at 0", "Placed", "hide 1", &hidden]);
+    assert_eq!(
+        window.told(),
+        [
+            "place 1 at 0",
+            "moved to 0,0",
+            "Placed",
+            "hide 1",
+            "hide 1",
+            &hidden
+        ]
+    );
 
     window
         .places
@@ -504,6 +538,19 @@ fn a_view_out_of_the_frame_gives_the_keyboard_back_at_the_next_turn() {
     window.frame(&[], true);
     window.turn();
     assert_eq!(window.told()[1..], back);
+
+    // The user took it from the view before that turn.
+    window.frame(&[at(id, 0.0, PAGE)], true);
+    window.turn();
+    window.host.keyboard_in.set(Some(1));
+    window.told();
+    window.frame(&[], true);
+    window.host.keyboard_in.set(None);
+    window.turn();
+    assert_eq!(
+        window.told(),
+        ["hide 1", "hide 1", "NotPlaced(NotInTheFrame)"]
+    );
 }
 
 #[test]
@@ -632,6 +679,44 @@ impl Drop for Broken {
     }
 }
 
+/// Has nothing to say to a message.
+struct Silent;
+
+impl MountedNativeView for Silent {}
+
+#[test]
+fn a_message_of_the_systems_reaches_a_view_until_it_is_unmounted() {
+    let window = Window::new();
+    let (page, _events) = window.source();
+    let (id, silent) = (window.fresh(), window.fresh());
+    window.mount(id, &page);
+    window.mount(silent, &NativeViewSource::new(|_| Ok(Box::new(Silent))));
+    window.turn();
+    window.frame(&[at(id, 0.0, PAGE)], true);
+    window.turn();
+    window.told();
+    let message = NativeViewMessage::new(512, 0, 7, Some(Point::new(1.0, 2.0)));
+    let send = |view| {
+        let mut failure = FirstPanic::new();
+        let answer = (window.views).message(&window.host, view, &message, &mut failure);
+        (answer, failure.is_held())
+    };
+    assert_eq!(send(id), (Some(7), false));
+    assert_eq!(window.told(), ["message 512"]);
+    // One that has nothing to say leaves it to the system.
+    assert_eq!(send(silent), (None, false));
+
+    window.ask(NativeViewCommand::Unmount(id));
+    window.turn();
+    assert_eq!(
+        send(id),
+        (None, false),
+        "the frame on the screen shows it still"
+    );
+    assert_eq!(send(window.fresh()), (None, false));
+    assert_eq!(window.told(), [""; 0]);
+}
+
 #[test]
 fn a_view_that_panics_goes_down_alone() {
     let window = Window::new();
@@ -739,4 +824,45 @@ fn a_view_of_no_size_is_refused() {
             "{width} by {height}"
         );
     }
+}
+
+/// Runs `inside` in every message.
+struct Loops<F>(F);
+
+impl<F: FnMut() + 'static> MountedNativeView for Loops<F> {
+    fn message(&mut self, _message: &NativeViewMessage) -> Option<isize> {
+        self.0();
+        None
+    }
+}
+
+/// A view opens a menu of the system's inside its message, and the menu's loop brings the owner's
+/// turns.
+#[test]
+fn what_a_view_says_inside_its_message_is_heard_after_it() {
+    let window = Rc::new(Window::new());
+    let id = window.fresh();
+    let inside = Rc::downgrade(&window);
+    let source = NativeViewSource::new(move |mounting| {
+        let (inside, events) = (Weak::clone(&inside), mounting.events);
+        Ok(Box::new(Loops(move || {
+            events.ready();
+            events.failed(NativeViewError::Platform("the page crashed".into()));
+            inside.upgrade().expect("it is open").turn();
+        })))
+    });
+    window.mount(id, &source);
+    window.turn();
+    window.told();
+    window.wakes();
+
+    let mut failure = FirstPanic::new();
+    let message = NativeViewMessage::new(512, 0, 7, None);
+    (window.views).message(&window.host, id, &message, &mut failure);
+    assert_eq!(window.told(), [""; 0], "its own code is running");
+    // Two reports, and the turn that came too early.
+    assert_eq!(window.wakes(), 3);
+    window.turn();
+    let crashed = NativeViewEvent::Gone(NativeViewError::Platform("the page crashed".into()));
+    assert_eq!(window.told(), ["Ready", &format!("{crashed:?}"), "close 1"]);
 }

@@ -7,12 +7,14 @@
 
 mod command;
 mod held;
+mod message;
 mod placement;
 mod places;
 mod source;
 
 pub use command::{FocusSide, NativeViewCommand, NativeViewEvent, NativeViewMount, NotPlaced};
 pub use held::{NativeViewHost, NativeViews};
+pub use message::NativeViewMessage;
 pub use placement::{
     NativeViewLayer, NativeViewPlacement, NativeViewTransforms, NativeViewsOfFrame,
 };

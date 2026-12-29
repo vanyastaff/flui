@@ -25,6 +25,8 @@
 //!   for the application under the user's key.
 //! - **Spelling**: the system's spell checker, behind the handle every text field takes from the
 //!   contract crate ([`flui_platform::text::spelling::Spelling`]).
+//! - **Sounds**: the system's click, tick and alert, behind a handle of the contract crate
+//!   ([`flui_platform::sound::SystemSounds`]).
 //!
 //! An application registers [`SystemPlugin`]; a scenario registers
 //! `testing::ScriptedSystem` instead (feature `testing`).
@@ -66,6 +68,8 @@ pub mod sandbox;
 pub mod secrets;
 pub mod share;
 pub mod shortcuts;
+#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+mod sounds;
 #[cfg(any(not(target_arch = "wasm32"), test, feature = "testing"))]
 mod spelling;
 pub mod status_icon;
@@ -165,5 +169,6 @@ fn platform_providers() -> providers::Providers {
         notifications: Refused(NotYetOnThisHost),
         status_icons: Refused(NotYetOnThisHost),
         spelling: Refused(NotYetOnThisHost),
+        sounds: Refused(NotYetOnThisHost),
     }
 }

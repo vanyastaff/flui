@@ -145,6 +145,7 @@ mod opened;
 mod owner_wait;
 mod preferences;
 pub mod sandbox;
+pub mod sound;
 mod storage;
 mod system_chrome;
 mod system_failure;

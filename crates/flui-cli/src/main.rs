@@ -467,7 +467,8 @@ enum Commands {
         #[arg(long)]
         goldens: bool,
 
-        /// Take the frame of each golden that differs, or has no picture yet, as its picture
+        /// Take the frame of each golden that differs, or has no picture yet, as its picture, and the
+        /// layout of each screen held to a file as that file
         #[arg(long, conflicts_with_all = ["goldens", "watch"])]
         bless: bool,
 

@@ -459,10 +459,11 @@ impl GpuContext {
         Ok(())
     }
 
-    /// Has the next draw print the Command IR it records.
+    /// Has the next draw print the Command IR it records where `prints` asks, and drops what a draw
+    /// that unwound left asked.
     #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
-    pub(crate) fn print_next_draw(&mut self) {
-        self.printed = Some(crate::record::command_ir::printed::PrintedIr::default());
+    pub(crate) fn print_next_draw(&mut self, prints: bool) {
+        self.printed = prints.then(crate::record::command_ir::printed::PrintedIr::default);
     }
 
     /// The text of the draw [`Self::print_next_draw`] asked for; `None` for one that unwound.
