@@ -17,7 +17,8 @@ use crate::{
 use flui_foundation::geometry::{Point, RRect};
 use flui_layer::BackdropGroupKey;
 use flui_painting::{
-    paint::{BlendMode, Clip, FilterLength, ImageFilter, Paint, Path},
+    VertexMesh,
+    paint::{BlendMode, Clip, FilterLength, ImageFilter, Paint, Path, VertexBlendMode, VertexMode},
     styling::Color,
 };
 
@@ -266,7 +267,7 @@ fn a_frame_lowered_twice_draws_its_panes_once() {
 /// A list that is taken back takes its panes along, and the segment they stood under is told apart from
 /// the next pane by what is left of it.
 ///
-/// Red-check: leave `parted.clear()` out of `DrawSegment::rewind`, and the last pane panics.
+/// Red-check: leave `parted.clear()` out of the segment's `rewind`, and the last pane parts the segment.
 #[test]
 fn a_list_taken_back_leaves_the_segment_open_to_the_next_pane() {
     let group = BackdropGroupKey::new();
@@ -283,4 +284,42 @@ fn a_list_taken_back_leaves_the_segment_open_to_the_next_pane() {
         fill(painter, card(1));
     });
     assert_eq!(items, ["pane", "pane", "segment over 2"]);
+}
+
+/// A pane that is turned, whose bounds are no whole pixels, covers in a pass of four samples the
+/// pixels it covers in one of a single sample.
+#[test]
+fn a_turned_pane_is_no_softer_beside_a_mesh() {
+    let mut stage = Stage::new(SIZE);
+    let mut frame = |apart: bool| {
+        stage
+            .frame(|painter| {
+                painter.replay_resources.frame_graph_mut().keeps_panes_apart = apart;
+                // Its last pixels hold no ground, and the pane blurs some over them.
+                fill(painter, Rect::from_xywh(0.0, 0.0, 40.0, 40.0));
+                painter.save();
+                painter.rotate(0.036);
+                pane(
+                    painter,
+                    Rect::from_ltrb(11.0, 11.0, 41.0, 41.0),
+                    &BackdropGroupKey::new(),
+                );
+                painter.restore();
+                let corners = [(30.0, 45.0), (45.0, 30.0), (45.0, 45.0)];
+                let mesh = VertexMesh::new(
+                    VertexMode::TriangleFan,
+                    corners.map(Point::from).to_vec(),
+                    None,
+                    None,
+                    vec![0, 1, 2],
+                );
+                let paint = Paint::fill(Color::WHITE);
+                painter.draw_vertices(&mesh, VertexBlendMode::Src, &paint);
+            })
+            .expect("the frame renders")
+    };
+    let (own, beneath) = (frame(true), frame(false));
+    assert!(beneath.work.render_passes < own.work.render_passes);
+    let worst = farthest(&own.pixels, &beneath.pixels);
+    assert!(worst.0 <= 1, "{worst:?} levels off, x, y");
 }

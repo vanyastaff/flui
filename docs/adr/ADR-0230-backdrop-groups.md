@@ -52,15 +52,18 @@ copied its part from again.
 
 A pane is a quad of the segment recorded after it, drawn beneath its other draws in the same pass
 (`SealedSegment::show_beneath`, called by the lowering), and not a pass of its own: a pass loads and
-stores its whole attachment, which on a GPU that renders by tiles costs more than the pane. It keeps a
-pass where a mask cuts it, it is mixed by another mode than `SrcOver`, or nothing is drawn after it. A
-pane that captures reads what the panes before it drew, so those stay in passes before its copy.
+stores its whole attachment, which on a GPU that renders by tiles costs more than the pane. Its quad is
+the pixels whose centres it holds, so four samples cover it as one does. It keeps a pass where a mask
+cuts it, it is mixed by another mode than `SrcOver`, the segment's table of clips has no room for its
+shape, no segment follows it in its layer, or it ends a rect of a partial frame, since the next rect is
+drawn in a pass that may hold none of its pixels. A pane that captures reads what the panes before it
+drew, so those stay in passes before its copy.
 
-A later pane of a group reads nothing of what was drawn since the first one, so it may be drawn before
-any draw it shares no pixel with. Recording leaves the open segment open where the pane meets none of
-its draws (`DrawSegment::is_apart_from`), and a page of 24 cards with text on them is the panes and one
-segment, in one pass, where it was 24 segments and 48 passes. A mark that reaches under the next card
-seals the segment, and that card covers it.
+A later pane of a group reads nothing of what was drawn since the first one that shows anything, which
+is the one that captures, so it may be drawn before any draw it shares no pixel with. Recording leaves
+the open segment open where the pane meets none of its draws (`DrawSegment::is_apart_from`), and a page
+of 24 cards with text on them is the panes and one segment, in one pass, where it was 24 segments and
+48 passes. A mark that reaches under the next card seals the segment, and that card covers it.
 
 Rejected: a pass held open from one segment to the next, since a segment uploads its instances by
 commands no pass may hold; and moving the draws of a later segment into an earlier one after
