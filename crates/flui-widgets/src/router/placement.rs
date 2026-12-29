@@ -105,27 +105,21 @@ pub(super) type StartedRuns = Vec<(RunKey, RunRecord)>;
 /// built leaves the stack and every navigator as they were.
 pub(super) type PreparedPages = FxHashMap<Shown, EntryPage>;
 
-/// What an edit takes off beside its entries. Dropped once the navigators
-/// follow: it runs user code.
-pub(super) struct Retired<R> {
-    /// The records of the runs that left.
-    #[expect(dead_code, reason = "held for its `Drop`")]
-    runs: RouterRetiredValues<RunRecord>,
-    /// The parked entries that left.
-    parked: RouterRetiredValues<RouterEntry<R>>,
-    /// The results of the entries that left, which complete as they drop.
-    #[expect(dead_code, reason = "held for its `Drop`")]
-    results: RouterRetiredValues<Box<dyn AwaitedResult>>,
-    /// The scopes of the slots a cut took out of `Branches` that stay, which no
-    /// navigator tells: see [`tell_slots`](RouterShared::tell_slots).
-    slots: Vec<PopEntryRegistry>,
-}
+/// What an edit drops beside the entries it took off the stack: the records of
+/// the runs that left, the parked entries that left, then the results of the
+/// entries that left, which complete as they drop.
+pub(super) type Retired<R> = (
+    RouterRetiredValues<RunRecord>,
+    RouterRetiredValues<RouterEntry<R>>,
+    RouterRetiredValues<Box<dyn AwaitedResult>>,
+);
 
-/// What hears its shell leave, in that order.
+/// What is inside a shell and hears it leave, in that order.
 pub(super) type PagesInside = Vec<Inside>;
 
-/// Where the scopes inside a shell are. Weak, as an `Outlet` owns its navigator
-/// and `Branches` its slots.
+/// Where some of the scopes inside a shell are. Weak, as an `Outlet` owns its
+/// navigator and `Branches` its slots.
+#[derive(Clone)]
 pub(super) enum Inside {
     /// On a page of an `Outlet`.
     Page(WeakNavigatorHandle, RouteId),
@@ -712,10 +706,11 @@ impl<R: Routable> RouterShared<R> {
             // `Branches` mounts slots instead; the `Outlet` that registers
             // builds the run's pages.
             None => {
-                if placement.is_some_and(|placement| placement.places_slots()) {
+                let slots = placement.is_some_and(|placement| placement.places_slots());
+                if slots {
                     self.sync_slots(run);
                 }
-                false
+                slots && self.tell_slots(run)
             }
         };
         self.set_follows(Some(run), Follows::InStep);
@@ -1032,7 +1027,7 @@ impl<R: Routable> RouterShared<R> {
             }
         }
         let mut retired = self.prune(&old);
-        retired.parked.0.extend(replaced);
+        retired.1.0.extend(replaced);
         (retired, RouterRetiredValues(old))
     }
 
@@ -1063,18 +1058,17 @@ impl<R: Routable> RouterShared<R> {
                 .collect();
             (released, left)
         };
-        let slots = self.keep_pages_inside(old, &released);
+        self.keep_pages_inside(old, &released);
         for (_, record) in &released {
             if let Some(placement) = &record.outlet {
                 self.release_placement(&**placement);
             }
         }
-        Retired {
-            runs: RouterRetiredValues(released.into_iter().map(|(_, record)| record).collect()),
-            parked: RouterRetiredValues(unparked),
-            results: RouterRetiredValues(left),
-            slots,
-        }
+        (
+            RouterRetiredValues(released.into_iter().map(|(_, record)| record).collect()),
+            RouterRetiredValues(unparked),
+            RouterRetiredValues(left),
+        )
     }
 
     /// Keep what is inside each shell whose run is among `released`, for the
@@ -1083,20 +1077,16 @@ impl<R: Routable> RouterShared<R> {
     /// inside it. `old` is the stack the runs were on. Parked entries are
     /// dropped, not popped (ADR-0443 §4), and are not told.
     ///
-    /// No page stands for a slot of `Branches`. The scopes of those a cut took
-    /// out of a branched run that stays come back, for the edit to tell.
-    fn keep_pages_inside(
-        &self,
-        old: &[RouterEntry<R>],
-        released: &[(RunKey, RunRecord)],
-    ) -> Vec<PopEntryRegistry> {
+    /// A slot of `Branches` has no page to keep them by. What an edit pops of a
+    /// branched run that stays is kept on that run's record, until its
+    /// [slots](Self::tell_slots) follow.
+    fn keep_pages_inside(&self, old: &[RouterEntry<R>], released: &[(RunKey, RunRecord)]) {
         let pages = self.pages.borrow();
         let mut kept = self.left_inside.borrow_mut();
         kept.retain(|(shell, _)| pages.contains_key(shell));
         if released.is_empty() {
-            return Vec::new();
+            return;
         }
-        let mut slots = PagesInside::new();
         let mut told = RunPath::new();
         for entry in old.iter().rev() {
             let left = |run: &RunKey| released.iter().any(|(key, _)| key == run);
@@ -1110,42 +1100,39 @@ impl<R: Routable> RouterShared<R> {
             told.push(run);
             let shell = pages.iter().find(|(_, it)| **it == Shown::Shell(run));
             if let Some((&shell, _)) = shell {
-                if kept.iter().any(|(held, _)| *held == shell) {
-                    continue;
+                if !kept.iter().any(|(held, _)| *held == shell) {
+                    let mut inside = PagesInside::new();
+                    Self::pages_under(run, old, released, &pages, &mut inside);
+                    kept.push((shell, inside));
                 }
-                let mut inside = PagesInside::new();
-                Self::pages_under(run, old, released, &pages, &mut inside);
-                kept.push((shell, inside));
                 continue;
             }
             let within = depth.checked_sub(1).map(|above| entry.runs[above]);
-            if let Some(within) = within.filter(|within| self.is_cut(*within, old)) {
-                let runs = self.runs.borrow();
-                let branched = runs.get(&within);
-                Self::slot_under(branched, run, old, released, &pages, &mut slots);
+            if let Some(within) = within.filter(|within| self.pops_slots(*within, depth, old))
+                && let Some(branched) = self.runs.borrow_mut().get_mut(&within)
+            {
+                let mut left = std::mem::take(&mut branched.left_slots);
+                Self::slot_under(branched, run, old, released, &pages, &mut left);
+                branched.left_slots = left;
             }
         }
-        let scopes = slots.iter().filter_map(Inside::scopes);
-        scopes.flat_map(|scopes| scopes.hearers()).collect()
     }
 
-    /// Whether the edit of `old` left `within` the entries it had without those
-    /// on top: a navigator pops the pages of those, where it replaces the ones
-    /// another entry takes the place of.
-    fn is_cut(&self, within: RunKey, old: &[RouterEntry<R>]) -> bool {
-        let stack = self.stack.borrow();
-        let inside = |entry: &&RouterEntry<R>| entry.runs.contains(&within);
-        let mut before = old.iter().filter(inside);
-        let mut after = stack.iter().filter(inside).peekable();
-        after.peek().is_some()
-            && after.all(|entry| before.next().is_some_and(|it| it.key == entry.key))
+    /// Whether the edit of `old` left the branched run `within`, at `depth`, the
+    /// shells it had without those on top. An `Outlet` would pop those then, and
+    /// tell nobody of the ones another shell takes the place of.
+    fn pops_slots(&self, within: RunKey, depth: usize, old: &[RouterEntry<R>]) -> bool {
+        let before = Self::desired_in(old, Some(within), depth);
+        let after = Self::desired_in(&self.stack.borrow(), Some(within), depth);
+        let stays = before.iter().zip(&after).all(|((a, _), (b, _))| a == b);
+        self.places_slots(within) && !after.is_empty() && after.len() < before.len() && stays
     }
 
-    /// Add what is in the slot `run` of the branched run `branched` to `inside`,
-    /// its shell last. The slot is told on its own from here on, not as a part
-    /// of the page around it.
+    /// Add what is in the slot `run` of `branched` to `inside`, its shell last.
+    /// The slot is told on its own from here on, not as a part of the page
+    /// around it.
     fn slot_under(
-        branched: Option<&RunRecord>,
+        branched: &RunRecord,
         run: RunKey,
         old: &[RouterEntry<R>],
         released: &[(RunKey, RunRecord)],
@@ -1153,8 +1140,7 @@ impl<R: Routable> RouterShared<R> {
         inside: &mut PagesInside,
     ) {
         Self::pages_under(run, old, released, pages, inside);
-        let slot = released.iter().find(|(key, _)| *key == run);
-        let Some((branched, (_, slot))) = branched.zip(slot) else {
+        let Some((_, slot)) = released.iter().find(|(key, _)| *key == run) else {
             return;
         };
         let Some((_, part)) = branched.parts.iter().find(|(of, _)| *of == slot.id) else {
@@ -1184,12 +1170,14 @@ impl<R: Routable> RouterShared<R> {
             return;
         };
         let Some(navigator) = placement.navigator() else {
+            // Those of an edit whose sync has not come to them yet.
+            inside.extend(record.left_slots.iter().cloned());
             let mut told = RunPath::new();
             for entry in old.iter().rev() {
                 let mut runs = entry.runs.iter().skip_while(|held| **held != run).skip(1);
                 if let Some(&slot) = runs.next().filter(|slot| !told.contains(slot)) {
                     told.push(slot);
-                    Self::slot_under(Some(record), slot, old, released, pages, inside);
+                    Self::slot_under(record, slot, old, released, pages, inside);
                 }
             }
             return;
@@ -1205,16 +1193,27 @@ impl<R: Routable> RouterShared<R> {
         }
     }
 
-    /// Tell the scopes in the slots `retired` was made with that they left, once
-    /// the navigators are without them.
-    pub(super) fn tell_slots(&self, retired: &mut Retired<R>, failure: &mut FirstPanic) {
-        let scopes = std::mem::take(&mut retired.slots);
-        if scopes.is_empty() {
-            return;
-        }
-        if let Some(shell) = self.navigator().ok().and_then(|outer| outer.current()) {
-            tell_entry_left(shell, scopes, None, None, failure);
-        }
+    /// Tell the scopes in the slots that left the branched run `run` that they
+    /// did, once its `Branches` follows. Whether one left.
+    fn tell_slots(&self, run: RunKey) -> bool {
+        let left = self.take_left_slots(run);
+        let scopes = left.iter().filter_map(Inside::scopes);
+        let scopes: Vec<_> = scopes.flat_map(|scopes| scopes.hearers()).collect();
+        let shell = self.navigator().ok().and_then(|outer| outer.current());
+        let Some(shell) = shell.filter(|_| !scopes.is_empty()) else {
+            return !left.is_empty();
+        };
+        let mut failure = FirstPanic::new();
+        tell_entry_left(shell, scopes, None, None, &mut failure);
+        failure.resume();
+        true
+    }
+
+    /// The slots that left the branched run `run` and were not told yet.
+    pub(super) fn take_left_slots(&self, run: RunKey) -> PagesInside {
+        let mut runs = self.runs.borrow_mut();
+        let record = runs.get_mut(&run);
+        record.map_or_else(PagesInside::new, |it| std::mem::take(&mut it.left_slots))
     }
 
     /// Give `value` to the result of the entry `key`, which no page shows, as

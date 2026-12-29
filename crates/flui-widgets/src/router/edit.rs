@@ -815,20 +815,17 @@ impl<R: Routable> RouterShared<R> {
         self.require_current(within)?;
         let reshelled = self.reshelled(&next.0);
         let result = next.0.last().map(|top| top.key).zip(result);
-        let mut retired = self.commit_switch(std::mem::take(&mut next.0), started, parked, result);
+        let retired = self.commit_switch(std::mem::take(&mut next.0), started, parked, result);
         for level in reshelled {
             let shows = level.map_or_else(|| self.navigator().ok(), |run| self.outlet_of(run));
             if let Some(navigator) = shows {
                 navigator.rebuild_pages();
             }
         }
-        let mut failure = FirstPanic::new();
-        let synced = failure.contain(|| self.sync(&mut prepared));
-        failure.retire(prepared);
-        self.tell_slots(&mut retired.0, &mut failure);
-        failure.retire(retired);
-        failure.resume();
-        synced.unwrap_or(Ok(()))
+        let synced = self.sync(&mut prepared);
+        drop(prepared);
+        drop(retired);
+        synced
     }
 
     /// The levels that show a shell whose bottom entry changed in `next`, or

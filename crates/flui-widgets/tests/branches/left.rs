@@ -19,6 +19,16 @@ enum Tab {
     Two(Nested<PageRoute>),
     #[nest("/user/:user")]
     User { user: u32, route: Nested<PageRoute> },
+    #[nest("/deep/:deep", branches)]
+    Deep { deep: u32, route: Nested<Section> },
+}
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum Section {
+    #[nest("/new")]
+    New(Nested<PageRoute>),
+    #[nest("/sale")]
+    Sale(Nested<PageRoute>),
 }
 
 /// The router, and the scopes that heard their page leave.
@@ -26,6 +36,8 @@ enum Tab {
 struct Left {
     router: RefCell<Option<RouterHandle<Site>>>,
     heard: RefCell<Vec<String>>,
+    /// Run once by the next scope that hears, after it is recorded.
+    does: RefCell<Option<Box<dyn FnOnce()>>>,
 }
 
 impl Left {
@@ -35,6 +47,10 @@ impl Left {
             .on_pop_invoked(move |_ctx, pop| {
                 assert_eq!(pop.outcome(), PopOutcome::Popped);
                 left.heard.borrow_mut().push(name.clone());
+                let does = left.does.borrow_mut().take();
+                if let Some(does) = does {
+                    does();
+                }
             })
             .boxed()
     }
@@ -49,12 +65,27 @@ impl Left {
         self.hears(shell, outlet)
     }
 
+    fn sections(self: &Rc<Self>, name: String, keeps: bool) -> BoxedView {
+        let (left, under) = (Rc::clone(self), name.clone());
+        let page = move |section: &Section, _: &dyn BuildContext| match section {
+            Section::New(_) => left.tab(format!("{under}/new")),
+            Section::Sale(_) => left.tab(format!("{under}/sale")),
+        };
+        let shown = if keeps {
+            Branches::new(page).boxed()
+        } else {
+            Outlet::new(page).boxed()
+        };
+        self.hears(name, shown)
+    }
+
     fn tabs(self: &Rc<Self>, keeps: bool) -> BoxedView {
         let left = Rc::clone(self);
         let page = move |tab: &Tab, _: &dyn BuildContext| match tab {
             Tab::One(_) => left.tab("one".to_owned()),
             Tab::Two(_) => left.tab("two".to_owned()),
             Tab::User { user, .. } => left.tab(format!("user/{user}")),
+            Tab::Deep { deep, .. } => left.sections(format!("deep/{deep}"), keeps),
         };
         let shown = if keeps {
             Branches::new(page).boxed()
@@ -120,12 +151,12 @@ impl Opened {
         self.settle();
     }
 
-    /// The pages of `/tabs/user/7` under those of `/tabs/user/3`.
-    fn on_two_users(keeps: bool) -> Self {
+    /// On `/`, then the last of `stack`, each pushed over the one before.
+    fn on(stack: &[&str], keeps: bool) -> Self {
         let mut app = Self::new(keeps);
-        app.go("/tabs/user/7");
-        app.push("/tabs/user/3");
-        app.push("/tabs/user/3/item/1");
+        for location in stack {
+            app.push(location);
+        }
         app.left.heard.borrow_mut().clear();
         app
     }
@@ -157,60 +188,80 @@ fn a_go_that_takes_a_branched_run_off_tells_the_branch_shown() {
     }
 }
 
-/// Red-check: the slot leaves with nobody told.
+/// Each edit tells the same scopes in the same order whether `Branches` shows
+/// the shells or an `Outlet` does.
+///
+/// Red-check: a slot leaves with nobody told.
 /// ```diff
-/// src/router/edit.rs
-/// -         self.tell_slots(&mut retired.0, &mut failure);
-/// +         let _ = &mut retired;
+/// src/router/placement.rs
+/// -                 slots && self.tell_slots(run)
+/// +                 false
 /// ```
 #[test]
 fn a_go_that_takes_a_slot_off_tells_its_pages_and_its_shell() {
-    for keeps in [false, true] {
-        let mut app = Opened::on_two_users(keeps);
-        let heard = app.told_by(|router| assert_eq!(router.go("/tabs/user/7"), Ok(())));
-        let expected = ["user/3/item/1", "user/3/", "user/3"];
-        assert_eq!(heard, expected, "with `Branches`: {keeps}");
-        assert_eq!(app.stack(), ["/", "/tabs/user/7"]);
-        app.settle();
-        assert_eq!(app.left.heard.take(), Vec::<String>::new());
-        app.t.finish();
+    let on_two = &["/tabs/user/7", "/tabs/user/3", "/tabs/user/3/item/1"][..];
+    let of_three = &["user/3/item/1", "user/3/", "user/3"][..];
+    let cases: [(&str, &[&str], &str, &[&str]); 7] = [
+        ("the slot alone", on_two, "/tabs/user/7", of_three),
+        (
+            "for a page of the slot below",
+            on_two,
+            "/tabs/user/7/item/1",
+            of_three,
+        ),
+        (
+            "with a page of the slot below",
+            &["/tabs/user/7", "/tabs/user/7/item/1", "/tabs/user/3"],
+            "/tabs/user/7",
+            &["user/3/", "user/3", "user/7/item/1"],
+        ),
+        (
+            "two slots",
+            &["/tabs/user/7", "/tabs/user/3", "/tabs/user/5"],
+            "/tabs/user/7",
+            &["user/5/", "user/5", "user/3/", "user/3"],
+        ),
+        (
+            "a slot that holds branches",
+            &["/tabs/deep/1/new", "/tabs/deep/2/new"],
+            "/tabs/deep/1/new",
+            &["deep/2/new/", "deep/2/new", "deep/2"],
+        ),
+        (
+            "with the run around it",
+            on_two,
+            "/",
+            &[
+                "user/3/item/1",
+                "user/3/",
+                "user/3",
+                "user/7/",
+                "user/7",
+                "tabs",
+            ],
+        ),
+        ("replaced", on_two, "/tabs/user/8", &[]),
+    ];
+    for (case, stack, to, expected) in cases {
+        for keeps in [false, true] {
+            let mut app = Opened::on(stack, keeps);
+            let heard = app.told_by(|router| assert_eq!(router.go(to), Ok(())));
+            assert_eq!(heard, expected, "{case}, with `Branches`: {keeps}");
+            assert_eq!(app.stack().last().map(String::as_str), Some(to), "{case}");
+            app.settle();
+            assert!(app.left.heard.take().is_empty(), "{case}: told once");
+            app.t.finish();
+        }
     }
 }
 
-/// Red-check: a slot is told as a part of the page around it alone.
-/// ```diff
-/// src/router/placement.rs
-/// -         inside.push(Inside::Slot(part.clone()));
-/// +         let _ = part;
-/// ```
-#[test]
-fn a_go_that_takes_a_run_off_with_two_slots_tells_each_shell_after_its_pages() {
-    for keeps in [false, true] {
-        let app = Opened::on_two_users(keeps);
-        let heard = app.told_by(|router| assert_eq!(router.go("/"), Ok(())));
-        let expected = [
-            "user/3/item/1",
-            "user/3/",
-            "user/3",
-            "user/7/",
-            "user/7",
-            "tabs",
-        ];
-        assert_eq!(heard, expected, "with `Branches`: {keeps}");
-        app.t.finish();
-    }
-}
-
-/// Red-check: the cut of a guard tells nobody in the slot.
-/// ```diff
-/// src/router/recheck.rs
-/// -         self.tell_slots(&mut retired.0, &mut first);
-/// +         let _ = &mut retired;
-/// ```
 #[test]
 fn a_recheck_that_cuts_a_slot_tells_it() {
     for keeps in [false, true] {
-        let app = Opened::on_two_users(keeps);
+        let app = Opened::on(
+            &["/tabs/user/7", "/tabs/user/3", "/tabs/user/3/item/1"],
+            keeps,
+        );
         app.closed.set(true);
         let heard = app.told_by(|router| assert_eq!(router.recheck(), Ok(Recheck::Cut)));
         let expected = ["user/3/item/1", "user/3/", "user/3"];
@@ -220,21 +271,33 @@ fn a_recheck_that_cuts_a_slot_tells_it() {
     }
 }
 
-/// Red-check: a slot that another takes the place of is told as if it popped.
-/// ```diff
-/// src/router/placement.rs
-/// -             if let Some(within) = within.filter(|within| self.is_cut(*within, old)) {
-/// +             if let Some(within) = within {
-/// ```
 #[test]
-fn a_slot_a_go_replaces_hears_nothing() {
+fn a_scope_of_a_slot_may_navigate_as_it_hears_and_a_panic_there_keeps_the_rest() {
+    let stack = &["/tabs/user/7", "/tabs/user/3", "/tabs/user/3/item/1"];
+    let of_three = ["user/3/item/1", "user/3/", "user/3"];
     for keeps in [false, true] {
-        let mut app = Opened::on_two_users(keeps);
-        let heard = app.told_by(|router| assert_eq!(router.go("/tabs/user/8"), Ok(())));
-        assert_eq!(heard, Vec::<String>::new(), "with `Branches`: {keeps}");
-        assert_eq!(app.stack(), ["/", "/tabs/user/8"]);
-        app.settle();
-        assert_eq!(app.left.heard.take(), Vec::<String>::new());
+        let app = Opened::on(stack, keeps);
+        let router = app.router();
+        *app.left.does.borrow_mut() = Some(Box::new(move || {
+            assert_eq!(router.go("/"), Ok(()));
+        }));
+        let heard = app.told_by(|router| assert_eq!(router.go("/tabs/user/7"), Ok(())));
+        let mut expected = of_three.to_vec();
+        expected.extend(["user/7/", "user/7", "tabs"]);
+        assert_eq!(heard, expected, "with `Branches`: {keeps}");
+        assert_eq!(app.stack(), ["/"]);
+        app.t.finish();
+
+        let app = Opened::on(stack, keeps);
+        *app.left.does.borrow_mut() = Some(Box::new(|| panic!("a scope fails")));
+        let heard = app.told_by(|router| {
+            let went = catch_unwind(AssertUnwindSafe(|| router.go("/tabs/user/7")));
+            assert!(went.is_err(), "the panic of the scope is resumed");
+        });
+        assert_eq!(heard, of_three, "with `Branches`: {keeps}");
+        assert_eq!(app.stack(), ["/", "/tabs/user/7"]);
+        let heard = app.told_by(|router| assert_eq!(router.go("/"), Ok(())));
+        assert_eq!(heard, ["user/7/", "user/7", "tabs"]);
         app.t.finish();
     }
 }

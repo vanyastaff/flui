@@ -10,7 +10,7 @@ use super::edit::Leaving;
 use super::guard::{NavigationCause, Redirects};
 use super::handle::RouterError;
 use super::opening::unrestored;
-use super::placement::{PreparedPages, Retired, StartedRuns};
+use super::placement::{PreparedPages, StartedRuns};
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterRetiredValues, RouterShared, stack_of};
 use super::run::RunKey;
@@ -170,9 +170,8 @@ impl<R: Routable> RouterShared<R> {
         entries: &[RouterEntry<R>],
     ) -> Result<(), RouterError> {
         let mut first = FirstPanic::new();
-        let mut retired = self.take_off(at, navigator, entries, &mut first);
+        let retired = self.take_off(at, navigator, entries, &mut first);
         let synced = first.contain(|| self.sync(&mut PreparedPages::default()));
-        self.tell_slots(&mut retired.0, &mut first);
         first.retire(retired);
         first.resume();
         synced.unwrap_or(Ok(()))
@@ -232,7 +231,7 @@ impl<R: Routable> RouterShared<R> {
         navigator: &NavigatorHandle,
         entries: &[RouterEntry<R>],
         first: &mut FirstPanic,
-    ) -> (Retired<R>, RouterRetiredValues<RouterEntry<R>>) {
+    ) -> impl Sized + use<R> {
         let next: Vec<_> = {
             let stack = self.stack.borrow();
             let pairs = stack.iter().zip(&entries[..at]);
