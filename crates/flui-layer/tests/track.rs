@@ -951,43 +951,96 @@ mod mesh {
         assert_eq!(track.mesh_at(TrackTime::REST), still);
     }
 
+    /// A mesh whose middle, at `middle`, has handles `out` long, or none of its own.
+    fn bent(middle: Point<f64>, out: Option<f64>) -> MeshGradient {
+        let points = mesh(Color::RED, middle).points().to_vec().into_iter();
+        let points = points.enumerate().map(|(index, point)| MeshPoint {
+            handles: out.filter(|_| index == 4).map(|out| MeshHandles {
+                left: Offset::new(-out, 0.0),
+                top: Offset::new(0.0, -out),
+                right: Offset::new(out, 0.0),
+                bottom: Offset::new(0.0, out),
+            }),
+            ..point
+        });
+        MeshGradient::try_new(3, points).expect("three rows of three")
+    }
+
+    /// Handles of its own and those of a smooth curve take each other's place without a jump, at a
+    /// turn midway and as each run ends.
     #[test]
-    fn a_moving_mesh_stays_within_its_reach() {
-        let bent = |out: f64| {
-            let points = mesh(Color::RED, Point::new(0.5, 0.5)).points().to_vec();
-            let points = points
-                .into_iter()
-                .enumerate()
-                .map(move |(index, point)| MeshPoint {
-                    handles: (index == 4).then(|| MeshHandles {
-                        left: Offset::new(-out, 0.0),
-                        top: Offset::new(0.0, -out),
-                        right: Offset::new(out, 0.0),
-                        bottom: Offset::new(0.0, out),
-                    }),
-                    ..point
-                });
-            MeshGradient::try_new(3, points).expect("three rows of three")
-        };
-        let sways = MeshTrack::still(mesh(Color::RED, Point::new(0.5, 0.5)))
-            .try_swaying(&bent(3.0), rounds(1))
-            .and_then(|track| track.try_swaying(&mesh(Color::RED, Point::new(2.0, 0.5)), rounds(3)))
-            .expect("one grid");
-        let reach = sways.reach();
-        let mut furthest = f64::MIN;
-        for at in (0..3000).step_by(50) {
-            let bounds = sways.mesh_at(after(at)).bounds();
-            assert_eq!(
-                reach.union(&bounds),
-                reach,
-                "at {at}: {bounds:?} of {reach:?}"
-            );
-            furthest = furthest.max(bounds.right());
+    fn the_curves_of_a_mesh_sent_elsewhere_do_not_jump() {
+        let [left, right, down] =
+            [(0.2, 0.5), (0.8, 0.5), (0.5, 0.9)].map(|(x, y)| Point::new(x, y));
+        for [from, to, on] in [
+            [None, None, Some(0.4)],
+            [Some(0.4), None, None],
+            [None, Some(0.4), None],
+            [Some(0.1), Some(0.4), Some(0.2)],
+        ] {
+            let first = MeshTrack::still(bent(left, from))
+                .try_sent(bent(right, to), after(0), fade(after(0)))
+                .expect("one grid");
+            let second = first
+                .try_sent(bent(down, on), after(400), fade(after(400)))
+                .expect("one grid");
+            let handles = |track: &MeshTrack, at| {
+                let held = track.mesh_at(after(at)).handles(1, 1);
+                [held.left, held.top, held.right, held.bottom]
+            };
+            let near = |was: [Offset<f64>; 4], is: [Offset<f64>; 4], most: f64| {
+                let furthest = std::iter::zip(was, is)
+                    .map(|(was, is)| (was - is).distance())
+                    .fold(0.0, f64::max);
+                assert!(furthest <= most, "{from:?} {to:?} {on:?}: {was:?} {is:?}");
+            };
+            near(handles(&first, 400), handles(&second, 400), 1e-9);
+            for at in 400..1_500 {
+                near(handles(&second, at), handles(&second, at + 1), 0.01);
+            }
+            assert_eq!(&second.mesh_at(after(1_400)), second.rest());
         }
-        assert!(
-            furthest > 3.0,
-            "the handles and the place add up: {furthest}"
-        );
+    }
+
+    /// What is left of an earlier run ends with the new one, or sooner where it would have, and a mesh
+    /// that is sent elsewhere each frame costs no more for it.
+    #[test]
+    fn a_mesh_sent_elsewhere_arrives_with_the_last_run() {
+        let to = |x| mesh(Color::RED, Point::new(x, 0.5));
+        let sent = |track: &MeshTrack, x, at, millis| {
+            let length = Duration::from_millis(millis);
+            let fade = CubicBezierTrack::try_new(CubicBezier::EASE, after(at), length, 1.0, 0.0);
+            track
+                .try_sent(to(x), after(at), fade.expect("a fade"))
+                .expect("one grid")
+        };
+        let slow = sent(&MeshTrack::still(to(0.0)), 1.0, 0, 5_000);
+        let quick = sent(&slow, 0.2, 1_000, 100);
+        assert_eq!(quick.settles_at(), after(1_100));
+        assert_eq!(quick.mesh_at(after(1_100)), to(0.2));
+
+        let quick = sent(&MeshTrack::still(to(0.0)), 1.0, 0, 200);
+        let slow = sent(&quick, 1.2, 100, 5_000);
+        let furthest = (100..5_100)
+            .map(|at| middle(&slow, after(at)).x)
+            .fold(0.0, f64::max);
+        assert!(furthest < 1.3, "it does not go far past: {furthest}");
+
+        let mut follows = MeshTrack::still(to(0.0));
+        let mut runs = 0;
+        for frame in 0..200_u32 {
+            let was = middle(&follows, after(u64::from(frame) * 8)).x;
+            follows = sent(
+                &follows,
+                f64::from(frame) / 200.0,
+                u64::from(frame) * 8,
+                5_000,
+            );
+            let is = middle(&follows, after(u64::from(frame) * 8)).x;
+            assert!((was - is).abs() < 1e-9, "frame {frame}");
+            runs = runs.max(format!("{follows:?}").matches("Run {").count());
+        }
+        assert_eq!(runs, 3);
     }
 
     #[test]

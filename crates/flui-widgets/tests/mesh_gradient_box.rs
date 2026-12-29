@@ -3,14 +3,17 @@
 
 use std::time::Duration;
 
+use flui_animation::__runtime::VsyncDriver;
+use flui_animation::{MotionClock, MotionOverride};
 use flui_foundation::geometry::{Point, Size};
 use flui_layer::{MeshTrack, TrackTime};
-use flui_objects::{RenderAnimatedMeshGradient, RenderMeshGradient};
+use flui_objects::{RenderAnimatedMeshGradient, RenderDecoratedBox, RenderMeshGradient};
 use flui_painting::styling::{Color, MeshGradient};
 use flui_rendering::layout::Mounted;
 use flui_testing::scenario::Tester;
+use flui_view::environment::VsyncScope;
 use flui_widgets::{
-    AnimatedLerp, AnimatedMeshGradient, Center, DriftingMeshGradient, MeshGradientBox,
+    AnimatedLerp, AnimatedMeshGradient, Center, ColoredBox, DriftingMeshGradient, MeshGradientBox,
     MotionBuilder, SizedBox, TickerMode,
 };
 
@@ -91,19 +94,27 @@ fn an_animated_mesh_gradient_states_its_motion_once() {
     let (track, rest, now) = moving(&mut t);
     let (track, now) = (track.expect("a track draws it"), now.expect("a tick"));
     assert_eq!((track.rest(), &rest), (&mesh(TO), &mesh(TO)));
+    let made = t.frame().report().pipeline;
+    assert_eq!(made.frames_produced, 0, "the raster side moves it");
     let shown = middle(&track, now);
     assert!(FROM.x < shown.x && shown.x < TO.x, "{shown:?}");
 
     t.replace_root(at(FROM));
     t.pump();
-    let (back, _, _) = moving(&mut t);
-    let back = back.expect("a track draws it");
-    let goes_on = middle(&back, now.saturating_add(Duration::from_millis(1)));
-    assert!((goes_on.x - shown.x).abs() < 0.02, "{shown:?}, {goes_on:?}");
+    let (back, _, turned) = moving(&mut t);
+    let (back, turned) = (back.expect("a track draws it"), turned.expect("a tick"));
+    let speed = |track: &MeshTrack| {
+        let later = turned.saturating_add(Duration::from_millis(2));
+        (middle(track, later).x - middle(track, turned).x) / 0.002
+    };
+    assert!((middle(&back, turned).x - middle(&track, turned).x).abs() < 0.02);
+    let (was, is) = (speed(&track), speed(&back));
+    assert!(was > 1.0 && (was - is).abs() < 0.4 * was, "{was}, {is}");
 
     t.pump_for(Duration::from_millis(600));
     t.settle();
-    assert_eq!(moving(&mut t), (None, mesh(FROM), moving(&mut t).2));
+    let (track, rest, _) = moving(&mut t);
+    assert_eq!((track, rest), (None, mesh(FROM)));
     t.finish();
 }
 
@@ -150,12 +161,21 @@ fn a_drifting_mesh_gradient_sways_by_a_track_without_end() {
         Center::new().child(TickerMode::new(drifting).enabled(moves))
     };
     let mut t = Tester::mount(drifts(2, true));
-    let (track, rest, _) = moving(&mut t);
-    let track = track.expect("a track draws it");
+    let (track, rest, start) = moving(&mut t);
+    let (track, start) = (track.expect("a track draws it"), start.expect("a tick"));
     assert_eq!((&rest, track.settles_at()), (&mesh(FROM), TrackTime::REST));
 
+    // What a test reads of the screen is the mesh in motion, not the one its command holds.
+    t.pump_for(Duration::from_millis(400));
+    let now = moving(&mut t).2.expect("a tick");
+    let commands = t.frame().shown_commands();
+    let shown: Vec<_> = commands
+        .iter()
+        .filter_map(|shown| shown.mesh.as_ref())
+        .collect();
+    assert_eq!(shown, [&track.mesh_at(now)]);
+
     // A round of both at once takes six seconds.
-    let start = moving(&mut t).2.expect("a tick");
     let at = |track: &MeshTrack, millis| {
         let at = start.saturating_add(Duration::from_millis(millis));
         track.mesh_at(at).points()[4].at
@@ -168,7 +188,9 @@ fn a_drifting_mesh_gradient_sways_by_a_track_without_end() {
     assert!(near(shown[3], 0.25, 0.5), "{shown:?}");
 
     // A sway of another period goes on from where it is, and the other is as it was.
-    t.pump_for(Duration::from_millis(1_000));
+    t.pump_for(Duration::from_millis(600));
+    let made = t.frame().report().pipeline;
+    assert_eq!(made.frames_produced, 0, "the raster side moves it");
     t.replace_root(drifts(4, true));
     t.pump();
     let slower = moving(&mut t).0.expect("a track draws it");
@@ -186,5 +208,144 @@ fn a_drifting_mesh_gradient_sways_by_a_track_without_end() {
     t.pump();
     let (track, rest, _) = moving(&mut t);
     assert_eq!((track, rest), (None, mesh(FROM)));
+    t.finish();
+}
+
+/// The tree takes the sways over where they are as the clock leaves its own rate, and hands them back,
+/// around the child it had. The clock's frames alone move them then.
+#[test]
+fn a_drifting_mesh_gradient_keeps_its_place_and_its_child_as_the_clock_changes_pace() {
+    let driver = VsyncDriver::new();
+    let mut clock = MotionClock::new();
+    assert!(!driver.set_real_time(true));
+    let drifting = DriftingMeshGradient::new(mesh(FROM))
+        .sway(mesh(TO), Duration::from_secs(2))
+        .sway(mesh(Point::new(0.25, 0.9)), Duration::from_secs(4))
+        .child(ColoredBox::new(Color::BLUE).child(SizedBox::new(40.0, 20.0)));
+    let view = VsyncScope::new(driver.vsync().clone(), Center::new().child(drifting));
+    let mut t = Tester::mount(view);
+    let child = |t: &mut Tester| {
+        let boxes = t.frame().read_all::<RenderDecoratedBox, _>(|_| ());
+        assert_eq!(boxes.len(), 1, "one child");
+        boxes[0].0.render
+    };
+    // Where the middle is, by the tree or by the track.
+    let middle = |t: &mut Tester| {
+        let (track, mesh, now) = moving(t);
+        let is_tracked = track.is_some();
+        let mesh = track.map_or(mesh, |track| track.mesh_at(now.expect("a tick")));
+        (is_tracked, mesh.points()[4].at)
+    };
+    let near = |is: Point<f64>, x: f64, y: f64| {
+        assert!((is.x - x).abs() < 0.03 && (is.y - y).abs() < 0.03, "{is:?}");
+    };
+    let first = child(&mut t);
+    t.pump_for(Duration::from_millis(500));
+    let (is_tracked, at) = middle(&mut t);
+    assert!(is_tracked);
+    near(at, 0.5, 0.5 + 0.4 * 0.146);
+
+    assert!(driver.set_real_time(false), "a frame is owed");
+    driver.tick_all(&clock.frame(Duration::ZERO));
+    t.pump();
+    let (is_tracked, at) = middle(&mut t);
+    assert!(!is_tracked, "the tree moves it");
+    near(at, 0.5, 0.5 + 0.4 * 0.146);
+    driver.tick_all(&clock.frame(Duration::from_millis(500)));
+    t.pump();
+    near(middle(&mut t).1, 0.75, 0.7);
+    assert_eq!(child(&mut t), first, "the child stays mounted");
+
+    assert!(driver.set_real_time(true), "a frame is owed");
+    driver.tick_all(&clock.frame(Duration::ZERO));
+    t.pump();
+    let (is_tracked, at) = middle(&mut t);
+    assert!(is_tracked, "back on the raster side");
+    near(at, 0.75, 0.7);
+    assert_eq!(child(&mut t), first, "the child stays mounted");
+    t.finish_unchecked("a mesh drifts for as long as it is mounted");
+}
+
+/// Sways come and go beside those that run, and reduced motion holds the mesh at rest.
+#[test]
+fn a_drifting_mesh_gradient_takes_and_drops_sways() {
+    let drifts = |sways: &[(Point<f64>, u64)]| {
+        let drifting = DriftingMeshGradient::new(mesh(FROM)).child(SizedBox::new(40.0, 20.0));
+        let sways = sways.iter().fold(drifting, |drifting, (to, period)| {
+            drifting.sway(mesh(*to), Duration::from_secs(*period))
+        });
+        Center::new().child(sways)
+    };
+    let up = Point::new(0.25, 0.9);
+    let mut t = Tester::mount(drifts(&[(TO, 2)]));
+    let start = moving(&mut t).2.expect("a tick");
+    let at = |track: &MeshTrack, millis| {
+        track
+            .mesh_at(start.saturating_add(Duration::from_millis(millis)))
+            .points()[4]
+            .at
+    };
+    let one = moving(&mut t).0.expect("a track draws it");
+    t.pump_for(Duration::from_millis(500));
+    t.replace_root(drifts(&[(TO, 2), (up, 3)]));
+    t.pump();
+    let two = moving(&mut t).0.expect("a track draws it");
+    let (was, is) = (at(&one, 1_000), at(&two, 1_000));
+    assert!(
+        (was.x - is.x).abs() < 0.02 && is.y > was.y + 0.05,
+        "{was:?}, {is:?}"
+    );
+    t.replace_root(drifts(&[(TO, 2)]));
+    t.pump();
+    let back = moving(&mut t).0.expect("a track draws it");
+    let is = at(&back, 1_000);
+    assert!(
+        (was.x - is.x).abs() < 0.02 && (is.y - 0.5).abs() < 1e-9,
+        "{was:?}, {is:?}"
+    );
+
+    t.platform().set_motion(MotionOverride::Reduce);
+    t.pump();
+    let (track, rest, _) = moving(&mut t);
+    assert_eq!((track, rest), (None, mesh(FROM)));
+    t.finish();
+}
+
+/// A run the raster side draws is taken over by the tree from the mesh shown, for a curve the raster
+/// side is not told.
+#[test]
+fn an_animated_mesh_gradient_is_taken_over_by_the_tree() {
+    let at = |middle: Point<f64>, curve: bool| {
+        let gradient = AnimatedMeshGradient::new(mesh(middle))
+            .duration(Duration::from_millis(400))
+            .child(SizedBox::new(40.0, 20.0));
+        let gradient = if curve {
+            gradient.curve(flui_animation::curves::BOUNCE_OUT)
+        } else {
+            gradient
+        };
+        Center::new().child(gradient)
+    };
+    let mut t = Tester::mount(at(FROM, false));
+    t.replace_root(at(TO, false));
+    t.pump_for(Duration::from_millis(200));
+    let (track, _, now) = moving(&mut t);
+    let shown = track
+        .expect("a track draws it")
+        .mesh_at(now.expect("a tick"))
+        .points()[4]
+        .at
+        .x;
+    t.replace_root(at(FROM, true));
+    t.pump();
+    let (track, mesh, _) = moving(&mut t);
+    assert_eq!(track, None);
+    let goes_on = mesh.points()[4].at.x;
+    assert!(
+        FROM.x < goes_on && (goes_on - shown).abs() < 0.06,
+        "{shown}, {goes_on}"
+    );
+    t.pump_for(Duration::from_millis(600));
+    assert_eq!(moving(&mut t).1.points()[4].at, FROM);
     t.finish();
 }

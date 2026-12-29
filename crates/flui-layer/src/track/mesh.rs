@@ -5,17 +5,20 @@ use std::f64::consts::TAU;
 use std::iter::zip;
 use std::sync::Arc;
 
-use flui_foundation::geometry::{Offset, Point, Rect};
+use flui_foundation::geometry::{Offset, Point};
 use flui_painting::styling::{Color, MeshGradient, MeshHandles, MeshPoint, PremultipliedOklab};
 
-use super::{MotionTrack, RepeatTrack, TrackError, TrackTime};
+use super::{
+    CubicBezier, CubicBezierTrack, MotionTrack, RepeatTrack, TrackError, TrackSample, TrackTime,
+};
 
 /// A [`MeshGradient`] whose points and colours move (ADR-0439 §2): the mesh it rests at and any
 /// number of runs, each of which moves every point its own way, by one weight.
 ///
-/// The runs add up. So a mesh sent elsewhere midway goes on with the speed each of its points had
-/// ([`Self::try_sent`]), whatever curve either run follows, and two or three slow sways of periods
-/// that have no common one ([`Self::try_swaying`]) make a background that never repeats itself.
+/// The runs add up, so two or three slow sways of periods that have no common one
+/// ([`Self::try_swaying`]) make a background that never repeats itself. A mesh sent elsewhere midway
+/// goes on with the speed each of its points had ([`Self::try_sent`]), whatever curve either run
+/// follows, and holds no more runs however often it is sent.
 ///
 /// ```rust
 /// use std::time::Duration;
@@ -75,13 +78,6 @@ impl Weight {
             Self::Sway(rounds) => rounds.settles_at(),
         }
     }
-
-    fn extent(&self) -> (f64, f64) {
-        match self {
-            Self::Track(track) => track.extent(),
-            Self::Sway(_) => (0.0, 1.0),
-        }
-    }
 }
 
 /// What a run adds to one point.
@@ -91,7 +87,64 @@ struct Way {
     /// `[l, a, b, alpha]` in premultiplied Oklab.
     color: [f64; 4],
     /// Of a point that has handles of its own at either end of the run.
-    handles: Option<[Offset<f64>; 4]>,
+    bend: Option<Bend>,
+}
+
+impl Way {
+    const NONE: Self = Self {
+        at: Offset::ZERO,
+        color: [0.0; 4],
+        bend: None,
+    };
+
+    /// With `share` of `other` added.
+    fn plus(self, other: &Self, share: f64) -> Self {
+        Self {
+            at: self.at + other.at * share,
+            color: from_fn(|n| self.color[n] + other.color[n] * share),
+            bend: match (self.bend, other.bend) {
+                (bend, None) => bend,
+                (bend, Some(other)) => Some(bend.unwrap_or(Bend::NONE).plus(&other, share)),
+            },
+        }
+    }
+}
+
+/// The handles of a point as `smooth` parts of those of a smooth curve through the points where they
+/// stand, and `own` beside them: a sum of these goes on without a jump where one with handles of its
+/// own takes the place of a smooth one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Bend {
+    smooth: f64,
+    /// Left, top, right, bottom.
+    own: [Offset<f64>; 4],
+}
+
+impl Bend {
+    const NONE: Self = Self {
+        smooth: 0.0,
+        own: [Offset::ZERO; 4],
+    };
+
+    fn of(point: &MeshPoint) -> Self {
+        point.handles.map_or(
+            Self {
+                smooth: 1.0,
+                own: [Offset::ZERO; 4],
+            },
+            |handles| Self {
+                smooth: 0.0,
+                own: sides(handles),
+            },
+        )
+    }
+
+    fn plus(self, other: &Self, share: f64) -> Self {
+        Self {
+            smooth: self.smooth + other.smooth * share,
+            own: from_fn(|n| self.own[n] + other.own[n] * share),
+        }
+    }
 }
 
 impl MeshTrack {
@@ -104,8 +157,11 @@ impl MeshTrack {
         }))
     }
 
-    /// The same motion under way to `mesh`: what it rests at now becomes a run that fades out by
-    /// `fade`, a track from one to zero, beside the runs that have not settled at `at`.
+    /// The same motion under way to `mesh`, which it reaches as `fade`, a track from one to zero, ends.
+    ///
+    /// What is left at `at` of the runs it was sent on before goes on at the speed each point had and
+    /// is gone when they would have ended or when `fade` ends, whichever comes first. Sways go on
+    /// beside it.
     ///
     /// # Errors
     /// [`TrackError::Grid`] where `mesh` has another number of columns or rows, and
@@ -123,10 +179,7 @@ impl MeshTrack {
         if first != 1.0 || fade.rest() != 0.0 || fade.settles_at() == TrackTime::REST {
             return Err(TrackError::Fade);
         }
-        let mut runs: Vec<Run> = (self.0.runs.iter())
-            .filter(|run| run.weight.settles_at() > at)
-            .cloned()
-            .collect();
+        let mut runs = self.left_at(at, fade.settles_at());
         if mesh != self.0.rest {
             runs.push(Run {
                 ways,
@@ -134,6 +187,56 @@ impl MeshTrack {
             });
         }
         Ok(Self(Arc::new(Motion { rest: mesh, runs })))
+    }
+
+    /// The sways, and the other runs as two that go on from where they are at `at` with their speed,
+    /// and settle as they would have, by `by` at the latest.
+    fn left_at(&self, at: TrackTime, by: TrackTime) -> Vec<Run> {
+        let (sways, sent): (Vec<_>, Vec<_>) = (self.0.runs.iter())
+            .filter(|run| run.weight.settles_at() > at)
+            .partition(|run| matches!(run.weight, Weight::Sway(_)));
+        let mut runs: Vec<Run> = sways.into_iter().cloned().collect();
+        let ends = (sent.iter())
+            .map(|run| run.weight.settles_at())
+            .fold(TrackTime::ZERO, TrackTime::max)
+            .min(by);
+        let length = ends.saturating_duration_since(at);
+        // `slow` leaves at rest and `even` at the speed of its mean, so `slow` of a way less `even` of
+        // it leaves at that speed from no place.
+        let fade = |y1| {
+            let curve = CubicBezier::try_new(1.0 / 3.0, y1, 2.0 / 3.0, 1.0)?;
+            CubicBezierTrack::try_new(curve, at, length, 1.0, 0.0)
+        };
+        if sent.is_empty() || length.is_zero() {
+            return runs;
+        }
+        let [slow, even] = [0.0, 1.0 / 3.0]
+            .map(|y1| fade(y1).expect("BUG: a curve from one to zero in some time"));
+        let sum = |share: &dyn Fn(TrackSample) -> f64| -> Arc<[Way]> {
+            let shares: Vec<f64> = (sent.iter())
+                .map(|run| match &run.weight {
+                    Weight::Track(track) => share(track.evaluate(at)),
+                    Weight::Sway(_) => 0.0,
+                })
+                .collect();
+            (0..self.0.rest.points().len())
+                .map(|index| {
+                    zip(&sent, &shares).fold(Way::NONE, |sum, (run, share)| {
+                        sum.plus(&run.ways[index], *share)
+                    })
+                })
+                .collect()
+        };
+        let length = length.as_secs_f64();
+        runs.push(Run {
+            ways: sum(&|sample| sample.velocity.mul_add(length, sample.value)),
+            weight: Weight::Track(slow.into()),
+        });
+        runs.push(Run {
+            ways: sum(&|sample| -sample.velocity * length),
+            weight: Weight::Track(even.into()),
+        });
+        runs
     }
 
     /// The same motion with one more: from where the mesh would be towards `mesh` and back, slowest at
@@ -201,104 +304,51 @@ impl MeshTrack {
         if at == TrackTime::REST || weights.is_empty() {
             return rest.clone();
         }
-        let points = rest.points().iter().enumerate().map(|(index, point)| {
-            let ways = || (weights.iter()).map(|(weight, ways)| (*weight, &ways[index]));
-            let mut place = Offset::new(point.at.x, point.at.y);
-            let mut color = components(point.color);
-            for (weight, way) in ways() {
-                place += way.at * weight;
-                for (component, way) in zip(&mut color, way.color) {
-                    *component += way * weight;
-                }
-            }
-            let has_handles =
-                point.handles.is_some() || ways().any(|(_, way)| way.handles.is_some());
-            let handles = has_handles.then(|| {
-                let mut handles = handles_of(rest, index);
-                for (weight, way) in ways() {
-                    for (handle, way) in zip(&mut handles, way.handles.unwrap_or_default()) {
-                        *handle = held(*handle + way * weight);
-                    }
-                }
-                let [left, top, right, bottom] = handles;
-                MeshHandles {
-                    left,
-                    top,
-                    right,
-                    bottom,
+        let moved: Vec<Way> = (0..rest.points().len())
+            .map(|index| {
+                (weights.iter()).fold(Way::NONE, |sum, (weight, ways)| {
+                    sum.plus(&ways[index], *weight)
+                })
+            })
+            .collect();
+        let build = |handles: &dyn Fn(usize) -> Option<MeshHandles>| {
+            let points = zip(rest.points(), &moved).enumerate();
+            let points = points.map(|(index, (point, way))| {
+                let place = held(Offset::new(point.at.x, point.at.y) + way.at);
+                let own = components(point.color);
+                MeshPoint {
+                    at: Point::new(place.dx, place.dy),
+                    color: color_of(from_fn(|n| own[n] + way.color[n])),
+                    handles: handles(index),
                 }
             });
-            let place = held(place);
-            MeshPoint {
-                at: Point::new(place.dx, place.dy),
-                color: color_of(color),
-                handles,
-            }
-        });
-        MeshGradient::try_new(rest.columns(), points)
-            .expect("BUG: a mesh moved within its bounds has the grid of the one at rest")
-            .in_color_space(rest.color_space())
-    }
-
-    /// A box that holds the mesh at any time, in the units of its points.
-    #[must_use]
-    pub fn reach(&self) -> Rect<f64> {
-        let rest = &self.0.rest;
-        if self.0.runs.is_empty() {
-            return rest.bounds();
+            MeshGradient::try_new(rest.columns(), points)
+                .expect("BUG: a mesh moved within its bounds has the grid of the one at rest")
+                .in_color_space(rest.color_space())
+        };
+        let smooth = build(&|_| None);
+        let is_bent =
+            |index: usize| rest.points()[index].handles.is_some() || moved[index].bend.is_some();
+        if !(0..moved.len()).any(is_bent) {
+            return smooth;
         }
-        let mut hull: Option<[f64; 4]> = None;
-        for (index, point) in rest.points().iter().enumerate() {
-            let mut held = [point.at.x, point.at.y, point.at.x, point.at.y];
-            let moved = self
-                .0
-                .runs
-                .iter()
-                .any(|run| run.ways[index].handles.is_some());
-            // Those of a smooth point are held by the margin below.
-            let own = if point.handles.is_some() || moved {
-                handles_of(rest, index)
-            } else {
-                Default::default()
+        build(&|index| {
+            let bend = Bend::of(&rest.points()[index]);
+            let bend = match &moved[index].bend {
+                None => bend,
+                Some(way) => bend.plus(way, 1.0),
             };
-            let mut handles = own.map(|handle| [handle.dx, handle.dy, handle.dx, handle.dy]);
-            for run in &self.0.runs {
-                let (least, most) = run.weight.extent();
-                let way = &run.ways[index];
-                widen(&mut held, way.at, least, most);
-                for (handle, way) in zip(&mut handles, way.handles.unwrap_or_default()) {
-                    widen(handle, way, least, most);
-                }
-            }
-            // A patch lies in the hull of a corner, its handles, and the sum of two of them.
-            let [left, top, right, bottom] = handles;
-            let grown = |low: usize| {
-                let across = (
-                    left[low].min(right[low]).min(0.0),
-                    left[low + 2].max(right[low + 2]).max(0.0),
-                );
-                let down = (
-                    top[low].min(bottom[low]).min(0.0),
-                    top[low + 2].max(bottom[low + 2]).max(0.0),
-                );
-                (across.0 + down.0, across.1 + down.1)
-            };
-            let (x, y) = (grown(0), grown(1));
-            let held = [held[0] + x.0, held[1] + y.0, held[2] + x.1, held[3] + y.1];
-            hull = Some(hull.map_or(held, |hull| {
-                [
-                    hull[0].min(held[0]),
-                    hull[1].min(held[1]),
-                    hull[2].max(held[2]),
-                    hull[3].max(held[3]),
-                ]
-            }));
-        }
-        let [left, top, right, bottom] = hull.unwrap_or_default();
-        // The handles of a smooth point follow its neighbours, each at most a third of the way
-        // between them.
-        let (across, down) = ((right - left) * 2.0 / 3.0, (bottom - top) * 2.0 / 3.0);
-        Rect::from_ltrb(left - across, top - down, right + across, bottom + down)
+            let (column, row) = (index % rest.columns(), index / rest.columns());
+            let curve = sides(smooth.handles(column, row));
+            let [left, top, right, bottom] =
+                from_fn(|n| held(curve[n] * bend.smooth + bend.own[n]));
+            is_bent(index).then_some(MeshHandles {
+                left,
+                top,
+                right,
+                bottom,
+            })
+        })
     }
 }
 
@@ -307,25 +357,21 @@ fn ways(from: &MeshGradient, to: &MeshGradient) -> Result<Arc<[Way]>, TrackError
     if (from.columns(), from.rows()) != (to.columns(), to.rows()) {
         return Err(TrackError::Grid);
     }
-    let points = zip(from.points(), to.points()).enumerate();
+    let points = zip(from.points(), to.points());
     Ok(points
-        .map(|(index, (a, b))| {
+        .map(|(a, b)| {
             let (own, target) = (components(a.color), components(b.color));
             Way {
                 at: Offset::new(b.at.x - a.at.x, b.at.y - a.at.y),
                 color: from_fn(|n| target[n] - own[n]),
-                handles: (a.handles.is_some() || b.handles.is_some()).then(|| {
-                    let (own, target) = (handles_of(from, index), handles_of(to, index));
-                    from_fn(|n| target[n] - own[n])
-                }),
+                bend: (a.handles.is_some() || b.handles.is_some())
+                    .then(|| Bend::of(b).plus(&Bend::of(a), -1.0)),
             }
         })
         .collect())
 }
 
-/// The handles of the point at `index`, its own or those of a smooth curve: left, top, right, bottom.
-fn handles_of(mesh: &MeshGradient, index: usize) -> [Offset<f64>; 4] {
-    let handles = mesh.handles(index % mesh.columns(), index / mesh.columns());
+fn sides(handles: MeshHandles) -> [Offset<f64>; 4] {
     [handles.left, handles.top, handles.right, handles.bottom]
 }
 
@@ -347,13 +393,4 @@ fn color_of(components: [f64; 4]) -> Color {
 fn held(offset: Offset<f64>) -> Offset<f64> {
     let within = |along: f64| along.clamp(-MeshGradient::FARTHEST, MeshGradient::FARTHEST);
     Offset::new(within(offset.dx), within(offset.dy))
-}
-
-/// Grows `held` (least x and y, greatest x and y) by a move along `way` of any weight from `least` to
-/// `most`.
-fn widen(held: &mut [f64; 4], way: Offset<f64>, least: f64, most: f64) {
-    for (axis, along) in [way.dx, way.dy].into_iter().enumerate() {
-        held[axis] += (along * least).min(along * most);
-        held[axis + 2] += (along * least).max(along * most);
-    }
 }

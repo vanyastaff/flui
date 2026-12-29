@@ -1279,7 +1279,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 ### A mesh gradient: what is left
 
-> **Environments:** all · **Who it hurts:** An application with a moving mesh gradient behind its content · **Parity:** [Displays and metrics](platform-parity.md#displays-and-metrics)
+> **Environments:** all · **Who it hurts:** An application that fills a text or a shape with a mesh gradient · **Parity:** [Displays and metrics](platform-parity.md#displays-and-metrics)
 
 A gradient over a grid of points is evaluated by the vertex stage
 ([ADR-0571](adr/ADR-0571-a-mesh-gradient-is-its-points-on-the-gpu-and-the-vertex-stage-places-its-patches.md)). Left:

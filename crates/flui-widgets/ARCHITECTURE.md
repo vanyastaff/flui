@@ -847,7 +847,8 @@ refresh, `motion_tracks::a_retarget_mid_flight_keeps_the_drawn_place_and_velocit
 and `motion_tracks::a_run_that_does_not_move_with_the_clock_states_no_track` the choice.
 
 `AnimatedMeshGradient` states its motion by a `MeshTrack`, whose runs add up: a new target adds the run
-that fades the old one out, and the runs under way go on, so each point keeps its place and speed
+that fades the old one out, beside what is left of the runs under way, so each point keeps its place and
+speed and arrives with the new run
 (`mesh_gradient_box::an_animated_mesh_gradient_states_its_motion_once`). Where the tree has to move the
 mesh, it goes from the mesh shown to the new one, as `AnimatedLerp` does.
 

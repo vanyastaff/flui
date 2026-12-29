@@ -4,16 +4,16 @@ use std::iter::zip;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::{Animation, ConstantAnimation, MotionPolicy};
-use flui_foundation::{CreationSite, Listenable};
+use flui_animation::{Animatable, Animation, ConstantAnimation, MotionPolicy};
+use flui_foundation::CreationSite;
 use flui_layer::{MeshTrack, RepeatTrack, TrackTime};
 use flui_painting::styling::MeshGradient;
 use flui_view::environment::MediaQuery;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
-use flui_view::{Child, IntoView, RebuildHandle, ViewExt, ViewState};
+use flui_view::{Child, IntoView, RebuildHandle, ViewState};
 
 use crate::animated::animated_mesh_gradient::MovingMeshView;
-use crate::{AnimatedBuilder, MotionScope, RepeatingMotion, TickerMode};
+use crate::{MotionScope, RepeatingMotion, TickerMode};
 
 /// Fills its bounds with a [`MeshGradient`] that sways between its resting place and others without
 /// end, behind its child: a quiet, living background.
@@ -70,7 +70,8 @@ impl DriftingMeshGradient {
     ///
     /// # Panics
     ///
-    /// Where `mesh` has another number of columns or rows than the resting one, and for no period.
+    /// Where `mesh` has another number of columns or rows than the resting one, and for a period of nothing
+    /// or of more than the 584 years a clock counts.
     #[must_use]
     pub fn sway(mut self, mesh: MeshGradient, period: Duration) -> Self {
         assert_eq!(
@@ -78,7 +79,10 @@ impl DriftingMeshGradient {
             (self.mesh.columns(), self.mesh.rows()),
             "a mesh sways towards one of its own columns and rows",
         );
-        assert!(!period.is_zero(), "a sway takes time");
+        assert!(
+            !period.is_zero() && u64::try_from(period.as_nanos()).is_ok(),
+            "a sway takes a time that a clock counts: {period:?}",
+        );
         self.sways.push((mesh, period));
         self
     }
@@ -172,29 +176,25 @@ impl ViewState<DriftingMeshGradient> for DriftingMeshGradientState {
             && !self.rounds.is_empty()
             && TickerMode::is_enabled(ctx)
             && MediaQuery::motion_of(ctx) != Some(MotionPolicy::Reduce);
-        let resting = Rc::new(ConstantAnimation::new(view.mesh.clone()));
-        let still = MovingMeshView::new(resting, view.mesh.clone(), view.child.clone());
+        // One view whatever moves it, so the child keeps its state as the clock changes pace.
+        let shown = |source: Rc<dyn Animation<MeshGradient>>| {
+            MovingMeshView::new(source, view.mesh.clone(), view.child.clone())
+        };
+        let resting = || shown(Rc::new(ConstantAnimation::new(view.mesh.clone())));
         if !moves {
-            return still.boxed();
+            return resting();
         }
         let tracks: Option<Vec<_>> = self.rounds.iter().map(RepeatingMotion::track).collect();
         if let Some(rounds) = tracks {
-            return still.with_track(Some(view.track(rounds))).boxed();
+            return resting().with_track(Some(view.track(rounds)));
         }
-        // The rounds tick together, each frame, and each is read as the frame builds.
         let phases: Vec<_> = (self.rounds.iter())
             .map(|rounds| Rc::clone(rounds.phase()))
             .collect();
+        // The rounds tick together, each frame, so one of them tells of all.
+        let tick: Rc<dyn Animation<f64>> = Rc::clone(&phases[0]);
         let view = view.clone();
-        let tick: Rc<dyn Listenable> = Rc::<dyn Animation<f64>>::clone(&phases[0]);
-        AnimatedBuilder::new(tick, move || {
-            let mesh = view
-                .track(phases.iter().map(|phase| held(phase.value())))
-                .mesh_at(TrackTime::ZERO);
-            let shown = Rc::new(ConstantAnimation::new(mesh.clone()));
-            MovingMeshView::new(shown, mesh, view.child.clone())
-        })
-        .boxed()
+        shown(Rc::new(Drift { view, phases }.animate(tick)))
     }
 
     fn did_update_view(&mut self, _old: &DriftingMeshGradient, new: &DriftingMeshGradient) {
@@ -205,6 +205,21 @@ impl ViewState<DriftingMeshGradient> for DriftingMeshGradientState {
         for rounds in &mut self.rounds {
             rounds.dispose();
         }
+    }
+}
+
+/// The mesh of `view` with its sways where `phases` stand.
+struct Drift {
+    view: DriftingMeshGradient,
+    phases: Vec<Rc<dyn Animation<f64>>>,
+}
+
+impl Animatable for Drift {
+    type Value = MeshGradient;
+
+    fn transform(&self, _first: f64) -> MeshGradient {
+        let rounds = self.phases.iter().map(|phase| held(phase.value()));
+        self.view.track(rounds).mesh_at(TrackTime::ZERO)
     }
 }
 

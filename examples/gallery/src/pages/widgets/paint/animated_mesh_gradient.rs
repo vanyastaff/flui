@@ -47,7 +47,7 @@ impl ViewState<Sky> for Evening {
         let sky = AnimatedMeshGradient::new(sky(evening.get(ctx)))
             .duration(Duration::from_millis(900))
             .child(SizedBox::new(264.0, 176.0));
-        RawButton::new(sky)
+        RawButton::new(Semantics::new().label("Turn the sky").child(sky))
             .on_pressed(move |ctx| evening.update(ctx, |evening| *evening = !*evening))
     }
 }

@@ -124,9 +124,12 @@ pub(super) fn harness_animated_mesh_gradient_states_its_mesh_and_its_track() {
     assert!(!run.hit(41.0, 15.0).contains(&mesh));
     assert_eq!(layers(&run), [track.clone()]);
     // Cut at the box, which bounds what any mesh of the track shows.
-    let mut kinds = drawn(&run).0;
-    kinds.retain(|kind| *kind != "other");
-    assert_eq!(kinds, ["clip", "mesh", "rect"]);
+    let cut = |run: &FrameRun| {
+        let mut kinds = drawn(run).0;
+        kinds.retain(|kind| *kind != "other");
+        kinds
+    };
+    assert_eq!(cut(&run), ["clip", "mesh", "rect"]);
 
     let mut change =
         |of: &dyn Fn(&mut Mounted<RenderAnimatedMeshGradient>) -> RenderUpdateImpact| {
@@ -140,7 +143,7 @@ pub(super) fn harness_animated_mesh_gradient_states_its_mesh_and_its_track() {
                 },
             );
             run.pump();
-            (asked, layers(&run), drawn(&run).0)
+            (asked, layers(&run), cut(&run))
         };
     let (asked, layers, _) = change(&|node| super::settled_at(node, start));
     assert_eq!(
@@ -150,7 +153,7 @@ pub(super) fn harness_animated_mesh_gradient_states_its_mesh_and_its_track() {
     );
     let (asked, layers, kinds) = change(&|node| super::settled_at(node, TrackTime::REST));
     assert_eq!((asked, layers.len()), (RenderUpdateImpact::PAINT, 0));
-    assert_eq!(kinds, ["mesh", "rect"], "the mesh alone");
+    assert_eq!(kinds, ["clip", "mesh", "rect"], "cut as before");
     let again = change(&|node| node.update(&mut stated(Some(track.clone()))));
     assert_eq!(again.0, RenderUpdateImpact::NONE, "drawn to its end once");
 }

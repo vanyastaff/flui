@@ -5,7 +5,7 @@ use flui::painting::styling::MeshGradient;
 use flui::prelude::*;
 
 use crate::page::{Page, Story};
-use crate::pages::stage;
+use crate::pages::{motion, stage};
 
 shows!(DriftingMeshGradient);
 
@@ -31,15 +31,20 @@ pub(super) const PAGE: Page = Page {
     stories: &[Story {
         name: "Three sways of 7, 11 and 13 seconds: two of the middle point and one of the colors",
         build: || {
-            let colors = [NIGHT, VIOLET, ROSE];
-            let middle = Point::new(0.5, 0.5);
-            stage::left(
-                DriftingMeshGradient::new(mesh(colors, middle))
-                    .sway(mesh(colors, Point::new(0.2, 0.55)), Duration::from_secs(7))
-                    .sway(mesh(colors, Point::new(0.6, 0.15)), Duration::from_secs(11))
-                    .sway(mesh([NIGHT, TEAL, VIOLET], middle), Duration::from_secs(13))
-                    .child(SizedBox::new(264.0, 176.0)),
-            )
+            motion::on_demand(|animating| {
+                let colors = [NIGHT, VIOLET, ROSE];
+                let middle = Point::new(0.5, 0.5);
+                let still = DriftingMeshGradient::new(mesh(colors, middle))
+                    .child(SizedBox::new(264.0, 176.0));
+                stage::left(if animating {
+                    still
+                        .sway(mesh(colors, Point::new(0.2, 0.55)), Duration::from_secs(7))
+                        .sway(mesh(colors, Point::new(0.6, 0.15)), Duration::from_secs(11))
+                        .sway(mesh([NIGHT, TEAL, VIOLET], middle), Duration::from_secs(13))
+                } else {
+                    still
+                })
+            })
         },
     }],
 };

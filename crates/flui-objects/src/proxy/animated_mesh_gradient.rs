@@ -77,7 +77,9 @@ impl Render for RenderAnimatedMeshGradient {
             if let Some(track) = shown.node.drawn_track() {
                 ctx.draw_moving_mesh(track.clone(), rect);
             } else {
-                paint_mesh(ctx, shown.node.mesh(), rect);
+                // Cut as the moving one is, whose mesh may go past: the edge of a turned box looks
+                // the same as the motion begins and ends.
+                paint_mesh(ctx, shown.node.mesh(), rect, true);
             }
             ctx.paint_child();
         })
