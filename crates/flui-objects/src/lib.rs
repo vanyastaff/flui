@@ -41,6 +41,7 @@
 //! [`RenderSliver`]: flui_rendering::traits::RenderSliver
 
 // Every public item is documented; keep it that way.
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 mod animation_sample;

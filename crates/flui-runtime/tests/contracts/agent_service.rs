@@ -32,9 +32,11 @@ use flui_view::CloseReason;
 use serde_json::{Value, json};
 use web_time::Instant;
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::agent_wire::naming;
 use crate::agent_wire::{
     Counter, Served, TOKEN, client_bytes_are_answered_or_refused_in_whole_lines, greeted,
-    greeted_as, hello_as, leased, line, listed_window, naming, service, shown, transmitted,
+    greeted_as, hello_as, leased, line, listed_window, service, shown, transmitted,
 };
 
 fn hello(token: &str) -> Vec<u8> {
@@ -1697,7 +1699,6 @@ fn client_chunk() -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
     ]
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 /// Whatever a client writes, before its hello or after it, the session never
 /// panics, writes only whole JSON lines, answers each line at most once, and
 /// holds a bounded queue: bytes before a valid hello close it with nothing

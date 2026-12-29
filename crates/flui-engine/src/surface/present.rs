@@ -380,14 +380,14 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         overlays: flui_foundation::DebugOverlays,
         recorded_tint_phase: u8,
         damage: crate::blit::overlay::OverlayDamage<'_>,
-        target: crate::frame::protocol::FrameTarget<'_>,
+        (output, size): (crate::frame::protocol::FrameOutput<'_>, (u32, u32)),
         encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> crate::blit::overlay::OverlayEncoded {
         crate::blit::overlay::encode_frame_overlays(
             (self.painter, self.offscreen, self.output),
             (overlays, recorded_tint_phase),
             damage,
-            (target.view, target.texture.format(), target.size),
+            (output.view, output.texture.format(), size),
             encoder,
         )
     }

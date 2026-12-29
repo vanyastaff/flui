@@ -17,6 +17,7 @@ use std::rc::Rc;
 use flui_foundation::Single;
 use flui_foundation::geometry::{Offset, Size};
 use flui_foundation::panic::FirstPanic;
+use flui_layer::TrackTime;
 
 use flui_rendering::{
     constraints::BoxConstraints,
@@ -61,6 +62,9 @@ pub struct RenderCustomPaint {
     painter_listener: Option<RenderSubscription>,
     /// Active `add_listener` id on `foreground_painter`'s repaint listenable.
     foreground_listener: Option<RenderSubscription>,
+    /// The latest report that the painters' motion tracks rest: one that rests by then is not
+    /// stated again.
+    settled: Option<TrackTime>,
 }
 
 impl RenderCustomPaint {
@@ -80,6 +84,7 @@ impl RenderCustomPaint {
             render_invalidation_handle: None,
             painter_listener: None,
             foreground_listener: None,
+            settled: None,
         }
     }
 
@@ -382,13 +387,35 @@ impl RenderBox for RenderCustomPaint {
         }
     }
 
+    /// Tells both painters, then paints what they drew by a track as it rests.
+    fn track_settled(&mut self, at: TrackTime) -> flui_rendering::RenderUpdateImpact {
+        self.settled = self.settled.max(Some(at));
+        let impact = flui_rendering::RenderUpdateImpact::PAINT;
+        let mut failure = FirstPanic::new();
+        for painter in [&self.painter, &self.foreground_painter]
+            .into_iter()
+            .flatten()
+        {
+            failure.contain(|| painter.motion_settled(at));
+        }
+        if failure.is_held()
+            && let Some(handle) = &self.render_invalidation_handle
+        {
+            failure.contain(|| {
+                let _ = handle.request_update(impact);
+            });
+        }
+        failure.resume();
+        impact
+    }
+
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
         if let Some(background) = &self.painter {
-            CustomPaintContext::paint_with(ctx, background.as_ref());
+            CustomPaintContext::paint_with(ctx, background.as_ref(), self.settled);
         }
         ctx.paint_child();
         if let Some(foreground) = &self.foreground_painter {
-            CustomPaintContext::paint_with(ctx, foreground.as_ref());
+            CustomPaintContext::paint_with(ctx, foreground.as_ref(), self.settled);
         }
     }
 

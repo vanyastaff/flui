@@ -652,6 +652,7 @@ unexpected_cfgs = { level = "deny", check-cfg = [
     'cfg(fuzzing)',
     'cfg(flui_dev_reload)',
     'cfg(flui_dev_image)',
+    'cfg(kani)',
 ] }
 # unsafe_op_in_unsafe_fn: edition 2024 already warns; denying states that an
 # `unsafe fn` body is not itself an unsafe block, so each operation inside it
@@ -877,6 +878,7 @@ flui-animation = { workspace = true }
 flui-app = { workspace = true }
 flui-devtools = { workspace = true, optional = true }
 flui-assets = { workspace = true, optional = true }
+flui-layer = { workspace = true }
 flui-painting = { workspace = true }
 flui-rendering = { workspace = true }
 flui-semantics = { workspace = true }
@@ -906,8 +908,6 @@ cargo_metadata.workspace = true
 # `tests/perf.rs` aims its gestures at points of the agent protocol's geometry,
 # which `flui_testing::scenario::gesture::Pointer` takes.
 flui-protocol = { workspace = true }
-# === Core ===
-flui-layer = { workspace = true }
 # === Rendering ("testing" for the readback test's render-tree inspection) ===
 flui-rendering = { workspace = true, features = ["testing"] }
 flui-interaction = { workspace = true }
