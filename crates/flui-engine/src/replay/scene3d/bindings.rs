@@ -28,6 +28,8 @@ pub(super) struct MaterialBinding {
     pub(super) range: crate::resources::image_range::ImageRangeBinding,
     pub(super) metallic_roughness: wgpu::TextureView,
     pub(super) normal: wgpu::TextureView,
+    pub(super) emissive: wgpu::TextureView,
+    pub(super) occlusion: wgpu::TextureView,
 }
 
 /// What the scene group names that may change between scenes and frames.
@@ -234,7 +236,7 @@ impl BindGroupCache {
         group
     }
 
-    /// The group of `material`'s three views and the material sampler,
+    /// The group of what `material` binds and the material sampler,
     /// marked used in `frame`.
     pub(super) fn material(
         &mut self,
@@ -271,6 +273,14 @@ impl BindGroupCache {
                     wgpu::BindGroupEntry {
                         binding: 5,
                         resource: wgpu::BindingResource::TextureView(&material.normal),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(&material.emissive),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: wgpu::BindingResource::TextureView(&material.occlusion),
                     },
                 ],
             },

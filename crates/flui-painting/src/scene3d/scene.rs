@@ -157,7 +157,7 @@ pub struct PbrMaterial {
     pub metallic: f32,
     /// Perceptual roughness (`0.04..=1.0`).
     pub roughness: f32,
-    /// Linear emissive radiance `[r, g, b]`.
+    /// Linear emissive radiance `[r, g, b]`, which [`Self::emissive_texture`] multiplies.
     pub emissive: [f32; 3],
     /// Optional albedo / live 2D UI surface multiplied by `base_color`.
     pub base_color_texture: Option<SurfaceContent>,
@@ -168,6 +168,16 @@ pub struct PbrMaterial {
     pub metallic_roughness_texture: Option<Image>,
     /// Optional tangent-space normal map (`RGB`).
     pub normal_texture: Option<Image>,
+    /// How far the normal map tilts a normal: a factor of its `x` and `y` (`1.0` by default).
+    pub normal_scale: f32,
+    /// Optional sRGB map (`RGB`) of the light the surface gives off, a factor of `emissive`.
+    pub emissive_texture: Option<Image>,
+    /// Optional map (`R`) of how much of its surroundings each point of the surface sees: `0` for
+    /// the bottom of a crease, `1` for the open. It darkens the light of the environment alone,
+    /// not that of a lamp.
+    pub occlusion_texture: Option<Image>,
+    /// How much of `occlusion_texture` is applied (`0.0..=1.0`, `1.0` by default).
+    pub occlusion_strength: f32,
     /// Whether this material is translucent: its instances composite over the
     /// opaque geometry through weighted blended order-independent
     /// transparency, so their order in the scene does not change the frame.
@@ -188,6 +198,10 @@ impl Default for PbrMaterial {
             surface_size: (256, 256),
             metallic_roughness_texture: None,
             normal_texture: None,
+            normal_scale: 1.0,
+            emissive_texture: None,
+            occlusion_texture: None,
+            occlusion_strength: 1.0,
             alpha_blend: false,
             double_sided: false,
         }
@@ -256,6 +270,35 @@ impl PbrMaterial {
         self
     }
 
+    /// Sets how far the normal map tilts a normal: `0.0` for not at all, `1.0` for as it is.
+    #[must_use]
+    pub const fn normal_scale(mut self, scale: f32) -> Self {
+        self.normal_scale = scale;
+        self
+    }
+
+    /// Attaches an sRGB map of the light the surface gives off. It multiplies
+    /// [`emissive`](Self::emissive), which is black until it is set.
+    #[must_use]
+    pub fn emissive_map(mut self, image: Image) -> Self {
+        self.emissive_texture = Some(image);
+        self
+    }
+
+    /// Attaches a map, in its red channel, of how much of its surroundings each point sees.
+    #[must_use]
+    pub fn occlusion_map(mut self, image: Image) -> Self {
+        self.occlusion_texture = Some(image);
+        self
+    }
+
+    /// Sets how much of the occlusion map is applied (`0.0..=1.0`).
+    #[must_use]
+    pub const fn occlusion_strength(mut self, strength: f32) -> Self {
+        self.occlusion_strength = strength.clamp(0.0, 1.0);
+        self
+    }
+
     /// Attaches a glTF metallic-roughness [`Image`].
     #[must_use]
     pub fn metallic_roughness_map(mut self, image: Image) -> Self {
@@ -307,6 +350,8 @@ impl PbrMaterial {
             && self.metallic.is_finite()
             && self.roughness.is_finite()
             && self.emissive.iter().all(|v| v.is_finite())
+            && self.normal_scale.is_finite()
+            && self.occlusion_strength.is_finite()
     }
 }
 
@@ -902,25 +947,45 @@ impl ContentHasher {
         for &value in &instance.transform.m {
             self.f64(value);
         }
-        let material = &instance.material;
-        self.f32s(&material.base_color);
-        self.f32(material.metallic);
-        self.f32(material.roughness);
-        self.f32s(&material.emissive);
-        self.surface(material.base_color_texture.as_ref());
-        self.0.write_u32(material.surface_size.0);
-        self.0.write_u32(material.surface_size.1);
+        // Every field by name, so that a new one does not compile until it is hashed.
+        let PbrMaterial {
+            base_color,
+            metallic,
+            roughness,
+            emissive,
+            base_color_texture,
+            surface_size,
+            metallic_roughness_texture,
+            normal_texture,
+            normal_scale,
+            emissive_texture,
+            occlusion_texture,
+            occlusion_strength,
+            alpha_blend,
+            double_sided,
+        } = &instance.material;
+        self.f32s(base_color);
+        self.f32(*metallic);
+        self.f32(*roughness);
+        self.f32s(emissive);
+        self.surface(base_color_texture.as_ref());
+        self.0.write_u32(surface_size.0);
+        self.0.write_u32(surface_size.1);
         for image in [
-            &material.metallic_roughness_texture,
-            &material.normal_texture,
+            metallic_roughness_texture,
+            normal_texture,
+            emissive_texture,
+            occlusion_texture,
         ] {
             self.0.write_u8(u8::from(image.is_some()));
             if let Some(image) = image {
                 self.image(image);
             }
         }
-        self.0.write_u8(u8::from(material.alpha_blend));
-        self.0.write_u8(u8::from(material.double_sided));
+        self.f32(*normal_scale);
+        self.f32(*occlusion_strength);
+        self.0.write_u8(u8::from(*alpha_blend));
+        self.0.write_u8(u8::from(*double_sided));
     }
 
     fn scene(&mut self, scene: &Scene3d) {

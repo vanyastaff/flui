@@ -898,6 +898,16 @@ impl<S: Sink> Fingerprint<S> {
             if let Some(img) = &mat.normal_texture {
                 self.image(img);
             }
+            self.f32(mat.normal_scale);
+            self.tag(&mat.emissive_texture);
+            if let Some(img) = &mat.emissive_texture {
+                self.image(img);
+            }
+            self.tag(&mat.occlusion_texture);
+            if let Some(img) = &mat.occlusion_texture {
+                self.image(img);
+            }
+            self.f32(mat.occlusion_strength);
         }
     }
 

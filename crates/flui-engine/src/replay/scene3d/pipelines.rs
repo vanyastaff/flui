@@ -172,6 +172,8 @@ impl MeshPipelines {
                 range_map,
                 range_params,
                 texture(5, FILTERABLE),
+                texture(6, FILTERABLE),
+                texture(7, FILTERABLE),
             ],
         );
         let layout = gpu.pipeline_layout(

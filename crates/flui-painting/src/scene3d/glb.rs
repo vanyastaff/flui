@@ -492,6 +492,19 @@ fn resolve_tex_image(
     images.get(img_idx)?.clone()
 }
 
+/// The factor `name` beside the texture of `info`, `1` where it states none.
+fn tex_factor(info: Option<&JsonValue>, name: &str) -> f32 {
+    info.and_then(JsonValue::as_obj)
+        .and_then(|info| info.get(name))
+        .and_then(JsonValue::as_f32)
+        .unwrap_or(1.0)
+}
+
+/// The extension `name` of `of`.
+fn extension<'a>(of: &'a JsonObject, name: &str) -> Option<&'a JsonObject> {
+    of.get("extensions")?.as_obj()?.get(name)?.as_obj()
+}
+
 /// What glTF 2.0 gives a material that states nothing, and a primitive without a material: both
 /// factors 1, where [`PbrMaterial`]'s own default is a half-glossy dielectric. An exporter leaves
 /// out a factor that equals this default.
@@ -538,8 +551,22 @@ fn parse_materials(
             if let Some(em) = obj.get("emissiveFactor").and_then(JsonValue::as_f32_n::<3>) {
                 mat.emissive = em;
             }
+            if let Some(strength) = extension(obj, "KHR_materials_emissive_strength")
+                .and_then(|glow| glow.get("emissiveStrength"))
+                .and_then(JsonValue::as_f32)
+            {
+                mat.emissive = mat.emissive.map(|v| v * strength);
+            }
+            if let Some(glow) = resolve_tex_image(obj.get("emissiveTexture"), textures, images) {
+                mat = mat.emissive_map(glow);
+            }
             if let Some(nrm) = resolve_tex_image(obj.get("normalTexture"), textures, images) {
-                mat = mat.normal_map(nrm);
+                let scale = tex_factor(obj.get("normalTexture"), "scale");
+                mat = mat.normal_map(nrm).normal_scale(scale);
+            }
+            if let Some(open) = resolve_tex_image(obj.get("occlusionTexture"), textures, images) {
+                let strength = tex_factor(obj.get("occlusionTexture"), "strength");
+                mat = mat.occlusion_map(open).occlusion_strength(strength);
             }
             if obj.get("alphaMode").and_then(JsonValue::as_str) == Some("BLEND") {
                 mat.alpha_blend = true;
