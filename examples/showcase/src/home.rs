@@ -100,6 +100,9 @@ impl ViewState<Home> for HomeState {
                                 Color::WHITE,
                                 FontWeight::W600,
                             ))
+                            // The padding of a large button leaves 18 px of these 50, less than the line
+                            // of the label.
+                            .padding(EdgeInsets::symmetric(14.0, 20.0))
                             .on_pressed({
                                 let speaker = self.speaker;
                                 move |ctx| speaker.set(ctx, true)
