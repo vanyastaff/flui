@@ -231,6 +231,7 @@ impl PipelineOwner {
         controls: impl IntoIterator<Item = RenderId>,
     ) -> Option<Vec<(RenderId, Placed)>> {
         let frame = self.scene_frame_node()?;
+        version.node(frame)?;
         let mut controls = controls.into_iter().peekable();
         if controls.peek().is_none() {
             return Some(Vec::new());
@@ -238,10 +239,10 @@ impl PipelineOwner {
         let drawn = drawn_by_each(version, frame)?;
         let shown = Shown::read(self, &drawn);
         let is_off = |placed: &Placed| {
-            let (Some(letters_below), Some(scale)) = (
-                placed.letters_below,
-                self.upright_scale(shown.node(placed.content).rect, placed.content),
-            ) else {
+            let text = drawn.get(&placed.content);
+            let (Some(letters_below), Some(scale)) =
+                (placed.letters_below, text.and_then(|text| text.upright))
+            else {
                 return false;
             };
             let lines = placed.off_centre.dy / scale;
@@ -257,15 +258,6 @@ impl PipelineOwner {
                 .filter(|(_, placed)| is_off(placed))
                 .collect(),
         )
-    }
-
-    /// How many window pixels one of the pixels `id` is laid out in takes, `rect` its box in the window; `None`
-    /// where it is shown turned, or stretched one way.
-    fn upright_scale(&self, rect: Rect, id: RenderId) -> Option<f64> {
-        let laid_out = self.render_tree().get(id)?.laid_out_size()?;
-        let scale = rect.height() / laid_out.height;
-        let is_upright = (rect.width() - laid_out.width * scale).abs() <= TO_THE_EYE;
-        (scale > 0.0 && is_upright).then_some(scale)
     }
 }
 

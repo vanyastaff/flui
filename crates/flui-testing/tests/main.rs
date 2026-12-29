@@ -411,6 +411,8 @@ mod scenario_frame;
 mod scenario_inspect;
 #[path = "scenario_layout.rs"]
 mod scenario_layout;
+#[path = "scenario_layout_pin.rs"]
+mod scenario_layout_pin;
 #[path = "scenario_macro.rs"]
 mod scenario_macro;
 #[path = "scenario_tree.rs"]

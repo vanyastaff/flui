@@ -214,16 +214,19 @@ unsafe extern "C-unwind" fn stands_under(
     b: NonNull<NSView>,
     _: *mut c_void,
 ) -> NSComparisonResult {
-    let over = |view: NonNull<NSView>| {
-        // SAFETY: AppKit lends the function two live views.
-        let view = unsafe { view.as_ref() };
-        (view.downcast_ref::<FluiNativeViews>()).map_or(0, |cut| cut.ivars().over.get())
-    };
-    match over(a).cmp(&over(b)) {
-        Ordering::Less => NSComparisonResult::Ascending,
-        Ordering::Equal => NSComparisonResult::Same,
-        Ordering::Greater => NSComparisonResult::Descending,
-    }
+    let same = AfterPanic::Answer(|()| NSComparisonResult::Same);
+    os_entry("sortSubviewsUsingFunction: stands_under", (), same, || {
+        let over = |view: NonNull<NSView>| {
+            // SAFETY: AppKit lends the function two live views.
+            let view = unsafe { view.as_ref() };
+            (view.downcast_ref::<FluiNativeViews>()).map_or(0, |cut| cut.ivars().over.get())
+        };
+        match over(a).cmp(&over(b)) {
+            Ordering::Less => NSComparisonResult::Ascending,
+            Ordering::Equal => NSComparisonResult::Same,
+            Ordering::Greater => NSComparisonResult::Descending,
+        }
+    })
 }
 
 /// What a window holds of one native view. Public where it is defined, as the window names it as its

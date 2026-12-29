@@ -69,6 +69,9 @@ pub(in crate::input::windows) struct PointerWindow<'a> {
     pub(in crate::input::windows) scale: DevicePixelRatio,
     pub(in crate::input::windows) clock: &'a MessageClock,
     pub(in crate::input::windows) registry: &'a RefCell<ContactRegistry>,
+    /// Every contact on the window is the page's. Otherwise each is read by its own message, which
+    /// alone tells whose it is.
+    pub(in crate::input::windows) takes_whole_frames: bool,
 }
 
 impl PointerReads {
@@ -100,7 +103,7 @@ impl PointerReads {
             if self.delivered_frame == Some((window.origin.surface, info.frameId)) {
                 return Assembled::new();
             }
-            if self.packets.read_frame(raw, &info) {
+            if window.takes_whole_frames && self.packets.read_frame(raw, &info) {
                 self.delivered_frame = Some((window.origin.surface, info.frameId));
                 return self.frame_input(window);
             }

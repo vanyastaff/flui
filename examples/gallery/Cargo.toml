@@ -36,7 +36,18 @@ web-sys = { version = "0.3", features = [
     "Node",
 ] }
 
-# The same page in `WebKit`'s view.
+# The same page in Edge's web view.
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39.1"
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_DirectComposition",
+    "Win32_UI_Controls",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-numerics = { workspace = true }
+
+# And in `WebKit`'s.
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2.workspace = true
 objc2-foundation = { workspace = true, features = ["std", "NSObject", "NSString", "NSURL"] }

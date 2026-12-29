@@ -17,6 +17,7 @@
 
 pub mod goals;
 pub mod heap;
+pub mod references;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod schedules;
 pub mod seam;

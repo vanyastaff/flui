@@ -107,7 +107,7 @@ impl AdvancedBlendPipeline {
                 bind_group_layouts: &[Some(&bind_group_layout), Some(mask_layout)],
                 shader: crate::shaders::ADVANCED_BLEND,
                 surface_format,
-                constants: &clamp_plus,
+                constants: clamp_plus,
             },
         );
 

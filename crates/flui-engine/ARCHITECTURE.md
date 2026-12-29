@@ -589,7 +589,7 @@ what is still held stays counted.
 | `testing::WindowRenderer`, on a standing slot | the image a window keeps, against the same scene drawn by a renderer that kept nothing |
 | The `golden` target | a frame of each render domain, on the one adapter `goldens.toml` names |
 | `painter_warm_path_allocation`, `warm_frame_allocations` | that recording, graph and tick of a warm frame allocate nothing outside wgpu |
-| `perf` | the GPU work of a warm frame against its baseline |
+| `perf` | the GPU work of a warm frame, and what a window's renderer walks, records, replays and draws for a scene of 1 000 chunks, against their baselines |
 | `benches/` | where the thresholds of `region_cost` and `edge_rects` stand, and the time of a first frame |
 
 - `FLUI_REQUIRE_GPU=1` makes a missing adapter a failure instead of a skip; `WGPU_BACKEND` names the backend.

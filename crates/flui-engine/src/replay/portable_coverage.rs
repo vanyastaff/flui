@@ -67,7 +67,7 @@ impl PortableCoveragePipeline {
                 buffers: &[],
                 fragment: Some((
                     Stage::new(&shader, "fs_main")
-                        .with_constants(&crate::shaders::clamp_plus_constant(format)),
+                        .with_constants(crate::shaders::clamp_plus_constant(format)),
                     &[Some(wgpu::ColorTargetState {
                         format,
                         blend: None,

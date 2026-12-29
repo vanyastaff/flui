@@ -31,7 +31,8 @@ alignment and baselines for a person to look at
 
 Scope: one read of the protocol, what it measures and what it answers. The rule and the expectations
 over the same facts (`off_centre` of ADR-0238 §10, `Tester::expect_centred`, `Tester::expect_even_gaps`),
-the reason for a size, and snapshots of a layout are not decided here.
+and the reason for a size, are not decided here. A whole layout kept and compared is
+[ADR-0589](ADR-0589-a-layout-is-kept-as-the-boxes-of-its-elements-and-what-moved-is-said-in-changes-that-are-alike.md).
 
 What does a reader ask of a frame's layout, and what does it get?
 

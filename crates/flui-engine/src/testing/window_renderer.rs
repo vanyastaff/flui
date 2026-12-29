@@ -177,9 +177,7 @@ impl WindowRenderer {
             SurfaceGeneration::ZERO,
         );
         self.epoch = self.epoch.next();
-        if prints {
-            self.context.print_next_draw();
-        }
+        self.context.print_next_draw(prints);
         let drawn = self
             .context
             .render(self.slot, stamp, scene, damage, TrackTime::REST);
