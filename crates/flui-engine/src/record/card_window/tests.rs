@@ -3,7 +3,6 @@
 
 use flui_foundation::geometry::Matrix4;
 use flui_foundation::testing::goals::Goals;
-use flui_layer::Motion;
 use flui_painting::scene3d::CardScene3d;
 use glam::DVec2;
 
@@ -66,7 +65,7 @@ fn a_card_that_faces_the_view_has_the_scenes_own_scale() {
         let window = window((200.0, 100.0), &Matrix4::IDENTITY, &view).expect("shown");
         assert_eq!(window.texels(), (200 * scale, 100 * scale));
         assert_eq!(window.uv(), [1.0, 1.0, 0.0, 0.0]);
-        assert_eq!(window.motion(), Motion::AtRest);
+        assert!(!window.is_resampled());
         assert!(!window.clamped);
     }
 }
@@ -93,7 +92,7 @@ fn a_card_has_a_texel_for_every_pixel_and_few_more() {
         assert!(over.min_element() > 0.985, "{name}: {over}");
         assert!(over.max_element() < 1.21, "{name}: {over}");
         assert!(!window.clamped, "{name}");
-        assert_eq!(window.motion(), Motion::Moving, "{name}");
+        assert!(window.is_resampled(), "{name}");
     }
 }
 
@@ -378,15 +377,12 @@ fn parts_far_apart_or_past_the_bound_have_windows_of_their_own() {
 #[test]
 fn a_card_rolled_in_its_plane_does_not_rest() {
     let view = view(400, 300, 1);
-    let motion = |transform: Matrix4| {
+    let is_resampled = |transform: Matrix4| {
         let window = window((200.0, 100.0), &transform, &view).expect("shown");
         assert_eq!(density(&window, (200.0, 100.0)), DVec2::ONE);
-        window.motion()
+        window.is_resampled()
     };
-    assert_eq!(
-        motion(Matrix4::translation(30.0, -20.0, 0.0)),
-        Motion::AtRest
-    );
+    assert!(!is_resampled(Matrix4::translation(30.0, -20.0, 0.0)));
     for (name, transform) in [
         ("rolled", Matrix4::rotation_z(0.3)),
         ("a quarter", Matrix4::rotation_z(90.0_f64.to_radians())),
@@ -395,7 +391,7 @@ fn a_card_rolled_in_its_plane_does_not_rest() {
         // Shown at 0.95, whose step is the scale itself.
         ("a little far", Matrix4::translation(0.0, 0.0, -30.0)),
     ] {
-        assert_eq!(motion(transform), Motion::Moving, "{name}");
+        assert!(is_resampled(transform), "{name}");
     }
 }
 

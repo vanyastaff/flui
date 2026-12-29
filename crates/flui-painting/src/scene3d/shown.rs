@@ -38,6 +38,9 @@ impl ShownPart {
     #[must_use]
     pub fn of(surface: Rect<f64>, to_clip: &Matrix4, view: Size) -> Option<Self> {
         let half_view = DVec2::new(view.width, view.height) / 2.0;
+        if !half_view.is_finite() || half_view.min_element() <= 0.0 {
+            return None;
+        }
         // A clip coordinate of the surface's point `(u, v, 1)`.
         let row = |row: usize| DVec3::new(to_clip.m[row], to_clip.m[4 + row], to_clip.m[12 + row]);
         let [x, y, z, w] = [0, 1, 2, 3].map(row);
@@ -53,6 +56,10 @@ impl ShownPart {
             min = min.min(corner.truncate());
             max = max.max(corner.truncate());
             let depth = [w.dot(corner), w.dot(next)];
+            // A point at the camera itself, or a matrix that takes the surface to none, has no density.
+            if depth[0] <= 0.0 {
+                return None;
+            }
             for axis in 0..2 {
                 let (along_x, along_y) = (along(x, w, axis), along(y, w, axis));
                 let at = |point: DVec3| DVec2::new(along_x.dot(point), along_y.dot(point));
@@ -177,6 +184,25 @@ fn longest(unit: [DVec2; 2], depth: [f64; 2]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A view without a pixel and a matrix that keeps nothing of the surface show no part of it, and
+    /// not one of density zero.
+    ///
+    /// Red-check: drop the check of the view, or of the depth, in `ShownPart::of`.
+    #[test]
+    fn nothing_is_shown_by_a_view_without_pixels_or_a_matrix_without_depth() {
+        let surface = Rect::from_ltrb(-0.5, -0.5, 0.5, 0.5);
+        let view = Size::new(100.0, 100.0);
+        assert!(ShownPart::of(surface, &Matrix4::IDENTITY, view).is_some());
+        for side in [0.0, -100.0, f64::NAN, f64::INFINITY] {
+            for view in [Size::new(side, 100.0), Size::new(100.0, side)] {
+                let shown = ShownPart::of(surface, &Matrix4::IDENTITY, view);
+                assert_eq!(shown, None, "{view:?}");
+            }
+        }
+        let no_depth = Matrix4::ZERO;
+        assert_eq!(ShownPart::of(surface, &no_depth, view), None);
+    }
 
     /// The length `|a + b·t| / (c + d·t)²` is the greatest wherever it lies on the
     /// edge: at an end, or between the two at a value read by hand or by steps.

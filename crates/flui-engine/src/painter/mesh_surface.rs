@@ -3,7 +3,7 @@
 //! `Scene3d` of the frame samples (ADR-0438).
 
 use flui_foundation::geometry::Matrix4;
-use flui_layer::{MeshSurfaceLayer, Motion};
+use flui_layer::MeshSurfaceLayer;
 use flui_painting::scene3d::{MAX_SURFACE_DEPTH, MeshSurfaceId};
 use rustc_hash::FxHashMap;
 
@@ -176,12 +176,7 @@ impl FramePainter {
         // So are those of a surface in it, whose scale changes with it.
         let is_zoomed = layer.zoom() != [1.0; 2]
             || (self.mesh_surfaces.open.last()).is_some_and(|around| around.is_zoomed);
-        let motion = if is_zoomed {
-            Motion::Moving
-        } else {
-            Motion::AtRest
-        };
-        self.state.concat(&to_texels, motion);
+        self.state.enter_offscreen(&to_texels, is_zoomed);
         self.mesh_surfaces.open.push(OpenMeshSurface {
             id: layer.id(),
             is_zoomed,

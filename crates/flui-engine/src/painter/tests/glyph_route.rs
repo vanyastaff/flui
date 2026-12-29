@@ -126,7 +126,8 @@ fn each_run_takes_the_route_its_transform_and_size_give_it() {
 /// Text of a mesh's surface is hinted while the surface has its own size, and a distance field where
 /// its size follows the camera (ADR-0568 §3): that of a surface inside a magnified one does as well.
 ///
-/// Red-check: record every surface at rest in `begin_mesh_surface`, or forget the one around it.
+/// Red-check: enter every surface unresampled in `begin_mesh_surface`, forget the one around it, or
+/// have `Ctm::concat_resampled` keep the grid under a pure translation.
 #[test]
 fn text_of_a_magnified_surface_is_a_distance_field() {
     use flui_layer::MeshSurfaceLayer;
@@ -134,14 +135,18 @@ fn text_of_a_magnified_surface_is_a_distance_field() {
 
     let (device, queue) = test_device_and_queue();
     let paragraph = paragraph(16.0);
-    for (zooms, field) in [
-        (&[1.0][..], false),
-        (&[2.0], true),
-        (&[1.0, 1.0], false),
-        (&[2.0, 1.0], true),
+    for (around, zooms, field) in [
+        (1.0, &[1.0][..], false),
+        (1.0, &[2.0], true),
+        (1.0, &[1.0, 1.0], false),
+        (1.0, &[2.0, 1.0], true),
+        // A texel for each unit: the surface is as magnified as at any other size.
+        (0.5, &[2.0], true),
     ] {
         render_to_rgba(&device, &queue, 128, wgpu::Color::WHITE, |painter| {
             let bounds = Rect::from_xywh(0.0, 0.0, 64.0, 64.0);
+            let around_it = Matrix4::scaling(around, around, 1.0);
+            painter.state.concat(&around_it, flui_layer::Motion::AtRest);
             for zoom in zooms {
                 let surface = MeshSurfaceLayer::new(MeshSurfaceId::mint(), bounds, bounds)
                     .with_zoom([*zoom; 2]);
@@ -151,11 +156,11 @@ fn text_of_a_magnified_surface_is_a_distance_field() {
             let glyphs = painter.current_glyphs();
             assert!(
                 !glyphs.is_empty(),
-                "{zooms:?}: the paragraph records glyphs"
+                "{zooms:?} under {around}: the paragraph records glyphs"
             );
             assert!(
                 glyphs.iter().all(|glyph| is_field(glyph) == field),
-                "under {zooms:?} each glyph is a distance field: {field}"
+                "{zooms:?} under {around}: each glyph is a distance field: {field}"
             );
             for _ in zooms {
                 painter.end_mesh_surface();

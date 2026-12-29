@@ -3,7 +3,6 @@
 //! for each device pixel it is shown at.
 
 use flui_foundation::geometry::{Matrix4, Rect, Size};
-use flui_layer::Motion;
 use flui_painting::scene3d::{self, CardScene3d};
 use glam::{DVec2, Vec2Swizzles as _};
 
@@ -202,16 +201,11 @@ impl CardWindow {
             * Matrix4::scaling(scale.x, scale.y, 1.0)
     }
 
-    /// How the picture stands on the device's grid. A card that faces the view
-    /// at the scene's scale draws as flat content does; under any other
-    /// projection no texel is a pixel, and its glyphs are the distance fields
+    /// Whether no texel of the picture is a pixel. A card that faces the view at the scene's scale
+    /// draws as flat content does; under any other projection its glyphs are the distance fields
     /// ADR-0430 §1 gives a projection.
-    pub(crate) fn motion(self) -> Motion {
-        if self.flat {
-            Motion::AtRest
-        } else {
-            Motion::Moving
-        }
+    pub(crate) fn is_resampled(self) -> bool {
+        !self.flat
     }
 
     /// The scale, then the offset, that carry the card's `uv` to the window's.

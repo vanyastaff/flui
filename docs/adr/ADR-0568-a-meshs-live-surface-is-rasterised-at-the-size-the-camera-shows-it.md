@@ -1,6 +1,6 @@
 # ADR-0568: A mesh's live surface is rasterised at the size the camera shows it
 
-- **Status:** Accepted (2026-12-29)
+- **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29
 - **Supersedes:** [ADR-0438](ADR-0438-a-meshs-live-surface-is-a-layer-subtree-recorded-under-its-id-and-entered-by-the-raycasts-uv.md)
   §3 only in the size of a surface's offscreen, which was its bounds at the device scale
@@ -119,7 +119,7 @@ their bound from it.
 - `flui-engine`: `painter::tests::glyph_route::text_of_a_magnified_surface_is_a_distance_field` (§3),
   `tests::mesh_surface_readback::a_magnified_surface_keeps_its_edges` (§1, a readback against
   the same surface at its own size), and the `record::card_window` tests of ADR-0543 over §4.
-- `flui-objects`: the `scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface` row reads the zoom from
+- `flui-objects`: the `harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface` row reads the zoom from
   the painted layer.
 
 ## Pros and cons of the options
