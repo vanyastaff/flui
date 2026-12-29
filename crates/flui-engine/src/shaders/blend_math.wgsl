@@ -153,19 +153,18 @@ fn blend_advanced(mode: u32, s: vec4<f32>, d: vec4<f32>) -> vec4<f32> {
     if mode >= BLEND_HUE {
         blended = blend_non_separable(mode, cb, cs);
     } else {
-        blended = vec3<f32>(
-            blend_separable(mode, cb.r, cs.r),
-            blend_separable(mode, cb.g, cs.g),
-            blend_separable(mode, cb.b, cs.b),
-        );
+        blended = blend_separable(mode, cb, cs);
     }
     let rgb = s.a * (1.0 - d.a) * cs + s.a * d.a * blended + (1.0 - s.a) * d.a * cb;
     return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(s.a + d.a * (1.0 - s.a), 0.0, 1.0));
 }
 
-/// The separable blend function of `BLEND_SCREEN` to `BLEND_MULTIPLY` on one
-/// straight channel; any other number returns the source.
-fn blend_separable(mode: u32, cb: f32, cs: f32) -> f32 {
+/// The separable blend function of `BLEND_SCREEN` to `BLEND_MULTIPLY` on
+/// straight colors; any other number returns the source.
+///
+/// The channels go through one switch together. Direct3D's compiler writes out
+/// every call, so a switch a channel would be three to read.
+fn blend_separable(mode: u32, cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {
     switch mode {
         case BLEND_SCREEN: { return cb + cs - cb * cs; }
         // Overlay is HardLight with its arguments swapped.
@@ -173,27 +172,19 @@ fn blend_separable(mode: u32, cb: f32, cs: f32) -> f32 {
         case BLEND_DARKEN: { return min(cb, cs); }
         case BLEND_LIGHTEN: { return max(cb, cs); }
         case BLEND_COLOR_DODGE: {
-            if cb <= 0.0 { return 0.0; }
-            if cs >= 1.0 { return 1.0; }
-            return min(cb / (1.0 - cs), 1.0);
+            let dodged = min(cb / max(1.0 - cs, SMALLEST_DIVISOR), vec3<f32>(1.0));
+            return select(select(dodged, vec3<f32>(1.0), cs >= vec3<f32>(1.0)), vec3<f32>(0.0), cb <= vec3<f32>(0.0));
         }
         case BLEND_COLOR_BURN: {
-            if cb >= 1.0 { return 1.0; }
-            if cs <= 0.0 { return 0.0; }
-            return 1.0 - min((1.0 - cb) / cs, 1.0);
+            let burned = 1.0 - min((1.0 - cb) / max(cs, SMALLEST_DIVISOR), vec3<f32>(1.0));
+            return select(select(burned, vec3<f32>(0.0), cs <= vec3<f32>(0.0)), vec3<f32>(1.0), cb >= vec3<f32>(1.0));
         }
         case BLEND_HARD_LIGHT: { return hard_light(cb, cs); }
         case BLEND_SOFT_LIGHT: {
-            if cs <= 0.5 {
-                return cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb);
-            }
-            var d: f32;
-            if cb <= 0.25 {
-                d = ((16.0 * cb - 12.0) * cb + 4.0) * cb;
-            } else {
-                d = sqrt(cb);
-            }
-            return cb + (2.0 * cs - 1.0) * (d - cb);
+            let darker = cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb);
+            let curve = select(sqrt(cb), ((16.0 * cb - 12.0) * cb + 4.0) * cb, cb <= vec3<f32>(0.25));
+            let lighter = cb + (2.0 * cs - 1.0) * (curve - cb);
+            return select(lighter, darker, cs <= vec3<f32>(0.5));
         }
         case BLEND_DIFFERENCE: { return abs(cb - cs); }
         case BLEND_EXCLUSION: { return cb + cs - 2.0 * cb * cs; }
@@ -203,29 +194,32 @@ fn blend_separable(mode: u32, cb: f32, cs: f32) -> f32 {
 }
 
 /// The non-separable blend function of `BLEND_HUE` to `BLEND_LUMINOSITY` on
-/// straight colors; any other number returns the source.
+/// straight colors.
+///
+/// | mode | hue | saturation | luminosity |
+/// |---|---|---|---|
+/// | Hue | source | backdrop | backdrop |
+/// | Saturation | backdrop | source | backdrop |
+/// | Color | source | source | backdrop |
+/// | Luminosity | backdrop | backdrop | source |
 fn blend_non_separable(mode: u32, cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {
-    switch mode {
-        // Hue of the source, saturation and luminosity of the backdrop.
-        case BLEND_HUE: { return set_lum(set_sat(cs, sat(cb)), lum(cb)); }
-        // Saturation of the source, hue and luminosity of the backdrop.
-        case BLEND_SATURATION: { return set_lum(set_sat(cb, sat(cs)), lum(cb)); }
-        // Hue and saturation of the source, luminosity of the backdrop.
-        case BLEND_COLOR: { return set_lum(cs, lum(cb)); }
-        // Luminosity of the source, hue and saturation of the backdrop.
-        case BLEND_LUMINOSITY: { return set_lum(cb, lum(cs)); }
-        default: { return cs; }
+    let is_backdrops_hue = mode == BLEND_SATURATION || mode == BLEND_LUMINOSITY;
+    var color = select(cs, cb, is_backdrops_hue);
+    if mode != BLEND_COLOR && mode != BLEND_LUMINOSITY {
+        color = set_sat(color, sat(select(cb, cs, is_backdrops_hue)));
     }
+    return set_lum(color, lum(select(cb, cs, mode == BLEND_LUMINOSITY)));
 }
 
 // ── Leaf helpers (ports of `color.rs`) ───────────────────────────────────────
 
+/// Below every difference of a color channel from 1.0 that is not zero, so a
+/// divisor held to it changes no quotient that is used.
+const SMALLEST_DIVISOR: vec3<f32> = vec3<f32>(1.0e-30);
+
 /// W3C `HardLight(cb, cs)`: multiply for a dark source, screen for a light one.
-fn hard_light(cb: f32, cs: f32) -> f32 {
-    if cs <= 0.5 {
-        return 2.0 * cb * cs;
-    }
-    return 1.0 - 2.0 * (1.0 - cb) * (1.0 - cs);
+fn hard_light(cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {
+    return select(1.0 - 2.0 * (1.0 - cb) * (1.0 - cs), 2.0 * cb * cs, cs <= vec3<f32>(0.5));
 }
 
 /// Luminosity of an RGB triple (W3C `Lum`).
@@ -260,33 +254,13 @@ fn sat(c: vec3<f32>) -> f32 {
     return max(max(c.r, c.g), c.b) - min(min(c.r, c.g), c.b);
 }
 
-/// Rescale an RGB triple to the target saturation (W3C `SetSat`), keeping the
-/// relative channel ordering. A flat triple (max == min) collapses to black.
-///
-/// WGSL has no sort: three swaps order the channel values, and each original
-/// channel is mapped back to its sorted role by value, which is equivalent to
-/// the oracle's index sort.
+/// Rescale an RGB triple to the target saturation (W3C `SetSat`): its least
+/// channel becomes zero, its greatest `target_sat`, and the one between keeps
+/// its place. A flat triple collapses to black.
 fn set_sat(c: vec3<f32>, target_sat: f32) -> vec3<f32> {
-    var ch = array<f32, 3>(c.r, c.g, c.b);
-    var tmp: f32;
-    if ch[0] > ch[1] { tmp = ch[0]; ch[0] = ch[1]; ch[1] = tmp; }
-    if ch[1] > ch[2] { tmp = ch[1]; ch[1] = ch[2]; ch[2] = tmp; }
-    if ch[0] > ch[1] { tmp = ch[0]; ch[0] = ch[1]; ch[1] = tmp; }
-    let c_min = ch[0];
-    let c_max = ch[2];
-
-    var out_ch = array<f32, 3>(0.0, 0.0, 0.0);
-    if c_max > c_min {
-        for (var slot = 0u; slot < 3u; slot++) {
-            let cv = array<f32, 3>(c.r, c.g, c.b)[slot];
-            if cv == c_min {
-                out_ch[slot] = 0.0;
-            } else if cv == c_max {
-                out_ch[slot] = target_sat;
-            } else {
-                out_ch[slot] = (cv - c_min) * target_sat / (c_max - c_min);
-            }
-        }
-    }
-    return vec3<f32>(out_ch[0], out_ch[1], out_ch[2]);
+    let least = min(min(c.r, c.g), c.b);
+    let greatest = max(max(c.r, c.g), c.b);
+    if greatest <= least { return vec3<f32>(0.0); }
+    let scaled = (c - least) * target_sat / (greatest - least);
+    return select(scaled, vec3<f32>(target_sat), c == vec3<f32>(greatest));
 }

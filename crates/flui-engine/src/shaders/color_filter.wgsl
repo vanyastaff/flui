@@ -9,6 +9,10 @@ struct ImageSourceFilter {
     padding: vec2<u32>,
 }
 
+fn premultiplied(straight: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(straight.rgb * straight.a, straight.a);
+}
+
 // A premultiplied colour as straight RGBA, the space `filter_matrix` and
 // `filter_gamma` read. A transparent colour is black.
 fn straightened(premultiplied: vec4<f32>) -> vec4<f32> {
@@ -60,17 +64,8 @@ fn filter_gamma(straight: vec4<f32>, direction: u32) -> vec4<f32> {
     return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * straight.a, straight.a);
 }
 
-// `ColorFilter::Mode` of a straight filter color `src` over a premultiplied
-// texel `dst`, for layer effects and image draws alike, clamped to the
-// unit range.
-fn filter_mode(src: vec4<f32>, dst: vec4<f32>, mode: u32) -> vec4<f32> {
-    let source = vec4<f32>(src.rgb * src.a, src.a);
-    return clamp(blend_composite(mode, source, dst, true), vec4<f32>(0.0), vec4<f32>(1.0));
-}
-
-// `Canvas::draw_atlas` sprite colour blend: the interpolated premultiplied
-// image sample `src` combined with the straight sprite colour `dst_straight`.
-fn filter_sprite_mode(src: vec4<f32>, dst_straight: vec4<f32>, mode: u32) -> vec4<f32> {
-    let dst = vec4<f32>(dst_straight.rgb * dst_straight.a, dst_straight.a);
-    return clamp(blend_composite(mode, src, dst, true), vec4<f32>(0.0), vec4<f32>(1.0));
+// `source` blended over `destination`, both premultiplied, for layer effects and image draws alike,
+// clamped to the unit range.
+fn filter_mode(source: vec4<f32>, destination: vec4<f32>, mode: u32) -> vec4<f32> {
+    return clamp(blend_composite(mode, source, destination, true), vec4<f32>(0.0), vec4<f32>(1.0));
 }
