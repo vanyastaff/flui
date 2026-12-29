@@ -54,6 +54,12 @@ the up, and an activation holds it 100 ms more (ADR-0322 §3). The state layer d
 when no wave runs (reduced motion). An idle well attaches no painter, so it
 records nothing.
 
+A press is also answered as the platform's own controls answer it: `PressFeedback`
+(`flui-widgets`) plays the system's click for a tap, a key or an assistive action
+under the Android conventions, vibrates for a long press on both phones, and does
+nothing on a desktop. `InkWell::enable_feedback(false)` turns it off
+(`a_well_answers_a_press_with_the_click_of_its_platform`).
+
 The `ink_feedback_contracts` table pins the tokens, the wave's radius and fade
 timing (a release waits out the 75 ms fade-in; a cancel or a drag past the
 slop fades at once), clipping between adjacent wells, finite geometry for a
