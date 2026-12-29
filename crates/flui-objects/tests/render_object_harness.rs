@@ -6008,6 +6008,15 @@ fn harness_custom_paint_states_the_track_of_a_painters_colour() {
         assert_eq!(tints(&run), [], "the colour alone");
         assert_eq!(ink(&run), beside(Color::BLACK));
         assert_eq!(run.owner_mut().settle_tracks(end), 0, "told once");
+
+        // A painter in its place takes the report over, and its track is not stated again.
+        let root = run.id("lamps");
+        update_render_object::<RenderCustomPaint>(run.owner_mut(), root, |object| {
+            object.set_painter(Some(lamp(false, false, &told)))
+                | object.set_foreground_painter(None)
+        });
+        assert!(run.pump().painted);
+        assert_eq!(tints(&run), [], "at rest behind the new painter");
     }
 
     let (run, _) = mount(true, false);
