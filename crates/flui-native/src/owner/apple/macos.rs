@@ -25,6 +25,7 @@ pub(crate) mod display_pass;
 mod dock_menu;
 mod loop_control;
 pub(crate) mod menu_bar;
+pub(crate) mod native_views;
 pub(crate) mod observation;
 mod owner_lane;
 pub(crate) mod popup_view;

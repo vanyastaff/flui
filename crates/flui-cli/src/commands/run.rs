@@ -609,7 +609,7 @@ fn require_one_instance(
 ) -> CliResult<()> {
     crate::declarations::Declarations::collect(
         crate::declarations::Build::at(root)
-            .selecting(crate::declarations::Selection::of_built(Some(package)))
+            .of_built(Some(package))
             .features(features),
         &[host],
     )?

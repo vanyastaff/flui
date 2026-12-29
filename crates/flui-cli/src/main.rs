@@ -618,6 +618,14 @@ enum Commands {
         /// Fail when the score, from 0 to 100, is under this
         #[arg(long, value_name = "SCORE", value_parser = clap::value_parser!(u8).range(0..=100))]
         min_score: Option<u8>,
+        /// Compare with the report an earlier check kept in this file, and fail
+        /// for a failure or a kind of defect that one had not, in place of
+        /// every failure
+        #[arg(long, value_name = "FILE")]
+        against: Option<PathBuf>,
+        /// Keep the report in this file, for a later `--against`
+        #[arg(long, value_name = "FILE")]
+        save: Option<PathBuf>,
         /// What the app is started with
         #[arg(last = true, value_name = "ARGS")]
         args: Vec<String>,
@@ -1311,6 +1319,8 @@ fn main() {
             steps,
             lasting,
             min_score,
+            against,
+            save,
             args,
         } => commands::check::execute(&commands::check::CheckArgs {
             example,
@@ -1319,6 +1329,8 @@ fn main() {
             steps,
             lasting,
             min_score,
+            against,
+            save,
             args,
         }),
         Commands::Perf { subcommand } => match subcommand {

@@ -2,7 +2,7 @@
 //! down what it is told.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -29,13 +29,21 @@ struct Host {
     refuses: Cell<bool>,
     wakes: Arc<AtomicUsize>,
     /// The container the system's keyboard is in.
-    keyboard_in: Cell<Option<u32>>,
+    keyboard_in: Rc<Cell<Option<u32>>>,
     hears: Cell<fn(&NativeViewEvent)>,
+    views: Weak<NativeViews<u32>>,
 }
 
 impl Host {
     fn note(&self, line: impl Into<String>) {
         self.log.borrow_mut().push(line.into());
+    }
+
+    /// The system tells of its focus as it moves, inside the host's own call too.
+    fn keyboard_moved(&self) {
+        let keyboard_in = self.keyboard_in.get();
+        let views = self.views.upgrade().expect("the window is there");
+        views.keyboard_moved(self, |held| Some(*held) == keyboard_in);
     }
 }
 
@@ -70,11 +78,22 @@ impl NativeViewHost for Host {
         self.note(format!("close {container}"));
     }
 
-    fn take_keyboard(&self, container: &u32) {
-        if self.keyboard_in.get() == Some(*container) {
+    fn take_keyboard(&self, container: &u32) -> bool {
+        let was_there = self.keyboard_in.get() == Some(*container);
+        if was_there {
             self.keyboard_in.set(None);
             self.note(format!("keyboard back from {container}"));
+            self.keyboard_moved();
         }
+        was_there
+    }
+
+    fn look_for_keyboard(&self) {
+        self.keyboard_moved();
+    }
+
+    fn show_to_readers(&self, container: &u32, does: bool) {
+        self.note(format!("{container} is read: {does}"));
     }
 
     fn scale(&self) -> f64 {
@@ -103,13 +122,14 @@ struct Window {
     host: Host,
     ids: IdMint<NativeViewId>,
     places: Arc<NativeViewPlaces>,
-    views: NativeViews<u32>,
+    views: Rc<NativeViews<u32>>,
 }
 
 impl Window {
     fn new() -> Self {
         let layer = NativeViewLayer::new(NativeViewTransforms::Affine);
         let places = Arc::new(NativeViewPlaces::new(layer));
+        let views = Rc::new(NativeViews::new(Arc::clone(&places)));
         Self {
             host: Host {
                 log: Log::default(),
@@ -117,11 +137,12 @@ impl Window {
                 opened: Cell::new(0),
                 refuses: Cell::new(false),
                 wakes: Arc::default(),
-                keyboard_in: Cell::new(None),
+                keyboard_in: Rc::default(),
                 hears: Cell::new(|_| {}),
+                views: Rc::downgrade(&views),
             },
             ids: IdMint::new(),
-            views: NativeViews::new(Arc::clone(&places)),
+            views,
             places,
         }
     }
@@ -150,9 +171,7 @@ impl Window {
 
     /// The host saw the system's focus move.
     fn moved(&self) {
-        let keyboard_in = self.host.keyboard_in.get();
-        self.views
-            .keyboard_moved(&self.host, |held| Some(*held) == keyboard_in);
+        self.host.keyboard_moved();
     }
 
     fn ask(&self, command: NativeViewCommand) {
@@ -345,6 +364,29 @@ fn the_window_hears_once_why_a_frame_shows_a_view_no_more() {
     assert_eq!(window.told(), ["hide 1", &opaque]);
 }
 
+/// A host that presents a frame in one step with its views asks which frames need it.
+#[test]
+fn a_frame_moves_the_views_where_it_shows_them_elsewhere() {
+    let window = Window::new();
+    let id = window.fresh();
+    let is_moving = |placed: &[NativeViewPlacement], presented| {
+        window.places.announce(NativeViewsOfFrame::placed(placed));
+        let is_moving = window.places.is_moving();
+        window.views.frame_settled(&window.host, presented);
+        (is_moving, window.places.is_moving())
+    };
+    assert_eq!(is_moving(&[], true), (false, false));
+    assert_eq!(is_moving(&[at(id, 0.0, PAGE)], false), (true, false));
+    assert_eq!(
+        is_moving(&[at(id, 0.0, PAGE)], true),
+        (true, false),
+        "it was not seen"
+    );
+    assert_eq!(is_moving(&[at(id, 0.0, PAGE)], true), (false, false));
+    assert_eq!(is_moving(&[at(id, 4.0, PAGE)], true), (true, false));
+    assert_eq!(is_moving(&[], true), (true, false));
+}
+
 #[test]
 fn the_keyboard_goes_to_the_view_and_comes_back() {
     let window = Window::new();
@@ -424,6 +466,76 @@ fn the_host_tells_of_a_view_the_keyboard_came_to() {
     window.turn();
     let brought_back = ["focus from Start"];
     assert_eq!(window.told(), brought_back, "its going is old news then");
+}
+
+/// A frame without the view that has the keyboard hides it and calls nothing of its source. The
+/// keyboard comes back at the owner's turn, and `NotPlaced` tells the window.
+#[test]
+fn a_view_out_of_the_frame_gives_the_keyboard_back_at_the_next_turn() {
+    let window = Window::new();
+    let (page, _events) = window.source();
+    let id = window.fresh();
+    window.mount(id, &page);
+    window.turn();
+    window.host.keyboard_in.set(Some(1));
+    window.moved();
+    window.turn();
+    assert!(window.told().contains(&"Focused".into()));
+    window.turn();
+    assert_eq!(window.told(), [""; 0], "it waits for its first frame");
+
+    window.frame(&[at(id, 0.0, PAGE)], true);
+    window.turn();
+    window.told();
+    window.frame(&[], true);
+    assert_eq!(window.told(), ["hide 1"]);
+    assert_eq!(window.host.keyboard_in.get(), Some(1));
+    window.turn();
+    let back = ["keyboard back from 1", "hide 1", "NotPlaced(NotInTheFrame)"];
+    assert_eq!(window.told(), back);
+    window.turn();
+    assert_eq!(window.told(), [""; 0]);
+
+    // A source may take it by no way a host sees.
+    window.frame(&[at(id, 0.0, PAGE)], true);
+    window.turn();
+    window.host.keyboard_in.set(Some(1));
+    window.told();
+    window.frame(&[], true);
+    window.turn();
+    assert_eq!(window.told()[1..], back);
+}
+
+#[test]
+fn a_view_is_shown_to_readers_or_not() {
+    let window = Window::new();
+    let (page, _events) = window.source();
+    let id = window.fresh();
+    window.mount(id, &page);
+    window.ask(NativeViewCommand::ShowToReaders(id, false));
+    window.ask(NativeViewCommand::ShowToReaders(window.fresh(), false));
+    window.turn();
+    window.ask(NativeViewCommand::ShowToReaders(id, true));
+    window.turn();
+    let mut told = window.told();
+    told.retain(|line| line.contains("read"));
+    assert_eq!(told, ["1 is read: false", "1 is read: true"]);
+}
+
+/// The window knows of a view once its source has made it, and the source may take the keyboard
+/// before that.
+#[test]
+fn a_view_that_takes_the_keyboard_as_it_is_made_is_told_of() {
+    let window = Window::new();
+    let keyboard_in = Rc::clone(&window.host.keyboard_in);
+    let page = NativeViewSource::new(move |mounting| {
+        keyboard_in.set(mounting.container.get::<u32>().copied());
+        Ok(Box::new(Page(Log::default())))
+    });
+    window.mount(window.fresh(), &page);
+    window.turn();
+    assert!(window.places.layer().is_some());
+    assert_eq!(window.told(), ["open 1", "Focused"]);
 }
 
 #[test]

@@ -243,8 +243,8 @@ enum Delivery {
     BackGesture(flui_platform::BackGestureEvent),
     Popup(flui_foundation::PopupId, PopupEvent),
     #[cfg_attr(
-        not(any(target_arch = "wasm32", test)),
-        expect(dead_code, reason = "constructed by the browser host on wasm32")
+        not(any(target_arch = "wasm32", target_vendor = "apple", test)),
+        expect(dead_code, reason = "constructed by the hosts that hold native views")
     )]
     NativeView(NativeViewId, NativeViewEvent),
     MenuBar(MenuBarEvent),
@@ -1271,8 +1271,8 @@ impl WindowDelivery {
 
     /// Deliver what became of native view `id` of the window (ADR-0577 §5).
     #[cfg_attr(
-        not(any(target_arch = "wasm32", test)),
-        expect(dead_code, reason = "called by the browser host on wasm32")
+        not(any(target_arch = "wasm32", target_vendor = "apple", test)),
+        expect(dead_code, reason = "called by the hosts that hold native views")
     )]
     pub(crate) fn dispatch_native_view(&self, id: NativeViewId, event: NativeViewEvent) {
         self.drain(Delivery::NativeView(id, event));
