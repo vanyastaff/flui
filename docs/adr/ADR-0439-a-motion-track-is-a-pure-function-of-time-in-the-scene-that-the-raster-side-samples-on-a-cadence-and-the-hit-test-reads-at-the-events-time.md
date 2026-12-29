@@ -184,7 +184,7 @@ the motion of an alpha in the same way (`PaintEffects::fade`). `RenderAnimatedBl
 the one of a blur (`PaintFilter::image`),
 and `RenderAnimatedBackdropBlur::with_track` the one of the glass it paints (`PaintContext::with_backdrop_filter`), a fragment scope, so
 it is stated and settled by a paint of the boundary. `RenderAnimatedClip::with_track` states the one of the sides
-and corners of its clip (`PaintClip`), and `RenderContainer::set_color_track` the one of its background, a fragment scope too
+and corners of its clip (`PaintClip`), and `RenderContainer::with_color_track` the one of its background, a fragment scope too
 (`PaintContext::with_tint`). `RenderAnimatedMeshGradient::with_track` states the one of its mesh
 (`PaintContext::draw_moving_mesh`). A painter states the one of a colour it draws in
 (`CustomPaintContext::draw_in_moving_color`), and those of a drawing's transform and alpha, recorded once as it

@@ -426,7 +426,7 @@ impl PipelineOwner {
         let mut left_out = false;
         let mut at = id;
         while let Some(node) = tree.get(at) {
-            left_out = left_out || !Self::paint_enters(node);
+            left_out = left_out || !self.paint_enters(at, node);
             let Some(parent_id) = tree.parent(at) else {
                 break;
             };
@@ -784,11 +784,9 @@ impl PipelineOwner {
         inputs: &PaintInputs<'_>,
     ) -> Walked {
         let PaintSite {
-            origin,
-            space,
-            anchor,
             placed_as_before,
             cull,
+            ..
         } = site;
         let Some(render_node) = self.render_tree.get(node_id) else {
             return Walked::of(Reach::Nothing, cull);
@@ -797,20 +795,14 @@ impl PipelineOwner {
         let owed = match self.enter_node(composer, node_id, render_node, inputs) {
             Entered::Passed(reach) => return Walked::of(reach, cull),
             Entered::Hole => {
-                let fill = self.paint_hole(composer, node_id, render_node, origin, children);
+                let fill = self.paint_hole(composer, node_id, render_node, site.origin, children);
                 return Walked::of(fill, cull).painted_only();
             }
             Entered::Records(owed) => owed,
         };
-        let Some(recorded) = self.record_node(
-            composer,
-            node_id,
-            render_node,
-            origin,
-            anchor,
-            RecordedFor::Paint,
-        ) else {
-            let fill = self.paint_hole(composer, node_id, render_node, origin, children);
+        let recorded = self.record_node(composer, node_id, render_node, site, RecordedFor::Paint);
+        let Some(recorded) = recorded else {
+            let fill = self.paint_hole(composer, node_id, render_node, site.origin, children);
             return Walked::of(fill, cull).painted_only();
         };
         let Recorded {
@@ -818,8 +810,14 @@ impl PipelineOwner {
             end,
             own,
             read_anchor,
-            anchor,
+            inside,
         } = recorded;
+        let PaintSite {
+            origin,
+            space,
+            anchor,
+            ..
+        } = inside;
         composer.note_painted();
         let visit = composer.begin_visit(node_id, !owed.paint && placed_as_before && !read_anchor);
         let children_placed_as_before = placed_as_before && !owed.own && !read_anchor;
@@ -838,7 +836,7 @@ impl PipelineOwner {
             let layer_id = composer.push_layer(node_id, layer);
             // Record where this node's own effect layers landed, so a later
             // frame can rebuild just these and replay everything else.
-            composer.record_effect_layer(node_id, layer_id, origin, own);
+            composer.record_effect_layer(node_id, layer_id, site.origin, own);
         }
         composer.work.own_effects = own_effects;
 
@@ -1501,8 +1499,10 @@ impl ChildSlot {
 struct PaintSite {
     /// The node's origin in the layer space it is painted in.
     origin: Offset,
-    /// Where the layer space begins in the content: the places of the children painted under a
-    /// transform around the node, each in a layer space of its own.
+    /// Where the layer space begins in the content, as the paint anchors above read it: the
+    /// places of the children painted under a transform around the node, each in a layer space
+    /// of its own, less the own moves around it, which stand for transform layers
+    /// ([`RenderObject::own_move`](crate::traits::RenderObject::own_move)).
     space: Offset,
     /// The paint-anchor frame in force.
     anchor: Option<AnchorFrame>,
@@ -1524,6 +1524,27 @@ impl PaintSite {
             placed_as_before: true,
             cull: Cull::Open,
         }
+    }
+
+    /// The site inside `node`, painted at this one: moved by the node's own move, and measured
+    /// from the node where it is a paint anchor. A move stands for a transform layer, inside
+    /// which a paint anchor above names the place before the transform, so the move is taken out
+    /// of the frame.
+    fn inside(self, node: &crate::storage::RenderNode) -> Self {
+        let mut inside = self;
+        if let Some(by) = node.own_move() {
+            inside.origin = self.origin + by;
+            inside.space = self.space - by;
+            inside.anchor = self.anchor.map(|frame| frame.moved(-by));
+        }
+        if node.is_paint_anchor() {
+            inside.anchor = Some(AnchorFrame {
+                base: -inside.origin,
+                size: node.geometry_box().unwrap_or(Size::ZERO),
+                local: true,
+            });
+        }
+        inside
     }
 }
 
