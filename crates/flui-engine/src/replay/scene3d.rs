@@ -43,7 +43,14 @@ use crate::{
     error::Result,
     record::instancing::TextureInstance,
     replay::{GpuReplay, GroupCompositeSpec, ReplayContext},
-    resources::{GpuResources, texture_pool::PooledTexture},
+    resources::{
+        GpuResources,
+        image_range::ImageRangeBinding,
+        texture_cache::{
+            CachedTexture, TexelRoute, TextureKey, TextureLoadError, WholeImageReader,
+        },
+        texture_pool::PooledTexture,
+    },
 };
 
 const SHADOW_MAP_SIZE: u32 = 1024;
@@ -344,35 +351,55 @@ fn note_clamped(replay_resources: &mut crate::replay::ReplayResources, textures:
     }
 }
 
-pub(super) fn load_material_color_image(
-    resources: &mut GpuResources,
-    image: &Image,
-) -> Option<(
-    wgpu::TextureView,
-    Option<crate::resources::image_range::ImageRangeBinding>,
-)> {
-    let (cache, ledger) = resources.texture_cache_and_memory_mut();
-    match cache.load_admitted(
-        crate::resources::texture_cache::TextureKey::as_given(image, true),
-        ledger,
-    ) {
-        Ok(cached) => Some((cached.view.clone(), cached.range.clone())),
-        // The cache warned once when it stored the refusal.
-        Err(crate::resources::texture_cache::TextureLoadError::Refused(_)) => None,
-        // The image has no texels to sample. Reported when the frame is finished.
-        Err(error) => {
-            cache.note_unsampled(
-                crate::resources::texture_cache::WholeImageReader::Material,
-                error,
-            );
-            None
-        }
-    }
+/// The texture of an image shown as a colour in a 3D scene.
+pub(super) struct ColorTexture {
+    pub(super) view: wgpu::TextureView,
+    pub(super) range: Option<ImageRangeBinding>,
+    /// Whether its colours are multiplied by their alpha, or every texel is opaque: the sampler
+    /// then interpolates them without the colour of a transparent texel.
+    pub(super) is_premultiplied: bool,
 }
 
-pub(super) fn load_material_image(
+/// The texture of `image` as a colour, `None` where it did not load: the one an image shader
+/// tiles, premultiplied but where the texels cannot be (ADR-0501 §1).
+pub(super) fn load_color_texture(
+    resources: &mut GpuResources,
+    image: &Image,
+) -> Option<ColorTexture> {
+    load_whole(resources, TextureKey::standalone(image, true), |cached| {
+        ColorTexture {
+            view: cached.view.clone(),
+            range: cached.range.clone(),
+            is_premultiplied: cached.route() == TexelRoute::Sampled,
+        }
+    })
+}
+
+/// The texture of `image` as data (a normal, a metallic-roughness map), whose alpha multiplies
+/// nothing; `None` where it did not load.
+pub(super) fn load_data_texture(
     resources: &mut GpuResources,
     image: &Image,
 ) -> Option<wgpu::TextureView> {
-    load_material_color_image(resources, image).map(|(view, _)| view)
+    load_whole(resources, TextureKey::as_given(image, true), |cached| {
+        cached.view.clone()
+    })
+}
+
+fn load_whole<T>(
+    resources: &mut GpuResources,
+    key: TextureKey,
+    read: impl FnOnce(&CachedTexture) -> T,
+) -> Option<T> {
+    let (cache, ledger) = resources.texture_cache_and_memory_mut();
+    match cache.load_admitted(key, ledger) {
+        Ok(cached) => Some(read(cached)),
+        // The cache warned once when it stored the refusal.
+        Err(TextureLoadError::Refused(_)) => None,
+        // The image has no texels to sample. Reported when the frame is finished.
+        Err(error) => {
+            cache.note_unsampled(WholeImageReader::Material, error);
+            None
+        }
+    }
 }

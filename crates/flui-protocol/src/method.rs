@@ -651,12 +651,9 @@ macro_rules! __method_table {
             /// built again and the marks.
             AppTrail = "app.trail", Agent, ReadOnly, leaves nothing, Control,
                 $crate::trail::TrailParams => $crate::trail::Trail;
-            /// Accessibility rules over a window's published tree.
-            AuditAccessibility = "audit.accessibility", Agent(window), ReadOnly, leaves nothing, Audit,
-                $crate::audit::AuditParams => $crate::audit::AuditReport;
-            /// The screen audit: every rule this build applies, saying what was checked and
-            /// what was not.
-            AuditScreen = "audit.screen", Driver, ReadOnly, leaves nothing, Core,
+            /// What is wrong with the screen a window shows: content with no room, cut text, controls
+            /// nobody can reach, name or read. Says what was checked and what was not.
+            AuditScreen = "audit.screen", Agent(window), ReadOnly, leaves nothing, Core,
                 $crate::audit::AuditParams => $crate::audit::AuditReport;
             /// Change, step or read a window's animation clock (ADR-0176).
             ClockSet = "clock.set", Agent(window), Acts, touches clock, Control,

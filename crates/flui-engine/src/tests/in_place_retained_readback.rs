@@ -23,7 +23,7 @@ use crate::device::encoder::FrameEncoder;
 use crate::device::phases::PhaseClock;
 use crate::error::Error;
 use crate::frame::damage::FramePlan;
-use crate::frame::protocol::{FrameMeasure, FrameProtocol, FrameTarget};
+use crate::frame::protocol::{FrameMeasure, FrameOutput, FrameProtocol, FrameTarget};
 use crate::painter::FramePainter;
 use crate::surface::color::OutputEncoding;
 use crate::surface::present::SwapchainFrame;
@@ -254,8 +254,10 @@ fn a_caret_frame_copies_its_rect_on_the_swapchain_host_and_on_the_capture_host()
                 plan,
                 &domain,
                 FrameTarget {
-                    view: &surface_view,
-                    texture: &surface,
+                    output: Some(FrameOutput {
+                        view: &surface_view,
+                        texture: &surface,
+                    }),
                     size,
                     format,
                 },

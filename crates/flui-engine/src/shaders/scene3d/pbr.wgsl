@@ -222,14 +222,15 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
     let raw_base = textureSample(base_color_tex, mat_sampler, in.uv);
     let mr_sample = textureSample(mr_tex, mat_sampler, in.uv);
     let nrm_sample = textureSample(normal_tex, mat_sampler, in.uv);
-    let raw_tex = image_sample(raw_base, in.uv, mat_sampler, scene_u.headroom.x);
 
     // `pbr_params.w` encodes base texture format:
     //   0.0 = no base texture (white 1.0 linear)
-    //   1.0 = straight sRGB image texture (decode sRGB)
-    //   2.0 = premultiplied sRGB live 2D surface (unpremultiply + decode sRGB)
+    //   1.0 = straight sRGB image texture (interpolated with its hidden colours; decode sRGB)
+    //   2.0 = premultiplied sRGB image or live 2D surface (unpremultiply + decode sRGB)
     //   3.0 = premultiplied linear live 2D surface on a hardware *_Srgb format (unpremultiply only)
-    let straight_tex = select(raw_tex.rgb, raw_tex.rgb / max(raw_tex.a, 1e-5), in.pbr_params.w > 1.5);
+    let premul_base = select(vec4<f32>(raw_base.rgb * raw_base.a, raw_base.a), raw_base, in.pbr_params.w > 1.5);
+    let raw_tex = image_sample(premul_base, in.uv, mat_sampler, scene_u.headroom.x);
+    let straight_tex = raw_tex.rgb / max(raw_tex.a, 1e-5);
     let needs_srgb_decode = in.pbr_params.w > 0.5 && in.pbr_params.w < 2.5;
     let tex_linear = select(straight_tex, srgbToLinear(straight_tex), needs_srgb_decode);
     let base_linear = srgbToLinear(in.base_color.rgb) * tex_linear;

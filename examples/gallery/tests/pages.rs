@@ -8,7 +8,9 @@ use std::time::Duration;
 use flui::cupertino::CupertinoActivityIndicator;
 use flui::foundation::CreationSite;
 use flui::prelude::*;
+
 use flui::rendering::objects::{RenderErrorBox, RenderTexture};
+use flui::testing::scenario::AuditRule;
 use flui::testing::scenario::find::{Find, One};
 use flui::testing::scenario::matcher::{exists, gone};
 use flui::testing::scenario::{
@@ -202,14 +204,38 @@ impl Drop for Opening {
 /// page fails at the heading of its first story that is left out.
 const WHOLE_PAGE: WindowSpec = WindowSpec::new(800, 16_000);
 
+/// The rules of the end of a test (`EndChecks::RULES`) a page breaks on purpose, and why.
+fn shows_on_purpose(slug: &str) -> &'static [(AuditRule, &'static str)] {
+    const LINES: (AuditRule, &str) = (AuditRule::TextCut, "a story shows a limit of lines");
+    match slug {
+        "text" => &[
+            LINES,
+            (
+                AuditRule::ContentOverflow,
+                "a story shows `TextOverflow::Visible` in a narrow box",
+            ),
+        ],
+        "rich-text" => &[LINES],
+        "table" => &[(
+            AuditRule::ContentOverflow,
+            "a cell with no baseline stands below its row (issue 4906)",
+        )],
+        _ => &[],
+    }
+}
+
 /// Open the page `slug` in the window the pages are checked in.
 fn at(slug: &str) -> Tester {
-    Tester::mount_in(
+    let mut t = Tester::mount_in(
         Gallery::at(GalleryRoute::Page {
             slug: slug.to_owned(),
         }),
         TestWindow::new(WHOLE_PAGE),
-    )
+    );
+    for &(rule, reason) in shows_on_purpose(slug) {
+        t.expect_finding(rule, reason);
+    }
+    t
 }
 
 /// Refuses a page whose frame changes when every view of it is built again: a render object

@@ -19,6 +19,7 @@
 //! not a frame-level contract breach.
 
 use flui_objects::{RenderColoredBox, RenderPadding};
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     constraints::BoxConstraints, error::RenderError, pipeline::PipelineOwner, testing::SceneHost,
     traits::RenderObject,
@@ -26,7 +27,7 @@ use flui_rendering::{
 
 fn mount_two_node_tree() -> (PipelineOwner, flui_foundation::RenderId) {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-    let root_id = owner.insert(Box::new(RenderPadding::all(5.0))
+    let root_id = owner.insert(Box::new(Mounted::new(RenderPadding::all(5.0)))
         as Box<dyn RenderObject<flui_rendering::protocol::BoxProtocol>>);
     let child_id = owner
         .insert_child_render_object(root_id, Box::new(RenderColoredBox::red(40.0, 40.0)))

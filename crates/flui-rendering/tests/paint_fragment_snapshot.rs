@@ -223,7 +223,8 @@ pub(crate) fn a_picture_run_holds_one_render_objects_output() {
 
 pub(crate) fn repaint_boundary_child_splits_into_rebased_offset_layer() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-    let padding_id = owner.insert(Box::new(RenderPadding::all(5.0)) as BoxedRenderObject);
+    let padding_id =
+        owner.insert(Box::new(Mounted::new(RenderPadding::all(5.0))) as BoxedRenderObject);
     let boundary_id = owner
         .insert_child_render_object::<BoxProtocol>(
             padding_id,

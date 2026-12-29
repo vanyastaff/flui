@@ -157,6 +157,13 @@ impl GpuContext {
                     working: entry.format,
                     presented: entry.format,
                 }),
+                Some(ContextSlot::Standing(entry)) => {
+                    let (format, _) = entry.target_format();
+                    Some(SlotFormats {
+                        working: format,
+                        presented: format,
+                    })
+                }
                 Some(ContextSlot::Window(_)) => context
                     .window_slot(slot)
                     .and_then(|(window, gpu)| window.expected_formats(&gpu)),
@@ -197,23 +204,27 @@ impl GpuContext {
             return;
         };
         let changed = record.formats.replace(formats) != Some(formats);
-        let (is_window, has_stripes, overlays) = match &record.target {
-            ContextSlot::Window(window) => {
-                (true, window.stripes().is_some(), window.debug_overlays())
-            }
-            ContextSlot::Offscreen(entry) => (false, false, entry.debug_overlays()),
+        let (is_window, draws_often, has_stripes, overlays) = match &record.target {
+            ContextSlot::Window(window) => (
+                true,
+                true,
+                window.stripes().is_some(),
+                window.debug_overlays(),
+            ),
+            ContextSlot::Offscreen(entry) => (false, false, false, entry.debug_overlays()),
+            // Drawn as a window is, into the image it is shown by.
+            ContextSlot::Standing(_) => (false, true, false, flui_foundation::DebugOverlays::NONE),
         };
         let has_overlays = !overlays.is_empty();
         let programs = Order::Programs(formats.working, self.programs.version());
-        let of_window = [
-            Order::Presentation(formats.presented),
-            Order::Frames(formats.working),
-        ];
+        let presentation = Order::Presentation(formats.presented);
+        let frames = Order::Frames(formats.working);
         let overlays = Order::Overlays(formats.presented);
         // In one call, so that the threads of a new warm-up do not run out between two of them.
         self.order(
             std::iter::once(programs)
-                .chain(of_window.into_iter().filter(|_| is_window))
+                .chain(is_window.then_some(presentation))
+                .chain(draws_often.then_some(frames))
                 .chain(has_stripes.then_some(Order::Stripes(formats.working)))
                 .chain(has_overlays.then_some(overlays)),
         );
