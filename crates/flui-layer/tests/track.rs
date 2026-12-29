@@ -869,6 +869,11 @@ mod mesh {
             .expect("a second from one to zero")
     }
 
+    /// Rounds of so many seconds.
+    fn rounds(seconds: u32) -> RepeatTrack {
+        RepeatTrack::try_new(after(0), SECOND * seconds, 0.0, 1.0).expect("some seconds")
+    }
+
     fn middle(track: &MeshTrack, at: TrackTime) -> Point<f64> {
         track.mesh_at(at).points()[4].at
     }
@@ -936,7 +941,7 @@ mod mesh {
     fn a_sway_goes_there_and_back_without_end() {
         let still = mesh(Color::RED, Point::new(0.5, 0.5));
         let track = MeshTrack::still(still.clone())
-            .try_swaying(&mesh(Color::RED, Point::new(0.7, 0.5)), after(0), SECOND)
+            .try_swaying(&mesh(Color::RED, Point::new(0.7, 0.5)), rounds(1))
             .expect("a second");
         for (at, x) in [(0, 0.5), (250, 0.6), (500, 0.7), (1000, 0.5), (60_500, 0.7)] {
             assert!((middle(&track, after(at)).x - x).abs() < 1e-9, "at {at}");
@@ -965,14 +970,8 @@ mod mesh {
             MeshGradient::try_new(3, points).expect("three rows of three")
         };
         let sways = MeshTrack::still(mesh(Color::RED, Point::new(0.5, 0.5)))
-            .try_swaying(&bent(3.0), after(0), SECOND)
-            .and_then(|track| {
-                track.try_swaying(
-                    &mesh(Color::RED, Point::new(2.0, 0.5)),
-                    after(0),
-                    SECOND * 3,
-                )
-            })
+            .try_swaying(&bent(3.0), rounds(1))
+            .and_then(|track| track.try_swaying(&mesh(Color::RED, Point::new(2.0, 0.5)), rounds(3)))
             .expect("one grid");
         let reach = sways.reach();
         let mut furthest = f64::MIN;
@@ -999,15 +998,8 @@ mod mesh {
             still.try_sent(wide.clone(), after(0), fade(after(0))),
             Err(TrackError::Grid)
         );
-        assert_eq!(
-            still.try_swaying(&wide, after(0), SECOND),
-            Err(TrackError::Grid)
-        );
+        assert_eq!(still.try_swaying(&wide, rounds(1)), Err(TrackError::Grid));
         let moved = || mesh(Color::RED, Point::new(0.6, 0.5));
-        assert_eq!(
-            still.try_swaying(&moved(), after(0), Duration::ZERO),
-            Err(TrackError::Duration)
-        );
         let endless = RepeatTrack::try_new(after(0), SECOND, 1.0, 0.0).expect("a second");
         let back = CubicBezierTrack::try_new(CubicBezier::LINEAR, after(0), SECOND, 0.0, 1.0)
             .expect("a second");

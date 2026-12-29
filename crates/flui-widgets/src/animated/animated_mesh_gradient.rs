@@ -210,12 +210,8 @@ impl ViewState<AnimatedMeshGradient> for AnimatedMeshGradientState {
     }
 
     fn build(&self, view: &AnimatedMeshGradient, _ctx: &dyn BuildContext) -> impl IntoView {
-        AnimatedMeshGradientRenderView {
-            source: Rc::clone(&self.source),
-            shown: self.ends.begin.clone(),
-            track: self.track.clone(),
-            child: view.child.clone(),
-        }
+        let (source, shown) = (Rc::clone(&self.source), self.ends.begin.clone());
+        MovingMeshView::new(source, shown, view.child.clone()).with_track(self.track.clone())
     }
 
     fn did_update_view(&mut self, _old: &AnimatedMeshGradient, new_view: &AnimatedMeshGradient) {
@@ -227,23 +223,44 @@ impl ViewState<AnimatedMeshGradient> for AnimatedMeshGradientState {
     }
 }
 
-/// The persistent render object over the state's mesh.
+/// The render object over a mesh that a state moves.
 #[derive(Clone)]
-struct AnimatedMeshGradientRenderView {
+pub(crate) struct MovingMeshView {
     source: Rc<dyn Animation<MeshGradient>>,
     shown: MeshGradient,
     track: Option<MeshTrack>,
     child: Child,
 }
 
-impl std::fmt::Debug for AnimatedMeshGradientRenderView {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AnimatedMeshGradientRenderView")
-            .finish_non_exhaustive()
+impl MovingMeshView {
+    /// What `source` holds behind `child`, and `shown` until the node is mounted.
+    pub(crate) fn new(
+        source: Rc<dyn Animation<MeshGradient>>,
+        shown: MeshGradient,
+        child: Child,
+    ) -> Self {
+        Self {
+            source,
+            shown,
+            track: None,
+            child,
+        }
+    }
+
+    /// The motion the raster side draws in place of the source, which holds the mesh it rests at.
+    pub(crate) fn with_track(mut self, track: Option<MeshTrack>) -> Self {
+        self.track = track;
+        self
     }
 }
 
-impl ConfiguredView for AnimatedMeshGradientRenderView {
+impl std::fmt::Debug for MovingMeshView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MovingMeshView").finish_non_exhaustive()
+    }
+}
+
+impl ConfiguredView for MovingMeshView {
     type Protocol = BoxProtocol;
     type Render = RenderAnimatedMeshGradient;
 
@@ -259,4 +276,4 @@ impl ConfiguredView for AnimatedMeshGradientRenderView {
     flui_view::single_child_view_children!();
 }
 
-impl_render_view!(AnimatedMeshGradientRenderView);
+impl_render_view!(MovingMeshView);

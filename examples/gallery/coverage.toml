@@ -122,6 +122,7 @@ support = [
     "DraggableAnchors",
     "DraggableAnchorsBuilder",
     "DraggableState",
+    "DriftingMeshGradientState",
     "DropCommands",
     "DropHover",
     "DropTargetState",

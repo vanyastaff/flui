@@ -17,7 +17,7 @@ mod animated_blur;
 mod animated_clip;
 mod animated_container;
 mod animated_lerp;
-mod animated_mesh_gradient;
+pub(crate) mod animated_mesh_gradient;
 mod animated_opacity;
 mod animated_padding;
 mod animated_positioned;

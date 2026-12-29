@@ -98,8 +98,8 @@ impl Default for RimLight {
 pub struct GlassLens {
     corners: Corners<Radius<f64>>,
     curve: CornerCurve,
-    bevel: FilterLength,
-    depth: FilterLength,
+    bevel: Option<FilterLength>,
+    depth: Option<FilterLength>,
     dispersion: UnitAmount,
     light: RimLight,
 }
@@ -125,8 +125,8 @@ impl GlassLens {
                 bottom_left: held(corners.bottom_left),
             },
             curve: CornerCurve::Superellipse,
-            bevel: FilterLength::new(20.0),
-            depth: FilterLength::new(36.0),
+            bevel: None,
+            depth: None,
             dispersion: UnitAmount::new(0.06),
             light: RimLight::DEFAULT,
         }
@@ -139,18 +139,19 @@ impl GlassLens {
         self
     }
 
-    /// How wide the bevel is. At most half of the pane's shorter side is drawn.
+    /// How wide the bevel is: unless stated a fifth of the pane's shorter side, so that a line of text
+    /// behind a low pane stays legible, and no more than 20. At most half of that side is drawn.
     #[must_use]
     pub const fn bevel(mut self, bevel: FilterLength) -> Self {
-        self.bevel = bevel;
+        self.bevel = Some(bevel);
         self
     }
 
-    /// How much further inside the pane its very edge reads. Zero bends nothing; it is
+    /// How much further inside the pane its very edge reads, 1.8 widths of the bevel unless stated. Zero bends nothing; it is
     /// held to what keeps the furthest colour within half of the pane's shorter side.
     #[must_use]
     pub const fn depth(mut self, depth: FilterLength) -> Self {
-        self.depth = depth;
+        self.depth = Some(depth);
         self
     }
 
@@ -207,8 +208,21 @@ const fn held(radius: Radius<f64>) -> Radius<f64> {
 pub struct LensParts {
     pub corners: Corners<Radius<f64>>,
     pub curve: CornerCurve,
-    pub bevel: FilterLength,
-    pub depth: FilterLength,
+    /// `None` where it follows the size of the pane ([`Self::rim_over`]).
+    pub bevel: Option<FilterLength>,
+    /// `None` where it follows the bevel ([`Self::rim_over`]).
+    pub depth: Option<FilterLength>,
     pub dispersion: UnitAmount,
     pub light: RimLight,
+}
+
+impl LensParts {
+    /// How wide the bevel is and how much further the edge reads on a pane whose shorter side is
+    /// `side`, before either is held to the pane.
+    #[must_use]
+    pub fn rim_over(&self, side: f64) -> (f64, f64) {
+        let bevel = (self.bevel).map_or_else(|| (0.2 * side).clamp(0.0, 20.0), FilterLength::get);
+        let depth = self.depth.map_or(1.8 * bevel, FilterLength::get);
+        (bevel, depth)
+    }
 }

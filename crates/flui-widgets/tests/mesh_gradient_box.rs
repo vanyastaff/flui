@@ -10,7 +10,8 @@ use flui_painting::styling::{Color, MeshGradient};
 use flui_rendering::layout::Mounted;
 use flui_testing::scenario::Tester;
 use flui_widgets::{
-    AnimatedLerp, AnimatedMeshGradient, Center, MeshGradientBox, MotionBuilder, SizedBox,
+    AnimatedLerp, AnimatedMeshGradient, Center, DriftingMeshGradient, MeshGradientBox,
+    MotionBuilder, SizedBox, TickerMode,
 };
 
 fn mesh(middle: Point<f64>) -> MeshGradient {
@@ -133,5 +134,57 @@ fn an_animated_mesh_gradient_moves_by_the_tree_where_no_track_can() {
     t.replace_root(at(square.clone()));
     t.pump();
     assert_eq!(moving(&mut t).1, square);
+    t.finish();
+}
+
+/// The raster side sways the mesh for as long as it is shown, each sway by its own period, and the
+/// tree draws no frame for it. Where the subtree is muted the mesh stands at rest.
+#[test]
+fn a_drifting_mesh_gradient_sways_by_a_track_without_end() {
+    let seconds = Duration::from_secs;
+    let drifts = |first, moves| {
+        let drifting = DriftingMeshGradient::new(mesh(FROM))
+            .sway(mesh(TO), seconds(first))
+            .sway(mesh(Point::new(0.25, 0.9)), seconds(3))
+            .child(SizedBox::new(40.0, 20.0));
+        Center::new().child(TickerMode::new(drifting).enabled(moves))
+    };
+    let mut t = Tester::mount(drifts(2, true));
+    let (track, rest, _) = moving(&mut t);
+    let track = track.expect("a track draws it");
+    assert_eq!((&rest, track.settles_at()), (&mesh(FROM), TrackTime::REST));
+
+    // A round of both at once takes six seconds.
+    let start = moving(&mut t).2.expect("a tick");
+    let at = |track: &MeshTrack, millis| {
+        let at = start.saturating_add(Duration::from_millis(millis));
+        track.mesh_at(at).points()[4].at
+    };
+    let near = |is: Point<f64>, x: f64, y: f64| (is.x - x).abs() < 0.02 && (is.y - y).abs() < 0.02;
+    let shown = [0, 1_000, 1_500, 6_000].map(|millis| at(&track, millis));
+    assert!(near(shown[0], 0.25, 0.5), "{shown:?}");
+    assert!(near(shown[1], 0.75, 0.8), "{shown:?}");
+    assert!(near(shown[2], 0.5, 0.9), "{shown:?}");
+    assert!(near(shown[3], 0.25, 0.5), "{shown:?}");
+
+    // A sway of another period goes on from where it is, and the other is as it was.
+    t.pump_for(Duration::from_millis(1_000));
+    t.replace_root(drifts(4, true));
+    t.pump();
+    let slower = moving(&mut t).0.expect("a track draws it");
+    let (was, is) = (at(&track, 1_100), at(&slower, 1_100));
+    assert!(
+        (was.x - is.x).abs() < 0.06 && (was.y - is.y).abs() < 0.02,
+        "{was:?}, {is:?}"
+    );
+    assert!(
+        at(&slower, 2_000).x > 0.45,
+        "half a round of four seconds is ahead"
+    );
+
+    t.replace_root(drifts(4, false));
+    t.pump();
+    let (track, rest, _) = moving(&mut t);
+    assert_eq!((track, rest), (None, mesh(FROM)));
     t.finish();
 }

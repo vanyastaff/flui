@@ -4,7 +4,6 @@ use std::array::from_fn;
 use std::f64::consts::TAU;
 use std::iter::zip;
 use std::sync::Arc;
-use std::time::Duration;
 
 use flui_foundation::geometry::{Offset, Point, Rect};
 use flui_painting::styling::{Color, MeshGradient, MeshHandles, MeshPoint, PremultipliedOklab};
@@ -22,7 +21,7 @@ use super::{MotionTrack, RepeatTrack, TrackError, TrackTime};
 /// use std::time::Duration;
 ///
 /// use flui_foundation::geometry::Point;
-/// use flui_layer::{MeshTrack, TrackTime};
+/// use flui_layer::{MeshTrack, RepeatTrack, TrackTime};
 /// use flui_painting::styling::{Color, MeshGradient};
 ///
 /// let colors = [Color::RED, Color::GREEN, Color::BLUE].repeat(3);
@@ -31,7 +30,8 @@ use super::{MotionTrack, RepeatTrack, TrackError, TrackTime};
 ///
 /// let start = TrackTime::from_nanos(0);
 /// let period = Duration::from_secs(8);
-/// let drifts = MeshTrack::still(even).try_swaying(&aside, start, period)?;
+/// let rounds = RepeatTrack::try_new(start, period, 0.0, 1.0)?;
+/// let drifts = MeshTrack::still(even).try_swaying(&aside, rounds)?;
 ///
 /// let half = drifts.mesh_at(start.saturating_add(period / 2));
 /// assert!((half.points()[4].at.x - 0.7).abs() < 1e-9);
@@ -136,22 +136,20 @@ impl MeshTrack {
         Ok(Self(Arc::new(Motion { rest: mesh, runs })))
     }
 
-    /// The same motion with one more: from where the mesh would be towards `mesh` and back, once in
-    /// each `period` from `start` on, without end.
+    /// The same motion with one more: from where the mesh would be towards `mesh` and back, slowest at
+    /// both ends, once in each round of `rounds`, whose value is the share of the round that passed.
     ///
     /// # Errors
-    /// [`TrackError::Grid`] where `mesh` has another number of columns or rows, and
-    /// [`TrackError::Duration`] for no period, or one longer than the timeline.
+    /// [`TrackError::Grid`] where `mesh` has another number of columns or rows.
     pub fn try_swaying(
         &self,
         mesh: &MeshGradient,
-        start: TrackTime,
-        period: Duration,
+        rounds: RepeatTrack,
     ) -> Result<Self, TrackError> {
         let mut runs = self.0.runs.clone();
         runs.push(Run {
             ways: ways(&self.0.rest, mesh)?,
-            weight: Weight::Sway(RepeatTrack::try_new(start, period, 0.0, 1.0)?),
+            weight: Weight::Sway(rounds),
         });
         Ok(Self(Arc::new(Motion {
             rest: self.0.rest.clone(),

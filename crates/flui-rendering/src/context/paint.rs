@@ -209,8 +209,9 @@ pub enum FragmentScope {
         bounds: Rect<f64>,
         /// The shared backdrop sampled instead of the live one, if grouped.
         group: Option<flui_layer::BackdropGroupKey>,
-        /// The pane of glass the filtered backdrop is seen through, if any.
-        lens: Option<GlassLens>,
+        /// The pane of glass the filtered backdrop is seen through, if any: boxed, as few scopes have
+        /// one and it would widen every other.
+        lens: Option<Box<GlassLens>>,
     },
     /// Annotated region (`RenderAnnotatedRegion`) — attaches `value` to
     /// this node's box for readers of the composited scene.
@@ -999,7 +1000,7 @@ impl<'a, A: Arity> PaintContext<'a, A> {
             blend_mode,
             bounds,
             group,
-            lens,
+            lens: lens.map(Box::new),
         });
         f(self);
         self.rec.pop_scope();

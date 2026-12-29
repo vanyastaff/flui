@@ -278,8 +278,8 @@ pub use flui_platform::popup::{NoFit, Placed, PlacementAlignment, PlacementSide,
 pub use overlay::{AnchoredLayout, PlacementArea, PlacementMemory};
 pub use paint::{
     AnnotatedRegion, BackdropFilter, BackdropGroup, BackdropGroupState, BlendGroup, ColorFiltered,
-    ColoredBox, CustomPaint, DecoratedBox, IgnorePointer, ImageFiltered, Mask, MeshGradientBox,
-    Opacity, RepaintBoundary,
+    ColoredBox, CustomPaint, DecoratedBox, DriftingMeshGradient, DriftingMeshGradientState,
+    IgnorePointer, ImageFiltered, Mask, MeshGradientBox, Opacity, RepaintBoundary,
 };
 pub use physical_model::{PhysicalModel, PhysicalShape};
 pub use reorderable::{

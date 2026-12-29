@@ -40,13 +40,15 @@ Chosen option: 1, because it is the only one under which a lens costs only the p
 
 **§1 The model.** `GlassLens` is a property of a `BackdropFilterLayer` and of the widgets over it: the
 radii and the curve of the corners (circles, or superellipses of the fourth degree), the width of the bevel,
-the depth, the dispersion and a `RimLight`. A corner is cut to half of a side on its own, so each point of a
+the depth, the dispersion and a `RimLight`. A bevel that is not stated is a fifth of the pane's shorter side and at most 20,
+so that a line of text behind a low pane stays legible, and a depth that is not stated is 1.8 widths of the bevel. A corner is cut to half of a side on its own, so each point of a
 pane belongs to the corner whose sides it is nearest to. A pane with a lens is cut to that shape and
 composited over what is there, whatever its blend mode: a bent copy lies over other pixels than its own.
 
 **§2 The bend.** The bevel is a quarter of a circle. A point `d` inside the edge reads `depth · (1 − √(t(2 − t)))`
 further inside, `t = d / bevel`, straight in from the edge; where the flat begins the bend and its
-slope are none. The bevel is held to half of the shorter side, and the depth to what keeps the furthest read
+slope are none. It is a curve after glass and not Snell's law: under a bevel twice as thick as wide of an index of 1.5 the
+bend at the edge is alike, that half way in is 0.24 of it and here 0.13, and it ends in a crease where the flat begins. The bevel is held to half of the shorter side, and the depth to what keeps the furthest read
 of the furthest colour there, and a read ends at the box of the pane on the screen, so nothing is read from
 outside it. What a partial frame redraws is therefore what it was: a change behind a pane redraws the whole of
 its box. Lengths grow with the map of the pane; under an uneven one the bevel and the depth are those of the
