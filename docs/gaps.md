@@ -1067,6 +1067,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - ADR-0209 says how a remainder moves an ancestor already past an extent (§6a) and how a fling residual reaches a bouncing one (§4), and nothing about whether a drag remainder may take an ancestor past its extent. Flutter's `NestedScrollView` has the same shortfall open (flutter/flutter#54059: the outer view is assumed never to overscroll).
 - The entry closes when ADR-0209 decides whether a drag remainder may take a bouncing ancestor past its extent, with a row in `flui-widgets` for a clamping list at the start of a bouncing one.
 
+### A reversed scroll view and a reversed layout are read as they are declared
+
+> **Environments:** all · **Who it hurts:** Users of Tab and of a screen reader in a layout that shows its children last to first (`Column` with `VerticalDirection::Up`, `ListBody::reverse`, an `OverflowBar` or a `Wrap` upwards) and in `ListView::reverse(true)`: both go up the screen · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- The layouts are what the proposed [ADR-0587](adr/ADR-0587-a-container-that-shows-its-children-in-another-order-says-in-which-they-are-read.md) decides. It leaves the scroll views out (§6): their slivers grow both ways from a centre, and `SliverConstraints` does not say how text reads, so a horizontal list cannot tell a reversal from right-to-left text.
+- The entry closes when the layouts answer in which order their children are read and a decision says what a reversed scroll view is read by, each with a row in `crates/flui-widgets/tests/tab_order.rs`.
+
 ### A fling is never handed from a scrollable to the one inside it
 
 > **Environments:** all · **Who it hurts:** Apps with a scrollable inside a scrollable: a fling the outer one runs stops at its edge instead of going on in the inner one · **Parity:** [Quality bar](platform-parity.md#quality-bar)
