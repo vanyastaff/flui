@@ -161,7 +161,7 @@ impl FramePainter {
                 && (earlier.written().and_then(|shown| shown.intersect(&domain)))
                     .is_some_and(|shown| !shown.is_empty())
         };
-        let is_led = self.replay_resources.frame_graph().joins_panes()
+        let is_led = self.replay_resources.frame_graph().joins_composites()
             && op.group.is_some()
             && (self.draw_order.iter().rev())
                 .any(|item| matches!(item, DrawItem::Backdrop(earlier) if captures(earlier)));
