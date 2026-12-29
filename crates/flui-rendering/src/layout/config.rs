@@ -1,6 +1,6 @@
 //! What a render object is configured with, and what a change of it marks.
 
-use super::Watches;
+use super::{Recall, Watches};
 use crate::RenderUpdateImpact;
 
 /// Derive [`RenderConfig`] for a struct: each field says what a change of it marks.
@@ -32,6 +32,9 @@ pub use flui_macros::RenderConfig;
 /// `by`. The derive reads the written type: under an alias such a field does not compile, for want of
 /// a `PartialEq`.
 ///
+/// `#[remembers(M)]` on the struct names the [`Memory`](super::Memory) its node keeps from frame to frame,
+/// which a layout reads and answers through its [`Cx`](super::Cx). That of a part is not kept.
+///
 /// A part listens and reads its animations as a whole does, and its [`Render`](super::Render), if it
 /// has one, is not asked: the hooks of the whole say what of the part they use.
 ///
@@ -60,6 +63,10 @@ pub use flui_macros::RenderConfig;
     note = "add `#[derive(RenderConfig)]` to it and `#[affects(..)]` to each of its fields"
 )]
 pub trait RenderConfig {
+    /// What a node keeps for the memory `#[remembers(..)]` names, or `()`.
+    #[doc(hidden)]
+    type Recall: Recall;
+
     /// Swaps in each field of `next` that differs, and answers what the changes mark. What was
     /// replaced is left in `next`, for the caller to drop where user code may run.
     #[doc(hidden)]
@@ -72,6 +79,8 @@ pub trait RenderConfig {
 }
 
 impl<T: RenderConfig> RenderConfig for Box<T> {
+    type Recall = T::Recall;
+
     fn update(&mut self, next: &mut Self) -> RenderUpdateImpact {
         T::update(self, next)
     }

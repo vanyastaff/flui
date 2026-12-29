@@ -32,6 +32,7 @@ mod custom_paint_text;
 mod dispose_eviction;
 #[path = "dpr_pipeline.rs"]
 mod dpr_pipeline;
+mod drafts;
 #[path = "effect_descriptor_poison.rs"]
 mod effect_descriptor_poison;
 mod filter_reach;
@@ -56,6 +57,7 @@ mod cell_update;
 #[path = "frame_unwind.rs"]
 mod frame_unwind;
 
+mod follower_places;
 #[path = "leader_watch.rs"]
 mod leader_watch;
 

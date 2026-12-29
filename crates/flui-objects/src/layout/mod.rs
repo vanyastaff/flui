@@ -51,12 +51,11 @@ mod wrap_split;
 
 // Public items are re-exported through lib.rs; pub use here so that
 // `pub use layout::X` in lib.rs has a pub path to resolve.
-// `shifted_box` is intentionally excluded — AligningShiftedBox is pub(crate)
-// plumbing of the boxes that place one child.
+// `shifted_box` is left out: it is plumbing of the boxes that place one child.
 pub use align::*;
 pub use animated_align::RenderAnimatedAlign;
 pub use animated_inset::RenderAnimatedInset;
-pub use animated_size::*;
+pub use animated_size::{RenderAnimatedSize, SizeMotion, SizeMotionHandle};
 pub use animated_size_factor::RenderAnimatedSizeFactor;
 pub use aspect_ratio::*;
 pub use baseline::*;

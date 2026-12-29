@@ -10,7 +10,6 @@
 //! and future batcher/compositor modules can import from one place.
 
 use flui_foundation::geometry::Rect;
-use flui_layer::GroupComposite;
 use flui_painting::paint::{BlendMode, CoverageClass};
 use smallvec::SmallVec;
 
@@ -432,63 +431,6 @@ impl ResidentMeshBatch {
             && self.scissor == next.scissor
             && self.clip == next.clip
     }
-}
-
-// ─── Offscreen / layer snapshots ─────────────────────────────────────────────
-
-/// Saved render state for `save_layer`/`restore_layer` offscreen compositing.
-///
-/// When `save_layer` is called, the current draw state is captured into this
-/// struct and a fresh segment begins. All subsequent drawing goes into the new
-/// segment. On `restore_layer`, the offscreen content is composited back onto
-/// the parent surface with the layer's opacity applied as a group.
-// Saved draw-order owns nested effect payloads.
-pub(crate) struct SavedLayer {
-    /// Previous draw order (restored on pop)
-    pub(crate) saved_draw_order: Vec<DrawItem>,
-    /// Previous segment (restored on pop)
-    pub(crate) saved_segment: Box<DrawSegment>,
-    /// How the offscreen composites onto the parent.
-    pub(crate) composite: GroupComposite,
-    /// The layer's region in device space `[x, y, w, h]`: its bounds mapped
-    /// through the transform and already cut by the clip, which a composite
-    /// changes in full (`ARCHITECTURE.md`, "Layers, effects and compositing"). `None` falls back
-    /// to the full
-    /// viewport, which only filter layers ask for.
-    pub(crate) bounds: Option<[f32; 4]>,
-    /// Color-filter chain applied to the rendered layer before compositing.
-    ///
-    /// Empty chain = a plain premultiplied composite (the common fast path).
-    /// A non-empty chain is folded left-to-right in `flush_opacity_layer`:
-    /// each filter reads the previous output and writes into a fresh pooled
-    /// texture (ping-pong, ≤2 live textures regardless of chain length N).
-    /// `LayerFilter::ColorMatrix(_)` routes through the color-matrix GPU pass.
-    pub(crate) filters: LayerFilterChain,
-    /// Image filter (bounds-GROWING) to apply via `DrawItem::Filter` instead of
-    /// the normal `DrawItem::OpacityLayer` path.
-    ///
-    /// When `Some`, `restore_layer` emits a `DrawItem::Filter` carrying the
-    /// isolated offscreen content and the pass chain derived from this spec.
-    /// A filter layer never reintegrates: `pop_layer` answers
-    /// `RestoreOutcome::ImageFiltered` for it.
-    pub(crate) image_filter: Option<ImageFilterSpec>,
-    /// The clip a layer applies to its COMPOSITE rather than to the draws
-    /// inside it: a `Clip::AntiAliasWithSaveLayer` layer's own clip, or, for a
-    /// layer whose mode replaces the destination, the ambient rounded clip or
-    /// its rotated bounds as a hard clip, without which the composite would
-    /// change pixels outside its region.
-    ///
-    /// `Some` marks the layer as one that must composite, and forces the
-    /// composite path: for a clip-opened layer the whole point of the mode is
-    /// that the offscreen exists, so the `Reintegrate` fast-path — which
-    /// splices the children straight back into the parent draw order — must
-    /// not swallow it.
-    ///
-    /// `Some(ClipSlot::NONE)` is a real value, not an empty one: a
-    /// rectangular clip is the hardware scissor, which already applied to every
-    /// draw inside the offscreen and is binary, so the composite carries no SDF
-    /// of its own. `None` means the composite needs no clip beyond its region.
-    pub(crate) composite_clip: Option<GroupClip>,
 }
 
 /// A decoded image draw retains source identity and floating filter parameters.
@@ -1810,7 +1752,7 @@ pub(crate) struct PendingOpacityLayer {
     pub(crate) blend: BlendMode,
     /// Color-filter chain applied to the rendered layer before compositing.
     ///
-    /// Forwarded from [`SavedLayer::filters`] at restore time. Empty chain =
+    /// Forwarded from [`SavedLayer::filters`](crate::record::compositor::SavedLayer::filters) at restore time. Empty chain =
     /// plain premultiplied composite (the common fast path). Folded left-to-right
     /// in `flush_opacity_layer`, each filter into the step the frame graph
     /// bound to it (ADR-0429).
@@ -1819,7 +1761,7 @@ pub(crate) struct PendingOpacityLayer {
     /// `Clip::AntiAliasWithSaveLayer` layer's clip, or the clip a
     /// destination-replacing layer's region needs beyond its rectangle.
     ///
-    /// Forwarded from [`SavedLayer::composite_clip`] at restore time and
+    /// Forwarded from [`SavedLayer::composite_clip`](crate::record::compositor::SavedLayer::composite_clip) at restore time and
     /// attached to the composite's `TextureInstance` in `flush_opacity_layer`,
     /// so the clip's coverage multiplies the finished group exactly once.
     pub(crate) composite_clip: Option<GroupClip>,

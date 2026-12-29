@@ -58,6 +58,10 @@ pub(crate) struct DrainedMarks {
 /// The mark of an animation the node listens to: what it changes is known once it is read.
 pub(crate) const SAMPLE: u8 = 16;
 
+/// The mark of a node that asks for another layout of itself. It counts how often it does so in a row,
+/// with nothing else asking for a layout.
+pub(crate) const RERUN: u8 = 32;
+
 /// Every phase `impact` asks for.
 pub(crate) fn bits(impact: RenderUpdateImpact) -> u8 {
     let mut marks = 0;
@@ -106,7 +110,7 @@ impl NotedLayouts {
 
     /// Notes what `marks` of `id` may lay out, and answers whether any of it is new.
     fn note(&mut self, id: RenderId, marks: u8) -> bool {
-        let marked = marks & bit(DirtyKind::Layout) != 0 && self.marked.insert(id);
+        let marked = marks & (bit(DirtyKind::Layout) | RERUN) != 0 && self.marked.insert(id);
         let ticked = marks & SAMPLE != 0 && self.ticked.insert(id);
         marked || ticked
     }
@@ -118,6 +122,9 @@ pub(crate) struct LocalDirtyInbox {
     attachments: RefCell<PagedVec<Option<Attachment>>>,
     /// The nodes whose attachment holds marks not yet drained, each once.
     pending: RefCell<Vec<RenderId>>,
+    /// The attachments in which a layout left a draft since they were last
+    /// taken, each once.
+    drafts: RefCell<Vec<(RenderId, AttachmentEpoch)>>,
     notifier: SharedNotifier,
     /// Set while the owner paints. Paint must not change geometry, so a
     /// layout mark in that window is a bug in the render object that made it.
@@ -131,6 +138,7 @@ impl LocalDirtyInbox {
         Rc::new(Self {
             attachments: RefCell::new(PagedVec::new()),
             pending: RefCell::new(Vec::new()),
+            drafts: RefCell::new(Vec::new()),
             notifier,
             painting: Cell::new(false),
             layout_during_paint: Cell::new(None),
@@ -165,6 +173,18 @@ impl LocalDirtyInbox {
             id,
             epoch,
         }
+    }
+
+    /// Takes the attachments in which a draft may wait.
+    pub(crate) fn take_drafts(&self) -> Vec<(RenderId, AttachmentEpoch)> {
+        self.drafts.take()
+    }
+
+    /// Puts back the attachments whose draft waits on, before those noted since.
+    pub(crate) fn keep_drafts(&self, mut waiting: Vec<(RenderId, AttachmentEpoch)>) {
+        let mut drafts = self.drafts.borrow_mut();
+        waiting.append(&mut drafts);
+        *drafts = waiting;
     }
 
     pub(crate) fn begin_paint(&self) {
@@ -446,6 +466,19 @@ impl LocalRenderInvalidationHandle {
     /// Asks the next drain to read the animations of the node, and requests a frame.
     pub(crate) fn request_sample(&self) -> Result<(), SendError> {
         self.retain(SAMPLE)
+    }
+
+    /// Asks for a layout on behalf of the node itself, and requests a frame.
+    pub(crate) fn request_rerun(&self) -> Result<(), SendError> {
+        self.retain(RERUN)
+    }
+
+    /// Tells the owner that a layout left a draft in the node. The frame that lays it out takes it
+    /// up, so nothing is woken.
+    pub(crate) fn note_draft(&self) {
+        if let Some(inbox) = self.inbox.upgrade() {
+            inbox.drafts.borrow_mut().push((self.id, self.epoch));
+        }
     }
 
     pub(crate) fn withdraw(&self) {

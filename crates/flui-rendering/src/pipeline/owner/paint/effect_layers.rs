@@ -102,7 +102,7 @@ pub(super) fn transform_layer(transform: PaintTransform, origin: Offset) -> Tran
 /// here) and the per-child [`FragmentOp::PushTransform`](crate::context::FragmentOp::PushTransform) op (`RenderFlow`
 /// and any other Variable-arity node giving each child its own paint-time
 /// transform). The result is `T(offset)·M·T(−offset)`.
-pub(super) fn conjugate(
+pub(in crate::pipeline::owner) fn conjugate(
     matrix: flui_foundation::geometry::Matrix4,
     origin: Offset,
 ) -> flui_foundation::geometry::Matrix4 {
@@ -179,11 +179,15 @@ pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
             id,
             bounds,
             viewport,
-        } => Effect::from(MeshSurfaceLayer::new(
-            id,
-            bounds.translate_offset(origin),
-            viewport.translate_offset(origin),
-        )),
+            zoom,
+        } => Effect::from(
+            MeshSurfaceLayer::new(
+                id,
+                bounds.translate_offset(origin),
+                viewport.translate_offset(origin),
+            )
+            .with_zoom(zoom),
+        ),
         FragmentScope::OverPopups => Effect::from(OverPopupsLayer),
         FragmentScope::Popup { id, page } => {
             Effect::from(PopupLayer::new(id, page.translate_offset(origin)))

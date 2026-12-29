@@ -23,7 +23,8 @@ impl Marks {
         self.0[at / 64] & (1 << (at % 64)) != 0
     }
 
-    /// Takes the last position out of the set.
+    /// Takes the last position out of the set, and lets go of the words after it: only a position
+    /// before it may be marked or asked about from then on.
     pub(super) fn take_last(&mut self) -> Option<usize> {
         while self.0.last() == Some(&0) {
             self.0.pop();

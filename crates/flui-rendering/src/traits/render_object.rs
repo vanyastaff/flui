@@ -1003,6 +1003,24 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         crate::RenderUpdateImpact::NONE
     }
 
+    /// Lends out what the last layout of this node left for the end of the frame's layout, if
+    /// anything: a [`Mounted`](crate::layout::Mounted) whose configuration remembers.
+    #[doc(hidden)]
+    fn take_draft(&mut self) -> Option<crate::layout::DueDraft> {
+        None
+    }
+
+    /// Takes back the draft [`take_draft`](Self::take_draft) lent out, once its proposal is decided.
+    #[doc(hidden)]
+    fn settle_draft(
+        &mut self,
+        draft: crate::layout::DueDraft,
+        verdict: crate::layout::Verdict,
+    ) -> Option<crate::layout::Settled> {
+        let _ = (draft, verdict);
+        None
+    }
+
     /// Tears down whatever [`Self::attach`] subscribed to, before this
     /// render object leaves the tree.
     ///

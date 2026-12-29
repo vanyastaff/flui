@@ -43,13 +43,14 @@ use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::time::Duration;
 
+use flui_animation::__runtime::VsyncDriver;
 use flui_animation::{ConstantAnimation, MotionSpec, SharedCurve, SpringDescription, curves};
 use flui_foundation::geometry::{Axis, Offset, Point, RRect, Rect, RelativeRect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::{Leaf, RenderId, TextDirection};
 use flui_objects::{
-    AnimatedSizeState, CarouselConfig, CarouselGeometry, CarouselItemFrames, CarouselLayout,
-    HeaderFrameRecord, HeaderPrototypes, RenderAlign, RenderAnimatedInset, RenderAnimatedSize,
+    CarouselConfig, CarouselGeometry, CarouselItemFrames, CarouselLayout, HeaderFrameRecord,
+    HeaderPrototypes, RenderAlign, RenderAnimatedInset, RenderAnimatedSize, RenderBaseline,
     RenderClipRect, RenderColoredBox, RenderConstrainedBox, RenderConstraintsTransformBox,
     RenderEditable, RenderFirstThatFits, RenderFittedBox, RenderGrid, RenderIgnorePointer,
     RenderIndexedStack, RenderInputRegion, RenderParagraph, RenderPinnedHeaderSliver,
@@ -348,14 +349,22 @@ fn fitted_box(clip: Clip, child: TreeNode) -> TreeNode {
 /// A size motion whose owner is gone: its value stays at zero and it refuses
 /// every resize.
 fn released_motion() -> SizeMotionHandle {
-    SizeMotion::new(
-        MotionSpec::Curve {
-            duration: Duration::from_millis(100),
-            curve: SharedCurve::new(curves::LINEAR),
-        },
-        None,
-    )
-    .handle()
+    SizeMotion::new(None).handle()
+}
+
+fn linear_run() -> MotionSpec {
+    MotionSpec::Curve {
+        duration: Duration::from_millis(100),
+        curve: SharedCurve::new(curves::LINEAR),
+    }
+}
+
+/// A motion whose run cannot be represented, so that a ticked size refuses every resize by it: a
+/// spring of ω = 1e154 is admitted (ω² is finite), but a displacement times ω² is not.
+fn refused_run() -> MotionSpec {
+    let stiff = SpringDescription::with_damping_ratio(1e-300, 1e8, 1.0)
+        .expect("ω = 1e154 and ω² are finite");
+    MotionSpec::Spring(stiff)
 }
 
 /// A box whose shown size stays at zero, its owner gone, so it keeps the
@@ -375,9 +384,13 @@ fn animated_size_over(clip: Clip, alignment: Alignment, child: TreeNode) -> Tree
         BoxConstraints::new(100.0, 200.0, 100.0, 200.0),
     )))
     .child(
-        box_node(RenderAnimatedSize::new(released_motion(), alignment, clip))
-            .label("box")
-            .child(child),
+        box_node(Mounted::new(
+            RenderAnimatedSize::new(released_motion(), linear_run())
+                .with_alignment(alignment)
+                .with_clip_behavior(clip),
+        ))
+        .label("box")
+        .child(child),
     )
 }
 
@@ -449,11 +462,13 @@ const FITTED_BOX: OverflowBox =
     configured_overflow_box!("fitted_box", RenderFittedBox, fitted_box, |shown, clip| {
         shown.clone().with_clip_behavior(clip)
     });
-const ANIMATED_SIZE: OverflowBox = overflow_box!(
+const ANIMATED_SIZE: OverflowBox = configured_overflow_box!(
     "animated_size",
     RenderAnimatedSize,
     animated_size,
-    remove_the_child
+    |shown, clip| RenderAnimatedSize::new(released_motion(), linear_run())
+        .with_alignment(shown.alignment())
+        .with_clip_behavior(clip)
 );
 const CONSTRAINTS_TRANSFORM_BOX: OverflowBox = configured_overflow_box!(
     "constraints_transform_box",
@@ -804,9 +819,10 @@ pub(super) fn harness_fitted_box_hits_and_publishes_a_child_only_where_it_paints
 }
 
 pub(super) fn harness_animated_size_hits_and_publishes_a_child_only_where_it_paints() {
-    hits_and_publishes_a_child_only_where_it_paints::<RenderAnimatedSize>(ANIMATED_SIZE, || {
-        animated_size(Clip::HardEdge, content(leaf_of(TARGET)))
-    });
+    hits_and_publishes_a_child_only_where_it_paints::<Mounted<RenderAnimatedSize>>(
+        ANIMATED_SIZE,
+        || animated_size(Clip::HardEdge, content(leaf_of(TARGET))),
+    );
 }
 
 pub(super) fn harness_constraints_transform_box_hits_and_publishes_a_child_only_where_it_paints() {
@@ -2870,6 +2886,7 @@ pub(super) fn harness_an_overflow_box_clips_after_a_layout_that_fails() {
         let name = object.name;
         let reads_no_line = [
             FITTED_BOX.name,
+            ANIMATED_SIZE.name,
             CONSTRAINTS_TRANSFORM_BOX.name,
             ANIMATED_INSET.name,
         ];
@@ -3193,19 +3210,17 @@ pub(super) fn harness_a_child_that_fits_exactly_does_not_clip() {
     // An animated size whose motion refuses the resize keeps showing the first
     // child's size while the child shrinks; aligned bottom-right, the child
     // then sits at `edge - child`.
-    let stiff = SpringDescription::with_damping_ratio(1e-300, 1e8, 1.0)
-        .expect("ω = 1e154 and ω² are finite");
-    let refusing = SizeMotion::new(MotionSpec::Spring(stiff), None);
+    let driver = VsyncDriver::new();
+    let refusing = SizeMotion::new(Some(driver.vsync()));
     let mut run = mount(
         Host::Alone,
         box_node(Mounted::new(RenderConstrainedBox::new(
             BoxConstraints::new(0.0, 200.0, 0.0, 200.0),
         )))
         .child(
-            box_node(RenderAnimatedSize::new(
-                refusing.handle(),
-                Alignment::BOTTOM_RIGHT,
-                Clip::HardEdge,
+            box_node(Mounted::new(
+                RenderAnimatedSize::new(refusing.handle(), refused_run())
+                    .with_alignment(Alignment::BOTTOM_RIGHT),
             ))
             .label("box")
             .child(
@@ -3401,10 +3416,14 @@ pub(super) fn harness_an_overflow_box_clips_before_its_first_layout() {
         "fitted_box"
     );
 
-    let animated = RenderAnimatedSize::new(released_motion(), Alignment::TOP_LEFT, Clip::HardEdge);
-    assert!(animated.has_visual_overflow(), "animated_size");
+    let animated = Mounted::new(
+        RenderAnimatedSize::new(released_motion(), linear_run())
+            .with_alignment(Alignment::TOP_LEFT),
+    );
     assert_eq!(
-        animated.describe_approximate_paint_clip(0, size),
+        flui_rendering::traits::RenderObject::<BoxProtocol>::describe_approximate_paint_clip(
+            &animated, 0, size
+        ),
         clip,
         "animated_size"
     );
@@ -3692,23 +3711,19 @@ pub(super) fn harness_an_overflow_by_one_operand_alone_clips() {
 /// box's size, is aligned in it rather than left at an offset kept from a
 /// larger child.
 pub(super) fn harness_an_animated_size_answers_from_where_its_child_lies() {
-    // A live motion whose run cannot be represented refuses every resize, so
-    // the shown size and the target stay at the first child's 100×100 while
-    // the child grows: a spring of ω = 1e154 is admitted (ω² is finite), but
-    // a 100-unit displacement times ω² is not.
-    let stiff = SpringDescription::with_damping_ratio(1e-300, 1e8, 1.0)
-        .expect("ω = 1e154 and ω² are finite");
-    let refusing = SizeMotion::new(MotionSpec::Spring(stiff), None);
+    // A motion that refuses every resize: the shown size stays at the first child's 100×100 while
+    // the child grows.
+    let driver = VsyncDriver::new();
+    let refusing = SizeMotion::new(Some(driver.vsync()));
     let mut run = mount(
         Host::Alone,
         box_node(Mounted::new(RenderConstrainedBox::new(
             BoxConstraints::new(100.0, 200.0, 100.0, 200.0),
         )))
         .child(
-            box_node(RenderAnimatedSize::new(
-                refusing.handle(),
-                Alignment::TOP_LEFT,
-                Clip::HardEdge,
+            box_node(Mounted::new(
+                RenderAnimatedSize::new(refusing.handle(), refused_run())
+                    .with_alignment(Alignment::TOP_LEFT),
             ))
             .label("box")
             .child(
@@ -3736,13 +3751,9 @@ pub(super) fn harness_an_animated_size_answers_from_where_its_child_lies() {
         },
     );
     run.pump();
-    let animated = run
-        .owner()
-        .render_object::<RenderAnimatedSize>(id)
-        .expect("the box is an animated size");
     assert_eq!(
-        (animated.state(), run.box_geometry(id)),
-        (AnimatedSizeState::Stable, BOX.size()),
+        (driver.vsync().has_running(), run.box_geometry(id)),
+        (false, BOX.size()),
         "precondition: the resize is refused, so no run starts and the size stays"
     );
     assert_clips(&run, ANIMATED_SIZE, "a refused resize");
@@ -3757,10 +3768,9 @@ pub(super) fn harness_an_animated_size_answers_from_where_its_child_lies() {
         )))
         .label("parent")
         .child(
-            box_node(RenderAnimatedSize::new(
-                released_motion(),
-                Alignment::BOTTOM_RIGHT,
-                Clip::HardEdge,
+            box_node(Mounted::new(
+                RenderAnimatedSize::new(released_motion(), linear_run())
+                    .with_alignment(Alignment::BOTTOM_RIGHT),
             ))
             .label("box")
             .child(seen_child(
@@ -3837,14 +3847,10 @@ impl RenderBox for BaselineAboveBottom {
     }
 }
 
-/// The alphabetic baseline the box labelled `box` serves.
-fn served_baseline(run: &FrameRun) -> Option<f64> {
-    let animated = run
-        .owner()
-        .render_object::<RenderAnimatedSize>(run.id("box"))
-        .expect("the box is an animated size");
-    RenderBox::compute_distance_to_actual_baseline(animated, TextBaseline::Alphabetic)
-        .expect("the baseline query succeeds")
+/// The alphabetic baseline the box labelled `parent` serves, under a baseline of 300, where a box
+/// that serves none counts as its height.
+fn served_baseline(run: &FrameRun) -> f64 {
+    300.0 - run.offset(run.id("parent")).dy
 }
 
 /// An animated size serves the baseline of the child its last layout laid
@@ -3855,31 +3861,32 @@ pub(super) fn harness_an_animated_size_serves_the_baseline_of_the_child_it_laid_
     // baseline is 190.
     let mut run = mount(
         Host::Alone,
-        box_node(Mounted::new(RenderConstrainedBox::new(
-            BoxConstraints::new(100.0, 200.0, 100.0, 200.0),
+        box_node(Mounted::new(RenderBaseline::new(
+            TextBaseline::Alphabetic,
+            300.0,
         )))
-        .label("parent")
         .child(
-            box_node(RenderAnimatedSize::new(
-                released_motion(),
-                Alignment::TOP_LEFT,
-                Clip::HardEdge,
-            ))
-            .label("box")
+            box_node(Mounted::new(RenderConstrainedBox::new(
+                BoxConstraints::new(100.0, 200.0, 100.0, 200.0),
+            )))
+            .label("parent")
             .child(
-                box_node(Mounted::new(RenderConstrainedBox::new(
-                    BoxConstraints::tight(Size::new(200.0, 200.0)),
-                )))
-                .label("child")
-                .child(box_node(BaselineAboveBottom::default())),
+                box_node(Mounted::new(
+                    RenderAnimatedSize::new(released_motion(), linear_run())
+                        .with_alignment(Alignment::TOP_LEFT),
+                ))
+                .label("box")
+                .child(
+                    box_node(Mounted::new(RenderConstrainedBox::new(
+                        BoxConstraints::tight(Size::new(200.0, 200.0)),
+                    )))
+                    .label("child")
+                    .child(box_node(BaselineAboveBottom::default())),
+                ),
             ),
         ),
     );
-    assert_eq!(
-        served_baseline(&run),
-        Some(190.0),
-        "precondition: the full path"
-    );
+    assert_eq!(served_baseline(&run), 190.0, "precondition: the full path");
 
     // A tight 100×100 parent lays the child out at 100×100: baseline 90.
     let parent = run.id("parent");
@@ -3895,7 +3902,7 @@ pub(super) fn harness_an_animated_size_serves_the_baseline_of_the_child_it_laid_
     run.pump();
     assert_eq!(
         served_baseline(&run),
-        Some(90.0),
+        90.0,
         "the tight path serves the baseline of the child it laid out"
     );
 
@@ -3904,7 +3911,7 @@ pub(super) fn harness_an_animated_size_serves_the_baseline_of_the_child_it_laid_
     run.pump();
     assert_eq!(
         served_baseline(&run),
-        None,
+        100.0,
         "a box whose child is gone serves no baseline"
     );
 }
@@ -3968,10 +3975,9 @@ pub(super) fn harness_an_overflow_box_clips_after_a_size_the_walk_refuses() {
             ),
             (
                 || {
-                    box_node(RenderAnimatedSize::new(
-                        released_motion(),
-                        Alignment::TOP_LEFT,
-                        Clip::HardEdge,
+                    box_node(Mounted::new(
+                        RenderAnimatedSize::new(released_motion(), linear_run())
+                            .with_alignment(Alignment::TOP_LEFT),
                     ))
                 },
                 ANIMATED_SIZE,
@@ -4400,11 +4406,10 @@ fn harness_animated_size_does_not_move_toward_a_failed_child_stand_in() {
     // 1. Settled at (80, 60), then child fails: must stay at (80, 60) with no motion.
     let (size_motion, driver, mut clock) = super::animated_size_motion();
     let mut run = RenderTester::mount(
-        box_node(RenderAnimatedSize::new(
+        box_node(Mounted::new(RenderAnimatedSize::new(
             size_motion.handle(),
-            Alignment::CENTER,
-            Clip::HardEdge,
-        ))
+            linear_run(),
+        )))
         .label("box")
         .child(
             box_node(FallibleSizeLeaf {
@@ -4434,13 +4439,8 @@ fn harness_animated_size_does_not_move_toward_a_failed_child_stand_in() {
     super::tick_size(&driver, &mut clock, 50);
     let _ = run.try_pump();
 
-    let animated = run
-        .owner()
-        .render_object::<RenderAnimatedSize>(box_id)
-        .expect("box is RenderAnimatedSize");
-    assert_eq!(
-        animated.state(),
-        AnimatedSizeState::Stable,
+    assert!(
+        !driver.vsync().has_running(),
         "a failed child layout must not retarget the state machine"
     );
     assert_eq!(
@@ -4473,11 +4473,10 @@ fn harness_animated_size_does_not_move_toward_a_failed_child_stand_in() {
     // 2. First layout fails in Start: stays in Start and snaps when child recovers.
     let (size_motion, _driver, _clock) = super::animated_size_motion();
     let mut run = RenderTester::mount(
-        box_node(RenderAnimatedSize::new(
+        box_node(Mounted::new(RenderAnimatedSize::new(
             size_motion.handle(),
-            Alignment::CENTER,
-            Clip::HardEdge,
-        ))
+            linear_run(),
+        )))
         .label("box")
         .child(
             box_node(FallibleSizeLeaf {
@@ -4491,15 +4490,6 @@ fn harness_animated_size_does_not_move_toward_a_failed_child_stand_in() {
     .run_frame();
     let box_id = run.id("box");
     let child_id = run.id("child");
-    let animated = run
-        .owner()
-        .render_object::<RenderAnimatedSize>(box_id)
-        .expect("box is RenderAnimatedSize");
-    assert_eq!(
-        animated.state(),
-        AnimatedSizeState::Start,
-        "a failing first layout must leave the state machine in Start"
-    );
     flui_rendering::testing::update_render_object::<FallibleSizeLeaf>(
         run.owner_mut(),
         child_id,

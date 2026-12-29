@@ -136,7 +136,7 @@ impl SceneHost {
             return (answer, false);
         }
         let released = self.apply_patch();
-        if let Some(applied) = pipeline.scene_applied(self.owner.current()) {
+        if let Some(applied) = pipeline.scene_applied(&self.owner) {
             applied.announce();
         }
         self.restock(released);
@@ -188,7 +188,7 @@ impl SceneHost {
             return (answer, false);
         }
         let released = self.apply_patch();
-        cell.scene_applied(self.owner.current());
+        cell.scene_applied(&self.owner);
         self.restock(released);
         (answer, true)
     }

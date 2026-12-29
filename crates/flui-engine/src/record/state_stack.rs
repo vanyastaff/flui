@@ -427,6 +427,21 @@ impl GpuStateStack {
             .concat(&glam::DMat4::from_cols_array(&matrix.m), motion);
     }
 
+    /// Enters the offscreen `to_texels` takes a picture to: on the grid of its texels, or on none
+    /// for a picture that `is_resampled` on its way to the screen (ADR-0430 §1, ADR-0568 §3).
+    pub(crate) fn enter_offscreen(
+        &mut self,
+        to_texels: &flui_foundation::geometry::Matrix4,
+        is_resampled: bool,
+    ) {
+        let matrix = glam::DMat4::from_cols_array(&to_texels.m);
+        if is_resampled {
+            self.ctm.concat_resampled(&matrix);
+        } else {
+            self.ctm.concat(&matrix, flui_layer::Motion::AtRest);
+        }
+    }
+
     /// The transform and grid in force, which [`Self::set_ctm`] reinstalls.
     #[inline]
     pub(crate) const fn ctm(&self) -> Ctm {
