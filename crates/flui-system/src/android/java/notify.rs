@@ -12,10 +12,11 @@ use flui_platform::capability::{
     REQUEST_PERMISSIONS_EXTRA,
 };
 use jni::Env;
-use jni::objects::{Global, JObject, JString};
+use jni::objects::{JObject, JString};
 
 use super::super::UNNAMED_FAILURE;
 use super::super::notifications::PermissionQuestion;
+use super::app::{AppContext, view};
 use super::{Java, StringSetter, in_frame, put_string, string_array, with_string};
 use crate::android_sdk::android::Rdrawable;
 use crate::android_sdk::android::app::{
@@ -25,7 +26,6 @@ use crate::android_sdk::android::app::{
 };
 use crate::android_sdk::android::content::pm::PackageItemInfo;
 use crate::android_sdk::android::content::{Context, Intent};
-use crate::android_sdk::android::net::Uri;
 use crate::android_sdk::android::os::BuildVERSION;
 use crate::notifications::lane::NotificationCentre;
 use crate::notifications::{
@@ -47,17 +47,11 @@ const IMPORTANCE_NONE: i32 = 0;
 const GET_PERMISSIONS: i32 = 0x1000;
 /// `PendingIntent.FLAG_UPDATE_CURRENT` and `FLAG_IMMUTABLE`.
 const PENDING: i32 = 0x0800_0000 | 0x0400_0000;
-/// `Intent.FLAG_ACTIVITY_NEW_TASK`.
-const NEW_TASK: i32 = 0x1000_0000;
-/// The local references one call makes, with room to spare.
-const LOCALS: usize = 64;
 
 /// What the runtime's lane shows notifications through.
 #[derive(Clone)]
 pub(super) struct AndroidCentre {
-    java: Arc<Java>,
-    /// The application's `Context`, which outlives an Activity.
-    context: Arc<Global<JObject<'static>>>,
+    app: AppContext,
     /// A file that is there once the user was asked: no call of Android's
     /// tells a user who was not asked from one who said no.
     asked: Option<PathBuf>,
@@ -94,19 +88,8 @@ pub(super) fn declares_the_permission(activity: &Activity) -> Option<bool> {
 impl AndroidCentre {
     /// The centre of the application `activity` is of.
     pub(super) fn new(java: Arc<Java>, activity: &Activity) -> Option<Self> {
-        let context = activity
-            .with_java(|frame| {
-                in_frame(frame, |env, activity| {
-                    let context = env
-                        .as_cast::<Context<'_>>(activity)?
-                        .get_application_context(env)?;
-                    env.new_global_ref(AsRef::<JObject<'_>>::as_ref(&context))
-                })
-            })
-            .and_then(Result::ok)?;
         Some(Self {
-            java,
-            context: Arc::new(context),
+            app: AppContext::of(java, activity)?,
             asked: super::keystore::folder(activity)
                 .ok()
                 .map(|secrets| secrets.with_file_name("notifications-asked")),
@@ -118,22 +101,9 @@ impl AndroidCentre {
         &self,
         call: impl FnOnce(&mut Env<'_>, &Context<'_>) -> jni::errors::Result<R>,
     ) -> Result<R, NotificationError> {
-        self.java
-            .attached(|env| {
-                env.with_local_frame(LOCALS, |env| {
-                    let context = env.new_local_ref(self.context.as_obj())?;
-                    let context = env.cast_local::<Context<'_>>(context)?;
-                    call(env, &context)
-                })
-            })
-            .map_err(|error| {
-                tracing::warn!(
-                    target: "flui_system::android",
-                    %error,
-                    "a notification call failed"
-                );
-                NotificationError::Failed(UNNAMED_FAILURE)
-            })
+        self.app
+            .run("a notification call", call)
+            .ok_or(NotificationError::Failed(UNNAMED_FAILURE))
     }
 
     fn read_permission(&self) -> PermissionAnswer {
@@ -196,19 +166,7 @@ fn press<'local>(
     part: usize,
     link: &str,
 ) -> jni::errors::Result<PendingIntent<'local>> {
-    let action = env.new_string("android.intent.action.VIEW")?;
-    let uri = env.new_string(link)?;
-    let uri = Uri::parse(env, &uri)?;
-    let intent = Intent::new2(env, &action, &uri)?;
-    with_string(
-        env,
-        &intent,
-        StringSetter::Category,
-        "android.intent.category.BROWSABLE",
-    )?;
-    let package = context.get_package_name(env)?;
-    intent.set_package(env, &package)?;
-    intent.add_flags(env, NEW_TASK)?;
+    let intent = view(env, context, link)?;
     put_string(env, &intent, NOTIFICATION_EXTRA, Some(id.as_str()))?;
     PendingIntent::get_activity(env, context, code(id, part), &intent, PENDING)
 }

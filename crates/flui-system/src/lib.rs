@@ -18,7 +18,8 @@
 //!   on the application's dock or taskbar entry.
 //! - **User folders**: [`user_dirs::UserDirs`], where the user keeps
 //!   documents, downloads and the rest.
-//! - **Jump list**: [`jump_list::JumpList`], Windows only.
+//! - **Quick actions**: [`quick_actions::QuickActions`], what the user can start from
+//!   the application's icon.
 //! - **The OS**: [`os::Os`], what the system is.
 //! - **Secrets**: [`secrets::Secrets`], tokens and passwords the system keeps
 //!   for the application under the user's key.
@@ -46,7 +47,6 @@ pub mod dialog;
 pub mod grant;
 #[cfg(any(target_os = "ios", test))]
 mod ios;
-pub mod jump_list;
 #[cfg(not(target_arch = "wasm32"))]
 mod lane;
 #[cfg(any(target_os = "macos", test))]
@@ -59,6 +59,7 @@ mod owner;
 #[cfg(target_os = "linux")]
 mod portal;
 mod providers;
+pub mod quick_actions;
 pub mod sandbox;
 pub mod secrets;
 pub mod share;
@@ -131,7 +132,7 @@ fn platform_providers() -> providers::Providers {
 }
 
 /// A platform FLUI has no provider on yet refuses every service with
-/// `NotYetOnThisHost`, and the jump list, which is Windows', for good.
+/// `NotYetOnThisHost`, and the quick actions, which few systems have, for good.
 #[cfg(not(any(
     windows,
     target_os = "macos",
@@ -153,7 +154,7 @@ fn platform_providers() -> providers::Providers {
         global_shortcuts: Refused(NotYetOnThisHost),
         taskbar: Refused(NotYetOnThisHost),
         user_dirs: Refused(NotYetOnThisHost),
-        jump_list: Refused(NotOnThisPlatform),
+        quick_actions: Refused(NotOnThisPlatform),
         os: Refused(NotYetOnThisHost),
         grants: Refused(NotYetOnThisHost),
         secrets: Refused(NotYetOnThisHost),
