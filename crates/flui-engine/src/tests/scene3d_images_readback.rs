@@ -15,6 +15,9 @@ use super::scene3d_readback::{front_orthographic, pixel_at, unlit};
 
 const SIDE: u32 = 64;
 
+/// Records one way a 3D scene shows an image.
+type Record<'a> = &'a dyn Fn(&mut Canvas, Image);
+
 /// How much of a pixel in column `x` the image of [`cut_out`] covers, magnified over
 /// [`SIDE`] columns by a sampler that repeats it where `repeats` and else clamps it.
 fn coverage(x: u32, repeats: bool) -> f32 {
@@ -82,7 +85,7 @@ fn a_cut_out_in_a_3d_scene_shows_no_hidden_colour_along_its_edge() {
     };
     let shown = [200, 60, 20];
     let bounds = Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE));
-    let draw = |record: &dyn Fn(&mut Canvas, Image), image: Image| {
+    let draw = |record: Record<'_>, image: Image| {
         let mut canvas = Canvas::new();
         record(&mut canvas, image);
         let mut scene = SceneBuilder::new();
@@ -95,7 +98,7 @@ fn a_cut_out_in_a_3d_scene_shows_no_hidden_colour_along_its_edge() {
             .collect::<Vec<_>>()
     };
     // What is drawn, whether its sampler repeats the image, and how.
-    let kinds: [(&str, bool, &dyn Fn(&mut Canvas, Image)); 4] = [
+    let kinds: [(&str, bool, Record<'_>); 4] = [
         ("an opaque card", false, &|canvas, image| {
             canvas.draw_card_scene3d(bounds, card(image, 1.0));
         }),

@@ -375,7 +375,7 @@ pub(super) fn load_color_texture(
     })
 }
 
-/// The texture of `image` as data (a normal, roughness and metalness), whose alpha multiplies
+/// The texture of `image` as data (a normal, a metallic-roughness map), whose alpha multiplies
 /// nothing; `None` where it did not load.
 pub(super) fn load_data_texture(
     resources: &mut GpuResources,

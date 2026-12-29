@@ -110,8 +110,8 @@ pixel and every picture is still the one the walk draws.
   image shader tiles (`TextureKey::standalone`), so a cut-out in a scene takes nothing from its transparent
   texels. One that stays straight, of half floats or of blocks, is interpolated there as it is: the 3D
   shaders have no walk.
-- A shader that takes the image's texels as they are given (a fragment program, a material's normal map and
-  its map of roughness and metalness) asks for `TextureKey::as_given`, which is never premultiplied. The key
+- A shader that takes the image's texels as they are given (a fragment program, a material's normal and
+  metallic-roughness maps) asks for `TextureKey::as_given`, which is never premultiplied. The key
   says which of the two an entry is, so an image used both ways has two entries, but for a `KTX2` image that
   is opaque or whose blocks the device samples, which has one.
 - `CachedTexture::route` answers `TexelRoute::Sampled` for opaque and premultiplied texels and
