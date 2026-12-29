@@ -296,6 +296,11 @@ struct SubpixelShape {
     /// one device pixel across both axes, falling to 0 at two pixels across
     /// its longer one.
     point_weight: f32,
+    /// The least coverage either axis's two sides give the pixel, measured on the screen: no
+    /// point of the shape lies past them, so it covers no more. The shape's field names the side
+    /// nearest in the shape's own units, which under a skew or an uneven scale is not always the
+    /// nearest on the screen, and beside a corner its coverage alone leaves the other side out.
+    side_coverage: f32,
 }
 
 /// Measures the shape `SubpixelShape` describes; `round` states that it is
@@ -318,7 +323,10 @@ fn subpixelShape(
     shape.grown = max(half, 0.5 * pixel);
     let ratio = half / max(shape.grown, vec2<f32>(1e-30));
     shape.scale = ratio.x * ratio.y;
-    let extent = 2.0 * half / max(pixel, vec2<f32>(1e-30));
+    let divisor = max(pixel, vec2<f32>(1e-30));
+    let past = (abs(p) - shape.grown) / divisor;
+    shape.side_coverage = edgeCoverage(max(past.x, past.y), 1.0);
+    let extent = 2.0 * half / divisor;
     shape.point_weight = clamp(2.0 - max(extent.x, extent.y), 0.0, 1.0);
     shape.point_coverage = 0.0;
     // Once the longer axis reaches two device pixels (`point_weight == 0`),
@@ -350,9 +358,9 @@ fn subpixelShape(
 /// The coverage `shape` draws from `coverage`, its field's coverage at
 /// `shape.grown`: scaled to its area, blended toward its point coverage as it
 /// shrinks below two device pixels. A shape two device pixels across its
-/// longer axis and one across its shorter draws `coverage` exactly.
+/// longer axis and one across its shorter draws `coverage` itself, up to its `side_coverage`.
 fn subpixelCoverage(shape: SubpixelShape, coverage: f32) -> f32 {
-    let grown = coverage * shape.scale;
+    let grown = min(coverage, shape.side_coverage) * shape.scale;
     return select(
         mix(grown, shape.point_coverage, shape.point_weight),
         grown,

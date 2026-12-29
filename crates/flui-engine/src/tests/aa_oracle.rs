@@ -73,7 +73,7 @@ mod gpu_tests {
 
     use crate::painter::FramePainter;
 
-    use super::{analytic_coverage, inside_rotated_rect};
+    use super::{analytic_coverage, inside_rect, inside_rotated_rect};
 
     // ── Harness constants ─────────────────────────────────────────────────────
 
@@ -306,6 +306,113 @@ mod gpu_tests {
             "interior pixel must be nearly opaque; got alpha={}",
             pixels[interior_idx][3]
         );
+    }
+
+    // ── A box under a map that is not conformal ─────────────────────────────
+
+    /// A box under a skew, or stretched along one axis, covers of no pixel more than either pair
+    /// of its sides leaves of it: beside a corner the side nearest in the box's own units may lie
+    /// farther on the screen than the other, and a pixel measured to it alone is drawn whole.
+    ///
+    /// Red-check: take `side_coverage` out of `subpixelCoverage` (`include/sdf.wgsl`).
+    #[test]
+    fn a_skewed_or_stretched_box_keeps_the_edge_of_both_sides_at_its_corners() {
+        use flui_foundation::geometry::{Matrix4, Offset, RRect, Radius};
+        use flui_painting::paint::{Shader, TileMode};
+
+        let (device, queue) = acquire_test_device_and_queue();
+        let half = (12.0_f32, 10.0_f32);
+        // The columns of the map and the box's centre on the screen. Each is turned or skewed: an
+        // upright box is fitted to whole pixels (ADR-0425) and has no edge to share.
+        let maps = [
+            ("skew", [1.0_f32, 0.0, 2.0, 1.0], (62.0_f32, 64.0_f32)),
+            ("skew and tilt", [1.0, 0.4, 1.5, 1.0], (61.3, 62.6)),
+            (
+                "stretch and turn",
+                [3.94, 0.695, -0.174, 0.985],
+                (64.2, 64.4),
+            ),
+            (
+                "turn and stretch",
+                [0.985, 0.174, -0.695, 3.94],
+                (64.4, 63.8),
+            ),
+        ];
+        let white = Paint::fill(Color::WHITE);
+        let gradient = white.clone().with_shader(Shader::linear_gradient(
+            Offset::new(-1.0, 0.0),
+            Offset::new(1.0, 0.0),
+            [Color::WHITE, Color::WHITE],
+            TileMode::Clamp,
+        ));
+        for (map, [a, b, c, d], (cx, cy)) in maps {
+            let determinant = a * d - b * c;
+            // What the sides across the box, then those down it, leave of a pixel.
+            let between = |x: f32, y: f32, sides: (f32, f32)| {
+                let (x, y) = (x - cx, y - cy);
+                let across = (d * x - c * y) / determinant;
+                let down = (a * y - b * x) / determinant;
+                inside_rect(across, down, sides.0, sides.1)
+            };
+            let bounds: Vec<u8> = (0..SURFACE_WIDTH * SURFACE_HEIGHT)
+                .map(|index| {
+                    let x = (index % SURFACE_WIDTH) as f32 + 0.5;
+                    let y = (index / SURFACE_WIDTH) as f32 + 0.5;
+                    let across = analytic_coverage(x, y, |x, y| between(x, y, (half.0, f32::MAX)));
+                    let down = analytic_coverage(x, y, |x, y| between(x, y, (f32::MAX, half.1)));
+                    (across.min(down) * 255.0).round() as u8
+                })
+                .collect();
+            for (kind, paint, radius) in [
+                ("a colour", &white, 0.0),
+                ("a gradient", &gradient, 0.0),
+                ("small round corners", &white, 0.5),
+            ] {
+                let (surface, view) = create_render_surface(&device);
+                clear_surface(&device, &queue, &view);
+                let mut painter = build_painter(Arc::clone(&device), Arc::clone(&queue));
+                let mut matrix = Matrix4::IDENTITY;
+                [matrix.m[0], matrix.m[1], matrix.m[4], matrix.m[5]] = [a, b, c, d].map(f64::from);
+                [matrix.m[12], matrix.m[13]] = [cx, cy].map(f64::from);
+                painter.transform(&matrix);
+                let rect = Rect::from_ltrb(
+                    f64::from(-half.0),
+                    f64::from(-half.1),
+                    f64::from(half.0),
+                    f64::from(half.1),
+                );
+                if radius > 0.0 {
+                    painter.draw_rrect(
+                        RRect::from_rect_and_radius(rect, Radius::circular(radius)),
+                        paint,
+                    );
+                } else {
+                    painter.draw_rect(rect, paint);
+                }
+                let mut encoder =
+                    crate::device::encoder::FrameEncoder::new(&device, Some("Mapped Box"));
+                painter
+                    .render(
+                        crate::device::RenderTarget::sampleable(&view, &surface),
+                        &mut encoder,
+                    )
+                    .expect("painter.render must succeed");
+                queue.submit(encoder.finish());
+
+                let pixels = readback_pixels(&device, &queue, &surface);
+                let middle = (cy as u32 * SURFACE_WIDTH + cx as u32) as usize;
+                assert_eq!(pixels[middle][3], 255, "{kind} under a {map} is drawn");
+                for (index, (pixel, bound)) in pixels.iter().zip(&bounds).enumerate() {
+                    let drawn = pixel[3];
+                    assert!(
+                        drawn <= bound.saturating_add(CALIBRATION_TOLERANCE_U8),
+                        "{kind} under a {map}, pixel ({}, {}): {drawn} of 255 drawn, {bound} at most",
+                        index % SURFACE_WIDTH as usize,
+                        index / SURFACE_WIDTH as usize,
+                    );
+                }
+            }
+        }
     }
 
     // ── Pixel-aligned rects cover their corner pixels fully ──────────────────
