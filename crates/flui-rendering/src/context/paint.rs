@@ -52,9 +52,10 @@ use std::sync::Arc;
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_foundation::{Arity, Optional, Single, Variable};
 use flui_layer::{
-    ColorTrack, FollowerLayer, LayerFilter, LeaderLayer, MeshTrack, MotionTrack, TransformTrack,
+    ColorTrack, FollowerLayer, LayerFilter, LeaderLayer, LensTrack, MeshTrack, MotionTrack,
+    TransformTrack,
 };
-use flui_painting::paint::{BlendMode, Clip, GlassLens, Paint, Shader};
+use flui_painting::paint::{BlendMode, Clip, Paint, Shader};
 use flui_painting::styling::{Color, MeshGradient};
 use flui_painting::{Canvas, DamageExtent, DisplayList, MeasuringCanvas, RecordingCanvas};
 
@@ -209,9 +210,8 @@ pub enum FragmentScope {
         bounds: Rect<f64>,
         /// The shared backdrop sampled instead of the live one, if grouped.
         group: Option<flui_layer::BackdropGroupKey>,
-        /// The pane of glass the filtered backdrop is seen through, if any: boxed, as few scopes have
-        /// one and it would widen every other.
-        lens: Option<Box<GlassLens>>,
+        /// The pane of glass the filtered backdrop is seen through, if any.
+        lens: Option<LensTrack>,
     },
     /// Annotated region (`RenderAnnotatedRegion`) — attaches `value` to
     /// this node's box for readers of the composited scene.
@@ -980,7 +980,7 @@ impl<'a, A: Arity> PaintContext<'a, A> {
     /// — shifted to global space by the composer, matching every other
     /// `with_*` scope method.
     ///
-    /// A `filter` that is a [`BlurTrack`](flui_layer::BlurTrack) is stated once and drawn by the
+    /// A `filter` that is a [`BlurTrack`](flui_layer::BlurTrack) and a `lens` that is a [`LensTrack`] are stated once and drawn by the
     /// raster side at each tick (ADR-0439 §2).
     ///
     /// With a `group`, the filter samples the backdrop shared by every
@@ -991,7 +991,7 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         filter: impl Into<LayerFilter>,
         blend_mode: BlendMode,
         group: Option<flui_layer::BackdropGroupKey>,
-        lens: Option<GlassLens>,
+        lens: Option<LensTrack>,
         f: impl FnOnce(&mut Self),
     ) {
         let bounds = Rect::from_origin_size(Point::ZERO, self.size);
@@ -1000,7 +1000,7 @@ impl<'a, A: Arity> PaintContext<'a, A> {
             blend_mode,
             bounds,
             group,
-            lens: lens.map(Box::new),
+            lens,
         });
         f(self);
         self.rec.pop_scope();

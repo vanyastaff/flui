@@ -1180,3 +1180,171 @@ mod mesh {
         );
     }
 }
+
+mod lens {
+    use std::f64::consts::TAU;
+    use std::time::Duration;
+
+    use flui_foundation::geometry::{Lerp, Rect};
+    use flui_layer::{
+        BackdropFilterLayer, CubicBezier, CubicBezierTrack, Layer, LensMix, LensTrack, RepeatTrack,
+        TrackTime,
+    };
+    use flui_painting::paint::{
+        BlendMode, CornerCurve, FilterLength, GlassLens, ImageFilter, RimLight, UnitAmount,
+    };
+
+    const SECOND: Duration = Duration::from_secs(1);
+    /// A pane whose own bevel is 8 wide and 14.4 deep.
+    fn pane() -> Rect<f64> {
+        Rect::from_xywh(0.0, 0.0, 200.0, 40.0)
+    }
+
+    fn after(millis: u64) -> TrackTime {
+        TrackTime::ZERO.saturating_add(Duration::from_millis(millis))
+    }
+
+    fn fade(start: u64) -> CubicBezierTrack {
+        CubicBezierTrack::try_new(CubicBezier::LINEAR, after(start), SECOND, 1.0, 0.0)
+            .expect("a second from one to zero")
+    }
+
+    /// Radii along x and y, bevel, depth, dispersion, angle, strength and width.
+    fn numbers(track: &LensTrack, at: u64) -> [f64; 8] {
+        let parts = track.mix_at(after(at)).over(pane()).parts();
+        let (angle, strength, width) = parts.light.parts();
+        [
+            parts.corners.bottom_right.x,
+            parts.corners.bottom_right.y,
+            parts.bevel.expect("stated").get(),
+            parts.depth.expect("stated").get(),
+            f64::from(parts.dispersion.get()),
+            angle,
+            f64::from(strength.get()),
+            width.get(),
+        ]
+    }
+
+    fn assert_near(is: [f64; 8], wanted: [f64; 8]) {
+        let near = std::iter::zip(is, wanted).all(|(is, wanted)| (is - wanted).abs() < 1e-6);
+        assert!(near, "{is:?}, not {wanted:?}");
+    }
+
+    fn lit(angle: f64, strength: f32, width: f64) -> RimLight {
+        RimLight::DEFAULT
+            .from_angle(angle)
+            .strength(UnitAmount::new(strength))
+            .width(FilterLength::new(width))
+    }
+
+    /// Every number goes its own way; those a lens leaves to its pane blend with stated ones, and the
+    /// light turns the short way round.
+    #[test]
+    fn the_numbers_of_a_lens_go_between_two() {
+        let plain = GlassLens::new(f64::INFINITY)
+            .dispersion(UnitAmount::ZERO)
+            .light(lit(3.0, 0.0, 1.0));
+        let stated = GlassLens::new(4.0)
+            .bevel(FilterLength::new(16.0))
+            .depth(FilterLength::new(0.0))
+            .dispersion(UnitAmount::new(0.5))
+            .light(lit(-3.0, 1.0, 3.0))
+            .curve(CornerCurve::Circular);
+        let track = LensTrack::still(plain)
+            .try_sent(stated, after(0), fade(0))
+            .expect("a run");
+        assert_near(
+            numbers(&track, 0),
+            [20.0, 20.0, 8.0, 14.4, 0.0, 3.0 - TAU, 0.0, 1.0],
+        );
+        let short = std::f64::consts::PI - 3.0;
+        // The share of the depth left is of the bevel at that time, 12.
+        assert_near(
+            numbers(&track, 500),
+            [12.0, 12.0, 12.0, 10.8, 0.25, -3.0 - short, 0.5, 2.0],
+        );
+        assert_eq!(track.mix_at(after(1_000)), LensMix::from(stated));
+        let curve = track.mix_at(after(1)).over(pane()).parts().curve;
+        assert_eq!(curve, CornerCurve::Circular, "at once");
+
+        let between = LensMix::from(plain).lerp_to(&LensMix::from(stated), 0.5);
+        let mut shown = numbers(&LensTrack::still(between), 0);
+        shown[5] -= if shown[5] > 0.0 { TAU } else { 0.0 };
+        assert_near(shown, numbers(&track, 500));
+        assert_eq!(
+            LensTrack::from(plain)
+                .mix_at(after(7))
+                .over(pane())
+                .parts()
+                .corners
+                .top_left
+                .x,
+            20.0
+        );
+    }
+
+    /// Turned midway, each number keeps its value and its speed, and no angle takes a round.
+    #[test]
+    fn a_lens_sent_elsewhere_midway_goes_on() {
+        let lens = |radius, bevel: Option<f64>, angle| {
+            let lens = GlassLens::new(radius).light(lit(angle, 0.5, 2.0));
+            match bevel {
+                Some(bevel) => lens.bevel(FilterLength::new(bevel)),
+                None => lens,
+            }
+        };
+        let first = LensTrack::still(lens(2.0, None, 3.0))
+            .try_sent(lens(12.0, Some(20.0), -3.0), after(0), fade(0))
+            .expect("a run");
+        let second = first
+            .try_sent(lens(f64::INFINITY, None, 0.5), after(400), fade(400))
+            .expect("a run");
+        let turned = |mut numbers: [f64; 8]| {
+            numbers[5] = numbers[5].rem_euclid(TAU);
+            numbers
+        };
+        assert_near(turned(numbers(&first, 400)), turned(numbers(&second, 400)));
+        let speed =
+            |track: &LensTrack, from: u64| numbers(track, from + 1)[2] - numbers(track, from)[2];
+        // The new run is linear: it adds its own even speed to that of the first.
+        let own = (8.0 - 20.0) / 1_000.0;
+        assert!((speed(&second, 400) - speed(&first, 400) - own).abs() < 1e-6);
+        assert_eq!(*second.rest(), second.mix_at(after(1_400)));
+        assert_eq!(second.settles_at(), after(1_400));
+    }
+
+    /// The layer of a moving lens tells when it moves and when it rests; that of a still one states no
+    /// motion.
+    #[test]
+    fn a_layer_moves_with_its_lens() {
+        let clear = ImageFilter::blur(FilterLength::ZERO);
+        let layer = |lens: LensTrack| {
+            BackdropFilterLayer::new(clear.clone(), BlendMode::SrcOver, pane())
+                .with_lens(Some(lens))
+        };
+        let still = LensTrack::from(GlassLens::new(4.0));
+        assert_eq!(Layer::from(layer(still.clone())).track_settles_at(), None);
+        let moving = still
+            .try_sent(GlassLens::new(9.0), after(0), fade(0))
+            .expect("a run");
+        let moving = layer(moving);
+        assert_eq!(moving.settles_at(), Some(after(1_000)));
+        assert!(moving.moves_between(after(100), after(200)));
+        assert!(!moving.moves_between(after(1_000), after(1_200)));
+        let radius = |at| {
+            moving
+                .lens_at(after(at))
+                .expect("a lens")
+                .parts()
+                .corners
+                .top_left
+                .x
+        };
+        assert!((radius(400) - 6.0).abs() < 1e-9);
+
+        let rounds = RepeatTrack::try_new(after(0), SECOND, 0.0, 1.0).expect("a second");
+        let sways = still.swaying(GlassLens::new(8.0), rounds);
+        assert_eq!(sways.settles_at(), TrackTime::REST);
+        assert!((numbers(&sways, 1_500)[0] - 8.0).abs() < 1e-9);
+    }
+}

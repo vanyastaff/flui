@@ -9,8 +9,10 @@ mod bezier;
 mod blur;
 mod clip;
 mod color;
+mod lens;
 mod mesh;
 mod repeat;
+mod runs;
 mod spring;
 mod transform;
 
@@ -24,6 +26,7 @@ pub use blur::BlurTrack;
 pub(crate) use clip::difference;
 pub use clip::{ClipMotion, ClipTrack, inset_shape};
 pub use color::ColorTrack;
+pub use lens::{LensMix, LensTrack};
 pub use mesh::MeshTrack;
 pub use repeat::RepeatTrack;
 pub use spring::{Spring, SpringTrack};

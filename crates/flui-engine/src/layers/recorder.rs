@@ -354,13 +354,14 @@ impl Recorder<'_, '_> {
             }
             Layer::BackdropFilter(layer) => {
                 local = Some(layer.bounds());
-                let filter = layer.filter_at(self.backend.painter_mut().track_time());
+                let at = self.backend.painter_mut().track_time();
+                let (filter, lens) = (layer.filter_at(at), layer.lens_at(at));
                 match self.backend.painter_mut().record_backdrop_filter(
                     layer.bounds(),
                     &filter,
                     layer.blend_mode(),
                     layer.group(),
-                    layer.lens(),
+                    lens.as_ref(),
                 ) {
                     Ok(drawn) => {
                         kernels = drawn;

@@ -865,7 +865,7 @@ of the motion, so the enclosing boundary is painted once as a motion starts and 
 step of that reach differs, and never between
 (`harness_animated_blur_states_its_sample_and_its_track`).
 `RenderAnimatedBackdropBlur` reads its strength alike and records a backdrop scope in its paint, so it is stated and settled by a
-paint of the boundary, and at zero reads no backdrop (`harness_animated_backdrop_blur_states_its_sample_and_its_track`).
+paint of the boundary, and with no lens reads no backdrop at zero (`harness_animated_backdrop_blur_states_its_sample_and_its_track`).
 `RenderAnimatedClip` does it for the sides and the corners it cuts its child to (`InsetClip`), by arcs or by a superellipse; both blurs
 and it keep the value, the track and its settling in a `Tracked` field (`harness_animated_clip_states_its_sample_and_its_track`).
 

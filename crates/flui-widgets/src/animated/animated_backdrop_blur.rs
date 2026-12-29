@@ -4,8 +4,9 @@ use std::rc::Rc;
 
 use flui_animation::{Animation, MotionSpec};
 use flui_foundation::CreationSite;
-use flui_layer::{BackdropGroupKey, MotionTrack};
+use flui_layer::{BackdropGroupKey, LensMix, LensTrack, MotionTrack};
 use flui_objects::RenderAnimatedBackdropBlur;
+use flui_painting::paint::GlassLens;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{
@@ -14,6 +15,7 @@ use flui_view::{
 
 use crate::BackdropGroup;
 use crate::animated::implicitly_animated::MotionBuilder;
+use crate::animated::sent_motion::SentMotion;
 use crate::animated::tracked_motion::TrackedMotion;
 
 /// Blurs what is already painted behind its child, inside the child's box, and moves to a new blur
@@ -25,6 +27,9 @@ use crate::animated::tracked_motion::TrackedMotion;
 /// at its speed. An ambient `VsyncScope` drives the motion; an unbound presentation settles at its
 /// target synchronously. With [`grouped`](Self::grouped), it samples the backdrop shared by its
 /// nearest [`BackdropGroup`] instead of the live one.
+///
+/// With a [`lens`](Self::lens) it is a pane of glass whose corners, bevel, depth and light move by the
+/// same transition.
 ///
 /// Under a [`spring`](MotionBuilder::spring), a cubic curve (the default) or a linear one the
 /// motion is stated once as a motion track that the raster side draws with no frame from this
@@ -45,6 +50,7 @@ pub struct AnimatedBackdropBlur {
     sigma: f64,
     motion: MotionSpec,
     grouped: bool,
+    lens: Option<GlassLens>,
     child: Child,
     #[view(site)]
     site: CreationSite,
@@ -59,6 +65,7 @@ impl AnimatedBackdropBlur {
             sigma,
             motion: MotionSpec::default(),
             grouped: false,
+            lens: None,
             child: Child::empty(),
             site: CreationSite::here(),
         }
@@ -69,6 +76,29 @@ impl AnimatedBackdropBlur {
     #[must_use]
     pub fn grouped(mut self) -> Self {
         self.grouped = true;
+        self
+    }
+
+    /// Shows the blurred backdrop through a pane of glass, as [`BackdropFilter::lens`] does, and moves
+    /// each number of it to a new lens; one a lens leaves to the size of the pane blends with a stated
+    /// one, and the light turns the short way round. The curve of the corners is the new one at once,
+    /// and so is a lens where there was none, or none where there was one: a pane that turns to glass
+    /// starts from a lens with no depth and no light. Ends of a half circle are a radius of
+    /// [`f64::INFINITY`]: from one that is only very long, most of the motion is cut to the pane.
+    ///
+    /// [`BackdropFilter::lens`]: crate::BackdropFilter::lens
+    ///
+    /// ```
+    /// use flui_painting::paint::GlassLens;
+    /// use flui_widgets::AnimatedBackdropBlur;
+    ///
+    /// let pressed = true;
+    /// let lens = GlassLens::new(if pressed { 16.0 } else { 28.0 });
+    /// let button = AnimatedBackdropBlur::new(4.0).lens(lens);
+    /// ```
+    #[must_use]
+    pub fn lens(mut self, lens: impl Into<Option<GlassLens>>) -> Self {
+        self.lens = lens.into();
         self
     }
 
@@ -92,15 +122,17 @@ impl std::fmt::Debug for AnimatedBackdropBlur {
             .field("sigma", &self.sigma)
             .field("motion", &self.motion)
             .field("grouped", &self.grouped)
+            .field("lens", &self.lens)
             .finish_non_exhaustive()
     }
 }
 
-/// Owns the run and the stable stream observed by the render object.
+/// Owns the runs and the stable stream observed by the render object.
 #[derive(Debug)]
 pub struct AnimatedBackdropBlurState {
     motion: TrackedMotion<f64>,
     source: Rc<dyn Animation<f64>>,
+    lens: SentMotion<LensTrack>,
     child: Child,
 }
 
@@ -110,9 +142,11 @@ impl StatefulView for AnimatedBackdropBlur {
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         let motion = TrackedMotion::new("AnimatedBackdropBlur", self.sigma, 0.0, &self.motion, ctx);
         let source = Rc::new(motion.stream());
+        let lens = self.lens.map(LensMix::from);
         AnimatedBackdropBlurState {
             motion,
             source,
+            lens: SentMotion::new("AnimatedBackdropBlur::lens", lens, &self.motion, ctx),
             child: self.child.clone(),
         }
     }
@@ -121,16 +155,21 @@ impl StatefulView for AnimatedBackdropBlur {
 impl ViewState<AnimatedBackdropBlur> for AnimatedBackdropBlurState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
         self.motion.bind(ctx);
+        self.lens.bind(ctx);
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
         self.motion.bind(ctx);
+        self.lens.bind(ctx);
     }
 
     fn build(&self, view: &AnimatedBackdropBlur, ctx: &dyn BuildContext) -> impl IntoView {
         AnimatedBackdropBlurRenderView {
             source: Rc::clone(&self.source),
             track: self.motion.track(),
+            lens: self.lens.source(),
+            shown_lens: *self.lens.begin(),
+            lens_track: self.lens.track(),
             group: view.grouped.then(|| BackdropGroup::maybe_of(ctx)).flatten(),
             child: self.child.clone(),
         }
@@ -143,10 +182,12 @@ impl ViewState<AnimatedBackdropBlur> for AnimatedBackdropBlurState {
     ) {
         self.child = new_view.child.clone();
         self.motion.retarget(new_view.sigma, &new_view.motion);
+        (self.lens).retarget(new_view.lens.map(LensMix::from), &new_view.motion);
     }
 
     fn dispose(&mut self) {
         self.motion.dispose();
+        self.lens.dispose();
     }
 }
 
@@ -155,6 +196,9 @@ impl ViewState<AnimatedBackdropBlur> for AnimatedBackdropBlurState {
 struct AnimatedBackdropBlurRenderView {
     source: Rc<dyn Animation<f64>>,
     track: Option<MotionTrack>,
+    lens: Rc<dyn Animation<Option<LensMix>>>,
+    shown_lens: Option<LensMix>,
+    lens_track: Option<LensTrack>,
     group: Option<BackdropGroupKey>,
     child: Child,
 }
@@ -178,6 +222,8 @@ impl ConfiguredView for AnimatedBackdropBlurRenderView {
         RenderAnimatedBackdropBlur::new(Rc::clone(&self.source))
             .with_track(self.track)
             .with_group(self.group.clone())
+            .with_lens(Rc::clone(&self.lens), self.shown_lens)
+            .with_lens_track(self.lens_track.clone())
     }
 
     flui_view::single_child_view_children!();

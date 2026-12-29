@@ -172,7 +172,10 @@ that would end after it fold into two that end with it, and so do all once they 
 it is sent, and a tick costs a sum over the points. One progress
 between two meshes would lose that speed, and a track for each number of each point would cost a hundred evaluations a
 tick on a mesh of 3 by 3. The command below the layer draws a mesh that fills its box, which bounds what any other shows
-there, and the engine keeps no recording of it. There is no
+there, and the engine keeps no recording of it. The lens of a `BackdropFilterLayer` is a `LensTrack`, the same sum of runs
+over the radii, bevel, depth, dispersion and light of a `GlassLens`. A number a lens leaves to its pane is a share of what
+the pane gives, so it blends with a stated one on a pane of any size; the light turns the short way round, and the curve of the
+corners is that of the last lens at once. There is no
 side table of animations keyed by node: the track is content of the scene version, published and
 retired with it, and a patch that replaces the layer replaces the track.
 
@@ -183,7 +186,7 @@ own units, which takes the animation's place until it settles, and `RenderAnimat
 the motion of an alpha in the same way (`PaintEffects::fade`). `RenderAnimatedBlur::with_track` states
 the one of a blur (`PaintFilter::image`),
 and `RenderAnimatedBackdropBlur::with_track` the one of the glass it paints (`PaintContext::with_backdrop_filter`), a fragment scope, so
-it is stated and settled by a paint of the boundary. `RenderAnimatedClip::with_track` states the one of the sides
+it is stated and settled by a paint of the boundary; `with_lens_track` states the one of its lens beside it. `RenderAnimatedClip::with_track` states the one of the sides
 and corners of its clip (`PaintClip`), and `RenderContainer::set_color_track` the one of its background, a fragment scope too
 (`PaintContext::with_tint`). `RenderAnimatedMeshGradient::with_track` states the one of its mesh
 (`PaintContext::draw_moving_mesh`). A painter states the one of a colour it draws in

@@ -6,6 +6,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use flui_animation::ConstantAnimation;
 use flui_foundation::ChangeNotifier;
 use flui_foundation::geometry::{AxisDirection, EdgeInsets, Offset, Point, Rect, Size};
 use flui_interaction::events::CursorIcon;
@@ -14,19 +15,19 @@ use flui_interaction::pointer::{
     MouseRegionTarget, PathClipTarget, PointerTarget, ShaderMaskTarget, TapRegionRegistry,
 };
 use flui_interaction::testing::ScriptedTapRegion;
-use flui_layer::{BackdropGroupKey, LayerLink, LeaderClip, LeaderPart};
+use flui_layer::{BackdropGroupKey, LayerLink, LeaderClip, LeaderPart, LensTrack};
 use flui_objects::{
     ClipSourceToken, DecorationPosition, GatedCustomAction, HitShape, LinkClaims, OvalClip,
-    PathClip, RRectClip, RSuperellipseClip, RectClip, RenderAbsorbPointer, RenderAnnotatedRegion,
-    RenderBackdropFilter, RenderClipOval, RenderClipPath, RenderClipRRect, RenderClipRSuperellipse,
-    RenderClipRect, RenderColorFiltered, RenderContentShape, RenderDecoratedBox,
-    RenderExcludeSemantics, RenderFollowerLayer, RenderHitSlop, RenderIgnoreBaseline,
-    RenderIgnorePointer, RenderImageFiltered, RenderIndexedSemantics, RenderInputRegion,
-    RenderLeaderLayer, RenderListener, RenderMergeSemantics, RenderMetadata, RenderMouseRegion,
-    RenderPaintAnchor, RenderPopup, RenderPressPassThrough, RenderRepaintBoundary,
-    RenderSemanticsAnnotations, RenderShaderMask, RenderSliverSemanticsAnnotations,
-    RenderSubtreeAnchor, RenderTapRegion, RenderTapRegionScope, RenderVisibility, ScrollItems,
-    ScrolledItem, SubtreeAnchor,
+    PathClip, RRectClip, RSuperellipseClip, RectClip, RenderAbsorbPointer,
+    RenderAnimatedBackdropBlur, RenderAnnotatedRegion, RenderBackdropFilter, RenderClipOval,
+    RenderClipPath, RenderClipRRect, RenderClipRSuperellipse, RenderClipRect, RenderColorFiltered,
+    RenderContentShape, RenderDecoratedBox, RenderExcludeSemantics, RenderFollowerLayer,
+    RenderHitSlop, RenderIgnoreBaseline, RenderIgnorePointer, RenderImageFiltered,
+    RenderIndexedSemantics, RenderInputRegion, RenderLeaderLayer, RenderListener,
+    RenderMergeSemantics, RenderMetadata, RenderMouseRegion, RenderPaintAnchor, RenderPopup,
+    RenderPressPassThrough, RenderRepaintBoundary, RenderSemanticsAnnotations, RenderShaderMask,
+    RenderSliverSemanticsAnnotations, RenderSubtreeAnchor, RenderTapRegion, RenderTapRegionScope,
+    RenderVisibility, ScrollItems, ScrolledItem, SubtreeAnchor,
 };
 use flui_painting::Alignment;
 use flui_painting::paint::{
@@ -152,6 +153,10 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
         BackdropGroupKey::new(),
     );
     let backdrop = || RenderBackdropFilter::new(blurred(4.0));
+    let moving_glass = |track| {
+        RenderAnimatedBackdropBlur::new(Rc::new(ConstantAnimation::new(0.0)))
+            .with_lens_track(Some(track))
+    };
     let red = || RenderDecoratedBox::new(BoxDecoration::with_color(Color::RED));
     let (top, centre) = (Alignment::TOP_LEFT, Alignment::CENTER);
     let (seven, other_seven) = (Arc::new(7), Arc::new(7));
@@ -391,6 +396,15 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
             "RenderBackdropFilter lens",
             marks!(
                 |radius| backdrop().with_lens(Some(GlassLens::new(radius))),
+                4.0,
+                6.0
+            ),
+            PAINT,
+        ),
+        (
+            "RenderAnimatedBackdropBlur lens track",
+            marks!(
+                |radius| moving_glass(LensTrack::still(GlassLens::new(radius))),
                 4.0,
                 6.0
             ),
