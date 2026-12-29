@@ -1,11 +1,11 @@
 //! One owner-local animation sample a render object reads instead of its
-//! animation, shared by the layout- and paint-driven transition objects.
+//! animation: what the skeleton and the tree sliver hold in place of a `Tracked` field.
 //!
 //! The animation is read only in `attach` and in the tick listener; layout,
 //! paint and hit-testing read the cached sample, so no user `Animation::value`
 //! runs inside a frame walk. A ticket taken before each read lets a reentrant,
 //! newer reading win over the outer one, and a value the owner refuses (a
-//! non-finite alignment, say) keeps the last admitted sample. The listener
+//! phase that is not finite, say) keeps the last admitted sample. The listener
 //! holds a `Weak` to the proxy: a strong capture would form a proxy →
 //! listener → proxy cycle that outlives the tree.
 

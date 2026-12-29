@@ -958,15 +958,17 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// Reads the animations this node listens to again, after one of them asked for it since the
     /// last read, and answers the marks a changed value takes. Called by the drain that serves the
     /// marks, so an animation that ticks more than once before a frame is read once. A read that
-    /// panics is held in `failure`, and the marks of the others are answered still.
+    /// panics is held in `sampling`, and the marks of the others are answered still. A change whose
+    /// marks `sampling` [postpones](crate::layout::Sampling::postpones) is not taken over: the node is
+    /// asked again before the next layout.
     ///
     /// Default: nothing to read. A [`Mounted`](crate::layout::Mounted) reads the
     /// [`Tracked`](crate::layout::Tracked) fields of its configuration.
     fn sample_animations(
         &mut self,
-        failure: &mut flui_foundation::panic::FirstPanic,
+        sampling: &mut crate::layout::Sampling,
     ) -> crate::RenderUpdateImpact {
-        let _ = failure;
+        let _ = sampling;
         crate::RenderUpdateImpact::NONE
     }
 

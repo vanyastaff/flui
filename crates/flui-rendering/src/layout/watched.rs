@@ -6,6 +6,7 @@ use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ChangeNotifier, Subscription};
 use flui_layer::TrackTime;
 
+use super::Sampling;
 use crate::RenderUpdateImpact;
 use crate::pipeline::LocalRenderInvalidationHandle;
 
@@ -125,12 +126,12 @@ pub trait Watches {
 
     /// Reads the source again, and answers what a changed value marks. A field without a value has
     /// nothing to read.
-    fn sample(&mut self, _failure: &mut FirstPanic) -> RenderUpdateImpact {
+    fn sample(&mut self, _sampling: &mut Sampling) -> RenderUpdateImpact {
         RenderUpdateImpact::NONE
     }
 
     /// Leaves out the track that has been drawn to its end at `at`, and answers what that marks.
-    fn settle(&mut self, _at: TrackTime, _failure: &mut FirstPanic) -> RenderUpdateImpact {
+    fn settle(&mut self, _at: TrackTime, _sampling: &mut Sampling) -> RenderUpdateImpact {
         RenderUpdateImpact::NONE
     }
 }

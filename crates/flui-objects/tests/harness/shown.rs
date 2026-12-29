@@ -6,7 +6,7 @@
 //! the semantics visit and the reported clip all read it.
 //!
 //! The overflow boxes (`RenderStack`, `RenderIndexedStack`, `RenderWrap`,
-//! `RenderGrid`, `RenderAnimatedSize`, `RenderAnimatedInset`, and the configurations
+//! `RenderGrid`, `RenderAnimatedSize`, and the configurations `RenderAnimatedInset`,
 //! `RenderFittedBox` and `RenderConstraintsTransformBox`) are each built by an
 //! [`OverflowBox`] over the same content: a 200×200
 //! unclipped stack holding `target`, which lies partly outside the 100×100
@@ -43,9 +43,7 @@ use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::{
-    ConstantAnimation, MotionSpec, ProxyAnimation, SharedCurve, SpringDescription, curves,
-};
+use flui_animation::{ConstantAnimation, MotionSpec, SharedCurve, SpringDescription, curves};
 use flui_foundation::geometry::{Axis, Offset, Point, RRect, Rect, RelativeRect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::{Leaf, RenderId, TextDirection};
@@ -180,13 +178,10 @@ struct OverflowBox {
 /// The [`OverflowBox`] of the render type `$ty`, which `$over` builds.
 macro_rules! overflow_box {
     ($name:literal, $ty:ty, $over:expr, $empty:expr) => {
-        overflow_box!($name, $ty, $over, $over, $empty)
-    };
-    ($name:literal, $ty:ty, $over:expr, $inside:expr, $empty:expr) => {
         OverflowBox {
             name: $name,
             over: $over,
-            inside: $inside,
+            inside: $over,
             overflows: |owner: &PipelineOwner, id: RenderId| {
                 owner
                     .render_object::<$ty>(id)
@@ -400,10 +395,8 @@ fn constraints_transform_box(clip: Clip, child: TreeNode) -> TreeNode {
 /// An animated inset at the constant `rect` over `child`, clipping by
 /// `clip`, sized to [`BOX`].
 fn animated_inset_at(rect: RelativeRect, clip: Clip, child: TreeNode) -> TreeNode {
-    let mut inset =
-        RenderAnimatedInset::new(ProxyAnimation::new(Rc::new(ConstantAnimation::new(rect))));
-    let _impact = inset.set_clip_behavior(clip);
-    tight_box(box_node(inset).child(child))
+    let rect = Rc::new(ConstantAnimation::new(rect));
+    tight_box(box_node(Mounted::new(RenderAnimatedInset::new(rect, clip))).child(child))
 }
 
 /// An animated inset whose right and bottom insets are -100: its child is
@@ -473,13 +466,15 @@ const CONSTRAINTS_TRANSFORM_BOX: OverflowBox = configured_overflow_box!(
     )
 );
 
-const ANIMATED_INSET: OverflowBox = overflow_box!(
-    "animated_inset",
-    RenderAnimatedInset,
-    animated_inset,
-    animated_inset_filled,
-    remove_the_child
-);
+const ANIMATED_INSET: OverflowBox = OverflowBox {
+    inside: animated_inset_filled,
+    ..configured_overflow_box!(
+        "animated_inset",
+        RenderAnimatedInset,
+        animated_inset,
+        |shown, clip| RenderAnimatedInset::new(Rc::new(ConstantAnimation::new(shown.rect())), clip)
+    )
+};
 
 /// The overflow boxes.
 const OVERFLOW_BOXES: [OverflowBox; 8] = [
@@ -822,9 +817,10 @@ pub(super) fn harness_constraints_transform_box_hits_and_publishes_a_child_only_
 }
 
 pub(super) fn harness_animated_inset_hits_and_publishes_a_child_only_where_it_paints() {
-    hits_and_publishes_a_child_only_where_it_paints::<RenderAnimatedInset>(ANIMATED_INSET, || {
-        animated_inset(Clip::HardEdge, content(leaf_of(TARGET)))
-    });
+    hits_and_publishes_a_child_only_where_it_paints::<Mounted<RenderAnimatedInset>>(
+        ANIMATED_INSET,
+        || animated_inset(Clip::HardEdge, content(leaf_of(TARGET))),
+    );
 }
 
 // ============================================================================
@@ -2867,12 +2863,16 @@ impl RenderBox for FailsWhenArmed {
 /// failed pass moved children, so no earlier answer is true of them. A child
 /// whose own layout panics hands the box a stand-in size, which says nothing
 /// of where the child is drawn, so that pass counts as failed too.
-/// `RenderFittedBox` and `RenderConstraintsTransformBox` read no baseline in their layout, so that panic
+/// The configurations read no baseline in their layout, so that panic
 /// does not reach them.
 pub(super) fn harness_an_overflow_box_clips_after_a_layout_that_fails() {
     for object in OVERFLOW_BOXES {
         let name = object.name;
-        let reads_no_line = [FITTED_BOX.name, CONSTRAINTS_TRANSFORM_BOX.name];
+        let reads_no_line = [
+            FITTED_BOX.name,
+            CONSTRAINTS_TRANSFORM_BOX.name,
+            ANIMATED_INSET.name,
+        ];
         let failures: &[Failure] = if reads_no_line.contains(&object.name) {
             &[Failure::Refuses, Failure::PanicsInLayout]
         } else {
@@ -3154,14 +3154,15 @@ pub(super) fn harness_a_child_that_fits_exactly_does_not_clip() {
             BoxConstraints::tight(Size::new(edge, edge)),
         )))
         .child(
-            box_node(RenderAnimatedInset::new(ProxyAnimation::new(Rc::new(
-                ConstantAnimation::new(RelativeRect::from_ltrb(
+            box_node(Mounted::new(RenderAnimatedInset::new(
+                Rc::new(ConstantAnimation::new(RelativeRect::from_ltrb(
                     child_extent,
                     child_extent,
                     0.0,
                     0.0,
-                )),
-            ))))
+                ))),
+                Clip::HardEdge,
+            )))
             .label("box")
             .child(leaf()),
         ),
@@ -3421,12 +3422,14 @@ pub(super) fn harness_an_overflow_box_clips_before_its_first_layout() {
         "constraints_transform_box"
     );
 
-    let inset = RenderAnimatedInset::new(ProxyAnimation::new(Rc::new(ConstantAnimation::new(
-        RelativeRect::from_ltrb(0.0, 0.0, 0.0, 0.0),
-    ))));
-    assert!(inset.has_visual_overflow(), "animated_inset");
+    let inset = Mounted::new(RenderAnimatedInset::new(
+        Rc::new(ConstantAnimation::new(RelativeRect::default())),
+        Clip::HardEdge,
+    ));
     assert_eq!(
-        inset.describe_approximate_paint_clip(0, size),
+        flui_rendering::traits::RenderObject::<BoxProtocol>::describe_approximate_paint_clip(
+            &inset, 0, size
+        ),
         clip,
         "animated_inset"
     );
@@ -3986,9 +3989,12 @@ pub(super) fn harness_an_overflow_box_clips_after_a_size_the_walk_refuses() {
             ),
             (
                 || {
-                    box_node(RenderAnimatedInset::new(ProxyAnimation::new(Rc::new(
-                        ConstantAnimation::new(RelativeRect::from_ltrb(0.0, 0.0, 0.0, 0.0)),
-                    ))))
+                    box_node(Mounted::new(RenderAnimatedInset::new(
+                        Rc::new(ConstantAnimation::new(RelativeRect::from_ltrb(
+                            0.0, 0.0, 0.0, 0.0,
+                        ))),
+                        Clip::HardEdge,
+                    )))
                 },
                 ANIMATED_INSET,
             ),

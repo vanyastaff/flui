@@ -2588,9 +2588,9 @@ pub(crate) fn a_clip_in_a_nodes_own_content_under_a_scale_below_1_keeps_the_pixe
     }
 }
 
-/// A perspective bounds no distance in the plane, so a clip under it that cuts
-/// a box away whole keeps itself whole.
-pub(crate) fn a_clip_under_a_perspective_keeps_the_whole_clip() {
+/// The bound a node stores of what stands under a perspective is anywhere, so a cull inside the
+/// clip there enters the node, though the clip cuts its box away whole.
+pub(crate) fn a_node_with_a_perspective_is_entered_by_every_cull() {
     for (entry, kept) in [(3, true), (2, false)] {
         let mut transform = Matrix4::IDENTITY;
         // x feeds w, which divides what it maps, or z, which the plane drops.

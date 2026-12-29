@@ -686,19 +686,15 @@ impl RouteHistory {
     /// else pop, unless the route handles the pop itself or a `PopScope` vetoes
     /// it. The veto is checked first.
     pub(crate) fn pop_disposition_of_top(&self) -> Option<RoutePopDisposition> {
-        let present: Vec<&RouteEntry> = self
-            .entries
-            .iter()
-            .filter(|entry| entry.state.is_present())
-            .collect();
-        let top = present.last()?;
+        let mut present = self.entries.iter().filter(|entry| entry.state.is_present());
+        let top = present.next_back()?;
         if top.route.vetoes_pop() {
             return Some(RoutePopDisposition::DoNotPop);
         }
         if top.route.will_handle_pop_internally() {
             return Some(RoutePopDisposition::Pop);
         }
-        Some(if present.len() == 1 {
+        Some(if present.next().is_none() {
             RoutePopDisposition::Bubble
         } else {
             RoutePopDisposition::Pop

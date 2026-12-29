@@ -1,13 +1,7 @@
-### Added
-
-- **`flui-objects`**: `RenderAnimatedInset::has_visual_overflow()`, as on the other boxes that clip
-  at their overflow.
-
 ### Changed
 
 - **`flui-objects`**: `has_visual_overflow()` on `RenderStack`, `RenderIndexedStack`,
-  `RenderWrap`, `RenderFittedBox`, `RenderAnimatedSize`, `RenderConstraintsTransformBox` and
-  `RenderAnimatedInset` is `true` before the first layout, after a layout that returned an error or
+  `RenderWrap` and `RenderAnimatedSize` is `true` before the first layout, after a layout that returned an error or
   panicked, after a layout in which a descendant failed and handed the box a stand-in size, and
   after a layout whose size the pipeline refused: the box clips to its size until it lays out again
   in a pass that succeeds. `RenderIndexedStack` answers for its displayed child only, so neither a

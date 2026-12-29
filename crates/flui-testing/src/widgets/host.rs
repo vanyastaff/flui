@@ -101,9 +101,7 @@ impl WidgetHost {
     pub(super) fn schedule_rebuild(&self, (element, depth): (ElementId, usize)) {
         let widgets = self.ui_runtime.ui_runtime().widgets();
         widgets.with_element_tree_mut(|tree| {
-            if let Some(node) = tree.get_mut(element) {
-                node.element_mut().mark_needs_build();
-            }
+            tree.mark_needs_build(element);
         });
         widgets.with_build_owner_mut(|owner| {
             owner.schedule_build_for(element, depth, flui_view::RebuildReason::StateChange);

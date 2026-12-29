@@ -77,7 +77,7 @@ impl EditableText {
 /// opened.
 pub(super) fn secondary_press(
     ctx: &mut EventContext<'_>,
-    menu: &MenuHost,
+    menu: &Rc<MenuHost>,
     position: Offset<f64>,
     at: Option<TextPosition>,
     field: (&Rc<RefCell<TextEditingController>>, &Rc<FocusNode>),
