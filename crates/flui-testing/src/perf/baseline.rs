@@ -706,7 +706,7 @@ impl fmt::Display for Finding {
 }
 
 /// The lines of `findings` grouped by the section of a frame's report whose
-/// counter moved (build, pipeline, scene), so a reader starts at the phase
+/// counter moved (build, pipeline, probes, scene, raster), so a reader starts at the phase
 /// that changed; the scenario's own counts and its window's costs follow
 /// under their own heading. Each group is sorted by counter name.
 fn by_section(scenario: &str, findings: &[Finding]) -> String {
@@ -1095,6 +1095,7 @@ mod tests {
         let dir = scratch("sections");
         let held = counts(&[
             ("allocations", 12),
+            ("chunks_recorded", 1),
             ("damage_rects", 1),
             ("elements_rebuilt", 5),
             ("nodes_laid_out", 40),
@@ -1104,6 +1105,7 @@ mod tests {
         let current = counts(&[
             ("allocations", 11),
             ("builds_run", 4),
+            ("chunks_recorded", 2),
             ("damage_rects", 2),
             ("elements_rebuilt", 6),
             ("nodes_laid_out", 41),
@@ -1134,6 +1136,8 @@ mod tests {
              \x20 scroll.nodes_laid_out: rose 40 -> 41\n\
              scene (SceneReport):\n\
              \x20 scroll.damage_rects: rose 1 -> 2\n\
+             raster (RasterCounters):\n\
+             \x20 scroll.chunks_recorded: rose 1 -> 2\n\
              the scenario's own counts and costs:\n\
              \x20 scroll.allocations: fell 12 -> 11 (passes; a bless on main lowers the file)\n\
              \x20 scroll.rows: rose 10 -> 11\n"

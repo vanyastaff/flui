@@ -1,0 +1,24 @@
+# Written by `FLUI_PERF_BASELINE=bless CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native,flui/serde --test perf`;
+# counts, not timings.
+
+[window_first_frame]
+bind_group_binds = 1
+bind_group_creations = 1
+chunks_recorded = 1001
+clip_masks = 0
+copied_bytes = 0
+cull_tests = 2003
+draws = 2
+multisample_passes = 0
+nodes_entered = 1003
+pipeline_binds = 2
+pipeline_builds = 2
+recording_cache_evictions = 0
+recording_cache_hits = 0
+region_passes = 0
+render_passes = 1
+resolved_bytes = 0
+sample_downgrades = 0
+texture_copies = 0
+texture_creations = 2
+uploaded_bytes = 68036

@@ -2,6 +2,7 @@
 //! capture holds of it, and a recomputation of it.
 
 use std::cell::{Cell, RefCell};
+use std::num::NonZeroU32;
 use std::rc::Rc;
 
 use flui_foundation::RasterCounters;
@@ -25,6 +26,8 @@ enum Fault {
     None,
     /// A frame over an image kept leaves it as it was.
     KeepsFirst,
+    /// Every chunk is recorded twice, and drawn as it was.
+    RecordsTwice,
     /// A frame is refused, after half of it is drawn.
     Refuses,
 }
@@ -139,6 +142,9 @@ impl Present for Rectangles {
                 self.fill(frame.damage, command.transform.transform_rect(&rect), pixel);
                 counters.chunks_recorded += 1;
             }
+        }
+        if fault == Fault::RecordsTwice {
+            counters.chunks_recorded *= 2;
         }
         Ok(counters)
     }
@@ -272,6 +278,54 @@ fn a_refused_frame_leaves_no_image_and_the_next_is_drawn_whole() {
     assert_eq!(t.recompute().held.last(), Some(&Seam::Pixels));
 }
 
+/// The report of a move of the clock counts what the renderer did over the frames of that move,
+/// as its other sections count theirs: a move that draws nothing has no raster section, and one
+/// of two frames has the work of both.
+///
+/// Fails if the section holds the last frame alone, or keeps an earlier move's.
+#[test]
+fn a_report_s_raster_section_covers_the_frames_of_its_move() {
+    let screen = Screen::new();
+    let mut t = screen.mount(boxes(RED, RED));
+    let drawn = |t: &mut Tester| {
+        let frame = t.frame();
+        let report = frame.report();
+        (
+            report.pipeline.frames_produced,
+            report.raster.map(|counters| counters.chunks_recorded),
+        )
+    };
+    t.replace_root(boxes(RED, BLUE));
+    assert_eq!(drawn(&mut t), (1, Some(2)), "a frame of two boxes");
+    t.pump();
+    assert_eq!(drawn(&mut t), (0, None), "a frame with nothing to draw");
+    t.resize(110, 90, NonZeroU32::new(2).expect("two frames"));
+    assert_eq!(drawn(&mut t), (2, Some(4)), "two frames of two boxes");
+}
+
+/// A renderer that records a chunk again for nothing moves the raster keys a baseline holds and
+/// no other: the frame's own work reads as it did, so a failed hold names the raster side.
+///
+/// Fails if the counters of a window with a renderer leave out what the renderer did.
+#[test]
+fn a_chunk_recorded_twice_moves_only_the_raster_keys() {
+    let counters = |fault| {
+        let screen = Screen::new();
+        let mut t = screen.mount(boxes(RED, RED));
+        screen.fault.set(fault);
+        t.replace_root(boxes(RED, BLUE));
+        t.frame().report().counters()
+    };
+    let (held, moved) = (counters(Fault::None), counters(Fault::RecordsTwice));
+    assert_eq!(held.len(), moved.len());
+    let moved: Vec<_> = held
+        .into_iter()
+        .zip(moved)
+        .filter(|(held, moved)| held != moved)
+        .collect();
+    assert_eq!(moved, [(("chunks_recorded", 2), ("chunks_recorded", 4))]);
+}
+
 /// A window of another size is drawn whole by a renderer of that size.
 ///
 /// Fails if the image keeps the size the window was mounted at.
@@ -279,7 +333,7 @@ fn a_refused_frame_leaves_no_image_and_the_next_is_drawn_whole() {
 fn a_resized_window_is_drawn_at_its_new_size() {
     let screen = Screen::new();
     let mut t = screen.mount(boxes(RED, BLUE));
-    t.resize(120, 90, std::num::NonZeroU32::MIN);
+    t.resize(120, 90, NonZeroU32::MIN);
     let capture = t.frame().capture();
     let pixels = capture.record(Seam::Pixels).expect("the window is drawn");
     assert_eq!(pixels.lines().next(), Some("120 by 90"));
@@ -345,7 +399,7 @@ fn a_texture_s_new_image_reaches_the_kept_image_and_the_one_drawn_whole() {
     assert_eq!(earlier.record(Seam::Scene), later.record(Seam::Scene));
     assert_ne!(earlier.record(Seam::Pixels), later.record(Seam::Pixels));
     assert_eq!(t.recompute().held.last(), Some(&Seam::Pixels));
-    t.resize(120, 90, std::num::NonZeroU32::MIN);
+    t.resize(120, 90, NonZeroU32::MIN);
     assert_eq!(t.recompute().held.last(), Some(&Seam::Pixels));
 }
 
