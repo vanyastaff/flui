@@ -516,3 +516,27 @@ fn a_matrix_that_panics_leaves_a_filled_box() {
     assert_eq!(sizes(&run), [beside]);
     assert_eq!(presented(&run), [false, false, true]);
 }
+
+/// A box that owes a layout is not asked how it is shown: the answer is one at a laid out size.
+///
+/// Red-check: ask `skips_paint` first in `paint_enters` of `src/pipeline/owner/placement.rs`.
+#[test]
+fn a_box_that_owes_a_layout_is_not_asked_for_its_matrix() {
+    let trips = Trips {
+        answer: Answer::Whole,
+    };
+    let child = box_node(RenderColoredBox::blue(20.0, 10.0));
+    // Under tight constraints the box alone owes the layout, and nothing above it.
+    let mut run = RenderTester::mount(box_node(Mounted::new(trips)).label("trips").child(child))
+        .with_size(Size::new(40.0, 20.0))
+        .run_frame();
+    let trips = run.id("trips");
+    update_render_object::<Mounted<Trips>>(run.owner_mut(), trips, |node| {
+        node.update(&mut Trips {
+            answer: Answer::Panics,
+        })
+    });
+    run.owner_mut().mark_needs_layout(trips);
+    let presented = run.owner().presented_nodes(TrackTime::REST);
+    assert!(presented.iter().all(|node| node.id != trips));
+}

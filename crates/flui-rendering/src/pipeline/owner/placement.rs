@@ -111,11 +111,12 @@ impl PipelineOwner {
     /// Whether the paint walk goes into `node`: not skipped, laid out, and not a sliver its
     /// geometry hides. It goes into a hidden follower, which the composite leaves out.
     pub(super) fn paint_enters(&self, id: RenderId, node: &RenderNode) -> bool {
-        !(self.skips_paint(id, node)
-            || node.needs_layout()
+        !(node.needs_layout()
             || node
                 .geometry_sliver()
-                .is_some_and(|geometry| !geometry.visible))
+                .is_some_and(|geometry| !geometry.visible)
+            // Last, as in the walk: it is asked at the size of a layout.
+            || self.skips_paint(id, node))
     }
 
     /// Whether `node` (`id`) says that it and its subtree are not painted. A node whose paint
