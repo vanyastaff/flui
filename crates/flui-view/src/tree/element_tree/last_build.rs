@@ -9,9 +9,9 @@ use std::cell::Cell;
 /// The number of one build pass of an owner. Always even: [`LastBuild`] keeps a bit of its own
 /// beside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct BuildPass(u32);
+pub(crate) struct BuildPassNumber(u32);
 
-impl BuildPass {
+impl BuildPassNumber {
     /// The first pass of an owner. Zero is no pass: an element that has not built holds it.
     pub(crate) const FIRST: Self = Self(2);
 
@@ -36,7 +36,7 @@ impl LastBuild {
     const REENTERED: u32 = 1;
 
     /// The element completed a build in `pass`. Whether it was its first there.
-    pub(crate) fn record(&self, pass: BuildPass) -> bool {
+    pub(crate) fn record(&self, pass: BuildPassNumber) -> bool {
         let first = self.0.get() & !Self::REENTERED != pass.0;
         if first {
             self.0.set(pass.0);
@@ -46,7 +46,7 @@ impl LastBuild {
 
     /// The element is to build in `pass`, and was not waiting to. Whether that is charged: its
     /// first build of the pass is free, and so is the first one after that.
-    pub(crate) fn charges(&self, pass: BuildPass) -> bool {
+    pub(crate) fn charges(&self, pass: BuildPassNumber) -> bool {
         let last = self.0.get();
         if last == pass.0 {
             self.0.set(last | Self::REENTERED);
@@ -62,7 +62,7 @@ mod tests {
     #[test]
     fn the_first_build_and_one_reentry_of_a_pass_are_free() {
         let element = LastBuild::default();
-        let mut pass = BuildPass::FIRST;
+        let mut pass = BuildPassNumber::FIRST;
         for _ in 0..2 {
             assert!(!element.charges(pass), "it has not built in the pass");
             assert!(element.record(pass));
@@ -77,9 +77,9 @@ mod tests {
 
     #[test]
     fn a_pass_is_never_the_number_of_an_element_that_has_not_built() {
-        let mut pass = BuildPass(u32::MAX - 1);
+        let mut pass = BuildPassNumber(u32::MAX - 1);
         pass.start_next();
-        assert_eq!(pass, BuildPass::FIRST);
+        assert_eq!(pass, BuildPassNumber::FIRST);
         assert!(LastBuild::default().record(pass));
     }
 }

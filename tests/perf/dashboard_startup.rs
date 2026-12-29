@@ -174,7 +174,8 @@ fn perf_memory_pressure_frees_the_settled_dashboards_caches_at_3000_orders() {
 /// passes the bar finds the bytes and does not raise it.
 const ROW_BYTES: u64 = 22_000;
 
-/// Measured here and not read from the files, which a pull request does not compare with.
+/// Measured here and not read from the files. A run of the perf target holds it, and CI runs that
+/// target on demand only (`perf.yml`).
 #[test]
 fn an_order_row_keeps_no_more_than_the_bar() {
     fn live_bytes(rows: u32) -> u64 {

@@ -24,7 +24,7 @@ pub mod test_utils;
 
 pub(crate) use containment::contain_cleanup;
 pub(crate) use element_tree::{
-    BuildPass, ChildPlace, InsertedChild, ProvisionalOrder, RenderPlace, SeatedReplacement,
+    BuildPassNumber, ChildPlace, InsertedChild, ProvisionalOrder, RenderPlace, SeatedReplacement,
     SubtreeRemoval, enclosing_lazy_child, stamp_lazy_slot,
 };
 pub use element_tree::{ElementNode, ElementTree};

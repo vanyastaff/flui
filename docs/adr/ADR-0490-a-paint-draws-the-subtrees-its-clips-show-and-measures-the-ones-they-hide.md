@@ -8,7 +8,7 @@
   painted to learn that a clip hides it.
 - **Superseded-by:** [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
   §8, and [ADR-0539](ADR-0539-a-clip-hides-what-lies-more-than-a-unit-past-it-whatever-map-stands-above.md) in its place, for §3's edge, with
-  the field `edge` of `Learned` in §4 and the Consequences bullet on a scale below 1 only;
+  the Consequences bullet on a scale below 1 only;
   [ADR-0447](ADR-0447-a-subtrees-filter-and-its-group-blend-are-paint-effects.md) §6 for
   what a node's own effects make of its reach and of the cull below it (§1, §2, §3), the maps above a
   node blurred by its own filter (§3) and when a refused patch is known (§7) only
@@ -216,7 +216,7 @@ recording without a paint mark on the child forgets it:
 | The child is painted or measured | the walk writes its slot anew, with what it learned or with nothing |
 | A composited-layer update of a node | `forget_reaches_over`: the node's and every ancestor's, where the update is admitted, on both ways into the scheduler |
 | A layout that fails after it laid out descendants | nothing forgets; the poisoned root commits the paint mark a finished layout commits, and the child owes paint work |
-| A transform above the child that now shrinks more | nothing forgets; the slot keeps the edge of its walk, and a wider one does not read it |
+| A transform above the child that now shrinks more | nothing forgets: a clip's edge is a unit wide whatever the map (ADR-0539) |
 | The pixel ratio | `forget_scene`, with every recording |
 | A paint pass that fails or unwinds | the pass's scratch is dropped, and every reach with it |
 

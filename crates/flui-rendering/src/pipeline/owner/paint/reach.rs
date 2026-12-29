@@ -494,7 +494,7 @@ const _: () = assert!(size_of::<Option<Learned>>() == 28);
 ///
 /// Every walk of such a child, a measure or a paint, replaces what the one before it
 /// learned ([`Self::keep`]), so nothing older than the last walk is read. Indexed by the
-/// child's slot in the render tree, and checked against its id, so what was learned of a removed
+/// child's slot in the render tree, and checked against its generation, so what was learned of a removed
 /// node is not read for the node that took its slot.
 #[derive(Debug, Default)]
 pub(super) struct ReachCache {

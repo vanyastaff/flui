@@ -36,7 +36,7 @@ use crate::{
         inherited_dependencies::InheritedDependencies,
         layout_builder::LayoutBuilderRegistry,
     },
-    tree::{BuildPass, ElementNode},
+    tree::{BuildPassNumber, ElementNode},
 };
 
 use super::external_build_inbox::BuildPremise;
@@ -266,7 +266,7 @@ pub struct BuildOwner {
     /// frame's work, not a loop, and leaving some for the next frame would
     /// show two values of one listenable side by side. A later re-entry of the
     /// same id spends one unit of [`Self::mid_drain_absorbs_left`].
-    build_pass: BuildPass,
+    build_pass: BuildPassNumber,
     /// How many elements this frame's drain rebuilt for each cause — the
     /// per-frame telemetry ADR-0074 §8 measures against (`FrameStats` has no
     /// rebuild figure). Reset with the pass at every `build_scope`,
@@ -475,7 +475,7 @@ impl BuildOwner {
             growing_path: first_build::GrowingPath::default(),
             mid_drain_absorbs_left: MAX_MID_DRAIN_ABSORBS,
             mid_drain_cap_streak: false,
-            build_pass: BuildPass::FIRST,
+            build_pass: BuildPassNumber::FIRST,
             frame_builds: Box::default(),
             element_counts: ElementCounts::default(),
             build_profiles: BuildProfiles::default(),
@@ -1586,9 +1586,9 @@ mod tests {
     /// frame before a LATER flush placed after the loop ever runs.
     ///
     /// Pre-arms the exact capping precondition directly on the `pub(crate)`
-    /// fields of `owner` and the tree — a `victim` that already built in
+    /// fields of `owner` and the tree: a `victim` that already built in
     /// the current pass with a fresh landing sitting in the inbox and the
-    /// budget already at zero — rather than grinding through
+    /// budget already at zero, rather than grinding through
     /// `MAX_MID_DRAIN_ABSORBS` real re-entries to reach it. This makes the
     /// cap fire on the drain's very FIRST absorb call, before its first pop;
     /// `root` (the only thing actually scheduled onto the heap) then builds

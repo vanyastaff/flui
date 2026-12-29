@@ -118,7 +118,7 @@ impl BuildOwner {
         // Per-frame mid-drain absorb accounting: re-arm the exhaustion streak
         // against how the PREVIOUS frame ended — BEFORE this frame's own
         // reset overwrites `mid_drain_absorbs_left` — then reset the budget
-        // and the re-entry set for this frame. There is no frame-complete
+        // and take the next pass number. There is no frame-complete
         // hook on `BuildOwner`, so this retroactive check at the NEXT entry
         // is the only place "did the last frame end clean" can be answered.
         //
@@ -914,7 +914,7 @@ impl BuildOwner {
     /// # The re-entry budget
     ///
     /// A RE-ENTRY is a Vacant landing for an id that already completed a
-    /// build in this `build_scope` call — [`Self::build_pass`] is how
+    /// build in this `build_scope` call. [`Self::build_pass`] is how
     /// that is recognized. An element rescheduling itself from inside its own
     /// build, a child notifying its already-built parent, one half of an A↔B
     /// ping-pong and a listener of something a later element changed land here
