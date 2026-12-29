@@ -370,7 +370,7 @@ fn helper_or_error_line(decoration: &InputDecoration) -> Option<(&str, Supportin
 ///
 /// - **The label does not animate**: Flutter moves and scales it over 167 ms, and here it is at
 ///   its new place at once. At rest it lies in the middle of the container; floating it is
-///   [`FLOATING_LABEL_SCALE`] of its size on a line above the input. That line's room is kept in
+///   three quarters of its size on a line above the input. That line's room is kept in
 ///   both states, so the field's height does not move with the focus.
 /// - **`isDense`** — no compact content-padding tier.
 /// - **`OutlineInputBorder` + label gap** — a real `input_border.dart` port
