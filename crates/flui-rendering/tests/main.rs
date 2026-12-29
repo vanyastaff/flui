@@ -46,6 +46,7 @@ mod layout_cycle_guard;
 #[path = "layout_dirty_root.rs"]
 mod layout_dirty_root;
 mod own_moves;
+mod shown_box;
 #[path = "snapshot_paints.rs"]
 mod snapshot_paints;
 #[path = "subscriber_panics.rs"]

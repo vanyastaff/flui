@@ -196,12 +196,13 @@ pub trait RenderSliver: flui_foundation::inspect::Inspect + 'static {
         Targets::NONE
     }
 
-    /// Whether this render object should suppress all child painting. Whatever
+    /// Whether this render object, laid out at `size`, should suppress all child painting. Whatever
     /// changes the answer marks the node for paint.
     ///
     /// Default: `false`. See
     /// [`RenderObject::skip_paint`].
-    fn skip_paint(&self) -> bool {
+    fn skip_paint(&self, size: flui_foundation::geometry::Size) -> bool {
+        let _ = size;
         false
     }
 
@@ -455,8 +456,8 @@ where
         <T as RenderSliver>::targets(self)
     }
 
-    fn skip_paint(&self) -> bool {
-        <T as RenderSliver>::skip_paint(self)
+    fn skip_paint(&self, size: flui_foundation::geometry::Size) -> bool {
+        <T as RenderSliver>::skip_paint(self, size)
     }
 
     fn paint_effects(&self, size: flui_foundation::geometry::Size) -> PaintEffects {

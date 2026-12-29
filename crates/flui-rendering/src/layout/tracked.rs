@@ -13,6 +13,7 @@ use flui_layer::{BlurTrack, MotionTrack, TrackTime};
 use flui_painting::Alignment;
 use flui_painting::styling::BoxDecoration;
 
+use super::stated::Drawn;
 use super::{Sampling, Watches};
 use crate::RenderUpdateImpact;
 use crate::pipeline::LocalRenderInvalidationHandle;
@@ -136,9 +137,7 @@ impl<V> Track<V> for Infallible {
 pub struct Tracked<V: Sampled, T = Infallible> {
     source: Rc<dyn Animation<V>>,
     value: V,
-    track: Option<T>,
-    /// Whether `track` has been drawn to its end, and `value` is shown again.
-    settled: bool,
+    drawn: Drawn<T>,
     subscription: Option<Subscription>,
 }
 
@@ -154,8 +153,7 @@ impl<V: Sampled, T: Track<V>> Tracked<V, T> {
         Self {
             source,
             value: V::default(),
-            track: None,
-            settled: false,
+            drawn: Drawn::new(None),
             subscription: None,
         }
     }
@@ -173,8 +171,7 @@ impl<V: Sampled, T: Track<V>> Tracked<V, T> {
     /// Lets `track` draw the motion. Its owner holds the animation at the value `track` rests at.
     #[must_use]
     pub fn with_track(mut self, track: Option<T>) -> Self {
-        self.track = track;
-        self.settled = false;
+        self.drawn = Drawn::new(track);
         self
     }
 
@@ -187,7 +184,7 @@ impl<V: Sampled, T: Track<V>> Tracked<V, T> {
     /// The track that is drawn in place of the value, until it settles.
     #[must_use]
     pub fn track(&self) -> Option<&T> {
-        self.track.as_ref().filter(|_| !self.settled)
+        self.drawn.track()
     }
 
     /// The value and the track drawn in its place.
@@ -269,7 +266,7 @@ where
     /// replaced is left in `next`.
     pub fn update(&mut self, next: &mut Tracked<V, T>) -> RenderUpdateImpact {
         // A track drawn to its end is not drawn again, under another animation either.
-        let another_track = self.field.track != next.track;
+        let another_track = !self.field.drawn.states_the_same(&next.drawn);
         // Asked before anything is taken over: the function is the render object's own.
         let impact = if another_track {
             self.judge(
@@ -287,8 +284,7 @@ where
             std::mem::swap(&mut self.field.subscription, &mut next.subscription);
         }
         if another_track {
-            std::mem::swap(&mut self.field.track, &mut next.track);
-            std::mem::swap(&mut self.field.settled, &mut next.settled);
+            std::mem::swap(&mut self.field.drawn, &mut next.drawn);
         }
         impact
     }
@@ -379,7 +375,7 @@ where
         let Some(Some(impact)) = judged else {
             return read;
         };
-        self.field.settled = true;
+        self.field.drawn.settle();
         read | impact
     }
 }

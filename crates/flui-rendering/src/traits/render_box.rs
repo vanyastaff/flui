@@ -455,12 +455,13 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         None
     }
 
-    /// Whether this render object should suppress all child painting. Whatever
+    /// Whether this render object, laid out at `size`, should suppress all child painting. Whatever
     /// changes the answer marks the node for paint.
     ///
     /// Default: `false`. See
     /// [`RenderObject::skip_paint`].
-    fn skip_paint(&self) -> bool {
+    fn skip_paint(&self, size: flui_foundation::geometry::Size) -> bool {
+        let _ = size;
         false
     }
 
@@ -923,8 +924,8 @@ where
         <T as RenderBox>::popup(self)
     }
 
-    fn skip_paint(&self) -> bool {
-        <T as RenderBox>::skip_paint(self)
+    fn skip_paint(&self, size: flui_foundation::geometry::Size) -> bool {
+        <T as RenderBox>::skip_paint(self, size)
     }
 
     fn paint_effects(&self, size: flui_foundation::geometry::Size) -> PaintEffects {

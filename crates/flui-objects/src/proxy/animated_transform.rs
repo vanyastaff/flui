@@ -753,9 +753,9 @@ impl RenderBox for RenderAnimatedTransform {
         self.has_child && ctx.hit_test_child(0, *ctx.position())
     }
 
-    fn skip_paint(&self) -> bool {
+    fn skip_paint(&self, size: Size) -> bool {
         // A drawn track that rests at nothing still shows the child on its way there.
-        self.drawn.is_none() && self.current(self.cell.size()).0 == Class::Degenerate
+        self.drawn.is_none() && self.current(size).0 == Class::Degenerate
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {

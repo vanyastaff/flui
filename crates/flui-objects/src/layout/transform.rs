@@ -433,7 +433,7 @@ impl RenderBox for RenderTransform {
         self.has_child && ctx.hit_test_child(0, *ctx.position())
     }
 
-    fn skip_paint(&self) -> bool {
+    fn skip_paint(&self, _: Size) -> bool {
         // The matrix as stated: an origin about it does not change the answer.
         PaintTransform::at_rest(self.transform).is_collapsed()
     }

@@ -557,7 +557,7 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     // Effect Layers
     // ========================================================================
 
-    /// Whether this render object should suppress all child painting.
+    /// Whether this render object, laid out at `size`, should suppress all child painting.
     ///
     /// Returns `true` when the node is fully transparent and no children
     /// should be painted (e.g. `RenderOpacity`
@@ -571,7 +571,8 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// they recorded.
     ///
     /// Default: `false`.
-    fn skip_paint(&self) -> bool {
+    fn skip_paint(&self, size: flui_foundation::geometry::Size) -> bool {
+        let _ = size;
         false
     }
 

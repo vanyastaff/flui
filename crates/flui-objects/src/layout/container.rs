@@ -758,7 +758,7 @@ impl RenderBox for RenderContainer {
             }))
     }
 
-    fn skip_paint(&self) -> bool {
+    fn skip_paint(&self, _: Size) -> bool {
         // A singular matrix compresses the subtree to a line or a point:
         // recording draw commands for it produces output that cannot occupy a
         // pixel.
