@@ -300,6 +300,8 @@ vocabulary! {
     pub enum InstalledHook {
         /// A reload of its code in development.
         DevReload => "dev_reload",
+        /// A plugin that draws its scenes in development.
+        DevScene => "dev_scene",
         /// A development agent.
         DevAgent => "dev_agent",
         /// An observer of its element tree in development.

@@ -140,6 +140,7 @@ fn read(config: &AppConfig) -> Option<wire::AppConfigReading> {
         frame,
         show_performance_overlay,
         dev_reload,
+        dev_scene,
         dev_agent,
         dev_tree_observer,
         exit_policy,
@@ -185,6 +186,7 @@ fn read(config: &AppConfig) -> Option<wire::AppConfigReading> {
     };
     let installed = [
         (dev_reload.is_some(), wire::InstalledHook::DevReload),
+        (dev_scene.is_some(), wire::InstalledHook::DevScene),
         (dev_agent.is_some(), wire::InstalledHook::DevAgent),
         (
             dev_tree_observer.is_some(),
@@ -307,6 +309,20 @@ mod tests {
 
     struct Tool;
 
+    struct NoScene;
+
+    impl flui_view::dev_reload::DevSceneHook for NoScene {
+        #[expect(unsafe_code, reason = "implements `scene_frame`, an `unsafe fn`")]
+        unsafe fn scene_frame(
+            &mut self,
+            _width: f64,
+            _height: f64,
+            _render: &mut dyn FnMut(&flui_layer::Scene, bool) -> bool,
+        ) -> bool {
+            false
+        }
+    }
+
     impl DevAgentHook for Tool {
         fn attach(&mut self) -> bool {
             false
@@ -318,12 +334,17 @@ mod tests {
     #[test]
     fn a_configuration_names_the_hooks_it_installed_and_no_other() {
         assert_eq!(reading(&AppConfig::new()).installed, []);
-        let with_two = AppConfig::new()
+        let with_three = AppConfig::new()
             .error_view_builder(|_| unreachable!("no view fails here"))
-            .dev_agent(Tool);
+            .dev_agent(Tool)
+            .dev_scene(|| NoScene);
         assert_eq!(
-            reading(&with_two).installed,
-            [InstalledHook::DevAgent, InstalledHook::ErrorViewBuilder]
+            reading(&with_three).installed,
+            [
+                InstalledHook::DevScene,
+                InstalledHook::DevAgent,
+                InstalledHook::ErrorViewBuilder
+            ]
         );
     }
 }
