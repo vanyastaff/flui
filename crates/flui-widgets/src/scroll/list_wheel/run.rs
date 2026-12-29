@@ -221,11 +221,14 @@ impl WheelRun {
             return None;
         }
         let (turn, _) = self.place(slot);
+        let first = turn
+            .checked_mul(turn_of(count))?
+            .checked_add(signed(item % count))?;
         Some(Self {
             item_extent: items.extent,
             items: Items::Loop {
                 count,
-                base: signed(slot) - turn * turn_of(count) - signed(item % count),
+                base: signed(slot).checked_sub(first)?,
             },
         })
     }

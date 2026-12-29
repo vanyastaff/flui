@@ -13,6 +13,7 @@ use flui_interaction::focus::FocusNode;
 use flui_objects::{WheelItemExtent, WheelShape};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::ActionSequence;
+use flui_protocol::wire::ActionName;
 use flui_testing::a11y::{Action, ActionData, ActionRequest, NodeId, Role, TreeId};
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::{Gesture, Keys, Wheel};
@@ -1008,29 +1009,59 @@ fn ask(laid: &mut LaidOut, target: NodeId, action: Action, data: Option<ActionDa
     laid.pump_for(LONG);
 }
 
+/// Asks the item `target` of a wheel on `controller` into view, as assistive technology does.
+fn ask_into_view(t: &mut Tester, target: usize) {
+    let item = find::text(format!("item {target}"));
+    t.semantics_action(&item, ActionName::ScrollIntoView);
+    t.pump_for(LONG);
+}
+
 #[test]
 fn an_assistive_reveal_centres_a_cut_off_wheel_item() {
     for looping in [false, true] {
-        // The fourth item past the centre is cut by the edge of the viewport, either way.
-        for (from, target) in [(10, 14), (30, 26)] {
+        // The fourth item past the centre is cut by the edge of the viewport, either way; the
+        // second one shows whole, and moves nothing.
+        for (from, target, expected) in [(10, 14, 14), (30, 26, 26), (10, 12, 10)] {
             let controller = ListWheelController::with_initial_item(from);
-            let mut laid = named_target(&controller, target, looping);
-            let tree = laid.a11y_tree().expect("semantics are on");
-            let node = tree.find_by_label(TARGET).expect("it is announced").id();
-            ask(&mut laid, node, Action::ScrollIntoView, None);
-            assert_eq!(
-                controller.selected_item(),
-                Some(target),
-                "from {from}, looping {looping}"
-            );
+            let mut t = mount(wheel(&controller, 60, ITEM).looping(looping));
+            t.pump();
+            ask_into_view(&mut t, target);
+            stands_on_copy(&mut t, &controller, expected);
+            t.finish();
         }
-        // One that shows whole moves nothing.
+    }
+}
+
+#[test]
+fn an_assistive_reveal_of_an_item_that_shows_stops_the_wheel() {
+    let controller = ListWheelController::with_initial_item(10);
+    let mut t = mount(wheel(&controller, 60, ITEM));
+    t.pump();
+    turn(&controller, 50);
+    t.pump_for(Duration::from_millis(1));
+    ask_into_view(&mut t, 10);
+    stands_on_copy(&mut t, &controller, 10);
+    t.finish();
+}
+
+#[test]
+fn an_assistive_reveal_on_a_moving_wheel_leaves_its_item_in_sight() {
+    // A tenth of an item a millisecond: the item is on its way out over the edge, which it
+    // crosses between the third and the fourth item from the centre.
+    for moved in 30..44 {
         let controller = ListWheelController::with_initial_item(10);
-        let mut laid = named_target(&controller, 12, looping);
-        let tree = laid.a11y_tree().expect("semantics are on");
-        let node = tree.find_by_label(TARGET).expect("it is announced").id();
-        ask(&mut laid, node, Action::ScrollIntoView, None);
-        assert_eq!(controller.selected_item(), Some(10));
+        let mut t = mount(wheel(&controller, 60, ITEM));
+        t.pump();
+        turn(&controller, 50);
+        t.pump();
+        t.pump_for(Duration::from_millis(moved));
+        ask_into_view(&mut t, 10);
+        let at = controller.selected_item().expect("a wheel is mounted");
+        assert!(
+            (10..=13).contains(&at),
+            "after {moved} ms it stands on {at}"
+        );
+        t.finish();
     }
 }
 
@@ -1137,37 +1168,4 @@ fn an_empty_wheel_has_no_numeric_position() {
     let slider = tree.find(Role::Slider).expect("the position");
     assert_eq!(slider.raw().numeric_value(), None);
     assert!(!slider.supports_action(Action::SetValue));
-}
-
-#[test]
-fn an_assistive_reveal_of_an_item_that_shows_stops_the_wheel() {
-    let controller = ListWheelController::with_initial_item(10);
-    let mut laid = named_target(&controller, 10, false);
-    let tree = laid.a11y_tree().expect("semantics are on");
-    let node = tree.find_by_label(TARGET).expect("it is announced").id();
-    turn(&controller, 50);
-    laid.pump_for(Duration::from_millis(1));
-    ask(&mut laid, node, Action::ScrollIntoView, None);
-    assert_eq!(controller.selected_item(), Some(10));
-}
-
-#[test]
-fn an_assistive_reveal_on_a_moving_wheel_leaves_its_item_in_sight() {
-    // A tenth of an item a millisecond: the item is on its way out over the edge, which it
-    // crosses between the third and the fourth item from the centre.
-    for moved in 30..44 {
-        let controller = ListWheelController::with_initial_item(10);
-        let mut laid = named_target(&controller, 10, false);
-        let tree = laid.a11y_tree().expect("semantics are on");
-        let node = tree.find_by_label(TARGET).expect("it is announced").id();
-        turn(&controller, 50);
-        laid.pump();
-        laid.pump_for(Duration::from_millis(moved));
-        ask(&mut laid, node, Action::ScrollIntoView, None);
-        let at = controller.selected_item().expect("a wheel is mounted");
-        assert!(
-            (10..=13).contains(&at),
-            "after {moved} ms it stands on {at}"
-        );
-    }
 }
