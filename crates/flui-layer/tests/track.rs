@@ -1187,8 +1187,8 @@ mod lens {
 
     use flui_foundation::geometry::{Corners, Lerp, Radius, Rect};
     use flui_layer::{
-        BackdropFilterLayer, CubicBezier, CubicBezierTrack, Layer, LensMix, LensTrack, RepeatTrack,
-        Spring, SpringTrack, TrackSample, TrackTime,
+        BackdropFilterLayer, CubicBezier, CubicBezierTrack, Layer, LensMix, LensTrack, Spring,
+        SpringTrack, TrackSample, TrackTime,
     };
     use flui_painting::paint::{
         BlendMode, CornerCurve, FilterLength, GlassLens, ImageFilter, RimLight, UnitAmount,
@@ -1286,29 +1286,41 @@ mod lens {
     /// Turned midway, each number keeps its value and its speed, and no angle takes a round.
     #[test]
     fn a_lens_sent_elsewhere_midway_goes_on() {
-        let lens = |radius, bevel: Option<f64>, angle| {
-            let lens = GlassLens::new(radius).light(lit(angle, 0.5, 2.0));
-            match bevel {
-                Some(bevel) => lens.bevel(FilterLength::new(bevel)),
-                None => lens,
-            }
-        };
-        let first = LensTrack::still(lens(2.0, None, 3.0))
-            .try_sent(lens(12.0, Some(20.0), -3.0), after(0), fade(0))
+        // In the order of `numbers`, the radius for both of its axes.
+        let ends = [
+            [2.0, 2.0, 6.0, 10.0, 0.25, 3.0, 0.25, 1.0],
+            [12.0, 12.0, 20.0, 4.0, 1.0, -3.0, 0.75, 5.0],
+            [5.0, 5.0, 9.0, 30.0, 0.5, 0.5, 0.0, 2.0],
+        ];
+        let [start, away, end] =
+            ends.map(|[radius, _, bevel, depth, parts, angle, strength, width]| {
+                GlassLens::new(radius)
+                    .bevel(FilterLength::new(bevel))
+                    .depth(FilterLength::new(depth))
+                    .dispersion(UnitAmount::new(parts as f32))
+                    .light(lit(angle, strength as f32, width))
+            });
+        let first = LensTrack::still(start)
+            .try_sent(away, after(0), fade(0))
             .expect("a run");
-        let second = first
-            .try_sent(lens(f64::INFINITY, None, 0.5), after(400), fade(400))
-            .expect("a run");
+        let second = first.try_sent(end, after(400), fade(400)).expect("a run");
         let turned = |mut numbers: [f64; 8]| {
             numbers[5] = numbers[5].rem_euclid(TAU);
             numbers
         };
         assert_near(turned(numbers(&first, 400)), turned(numbers(&second, 400)));
-        let speed =
-            |track: &LensTrack, from: u64| numbers(track, from + 1)[2] - numbers(track, from)[2];
-        // The new run is linear: it adds its own even speed to that of the first.
-        let own = (8.0 - 20.0) / 1_000.0;
-        assert!((speed(&second, 400) - speed(&first, 400) - own).abs() < 1e-6);
+        let speeds = |track: &LensTrack| {
+            let (was, is) = (numbers(track, 400), numbers(track, 401));
+            std::array::from_fn(|n| is[n] - was[n])
+        };
+        // The new run is linear: it adds its own even speed to that of the first, and the light goes from
+        // -3.0 to 0.5 the short way, back past the left.
+        let was: [f64; 8] = speeds(&first);
+        let added: [f64; 8] = std::array::from_fn(|n| {
+            let way = ends[2][n] - ends[1][n];
+            was[n] + if n == 5 { way - TAU } else { way } / 1_000.0
+        });
+        assert_near(speeds(&second), added);
         assert_eq!(*second.rest(), second.mix_at(after(1_400)));
         assert_eq!(second.settles_at(), after(1_400));
     }
@@ -1341,11 +1353,6 @@ mod lens {
                 .x
         };
         assert!((radius(400) - 6.0).abs() < 1e-9);
-
-        let rounds = RepeatTrack::try_new(after(0), SECOND, 0.0, 1.0).expect("a second");
-        let sways = still.swaying(GlassLens::new(8.0), rounds);
-        assert_eq!(sways.settles_at(), TrackTime::REST);
-        assert!((numbers(&sways, 1_500)[0] - 8.0).abs() < 1e-9);
     }
 
     /// A spring damped past the critical rounds at its start, and is a fade all the same.

@@ -9,7 +9,7 @@ use flui_foundation::geometry::{Corners, Radius, Rect};
 use flui_painting::paint::{CornerCurve, FilterLength, GlassLens, RimLight, UnitAmount};
 
 use super::runs::{RunWay, Runs};
-use super::{MotionTrack, RepeatTrack, TrackError, TrackTime};
+use super::{MotionTrack, TrackError, TrackTime};
 
 /// The numbers of a [`GlassLens`], or of a mix of some: where a lens leaves a number to its pane, the
 /// mix holds a share of what the pane gives, so a stated bevel and one that is not blend without a
@@ -168,7 +168,8 @@ impl LensMix {
             clippy::cast_possible_truncation,
             reason = "f32 is the precision of an amount"
         )]
-        let amount = |own: f64| UnitAmount::try_new(own as f32).unwrap_or(UnitAmount::ZERO);
+        let amount =
+            |own: f64| UnitAmount::try_new(own.clamp(0.0, 1.0) as f32).unwrap_or(UnitAmount::ZERO);
         let numbers = &self.numbers;
         let side = bounds.width().min(bounds.height());
         let [top_left, top_right, bottom_right, bottom_left] =
@@ -252,17 +253,7 @@ impl LensTrack {
         Ok(Self(Arc::new(Motion { rest, runs })))
     }
 
-    /// The same motion with one more: from where the lens would be towards `lens` and back, slowest at
-    /// both ends, once in each round of `rounds`, whose value is the share of the round that passed.
-    #[must_use]
-    pub fn swaying(&self, lens: impl Into<LensMix>, rounds: RepeatTrack) -> Self {
-        let rest = self.0.rest;
-        let way = rest.numbers.way_to(&lens.into().numbers);
-        let runs = self.0.runs.swaying(Arc::from([way]), rounds);
-        Self(Arc::new(Motion { rest, runs }))
-    }
-
-    /// The lens it rests at once every run has settled, and the one all sways start from.
+    /// The lens it rests at once every run has settled.
     #[must_use]
     pub fn rest(&self) -> &LensMix {
         &self.0.rest
