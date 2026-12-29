@@ -1,7 +1,10 @@
 //! One level of a cube of linear radiance: which way its texels look, and what it holds between
 //! them.
 
-use std::f32::consts::{PI, TAU};
+use std::{
+    f32::consts::{PI, TAU},
+    ops::Range,
+};
 
 use super::{super::radiance::Equirect, dot};
 
@@ -172,10 +175,9 @@ impl Panorama {
         let height = equirect.height.min(most / 2);
         let mut texels = Vec::with_capacity(width * height);
         for row in 0..height {
-            let rows = row * equirect.height / height..(row + 1) * equirect.height / height;
+            let rows = span(row, height, equirect.height);
             for column in 0..width {
-                let columns =
-                    column * equirect.width / width..(column + 1) * equirect.width / width;
+                let columns = span(column, width, equirect.width);
                 let count = (rows.len() * columns.len()) as f64;
                 let mut sum = [0.0_f64; 3];
                 for row in rows.clone() {
@@ -219,6 +221,13 @@ impl Panorama {
             above + (under - above) * below
         })
     }
+}
+
+/// The pixels of a side of `pixels` that the `index`th of `texels` averages. Counted in 64 bits:
+/// the product passes 32 for an image millions of pixels wide.
+fn span(index: usize, texels: usize, pixels: usize) -> Range<usize> {
+    let start = |index: usize| (index as u64 * pixels as u64 / texels as u64) as usize;
+    start(index)..start(index + 1)
 }
 
 fn mean(four: [[f32; 3]; 4]) -> [f32; 3] {
