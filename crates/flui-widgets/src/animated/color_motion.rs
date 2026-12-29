@@ -135,7 +135,6 @@ impl ColorMotion {
 
     /// Calls `listener` at each value of a run the UI thread draws, and at the start of one the
     /// raster side does.
-    #[must_use]
     pub fn listen(&self, listener: ListenerCallback) -> Subscription {
         self.motion.stream().listen(listener)
     }
@@ -150,14 +149,13 @@ impl ColorMotion {
     /// [`CustomPaintContext::draw_in_moving_color`] says. A colour at rest that shows nothing
     /// draws nothing.
     pub fn draw(&self, ctx: &mut CustomPaintContext<'_>, draw: impl FnOnce(&mut Canvas, Color)) {
-        match self.motion.track() {
-            Some(track) => ctx.draw_in_moving_color(&track, draw),
-            None => {
-                let color = self.value();
-                if !color.is_transparent() {
-                    ctx.draw_apart(|canvas| draw(canvas, color));
-                }
-            }
+        if let Some(track) = self.motion.track() {
+            ctx.draw_in_moving_color(&track, draw);
+            return;
+        }
+        let color = self.value();
+        if !color.is_transparent() {
+            ctx.draw_apart(|canvas| draw(canvas, color));
         }
     }
 
