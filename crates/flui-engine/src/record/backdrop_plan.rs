@@ -1,8 +1,8 @@
 //! Where a backdrop read copies and what each step of its filter chain reads
 //! and writes, decided against the attachment's live backing (ADR-0468 §2).
 //!
-//! The frame lowering and replay both call [`Geometry::plan`], so the
-//! textures the one declares are the ones the other encodes into (ADR-0429).
+//! The frame lowering calls [`Geometry::plan`] and replay encodes what it planned
+//! (ADR-0429).
 //! Recording does not know the backing, which can lag the viewport while a
 //! surface resizes, so no read rect is planned before them.
 
@@ -20,21 +20,23 @@ use crate::{
 
 /// What a backdrop read does on its attachment.
 pub(crate) enum Plan {
-    /// The read writes nothing and captures no group snapshot.
+    /// The read writes nothing and captures no backdrop.
     Skip,
     /// The read would write pixels, but its attachment cannot back a copy.
     Unbacked,
-    /// The read captures its group's snapshot, and writes when `draw` is set.
+    /// The read captures its group's backdrop, and writes when `draw` is set.
     Planned(Geometry),
 }
 
-/// Where a backdrop read captures and writes, in texels of its attachment.
+/// Where a backdrop read captures and writes, in root pixels.
 #[derive(Clone, Debug)]
 pub(crate) struct Geometry {
-    /// The texels `0..extent` of the attachment a group snapshot holds.
-    pub(crate) snapshot_extent: (u32, u32),
+    /// The attachment pixels a copy may read.
+    readable: Rect<f64>,
+    root: AttachmentOrigin,
+    max_extent: u32,
     /// What the read writes; `None` when it only captures its group's
-    /// snapshot.
+    /// backdrop.
     pub(crate) draw: Option<Draw>,
 }
 
@@ -135,16 +137,11 @@ impl Geometry {
         // During resize the acquired image can still have the preceding extent.
         // Copy and output use attachment texels; never stretch their correspondence
         // through the painter's newer viewport uniform.
-        let snapshot_extent = (
+        let extent = (
             viewport_size.0.min(attachment_size.0),
             viewport_size.1.min(attachment_size.1),
         );
-        let attachment = Rect::from_xywh(
-            root_x,
-            root_y,
-            f64::from(snapshot_extent.0),
-            f64::from(snapshot_extent.1),
-        );
+        let attachment = Rect::from_xywh(root_x, root_y, f64::from(extent.0), f64::from(extent.1));
         // A layer's children draw into it unclipped, and the scene's cull
         // skips a node its composite clip hides: past that clip the filter
         // reads transparency, as past the attachment.
@@ -162,9 +159,18 @@ impl Geometry {
         // every member of a group it meets inside one rect (ADR-0230).
         let draw = Self::draw(&op.chain, output, readable, origin, max_extent)?;
         Ok(Plan::Planned(Self {
-            snapshot_extent,
+            readable,
+            root: origin,
+            max_extent,
             draw,
         }))
+    }
+
+    /// What `chain` draws over `output` on the attachment this read was planned on; `None` where
+    /// it draws nothing or has no plan there.
+    pub(crate) fn drawn_over(&self, chain: &[ImageFilterPass], output: Rect<f64>) -> Option<Draw> {
+        let drawn = Self::draw(chain, output, self.readable, self.root, self.max_extent);
+        drawn.ok().flatten()
     }
 
     /// The copy, steps and output of `chain` past its capture point:

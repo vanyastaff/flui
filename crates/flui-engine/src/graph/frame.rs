@@ -3,7 +3,7 @@
 //! Before replay encodes anything, [`FrameGraph::lower`] walks the recorded
 //! draw order, nested layers, filter inputs and live 3D surfaces' 2D items
 //! included, and declares the offscreen stages of every `DrawItem::Backdrop`
-//! (its group snapshot, sampled copy and effect chain), `DrawItem::Filter`,
+//! (the copies and effect chains of its group), `DrawItem::Filter`,
 //! `DrawItem::PathShadow`, `DrawItem::OpacityLayer` (its content and its
 //! layer filter chain) and `DrawItem::AdvancedShape` (its foreground) on one
 //! graph: each stage's transients, the passes that write and read them, and
@@ -26,6 +26,7 @@
 
 use std::ops::Range;
 
+use flui_foundation::geometry::Rect;
 use smallvec::{SmallVec, smallvec};
 
 use super::{
@@ -36,7 +37,8 @@ use crate::{
     pixel_space::AttachmentOrigin,
     record::{
         backdrop_plan as backdrop,
-        blur_plan::{BlurPlan, MAX_PASSES},
+        backdrop_share::{self, SharedRun},
+        blur_plan::{BlurPlan, MAX_PASSES, Texels},
         command_ir::{
             AdvancedShapeOp, BackdropOp, ChainStep, DrawItem, FilterOp, ImageFilterPass,
             LayerFilter, LayerFilterChain, PathShadowOp, PendingOpacityLayer, blur_kernel,
@@ -140,22 +142,35 @@ enum StagePlan {
         content: Step,
     },
     Backdrop {
-        /// The group snapshot the read copies from, and whether this read
-        /// is the one that captures it.
-        snapshot: Option<(Step, bool)>,
-        /// The copy and the effect's targets, when the read writes.
-        steps: Option<BackdropSteps>,
+        /// The runs whose backdrop this read captures: its group's in the
+        /// attachment, on the first of them.
+        makes: Range<u32>,
+        /// What the read shows, when it writes.
+        shows: Option<ShownBackdrop>,
     },
 }
 
-/// The copy of a backdrop read and the targets the steps of its chain write.
+/// The part of a run of a backdrop chain that one read shows.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct BackdropSteps {
-    /// The copy of the rect the read samples, from the attachment or the
-    /// group snapshot.
-    pub(crate) copy: Step,
-    /// The range of the frame's steps the effect writes, in order.
-    effect: (u32, u32),
+pub(crate) struct ShownBackdrop {
+    /// The run, among the frame's.
+    pub(crate) run: u32,
+    /// The root pixels the read writes.
+    pub(crate) output: Rect<f64>,
+}
+
+/// One copy of a backdrop and a run of a filter chain over it, which one
+/// read or several of a group show parts of.
+#[derive(Clone, Debug)]
+pub(crate) struct BackdropRun {
+    pub(crate) chain: SmallVec<[ImageFilterPass; 1]>,
+    pub(crate) draw: backdrop::Draw,
+    /// The copy of what the chain reads of the attachment.
+    copy: Step,
+    /// The frame's steps the chain writes, in order.
+    effect: Range<u32>,
+    /// The texels the last of them holds, once replay encoded it.
+    holds: Option<Texels>,
 }
 
 /// The frame's render graph, its lowering plans and its bound textures.
@@ -173,12 +188,12 @@ pub(crate) struct FrameGraph {
     pass_slots: Vec<u32>,
     format: Option<wgpu::TextureFormat>,
     max_extent: u32,
-    /// The group snapshots captured in the attachments being lowered, keyed
-    /// by group and region pass; `snapshot_scope` is where the innermost
-    /// attachment's entries start, since a group never reads another
-    /// attachment's snapshot.
-    snapshots: Vec<(flui_layer::BackdropGroupKey, u32, Step)>,
-    snapshot_scope: usize,
+    /// The runs of the frame's backdrop chains.
+    backdrops: Vec<BackdropRun>,
+    /// The runs of the group being lowered, and its reads: each an item, the
+    /// run added for it and what it writes. Empty between groups.
+    runs: Vec<SharedRun>,
+    members: Vec<(usize, Option<(usize, Rect<f64>)>)>,
 }
 
 impl FrameGraph {
@@ -221,8 +236,7 @@ impl FrameGraph {
         self.steps.clear();
         self.chain.clear();
         self.pass_slots.clear();
-        self.snapshots.clear();
-        self.snapshot_scope = 0;
+        self.backdrops.clear();
         self.format = Some(format);
         self.max_extent = max_extent;
         FrameGraphBuilder { frame: self }
@@ -349,27 +363,50 @@ impl FrameGraph {
         )
     }
 
-    /// The group snapshot of the backdrop read lowered as `stage`, with
-    /// whether this read captures it, and its copy and effect steps when it
-    /// writes.
-    pub(crate) fn backdrop(
-        &self,
-        stage: Option<StageId>,
-    ) -> (Option<(Step, bool)>, Option<BackdropSteps>) {
-        let StagePlan::Backdrop { snapshot, steps } = self.plan(stage) else {
+    /// The runs the backdrop read lowered as `stage` captures the backdrop
+    /// of, and what it shows when it writes.
+    pub(crate) fn backdrop(&self, stage: StageId) -> (Range<u32>, Option<ShownBackdrop>) {
+        let StagePlan::Backdrop { makes, shows } = self.plan(Some(stage)) else {
             panic!("BUG: a backdrop op's stage is a backdrop plan");
         };
-        (*snapshot, *steps)
+        (makes.clone(), *shows)
     }
 
-    /// The steps the effect of a backdrop read writes, in order.
-    pub(crate) fn backdrop_effect(&self, steps: BackdropSteps) -> &[Step] {
-        &self.steps[steps.effect.0 as usize..steps.effect.1 as usize]
+    /// The frame's run `run` of a backdrop chain.
+    pub(crate) fn backdrop_run(&self, run: u32) -> &BackdropRun {
+        &self.backdrops[run as usize]
     }
 
-    /// Whether `step`'s pass survived culling: a group snapshot no later
-    /// read copies from is never scheduled or bound.
-    pub(crate) fn is_scheduled(&self, step: Step) -> bool {
+    /// The step that copies what `run` reads, and the steps its chain writes,
+    /// in order.
+    pub(crate) fn backdrop_steps(&self, run: &BackdropRun) -> (Step, &[Step]) {
+        (
+            run.copy,
+            &self.steps[run.effect.start as usize..run.effect.end as usize],
+        )
+    }
+
+    /// Notes that the last texture of the run `run` holds `texels`.
+    pub(crate) fn note_filtered(&mut self, run: u32, texels: Texels) {
+        self.backdrops[run as usize].holds = Some(texels);
+    }
+
+    /// The last texture of the run `run` and the texels it holds, `None`
+    /// where its chain failed closed.
+    pub(crate) fn filtered_backdrop(&self, run: u32) -> Option<(PassTarget, Texels)> {
+        let run = &self.backdrops[run as usize];
+        Some((self.target(self.filtered(run)), run.holds?))
+    }
+
+    /// The step that writes the last texture of `run`.
+    fn filtered(&self, run: &BackdropRun) -> Step {
+        let (copy, effect) = self.backdrop_steps(run);
+        effect.last().copied().unwrap_or(copy)
+    }
+
+    /// Whether `step`'s pass survived culling.
+    #[cfg(all(test, feature = "testing"))]
+    fn is_scheduled(&self, step: Step) -> bool {
         self.pass_slots
             .get(step.pass.0 as usize)
             .is_some_and(|&slot| slot != u32::MAX)
@@ -443,14 +480,18 @@ impl FrameGraphBuilder<'_> {
         Step { pass, texture }
     }
 
-    /// Lowers the items that draw into the attachment of `context`, whose
-    /// group snapshots no other attachment reads.
+    /// Lowers the items that draw into the attachment of `context`. A
+    /// backdrop group is lowered inside one list: no other attachment reads
+    /// what it captured.
     fn items(&mut self, items: &mut [DrawItem], context: LowerContext) {
-        let outer_scope =
-            std::mem::replace(&mut self.frame.snapshot_scope, self.frame.snapshots.len());
-        for item in items {
-            match item {
-                DrawItem::Backdrop(op) => self.backdrop(op, context),
+        for item in &mut *items {
+            if let DrawItem::Backdrop(op) = item {
+                op.stage = None;
+            }
+        }
+        for at in 0..items.len() {
+            match &mut items[at] {
+                DrawItem::Backdrop(_) => self.backdrop(items, at, context),
                 DrawItem::Filter(op) => self.filter(op, context),
                 DrawItem::PathShadow(op) => self.path_shadow(op, context),
                 DrawItem::OpacityLayer(layer) => self.layer(layer, context),
@@ -463,80 +504,138 @@ impl FrameGraphBuilder<'_> {
                 DrawItem::Segment(_) => {}
             }
         }
-        self.frame.snapshots.truncate(self.frame.snapshot_scope);
-        self.frame.snapshot_scope = outer_scope;
     }
 
-    /// A backdrop read copies the rect it samples from its attachment, or
-    /// from its group's snapshot of it, into one transient, runs each step of
-    /// its chain into the targets its plan sizes and composites the last into
-    /// the attachment. The first read of a group in an attachment captures
-    /// the snapshot by a copy pass the later reads depend on. A read that
+    /// A backdrop read shows its part of the run of its chain that serves it
+    /// ([`Self::capture`]), composited into the attachment. A read that
     /// replay refuses or skips before its capture point declares nothing.
-    fn backdrop(&mut self, op: &mut BackdropOp, context: LowerContext) {
-        op.stage = None;
-        let Ok(backdrop::Plan::Planned(geometry)) = backdrop::Geometry::plan(
+    fn backdrop(&mut self, items: &mut [DrawItem], at: usize, context: LowerContext) {
+        if backdrop_op(items, at).is_some_and(|op| op.stage.is_none()) {
+            self.capture(items, at, context);
+        }
+        let Some(stage) = backdrop_op(items, at).and_then(|op| op.stage) else {
+            return;
+        };
+        let StagePlan::Backdrop {
+            shows: Some(shown), ..
+        } = &self.frame.plans[stage.0 as usize]
+        else {
+            return;
+        };
+        let filtered = self
+            .frame
+            .filtered(&self.frame.backdrops[shown.run as usize]);
+        self.frame
+            .graph
+            .add_pass("Backdrop Composite", PassKind::Composite, |pass| {
+                pass.read(filtered.texture)
+                    .write_color(context.attachment, None);
+            });
+    }
+
+    /// Lowers the backdrop read `items[first]` and the later ones of its group
+    /// in its attachment and region pass, whose backdrop it captures
+    /// (ADR-0230): the runs that serve them all ([`backdrop_share`]) copy
+    /// what they read from the attachment here and filter it, each into the
+    /// targets its plan sizes, before a later item draws over it.
+    fn capture(&mut self, items: &mut [DrawItem], first: usize, context: LowerContext) {
+        let mut runs = std::mem::take(&mut self.frame.runs);
+        let mut members = std::mem::take(&mut self.frame.members);
+        let max_extent = self.frame.max_extent;
+        let planned = |op: &BackdropOp| match backdrop::Geometry::plan(
             op,
             context.origin,
             context.size,
             context.backing,
-            self.frame.max_extent,
-        ) else {
-            return;
+            max_extent,
+        ) {
+            Ok(backdrop::Plan::Planned(geometry)) => Some(geometry),
+            Ok(backdrop::Plan::Skip | backdrop::Plan::Unbacked) | Err(_) => None,
         };
-        let format = self.format();
-        let snapshot = op.group.as_ref().map(|group| {
-            let scope = &self.frame.snapshots[self.frame.snapshot_scope..];
-            if let Some((_, _, step)) = scope
-                .iter()
-                .find(|(key, pass, _)| key == group && *pass == op.region_pass)
-            {
-                return (*step, false);
-            }
-            let texture = self.transient("Backdrop Snapshot", geometry.snapshot_extent, format);
-            let pass = self
-                .frame
-                .graph
-                .add_pass("Backdrop Snapshot", PassKind::Copy, |pass| {
-                    pass.read(context.attachment).write_color(texture, None);
+        let op_of = |at: usize| {
+            backdrop_op(items, at).expect("BUG: a run is added for a backdrop read alone")
+        };
+        let leader = op_of(first);
+        let last = match leader.group {
+            Some(_) => items.len(),
+            None => first + 1,
+        };
+        for at in first..last {
+            let Some(op) = backdrop_op(items, at).filter(|op| {
+                op.group == leader.group
+                    && op.region_pass == leader.region_pass
+                    && op.stage.is_none()
+            }) else {
+                continue;
+            };
+            let Some(mut geometry) = planned(op) else {
+                if at == first {
+                    break;
+                }
+                continue;
+            };
+            let shows = geometry.draw.take().map(|draw| {
+                let output = draw.output;
+                let run = runs.len();
+                backdrop_share::add(&mut runs, at, draw, op_of, |op, output| {
+                    geometry.drawn_over(&op.chain, output)
                 });
-            let step = Step { pass, texture };
-            self.frame
-                .snapshots
-                .push((group.clone(), op.region_pass, step));
-            (step, true)
+                (run, output)
+            });
+            members.push((at, shows));
+        }
+        let made = self.frame.backdrops.len();
+        for at in 0..runs.len() {
+            if backdrop_share::serving(&runs, at) == at {
+                runs[at].place = self.frame.backdrops.len() as u32;
+                let run = &runs[at];
+                self.run(&op_of(run.item).chain, &run.draw, context.attachment);
+            }
+        }
+        let mut makes = made as u32..self.frame.backdrops.len() as u32;
+        for (at, shows) in members.drain(..) {
+            let shows = shows.map(|(run, output)| ShownBackdrop {
+                run: runs[backdrop_share::serving(&runs, run)].place,
+                output,
+            });
+            let makes = std::mem::replace(&mut makes, 0..0);
+            let stage = self.push_plan(StagePlan::Backdrop { makes, shows });
+            if let DrawItem::Backdrop(op) = &mut items[at] {
+                op.stage = Some(stage);
+            }
+        }
+        runs.clear();
+        self.frame.runs = runs;
+        self.frame.members = members;
+    }
+
+    /// Declares the copy of what `draw` reads of `attachment` and the targets
+    /// of the steps of `chain` over it.
+    fn run(&mut self, chain: &[ImageFilterPass], draw: &backdrop::Draw, attachment: TextureHandle) {
+        let texture = self.transient("Backdrop Copy", draw.copy.dim, self.format());
+        let pass = self
+            .frame
+            .graph
+            .add_pass("Backdrop Copy", PassKind::Copy, |pass| {
+                pass.read(attachment).write_color(texture, None);
+            });
+        let first = self.frame.steps.len() as u32;
+        let mut current = texture;
+        let max_extent = self.frame.max_extent;
+        for size in chain
+            .iter()
+            .zip(&draw.steps)
+            .flat_map(|(pass, step)| pass_target_sizes(pass, step, max_extent))
+        {
+            current = self.filter_step("Backdrop Effect", current, size).texture;
+        }
+        self.frame.backdrops.push(BackdropRun {
+            chain: chain.iter().cloned().collect(),
+            draw: draw.clone(),
+            copy: Step { pass, texture },
+            effect: first..self.frame.steps.len() as u32,
+            holds: None,
         });
-        let steps = geometry.draw.map(|draw| {
-            let source = snapshot.map_or(context.attachment, |(step, _)| step.texture);
-            let texture = self.transient("Backdrop Copy", draw.copy.dim, format);
-            let pass = self
-                .frame
-                .graph
-                .add_pass("Backdrop Copy", PassKind::Copy, |pass| {
-                    pass.read(source).write_color(texture, None);
-                });
-            let first = self.frame.steps.len() as u32;
-            let mut current = texture;
-            let max_extent = self.frame.max_extent;
-            for size in op
-                .chain
-                .iter()
-                .zip(&draw.steps)
-                .flat_map(|(pass, step)| pass_target_sizes(pass, step, max_extent))
-            {
-                current = self.filter_step("Backdrop Effect", current, size).texture;
-            }
-            self.frame
-                .graph
-                .add_pass("Backdrop Composite", PassKind::Composite, |pass| {
-                    pass.read(current).write_color(context.attachment, None);
-                });
-            BackdropSteps {
-                copy: Step { pass, texture },
-                effect: (first, self.frame.steps.len() as u32),
-            }
-        });
-        op.stage = Some(self.push_plan(StagePlan::Backdrop { snapshot, steps }));
     }
 
     /// A live 2D surface of a 3D scene draws at the root origin into a
@@ -798,6 +897,14 @@ impl FrameGraphBuilder<'_> {
         let id = StageId(self.frame.plans.len() as u32);
         self.frame.plans.push(plan);
         id
+    }
+}
+
+/// The backdrop read among `items` at `at`, `None` where another item is.
+fn backdrop_op(items: &[DrawItem], at: usize) -> Option<&BackdropOp> {
+    match &items[at] {
+        DrawItem::Backdrop(op) => Some(op),
+        _ => None,
     }
 }
 

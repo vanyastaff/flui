@@ -3,6 +3,7 @@
 //! that stamp it, and the caches that let an unchanged chunk keep its IR.
 
 pub(crate) mod backdrop_plan;
+pub(crate) mod backdrop_share;
 pub(crate) mod batches;
 pub(crate) mod blur_plan;
 pub(crate) mod budget;

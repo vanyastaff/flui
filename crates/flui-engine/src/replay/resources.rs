@@ -47,6 +47,11 @@ impl ReplayResources {
         &self.frame_graph
     }
 
+    /// [`FrameGraph::note_filtered`] on the frame's graph.
+    pub(crate) fn note_filtered(&mut self, run: u32, texels: crate::record::blur_plan::Texels) {
+        self.frame_graph.note_filtered(run, texels);
+    }
+
     /// Lowers `items` onto the frame graph and binds its transients from
     /// `layer_pool` (ADR-0429), adding the time it took to `content_phases`.
     pub(crate) fn lower_frame(
