@@ -45,9 +45,27 @@ impl DirtyElement {
 pub(crate) struct DirtyQueue {
     heap: BinaryHeap<Reverse<DirtyElement>>,
     next_order: u64,
+    /// Whether a subtree has moved since the entries were keyed.
+    subtree_moved: bool,
 }
 
 impl DirtyQueue {
+    /// Note that a subtree moved under another parent, so that the depths of
+    /// its entries are stale, and the layout-builder scope each was sorted
+    /// into. An entry of the subtree may wait outside this heap, so an empty
+    /// one is noted too.
+    ///
+    /// A parent that takes in many moved children notes each of them, and the
+    /// entries are sorted again once, before the next element is built.
+    pub(crate) fn note_subtree_moved(&mut self) {
+        self.subtree_moved = true;
+    }
+
+    /// Whether a subtree moved since this was last asked.
+    pub(crate) fn take_subtree_moved(&mut self) -> bool {
+        std::mem::take(&mut self.subtree_moved)
+    }
+
     /// Queue `id` behind every entry already queued at `depth`.
     pub(crate) fn push(&mut self, id: ElementId, depth: usize) {
         let order = self.next_order;
