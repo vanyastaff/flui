@@ -331,7 +331,7 @@ fn the_cubic_keeps_a_highlight() {
 
 /// The cubic of a transform filter and of a fragment program's image keeps a colour past SDR
 /// white and one outside sRGB as they are, and its overshoot beside a dark texel stops at the
-/// furthest colour it weighed, as the cubic of an image draw does.
+/// furthest colour it weighed or at the ends of `0..=1`, as the cubic of an image draw does.
 ///
 /// Red-check: clamp to `unit_span()` in `effects/resample.wgsl` or in `bicubicSampleTexture` of
 /// `include/tiled_image.wgsl`.
@@ -398,7 +398,7 @@ fn the_cubic_of_a_filter_and_of_a_program_keeps_an_extended_colour() {
                 (last[channel] - expected).abs() < 2e-3,
                 "{route}: {last:?} against {bright:?}"
             );
-            let (least, most) = (expected.min(0.0), expected.max(0.0));
+            let (least, most) = (expected.min(0.0), expected.max(1.0));
             for (x, texel) in row.iter().enumerate() {
                 assert!(
                     (least - 2e-3..=most + 2e-3).contains(&texel[channel]),

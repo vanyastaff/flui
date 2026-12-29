@@ -2,7 +2,8 @@
 
 - **Status:** Accepted (2026-12-18)
 - **Date:** 2026-12-16
-- **Revised:** 2026-12-29, one clamp for every cubic keeps an extended colour (§1); 2026-12-25, an image past the texture side is held as the levels of its chain that
+- **Revised:** 2026-12-29, one clamp for every cubic keeps an extended colour (§1);
+  2026-12-25, an image past the texture side is held as the levels of its chain that
   fit, for every reader, and tiles only where an image draw shows more than they hold (§3); a
   gradient, a colour and a fragment program are read at a mesh's texture
   coordinates as an image is, and a vertex blend mode is a formula with factors (§2)
@@ -125,8 +126,8 @@ Targets, each held by a test in Confirmation:
   through `load_filtered_premultiplied_texel`, which clamps each to the draw's source sub-rectangle
   (mapped into its atlas page or tile) and runs the image's colour filter on it; the sum is clamped
   alpha first, then rgb to the colours it weighed, `0..=1` among them (`clamp_to_span`), so an
-  overshoot stops at the brightest texel and an extended colour stays as it is. The image shader's taps follow its
-  tile modes, a decal tap outside the image reads transparent.
+  overshoot stops at the brightest texel and an extended colour stays as it is. The image shader's
+  taps follow its tile modes, a decal tap outside the image reads transparent.
 - The derivatives of both shaders are taken before the first branch on a per-instance or
   per-fragment value (the `// wgsl-uniformity` comments of `texture_image.wgsl` and `image_shader.wgsl`).
 - A decoded image's draw and the image shader bind `samplers::TRILINEAR_IMAGE`, whose
