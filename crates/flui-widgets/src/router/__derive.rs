@@ -431,7 +431,7 @@ pub fn child_result_type<R: Nest<M>, M>(child: &R::Child) -> ResultType {
 /// Whether two values of a `#[nest]` prefix's parameter are one, so that their
 /// locations are in one run.
 ///
-/// `Eq`, since a run is an equivalence class: a value that is not equal to
+/// `Eq` (ADR-0563 §2), since a run is an equivalence class: a value not equal to
 /// itself would leave the run it is in.
 #[inline]
 #[must_use]
