@@ -19,6 +19,7 @@
     reason = "`NSApplication.activateIgnoringOtherApps` is deprecated in favour of `activate`, which only exists from macOS 14"
 )]
 
+pub(crate) mod bitmap;
 pub(crate) mod content_view;
 pub(crate) mod display_pass;
 mod dock_menu;

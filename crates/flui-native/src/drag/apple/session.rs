@@ -76,8 +76,8 @@ fn uris(list: Option<&TransferPayload>) -> impl Iterator<Item = &str> {
 pub(super) struct Ending {
     hook: Option<OsDragEndHook>,
     allowed: TransferActions,
-    /// The session ended, with the action its target answered.
-    session: Option<Option<TransferActions>>,
+    /// How the session ended, by what its target answered.
+    session: Option<OsDragEnd>,
     /// The action a view of the application took the drop with, and what became of it.
     own_drop: Option<(TransferActions, Option<DropConclusion>)>,
 }
@@ -108,7 +108,10 @@ impl Ending {
 
     /// AppKit ended the session, its target having answered `action`.
     pub(super) fn session_ended(&mut self, action: Option<TransferActions>) -> Told {
-        self.session.get_or_insert(action);
+        let end = action
+            .filter(|action| self.allowed.contains(*action))
+            .map_or(OsDragEnd::Cancelled, OsDragEnd::Dropped);
+        self.session.get_or_insert(end);
         self.told()
     }
 
@@ -118,9 +121,7 @@ impl Ending {
             Some((_, None)) => return None,
             Some((action, Some(DropConclusion::Taken))) => OsDragEnd::Dropped(action),
             Some((_, Some(DropConclusion::Failed))) => OsDragEnd::Cancelled,
-            None => answered
-                .filter(|action| self.allowed.contains(*action))
-                .map_or(OsDragEnd::Cancelled, OsDragEnd::Dropped),
+            None => answered,
         };
         Some((self.hook.take()?, end))
     }

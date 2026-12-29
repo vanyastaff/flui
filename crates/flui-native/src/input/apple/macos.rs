@@ -6,11 +6,14 @@
 //! position, are the loop's (`keyboard_layout`).
 
 use std::cell::{Cell, RefCell};
+use std::num::NonZeroU64;
 
-use flui_foundation::PopupId;
 use flui_foundation::geometry::Point;
+use flui_foundation::{PopupId, PressId};
 use flui_platform::PlatformInput;
 use flui_platform::input::regions::InputRegion;
+use objc2::Message;
+use objc2::rc::Retained;
 use objc2_app_kit::{NSEvent, NSEventType};
 
 use crate::input::apple::title_bar::{self, DoubleClick, Press};
@@ -34,6 +37,8 @@ pub(crate) struct ViewInputs {
     locked: Cell<bool>,
     /// The press `acceptsFirstMouse:` last delivered as a first click.
     first_click: title_bar::FirstClickTicket,
+    /// The last mouse event of the press held on the view or on a popup of its window, and where.
+    held: RefCell<Option<(Retained<NSEvent>, NativeSurface)>>,
 }
 
 /// The window's input regions in device pixels, and the scale they were
@@ -68,6 +73,24 @@ impl ViewInputs {
             y: view.height() - location.y,
             click_count: event.clickCount(),
         })
+    }
+
+    /// Keep `event` as the last of the press it belongs to, or let go of the press it ends.
+    fn note_held(&self, event: &NSEvent, surface: NativeSurface) {
+        match event.r#type() {
+            NSEventType::LeftMouseDown
+            | NSEventType::LeftMouseDragged
+            | NSEventType::RightMouseDown
+            | NSEventType::RightMouseDragged
+            | NSEventType::OtherMouseDown
+            | NSEventType::OtherMouseDragged => {
+                self.held.replace(Some((event.retain(), surface)));
+            }
+            NSEventType::LeftMouseUp | NSEventType::RightMouseUp | NSEventType::OtherMouseUp => {
+                self.held.take();
+            }
+            _ => {}
+        }
     }
 
     /// What `event` does: a left press on a move area of a title bar the
@@ -110,6 +133,7 @@ impl ViewInput for ViewInputs {
             corner: Point::ZERO,
             view_height: view.height(),
         };
+        self.note_held(event, content.surface);
         // Converted before anything is dispatched, with the borrow
         // released: a callback may re-enter the view.
         let inputs = self
@@ -131,6 +155,7 @@ impl ViewInput for ViewInputs {
             corner: popup.corner,
             view_height: popup.view_height,
         };
+        self.note_held(event, page.surface);
         // No window holds the pointer locked while a menu is open.
         let inputs = self.state.borrow_mut().convert(event, page, false);
         for input in inputs {
@@ -169,6 +194,27 @@ impl ViewInput for ViewInputs {
         delivered
     }
 
+    fn press_event(&self, press: Option<PressId>) -> Option<Retained<NSEvent>> {
+        if press.is_some_and(|press| !self.state.borrow().holds(press)) {
+            return None;
+        }
+        let held = self.held.borrow();
+        held.as_ref().map(|(event, _)| Retained::clone(event))
+    }
+
+    fn press_taken(&self, view: &ContentView<'_>) {
+        let Some((_, surface)) = self.held.take() else {
+            return;
+        };
+        let ended = self.state.borrow_mut().cancel_surface(surface);
+        for input in ended {
+            match popup_of(surface) {
+                Some(popup) => view.dispatch_popup_input(popup, input),
+                None => view.dispatch_input(input),
+            }
+        }
+    }
+
     fn press_entry(&self, view: &ContentView<'_>, entry: EditEntry) {
         let [down, up] = self.state.borrow().presses(&entry.chord(), entry.code());
         view.dispatch_input(PlatformInput::Keyboard(down));
@@ -199,6 +245,11 @@ impl ViewInput for ViewInputs {
 /// The surface of a popup beside the window's own, which is zero.
 fn surface_of(popup: PopupId) -> NativeSurface {
     NativeSurface(popup.get())
+}
+
+/// The popup [`surface_of`] made `surface` of; `None` for the window's own.
+fn popup_of(surface: NativeSurface) -> Option<PopupId> {
+    NonZeroU64::new(surface.0).map(PopupId::from_wire)
 }
 
 /// `input` with its press marked as the click that brought the window
