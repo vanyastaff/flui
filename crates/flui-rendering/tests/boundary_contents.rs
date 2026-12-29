@@ -483,6 +483,11 @@ fn a_boundary_placed_at_a_non_finite_offset_keeps_its_last_placement() {
 ///
 /// Red-check: drop the records without keeping their nodes for retirement
 /// (each change leaves a whole old scene in the table).
+/// ```diff
+/// src/pipeline/owner/paint/records.rs
+/// -            .extend(frame.into_iter().chain(boundaries));
+/// +            .extend(frame.into_iter().chain(boundaries).take(0));
+/// ```
 #[test]
 fn a_pixel_ratio_change_retires_the_nodes_it_replaces() {
     let (owner, _root, _a, _b) = two_boundaries();
@@ -556,6 +561,11 @@ impl flui_rendering::traits::RenderBox for PaintsChildWhen {
 /// painting every child in place keeps no order of its own.
 ///
 /// Red-check: queue nothing for a plain order (the child stays left out).
+/// ```diff
+/// src/pipeline/owner/paint.rs
+/// -        } else if self.last_child_paint_orders.contains_key(&node_id) {
+/// +        } else if false {
+/// ```
 #[test]
 fn a_parent_painting_its_child_again_drops_the_order_that_left_it_out() {
     let shows = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -620,6 +630,11 @@ fn three_leaves() -> (PipelineOwner, RenderId, [RenderId; 3]) {
 /// replays them, and records the changed one again (ADR-0304 §2).
 ///
 /// Red-check: mint a version for every chunk sealed.
+/// ```diff
+/// src/pipeline/owner/paint/composer.rs
+/// -                    .filter(|chunk| open.clean || chunk.commands().draws_as(&list, values))
+/// +                    .filter(|_| false)
+/// ```
 #[test]
 fn a_repaint_keeps_the_chunks_of_the_render_objects_that_owe_no_paint() {
     let (owner, root, [a, b, c]) = three_leaves();
@@ -727,6 +742,16 @@ impl flui_rendering::traits::RenderBox for Backed {
 /// Red-check: keep a chunk only by its flags (the backgrounds are new
 /// recordings and the damage is theirs), and keep every chunk a mark walked
 /// through (the background that changed colour keeps its old recording).
+/// ```diff
+/// src/pipeline/owner/paint/composer.rs
+/// -                    .filter(|chunk| open.clean || chunk.commands().draws_as(&list, values))
+/// +                    .filter(|_| open.clean)
+/// ```
+/// ```diff
+/// src/pipeline/owner/paint/composer.rs
+/// -                    .filter(|chunk| open.clean || chunk.commands().draws_as(&list, values))
+/// +                    .filter(|_| true)
+/// ```
 #[test]
 fn a_render_object_above_a_change_keeps_the_chunk_it_records_again() {
     use flui_painting::styling::Color;
@@ -811,6 +836,11 @@ fn a_render_object_above_a_change_keeps_the_chunk_it_records_again() {
 ///
 /// Red-check: compare the commands of every paint, the clean ones included
 /// (the unmarked background is a new recording).
+/// ```diff
+/// src/pipeline/owner/paint/composer.rs
+/// -                    .filter(|chunk| open.clean || chunk.commands().draws_as(&list, values))
+/// +                    .filter(|chunk| chunk.commands().draws_as(&list, values))
+/// ```
 #[test]
 fn a_render_object_no_mark_walked_through_keeps_its_chunk_unread() {
     use flui_painting::styling::Color;
@@ -860,8 +890,13 @@ fn a_render_object_no_mark_walked_through_keeps_its_chunk_unread() {
 /// boundary, records its chunk again: layout leaves it unmarked, and the
 /// parent that moved it laid out (ADR-0304 §2).
 ///
-/// Red-check: keep an unmarked render object's chunk whether it or its
-/// parent laid out.
+/// Red-check: keep an unmarked render object's chunk whether or not its parent
+/// laid out and carries the paint mark a layout leaves on the root it starts at.
+/// ```diff
+/// src/pipeline/owner/paint/node.rs
+/// -            laid_out || paint_changed || render_node.needs_composited_layer_update();
+/// +            render_node.needs_composited_layer_update();
+/// ```
 #[test]
 fn a_chunk_that_moved_in_its_boundary_is_a_new_recording() {
     let (owner, root, [a, b, c]) = three_leaves();
@@ -890,6 +925,11 @@ fn a_chunk_that_moved_in_its_boundary_is_a_new_recording() {
 /// placed the child (ADR-0304 §2).
 ///
 /// Red-check: let only a parent's layout move its children.
+/// ```diff
+/// src/pipeline/owner/paint/node.rs
+/// -            laid_out || paint_changed || render_node.needs_composited_layer_update();
+/// +            laid_out || paint_changed && false || render_node.needs_composited_layer_update();
+/// ```
 #[test]
 fn a_chunk_its_parent_paints_elsewhere_is_a_new_recording() {
     let dx = Arc::new(std::sync::atomic::AtomicU64::new(0.0_f64.to_bits()));
@@ -1008,6 +1048,16 @@ impl flui_rendering::traits::RenderBox for PlacesChildAtItsAnchor {
 ///
 /// Red-check: keep the chunk of a paint that read its anchor, or of a child
 /// its parent placed from its anchor.
+/// ```diff
+/// src/pipeline/owner/paint.rs
+/// -        let visit = composer.begin_visit(node_id, !owed.paint && placed_as_before && !read_anchor);
+/// +        let visit = composer.begin_visit(node_id, !owed.paint && placed_as_before);
+/// ```
+/// ```diff
+/// src/pipeline/owner/paint.rs
+/// -        let children_placed_as_before = placed_as_before && !owed.own && !read_anchor;
+/// +        let children_placed_as_before = placed_as_before && !owed.own;
+/// ```
 #[test]
 fn a_chunk_that_read_its_paint_anchor_is_a_new_recording() {
     let dx = Arc::new(std::sync::atomic::AtomicU64::new(0.0_f64.to_bits()));
@@ -1066,6 +1116,11 @@ fn a_chunk_that_read_its_paint_anchor_is_a_new_recording() {
 /// keeps no recording on the strength of a flag, and the changed chunk is a new one.
 ///
 /// Red-check: trust the flags on the pass after one that unwound.
+/// ```diff
+/// src/pipeline/owner/paint.rs
+/// -        let keep_chunks = !self.unrecorded_paint;
+/// +        let keep_chunks = true;
+/// ```
 #[test]
 fn the_pass_after_one_that_unwound_keeps_no_chunk() {
     let (owner, registry) = mount(
@@ -1142,6 +1197,11 @@ impl flui_rendering::traits::RenderBox for PaintsChildrenAt {
 /// next frame's first paint records, whatever comes to lie between them.
 ///
 /// Red-check: let a run of another paint of the owner join the open chunk.
+/// ```diff
+/// src/pipeline/owner/paint/composer.rs
+/// -        if !run.is_empty() && self.build().open_run.is_none_or(|open| open.id != visit.id) {
+/// +        if !run.is_empty() && self.build().open_run.is_none_or(|open| open.owner != visit.owner) {
+/// ```
 #[test]
 fn a_chunk_holds_one_paint_of_its_render_object() {
     let color = std::rc::Rc::new(std::cell::Cell::new([0.0, 0.0, 1.0, 1.0]));
@@ -1250,6 +1310,11 @@ impl flui_rendering::traits::RenderBox for DrawsEverySecondPaint {
 ///
 /// Red-check: read whether a second paint of the render object is placed as
 /// before from its parent alone.
+/// ```diff
+/// src/pipeline/owner/paint.rs
+/// -                        placed_as_before: children_placed_as_before && !repeated,
+/// +                        placed_as_before: children_placed_as_before && (!repeated || true),
+/// ```
 #[test]
 fn a_render_object_painted_twice_owes_paint_on_both_paints() {
     let color = std::rc::Rc::new(std::cell::Cell::new([1.0, 0.0, 0.0, 1.0]));

@@ -64,12 +64,10 @@ fn main() -> Result<ExitCode> {
         let mut tests: Vec<&str> = chosen.iter().map(|(.., test)| test.as_str()).collect();
         tests.sort_unstable();
         tests.dedup();
-        tree.passes(&sources.package, &tests)?;
+        let passed = tree.passes(&sources.package, &tests)?;
         for (label, named, test) in &chosen {
             let started = Instant::now();
-            let verdict = tree
-                .judge(&sources.package, named, test)
-                .context(label.clone())?;
+            let verdict = tree.judge(&passed, named, test).context(label.clone())?;
             println!(
                 "{:5.1} s  {label}: {verdict}",
                 started.elapsed().as_secs_f32()
