@@ -26,10 +26,18 @@
 
 #[forbid(unsafe_code)]
 mod drops;
+#[cfg(target_os = "ios")]
+mod ios;
+#[cfg(any(target_os = "ios", test))]
+#[forbid(unsafe_code)]
+mod items;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "macos", test))]
 #[forbid(unsafe_code)]
 mod session;
 
+#[cfg(target_os = "ios")]
+pub(crate) use ios::{DropTarget, UIKitDrops};
 #[cfg(target_os = "macos")]
 pub(crate) use macos::AppKitDrops;

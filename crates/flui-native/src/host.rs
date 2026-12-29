@@ -35,7 +35,7 @@
 
 mod clipboard;
 mod drag;
-#[cfg(any(windows, target_os = "macos", target_os = "android", linux_host, test))]
+#[cfg(any(windows, apple_host, target_os = "android", linux_host, test))]
 mod transfer_bounds;
 
 #[cfg(any(linux_host, windows, apple_host, test))]
@@ -58,7 +58,7 @@ pub(crate) use clipboard::{admit_text, host_text};
 pub(crate) use drag::{MAX_OFFERED_TYPES, MAX_TYPE_LEN};
 #[cfg(x11_host)]
 pub(crate) use transfer_bounds::MAX_CHUNK;
-#[cfg(any(windows, target_os = "macos", target_os = "android", linux_host, test))]
+#[cfg(any(windows, apple_host, target_os = "android", linux_host, test))]
 pub(crate) use transfer_bounds::{MAX_TRANSFERS, MAX_WAITING_TRANSFERS, TRANSFER_TIMEOUT};
 
 use std::marker::PhantomData;

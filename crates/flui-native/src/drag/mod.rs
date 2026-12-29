@@ -37,7 +37,7 @@
 
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod android;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(apple_host, test))]
 pub(crate) mod apple;
 pub(crate) mod headless;
 #[cfg(linux_host)]
@@ -51,7 +51,7 @@ pub(crate) mod linux {
     pub(crate) mod x11;
 }
 pub(crate) mod offers;
-#[cfg(any(windows, target_os = "macos", target_os = "android", test))]
+#[cfg(any(windows, apple_host, target_os = "android", test))]
 mod reads;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod web;
