@@ -295,8 +295,8 @@ Assembly runs in the existing post-paint semantics phase (`run_semantics`,
   `SemanticsConfiguration::absorb`; `is_merging_semantics_of_descendants` collapses a subtree
   into one node; `excludes_semantics_subtree` and a per-child `visits_child_for_semantics`
   drop children from the walk.
-- Geometry composes each parent edge through `RenderNode::apply_paint_transform`,
-  using its committed child offset and current paint transform. Node bounds,
+- Geometry composes each parent edge through `RenderTree::child_step` (`flui-rendering`),
+  using the committed placement of the child and the parent's current paint transform. Node bounds,
   unclipped reveal bounds and parent clips are projected into root coordinates
   before clipping; there is no second source of node geometry.
 - A node's rects are in a coordinate space of its own, whose place in its parent's is its

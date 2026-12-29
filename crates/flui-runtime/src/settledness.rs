@@ -12,6 +12,8 @@
 //! deadline's exact instant is kept beside its rounded copy. A deadline that is no cause (a parked
 //! wait's) is a wake alone.
 
+use flui_foundation::CreationSite;
+use flui_protocol::overlay::SourceLocation;
 use flui_protocol::tree::WindowId;
 use flui_protocol::wait::{ClearedBy, UnsettledCause, UnsettledReason};
 use web_time::Instant;
@@ -89,6 +91,18 @@ impl Unsettled {
             cause(reason, window, ClearedBy::Deadline).due_in_ms(due_in_ms),
             Some(due),
         );
+    }
+
+    /// Says of the cause listed last that what asked for it was created at `site`, where a build
+    /// keeps sites and one is known.
+    pub(crate) fn asked_by(&mut self, site: CreationSite) {
+        if let (Some(listed), Some(at)) = (self.causes.last_mut(), site.location()) {
+            listed.cause.site = Some(SourceLocation::new(
+                at.file().to_owned(),
+                at.line(),
+                at.column(),
+            ));
+        }
     }
 
     /// Lists `reason` as discharged only by the test: no turn serves it, and the loop never wakes

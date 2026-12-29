@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-24
+- **Revised:** 2026-12-28 (§1: a stroke without anti-aliasing is tiles of whole pixels)
 - **Supersedes:**
   - [ADR-0512](ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)
     §4 only, and only its rule that a stroke is drawn as before
@@ -54,9 +55,10 @@ the bound of a frame.
 ### §1 Which strokes
 
 `DrawBatcher::draw_path` draws a stroke as tiles under the conditions of ADR-0512 §4 for a fill:
-solid, anti-aliased, without `Paint::shares_edges`, in a mode `PipelineKey::for_tiles` has a key
+solid, without `Paint::shares_edges` or without anti-aliasing, in a mode `PipelineKey::for_tiles` has a key
 for, under a transform that leans the path's axes at most 30 degrees. What the tiles refuse is
-drawn by `lyon` as before.
+drawn by `lyon` as before. A stroke without anti-aliasing has whole pixels, and one thinner than a pixel is
+widened to a pixel with its alpha scaled, since at its own width it would miss pixels (ADR-0512 §4).
 
 A shape whose own instance does not draw its stroke is a path: a circle, an oval, an arc, a
 rectangle or a rounded rectangle with a dash, a bevel or another blend, a line in another blend

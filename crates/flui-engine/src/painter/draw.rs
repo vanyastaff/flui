@@ -373,7 +373,7 @@ impl super::FramePainter {
             glyph_atlas,
             ..
         } = self.recording();
-        crate::record::batches::DrawBatcher::draw_paragraph(
+        let drawn = crate::record::batches::DrawBatcher::draw_paragraph(
             &mut target,
             state,
             glyph_atlas,
@@ -382,6 +382,7 @@ impl super::FramePainter {
             &fill,
             how,
         );
+        self.note_paragraph(drawn);
     }
 
     /// Draws the shadow `paragraph`'s glyphs cast, the paragraph's top-left
@@ -421,7 +422,7 @@ impl super::FramePainter {
             glyph_atlas,
             ..
         } = self.recording();
-        crate::record::batches::DrawBatcher::draw_paragraph(
+        let drawn = crate::record::batches::DrawBatcher::draw_paragraph(
             &mut target,
             state,
             glyph_atlas,
@@ -430,6 +431,7 @@ impl super::FramePainter {
             &flui_painting::GlyphFill::Color(color),
             how,
         );
+        self.note_paragraph(drawn);
         if blur.is_some() {
             self.restore_layer();
         }

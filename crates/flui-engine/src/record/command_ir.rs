@@ -339,6 +339,9 @@ pub(crate) enum PathGeometry {
     /// The tiles of a fill, which work out their coverage at one sample
     /// (ADR-0512).
     Tiles,
+    /// The tiles of a path without anti-aliasing, whose pixels are whole: a frame that draws its
+    /// fills from triangles (ADR-0515) keeps these, since four samples would soften their edges.
+    HardTiles,
 }
 
 impl PathGeometry {
@@ -346,7 +349,7 @@ impl PathGeometry {
     pub(crate) const fn run(self, range: std::ops::Range<usize>) -> DrawRun {
         match self {
             Self::Mesh => DrawRun::ResidentMesh(range),
-            Self::Tiles => DrawRun::PathTiles(range),
+            Self::Tiles | Self::HardTiles => DrawRun::PathTiles(range),
         }
     }
 }
@@ -676,19 +679,24 @@ impl SealedSegment {
         self.0.settle_text(order, target, place, mixed);
     }
 
-    /// Has the segment's tiles drawn from the triangles of the same fills,
+    /// Has the segment's smooth tiles drawn from the triangles of the same fills,
     /// which [`PathCache`](crate::record::path_cache::PathCache) holds in the
     /// space of the tiles: the instances, the clips and the pixels a run may
     /// change stay as recorded.
     pub(crate) fn draw_tiles_as_meshes(&mut self) {
         let segment = &mut *self.0;
-        for run in &mut segment.runs {
-            if let DrawRun::PathTiles(range) = &run.kind {
-                run.kind = DrawRun::ResidentMesh(range.clone());
+        for at in 0..segment.runs.len() {
+            let kind = &segment.runs[at].kind;
+            if let DrawRun::PathTiles(range) = kind
+                && segment.path_geometry(kind) == Some(PathGeometry::Tiles)
+            {
+                segment.runs[at].kind = DrawRun::ResidentMesh(range.clone());
             }
         }
         for batch in &mut segment.resident_mesh_batches {
-            batch.geometry = PathGeometry::Mesh;
+            if batch.geometry == PathGeometry::Tiles {
+                batch.geometry = PathGeometry::Mesh;
+            }
         }
     }
 }
@@ -780,28 +788,6 @@ impl DrawRun {
             | Self::ExternalImage(_)
             | Self::ShaderFill(_)
             | Self::GradientGlyph(_) => false,
-        }
-    }
-
-    /// How the batches of the run draw, for a run of
-    /// [`DrawSegment::resident_mesh_batches`].
-    pub(crate) const fn path_geometry(&self) -> Option<PathGeometry> {
-        match self {
-            Self::ResidentMesh(_) => Some(PathGeometry::Mesh),
-            Self::PathTiles(_) => Some(PathGeometry::Tiles),
-            Self::Rect(_)
-            | Self::EllipticalRect(_)
-            | Self::Arc(_)
-            | Self::Shadow(_)
-            | Self::LinearGradient(_)
-            | Self::RadialGradient(_)
-            | Self::SweepGradient(_)
-            | Self::Tess(_)
-            | Self::CachedImage(_)
-            | Self::ExternalImage(_)
-            | Self::ShaderFill(_)
-            | Self::Glyph(_)
-            | Self::GradientGlyph(_) => None,
         }
     }
 
@@ -930,11 +916,33 @@ impl DrawSegment {
         }
     }
 
-    /// The batches that draw tiles.
-    pub(crate) fn tile_batches(&self) -> impl Iterator<Item = &ResidentMeshBatch> {
+    /// How the batches of `run` draw, which are all drawn alike until the frame joins its runs, for
+    /// a run of
+    /// [`Self::resident_mesh_batches`].
+    pub(crate) fn path_geometry(&self, run: &DrawRun) -> Option<PathGeometry> {
+        match run {
+            DrawRun::ResidentMesh(range) | DrawRun::PathTiles(range) => {
+                let first = self.resident_mesh_batches.get(range.start)?;
+                Some(first.geometry)
+            }
+            _ => None,
+        }
+    }
+
+    /// The batches that draw tiles a frame may draw from triangles instead.
+    pub(crate) fn smooth_tile_batches(&self) -> impl Iterator<Item = &ResidentMeshBatch> {
+        self.batches_drawn(PathGeometry::Tiles)
+    }
+
+    /// The batches that draw tiles whatever draws the frame's other paths.
+    pub(crate) fn hard_tile_batches(&self) -> impl Iterator<Item = &ResidentMeshBatch> {
+        self.batches_drawn(PathGeometry::HardTiles)
+    }
+
+    fn batches_drawn(&self, geometry: PathGeometry) -> impl Iterator<Item = &ResidentMeshBatch> {
         self.resident_mesh_batches
             .iter()
-            .filter(|batch| batch.geometry == PathGeometry::Tiles)
+            .filter(move |batch| batch.geometry == geometry)
     }
 
     /// The instances `batch`, one of the segment's, draws.
@@ -1340,6 +1348,7 @@ impl DrawSegment {
         let drawn_alike = (self.runs.last()).is_none_or(|previous| {
             self.fill_pass(&previous.kind) == self.fill_pass(&run)
                 && self.edge_blend(&previous.kind) == self.edge_blend(&run)
+                && self.path_geometry(&previous.kind) == self.path_geometry(&run)
         });
         let merge = if drawn_alike
             && let Some(previous) = self
@@ -1444,10 +1453,10 @@ impl DrawSegment {
         let geometry = batch.geometry;
         // The coverage of tiles is in the draw's own pass whatever the mode.
         let is_mixed_alone =
-            geometry != PathGeometry::Tiles && is_mixed_alone(batch.pipeline_key.blend_mode());
+            geometry == PathGeometry::Mesh && is_mixed_alone(batch.pipeline_key.blend_mode());
         let adjacent = self.runs.last().is_some_and(|run| {
             &run.clip == chain
-                && run.kind.path_geometry() == Some(geometry)
+                && self.path_geometry(&run.kind) == Some(geometry)
                 && run.kind.range().end == batch_index
         });
         let merged = adjacent

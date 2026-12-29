@@ -78,6 +78,8 @@ mod gradient_oklab_readback;
 #[cfg(feature = "testing")]
 mod gradient_tiles_readback;
 #[cfg(feature = "testing")]
+mod hard_tiles_readback;
+#[cfg(feature = "testing")]
 mod hdr_readback;
 #[cfg(feature = "testing")]
 mod image_range_readback;

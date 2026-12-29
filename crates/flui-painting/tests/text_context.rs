@@ -226,3 +226,73 @@ pub(crate) fn collection_handles_are_shared_and_counted() {
     assert!(fonts.register_font(b"not a font").is_err());
     assert!(fonts.register_font(&[]).is_err());
 }
+
+/// `ShapedParagraph::runs_between` gives a stretch of the runs in their order, none left out of
+/// which has a glyph that can ink between the rows asked for: each glyph is taken to reach as far
+/// as its own paragraph of one line does. It gives few beside them, all of them for every row, and
+/// none beside the ink.
+pub(crate) fn runs_between_rows_are_the_ones_that_ink_there() {
+    let fonts = FontCollection::new();
+    fonts
+        .register_font(include_bytes!("../assets/fonts/Roboto-Regular.ttf"))
+        .expect("the fixture font loads");
+    let mut context = TextContext::new(&fonts);
+    let mut shaped = |text: &[(&str, f64)]| {
+        let spans = text
+            .iter()
+            .map(|&(text, size)| (text.to_owned(), Some(TextStyle::new().with_font_size(size))))
+            .collect::<Vec<_>>();
+        let mut paragraph = spec(&spans, None);
+        let style = TextStyle::new().with_font_family("Roboto");
+        paragraph.default_style = Some(&style);
+        let layout = context.shape(&paragraph).expect("the text is set");
+        layout.to_shaped()
+    };
+    // How far a glyph set at a size reaches from its baseline, up and down.
+    let mut reach = |size: f64| {
+        let line = shaped(&[("Ag", size)]);
+        let ink = line.ink_bounds().expect("Roboto has bounds");
+        let baseline = f64::from(line.runs().next().expect("a run").baseline());
+        (baseline - ink.min_y(), ink.max_y() - baseline)
+    };
+    let (small, tall) = (reach(10.0), reach(80.0));
+    let lines = "Agile\n".repeat(20);
+    let paragraph = shaped(&[(&lines, 10.0), ("Ag\n", 80.0), (&lines, 10.0)]);
+    let runs = paragraph.runs().collect::<Vec<_>>();
+    assert!(runs.len() >= 41, "a run a line, {}", runs.len());
+
+    let ink = paragraph.ink_bounds().expect("Roboto has bounds");
+    let mut top = ink.min_y() - 20.0;
+    while top < ink.max_y() + 20.0 {
+        let bottom = top + 15.0;
+        let given = paragraph.runs_between(top, bottom);
+        let given = given.map(|run| run.baseline()).collect::<Vec<_>>();
+        let inks = |size: f32, baseline: f32| {
+            let (above, below) = if size > 10.0 { tall } else { small };
+            let baseline = f64::from(baseline);
+            baseline - above <= bottom && baseline + below >= top
+        };
+        for run in runs
+            .iter()
+            .filter(|run| inks(run.font_size(), run.baseline()))
+        {
+            assert!(
+                given.contains(&run.baseline()),
+                "the run on {} inks between {top} and {bottom}",
+                run.baseline()
+            );
+        }
+        // As many as stand within the reach of the tallest run.
+        assert!(
+            given.len() < 20,
+            "{} between {top} and {bottom}",
+            given.len()
+        );
+        top += 1.0;
+    }
+    let all = paragraph.runs_between(f64::NEG_INFINITY, f64::INFINITY);
+    assert_eq!(all.len(), runs.len());
+    assert_eq!(paragraph.runs_between(ink.max_y() + 90.0, 1e9).len(), 0);
+    assert_eq!(paragraph.runs_between(-1e9, ink.min_y() - 90.0).len(), 0);
+    assert_eq!(paragraph.largest_font_size(), 80.0);
+}

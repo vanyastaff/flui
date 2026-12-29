@@ -279,7 +279,7 @@ fn cached_path_working_set_scaling_reports_allocations() {
         }
     }
     path.close();
-    let paint = Paint::stroke(Color::RED, 2.0).with_anti_alias(false);
+    let paint = Paint::stroke(Color::RED, 2.0).with_shared_edges(true);
 
     for count in [16usize, 64, 128] {
         for _ in 0..2 {
@@ -324,7 +324,7 @@ fn post_workload_teardown_releases_retained_heap_resources() {
 
     let clip = RRect::from_rect_circular(Rect::from_xywh(16.0, 16.0, 608.0, 448.0), 12.0);
     let fill = Paint::fill(Color::rgb(70, 130, 210));
-    let stroke = Paint::stroke(Color::WHITE, 2.0).with_anti_alias(false);
+    let stroke = Paint::stroke(Color::WHITE, 2.0).with_shared_edges(true);
     let mut poly = Path::new();
     poly.move_to(Point::new(20.0, 20.0));
     poly.line_to(Point::new(120.0, 30.0));

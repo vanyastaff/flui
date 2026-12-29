@@ -31,6 +31,7 @@ mod sliver_varied_extent_list;
 mod sticky_rows;
 mod viewport;
 mod virtualized_band;
+mod wheel;
 
 pub use carousel::{
     CarouselConfig, CarouselGeometry, CarouselItemFrames, CarouselItemPlacement, CarouselLayout,
@@ -76,3 +77,8 @@ pub use sliver_tree::{
 pub use sliver_varied_extent_list::RenderSliverVariedExtentList;
 pub use sticky_rows::{StickyRows, StickyRowsError};
 pub use viewport::*;
+pub use wheel::{
+    RenderSliverWheel, WheelConfig, WheelDiameterRatio, WheelGeometry, WheelItemExtent,
+    WheelMagnification, WheelOffAxisFraction, WheelOpacity, WheelParameterError, WheelPerspective,
+    WheelPose, WheelShape, WheelSqueeze,
+};

@@ -98,6 +98,7 @@
 //! | `RenderMouseRegion` | `harness_mouse_region_*` | yes | yes | — | yes | cursor/annotation |
 //! | `RenderInteractive` | `harness_interactive_*` | yes | yes | yes | yes | targets, semantics, baseline, identity |
 //! | `RenderSliverCarousel` | `harness_sliver_carousel_*`, `harness_a_sliver_part_*` | yes | yes | yes | yes | frames, shown record |
+//! | `RenderSliverWheel` | `harness_wheel_*`, `harness_sliver_wheel_*` | yes | yes | yes | yes | shown record, a transform for each child |
 //! | `RenderSliverFixedExtentList` | `harness_sliver_fixed_extent_list_*` | yes | yes | yes | yes | shown record |
 //! | `RenderSliverGrid` | `harness_sliver_grid_*`, `harness_overlapping_parts_*` | yes | yes | yes | yes | shown record |
 //! | `RenderSliverPadding` | `harness_sliver_padding_*` | yes | — | — | yes | — |
@@ -247,6 +248,8 @@ mod transform_motion;
 mod tree_sliver;
 #[path = "harness/varied_extent.rs"]
 mod varied_extent;
+#[path = "harness/wheel.rs"]
+mod wheel;
 #[path = "harness/wrap_overflow.rs"]
 mod wrap_overflow;
 #[path = "harness/wrapper_impacts.rs"]
@@ -268,7 +271,7 @@ use flui_interaction::pointer::{
 };
 use flui_interaction::pointer::{InteractionLane, PathClipTarget};
 use flui_interaction::pointer::{MouseTracker, PointerMotionKind};
-use flui_layer::{LayerLink, LeaderClip};
+use flui_layer::{Layer, LayerLink, LeaderClip};
 use flui_objects::TrackSize;
 use flui_objects::*;
 use flui_painting::{Alignment, BoxFit, BoxShape, ImagePlacement};
@@ -419,6 +422,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderInteractive",
     "RenderMouseRegion",
     "RenderSliverCarousel",
+    "RenderSliverWheel",
     "RenderSliverFixedExtentList",
     "RenderSliverGrid",
     "RenderSliverPadding",
@@ -9623,6 +9627,78 @@ fn harness_follower_layer_hit_tests_where_its_offset_content_paints() {
     assert_eq!(run.hit_first(35.0, 5.0), Some(run.id("follower_child")));
     assert_eq!(run.hit_first(15.0, 5.0), None);
 }
+
+/// A mounted follower of a name takes the link of the newest leader that claims it: a claim that is
+/// made or dropped marks it for paint, with no change of its configuration.
+///
+/// Fails where the claims do not mark the follower, an older claim does not come back, or a follower
+/// given another name listens to the one before.
+fn harness_follower_layer_follows_the_newest_claim() {
+    let claims = LinkClaims::new();
+    let follower = Mounted::new(RenderFollowerLayer::of_claims(claims.clone()));
+    let mut run = RenderTester::mount(box_node(follower).label("follower"))
+        .with_size(Size::new(300.0, 300.0))
+        .run_frame();
+    let followed = |run: &FrameRun| {
+        let tree = run.layer_tree().expect("the follower is painted");
+        tree.iter().find_map(|(_, node)| match node.layer() {
+            Layer::Follower(follower) => Some(follower.link()),
+            _ => None,
+        })
+    };
+    let vacant = followed(&run);
+    let older = claims.claim();
+    run.pump();
+    assert_eq!(followed(&run), Some(older.link()));
+    let newer = claims.claim();
+    run.pump();
+    assert_eq!(followed(&run), Some(newer.link()));
+    drop(newer);
+    run.pump();
+    assert_eq!(followed(&run), Some(older.link()), "the older stands");
+    drop(older);
+    run.pump();
+    assert_eq!(followed(&run), vacant, "nothing claims the name");
+
+    // Given another name, it hears of the leaders of that one.
+    let renamed = LinkClaims::new();
+    let id = run.id("follower");
+    let mut next = RenderFollowerLayer::of_claims(renamed.clone());
+    update_render_object::<Mounted<RenderFollowerLayer>>(run.owner_mut(), id, |follower| {
+        follower.update(&mut next)
+    });
+    run.pump();
+    let first = renamed.claim();
+    run.pump();
+    assert_eq!(followed(&run), Some(first.link()), "the other name");
+}
+
+/// A listener that panics when a name is claimed leaves it to the claim before, and the panic
+/// reaches the one that claims.
+///
+/// Fails where the refused claim stands, or tells the listener again while the panic unwinds, which
+/// aborts.
+fn harness_follower_layer_a_claim_a_listener_refuses_does_not_stand() {
+    let claims = LinkClaims::new();
+    let older = claims.claim();
+    let heard = Rc::new(Cell::new(0));
+    let listening = claims.listen(Rc::new({
+        let heard = Rc::clone(&heard);
+        move || {
+            heard.set(heard.get() + 1);
+            panic!("the listener refuses");
+        }
+    }));
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(claims.claim())));
+    assert!(refused.is_err(), "the panic reaches the caller");
+    assert_eq!(heard.get(), 1, "told once");
+    assert_eq!(claims.followed(), older.link());
+
+    drop(listening);
+    let newer = claims.claim();
+    assert_eq!(claims.followed(), newer.link(), "the next claim stands");
+}
+
 /// Under `LeaderClip::Hide` a follower whose leader is scrolled out of the
 /// clip around it takes no hit, and takes hits again once the leader is
 /// back inside; `Escape` keeps it wherever the leader is.
@@ -12287,6 +12363,8 @@ enum LazySliver {
     Carousel,
     VariedExtentList,
     Tree,
+    /// Stands alone in its viewport, its first item at the centre.
+    Wheel,
 }
 
 /// The node of `sliver` with the residents at `pinned` kept outside its band.
@@ -12299,13 +12377,14 @@ where
 }
 
 impl LazySliver {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::List,
         Self::FixedExtentList,
         Self::Grid,
         Self::Carousel,
         Self::VariedExtentList,
         Self::Tree,
+        Self::Wheel,
     ];
 
     /// A sliver of `count` items 50 px long, none of them mounted.
@@ -12335,6 +12414,13 @@ impl LazySliver {
                 let rows = tree_sliver::Tree::flat(count, 50.0).revision();
                 pinning(
                     RenderTreeSliver::new(rows, TreeIndentation::STANDARD),
+                    pinned,
+                )
+            }
+            Self::Wheel => {
+                let extent = WheelItemExtent::try_new(50.0).expect("an extent in range");
+                pinning(
+                    RenderSliverWheel::new(WheelConfig::new(extent), count),
                     pinned,
                 )
             }
@@ -12383,6 +12469,15 @@ impl LazySliver {
             Self::Carousel => pin::<RenderSliverCarousel>(run, pinned),
             Self::VariedExtentList => pin::<RenderSliverVariedExtentList>(run, pinned),
             Self::Tree => pin::<RenderTreeSliver>(run, pinned),
+            Self::Wheel => pin::<RenderSliverWheel>(run, pinned),
+        }
+    }
+
+    /// Where item 0 lies in an unscrolled viewport of `viewport`.
+    fn first_item_at(self, viewport: f64) -> f64 {
+        match self {
+            Self::Wheel => (viewport - 50.0) / 2.0,
+            _ => 0.0,
         }
     }
 
@@ -12399,6 +12494,7 @@ impl LazySliver {
             Self::Carousel => take_demand::<RenderSliverCarousel>(owner, sliver),
             Self::VariedExtentList => take_demand::<RenderSliverVariedExtentList>(owner, sliver),
             Self::Tree => take_demand::<RenderTreeSliver>(owner, sliver),
+            Self::Wheel => take_demand::<RenderSliverWheel>(owner, sliver),
         }
     }
 }
@@ -12467,7 +12563,7 @@ fn harness_lazy_slivers_keep_a_pinned_child_out_of_band() {
             );
             assert_eq!(
                 run.offset(row).dy,
-                -SCROLLED,
+                sliver.first_item_at(100.0) - SCROLLED,
                 "{case}: the pinned row is laid out at its own place, scrolled away"
             );
             assert!(
@@ -12496,11 +12592,13 @@ fn harness_lazy_slivers_keep_a_pinned_child_out_of_band() {
 }
 
 /// A pinned child stays laid out and announced when the whole sliver is behind the cache band,
-/// with another sliver filling the viewport. The same on every lazy multi-box sliver.
+/// with another sliver filling the viewport. The same on every lazy multi-box sliver but the wheel, which
+/// stands alone in its viewport and always fills it.
 fn harness_lazy_slivers_keep_a_pinned_child_once_scrolled_fully_past() {
     // 2 000 px of rows; the band starts 250 px before the offset, past the last of them.
     const SCROLLED: f64 = 2500.0;
-    for sliver in LazySliver::ALL {
+    let beside_others = |sliver: &LazySliver| !matches!(sliver, LazySliver::Wheel);
+    for sliver in LazySliver::ALL.into_iter().filter(beside_others) {
         let count = match sliver {
             LazySliver::Grid => 240,
             _ => 40,
@@ -16978,6 +17076,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     transform_motion,
     tree_sliver,
     varied_extent,
+    wheel,
     wrap_overflow,
     wrapper_impacts
 ];
@@ -19359,6 +19458,14 @@ fn family_layer_links() {
                 harness_follower_layer_hit_tests_under_a_scaled_leader,
             ),
             (
+                "follower_layer_follows_the_newest_claim",
+                harness_follower_layer_follows_the_newest_claim,
+            ),
+            (
+                "follower_layer_a_claim_a_listener_refuses_does_not_stand",
+                harness_follower_layer_a_claim_a_listener_refuses_does_not_stand,
+            ),
+            (
                 "follower_layer_hides_with_a_clipped_leader",
                 harness_follower_layer_hides_with_a_clipped_leader,
             ),
@@ -19975,6 +20082,10 @@ fn family_shown() {
                 shown::harness_sliver_grid_hits_and_publishes_a_child_only_where_it_paints,
             ),
             (
+                "sliver_wheel_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_sliver_wheel_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
                 "sliver_carousel_hits_and_publishes_a_child_only_where_it_paints",
                 shown::harness_sliver_carousel_hits_and_publishes_a_child_only_where_it_paints,
             ),
@@ -20018,6 +20129,7 @@ fn family_shown() {
                 "a_pinned_child_under_the_point_is_not_hit",
                 shown::harness_a_pinned_child_under_the_point_is_not_hit,
             ),
+            ("sliver_wheel_publishes_its_pinned_child_without_painting_it", shown::harness_sliver_wheel_publishes_its_pinned_child_without_painting_it),
             (
                 "sliver_list_publishes_its_pinned_child_without_painting_it",
                 shown::harness_sliver_list_publishes_its_pinned_child_without_painting_it,
@@ -20654,6 +20766,34 @@ fn family_sticky_rows() {
                 "a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset",
                 sticky_rows::harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset,
             ),
+        ],
+    );
+}
+#[test]
+fn family_wheel() {
+    run_family(
+        "wheel",
+        &[
+            ("wheel_hits_an_item_through_its_cylinder_transform_before_the_first_paint", wheel::harness_wheel_hits_an_item_through_its_cylinder_transform_before_the_first_paint),
+            ("wheel_hits_the_magnified_item_through_the_magnifier_transform", wheel::harness_wheel_hits_the_magnified_item_through_the_magnifier_transform),
+            ("wheel_magnification_is_continuous_across_the_band_edge", wheel::harness_wheel_magnification_is_continuous_across_the_band_edge),
+            ("wheel_skips_items_beyond_a_quarter_turn", wheel::harness_wheel_skips_items_beyond_a_quarter_turn),
+            ("wheel_semantics_rect_follows_its_transform", wheel::harness_wheel_semantics_rect_follows_its_transform),
+            ("wheel_item_across_the_band_edge_reports_its_regions_once", wheel::harness_wheel_item_across_the_band_edge_reports_its_regions_once),
+            ("wheel_under_unbounded_constraints_is_a_layout_error", wheel::harness_wheel_under_unbounded_constraints_is_a_layout_error),
+            ("wheel_relays_out_when_its_item_count_changes", wheel::harness_wheel_relays_out_when_its_item_count_changes),
+            ("wheel_lays_out_along_the_horizontal_axis", wheel::harness_wheel_lays_out_along_the_horizontal_axis),
+            ("wheel_lays_out_its_window_whatever_the_item_count", wheel::harness_wheel_lays_out_its_window_whatever_the_item_count),
+            ("wheel_paints_at_most_three_opacity_groups", wheel::harness_wheel_paints_at_most_three_opacity_groups),
+            ("wheel_pulled_past_its_first_item_keeps_its_window", wheel::harness_wheel_pulled_past_its_first_item_keeps_its_window),
+            ("wheel_without_items_has_no_extent_and_shows_nothing", wheel::harness_wheel_without_items_has_no_extent_and_shows_nothing),
+            ("wheel_in_a_viewport_of_no_extent_keeps_its_place", wheel::harness_wheel_in_a_viewport_of_no_extent_keeps_its_place),
+            ("wheel_window_is_every_item_in_sight", wheel::harness_wheel_window_is_every_item_in_sight),
+            ("wheel_at_rest_draws_its_centre_item_under_no_scale", wheel::harness_wheel_at_rest_draws_its_centre_item_under_no_scale),
+            ("wheel_magnifies_its_centre_item_evenly_on_both_axes", wheel::harness_wheel_magnifies_its_centre_item_evenly_on_both_axes),
+            ("wheel_projects_an_items_edges_as_a_perspective_matrix_does", wheel::harness_wheel_projects_an_items_edges_as_a_perspective_matrix_does),
+            ("wheel_poses_are_finite_and_ordered_for_every_admitted_geometry", wheel::harness_wheel_poses_are_finite_and_ordered_for_every_admitted_geometry),
+            ("wheel_keeps_a_pinned_item_out_of_sight", wheel::harness_wheel_keeps_a_pinned_item_out_of_sight),
         ],
     );
 }

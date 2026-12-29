@@ -11,6 +11,7 @@ use crate::device::{
     adapter::{GpuCapabilities, negotiated_limits},
     backend::{Attempt, GpuBackend},
 };
+use crate::error::LimitReduction;
 
 /// What kind of adapter a device runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -56,30 +57,6 @@ impl fmt::Display for AdapterKind {
             Self::Software => "software",
             Self::Unknown => "unknown kind",
         })
-    }
-}
-
-/// One device limit the adapter offers less of than the engine asks for:
-/// the device gets the adapter's value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub struct LimitReduction {
-    /// The limit, by the name of its `wgpu::Limits` field.
-    pub limit: &'static str,
-    /// What the engine asks for.
-    pub wanted: u64,
-    /// What the adapter offers, and the device gets: lower than
-    /// [`wanted`](Self::wanted) for a maximum, higher for an alignment.
-    pub granted: u64,
-}
-
-impl fmt::Display for LimitReduction {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "{} {} (wanted {})",
-            self.limit, self.granted, self.wanted
-        )
     }
 }
 

@@ -33,6 +33,10 @@ For files under `tests/` and `benches/`, and for the kits. The two headings are 
   [testing](../testing.md#test-conventions).
 - **Test support is named `testing`.** A `pump`, `advance` or `tick` written by hand and a `Mock*`,
   `Fake*`, `Scripted*`, `Recording*` or `Probe*` type live in a kit (ADR-0243).
+- **A `Red-check:` that is one change of one file is a diff** under its sentence, which
+  `cargo run -p red-checks -- <test>` tries ([testing](../testing.md#a-break-a-test-names)). Words
+  alone are for a break of several files. A change that touches a test whose comment is in words
+  writes its diff.
 - **Tests are cited by name** in documents and ADRs: `rg` a name before renaming it.
 - **A readback distinguishes fixed from broken:** pick samples the bug changes. `flui-engine`'s
   goldens run at `--test-threads 1`.
