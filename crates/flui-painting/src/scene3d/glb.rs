@@ -795,7 +795,7 @@ fn collect_node(
     }
 
     if let Some(light) = file.lights.of_node(node_obj, &world)? {
-        if found.lights.len() > MAX_SCENE_LIGHTS {
+        if found.lights.len() >= MAX_SCENE_LIGHTS {
             return Err(GlbError::MalformedChunk);
         }
         found.lights.push(light);
