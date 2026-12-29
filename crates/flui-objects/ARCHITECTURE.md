@@ -701,8 +701,7 @@ are one resolution of the control that writes them: two live values would be two
 
 ### An overflow clip is one answer, written when layout commits
 
-`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid`,
-`RenderAnimatedSize` and
+`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid` and
 `RenderSingleChildViewport` keep whether they must clip to their size in one `OverflowClip`
 (`src/shown.rs`), and nothing else writes it. `perform_layout` begins with
 `begin`, runs the object's own `lay_out`, which returns its size with the
@@ -768,10 +767,9 @@ places its child by offset is the child's rectangle against the box
 child as they test a positioned one, since an alignment beyond -1..=1 carries it
 outside. The fitted box does not place its child by offset: it answers whether
 its fit crops the child, and its alignment, a paint property, can still carry
-the fitted child outside the box unclipped. `RenderAnimatedSize` answers from where its aligned
-child lies, not from the size it animates toward, which a refused resize leaves
-behind the child, and its tight fast path aligns the child too, so no offset
-kept from an earlier, larger child draws it outside the box.
+the fitted child outside the box unclipped. An overflow box written as its configuration
+(ADR-0521) cuts by `Shown::overflows`, which is where its child lies: `RenderAnimatedSize` does so,
+whatever size it is on its way to, and in a tight room it aligns the child it lays out there.
 
 At `Clip::None` an overflowing child is painted and published in full, but a
 box hit test rejects a point outside the box's own size, so the child is hit

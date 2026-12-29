@@ -70,7 +70,7 @@ use super::listening::{
 };
 use crate::accessibility::bridge::{Action, Activation, BridgeShared};
 use crate::owner::apple::NativeOwner;
-use crate::owner::apple::macos::{exec_after_on_owner, exec_async_on_owner, owner_queue};
+use crate::owner::apple::macos::{exec_after_on_owner, exec_async_on_owner};
 use crate::owner::panic_boundary::{AfterPanic, ContainedIvars, os_entry};
 use flui_semantics::{
     platform::AccessibilityActionListener, platform::AccessibilityActivationListener,
@@ -159,7 +159,7 @@ impl MacosAccessibility {
 fn drop_after_activation(adapter: SubclassingAdapter, shared: Arc<BridgeShared>) {
     /// Offer `adapter` to be dropped after [`BUSY_RETRY`].
     fn offer(adapter: NativeOwner<SubclassingAdapter>, shared: Arc<BridgeShared>) {
-        exec_after_on_owner(owner_queue(), BUSY_RETRY, move || {
+        exec_after_on_owner(BUSY_RETRY, move || {
             if let Some(adapter) = drop_unless_inside(adapter, &shared) {
                 offer(adapter, shared);
             }
@@ -394,8 +394,8 @@ fn ask_on_owner(bridge: BridgeOnMain, again: Option<ReadAgain>) {
         }
     };
     match again {
-        Some(again) => exec_after_on_owner(owner_queue(), again.after, turn),
-        None => exec_async_on_owner(owner_queue(), turn),
+        Some(again) => exec_after_on_owner(again.after, turn),
+        None => exec_async_on_owner(turn),
     }
 }
 

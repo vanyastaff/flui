@@ -101,7 +101,7 @@ impl FlowPresentation {
 // NOT `Clone`: holds live per-node lifecycle state (a `LocalRenderInvalidationHandle` bound to
 // its `RenderId` + a repaint-`Listenable` subscription id). Cloning would
 // duplicate an id the clone does not own — move-only, like `RenderCustomPaint`
-// / `RenderAnimatedSize` (the ADR-0013 siblings).
+// (the ADR-0013 sibling).
 #[derive(Debug)]
 pub struct RenderFlow {
     delegate: Rc<dyn FlowDelegate>,

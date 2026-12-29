@@ -3,7 +3,7 @@
 use flui_foundation::geometry::{EdgeInsets, Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_rendering::RenderResult;
-use flui_rendering::layout::{BoxLayout, KidsOf, One, Render, RenderConfig, Room};
+use flui_rendering::layout::{BoxLayout, Cx, KidsOf, One, Render, RenderConfig, Room};
 use flui_rendering::protocol::BoxProtocol;
 
 /// A render object that insets its child.
@@ -73,7 +73,12 @@ impl Render for RenderPadding {
 }
 
 impl BoxLayout for RenderPadding {
-    fn layout(&self, room: Room, child: KidsOf<'_, Self>) -> RenderResult<Size> {
+    fn layout(
+        &self,
+        room: Room,
+        child: KidsOf<'_, Self>,
+        _: &mut Cx<'_, Self>,
+    ) -> RenderResult<Size> {
         let inside = match child {
             Some(child) => {
                 let child = child.layout(room.deflate(self.padding))?;

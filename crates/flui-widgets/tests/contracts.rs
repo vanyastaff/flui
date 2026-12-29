@@ -1770,6 +1770,7 @@ fn animation_and_visibility() {
             ("dismissible::a_direction_contains_the_sides_it_allows", crate::dismissible::a_direction_contains_the_sides_it_allows),
             ("dismissible::a_row_scrolled_out_of_a_lazy_list_mid_slide_keeps_its_slide", crate::dismissible::a_row_scrolled_out_of_a_lazy_list_mid_slide_keeps_its_slide),
             ("animated_size::animated_size_interpolates_to_a_new_child_size_over_frames", crate::animated_size::animated_size_interpolates_to_a_new_child_size_over_frames as fn()),
+            ("animated_size::animated_size_rests_once_a_child_that_animates_itself_does", crate::animated_size::animated_size_rests_once_a_child_that_animates_itself_does as fn()),
             ("animated_size::an_active_size_run_migrates_between_registries", crate::animated_size::an_active_size_run_migrates_between_registries),
             ("animated_size::animated_size_defaults_to_a_critically_damped_spring", crate::animated_size::animated_size_defaults_to_a_critically_damped_spring),
             ("animated_size::animated_size_completion_writes_a_signal_after_build", crate::animated_size::animated_size_completion_writes_a_signal_after_build),

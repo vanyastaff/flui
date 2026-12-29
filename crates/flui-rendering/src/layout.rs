@@ -13,6 +13,9 @@
 //! other kind implements [`RenderBox`](crate::traits::RenderBox) or
 //! [`RenderSliver`](crate::traits::RenderSliver).
 //!
+//! A box whose layout depends on the frames before it, or starts a motion, names what it remembers with
+//! `#[remembers(..)]` and leaves both in the [`Cx`] of its body, for the end of the layout ([`Decides`]).
+//!
 //! ```
 //! use flui_foundation::inspect::Inspect;
 //! use flui_rendering::layout::{Hooks, Mounted, Render, RenderConfig, Through};
@@ -42,6 +45,7 @@ mod children;
 mod config;
 mod hit;
 mod hooks;
+mod memory;
 mod mounted;
 mod node;
 mod room;
@@ -59,6 +63,10 @@ pub use config::OptionalPart;
 pub use config::RenderConfig;
 pub use hit::{Hit, Targets};
 pub use hooks::{Boundary, Hooks, Line};
+pub(crate) use memory::Rerun;
+pub use memory::{Cx, Decides, Memory, Verdict};
+#[doc(hidden)]
+pub use memory::{DueDraft, Recall, Remembered, Settled};
 pub use mounted::{Mounted, Render};
 pub use room::{End, Limit, Room};
 pub use sampling::Sampling;

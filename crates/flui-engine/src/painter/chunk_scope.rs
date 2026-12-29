@@ -376,10 +376,8 @@ impl FramePainter {
             let Some(layer) = self.compositor.abandon_top() else {
                 break;
             };
-            let open = std::mem::replace(&mut self.current_segment, layer.saved_segment);
-            self.segment_pool.park_segment(open);
-            let items = std::mem::replace(&mut self.draw_order, layer.saved_draw_order);
-            self.segment_pool.recycle_draw_items(items);
+            let content = self.return_to(layer.parent);
+            self.discard(content);
         }
         self.suppressed_layer_depth = entry.layers.suppressed;
         let _ = self.compositor.replace_floor(entry.floor);

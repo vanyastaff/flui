@@ -199,7 +199,7 @@ the platform chooses the rate from `FrameRateHint`, as today.
   `a_refused_mode_is_skipped_for_the_life_of_the_choice` (a mode is dropped once, `Fifo` never)
   and `a_grant_may_tear_only_where_the_display_paces`; flui-foundation's
   `only_the_queued_modes_wait_for_the_refresh`.
-- `surface::slot`'s `only_an_error_naming_the_present_mode_refuses_it`: the refusal is read from
+- `surface::configuration`'s `only_an_error_naming_the_present_mode_refuses_it`: the refusal is read from
   the error, and a lost or invalid surface refuses nothing.
 - `gpu_context::swap_mode_tests`, on wgpu's no-op backend:
   `a_window_attached_through_the_context_resolves_its_swap_mode_against_its_pacing` (the attach
