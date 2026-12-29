@@ -162,6 +162,39 @@ fn a_property_goes_from_key_to_key_as_its_file_says() {
     assert_eq!(place(&model.scene(), 0), [7.0, 8.0, 9.0], "at rest");
 }
 
+/// A curve of rotations stays a rotation between its keys, where its numbers grow shorter; where they pass
+/// through nothing the node keeps the rotation it has at rest.
+#[test]
+fn a_curve_of_rotations_is_a_rotation_all_along() {
+    let half = 0.5_f32.sqrt();
+    let mut file = File::new(r#"{"mesh":0,"rotation":[1,0,0,0]}"#);
+    let times = file.push(2, SCALAR, &[0.0, 1.0]);
+    let still = [0.0_f32; 4];
+    for (name, to) in [
+        ("quarter", [0.0, 0.0, half, half]),
+        ("back", [0.0, 0.0, 0.0, -1.0]),
+    ] {
+        let keys = [still, [0.0, 0.0, 0.0, 1.0], still, still, to, still].concat();
+        let values = file.push(6, VEC4, &keys);
+        let channel = (r#""node":0,"path":"rotation""#, times, values);
+        file.animate(
+            name,
+            &[(
+                channel.0,
+                channel.1,
+                channel.2,
+                r#","interpolation":"CUBICSPLINE""#,
+            )],
+        );
+    }
+    let model = file.read().expect("the model reads");
+    let halfway = |name| after(model.animation(name).expect("named"), 0.5).instances()[0].transform;
+    let eighth = Matrix4::rotation_z(std::f64::consts::FRAC_PI_4);
+    assert_near(&halfway("quarter"), &eighth, "half way to a quarter");
+    let at_rest = Matrix4::rotation_x(std::f64::consts::PI);
+    assert_near(&halfway("back"), &at_rest, "through nothing");
+}
+
 /// A rotation goes along the shorter arc at one speed, whichever of its two quaternions a key states and
 /// whatever numbers it is written in.
 ///
@@ -326,8 +359,8 @@ fn what_a_node_holds_goes_with_it() {
 /// Red-check: a scene whose light has no direction is lit by its own
 /// ```diff
 /// src/scene3d/model.rs
-/// -        if !lights.is_empty() {
-/// +        if lights.len() > 1 {
+/// -        if parts.lights.iter().any(shines) {
+/// +        if parts.lights.len() > 2 {
 /// ```
 #[test]
 fn an_animation_out_of_range_leaves_a_scene_that_can_be_drawn() {

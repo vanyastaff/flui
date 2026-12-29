@@ -11,7 +11,6 @@ mod animation;
 mod light;
 
 pub(super) use animation::{Channel, Interpolation, Keys, Motion, Track};
-use light::PlacedLight;
 pub(super) use light::{NodeLight, Shape};
 
 /// A model with the nodes it is made of, for one that moves: [`Scene3d`] is what it shows at one moment.
@@ -126,18 +125,20 @@ fn is_drawable(transform: &Matrix4) -> bool {
 }
 
 impl Model3d {
-    /// The model of `parts`. `None` where a node or a light stands, at rest, where the `f32` the shaders
-    /// read cannot say.
+    /// The model of `parts`. `None` where a light has a value none can have, or a node stands, at rest, where
+    /// the `f32` the shaders read cannot say.
     pub(super) fn try_new(mut parts: ModelParts) -> Option<Self> {
         let at_rest = transforms(&parts.nodes);
-        let lights = parts.lights.iter();
-        let lights: Vec<PlacedLight> = lights
-            .filter_map(|(node, light)| light.placed(&at_rest[*node]))
-            .collect();
-        if !at_rest.iter().all(is_drawable) || !lights.iter().all(PlacedLight::is_finite) {
+        // A light is judged where it has a direction, which an animation may give its node only later.
+        let is_sound = |(_, light): &(usize, NodeLight)| {
+            let placed = light.placed(&Matrix4::IDENTITY);
+            placed.is_some_and(|light| light.is_finite())
+        };
+        if !at_rest.iter().all(is_drawable) || !parts.lights.iter().all(is_sound) {
             return None;
         }
-        if !lights.is_empty() {
+        let shines = |(node, light): &(usize, NodeLight)| light.placed(&at_rest[*node]).is_some();
+        if parts.lights.iter().any(shines) {
             // A moment that leaves them no direction is dark, and not lit by the scene's own light.
             parts.scene = parts.scene.with_lights(Vec::new());
         }
