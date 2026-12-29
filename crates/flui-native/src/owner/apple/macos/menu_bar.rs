@@ -55,13 +55,13 @@ pub(crate) struct MenuBar {
 struct Installed {
     app: Retained<NSApplication>,
     bar: Retained<NSMenu>,
-    /// The delegate of its menus and the target of the application's entries, both
-    /// of which AppKit holds weakly.
-    keeper: Retained<Keeper>,
     language: String,
     name: String,
     /// The menus in it and what each was made of.
     drawn: Vec<(JoinedColumn, Retained<NSMenuItem>)>,
+    /// The delegate of its menus and the target of the application's entries, both
+    /// of which AppKit holds weakly: the last to go.
+    keeper: Retained<Keeper>,
 }
 
 /// Takes the bar away as it is dropped.

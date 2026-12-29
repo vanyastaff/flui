@@ -137,8 +137,8 @@ fn a_minified_image_past_the_texture_side_reads_the_levels_that_fit() {
 }
 
 /// The readers that sample one texture at any point: an image shader at every quality and tile
-/// mode, a mesh and a program. The picture is one whose levels are close, since a shader at `Low`
-/// and a program read level zero of what they are given.
+/// mode, a mesh and a program. The picture is one whose levels are close, since at `Low` they read
+/// level zero of what they are given.
 ///
 /// Red-check: leave the inverse map of `prepare_image_fill` in the image's own texels, and the
 /// fill shows a quarter of the image.

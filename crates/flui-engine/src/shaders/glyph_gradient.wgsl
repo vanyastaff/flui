@@ -1,6 +1,6 @@
 // Instanced glyph shader of a text with a gradient (ADR-0509 §5).
 //
-// Its quads are `glyph_instanced.wgsl`'s, read off the same pages, and one without
+// Its quads are `glyph_placed.wgsl`'s, read off the same pages, and one without
 // GLYPH_GRADIENT in its page lane is drawn as that shader draws it: a word in a colour of
 // its own, or an emoji, stands among the glyphs a gradient fills and in one draw with them.
 // A quad with that bit carries, where its colour stands, the place of its corner in the box

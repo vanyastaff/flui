@@ -260,7 +260,7 @@ fn hdr_columns(columns: &[[f32; 3]], height: u32, walked: bool) -> Image {
 /// beside a dark texel its overshoot stops at the brightest texel and at black.
 ///
 /// Red-check: clamp to `unit_span()` or answer an unclamped `sum` from either `read_cubic`, or from
-/// `bicubicImage` of `image_shader.wgsl`.
+/// `bicubicImage` of `include/tiled_read.wgsl`.
 #[test]
 fn the_cubic_keeps_a_highlight() {
     let Some(mut target) = Target::new() else {
@@ -333,8 +333,8 @@ fn the_cubic_keeps_a_highlight() {
 /// white and one outside sRGB as they are, and its overshoot beside a dark texel stops at the
 /// furthest colour it weighed or at the ends of `0..=1`, as the cubic of an image draw does.
 ///
-/// Red-check: clamp to `unit_span()` in `effects/resample.wgsl` or in `bicubicSampleTexture` of
-/// `include/tiled_image.wgsl`.
+/// Red-check: clamp to `unit_span()` in `effects/resample.wgsl` or in `bicubicImage` of
+/// `include/tiled_read.wgsl`.
 #[test]
 fn the_cubic_of_a_filter_and_of_a_program_keeps_an_extended_colour() {
     let Some(mut target) = Target::new() else {

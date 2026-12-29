@@ -198,7 +198,10 @@ impl<'r, 'a> Run<'r, 'a> {
         });
         match taken {
             Err(error) => self.refuse(error, step),
-            Ok(()) if step.hurried && !is_last => Ok(self.glance()),
+            Ok(()) if step.hurried && !is_last => {
+                let came = self.glance();
+                Ok(self.unless_asking(came))
+            }
             Ok(()) => self.judge(),
         }
     }
@@ -248,13 +251,19 @@ impl<'r, 'a> Run<'r, 'a> {
         }
     }
 
-    /// See what the step just taken came to. One that opened a dialog left the app: it is said of that
-    /// step, not of the one the dialog would refuse next.
+    /// See what the step just taken came to.
     fn judge(&mut self) -> Result<Came> {
-        Ok(match self.look()? {
+        let came = self.look()?;
+        Ok(self.unless_asking(came))
+    }
+
+    /// What the step just taken came to. One that opened a dialog left the app: it is said of that
+    /// step, not of the one the dialog would refuse next.
+    fn unless_asking(&mut self, came: Came) -> Came {
+        match came {
             Came::Taken { .. } if self.is_under_a_dialog() => Came::Left,
             came => came,
-        })
+        }
     }
 
     /// Whether the window asks a person something. What cannot be read now is met by the next step.
@@ -277,7 +286,11 @@ impl<'r, 'a> Run<'r, 'a> {
         }
         match self.read_refusal(error, step)? {
             // What it did before it was refused may have gone wrong all the same.
-            None => self.rest(),
+            None => Ok(match self.rest()? {
+                // An answer that came too late: the step may have opened the dialog all the same.
+                Came::Missed(None) if self.is_under_a_dialog() => Came::Left,
+                came => came,
+            }),
             Some(came) => Ok(came),
         }
     }

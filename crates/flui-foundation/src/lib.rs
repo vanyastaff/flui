@@ -213,8 +213,9 @@ pub mod panic;
 pub mod testing;
 // A child's position during reconciliation (index plus previous sibling).
 mod child_slot;
-// Slot-addressed side tables: membership and position without hashing.
+// Storage that grows a page at a time, so that growing moves no value.
 mod paged;
+// Slot-addressed side tables: membership and position without hashing.
 mod slot_table;
 
 // Shared field-name vocabulary for structured tracing events. Foundation owns

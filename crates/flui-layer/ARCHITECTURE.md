@@ -11,7 +11,7 @@ Citations below name symbols, not line numbers.
 
 | Layer | FLUI | Notes |
 |---|---|---|
-| `Layer` and its container behaviour | [`src/layer.rs`](src/layer.rs) `enum Layer` | Closed enum, 17 variants; no `Box<dyn Layer>` (decision 1). |
+| `Layer` and its container behaviour | [`src/layer.rs`](src/layer.rs) `enum Layer` | Closed enum, 18 variants; no `Box<dyn Layer>` (decision 1). |
 | `PictureLayer` | [`src/layer/picture.rs`](src/layer/picture.rs) | `Arc<DisplayList>`; the leaf of hand-authored `LayerTree` scenes (`SceneBuilder`, `Scene::new`, hot-reload scene plugins, and `testing` oracles; production paint writes `Chunk`s into `BoundaryContent`). |
 | `Effect` | [`src/layer/effect.rs`](src/layer/effect.rs) | Every layer but a picture: what `ContentBuilder::push_effect` takes, so an effect of a content never draws; what a content draws is a `Chunk`. |
 | `OffsetLayer` (and the `offset` field on `ImageFilterLayer`, `TransformLayer`, `OpacityLayer`) | `offset.rs`, and an `offset` field on `image_filter.rs`, `opacity.rs`, `leader.rs` | Translation is a per-variant field; the shared query is `Layer::local_translation` (decision 3). |
@@ -21,6 +21,7 @@ Citations below name symbols, not line numbers.
 | `AnnotatedRegionLayer` | `annotated_region.rs` | Carries an `AnnotationValue`; written by `RenderAnnotatedRegion`, read by `SceneVersion::find_annotation`, whose oracle over a hand-built tree is `LayerTree::find_annotations` (`src/tree/annotations.rs`, feature `testing`); see [Producers](#producers). |
 | `MeshSurfaceLayer` | `mesh_surface.rs` | Its subtree is the live surface a 3D mesh shows (ADR-0438): nothing under it draws into the parent; the engine records it into an offscreen keyed by its `MeshSurfaceId`, which the bound material of a later `Scene3d` samples. Its reach and damage are its `viewport` (the scene view's box), and an annotation lookup does not descend into it. |
 | `PopupLayer` | `popup.rs` | Its subtree is the page of a popup of the window (ADR-0536 §5), shown on the popup's own surface: nothing under it is drawn, bounds, damages or answers an annotation lookup in the window. The engine steps over the subtree in the window's frame and draws it alone in the frame of a `Scene::of_popup`, which no host asks for yet. |
+| `OverPopupsLayer` | `over_popups.rs` | Its subtree is drawn in the window and again over the page of each popup it crosses (ADR-0536 §5); `SceneVersion::over_popup` places it there |
 | `MotionTrack`, `TransformTrack`, `TrackTime`, `TrackCadence` | [`src/track.rs`](src/track.rs), `src/track/spring.rs`, `src/track/bezier.rs` | An animation as a pure function of time, carried by `TransformLayer::tracked` and `OpacityLayer::tracked` (decision 10). |
 | `SceneBuilder` push/pop, `build` to a `Scene` | [`src/compositor/builder.rs`](src/compositor/builder.rs) `SceneBuilder` | Hand-authored scenes only; the production frame is a scene patch (decision 5). |
 | `Scene` | [`src/scene.rs`](src/scene.rs) `Scene` | One `SceneVersion`; `Scene::new` converts a hand-built `LayerTree` (decision 6). |
@@ -218,9 +219,10 @@ leaves of 8
 scene needs lookup, insert, remove and an ordered walk. A write copies its path from the root to
 its leaf and shares every other subtree with the version before it; writes into one leaf share
 that path; the height grows by one new root per level when a slot passes the capacity, so a
-lookup walks two to four levels at scene sizes FLUI meets. Beside the nodes, three tables of the
+lookup walks two to four levels at scene sizes FLUI meets. Beside the nodes, tables of the
 same shape index link layers (leaders and followers by `LayerLink`), texture users (by
-`TextureId`) and nodes whose content holds a backdrop or image filter.
+`TextureId`) and the nodes whose content holds what a pass looks for: an effect that reads outside
+itself, a track, a follower or an annotated region (`src/scene/holders.rs`).
 
 A node is a `SceneNodeId`: its owner's `Lineage` and a generational slot key the `SceneOwner`
 mints through `GenSlots`. Minting advances the slot's generation, so an id of a patch never
@@ -282,11 +284,16 @@ by its node); a changed chunk or effect, or an unpaired entry, damages its old a
 kept entries outside the longest increasing run of their old order damage both positions. A
 content that shares its predecessor's stream skips the pairing: each changed effect none of whose
 ancestors changed damages its scope under both versions. `Place`
-damages the moved subtree at both placements. After the operations every follower is resolved
-again in both versions against its link's last attached leader (a published node no slot
-reaches draws nothing and never shadows it), and one whose transform changed damages its subtree
-under both. Both chains of a follower stop at the lowest common ancestor of it and its leader, as
-`SceneVersion::follower_transform` walks them, so nested followers cost their unshared chains. A picture
+damages the moved subtree at both placements. After the operations every follower the
+patch may have moved is resolved again in both versions against its link's last attached leader (a
+published node no slot reaches draws nothing and never shadows it), and one whose transform changed
+damages its subtree under both. Both chains of a follower stop at the lowest common ancestor of it and its leader, as
+`SceneVersion::follower_transform` walks them, so nested followers cost their unshared chains.
+A follower is passed over, unresolved, when the patch names no node on its chain or its leader's
+(`src/scene/unmoved.rs`); the patch climbs from each node over the followers once, however many
+stand under it. One under another follower, one whose leader is, one beside a second leader and one
+the root does not reach, itself or its leader, are always resolved. `find_annotation` reads the nodes
+that hold a region and the effects over them, not the scene. A picture
 effect changes its display list's damage extent. A subtree carries, beside its local
 bounds, a kernel in device pixels. How far a shadow or a mask blurs is in the bounds, since a map above
 carries it with the draw (ADR-0545 §3). So is how far a filter reaches, as the lengths of its own space a
@@ -445,19 +452,21 @@ that drew beside the chunks that draw, and options no row honoured: the readout 
 ## Producers
 
 One variant has no production producer today: `Picture`.
-The other fifteen are written into the retained scene as effect entries of a boundary's content
+The other sixteen are written into the retained scene as effect entries of a boundary's content
 (`ContentBuilder::push_effect`), by `flui-rendering`'s paint composer
 (`crates/flui-rendering/src/pipeline/owner/paint/composer.rs`, `push_layer`) and, for the performance
 overlay, by `flui-runtime`:
 
 - `scope_layer` and `clip_layer` turn a recorded `FragmentScope` or `PaintClip` into `Opacity`,
   `ClipRect`, `ClipRRect`, `ClipSuperellipse`, `ClipPath`, `ShaderMask`, `BackdropFilter`,
-  `AnnotatedRegion`, `Leader`, `Follower`, `MeshSurface` and `Popup`. `ClipSuperellipse` comes from
+  `AnnotatedRegion`, `Leader`, `Follower`, `MeshSurface`, `Popup` and `OverPopups`. `ClipSuperellipse` comes from
   `PaintClip::RSuperellipse`, which `RenderClipRSuperellipse` (`flui-objects`, behind the
   `ClipRSuperellipse` widget) records; `AnnotatedRegion` comes from `PaintContext::with_annotated_region`,
   which `RenderAnnotatedRegion` calls; `MeshSurface` comes from `PaintContext::with_mesh_surface`,
   which `RenderScene3dView` (`flui-objects`) calls around its surface child; `Popup` comes from
-  `PaintContext::with_popup`, which `RenderPopup` (`flui-objects`) calls around its page;
+  `PaintContext::with_popup`, which `RenderPopup` (`flui-objects`) calls around its page; `OverPopups`
+  comes from `PaintContext::with_over_popups`, which `RenderOverPopups` (`flui-objects`) calls around
+  its child;
 - a node's `PaintOpacity` and an opacity scope become an `Opacity` layer that holds their `GroupComposite`
   whole: its alpha, its mode and whether it is isolated (`RenderBlendGroup` and `RenderMask` in
   `flui-objects` state the last two);

@@ -592,7 +592,9 @@ pub(crate) fn what_is_over_the_popups_is_on_the_pages_it_meets() {
         }
         writer.push(publish(over, content.finish()));
     };
-    let rows: [(&str, Edit<'_>, [bool; 2], [Option<(f64, f64)>; 2]); 8] = [
+    // Whether the page of each changed, and where the layer is on it.
+    type Row<'a> = (&'a str, Edit<'a>, [bool; 2], [Option<(f64, f64)>; 2]);
+    let rows: [Row<'_>; 8] = [
         (
             "onto the menu",
             &to(195.0, 95.0),
@@ -673,10 +675,8 @@ pub(crate) fn what_moves_over_a_popup_moves_its_page() {
     let whole = Duration::from_millis(100);
     let slide = CubicBezierTrack::try_new(CubicBezier::EASE_IN_OUT, start, whole, 0.0, 9.0);
     let slide: MotionTrack = slide.expect("a curve track").into();
-    let slides = TransformLayer::tracked(
-        Matrix4::IDENTITY,
-        TransformTrack::translation(slide.clone(), slide),
-    );
+    let slides =
+        TransformLayer::tracked(Matrix4::IDENTITY, TransformTrack::translation(slide, slide));
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let root = writer.current().root();

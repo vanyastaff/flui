@@ -639,7 +639,7 @@ impl ElementTree {
         let mut failure = FirstPanic::new();
         if let Some(key) = self.nodes[index].registered_global_key.take() {
             failure.contain(|| {
-                owner.unregister_global_key(key.as_ref(), id);
+                owner.unregister_global_key(&**key, id);
                 drop(key);
             });
         }

@@ -470,7 +470,7 @@ pub(crate) fn a_lerped_decoration_crossfades_its_images() {
     // same new image drops it, and writing the old published image back
     // paints that image alone.
     let mut stale = crossfaded.clone();
-    stale.image = Some(DecorationImage::new(green.clone()));
+    stale.image = Some(Box::new(DecorationImage::new(green.clone())));
     let mut through = BoxDecoration::lerp(&stale, &with(&green), 0.3);
     through.image.clone_from(&crossfaded.image);
     assert_eq!(
@@ -632,7 +632,7 @@ pub(crate) fn a_lerped_decoration_crossfades_its_images() {
     );
 
     let mut replaced = crossfaded;
-    replaced.image = Some(DecorationImage::new(blue.clone()));
+    replaced.image = Some(Box::new(DecorationImage::new(blue.clone())));
     let images = painted(&replaced);
     assert!(
         images.len() == 1 && images[0].0 == blue && near(images[0].1, 1.0),

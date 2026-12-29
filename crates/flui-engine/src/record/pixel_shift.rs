@@ -37,9 +37,10 @@ use crate::pixel_space::RootRect;
 use crate::record::effects::{
     LinearGradientInstance, RadialGradientInstance, ShadowInstance, SweepGradientInstance,
 };
+use crate::record::glyph_quad::GlyphInstance;
 use crate::record::ink::PixelBox;
 use crate::record::instancing::{
-    ArcInstance, EllipticalRectInstance, GlyphInstance, RectInstance, TextureInstance,
+    ArcInstance, EllipticalRectInstance, PlacedGlyphInstance, RectInstance, TextureInstance,
 };
 use crate::record::vertex::Vertex;
 
@@ -342,6 +343,19 @@ impl Shift for SweepGradientInstance {
 }
 
 impl Shift for GlyphInstance {
+    fn positions(&mut self, mut visit: impl FnMut(&mut [f32])) {
+        let Self {
+            at,
+            size: _,
+            texel: _,
+            color: _,
+            page_and_clip: _,
+        } = self;
+        visit(at);
+    }
+}
+
+impl Shift for PlacedGlyphInstance {
     fn positions(&mut self, visit: impl FnMut(&mut [f32])) {
         // A uniform CTM records the device rectangle with no origin; any
         // other records raster-space rectangles under a device origin.
@@ -391,8 +405,8 @@ mod tests {
 
     use super::{
         ArcInstance, EllipticalRectInstance, GlyphInstance, IDENTITY, LinearGradientInstance,
-        PixelOrigin, RadialGradientInstance, RectInstance, ShadowInstance, Shift,
-        SweepGradientInstance, TextureInstance, Vertex,
+        PixelOrigin, PlacedGlyphInstance, RadialGradientInstance, RectInstance, ShadowInstance,
+        Shift, SweepGradientInstance, TextureInstance, Vertex,
     };
 
     /// `T` with every word a distinct whole float.
@@ -444,7 +458,7 @@ mod tests {
             transform_translate: [0.0; 2],
             ..patterned()
         };
-        let uniform_glyph = GlyphInstance {
+        let uniform_glyph = PlacedGlyphInstance {
             transform: IDENTITY,
             origin: [0.0; 3],
             ..patterned()
@@ -455,7 +469,7 @@ mod tests {
             transform_translate: [0.0; 2],
             ..patterned()
         };
-        let rows: [Row; 14] = [
+        let rows: [Row; 15] = [
             (
                 "an affine rect",
                 moved(patterned::<RectInstance>()),
@@ -505,14 +519,19 @@ mod tests {
                 vec![offset_of!(SweepGradientInstance, transform_translate)],
             ),
             (
-                "an affine glyph",
+                "a letter",
                 moved(patterned::<GlyphInstance>()),
-                vec![offset_of!(GlyphInstance, origin)],
+                vec![offset_of!(GlyphInstance, at)],
             ),
             (
-                "a glyph on the device grid",
+                "an affine glyph",
+                moved(patterned::<PlacedGlyphInstance>()),
+                vec![offset_of!(PlacedGlyphInstance, origin)],
+            ),
+            (
+                "a placed glyph on the device grid",
                 moved(uniform_glyph),
-                vec![offset_of!(GlyphInstance, dst_rect)],
+                vec![offset_of!(PlacedGlyphInstance, dst_rect)],
             ),
             (
                 "an image",

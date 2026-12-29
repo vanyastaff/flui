@@ -22,8 +22,17 @@
 //! (which had no path-drawing seam and fell back to a `MaterialIcons` glyph
 //! identity), `flui-painting`'s [`Canvas`] already exposes the primitives, so
 //! this is a direct, honest rendering of the static (non-animated) shape.
+//!
+//! # Colours are read at paint (ADR-0423)
+//!
+//! The fill, the mark's colour and the outline are one record in the
+//! [`StateSource`](crate::state_source) the state shares with its controller's
+//! listener. The painter reads it at each paint and returns the source from
+//! `repaint`, so a hover or a press repaints the box and builds nothing. The
+//! theme reaches the source in `build`, which every change of it runs.
 
 use std::any::Any;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_sdk::foundation::{CreationSite, Listenable, Subscription};
@@ -48,7 +57,9 @@ use crate::ink_well::{FocusIndicator, InkWell};
 use crate::ripple::StateLayerAlpha;
 use crate::shape::MaterialShape;
 use crate::state_color::resolve_state_color;
+use crate::state_source::{FollowStates, StateSource, StateStyle, follow_listener, state_source};
 use crate::theme::Theme;
+use crate::theme_data::ThemeData;
 
 /// A checkbox's edge length (`18.0`).
 pub(crate) const CHECKBOX_EDGE_SIZE: f64 = 18.0;
@@ -298,14 +309,93 @@ impl Checkbox {
     }
 }
 
+/// What the checkbox paints, in the order the painter reads it: the box's
+/// fill, the mark's colour and the box's outline.
+type PaintedRecord = (Color, Color, BorderSide);
+
+/// What a checkbox paints before its first build resolves its colours: nothing.
+const UNRESOLVED: PaintedRecord = (
+    Color::TRANSPARENT,
+    Color::TRANSPARENT,
+    BorderSide::new(Color::TRANSPARENT, 0.0, BorderStyle::None),
+);
+
+/// What the checkbox's colours resolve from, as its last build read them.
+struct CheckboxColors {
+    active_color: Option<Color>,
+    check_color: Option<Color>,
+    is_error: bool,
+    theme: Rc<ThemeData>,
+}
+
+/// What the checkbox's state, its controller's listener and its painter share.
+/// The colours it resolves from are `None` before the first build.
+type CheckboxSource = StateSource<RefCell<Option<CheckboxColors>>>;
+
+impl StateStyle for RefCell<Option<CheckboxColors>> {
+    type Painted = PaintedRecord;
+    /// No field of the build follows the states: `Disabled` changes with the
+    /// view, and the well resolves its overlay itself.
+    type Build = ();
+    type Built = ();
+
+    fn resolve(&self, states: &WidgetStates) -> (PaintedRecord, ()) {
+        let colors = self.borrow();
+        (
+            colors
+                .as_ref()
+                .map_or(UNRESOLVED, |colors| colors.resolve(*states)),
+            (),
+        )
+    }
+
+    fn record_build(&self, _previous: Option<()>, (): &()) {}
+
+    fn needs_build((): &(), (): &()) -> bool {
+        false
+    }
+}
+
+impl CheckboxColors {
+    /// The colours for the controller's `states`, `Error` folded in here since
+    /// the controller never holds it. The theme's resolvers run in it.
+    fn resolve(&self, states: WidgetStates) -> PaintedRecord {
+        let states = if self.is_error {
+            states.with_state(WidgetState::Error)
+        } else {
+            states
+        };
+        let theme = self.theme.checkbox_theme.as_ref();
+        let scheme = &self.theme.color_scheme;
+        let fill = resolve_checkbox_fill_color(
+            self.active_color,
+            theme.and_then(|theme| theme.fill_color.as_ref()),
+            scheme,
+            states,
+        );
+        let check = self
+            .check_color
+            .or_else(|| {
+                resolve_state_color(theme.and_then(|theme| theme.check_color.as_ref()), &states)
+            })
+            .unwrap_or_else(|| checkbox_default_check_color(scheme, states));
+        let side = theme
+            .and_then(|theme| theme.side.as_ref())
+            .and_then(|property| property.resolve(&states))
+            .unwrap_or_else(|| checkbox_default_side(scheme, states));
+        (fill, check, side)
+    }
+}
+
 /// Persistent state behind [`Checkbox`] — owns the [`WidgetStatesController`]
 /// shared with the [`InkWell`] this view builds. See [`Checkbox`]'s
 /// "Composition" section for why `Selected` lives here while
 /// `Hovered`/`Focused`/`Pressed`/`Disabled` are `InkWell`'s to manage.
 pub struct CheckboxState {
     states: WidgetStatesController,
-    /// Rebuilds the checkbox on every change of `states`; detaches when the
-    /// state drops.
+    source: Rc<CheckboxSource>,
+    /// Resolves the colours on every change of `states` and commits them for the
+    /// painter to read; detaches when the state drops.
     _states_listener: Subscription,
 }
 
@@ -338,14 +428,16 @@ impl StatefulView for Checkbox {
             initial.with_state(WidgetState::Disabled)
         };
         let states = WidgetStatesController::new(initial);
-        // ADR-0018: fired only from the states-controller listener, never
-        // from `build`. Mirrors `InkWellState`.
+        // The record holds `UNRESOLVED` until the first build commits, before the
+        // square that reads it is created.
+        let source = state_source(UNRESOLVED, RefCell::new(None));
         let rebuild = ctx.rebuild_handle();
-        let states_listener = states.listen(std::rc::Rc::new(move || {
+        let states_listener = states.listen(follow_listener(&states, &source, move || {
             rebuild.schedule(flui_sdk::view::RebuildReason::StateChange);
         }));
         CheckboxState {
             states,
+            source,
             _states_listener: states_listener,
         }
     }
@@ -353,62 +445,43 @@ impl StatefulView for Checkbox {
 
 impl ViewState<Checkbox> for CheckboxState {
     fn did_update_view(&mut self, old_view: &Checkbox, new_view: &Checkbox) {
-        // Seeded before this build reads it, from the switch the well is
-        // given; the well's node writes the same value (ADR-0322 §3).
-        if old_view.is_interactive() != new_view.is_interactive() {
-            self.states
-                .update(WidgetState::Disabled, !new_view.is_interactive());
-        }
-        // On a value change, this crate has no animation to drive, so this resyncs
-        // `Selected` directly. Never called from `build` —
-        // same care `InkWellState::did_update_view` takes.
-        if old_view.mode.value() != new_view.mode.value() {
-            self.states
-                .update(WidgetState::Selected, new_view.mode.is_selected());
-        }
+        // The states are written before the build reads them, `Disabled` from the
+        // switch the well is given, whose node writes the same value (ADR-0322
+        // §3). They resolve in that build, which reads the new view and theme.
+        self.source.before_build(|| {
+            if old_view.is_interactive() != new_view.is_interactive() {
+                self.states
+                    .update(WidgetState::Disabled, !new_view.is_interactive());
+            }
+            if old_view.mode.value() != new_view.mode.value() {
+                self.states
+                    .update(WidgetState::Selected, new_view.mode.is_selected());
+            }
+        });
     }
 
     fn build(&self, view: &Checkbox, ctx: &dyn BuildContext) -> impl IntoView {
         let theme = Theme::of(ctx);
-        let checkbox_theme = theme.checkbox_theme.clone();
         let colors = theme.color_scheme;
-
-        // The live states set: Selected (owned by this state), Hovered/
-        // Focused/Pressed/Disabled (owned by the InkWell built below, on the
-        // SAME controller) — plus Error, folded in locally per the module
-        // docs (never stored on the controller).
-        let mut states = self.states.value();
-        if view.is_error {
-            states = states.with_state(WidgetState::Error);
-        }
-
-        let fill_color = resolve_checkbox_fill_color(
-            view.active_color,
-            checkbox_theme.as_ref().and_then(|t| t.fill_color.as_ref()),
-            &colors,
-            states,
-        );
-
-        let check_color = view
-            .check_color
-            .or_else(|| {
-                resolve_state_color(
-                    checkbox_theme.as_ref().and_then(|t| t.check_color.as_ref()),
-                    &states,
-                )
-            })
-            .unwrap_or_else(|| checkbox_default_check_color(&colors, states));
-
-        let side = checkbox_theme
+        let theme_overlay = theme
+            .checkbox_theme
             .as_ref()
-            .and_then(|t| t.side.as_ref())
-            .and_then(|property| property.resolve(&states))
-            .unwrap_or_else(|| checkbox_default_side(&colors, states));
+            .and_then(|theme| theme.overlay_color.clone());
+
+        // Every change of the view or of the theme builds, so the build is
+        // where the painted record takes new colours. The replaced ones drop
+        // last: a theme's resolvers hold application values, whose `Drop` runs
+        // with the new colours committed.
+        let replaced = self.source.style.replace(Some(CheckboxColors {
+            active_color: view.active_color,
+            check_color: view.check_color,
+            is_error: view.is_error,
+            theme,
+        }));
+        self.source.compose(&self.states);
+        drop(replaced);
 
         let is_error = view.is_error;
-        let theme_overlay = checkbox_theme
-            .as_ref()
-            .and_then(|t| t.overlay_color.clone());
         let overlay_color = WidgetStateProperty::resolve_with(move |live_states: &WidgetStates| {
             let mut resolved_states = *live_states;
             if is_error {
@@ -419,9 +492,7 @@ impl ViewState<Checkbox> for CheckboxState {
         });
 
         let painter = CheckboxPainter {
-            fill_color,
-            side,
-            check_color,
+            source: Rc::clone(&self.source),
             value: view.mode.value(),
         };
 
@@ -592,16 +663,15 @@ fn checkbox_default_overlay_color(colors: &ColorScheme, states: WidgetStates) ->
 /// [`Checkbox`]'s docs' scope section), with no interpolation and no
 /// radial-reaction painting (the overlay comes from [`InkWell`] instead — see
 /// the module docs' "Composition" section).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 struct CheckboxPainter {
-    fill_color: Color,
-    side: BorderSide,
-    check_color: Color,
+    source: Rc<CheckboxSource>,
     value: Option<bool>,
 }
 
 impl CustomPainter for CheckboxPainter {
     fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
+        let (fill_color, check_color, side) = self.source.record();
         let size = ctx.size();
         let canvas = ctx.canvas();
         let center_x = size.width / 2.0;
@@ -618,14 +688,14 @@ impl CustomPainter for CheckboxPainter {
         );
         let outer_rrect = RRect::from_rect_circular(outer_rect, CORNER_RADIUS);
 
-        canvas.draw_rrect(outer_rrect, &Paint::fill(self.fill_color));
+        canvas.draw_rrect(outer_rrect, &Paint::fill(fill_color));
 
-        if self.side.style.is_solid() && self.side.width > 0.0 {
-            let inner_rrect = outer_rrect.inflate(-self.side.width);
-            canvas.draw_drrect(outer_rrect, inner_rrect, &Paint::fill(self.side.color));
+        if side.style.is_solid() && side.width > 0.0 {
+            let inner_rrect = outer_rrect.inflate(-side.width);
+            canvas.draw_drrect(outer_rrect, inner_rrect, &Paint::fill(side.color));
         }
 
-        let stroke_paint = Paint::stroke(self.check_color, STROKE_WIDTH);
+        let stroke_paint = Paint::stroke(check_color, STROKE_WIDTH);
         match self.value {
             Some(true) => draw_checkmark(canvas, origin_x, origin_y, &stroke_paint),
             None => draw_dash(canvas, origin_x, origin_y, &stroke_paint),
@@ -636,7 +706,11 @@ impl CustomPainter for CheckboxPainter {
     fn should_repaint(&self, old_delegate: &dyn CustomPainter) -> bool {
         (old_delegate as &dyn Any)
             .downcast_ref::<Self>()
-            .is_none_or(|old| old != self)
+            .is_none_or(|old| old.value != self.value || !Rc::ptr_eq(&old.source, &self.source))
+    }
+
+    fn repaint(&self) -> Option<Rc<dyn Listenable>> {
+        Some(Rc::clone(&self.source) as Rc<dyn Listenable>)
     }
 }
 

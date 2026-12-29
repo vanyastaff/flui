@@ -10,7 +10,7 @@
 use std::ops::Range;
 
 use flui_foundation::geometry::Rect;
-use flui_painting::paint::{FilterQuality, FragmentShader, ImageShader};
+use flui_painting::paint::{FragmentShader, ImageShader};
 use smallvec::SmallVec;
 
 use super::{
@@ -31,7 +31,8 @@ use crate::{
     pipelines::{
         fragment_program::{
             FillOutput, FragmentProgramHostUniforms, ImageShaderFlags, ImageShaderUniforms,
-            MeshGradientUniforms, ProgramGeometry, ProgramUse, VertexBlendFactors, tile_code,
+            MeshGradientUniforms, ProgramGeometry, ProgramUse, TiledRead, VertexBlendFactors,
+            tile_code,
         },
         samplers::Tiling,
         textures::texture_bind_group,
@@ -55,7 +56,7 @@ use crate::{
     },
     resources::{
         generation::Generation,
-        texture_cache::{TexelRoute, TextureKey, TextureLoadError, WholeImageReader},
+        texture_cache::{TextureKey, TextureLoadError, WholeImageReader},
         uniform_pool::{DynamicUniformBinding, RingBlock},
     },
     shaders::keys::ShaderGeometryKind,
@@ -95,10 +96,9 @@ enum BoundVertices {
 struct ShaderImage {
     view: wgpu::TextureView,
     range: Option<ImageRangeBinding>,
-    mip_count: u32,
+    read: TiledRead,
     /// The sides of its level zero, shorter than the image's where that is past the texture side.
     sides: [u32; 2],
-    route: TexelRoute,
     generation: Generation,
 }
 
@@ -216,10 +216,8 @@ impl GpuReplay {
             tracing::warn!("image shader draw refused: image missing");
             return Ok(None);
         };
-        let quality = shader.filter_quality;
-        let reads_mips = matches!(quality, Some(FilterQuality::Medium | FilterQuality::High));
-        let key = TextureKey::standalone(image, reads_mips);
-        let Some(loaded) = load_shader_image(&key, ctx)? else {
+        let key = TextureKey::standalone(image, TiledRead::reads_levels(shader));
+        let Some(loaded) = load_shader_image(shader, &key, ctx)? else {
             ctx.resources.record_shader_image_missing();
             return Ok(None);
         };
@@ -247,13 +245,8 @@ impl GpuReplay {
                 tile_code(shader.tile_mode_y),
                 0,
                 ImageShaderFlags {
-                    // A `KTX2` image keeps its own levels at every quality, so the quality, not
-                    // the level count, decides whether they are read.
-                    mip_levels: if reads_mips { loaded.mip_count } else { 0 },
-                    nearest: quality == Some(FilterQuality::None),
-                    straight: loaded.route == TexelRoute::Walked,
+                    read: loaded.read,
                     ranged: loaded.range.is_some(),
-                    bicubic: quality == Some(FilterQuality::High),
                     vertex_colors: fill.geometry.vertex_blend().is_some(),
                 }
                 .bits(),
@@ -739,20 +732,23 @@ fn prepare_mesh_gradient(
     )
 }
 
-/// The image of `key` on the device; `None` where it cannot be one texture there, which the
-/// frame's end reports.
+/// The image of `shader` on the device, under `key`; `None` where it cannot be one texture there,
+/// which the frame's end reports.
 ///
 /// # Errors
 /// [`Error::PreparedResourceLimit`] where the memory ledger's hard limit refuses it.
-fn load_shader_image(key: &TextureKey, ctx: &mut ReplayContext<'_>) -> Result<Option<ShaderImage>> {
+fn load_shader_image(
+    shader: &ImageShader,
+    key: &TextureKey,
+    ctx: &mut ReplayContext<'_>,
+) -> Result<Option<ShaderImage>> {
     let (cache, ledger) = ctx.resources.texture_cache_and_memory_mut();
     match cache.load_admitted(key.clone(), ledger) {
         Ok(entry) => Ok(Some(ShaderImage {
             view: entry.view.clone(),
             range: entry.range.clone(),
-            mip_count: entry.mip_count,
+            read: TiledRead::of(shader, entry),
             sides: [entry.view.texture().width(), entry.view.texture().height()],
-            route: entry.route(),
             generation: entry.generation,
         })),
         // The cache warned once when it stored the refusal.
