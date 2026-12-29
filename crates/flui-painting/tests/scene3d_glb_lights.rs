@@ -186,8 +186,7 @@ fn a_file_that_places_no_light_keeps_the_scenes_own() {
 /// Red-check: a light handed on unchecked
 /// ```diff
 /// src/scene3d/model.rs
-/// -        if !at_rest.iter().all(is_drawable) || !parts.lights.iter().all(is_sound) {
-/// +        if !at_rest.iter().all(is_drawable) {
+/// -            || !parts.lights.iter().all(is_sound)
 /// ```
 #[test]
 fn a_light_with_values_none_can_have_refuses_the_file() {

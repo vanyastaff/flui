@@ -1,10 +1,12 @@
+use std::rc::Rc;
+
 use flui::prelude::*;
-use flui::widgets::ToolbarItemsController;
+use flui::widgets::{AnimatedBuilder, ToolbarItemsController, ToolbarPlacementWatch};
 
 use crate::page::{Page, Story};
 use crate::pages::stage;
 
-shows!(ToolbarItems);
+shows!(ToolbarItems, ToolbarUnfold);
 
 /// Five commands, more than a narrow room holds.
 fn commands() -> ToolbarItems {
@@ -40,6 +42,36 @@ impl ViewState<Steered> for Held {
         ))
         .cross_axis_alignment(CrossAxisAlignment::Start)
         .spacing(8.0)
+    }
+}
+
+/// A toolbar whose overflow button grows it down from its row.
+#[derive(Clone, StatefulView)]
+struct Growing;
+
+struct GrowingState {
+    controller: ToolbarItemsController,
+    placement: ToolbarPlacementWatch,
+}
+
+impl StatefulView for Growing {
+    type State = GrowingState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        GrowingState {
+            controller: ToolbarItemsController::new(),
+            placement: ToolbarPlacementWatch::new(),
+        }
+    }
+}
+
+impl ViewState<Growing> for GrowingState {
+    fn build(&self, _view: &Growing, _ctx: &dyn BuildContext) -> impl IntoView {
+        let (controller, placement) = (self.controller.clone(), self.placement.clone());
+        let toolbar = commands().controller(self.controller.clone()).boxed();
+        AnimatedBuilder::new(Rc::new(self.controller.clone()), move || {
+            ToolbarUnfold::new(controller.is_expanded(), 40.0, &placement).child(toolbar.clone())
+        })
     }
 }
 
@@ -80,6 +112,10 @@ pub(super) const PAGE: Page = Page {
         Story {
             name: "A controller of the app's, expanded from outside",
             build: || stage::left(Steered),
+        },
+        Story {
+            name: "A column that grows from the row",
+            build: || stage::left(SizedBox::width(240.0).child(Growing)),
         },
     ],
 };

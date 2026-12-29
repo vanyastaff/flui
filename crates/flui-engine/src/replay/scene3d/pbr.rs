@@ -161,6 +161,7 @@ impl GpuReplay {
         for inst in drawn {
             scenes.ensure_mesh(device, &inst.mesh);
         }
+        complete &= scenes.bent.bend(drawn, device, queue);
         let fallbacks = scenes.ensure_fallbacks(device, queue).clone();
         let mut shadows = std::mem::take(&mut scenes.shadows);
         shadows.plan(scene, drawn);

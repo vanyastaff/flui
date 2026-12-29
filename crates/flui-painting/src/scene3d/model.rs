@@ -5,7 +5,7 @@ use std::{sync::Arc, time::Duration};
 
 use flui_foundation::geometry::{Matrix4, UnitQuaternion};
 
-use super::scene::Scene3d;
+use super::{scene::Scene3d, skin::SkinPose3d};
 
 mod animation;
 mod light;
@@ -40,10 +40,46 @@ pub(super) struct ModelParts {
     pub(super) scene: Scene3d,
     /// Each node after the one that holds it.
     pub(super) nodes: Vec<Node>,
-    /// The node each instance of `scene` stands at.
-    pub(super) instance_nodes: Vec<usize>,
+    /// What each instance of `scene` follows.
+    pub(super) followed: Vec<Followed>,
+    pub(super) skins: Vec<Skin>,
     pub(super) lights: Vec<(usize, NodeLight)>,
     pub(super) motions: Vec<Motion>,
+}
+
+/// What puts an instance of a model in its place.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Followed {
+    /// The node that holds it.
+    Node(usize),
+    /// The joints of a skin, whatever node holds it.
+    Skin(usize),
+}
+
+/// The nodes the vertices of a mesh follow.
+#[derive(Debug)]
+pub(super) struct Skin {
+    pub(super) joints: Vec<Joint>,
+}
+
+/// A node, and the map to its space from that of the meshes made for it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Joint {
+    pub(super) node: usize,
+    pub(super) inverse_bind: Matrix4,
+}
+
+impl Skin {
+    /// The pose where the nodes stand at `transforms`, `None` where an `f32` cannot say it.
+    fn pose(&self, transforms: &[Matrix4]) -> Option<SkinPose3d> {
+        let maps = || {
+            let joints = self.joints.iter();
+            joints.map(|joint| transforms[joint.node] * joint.inverse_bind)
+        };
+        maps()
+            .all(|map| is_drawable(&map))
+            .then(|| SkinPose3d::new(maps()))
+    }
 }
 
 /// A node of a model.
@@ -88,16 +124,22 @@ impl ModelParts {
     /// The model with its nodes at `nodes`.
     fn shown(&self, nodes: &[Node]) -> Scene3d {
         let transforms = transforms(nodes);
-        let instances = self.instance_nodes.iter().map(|&node| {
-            let transform = transforms[node];
-            if is_drawable(&transform) {
-                transform
-            } else {
-                // It keeps its number among the instances, and nothing of it is drawn or met.
-                Matrix4::scaling(0.0, 0.0, 0.0)
-            }
+        let poses = self.skins.iter().map(|skin| skin.pose(&transforms));
+        let poses: Vec<Option<SkinPose3d>> = poses.collect();
+        let places = self.followed.iter().map(|followed| {
+            let place = match *followed {
+                Followed::Node(node) => {
+                    is_drawable(&transforms[node]).then_some((transforms[node], None))
+                }
+                Followed::Skin(skin) => {
+                    let pose = poses[skin].clone();
+                    pose.map(|pose| (Matrix4::IDENTITY, Some(pose)))
+                }
+            };
+            // It keeps its number among the instances, and nothing of it is drawn or met.
+            place.unwrap_or((Matrix4::scaling(0.0, 0.0, 0.0), None))
         });
-        let scene = self.scene.with_transforms(instances);
+        let scene = self.scene.with_places(places);
         let placed = |(node, light): &(usize, NodeLight)| {
             let world = &transforms[*node];
             is_drawable(world).then(|| light.placed(world)).flatten()
@@ -134,7 +176,11 @@ impl Model3d {
             let placed = light.placed(&Matrix4::IDENTITY);
             placed.is_some_and(|light| light.is_finite())
         };
-        if !at_rest.iter().all(is_drawable) || !parts.lights.iter().all(is_sound) {
+        let is_posed = |skin: &Skin| skin.pose(&at_rest).is_some();
+        if !at_rest.iter().all(is_drawable)
+            || !parts.skins.iter().all(is_posed)
+            || !parts.lights.iter().all(is_sound)
+        {
             return None;
         }
         let shines = |(node, light): &(usize, NodeLight)| light.placed(&at_rest[*node]).is_some();

@@ -1,11 +1,19 @@
 //! Immutable 3D triangle mesh (`Mesh3d`), PBR vertex format (`Vertex3d`), and
 //! procedural primitive generators (`quad`, `cube`, `uv_sphere`).
 
-use std::{num::NonZeroU64, sync::Arc};
+use std::{
+    hash::{Hash, Hasher},
+    num::NonZeroU64,
+    sync::Arc,
+};
 
 use flui_foundation::AtomicIdMint;
+use rustc_hash::FxHasher;
 
-use super::bvh::{MeshBvh, MeshHit, Ray3d, Sides};
+use super::{
+    bvh::{MeshBvh, MeshHit, Ray3d, Sides},
+    skin::{MeshSkin, VertexJoints},
+};
 
 static MESH_3D_MINT: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
 
@@ -37,6 +45,17 @@ pub enum MeshError {
     /// At least one vertex position, normal, tangent, or UV contains NaN/Infinity.
     #[error("mesh contains non-finite vertex attributes")]
     NonFiniteAttribute,
+    /// The joints given are not one entry for each vertex.
+    #[error("{joints} entries of joints for {vertices} vertices")]
+    JointCount {
+        /// Entries given.
+        joints: usize,
+        /// The vertices of the mesh.
+        vertices: usize,
+    },
+    /// A vertex follows a joint by a share that is negative or no number.
+    #[error("a joint weight is negative or not finite")]
+    InvalidWeight,
     /// Mesh identity counter exhausted.
     #[error("mesh 3D identity space exhausted")]
     IdExhausted,
@@ -97,6 +116,7 @@ pub struct Mesh3d {
     aabb_min: [f32; 3],
     aabb_max: [f32; 3],
     bvh: Arc<MeshBvh>,
+    skin: Option<Arc<MeshSkin>>,
 }
 
 impl PartialEq for Mesh3d {
@@ -104,7 +124,8 @@ impl PartialEq for Mesh3d {
         self.id == other.id
             || (self.content_hash == other.content_hash
                 && self.indices == other.indices
-                && self.vertices == other.vertices)
+                && self.vertices == other.vertices
+                && self.joints() == other.joints())
     }
 }
 
@@ -159,7 +180,47 @@ impl Mesh3d {
             aabb_min,
             aabb_max,
             bvh,
+            skin: None,
         })
+    }
+
+    /// This mesh with the joints each of its vertices follows, one entry for each: one that bends where an
+    /// instance [poses](super::MeshInstance3d::posed) it, and is drawn as it is where none does. The
+    /// weights of a vertex are taken to a sum of one, and a vertex of no weight follows its first joint.
+    ///
+    /// # Errors
+    /// [`MeshError::JointCount`] for another number of entries than vertices,
+    /// [`MeshError::InvalidWeight`] for a weight below zero or one that is not finite.
+    pub fn with_joints(self, joints: Vec<VertexJoints>) -> Result<Self, MeshError> {
+        let skin = MeshSkin::try_new(&self.vertices, joints)?;
+        let id = MESH_3D_MINT.next().map_err(|_| MeshError::IdExhausted)?;
+        let mut hasher = FxHasher::default();
+        // Of the mesh before any joints: those it may have already go.
+        let bare = match &self.skin {
+            Some(_) => hash_mesh_geometry(&self.vertices, &self.indices),
+            None => self.content_hash,
+        };
+        bare.hash(&mut hasher);
+        for followed in skin.joints() {
+            followed.joints.hash(&mut hasher);
+            (followed.weights.map(|weight| (weight + 0.0).to_bits())).hash(&mut hasher);
+        }
+        Ok(Self {
+            id,
+            content_hash: hasher.finish(),
+            skin: Some(Arc::new(skin)),
+            ..self
+        })
+    }
+
+    /// The joints each vertex follows, where the mesh has any.
+    #[must_use]
+    pub fn joints(&self) -> Option<&[VertexJoints]> {
+        self.skin.as_deref().map(MeshSkin::joints)
+    }
+
+    pub(super) fn skin(&self) -> Option<&MeshSkin> {
+        self.skin.as_deref()
     }
 
     /// Unique process-scoped cache key for GPU vertex/index buffer caching.

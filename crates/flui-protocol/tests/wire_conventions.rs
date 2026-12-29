@@ -226,6 +226,7 @@ fn every_read_names_its_bound_or_is_fixed_size() {
     let table: &[(&str, Bound)] = &[
         ("app.build", FixedSize),
         ("app.config", FixedSize),
+        ("app.memory", FixedSize),
         ("app.process", FixedSize),
         ("app.trail", Parameter("max_entries")),
         ("audit.screen", Unbounded),

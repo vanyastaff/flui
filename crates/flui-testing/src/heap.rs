@@ -3,8 +3,8 @@
 //! reaches.
 //!
 //! A test target that counts allocations installs [`CountingAllocator`] as its own global
-//! allocator; the kit cannot install it, because a `#[global_allocator]` belongs to the
-//! binary:
+//! allocator; the kit does not install it, because a binary has one and the choice is
+//! its own:
 //!
 //! ```ignore
 //! #[global_allocator]

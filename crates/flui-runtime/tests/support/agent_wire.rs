@@ -85,6 +85,7 @@ pub(crate) fn service(
         records_native: false,
         config: None,
         serves_window_screenshot: false,
+        read_heap: None,
         token: TOKEN.to_owned(),
         epoch: "0000001".parse::<Epoch>().expect("an epoch"),
         app: AppDescription::new("counter", "headless"),

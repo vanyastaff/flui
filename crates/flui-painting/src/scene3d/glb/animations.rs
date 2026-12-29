@@ -152,7 +152,7 @@ fn read_track(
             Track::Scale(keys(times, source.buffers.floats(output)?, interpolation)?)
         }
         Property::Rotation => {
-            let turns = keys(times, source.buffers.rotations(output)?, interpolation)?;
+            let turns = keys(times, source.buffers.normalized(output)?, interpolation)?;
             // Between two keys that point somewhere there is always an arc.
             let points = |turn: [f64; 4]| turn.iter().any(|part| part.abs() > 1e-6);
             if !turns.values().all(points) {
