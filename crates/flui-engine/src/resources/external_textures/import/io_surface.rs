@@ -63,18 +63,6 @@ impl Drop for LiveIoSurface {
     }
 }
 
-impl Drop for LiveIoSurface {
-    #[expect(
-        unsafe_code,
-        reason = "releasing the CoreFoundation IOSurfaceRef acquired from IOSurfaceLookupFromMachPort"
-    )]
-    fn drop(&mut self) {
-        // SAFETY: `self.0` is an owned +1 `IOSurfaceRef` returned by
-        // `IOSurfaceLookupFromMachPort`.
-        unsafe { CFRelease(self.0.as_ptr().cast_const()) };
-    }
-}
-
 impl LiveIoSurface {
     /// The surface `surface`'s Mach port names.
     #[expect(
