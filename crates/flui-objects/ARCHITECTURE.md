@@ -1350,7 +1350,7 @@ committed layout, so a child is hit where it is painted in every axis and growth
 direction. The pinned child's extent feeds none of the geometry, the anchor
 correction or the measured extents, so the sliver reports the same result pinned
 or not (ADR-0265). `harness_lazy_slivers_keep_a_pinned_child_out_of_band` pins
-all six slivers under both clips; in `tests/harness/shown.rs` the six
+every lazy sliver under both clips; in `tests/harness/shown.rs` the
 `harness_<sliver>_publishes_its_pinned_child_without_painting_it` rows, the
 shared row `harness_<sliver>_hits_and_publishes_a_child_only_where_it_paints`,
 `harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails`,

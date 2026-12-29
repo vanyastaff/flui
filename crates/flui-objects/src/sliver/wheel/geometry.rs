@@ -76,7 +76,7 @@ impl WheelGeometry {
         let rises = half * (half / (radius.hypot(half) + radius));
         let perspective = shape.perspective.get().min(0.5 / rises);
         let angle_per_pixel = 2.0 * widest_angle / (viewport * squeeze);
-        let widest_in_sight = angle_in_sight(radius, perspective, viewport / 2.0);
+        let widest_in_sight = angle_in_sight(radius, perspective, half, viewport / 2.0);
         Some(Self {
             item_extent,
             viewport,
@@ -129,8 +129,7 @@ impl WheelGeometry {
         if !offset.is_finite() {
             return 0..0;
         }
-        // One slot past the reach on each side holds an item that shows only its near half, or one a
-        // magnifier below 1 draws in.
+        // One slot more on each side: a magnifier below 1 draws the others in by up to half an item.
         let first = ((offset - self.reach) / self.item_extent).ceil() - 1.0;
         let end = ((offset + self.reach) / self.item_extent).floor() + 2.0;
         let mut window = slot_from(first, slots)..slot_from(end, slots);
@@ -220,15 +219,18 @@ fn slot_from(at: f64, last: usize) -> usize {
     (at as usize).min(last)
 }
 
-/// How far round the cylinder an item's centre can stand and be in sight: where it is projected onto
-/// the viewport's edge, `edge` from the centre, or turned out of sight before that.
-fn angle_in_sight(radius: f64, perspective: f64, edge: f64) -> f64 {
-    // The projection `radius sin a / (1 + p (1 - cos a))`, with `p` the perspective over the radius,
-    // grows up to this angle, where an item shows its back.
+/// How far round the cylinder an item's centre can stand and be in sight: where the near edge, `half`
+/// from the centre, is projected onto the viewport's edge, `edge` from its middle, or where the item
+/// is turned out of sight before that.
+fn angle_in_sight(radius: f64, perspective: f64, half: f64, edge: f64) -> f64 {
     let p = perspective * radius;
+    // Past this angle an item shows its back.
     let horizon = (p / (1.0 + p)).acos();
-    // It is `edge` where `radius sin a + edge p cos a = edge (1 + p)`.
-    let (sine, cosine) = (radius, edge * p);
+    // The near edge is projected to
+    // `(radius sin a - half cos a) / (1 + p (1 - cos a) - perspective half sin a)`, which is `edge`
+    // where `sine sin a + cosine cos a = edge (1 + p)`.
+    let sine = radius + edge * perspective * half;
+    let cosine = edge * p - half;
     let across = edge * (1.0 + p) / sine.hypot(cosine);
     if across < 1.0 {
         (sine.atan2(cosine) - across.acos()).min(horizon)

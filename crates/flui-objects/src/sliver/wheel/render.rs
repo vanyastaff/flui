@@ -51,7 +51,7 @@ impl WheelConfig {
 /// It stands alone in an ordinary viewport and fills it. Its range runs from the first slot at the
 /// centre to the last, `0 ..= (slots - 1) · item extent`, whatever the viewport's extent. The layout
 /// places each item under its pose, so paint, hits, semantics and regions find it in one place, and an
-/// item turned out of sight is laid out and not shown. The items paint from the outside in: the one
+/// item turned out of sight is not built. The items paint from the outside in: the one
 /// at the centre lies on top and is hit first.
 ///
 /// An unbounded viewport or cross axis is a layout error.
@@ -198,11 +198,27 @@ impl RenderSliverWheel {
         if !(viewport.is_finite() && cross.is_finite()) {
             return Err(RenderError::unbounded_constraint(NAME));
         }
+        let item_extent = self.config.item_extent.get();
+        let child_constraints = constraints.as_box_constraints(item_extent, item_extent, None);
         let wheel =
             WheelGeometry::try_new(&self.config.shape, self.config.item_extent, viewport, cross);
         let (Some(wheel), true) = (wheel, self.item_count > 0) else {
             let demand = ctx.demand_pass(&mut self.demand);
             ctx.retain(demand, IndexBand::default());
+            // A pinned item keeps its place in the content where nothing is shown.
+            let item_count = self.item_count;
+            let middle = viewport / 2.0 - constraints.scroll_offset;
+            let axes = PaintAxes::of(&constraints, 0.0);
+            self.pinned.lay_out(0..0, ctx, &mut pass, |index| {
+                (index < item_count).then(|| {
+                    let flat = (index as f64 - 0.5) * item_extent;
+                    PinnedPlace {
+                        constraints: child_constraints,
+                        layout_offset: flat,
+                        paint_offset: axes.place(middle + flat, item_extent, 0.0),
+                    }
+                })
+            })?;
             // The range outlives a viewport of no extent, and so does the place in it.
             return Ok((self.geometry(viewport, 0.0, 0.0), pass));
         };
@@ -216,8 +232,6 @@ impl RenderSliverWheel {
         let axes = PaintAxes::of(&constraints, paint_extent);
 
         self.slots.rebuild(ctx);
-        let item_extent = wheel.item_extent();
-        let child_constraints = constraints.as_box_constraints(item_extent, item_extent, None);
         let mut window = wheel.window(offset, self.item_count);
         let mut demand = ctx.demand_pass(&mut self.demand);
         for index in window.clone() {

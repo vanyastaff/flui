@@ -1260,8 +1260,8 @@ The table above holds for whatever kind lends a box its `DemandPass<CellIndex>`.
 - The first change (§2 to §6 for the index key) keeps the lazy slivers in the form they
   have on `main`. They are no new render objects, and their family moves whole and last
   (ADR-0521 §8), after `SliverLayout` and `Rows` exist.
-- The family's move then replaces `demand_pass` and `retain` in six bodies by `Rows`, moves the
-  six `LazyDemand<usize>` fields into `Mounted`, and deletes the six implementations of
+- The family's move then replaces `demand_pass` and `retain` in every body by `Rows`, moves the
+  `LazyDemand<usize>` fields into `Mounted`, and deletes the implementations of
   `LazyRender` for the one. The host, the map, the set of hosts and the keep-alive table are
   untouched: none of them names the form of the render object.
 - The two-axis viewport is a new render object, and "new render objects are written in the new
@@ -1650,9 +1650,9 @@ By the harness of flui-objects, for the render objects alone:
   a contract over the rows of the lazy objects: a window that lacks 1,500 children wants
   1,500. The harness, which plays the host, mounts `MAX_BUILT_PER_SERVICE` of them, and the
   next pass lays out every one of the thousand, wants the other 500, and reads as not settled
-  in the placement of the two lists and the grid that have one. Three objects bound their own
+  in the placement of the two lists and the grid that have one. Four objects bound their own
   window below the cap, so the contract takes a smaller one of them and mounts two thirds: the
-  carousel (256 items it shows) and the two walks over authored extents (a thousand rows). A
+  carousel (256 items it shows), the wheel (those in sight) and the two walks over authored extents (a thousand rows). A
   walk that stopped at an absent key would leave residents behind it without a layout.
 - **The shown run.** `a_lazy_object_states_the_run_its_viewport_shows`, a contract over the
   same rows: under a viewport with a cache extent on both sides, the region each object

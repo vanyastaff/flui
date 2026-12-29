@@ -1311,6 +1311,11 @@ const SLIVER_CAROUSEL: LazySliverKeeper = lazy_sliver!(
     true
 );
 
+/// Whether the wheel at `id` publishes the child in `slot`.
+pub(super) fn wheel_publishes(run: &FrameRun, id: RenderId, slot: usize) -> bool {
+    (SLIVER_WHEEL.publishes)(run.owner(), id, slot)
+}
+
 /// Items 50 px long, the first at the viewport's centre.
 fn sliver_wheel(count: usize) -> TreeNode {
     let extent = WheelItemExtent::try_new(50.0).expect("an extent in range");

@@ -31,7 +31,7 @@ use flui_rendering::view::{OffsetWriteCause, ScrollPosition};
 use flui_rendering::{RenderResult, RenderUpdateImpact};
 
 use super::lazy_demand::take_demand;
-use super::shown::{published_as, seen_child};
+use super::shown::{published_as, seen_child, wheel_publishes};
 use super::sliver_testing::{AXES, sized, viewport};
 
 /// The viewport along the scroll axis and across it, and an item's extent.
@@ -305,7 +305,20 @@ pub(super) fn harness_wheel_window_is_every_item_in_sight() {
     let mut inward = magnified(0.5);
     inward.diameter_ratio = WheelDiameterRatio::try_new(2.0).expect("in range");
     let mut most = 0;
-    for shape in [WheelShape::default(), picker(), magnified(1.5), inward] {
+    let mut squeezed = Vec::new();
+    for (ratio, squeeze, magnification) in [
+        (2.0, 3.0, 1.0),
+        (5.0, 1.45, 0.01),
+        (100.0, 10.0, 1.0),
+        (5.0, 4.0, 2.0),
+    ] {
+        let mut shape = magnified(magnification);
+        shape.diameter_ratio = WheelDiameterRatio::try_new(ratio).expect("in range");
+        shape.squeeze = WheelSqueeze::try_new(squeeze).expect("in range");
+        squeezed.push(shape);
+    }
+    let shapes = [WheelShape::default(), picker(), magnified(1.5), inward];
+    for shape in shapes.into_iter().chain(squeezed) {
         for (view, item) in [(216.0, 32.0), (800.0, 32.0), (800.0, 480.0), (100.0, 300.0)] {
             let geometry = WheelGeometry::try_new(&shape, extent(item), view, CROSS)
                 .expect("a finite viewport");
@@ -575,6 +588,15 @@ pub(super) fn harness_wheel_in_a_viewport_of_no_extent_keeps_its_place() {
         (19.0 * ITEM, 0.0)
     );
     assert!(regions(&run).is_empty(), "nothing is in sight");
+    // A pinned item is laid out at its place in the content all the same, and announced.
+    let id = run.id("wheel");
+    run.update::<RenderSliverWheel>(id, |wheel| {
+        let _impact = wheel.set_pinned(&[12]);
+    });
+    run.pump();
+    assert!(wheel_publishes(&run, id, 12) && !wheel_publishes(&run, id, 10));
+    let item = run.owner().render_tree().children(id)[12];
+    assert_eq!(run.offset(item).dy, 1.5 * ITEM);
     run.owner_mut()
         .set_root_constraints(Some(BoxConstraints::tight(Size::new(CROSS, VIEW))));
     run.pump();
