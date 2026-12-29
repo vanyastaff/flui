@@ -181,14 +181,17 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         }
         let dist = sdRoundedSuperellipse(p, half, in.corner_radii);
         let normal = sdRoundedSuperellipseNormal(p, half, in.corner_radii);
-        let coverage = bandCoverage(dist, in.stroke_width, p, half, derivatives, normal);
+        let uneven = band && isUneven(derivatives);
+        let coverage =
+            bandCoverage(dist, in.stroke_width, p, half, derivatives, normal, uneven);
         if (band) {
             alpha = coverage;
         } else {
             alpha = subpixelCoverage(shape, coverage);
         }
     } else {
-        alpha = roundedBoxCoverage(p, derivatives, half_raw, in.corner_radii, in.stroke_width);
+        let width = in.stroke_width;
+        alpha = roundedBoxCoverage(p, derivatives, half_raw, in.corner_radii, width, false);
     }
 
     // Return color with antialiased alpha, modulated by clip alpha

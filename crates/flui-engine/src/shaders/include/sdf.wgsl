@@ -256,8 +256,7 @@ fn sdfToAlpha(dist: f32, derivatives: ScreenDerivatives, normal: vec2<f32>) -> f
 /// Whether the map from `p` to the screen, by the `derivatives` of `p`, scales one axis more than
 /// another or leans them. Under any other, a pixel is as wide across each side of a box, so the
 /// side nearest in the units of `p` is the nearest on the screen and answers for both. A part in
-/// a thousand is rounding, and moves the coverage beside a side by less. The corner of a superellipse
-/// of a radius under a pixel, whose distance is approximate, moves by up to 11 of 255.
+/// a thousand is rounding, and moves the coverage beside a side by less.
 fn isUneven(derivatives: ScreenDerivatives) -> bool {
     let dx = derivatives.dx;
     let dy = derivatives.dy;
@@ -343,10 +342,7 @@ fn subpixelShape(
     let pixel = axisPixels(derivatives);
     var shape: SubpixelShape;
     shape.grown = max(half, 0.5 * pixel);
-    shape.side_coverage = 1.0;
-    if (isUneven(derivatives)) {
-        shape.side_coverage = sideCoverage(p, shape.grown, pixel);
-    }
+    shape.side_coverage = sideCoverage(p, shape.grown, pixel);
     let ratio = half / max(shape.grown, vec2<f32>(1e-30));
     shape.scale = ratio.x * ratio.y;
     let extent = 2.0 * half / max(pixel, vec2<f32>(1e-30));
@@ -410,7 +406,7 @@ fn roundedBoxArea(half: vec2<f32>, r: vec4<f32>, superellipse: bool) -> f32 {
 /// nearer side, so the ring's two sides stay apart only in a box at least
 /// `2 + width` device pixels across: the recorder sends a smaller one to its
 /// path (`band_sides_stay_apart`, `record/batches/bands.rs`). A
-/// band at least one device pixel wide is the `concentricBand` of `d`, and under an uneven map
+/// band at least one device pixel wide is the `concentricBand` of `d`, and under an `uneven` map
 /// (`isUneven`), where it is that wide across every side, the shape at `d` less the one at
 /// `d + width`, each cut by its own sides (`sideCoverage`), where `half` is the half size of the
 /// box about the band and `p` the position in it. `derivatives` are those of `p`.
@@ -421,6 +417,7 @@ fn bandCoverage(
     half: vec2<f32>,
     derivatives: ScreenDerivatives,
     normal: vec2<f32>,
+    uneven: bool,
 ) -> f32 {
     let pixel = normalPixel(derivatives, normal);
     if (width <= 0.0) {
@@ -428,7 +425,7 @@ fn bandCoverage(
     }
     // Where a pixel is as wide across each side, the ring between two edges of `d` is the span
     // about its middle, at one edge in place of four.
-    if (isUneven(derivatives)) {
+    if (uneven) {
         let across = axisPixels(derivatives);
         if (width >= max(pixel, max(across.x, across.y))) {
             let shape = min(edgeCoverage(d, pixel), sideCoverage(p, half, across));
@@ -492,22 +489,31 @@ fn meanDiscChord(at: f32, reach: f32) -> f32 {
 /// A fill thinner than a device pixel covers its area (`subpixelShape`). A band's box is
 /// admitted by the recorder only when its two sides stay apart (`bands::band_sides_stay_apart`)
 /// and keeps its size.
+///
+/// `upright` says that a pixel is as wide across each side of the box. A shader of such boxes alone
+/// states it as a constant, so that nothing of `sideCoverage` is left in it.
 fn roundedBoxCoverage(
     p: vec2<f32>,
     derivatives: ScreenDerivatives,
     half: vec2<f32>,
     r: vec4<f32>,
     width: f32,
+    upright: bool,
 ) -> f32 {
     if (width > 0.0) {
         let dist = sdRoundedBox(p, half, r);
-        return bandCoverage(dist, width, p, half, derivatives, sdRoundedBoxNormal(p, half, r));
+        let normal = sdRoundedBoxNormal(p, half, r);
+        let uneven = !upright && isUneven(derivatives);
+        return bandCoverage(dist, width, p, half, derivatives, normal, uneven);
     }
     // Radii that reach the middle of both sides leave a circle.
     if (all(r >= vec4<f32>(max(half.x, half.y)))) {
         return discCoverage(p, derivatives, half);
     }
-    let shape = subpixelShape(p, derivatives, half, roundedBoxArea(half, r, false), false);
+    var shape = subpixelShape(p, derivatives, half, roundedBoxArea(half, r, false), false);
+    if (upright) {
+        shape.side_coverage = 1.0;
+    }
     let dist = sdRoundedBox(p, shape.grown, r);
     let normal = sdRoundedBoxNormal(p, shape.grown, r);
     return subpixelCoverage(shape, sdfToAlpha(dist, derivatives, normal));

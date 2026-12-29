@@ -298,6 +298,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         in.rect_size * 0.5,
         derivatives,
         field.yz,
+        isUneven(derivatives),
     );
     let antialiased = select(select(fill, stroke, stroked), max(fill - hole_coverage, 0.0), ring);
     let hard_edged = select(
