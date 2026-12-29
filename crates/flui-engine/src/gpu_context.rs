@@ -418,9 +418,9 @@ impl GpuContext {
         Ok(())
     }
 
-    /// Attach a standing image under `slot`, of `size` device pixels in a
-    /// `format` an offscreen slot takes ([`Self::attach_offscreen`]). Its
-    /// first frame makes the image.
+    /// Attach a standing image under `slot`, of `size` device pixels in
+    /// `format`, RGBA8, BGRA8 or `Rgba16Float` and not an sRGB one. Its first
+    /// frame makes the image.
     fn attach_standing(
         &mut self,
         slot: SlotId,
@@ -429,14 +429,14 @@ impl GpuContext {
     ) -> Result<()> {
         let _engine = self.domain.enter();
         let size = extent_within(self.max_texture_dimension(), size)?;
-        let standing = StandingSlot::new(colour_format(format)?, size);
+        let standing = StandingSlot::new(encoded_format(format)?, size);
         self.insert(slot, ContextSlot::Standing(Box::new(standing)))?;
         self.warm_slot(slot);
         Ok(())
     }
 
     /// The image of a [standing slot](SlotTarget::Standing), for the
-    /// application to sample: premultiplied alpha, of the last frame that was
+    /// application to sample: sRGB-encoded colours premultiplied by alpha, of the last frame that was
     /// drawn into it without a fault and of the size that frame had. `None`
     /// for another slot, and until such a frame.
     ///
@@ -1001,6 +1001,17 @@ fn colour_format(format: wgpu::TextureFormat) -> Result<wgpu::TextureFormat> {
             reason: "a slot no window shows is RGBA8, BGRA8, or Rgba16Float",
         }),
     }
+}
+
+/// `format`, where a standing slot is drawn in it. Everything the engine draws is encoded
+/// already, and an sRGB format would encode it again as it is stored.
+fn encoded_format(format: wgpu::TextureFormat) -> Result<wgpu::TextureFormat> {
+    if format.has_srgb_suffix() {
+        return Err(Error::InvalidRenderTarget {
+            reason: "a standing image holds encoded colours, which an sRGB format would encode again",
+        });
+    }
+    colour_format(format)
 }
 
 /// What a standing slot answers an overlay with.
