@@ -280,6 +280,23 @@ fn a_list_ends_at_the_first_key_its_builder_declines() {
     assert!(calls.take().is_empty(), "the list ends at three items");
 }
 
+/// Where a list ended is the answer of its last builder alone: one that has more items is asked for
+/// those past the old end.
+#[test]
+fn a_list_that_ended_goes_on_when_its_builder_has_more() {
+    let list = |end: usize| {
+        let builder = Calls::default().builder(move |index| index < end);
+        vec![SliverList::new(10, 20.0, builder).boxed()]
+    };
+    let mut page = LazyPage::new(list(3));
+    page.frame();
+    assert_eq!(page.rows(0), [0, 1, 2]);
+
+    page.show(list(8));
+    page.frame();
+    assert_eq!(page.rows(0), (0..8).collect::<Vec<_>>());
+}
+
 /// A service that cannot build the whole window builds what the viewport shows of it first.
 #[test]
 fn a_service_past_its_cap_builds_the_shown_keys_first() {
