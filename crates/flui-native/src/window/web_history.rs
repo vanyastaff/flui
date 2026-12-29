@@ -314,9 +314,8 @@ impl MultiEntryHistory {
     }
 
     /// Create a multi-entry history tracker formatted by `strategy` with an
-    /// explicit `session_id` (on `wasm32`, generated from Web Crypto / time so
-    /// entries from before a hard reload never collide with this session's
-    /// indices).
+    /// explicit `session_id`, whose page had no entry of its own.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn with_session_id(strategy: WebUrlStrategy, session_id: u64) -> Self {
         Self::with_initial_entry(strategy, session_id, HistoryEntryKind::External)

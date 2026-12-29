@@ -2476,8 +2476,8 @@ impl flui_engine::executor::RasterBackend for PanicsAtAttach {
         Vec::new()
     }
 
-    fn can_request_devices(&self) -> bool {
-        true
+    fn device_request_refusal(&self) -> Option<DeviceRequestRefusal> {
+        None
     }
 
     fn frame_not_presented(
