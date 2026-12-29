@@ -14,8 +14,8 @@
 
 - **`flui-widgets`**: a dismissible modal barrier, an `InteractiveViewer` and the toolbar of a text
   selection name their keys in the semantics tree.
-- **`flui-widgets`**: a `GestureCommand` cannot take the key that opens the context menu; one that
-  asks for it is not bound, with a warning, as for the other reserved keys.
+- **`flui-widgets`**: a `GestureCommand` cannot take the key that opens the context menu, in a row,
+  where a warning says so, or in a `MenuBar`.
 
 ### Fixed
 

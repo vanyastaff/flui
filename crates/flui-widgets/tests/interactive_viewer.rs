@@ -716,6 +716,7 @@ pub(crate) fn viewer_assistive_actions_zoom_and_pan() {
         let zooms = tree.nodes().any(|node| {
             node.supports_action(accesskit::Action::Increment)
                 || node.supports_action(accesskit::Action::SetValue)
+                || !node.raw().custom_actions().is_empty()
         });
         let named = tree
             .nodes()

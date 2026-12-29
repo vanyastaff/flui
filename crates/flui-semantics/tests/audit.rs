@@ -645,7 +645,7 @@ fn a_minimum_target_is_a_finite_positive_extent() {
 
 /// The keyboard reaches a control that takes the focus, one that publishes the keys that do the same,
 /// and one in what names the key that opens its commands as a menu, but not one under any other key.
-/// Spared too: a disabled control, and a tab with no handler.
+/// Spared too: a disabled control, and a tab and a check box with no handler.
 #[test]
 fn a_control_with_no_focus_and_no_keys_is_out_of_the_keyboards_reach() {
     let mut f = Fixture::new();
@@ -688,7 +688,12 @@ fn a_control_with_no_focus_and_no_keys_is_out_of_the_keyboards_reach() {
         c.set_selected(false);
     };
     f.add(Some(1), 10, (0.0, 150.0, 48.0, 48.0), |c| {
-        tab(c, "Shown only")
+        tab(c, "Shown only");
+    });
+    f.add(Some(1), 12, (150.0, 150.0, 48.0, 48.0), |c| {
+        c.set_role(SemanticsRole::CheckBox);
+        c.set_label("Shown only");
+        c.set_toggled(Some(Toggled::On));
     });
     f.add(Some(1), 11, (50.0, 150.0, 48.0, 48.0), |c| {
         tab(c, "Pointer only");

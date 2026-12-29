@@ -193,7 +193,8 @@ GestureAlternatives::handle(&self, &dyn BuildContext) -> CommandHandle   // the 
   widget builds with `handle(ctx)` in its own `build`. An intent nothing answers is a
   `flui::a11y` warning on the path that tried.
 - **Keys.** A command's own keys bind while focus is in the row, less any the platform reserves
-  (§1.2's list, plus the Cocoa Control-letter text bindings on Apple platforms), each dropped
+  (§1.2's list, the keys that open the context menu, and the Cocoa Control-letter text bindings on Apple
+  platforms), each dropped
   with a warning. `ShowContextMenuIntent` is the menu's intent; its defaults
   (`ShowContextMenuIntent::default_keys`: Menu and Shift+F10, Menu alone on Android, Control+Enter on
   Apple platforms) are root bindings of `DefaultFocusTraversal`.

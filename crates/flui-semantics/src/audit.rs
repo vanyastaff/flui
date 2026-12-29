@@ -48,7 +48,9 @@
 //! dialog's barrier names Escape, and under an element that publishes both a menu (`has_popup`) and
 //! the keys that open it: the toolbar of a text selection leaves the focus in the text, whose menu
 //! key opens the same commands. Any other key above an element says nothing of it. A disabled
-//! element is spared too, and a tab or an option whose selection has no handler. WCAG 2.1.1 asks for
+//! element is spared too, and a tab, an option or a check box that has no handler. A menu is
+//! published by an element without a role or of one ARIA gives `aria-haspopup`, which a toolbar is
+//! not: the element that names the key stands around it. WCAG 2.1.1 asks for
 //! a way to operate by keys, not for a stop of Tab.
 //!
 //! Two kinds of target are not judged, from what the tree publishes:
@@ -469,14 +471,13 @@ fn has_keys_elsewhere(node: &NodeRef<'_>) -> bool {
         })
 }
 
-/// Whether `node`, which reads as `wire`, lists nothing but a selection it has no handler for: UI
-/// Automation offers one by the role and the state alone.
+/// Whether `node`, which reads as `wire`, lists nothing but a selection or a mark it has no handler for: UI
+/// Automation offers them by the role and the state alone.
 fn is_inert(node: &NodeRef<'_>, wire: &Node) -> bool {
     !node.data().supports_action(accesskit::Action::Click)
-        && wire
-            .actions
-            .iter()
-            .all(|action| *action == ActionName::Select || !is_interactive(&[*action]))
+        && wire.actions.iter().all(|action| {
+            matches!(action, ActionName::Select | ActionName::Toggle) || !is_interactive(&[*action])
+        })
 }
 
 /// Whether a pointer operates `node`, which reads as `wire`: an interactive element but the slider
