@@ -65,7 +65,7 @@ use crate::display_list::{InkBox, PlacedGradient, ShapedParagraph};
 use crate::styling::Gradient;
 use crate::text_layout::TextLayoutError;
 use crate::typography::{
-    Hyphens, SharedText, TextAlign, TextFill, TextLanguage, TextOverflow, TextStyle,
+    Hyphens, SharedText, TextAlign, TextFill, TextLanguage, TextOverflow, TextStyle, TextWrap,
 };
 
 use charge::{Charge, KeptTotals};
@@ -481,7 +481,7 @@ struct TextKey {
 struct LineRules {
     text_align: TextAlign,
     max_lines: Option<usize>,
-    wrap: bool,
+    wrap: TextWrap,
     /// Which ellipsis cuts them, if one does: whatever else becomes of the text past the
     /// box is the painter's.
     ellipsis: Option<TextOverflow>,
@@ -1153,7 +1153,7 @@ mod tests {
     use crate::text_layout::{FontCollection, TextContext};
     use crate::typography::{
         FontWeight, Hyphens, PlaceholderAlignment, PlaceholderDimensions, SharedText, TextAlign,
-        TextOverflow, TextStyle,
+        TextOverflow, TextStyle, TextWrap,
     };
 
     fn spec(spans: &[(SharedText, Option<TextStyle>)]) -> ParagraphSpec<'_> {
@@ -1170,7 +1170,7 @@ mod tests {
             language: None,
             direction: TextDirection::Ltr,
             max_lines: None,
-            wrap: true,
+            wrap: TextWrap::Wrap,
             overflow: TextOverflow::Visible,
             hyphens: Hyphens::Manual,
             max_height: None,

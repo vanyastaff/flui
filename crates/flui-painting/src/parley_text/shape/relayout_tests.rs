@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::typography::{Hyphens, SharedText, TextAlign, TextOverflow, TextStyle};
+use crate::typography::{Hyphens, SharedText, TextAlign, TextOverflow, TextStyle, TextWrap};
 use flui_foundation::TextDirection;
 
 use parley::Layout;
@@ -28,7 +28,7 @@ fn spec(spans: &Spans, max_width: f32) -> ParagraphSpec<'_> {
         language: None,
         direction: TextDirection::Ltr,
         max_lines: None,
-        wrap: true,
+        wrap: TextWrap::Wrap,
         overflow: TextOverflow::Visible,
         hyphens: Hyphens::Manual,
         max_height: None,
@@ -128,7 +128,7 @@ fn the_widest_line_is_the_widest_kept_line() {
                     language: None,
                     direction: TextDirection::Ltr,
                     max_lines,
-                    wrap: true,
+                    wrap: TextWrap::Wrap,
                     overflow: TextOverflow::Visible,
                     hyphens: Hyphens::Manual,
                     max_height: None,
