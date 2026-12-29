@@ -8,7 +8,7 @@
   generations are exhausted, instead of panicking after the slot was already freed; removal and
   `clear` take nodes out before any destructor runs, so a panicking one cannot leave a stale id
   resolving or the owner's bookkeeping undone
-- **Superseded-by:** [ADR-0548](ADR-0548-a-render-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md)
+- **Superseded-by:** [ADR-0565](ADR-0565-a-render-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md)
   for item 1 of the decision only, its `GenSlots` ledger and the generation the ledger holds,
   with the two lines of "Slots and lease" that repeat them: the ledger is a `SealedGenSlots`
   that holds a slot's count and retires the slot at `Count::LAST`. The rest of the item stands

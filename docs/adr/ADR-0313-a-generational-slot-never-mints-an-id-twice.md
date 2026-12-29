@@ -3,7 +3,7 @@
 - **Status:** Accepted (2026-11-04)
 - **Date:** 2026-11-04
 - **Superseded-by:** [ADR-0320](ADR-0320-packed-keys-reserve-their-top-bit-and-synthetic-semantics-ids-set-it.md) for §1's range of a generation (`u32` up to `u32::MAX`) and its "minted only by the ledger" entry; §1's checked step remains in force
-- **Superseded-by:** [ADR-0548](ADR-0548-a-render-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md)
+- **Superseded-by:** [ADR-0565](ADR-0565-a-render-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md)
   for §2's `GenSlots` as the one ledger and a slot's first and last value, for the row of the
   render tree's slab in §3, and for §1's `Generation` as the upper half of a sealed key: a sealed
   arena keeps a `SealedGenSlots` that mints from its lease's floor and closes a slot at

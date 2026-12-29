@@ -1,4 +1,4 @@
-# ADR-0548: A render id carries its owner's seal above its count and resolves in no other owner
+# ADR-0565: A render id carries its owner's seal above its count and resolves in no other owner
 
 - **Status:** Accepted (2026-12-28)
 - **Date:** 2026-12-27
