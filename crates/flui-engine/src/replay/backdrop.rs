@@ -59,10 +59,15 @@ impl GpuReplay {
         let (makes, shows) = ctx.replay_resources.frame_graph().backdrop(stage);
         if !makes.is_empty() {
             let mut runs = ctx.replay_resources.frame_graph_mut().lend_backdrops();
-            for run in &mut runs[makes.start as usize..makes.end as usize] {
-                run.holds = self.filter_backdrop(run, ctx, backing)?;
-            }
-            (ctx.replay_resources.frame_graph_mut()).return_backdrops(runs);
+            let filtered: Result<()> = runs[makes.start as usize..makes.end as usize]
+                .iter_mut()
+                .try_for_each(|run| {
+                    run.holds = self.filter_backdrop(run, ctx, backing)?;
+                    Ok(())
+                });
+            let graph = ctx.replay_resources.frame_graph_mut();
+            graph.return_backdrops(runs);
+            filtered?;
         }
         let Some(shown) = shows else {
             return Ok(());

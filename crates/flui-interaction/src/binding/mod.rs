@@ -119,6 +119,7 @@
 mod arena_driver;
 mod close_coordinator;
 mod down_arm;
+mod hit_test_once;
 mod move_coalescer;
 mod pan_zoom_sequences;
 mod pointer_frame;
@@ -144,6 +145,7 @@ use smallvec::SmallVec;
 use self::{
     arena_driver::ArenaDriver,
     close_coordinator::{CloseCoordinator, Retirement},
+    hit_test_once::HitTestOnce,
     move_coalescer::{FrozenMove, MoveCoalescer, MoveKey, PendingMove, PendingMoveState},
     pan_zoom_sequences::{PanZoomAdmission, PanZoomSequences},
     pointer_sequences::{
@@ -961,7 +963,8 @@ impl GestureBinding {
     {
         let arena = self.arena.arena();
         let restore = self.scoped_dispatched();
-        self.dispatch_pointer_kernel(surface, event, |at| Into::<DownHit>::into(hit_test_fn(at)));
+        let mut hit_test = Some(|at| Into::<DownHit>::into(hit_test_fn(at)));
+        self.dispatch_pointer_kernel(surface, event, HitTestOnce::new(&mut hit_test));
         let outcome = DispatchOutcome {
             sequence: crate::events::PointerEventExt::pointer_id(event)
                 .and(arena.dispatched_sequence()),
@@ -980,17 +983,15 @@ impl GestureBinding {
         }
     }
 
-    fn dispatch_pointer_kernel<F>(
+    fn dispatch_pointer_kernel(
         &self,
         surface: InputSurface,
         event: &PointerEvent,
-        hit_test_fn: F,
-    ) where
-        F: FnOnce(Offset<f64>) -> DownHit,
-    {
+        hit_test: HitTestOnce<'_>,
+    ) {
         if self.close.is_closed() {
             let mut failure = ClosePanic::for_rejection(self.close.tombstone().mode());
-            failure.retire(hit_test_fn);
+            failure.retire(hit_test);
             failure.finish();
             return;
         }
@@ -1007,12 +1008,12 @@ impl GestureBinding {
             if self.close.is_closed() {
                 keep_first(
                     &mut first,
-                    caught(|| drop(hit_test_fn)),
+                    caught(|| drop(hit_test)),
                     "closed pointer hit test retirement",
                 );
             } else {
                 let delivered = caught(|| {
-                    self.handle_pointer_event_kernel(surface, event, hit_test_fn, &mut first);
+                    self.handle_pointer_event_kernel(surface, event, hit_test, &mut first);
                 });
                 keep_first(&mut first, delivered, "pointer input after capture loss");
             }
@@ -1545,7 +1546,7 @@ impl GestureBinding {
                     self.handle_pointer_event_after_signal_withdrawal(
                         contact.surface,
                         &cancel,
-                        |_| unreachable!("BUG: a terminal Cancel must never hit-test"),
+                        HitTestOnce::new(&mut Some(terminal_hit_test)),
                         &mut first_panic,
                     );
                 });
@@ -1682,15 +1683,13 @@ impl GestureBinding {
     // Internal Methods
     // ========================================================================
 
-    fn handle_pointer_event_kernel<F>(
+    fn handle_pointer_event_kernel(
         &self,
         surface: InputSurface,
         event: &PointerEvent,
-        hit_test_fn: F,
+        hit_test: HitTestOnce<'_>,
         first: &mut FirstPanic,
-    ) where
-        F: FnOnce(Offset<f64>) -> DownHit,
-    {
+    ) {
         if self.contacts.is_retiring_all() {
             return;
         }
@@ -1701,21 +1700,19 @@ impl GestureBinding {
             let native = self.pan_zooms.withdraw_source(source);
             self.retire_pan_zoom_sequences(native, first);
         }
-        self.handle_pointer_event_after_signal_withdrawal(surface, event, hit_test_fn, first);
+        self.handle_pointer_event_after_signal_withdrawal(surface, event, hit_test, first);
     }
 
     /// Owner cancellation batches withdraw signal admissions before invoking
     /// their first callback. Later old contacts must not withdraw a newly
     /// admitted signal from an earlier callback in that same batch.
-    fn handle_pointer_event_after_signal_withdrawal<F>(
+    fn handle_pointer_event_after_signal_withdrawal(
         &self,
         surface: InputSurface,
         event: &PointerEvent,
-        hit_test_fn: F,
+        hit_test: HitTestOnce<'_>,
         incoming: &mut FirstPanic,
-    ) where
-        F: FnOnce(Offset<f64>) -> DownHit,
-    {
+    ) {
         if self.contacts.is_retiring_all() {
             return;
         }
@@ -1761,7 +1758,7 @@ impl GestureBinding {
                         self.handle_pointer_event_after_signal_withdrawal(
                             contact.surface,
                             &cancel,
-                            terminal_hit_test,
+                            HitTestOnce::new(&mut Some(terminal_hit_test)),
                             &mut first_panic,
                         );
                     });
@@ -1850,7 +1847,7 @@ impl GestureBinding {
 
         match event {
             PointerEvent::Down(down) => {
-                self.arm_down(surface, event, down, pointer_id, hit_test_fn);
+                self.arm_down(surface, event, down, pointer_id, hit_test);
             }
             PointerEvent::Move(pointer_move) => {
                 let position = event
@@ -1900,8 +1897,9 @@ impl GestureBinding {
                     } else if MouseTracker::tracks(event) {
                         // Hover follows the surface under the pointer.
                         let mut first_panic = FirstPanic::new();
-                        let fresh_hit_test =
-                            hit_test_fn(position).into_path_retiring(&mut first_panic);
+                        let fresh_hit_test = hit_test
+                            .answer(position)
+                            .into_path_retiring(&mut first_panic);
                         if !self.close.withholds_delivery() {
                             let updated = caught(|| {
                                 self.mouse_tracker.update_with_motion_on(
@@ -1929,12 +1927,12 @@ impl GestureBinding {
                     let fresh_hit_test = if pressed && !tracked {
                         keep_first(
                             &mut retired,
-                            caught(|| drop(hit_test_fn)),
+                            caught(|| drop(hit_test)),
                             "unused move hit test drop",
                         );
                         HitTestResult::default()
                     } else {
-                        hit_test_fn(position).into_path_retiring(&mut retired)
+                        hit_test.answer(position).into_path_retiring(&mut retired)
                     };
                     if self.close.withholds_delivery() {
                         fresh_hit_test.retire_metadata(&mut retired);
@@ -2017,7 +2015,7 @@ impl GestureBinding {
                 if self.close.withholds_delivery() {
                     keep_first(
                         &mut first_panic,
-                        caught(|| drop(hit_test_fn)),
+                        caught(|| drop(hit_test)),
                         "closed pointer boundary hit test drop",
                     );
                     first_panic.resume();
@@ -2030,7 +2028,7 @@ impl GestureBinding {
                 if self.contacts.contains(pointer_id) {
                     keep_first(
                         &mut first_panic,
-                        caught(|| drop(hit_test_fn)),
+                        caught(|| drop(hit_test)),
                         "pointer boundary hit test drop",
                     );
                     keep_first(
@@ -2056,8 +2054,8 @@ impl GestureBinding {
                     });
                     let mut answer = None;
                     let hit_outcome = match position {
-                        Some(position) => caught(|| answer = Some(hit_test_fn(position))),
-                        None => caught(|| drop(hit_test_fn)),
+                        Some(position) => caught(|| answer = Some(hit_test.answer(position))),
+                        None => caught(|| drop(hit_test)),
                     };
                     let hit_failed = position.is_some() && answer.is_none();
                     keep_first(&mut first_panic, hit_outcome, "pointer boundary hit test");
@@ -2089,10 +2087,10 @@ impl GestureBinding {
                 first_panic.resume();
             }
             PointerEvent::PanZoom(gesture) => {
-                self.handle_pan_zoom(surface, event, gesture, hit_test_fn, incoming);
+                self.handle_pan_zoom(surface, event, gesture, hit_test, incoming);
             }
             PointerEvent::Scroll(scroll) => {
-                self.handle_scroll(surface, event, scroll, hit_test_fn);
+                self.handle_scroll(surface, event, scroll, hit_test);
             }
             PointerEvent::ButtonChange(_) => {
                 let mut first_panic = FirstPanic::new();
@@ -2101,7 +2099,7 @@ impl GestureBinding {
                 {
                     keep_first(
                         &mut first_panic,
-                        caught(|| drop(hit_test_fn)),
+                        caught(|| drop(hit_test)),
                         "button change hit test drop",
                     );
                     // Take the older accepted packet before any callback. A
@@ -2142,8 +2140,8 @@ impl GestureBinding {
                     let mut answer = None;
                     let position = event.position();
                     let hit_outcome = match position {
-                        Some(at) => caught(|| answer = Some(hit_test_fn(at))),
-                        None => caught(|| drop(hit_test_fn)),
+                        Some(at) => caught(|| answer = Some(hit_test.answer(at))),
+                        None => caught(|| drop(hit_test)),
                     };
                     let hit_failed = position.is_some() && answer.is_none();
                     keep_first(&mut first_panic, hit_outcome, "button change hit test");
@@ -2170,8 +2168,8 @@ impl GestureBinding {
                 let mut answer = None;
                 let position = event.position();
                 let hit_outcome = match position {
-                    Some(at) => caught(|| answer = Some(hit_test_fn(at))),
-                    None => caught(|| drop(hit_test_fn)),
+                    Some(at) => caught(|| answer = Some(hit_test.answer(at))),
+                    None => caught(|| drop(hit_test)),
                 };
                 let hit_failed = position.is_some() && answer.is_none();
                 keep_first(&mut first_panic, hit_outcome, "smart zoom hit test");
@@ -2197,7 +2195,7 @@ impl GestureBinding {
                 first_panic.resume();
             }
             PointerEvent::TouchpadSwipe(swipe) => {
-                self.handle_touchpad_swipe(surface, event, swipe, hit_test_fn);
+                self.handle_touchpad_swipe(surface, event, swipe, hit_test);
             }
             // A touchpad hold, like a locked pointer's motion, goes where its
             // contact went, the target its press found, or where the pointer
@@ -2207,7 +2205,7 @@ impl GestureBinding {
                 if self.contacts.contains(pointer_id) {
                     keep_first(
                         &mut first_panic,
-                        caught(|| drop(hit_test_fn)),
+                        caught(|| drop(hit_test)),
                         "touchpad hold/raw motion hit test drop",
                     );
                     keep_first(
@@ -2219,8 +2217,8 @@ impl GestureBinding {
                     let mut answer = None;
                     let position = event.position();
                     let hit_outcome = match position {
-                        Some(at) => caught(|| answer = Some(hit_test_fn(at))),
-                        None => caught(|| drop(hit_test_fn)),
+                        Some(at) => caught(|| answer = Some(hit_test.answer(at))),
+                        None => caught(|| drop(hit_test)),
                     };
                     let hit_failed = position.is_some() && answer.is_none();
                     keep_first(
@@ -2246,15 +2244,13 @@ impl GestureBinding {
         }
     }
 
-    fn handle_scroll<F>(
+    fn handle_scroll(
         &self,
         surface: InputSurface,
         event: &PointerEvent,
         scroll: &ScrollEvent,
-        hit_test_fn: F,
-    ) where
-        F: FnOnce(Offset<f64>) -> DownHit,
-    {
+        hit_test: HitTestOnce<'_>,
+    ) {
         // Commit source admission (or terminal withdrawal) before
         // hit testing and observers, which may reenter this binding.
         let mut orphans = Vec::new();
@@ -2291,7 +2287,7 @@ impl GestureBinding {
         // the consumptive channel stays with the first scroll claimant.
         let mut answer = None;
         let mut first_panic = FirstPanic::new();
-        let hit_outcome = caught(|| answer = Some(hit_test_fn(position)));
+        let hit_outcome = caught(|| answer = Some(hit_test.answer(position)));
         let hit_failed = hit_outcome.is_held();
         keep_first(&mut first_panic, hit_outcome, "scroll hit test");
         let fresh_result = answer.map_or_else(HitTestResult::new, |hit| {
@@ -2401,16 +2397,14 @@ impl GestureBinding {
         }
     }
 
-    fn handle_pan_zoom<F>(
+    fn handle_pan_zoom(
         &self,
         surface: InputSurface,
         event: &PointerEvent,
         gesture: &PanZoomEvent,
-        hit_test_fn: F,
+        hit_test: HitTestOnce<'_>,
         incoming: &mut FirstPanic,
-    ) where
-        F: FnOnce(Offset<f64>) -> DownHit,
-    {
+    ) {
         let (admission, replaced, prior) =
             self.pan_zooms.prepare(surface, gesture, &self.sequences);
         if let PanZoomAdmission::Active(session) | PanZoomAdmission::Terminal(Some(session)) =
@@ -2443,7 +2437,7 @@ impl GestureBinding {
             );
             keep_first(
                 &mut first_panic,
-                caught(|| drop(hit_test_fn)),
+                caught(|| drop(hit_test)),
                 "closed pan-zoom hit test retirement",
             );
             first_panic.resume();
@@ -2461,7 +2455,7 @@ impl GestureBinding {
         let mut answer = None;
         keep_first(
             &mut first_panic,
-            caught(|| answer = Some(hit_test_fn(position))),
+            caught(|| answer = Some(hit_test.answer(position))),
             "native fresh observation geometry",
         );
         let fresh = answer.map_or_else(HitTestResult::new, |hit| {

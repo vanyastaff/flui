@@ -42,7 +42,7 @@ impl GpuReplay {
         let mut rendered_cards =
             std::mem::take(&mut ctx.replay_resources.scene3d_mut().rendered_cards);
         if let Err(error) =
-            self.rasterize_live_surfaces(card_surfaces, |_| 1, &mut rendered_cards, ctx)
+            self.rasterize_live_surfaces(card_surfaces, |_, _| Some(1), &mut rendered_cards, ctx)
         {
             rendered_cards.clear();
             ctx.replay_resources.scene3d_mut().rendered_cards = rendered_cards;
@@ -92,7 +92,7 @@ impl GpuReplay {
             let card = &group.cards()[draw.card as usize];
             let rendered_slot = draw
                 .surface
-                .and_then(|index| rendered_cards.get(usize::from(index)));
+                .and_then(|index| rendered_cards.get(usize::from(index))?.as_ref());
             let (tex_view, tex_range, is_premul) = if let Some(pooled) = rendered_slot {
                 (pooled.view().clone(), None, 1.0_f32)
             } else if let SurfaceContent::Image(ref img) = card.content {

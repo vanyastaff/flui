@@ -2418,6 +2418,12 @@ fn a_registered_annotation_is_probed_again() {
 ///
 /// Red-check: skip under the last revision with a publication owed, and the
 /// new callback never hears of the cursor.
+/// ```diff
+/// src/pointer/mouse_tracker.rs
+/// -            if revision.is_some() && inner.refreshed_at == revision && !cursor_owed {
+/// +            let _ = cursor_owed;
+/// +            if revision.is_some() && inner.refreshed_at == revision {
+/// ```
 fn an_owed_cursor_is_probed_again() {
     let lane = InteractionLane::try_new().expect("lane");
     let tracker = MouseTracker::new();
@@ -2466,6 +2472,12 @@ fn an_owed_cursor_is_probed_again() {
 ///
 /// Red-check: owe a probe for any owed publication, and the refresh probes
 /// the device that stayed.
+/// ```diff
+/// src/pointer/mouse_tracker.rs
+/// -                && inner.cursor_change_callback.is_some()
+/// -                && inner.cursor_owner.physical_source().is_some();
+/// +                && inner.cursor_change_callback.is_some();
+/// ```
 fn a_removed_owners_cursor_is_paid_without_a_probe() {
     let lane = InteractionLane::try_new().expect("lane");
     let tracker = MouseTracker::new();

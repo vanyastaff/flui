@@ -236,13 +236,8 @@ fn a_popup_page_is_published_whole_past_the_window() {
             "{name}: no edge of the window cuts it"
         );
     }
-    for (name, popup) in [
-        ("page", Some("popup")),
-        ("popup", Some("popup")),
-        ("holder", None),
-    ] {
-        let popup = popup.map(|popup| run.id(popup));
-        assert_eq!(run.owner().popup_of(run.id(name)), popup, "{name}");
+    for (name, is_page) in [("page", false), ("popup", true), ("holder", false)] {
+        assert_eq!(published(&run, name).1.is_popup_page(), is_page, "{name}");
     }
     for name in ["route", "holder"] {
         assert!(!published(&run, name).1.clips_children(), "{name}");
@@ -388,6 +383,11 @@ fn a_page_out_of_the_tree_is_no_popup_root() {
 ///
 /// Red-check: answer the identity for a node whatever it stands under, and the detached content
 /// and the window without a root are placed.
+/// ```diff
+/// /crates/flui-rendering/src/pipeline/owner/popups.rs
+/// -                None => return (self.root_id == Some(at)).then_some(Matrix4::IDENTITY),
+/// +                None => return Some(Matrix4::IDENTITY),
+/// ```
 #[test]
 fn a_surface_is_placed_by_the_page_it_shows() {
     let mut run = run();
@@ -451,6 +451,21 @@ fn met(run: &FrameRun, at: Point) -> Option<(RenderId, (f64, f64))> {
 /// scale whatever scale the page is laid out under, and the window's content beside the page.
 ///
 /// Red-check: walk the window's tree alone, or place the page by the whole of its transform.
+/// ```diff
+/// /crates/flui-rendering/src/pipeline/owner/popups.rs
+/// -        let Some((page, corner)) = self.page_at(position) else {
+/// +        let Some((page, corner)) = self.page_at(position).filter(|_| false) else {
+/// ```
+/// ```diff
+/// /crates/flui-rendering/src/pipeline/owner/popups.rs
+/// -            self.hit_test_from(page, position - corner, query, result)
+/// +            let whole = self.root_id.and_then(|root| self.transform_to(page, root));
+/// +            let (x, y) = whole
+/// +                .and_then(|whole| whole.try_inverse())
+/// +                .expect("an inverse")
+/// +                .transform_point(position.dx, position.dy);
+/// +            self.hit_test_from(page, Offset::new(x, y), query, result)
+/// ```
 #[test]
 fn a_point_of_the_window_meets_the_page_over_it() {
     let run = run();
@@ -485,6 +500,20 @@ fn a_point_of_the_window_meets_the_page_over_it() {
 /// to hit too.
 ///
 /// Red-check: try the pages in the order they were inserted, or go on where one is not hit.
+/// ```diff
+/// /crates/flui-rendering/src/pipeline/owner/popups.rs
+/// -        self.popups.iter().rev().find_map(|&page| {
+/// +        self.popups.iter().find_map(|&page| {
+/// ```
+/// ```diff
+/// /crates/flui-rendering/src/pipeline/owner/popups.rs
+/// -        let on_page = result.with_paint_offset(corner, |result| {
+/// +        let query: HitQuery = query.into();
+/// +        let on_page = result.with_paint_offset(corner, |result| {
+/// @@
+/// -        on_page.unwrap_or(false)
+/// +        on_page.unwrap_or(false) || self.hit_test(position, query, result)
+/// ```
 #[test]
 fn a_page_hides_what_is_under_it() {
     let ids = IdMint::<PopupId>::new();

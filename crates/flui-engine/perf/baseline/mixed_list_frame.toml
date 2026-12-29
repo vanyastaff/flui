@@ -2,7 +2,7 @@
 # counts, not timings.
 
 [mixed_list_frame]
-draws = 4
+draws = 5
 multisample_passes = 0
 render_passes = 1
 sample_downgrades = 0

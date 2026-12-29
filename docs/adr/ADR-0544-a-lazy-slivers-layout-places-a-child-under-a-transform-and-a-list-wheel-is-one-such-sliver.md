@@ -37,17 +37,15 @@
 
 A list wheel draws each item under a transform that depends on where the item stands. An item
 effect (a scale, a fade or a tilt by an item's place in the viewport) does the same for a list
-or a grid. The seam of §1, the wheel sliver of §2 and the plain wheel widget of §3 are built. The
-looping wheel and the effects of the other lazy slivers are still open:
+or a grid. The seam of §1, the wheel sliver of §2, the wheel widget of §3 and the item effects of §5 are built. What
+they were built on:
 
 | Fact | Evidence |
 |---|---|
-| A sliver's layout can place a child under a transform, and of the lazy slivers the wheel alone does. `RenderSliver` has no hook for the step: the erased default composes the sliver's own paint effects and the child's offset | `LayoutContext::place_child_under`, `crates/flui-rendering/src/context/layout.rs`; `RenderObject::apply_paint_transform`, `traits/render_object.rs` |
+| A sliver's layout can place a child under a transform, and the wheel and an item effect do. `RenderSliver` has no hook for the step: the erased default composes the sliver's own paint effects and the child's offset | `LayoutContext::place_child_under`, `crates/flui-rendering/src/context/layout.rs`; `RenderObject::apply_paint_transform`, `traits/render_object.rs` |
 | A sliver's hit walk maps a press through the transform the child was placed under. The render object hands it none | `hit_test_sliver_subtree_impl`, `crates/flui-rendering/src/pipeline/owner/hit_test.rs` |
 | The step from a child to its parent is composed in one place for coordinate queries, input regions, presented nodes and semantics; the hit walk and paint read the same entry | `RenderTree::child_step`, `crates/flui-rendering/src/storage/tree.rs` |
 | Paint admits a child painted twice. The input-region walk, the presented-node walk and `painted_before` count it once, at its last paint, since the order kept for them holds a slot once | `keep_last_paints`, `crates/flui-rendering/src/pipeline/owner/paint/child_order.rs` |
-| `SnapPolicy` answers where a release rests and not where a wheel's notch goes; a notch is a distance in pixels, unrelated to an item's extent | `crates/flui-widgets/src/scroll/nested/snap.rs`, `scroll/scrollable.rs:2233` |
-| Home, End, a reveal and the published range read the scroll extents and pixel distances, which on a looping wheel name the ends of a run and not items | `scroll/scrollable.rs:2008-2009`, `:1904-1946`, `:2131-2182` |
 
 Flutter's `RenderListWheelViewport` is the reference for behaviour, and its shape carries defects
 that are its own:
@@ -141,7 +139,7 @@ publishing), and its loop is arithmetic on a slot number.
 | Offscreens of a wheel's frame | none at an off-centre opacity of 1; at any other, 1 at rest and at most 3 while it scrolls | `a_wheel_frame_opens_an_offscreen_for_its_fade_alone` (engine readback suite), `harness_wheel_paints_at_most_three_opacity_groups` |
 | Transforms inverted by a hit test | one per item asked, none for a sliver without transforms | the walk inverts in one place, for the child it is asked about; no count holds it yet |
 | Cost of the seam for a child without a transform | one flag test per reader, no byte in `RenderState` | a `const` size assertion on `RenderState` the seam adds; `list_10k_scroll_one_screen` and `app_start` unchanged |
-| Error of a looping wheel's item position | at most `e / 2^21`, half a millionth of the item extent `e`, anywhere in the run | `a_looping_wheel_rests_on_the_item_at_either_end_of_its_run`, at extents of 32 and 512 |
+| Error of a looping wheel's item position | at most `e / 2^21`, half a millionth of the item extent `e`, anywhere in the run | `a_slot_and_its_offset_answer_each_other`, at either end of the run |
 | Time a fling takes to rest, items up to 300 px | at most 3.2 s, and never longer than a list's fling at the same speed | `a_coasting_wheel_rests_in_bounded_time` |
 | What an application writes for a looping wheel that snaps | item extent, count, builder and `.looping(true)`: no matrix, no modulo, no snap policy | the gallery page of `ListWheelScrollView` |
 
@@ -301,8 +299,8 @@ the squeeze, `m` the magnification, `n` the count and `o` the scroll offset.
    `p` 0.003 and `r` 115.56, the two edges of a 32 px item differ on each side by 3 px where the item is
    100 px wide, 9 at 300 and 12 at 390. Saved is an offscreen per item, up to twice the resolution
    (ADR-0437 §2): a wheel that keeps the trapezoid opens 9 to 13 a frame beside those of its fade, and
-   this one opens those of its fade alone. These numbers are computed, the pixels from the projection of
-   point 3 and the offscreens from the window of point 2. Neither is measured on a rendered frame yet.
+   this one opens those of its fade alone. The pixels are computed from the projection of point 3, the
+   offscreens of the trapezoid from the window of point 2; those of this one are counted on a frame.
 6. **Out of sight** is an item whose far edge projects no farther than its near one. `y` is a quotient of
    two linear functions of `h`, so that is one angle whatever the item's extent:
    `cos θ ≤ p·r / (1 + p·r)`. It is the quarter turn where `p` is 0, 75° at Flutter's picker values and
@@ -431,17 +429,21 @@ items again as the eye sees them again, and what is painted, hit and published s
 **Going to an item** goes to its nearest copy. *Home and End* go to the first and the last item: on a loop
 those of the turn the wheel is in, so from item 3 of 7 Home moves 3 back and End 3 on, and neither
 leads to an end of the run. The scrollable asks its configuration for the two offsets
-(`ScrollViewConfig::ends`, inside the crate); the default answers the extents.
+(`ScrollViewConfig::items`, inside the crate); one that counts no items answers the extents.
 
 **A reveal goes to an item.** Keyboard focus and an assistive reveal move a scroll view by the hidden
 part of the target's rectangle. On a wheel that asks for too little: at `V` 216, `e` 32, a ratio of 2 and
 `p` 0.003, item 4 projects to 103.0..120.7 px from the centre, the reveal asks for the 12.7 px past the
 edge, and `move_to` refuses a move from which the policy comes back (`scroll_owner.rs:2264-2278`). The
-walk that finds what covers a target (`place_in_viewport`, `scrollable.rs:1740`) therefore also answers
-the offset at which a wheel centres the item that holds it, `slot · e`. When the item has no pose or
-its rectangle is not wholly inside the viewport, both reveals move to that offset; otherwise they move
-nothing. They read no sampled scroll position, and the scope above is asked to reveal the wheel's own
-rectangle, which the item is then in the middle of.
+walk that finds what covers a target (`place_in_viewport` in `scrollable.rs`) therefore also answers
+the offset at which a wheel centres the item that holds it, `slot · e`, and whether that item shows
+where the wheel rests if it stops now, on the item nearest to the live offset: whole inside the
+viewport, or at its centre when it is longer than that. When it does not, both reveals move to
+that offset, and the scope above is asked to reveal the wheel's own rectangle, which the item is then
+in the middle of. When it does, focus moves nothing here and hands on the target's rectangle, and an
+assistive reveal stops a wheel in motion on its nearest item, as it stops a list. Neither decides by the
+rectangle or the scroll position the request was measured at, which a move since the last frame has
+made old.
 
 **What a platform is told.** A wheel's position is an item. The adjustable node beside its viewport
 (ADR-0157) carries the numeric value `selected item`, in the range `0 ..= n − 1` with a step of 1, on a
@@ -569,7 +571,7 @@ opacity. It needs nothing beyond §1:
 
 ```rust
 // flui-objects, sliver/item_effect.rs
-pub trait ItemEffect: Debug {
+pub trait ItemEffect: Any + Debug {
     fn appearance(&self, progress: ItemProgress) -> ItemAppearance;
     fn should_relayout(&self, old: &dyn ItemEffect) -> bool;
 }
@@ -577,9 +579,9 @@ pub trait ItemEffect: Debug {
 #[non_exhaustive] pub struct ItemAppearance { pub transform: Option<Matrix4>, pub opacity: Option<f32> }
 ```
 
-1. **Where it runs.** As the last step of the one function that decides what a lazy sliver shows
-   (`sliver/band_parts.rs`: band, pinned, sticky, effect), over the placed rows. A transform is
-   passed to `place_child_under` about the item's box, an opacity to its part. No hook, no context
+1. **Where it runs.** Where a lazy sliver shows the rows it placed, after their placement track (of the two lists
+   with a sticky row, the band step of `sliver/band_parts.rs`). A transform is
+   passed to `place_child_under` about the centre of the item's box, an opacity to its part. No hook, no context
    method and no record is added for it. The pinned and the stuck header are not asked.
 2. **Progress reads layout alone:** the untransformed item in the viewport's paint window, so an
    effect that shrinks an item does not feed its own input. CSS defines a view timeline the same way
@@ -588,13 +590,19 @@ pub trait ItemEffect: Debug {
    Wear's [`transformedHeight`](https://developer.android.com/training/wearables/compose/lists), is a sliver
    of its own, as the wheel is.
 4. **Refusal.** A transform that is not finite hides its item and nothing else (§1.6). An opacity
-   outside 0 to 1 is clamped, one that is not a number is 1. At 0 the item is not painted and is still
+   outside 0 to 1 is clamped, one that is not a number is 1. At 0 nothing of the item is seen, and it is still
    laid out, hit and published: a row that fades out at the edge is the next one a screen reader asks for.
 5. **Its cost is stated on the trait.** A scale or a shift is a matrix. An opacity between 0 and 1 is
    a group for that item. A tilt with a perspective row is an offscreen for that item (ADR-0437 §2).
    A flat approximation by edges, as the wheel's, is the effect's to write.
 6. **User code** runs inside `perform_layout`, before the sliver commits: a panic there is the
    sliver's layout panic, and the record of what it shows stays empty.
+7. **What an effect draws past its sliver.** A sliver with an effect reports visual overflow, as the wheel does,
+   so the viewport clips it however short the content. A press is taken inside the strip the sliver has in
+   the viewport: an item moved over the sliver next to it is seen there and not hit.
+8. **A reveal is not solved.** Focus and an assistive reveal scroll by the hidden part of the rectangle as it is
+   drawn, and the item is drawn otherwise once it has moved, so one that grows on its way in stops short of
+   the edge. §3 answers this for a wheel, whose items have an offset each is centred at.
 
 The wheel is not built from an effect: its magnifier moves neighbours, its window is wider than the
 viewport and its paint order is not the list's.
@@ -728,7 +736,7 @@ and those of this record: `harness_wheel_lays_out_its_window_whatever_the_item_c
 `harness_wheel_magnifies_its_centre_item_evenly_on_both_axes`,
 `harness_wheel_projects_an_items_edges_as_a_perspective_matrix_does`,
 `harness_wheel_poses_are_finite_and_ordered_for_every_admitted_geometry` (the item of §2.4 through each
-degree among them). `harness_a_sliver_without_an_effect_maps_its_children_as_before` and the
+degree among them). `harness_a_sliver_without_an_effect_shows_its_items_as_laid_out` and the
 `harness_item_effect_*` rows hold §5.
 
 In `flui-native`: `an_android_wheel_packet_of_a_whole_detent_is_notched`, and a fraction of one is not.
@@ -751,14 +759,14 @@ In `flui-widgets`, through `Tester`:
   `a_wheel_settles_on_an_item`, `a_coasting_wheel_rests_in_bounded_time` and never moves faster than its
   release, at both sides of the threshold for 32, 64, 150 and 300 px;
 - *the run:* `a_wheel_keeps_its_item_when_its_extent_changes` (32 to 40, plain and looping: at rest, in
-  a notch, a fling and a drag), `a_wheel_keeps_its_item_when_it_starts_or_stops_looping`,
+  a notch, a fling and a drag),
   `a_wheel_whose_items_arrive_late_stands_on_its_initial_item` (0 to 7, 7 to 0 to 7, a jump while it is
-  empty), `a_looping_wheel_keeps_its_item_and_its_state_when_the_count_changes`,
+  empty), `a_looping_wheel_keeps_its_item_when_its_extent_count_or_loop_changes`,
   `a_wheel_follows_its_items_key_when_the_order_changes`, `a_restored_wheel_stands_on_its_item`;
 - *the loop:* `a_looping_wheel_scrolls_past_its_last_item_to_its_first`,
-  `a_looping_wheel_rests_on_the_item_at_either_end_of_its_run`,
-  `a_looping_wheel_of_three_items_keeps_a_state_for_each_copy_and_publishes_each_as_its_item`,
-  `a_looping_wheel_goes_to_the_nearest_copy_of_an_item`;
+  `a_slot_and_its_offset_answer_each_other` (at either end of the run),
+  `a_looping_wheel_of_three_items_keeps_a_state_for_each_copy`,
+  `a_looping_wheel_of_three_items_announces_each_copy_as_its_item`;
 - *reveals and the published position:* `focus_on_a_cut_off_wheel_item_centres_it` and
   `an_assistive_reveal_centres_a_cut_off_wheel_item` (item 4 of §3's example, plain and looping),
   `a_wheel_publishes_its_item_and_a_looping_one_no_pixel_position`;

@@ -1662,7 +1662,10 @@ impl PlatformWindow for WaylandWindow {
             }
             // Admission passes `false` alone: a compositor lets no window keep
             // itself out of what it shares.
-            WindowCommand::ExcludeFromCapture(false) => return Ok(()),
+            // Nor does a desktop turn the screen for a window.
+            WindowCommand::ExcludeFromCapture(false) | WindowCommand::HoldOrientation(None) => {
+                return Ok(());
+            }
             WindowCommand::KeepScreenOn(on) => {
                 return self.screen_on.keep(on, || Ok(self.light_output()));
             }

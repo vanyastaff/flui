@@ -207,6 +207,14 @@ pub(crate) fn a_swept_earlier_generation_keeps_the_next_contacts_successors() {
 /// frame once that member is gone, dropped with nobody to report it, and not only at the Up.
 ///
 /// Red-check: let a drain queue the lone default winner alone, and it settles nothing here.
+/// ```diff
+/// src/gesture/arena/mod.rs
+/// -                ArenaFollowUp::DeferDefault | ArenaFollowUp::ResolveInFavorOf(_) => {
+/// +                ArenaFollowUp::DeferDefault => {
+///                      self.queue_default_resolution(slot.pointer, &slot);
+///                  }
+/// +                ArenaFollowUp::ResolveInFavorOf(_) => {}
+/// ```
 pub(crate) fn a_waiting_fallback_wins_once_its_preferred_member_is_gone() {
     let arena = GestureArena::new();
     let (preferred, fallback) = arena
@@ -237,6 +245,12 @@ pub(crate) fn a_waiting_fallback_wins_once_its_preferred_member_is_gone() {
 /// Through its entry and through the arena alike.
 ///
 /// Red-check: leave the votes of a resolved contest unread, and `one` gets the contact each time.
+/// ```diff
+/// src/gesture/arena/mod.rs
+/// -        let index = carried.iter().position(named)?;
+/// +        let _ = named;
+/// +        let index: usize = None?;
+/// ```
 pub(crate) fn a_successor_votes_until_its_contact_is_handed_off() {
     for through in ["entry", "arena", "arena.resolve"] {
         for vote in [Rejected, Accepted] {
@@ -278,6 +292,17 @@ pub(crate) fn a_successor_votes_until_its_contact_is_handed_off() {
 ///
 /// Red-check: detach the pointers with a contest alone at the close, and the successor never hears
 /// of it, then is rejected by a vote it casts on a closed arena.
+/// ```diff
+/// src/gesture/arena/mod.rs
+///          // A contact whose hold won has no contest left, only the successors it carries.
+/// -        pointers.extend(
+/// -            self.shared
+/// -                .carried
+/// -                .borrow()
+/// -                .iter()
+/// -                .map(|carried| carried.contest.pointer()),
+/// -        );
+/// ```
 pub(crate) fn a_close_ends_the_contact_a_successor_waits_for() {
     use flui_interaction::__runtime::CloseMode;
     for (mode, told) in [
@@ -313,6 +338,12 @@ pub(crate) fn a_close_ends_the_contact_a_successor_waits_for() {
 /// does: hover freezes under it until the contact ends.
 ///
 /// Red-check: hand the contact over without latching it, and hover goes on under the drag.
+/// ```diff
+/// src/gesture/arena/mod.rs
+/// -        if chosen.moves {
+/// +        if false {
+///              self.latch_motion(pointer);
+/// ```
 pub(crate) fn hover_freezes_under_a_drag_a_long_press_handed_over() {
     let clock = ManualClock::new();
     let lane = InteractionLane::try_new().expect("lane");
@@ -660,6 +691,11 @@ pub(crate) fn unclaimed_wins_cancel_no_listener() {
 ///
 /// Red-check: leave a followed move's refresh remembered, and the mouse that
 /// moved under the latch enters nothing.
+/// ```diff
+/// src/pointer/mouse_tracker.rs
+///          // The position this records was never hit-tested: the next refresh must run.
+/// -        inner.refreshed_at = None;
+/// ```
 pub(crate) fn hover_freezes_while_a_scroll_is_latched() {
     use flui_interaction::events::PointerButtons;
     use flui_interaction::pointer::{HitRevision, MouseRegionCallbacks, MouseTrackerAnnotation};
@@ -1189,6 +1225,11 @@ fn taker_of_a_drag(
 ///
 /// Red-check: let `ScaleGestureRecognizer` accept outright, and the viewer takes the drag of the
 /// first two headings.
+/// ```diff
+/// src/gesture/recognizers/scale.rs
+/// -                .map(|c| (c.entry.clone(), lone.then(|| c.global_position - c.down)))
+/// +                .map(|c| (c.entry.clone(), None))
+/// ```
 pub(crate) fn a_viewer_leaves_a_list_the_drag_along_its_axis() {
     for (heading, list_owns) in [
         (at(10.0, 17.0), true),
@@ -1211,6 +1252,11 @@ pub(crate) fn a_viewer_leaves_a_list_the_drag_along_its_axis() {
 /// Two fingers going opposite ways are the viewer's own shape: it takes both, though each goes
 /// along the axis of the list under it. Red-check: claim a pinch by each finger's motion, and the
 /// lists take it.
+/// ```diff
+/// src/gesture/recognizers/scale.rs
+/// -                .map(|c| (c.entry.clone(), lone.then(|| c.global_position - c.down)))
+/// +                .map(|c| (c.entry.clone(), Some(c.global_position - c.down)))
+/// ```
 pub(crate) fn a_viewer_takes_a_pinch_over_two_lists() {
     for mode in [ScaleStartMode::Scale, ScaleStartMode::PanOrScale] {
         let pinch = taker_of_a_drag(at(-10.0, 17.0), 1.0, mode, 2);

@@ -5745,6 +5745,34 @@ A host does not weigh whether the window is seen, though some systems do: `Windo
 them. Where a system ends the hold as it takes the window from sight, the window asks again by the
 same rule once it is seen.
 
+### A phone's screen has one record of what is asked of it
+
+Fullscreen on a phone is `SetMode(Fullscreen)`, as on a desktop, and `HoldOrientation` names the way up
+([ADR-0567](../../docs/adr/ADR-0567-a-page-asks-for-the-phones-screen-while-it-is-shown-and-fullscreen-is-one-word-everywhere.md)).
+Both belong to the Activity or to the scene's root controller and not to a surface, and both outlive the
+moment they are asked in, so each host keeps one record of what stands and writes it whole:
+
+| Host | The record | Written |
+|------|------------|---------|
+| Android | `window::activity_screen::ActivityScreen`: fullscreen, the way up, the icons of each bar | on Android's main thread, from the newest request at the time it runs; again as the window regains the focus and as its insets change, since below API 30 a dialog and a keyboard clear the decor view's flags |
+| iOS | `window::apple::scene_screen::SceneScreen`, which the root controller answers from | by `setNeedsStatusBarAppearanceUpdate`, `setNeedsUpdateOfHomeIndicatorAutoHidden` and `setNeedsUpdateOfSupportedInterfaceOrientations`; a scene connected later reads what stands |
+| Web | `window::web::page_screen::PageScreen` | as asked; the way up again as the page enters fullscreen, since a page in a tab is refused it |
+
+The mode is published as it is, never as it was asked. Android says `Fullscreen` once the bars were
+hidden and while the display is not shared: a split screen hides no bars. A browser answers later: each
+request is settled by its own promise, never by the next event of the page, which may answer an exit asked
+for before, and a page that no longer wants the screen as it arrives in fullscreen leaves it.
+
+Android keeps the orientation of an Activity whose process ended, so the first write of a new process gives
+it back to the manifest, whether or not anything was asked.
+
+An application delegate of iOS allows every orientation, and the root controller answers what the package
+lists while nothing is held: the system takes only what both allow, so a narrower delegate would refuse a
+page that asks for more than the application starts in.
+
+The two records are plain state machines, tested on every host; the page's is tested in Chrome with
+stand-ins for the two requests a browser grants to a click alone (`tests/web_browser/screen.rs`).
+
 ### Linux displays come from the compositor on a connection of their own, and a window names its display by native number
 
 `display/linux/` reads the outputs of a Wayland compositor or an X

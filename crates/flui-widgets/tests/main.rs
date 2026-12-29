@@ -38,6 +38,7 @@ mod keyboard_focus;
 mod keyboard_modifiers;
 mod motion_tracks;
 mod nested_scroll;
+mod phone_screen;
 mod pointer_vocabulary;
 mod random_trees;
 mod refresh_indicator;
@@ -202,6 +203,7 @@ mod image_display_size;
 #[path = "implicit_animations.rs"]
 mod implicit_animations;
 mod intent_arguments;
+mod item_effect;
 #[path = "layer_inspection.rs"]
 mod layer_inspection;
 #[path = "layout_builder.rs"]

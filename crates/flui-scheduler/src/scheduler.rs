@@ -1894,11 +1894,22 @@ mod tests {
     /// cycle after them, which clears the latch of both, asks once more for a
     /// live `end_of_frame` waiter.
     ///
-    /// Red-check (edge asks with `request_frame`): one wake, not two, once
+    /// Red-check: ask on the edge with `request_frame`, and there is one wake, not two, once
     /// frames are back.
+    /// ```diff
+    /// src/scheduler/observer_delivery.rs
+    /// -                contain_observer(&custody, &mut first, || scheduler.request_frame_anew());
+    /// +                contain_observer(&custody, &mut first, || scheduler.request_frame());
+    /// ```
     ///
-    /// Red-check (reverted `finish_async_pump`): `(is_frame_scheduled(),
-    /// hook_fires) == (false, 2)`, not `(true, 3)`.
+    /// Red-check: take the reissue out of `finish_async_pump`, and `(is_frame_scheduled(),
+    /// hook_fires)` is `(false, 2)`, not `(true, 3)`.
+    /// ```diff
+    /// src/scheduler.rs
+    ///                  .has_live_waiter()
+    ///          {
+    /// -            self.request_frame();
+    /// ```
     fn finish_async_pump_reissues_a_stranded_live_waiters_demand() {
         let scheduler = UpdateScheduler::new();
         let hook_fires = Arc::new(AtomicU64::new(0));

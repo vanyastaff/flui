@@ -6,16 +6,20 @@ use std::sync::Arc;
 
 use flui_foundation::RenderId;
 use flui_foundation::SurfaceGeneration;
-use flui_foundation::geometry::{Matrix4, Offset, Rect};
+use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
 use flui_layer::Effect;
 use flui_layer::{
     BoundaryContent, Chunk, ClipRectLayer, ContentVersion, DamageRect, DamageRegion, Entry,
-    EntryIndex, ImageFilterLayer, OpacityLayer, Placement, SceneNodeId, SceneOp, SceneOwner,
-    SceneWriter, SurfaceKey, TransformLayer,
+    EntryAddress, EntryIndex, FollowerLayer, ImageFilterLayer, LayerLink, LeaderLayer,
+    OpacityLayer, Placement, SceneNodeId, SceneOp, SceneOwner, SceneWriter, SurfaceKey,
+    TransformLayer,
 };
 use flui_painting::paint::{Clip, FilterLength, ImageFilter};
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, paint::Paint};
+
+use crate::scene_cull::rebuilt;
+use crate::scene_damage::Rng;
 
 const SURFACE: SurfaceKey = SurfaceKey::new((800, 600), SurfaceGeneration::ZERO);
 
@@ -556,4 +560,142 @@ pub(crate) fn an_effect_update_over_a_moved_slot_folds_each_inside(run: &mut Run
         covered(&damage, covering(340.0, 50.0, 350.0, 60.0)),
         "the slot where the new version draws it: {damage:?}"
     );
+}
+
+/// An effect of [`crowded`]: most move, some are of the kinds a version looks up or that a
+/// content alone cannot tell the drawing of.
+fn any_effect(rng: &mut Rng, leaders: &mut Vec<LayerLink>) -> Effect {
+    match rng.below(12) {
+        0 | 1 => clip(rng.rect()),
+        2 => Effect::from(OpacityLayer::new(0.25 + rng.coord(3) / 4.0)),
+        3 => Effect::from(TransformLayer::at_rest(Matrix4::rotation_z(
+            rng.coord(6) / 2.0,
+        ))),
+        4 => Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+            1.0 + rng.coord(4),
+        )))),
+        // Each leader has a link of its own, as one link has one leader.
+        5 => {
+            let link = LayerLink::new();
+            leaders.push(link);
+            Effect::from(LeaderLayer::new(link, Size::new(10.0, 10.0)))
+        }
+        6 if !leaders.is_empty() => {
+            Effect::from(FollowerLayer::new(leaders[rng.below(leaders.len())]))
+        }
+        _ => translate(rng.coord(60) - 30.0, rng.coord(60) - 30.0),
+    }
+}
+
+/// A content of up to a hundred and twenty effects, siblings and nested, over the chunks of
+/// `version`, with one of `slots` under some; and the entry of each effect.
+fn crowded(
+    rng: &mut Rng,
+    version: ContentVersion,
+    slots: &[SceneNodeId],
+    leaders: &mut Vec<LayerLink>,
+) -> (BoundaryContent, Vec<EntryIndex>) {
+    let mut content = BoundaryContent::builder();
+    let mut effects = Vec::new();
+    let mut slots = slots.iter();
+    let count = 1 + rng.below(120);
+    // Few open at once in some contents, so a parent has many children, and more in others.
+    let depth = 1 + rng.below(5);
+    let mut open = 0;
+    for ordinal in 0..u32::try_from(count).expect("a small count") {
+        while open == depth || (open > 0 && rng.below(2) == 0) {
+            content.pop_effect();
+            open -= 1;
+        }
+        effects.push(content.push_effect(any_effect(rng, leaders), RenderId::new(1), ordinal));
+        open += 1;
+        if rng.below(3) > 0 {
+            content.chunk(chunk(ordinal + 2, version, rng.rect()));
+        }
+        if rng.below(40) == 0
+            && let Some(&slot) = slots.next()
+        {
+            content.slot(slot);
+        }
+    }
+    for _ in 0..open {
+        content.pop_effect();
+    }
+    (content.finish(), effects)
+}
+
+/// A content of many effects keeps them in blocks, the lists of those a version looks up, and what
+/// each draws. Whatever a few updates replace, one after another and each written over a content the
+/// owner reclaimed, it bounds and holds what one built anew with the same layers does, and damages as
+/// much: the same with each version read on its own, and no less where the two share what an effect
+/// holds, read for whatever chain stands above it.
+pub(crate) fn updates_of_a_crowded_content_equal_it_built_anew(run: &mut Run) {
+    let (mut updates, mut in_blocks) = (0, 0);
+    for case in 0..200_u64 {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ (case + 1).wrapping_mul(0x2545_F491_4F6C_DD1D));
+        let mut owner = run.owner();
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let version = writer.next_content_version().expect("a version");
+        let slots: Vec<SceneNodeId> = (0..2).map(|_| writer.mint_node()).collect();
+        let mut leaders = Vec::new();
+        let (first, effects) = crowded(&mut rng, version, &slots, &mut leaders);
+        for slot in first.slots() {
+            let mut leaf = BoundaryContent::builder();
+            leaf.chunk(chunk(500, version, rng.rect()));
+            writer.push(publish(slot, Arc::new(leaf.finish())));
+        }
+        let mut content = Arc::new(first);
+        writer.push(publish(root, Arc::clone(&content)));
+        owner.apply(SURFACE).expect("the content applies");
+        in_blocks += usize::from(effects.len() > 16);
+        for step in 0..4 {
+            let at = format!("case {case}, step {step}");
+            let mut replaced = Vec::new();
+            for _ in 0..=rng.below(3) {
+                let effect = effects[rng.below(effects.len())];
+                if replaced.iter().all(|(other, _)| *other != effect) {
+                    replaced.push((effect, any_effect(&mut rng, &mut leaders)));
+                }
+            }
+            updates += replaced.len();
+            let updated = owner
+                .writer()
+                .with_effects(&content, replaced)
+                .expect("effects of the content");
+            let anew = Arc::new(rebuilt(&updated));
+            let (mut damages, mut held) = (Vec::new(), Vec::new());
+            for next in [&updated, &anew] {
+                owner.writer().push(publish(root, Arc::clone(&content)));
+                owner.apply(SURFACE).expect("the content before applies");
+                owner.writer().push(publish(root, Arc::clone(next)));
+                let applied = owner.apply(SURFACE).expect("the update applies");
+                owner.restock(applied.released.reclaim());
+                let current = owner.current();
+                damages.push(run.damage(&owner));
+                held.push((
+                    current.node(root).expect("the root").subtree_bounds(),
+                    format!("{:?}", next.effect_layers().collect::<Vec<_>>()),
+                    (effects.iter())
+                        .map(|&entry| {
+                            current.follower_transform(EntryAddress { node: root, entry })
+                        })
+                        .collect::<Vec<_>>(),
+                ));
+            }
+            let anew = held.pop();
+            assert_eq!(held.pop(), anew, "{at}");
+            let enough = match (damages[0], damages[1]) {
+                _ if run.unshared => damages[0] == damages[1],
+                (DamageRegion::Region(one), DamageRegion::Region(other)) => {
+                    (other.rects().iter()).all(|&rect| covered(one.rects(), rect))
+                }
+                (DamageRegion::Full(_), _) | (_, DamageRegion::Unchanged) => true,
+                _ => false,
+            };
+            assert!(enough, "{at}: {damages:?}");
+            content = updated;
+        }
+    }
+    assert!(updates > 1000 && in_blocks > 100, "{updates} {in_blocks}");
 }

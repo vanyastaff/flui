@@ -3513,6 +3513,7 @@ pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() 
             dry_baseline: None,
         },
         Case {
+            // the areas report their bottom edges, 40, and the leaf without a baseline has its own, 50
             name: "baseline cells whose height follows their width",
             table: table(area_widths()).with_text_baseline(Some(TextBaseline::Alphabetic)),
             cells: vec![
@@ -3523,13 +3524,13 @@ pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() 
             constraints: BoxConstraints::new(0.0, 100.0, 0.0, INF),
             size: Size::new(100.0, 50.0),
             placements: vec![
-                placed(0.0, 0.0, 30.0, 40.0),
-                placed(30.0, 0.0, 30.0, 40.0),
-                placed(60.0, 40.0, 40.0, 50.0),
+                placed(0.0, 10.0, 30.0, 40.0),
+                placed(30.0, 10.0, 30.0, 40.0),
+                placed(60.0, 0.0, 40.0, 50.0),
             ],
             intrinsic_widths: (80.0, 160.0),
             min_intrinsic_height: 50.0,
-            dry_baseline: Some(40.0),
+            dry_baseline: Some(50.0),
         },
         Case {
             name: "combinators over a content column",
@@ -3699,8 +3700,8 @@ pub(super) fn harness_table_aligns_cells_vertically_in_their_row() {
 /// `RenderTable.performLayout` for `baseline` cells: the row's
 /// `beforeBaseline` is the largest baseline, its `afterBaseline` the largest
 /// `height − baseline`, and the row is at least `before + after` tall; a
-/// baseline cell sits at `before − its baseline`, and one with no baseline,
-/// whose entry in `baselines` stays 0, at `before`.
+/// baseline cell sits at `before − its baseline`. One with no baseline stands on that line with its
+/// bottom edge, where Flutter puts its top there and so draws it past the row (CSS 2.2 §17.5.3).
 pub(super) fn harness_table_lines_baseline_cells_up_and_grows_the_row_below() {
     let mut mismatches = Mismatches::default();
     let baseline = |height, alphabetic| {
@@ -3724,28 +3725,34 @@ pub(super) fn harness_table_lines_baseline_cells_up_and_grows_the_row_below() {
                 baseline(30.0, Some(20.0)),
                 baseline(20.0, Some(5.0)),
                 baseline(10.0, None),
+                baseline(40.0, None),
+                baseline(20.0, Some(5.0)),
+                baseline(20.0, Some(20.0)),
             ],
         ),
         constraints,
     );
     let case = "baseline row";
     // before = max(20, 5) = 20; after = max(30 − 20, 20 − 5) = 15;
-    // row = max(10, 20 + 15) = 35; the cell with no baseline counts 0 for
-    // it and sits at 20 − 0
+    // row = 20 + 15 = 35; the cell with no baseline counts its 10 for before and
+    // sits at 20 − 10. In the second row it is the tallest: before = 40, row = 55
     mismatches.check(
         case,
         "box size",
         run.box_geometry(run.root()),
-        Size::new(150.0, 35.0),
+        Size::new(150.0, 90.0),
     );
     mismatches.check(
         case,
         "cells",
-        placements(&run, 3),
+        placements(&run, 6),
         vec![
             placed(0.0, 0.0, 50.0, 30.0),
             placed(50.0, 15.0, 50.0, 20.0),
-            placed(100.0, 20.0, 50.0, 10.0),
+            placed(100.0, 10.0, 50.0, 10.0),
+            placed(0.0, 35.0, 50.0, 40.0),
+            placed(50.0, 70.0, 50.0, 20.0),
+            placed(100.0, 55.0, 50.0, 20.0),
         ],
     );
     // the dry layout of the row lines the dry baselines up the same way
@@ -3754,7 +3761,7 @@ pub(super) fn harness_table_lines_baseline_cells_up_and_grows_the_row_below() {
         case,
         "dry layout",
         run.dry_layout(root, constraints),
-        Size::new(150.0, 35.0),
+        Size::new(150.0, 90.0),
     );
     mismatches.assert_none("table baseline row");
 }

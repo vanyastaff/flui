@@ -1,30 +1,30 @@
-//! The overlay style a presentation's frames annotate at the window's top edge
-//! reaches the window's system chrome once per change, only for frames the
+//! The overlay style a presentation's frames annotate at the window's edges
+//! reaches the window's system chrome once per change and bar, only for frames the
 //! sink accepted, and again after the native presentation detaches.
 
-use flui_platform::{PlatformSystemChrome, SystemUiOverlayStyle};
+use flui_platform::{PlatformSystemChrome, SystemBar, SystemUiOverlayStyle};
 use flui_view::Signal;
-use flui_widgets::AnnotatedRegion;
+use flui_widgets::{AnnotatedRegion, Column, Expanded};
 
 use super::*;
 
 /// Records each style; panics instead, once, while `fail_next` is set.
 #[derive(Default)]
 struct RecordingChrome(
-    std::cell::RefCell<Vec<SystemUiOverlayStyle>>,
+    std::cell::RefCell<Vec<(SystemBar, SystemUiOverlayStyle)>>,
     std::cell::Cell<bool>,
 );
 
 impl PlatformSystemChrome for RecordingChrome {
-    fn set_overlay_style(&self, style: SystemUiOverlayStyle) {
+    fn set_overlay_style(&self, bar: SystemBar, style: SystemUiOverlayStyle) {
         if self.1.replace(false) {
             std::panic::panic_any("chrome failed");
         }
-        self.0.borrow_mut().push(style);
+        self.0.borrow_mut().push((bar, style));
     }
 }
 
-/// The whole window annotated with the style `scene` selects: `1` is light,
+/// The top of the window annotated with the style `scene` selects: `1` is light,
 /// anything else dark; the value also sizes the content, so equal styles can
 /// still repaint.
 #[derive(Clone)]
@@ -46,8 +46,9 @@ impl StatelessView for Styled {
         } else {
             SystemUiOverlayStyle::Dark
         };
-        // As wide as the window allows, so it covers the top-edge probe.
-        AnnotatedRegion::new(style, SizedBox::new(f64::INFINITY, 40.0 + f64::from(scene)))
+        // As wide as the window allows and at its top, so it lies under the status bar alone.
+        let strip = SizedBox::new(f64::INFINITY, 40.0 + f64::from(scene));
+        Column::new((AnnotatedRegion::new(style, strip),))
     }
 }
 
@@ -62,6 +63,10 @@ struct Fixture {
 }
 
 fn styled_runtime() -> Fixture {
+    fixture(|scene| Styled { scene })
+}
+
+fn fixture<V: flui_view::View + Clone>(page: impl FnOnce(Signal<u32>) -> V) -> Fixture {
     let chrome = Rc::new(RecordingChrome::default());
     let window: Rc<dyn flui_platform::PlatformWindow> = Rc::new(
         flui_platform::testing::MockWindow::new()
@@ -77,7 +82,7 @@ fn styled_runtime() -> Fixture {
         .presentation_widgets_for_test(ui_runtime.presentation_id())
         .with_build_owner(flui_view::__runtime::BuildOwner::writer_source);
     ui_runtime
-        .attach_root_widget(&Styled { scene })
+        .attach_root_widget(&page(scene))
         .expect("root attaches");
     Fixture {
         ui_runtime,
@@ -88,8 +93,69 @@ fn styled_runtime() -> Fixture {
     }
 }
 
+/// What the status bar was told, the one bar the page of [`Styled`] lies under.
 fn delivered(chrome: &RecordingChrome) -> Vec<SystemUiOverlayStyle> {
-    chrome.0.borrow().clone()
+    chrome
+        .0
+        .borrow()
+        .iter()
+        .map(|&(bar, style)| {
+            assert_eq!(bar, SystemBar::Status);
+            style
+        })
+        .collect()
+}
+
+/// A page with a dark box under the status bar and a light one under the
+/// navigation bar; the value sizes both, so every write repaints.
+#[derive(Clone)]
+struct BothEdges {
+    scene: Signal<u32>,
+}
+
+impl flui_view::View for BothEdges {
+    fn create_element(self: std::rc::Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateless(self)
+    }
+}
+
+impl StatelessView for BothEdges {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        use SystemUiOverlayStyle::{Dark, Light};
+        let strip = SizedBox::new(f64::INFINITY, 40.0 + f64::from(self.scene.get(ctx)));
+        Column::new((
+            AnnotatedRegion::new(Light, strip.clone()),
+            Expanded::new(SizedBox::expand()),
+            AnnotatedRegion::new(Dark, strip),
+        ))
+    }
+}
+
+/// Each bar hears the style at its own edge, once, and a bar whose chrome
+/// panicked keeps nothing from the other: only its own style is sent again.
+pub(crate) fn each_bar_hears_its_own_edge() {
+    let Fixture {
+        ui_runtime,
+        chrome,
+        scene,
+        writer,
+        window: _window,
+    } = fixture(|scene| BothEdges { scene });
+    let status = (SystemBar::Status, SystemUiOverlayStyle::Light);
+    let navigation = (SystemBar::Navigation, SystemUiOverlayStyle::Dark);
+    let mut sink = ScriptedSink::always_presents();
+    chrome.1.set(true);
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ui_runtime.render_frame(&mut sink);
+    }))
+    .expect_err("the chrome's panic propagates");
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"chrome failed"));
+    assert_eq!(*chrome.0.borrow(), [navigation]);
+    for size in [2, 3] {
+        writer.write(|ctx| scene.set(ctx, size)).expect("write");
+        ui_runtime.render_frame(&mut sink);
+        assert_eq!(*chrome.0.borrow(), [navigation, status], "{size}");
+    }
 }
 
 /// Each change is delivered once; repainting the same style is not.

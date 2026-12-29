@@ -324,6 +324,8 @@ impl DrawSegment {
             textured_mesh_vertices,
             textured_mesh_indices,
             takes_stripes: _,
+            parted: _,
+            panes_beneath: _,
             clip_table: _,
             runs,
             record_error: _,
@@ -405,6 +407,8 @@ impl DrawSegment {
             textured_mesh_vertices,
             textured_mesh_indices,
             takes_stripes: _,
+            parted,
+            panes_beneath: _,
             clip_table: _,
             runs,
             record_error: _,
@@ -460,6 +464,7 @@ impl DrawSegment {
             tail.restore(gradient_runs, budget);
         }
         mark.runs.restore(runs, budget);
+        parted.clear();
     }
 
     /// What was appended since `mark`, recorded under `clip` at `origin` and placing
@@ -510,6 +515,8 @@ impl DrawSegment {
             textured_mesh_vertices,
             textured_mesh_indices,
             takes_stripes: _,
+            parted: _,
+            panes_beneath: _,
             clip_table: _,
             runs,
             record_error: _,
@@ -1035,6 +1042,8 @@ impl DrawSegment {
             textured_mesh_vertices,
             textured_mesh_indices,
             takes_stripes: _,
+            parted: _,
+            panes_beneath: _,
             clip_table,
             runs,
             record_error,

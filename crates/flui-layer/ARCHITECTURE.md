@@ -239,11 +239,19 @@ chunks' bounds, the union of the top-level chunks' bounds, the slots by node, th
 texture and closure entries, and, for a parent of more than sixteen children, blocks over runs of its
 entries (`src/scene/siblings.rs`). Beside each layer the content keeps what its effect and
 everything under it draw, unless a child boundary or a follower is among them, and the blocks over
-siblings that are effects too. `SceneWriter::with_effects`, the composited-layer update, copies the
-layers into a content the owner reclaimed when it holds one, rebuilds the indexes they feed (links,
-texture layers, filter closures, what each replaced effect and those around it draw) and shares the
-stream. It copies the blocks and reads again those over an effect that now draws otherwise, so it
-costs the content's effects, up to sixteen siblings of such an effect, and no other chunk. A refused
+siblings that are effects too. The layers of a content of more than
+sixteen effects stand in blocks of sixteen that contents share, and the lists of the effects a version
+looks up by kind (links, popups, filter closures, tracks, annotated regions) in an `Arc`
+(`src/scene/content/layers.rs`). `SceneWriter::with_effects`, the composited-layer update, writes
+into a content the owner reclaimed when it holds one: it shares the stream, every block of layers it
+does not write into, and the lists while no replaced layer is listed otherwise. It copies the blocks
+over siblings and reads again those over an effect that now draws otherwise, walking out from each
+replaced effect while the one around it does too. So an update costs one block of layers and up to
+sixteen siblings of each such effect; what grows with the content is one pointer and one bound for
+each sixteen effects. What reads the update finds the changed effects the same way: damage and the
+watched leaders step over the blocks two contents share (`BoundaryContent::changed_effects`), and a
+stored bound takes what a content keeps of each effect that holds no child boundary or follower, or
+the block over more than sixteen such children at once. A refused
 update (an index that names no effect, or names one twice) hands the
 layers it was given to the owner, which drops them with what the next apply or completion releases,
 or when the next patch opens if neither comes first, as it does a discarded content.
@@ -351,8 +359,8 @@ emptied, the version records, table nodes (`table.rs` `Spares`), contents and th
 owner held alone; `SceneOwner::restock` takes them back up to `SPARE_CONTENTS` contents and
 `SPARE_CHUNKS` chunks, each emptied one bounded in the room it keeps: a chunk only while its
 command list's room is at most `KEPT_CHUNK_ROOM`, a content's stream while its vectors' room is at
-most `KEPT_STREAM_ROOM` and its layer vector and layer indexes while theirs is at most
-`KEPT_LAYER_ROOM`, its blocks while theirs is at most `KEPT_BLOCK_ROOM`. The owner holds its emptied
+most `KEPT_STREAM_ROOM` and its layers and the lists they fill while the room it alone holds for them is at most
+`KEPT_LAYER_ROOM`, its blocks over siblings while theirs is at most `KEPT_BLOCK_ROOM`. The owner holds its emptied
 contents in two lists, those that kept a stream of
 their own and those that kept only layer room, so each taker finds its kind whatever order a frame
 released them in. A write that copies a shared table node copies it into an emptied one, an

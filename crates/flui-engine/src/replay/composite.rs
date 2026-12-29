@@ -7,10 +7,9 @@ use crate::{
     pipelines::variants::{coverage_must_not_fold, needs_portable},
     pixel_space::RootRect,
     record::{
-        clip_chain::{ClipChain, ClipForm, Cut, what_cuts},
+        clip_chain::{ClipChain, ClipForm},
         clip_slot::ClipSlot,
         command_ir::GroupClip,
-        ink::PixelBox,
         instancing::TextureInstance,
         texel_read::TexelRead,
     },
@@ -67,18 +66,7 @@ impl GpuReplay {
         else {
             return Ok(());
         };
-        // A shape that holds what is left of the group whole cuts none of its pixels.
-        let (form, slot) = match (chain.form(), chain.shapes()) {
-            (ClipForm::Slot | ClipForm::Mask, Some(shapes)) => {
-                match what_cuts(&shapes, pixels_of(bounds)) {
-                    Cut::By(None) => (ClipForm::Scissor, None),
-                    Cut::By(Some(at)) => (ClipForm::Slot, Some(shapes[at])),
-                    Cut::BySeveral => (ClipForm::Mask, None),
-                }
-            }
-            (ClipForm::Slot, None) => (ClipForm::Mask, None),
-            (form, _) => (form, None),
-        };
+        let (form, slot) = chain.cut_over(bounds);
         // Coverage that varies inside a pixel folds into the group's alpha under some modes and
         // reaches the blender as a second source under more (`needs_portable`); of a group whose
         // own alpha is coverage only the first holds. Binary masks instead discard the outside
@@ -184,12 +172,6 @@ impl GpuReplay {
         }
         composite_result
     }
-}
-
-/// The whole pixels a quad over `bounds` may write.
-fn pixels_of(bounds: Rect<f64>) -> PixelBox {
-    let edges = [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()];
-    PixelBox::from(edges.map(|edge| edge as f32)).rounded_out()
 }
 
 /// The part of a quad over `bounds` showing `uv` that lies in `cut`, `None`

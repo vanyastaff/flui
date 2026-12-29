@@ -25,6 +25,7 @@ use super::{
     recording::{Scene3dRecording, SceneDraws},
     resources::{FallbackTextures, Scene3dResources},
     uniforms::SCENE_UNIFORMS_STRIDE,
+    visibility::surfaces_seen,
 };
 
 impl GpuReplay {
@@ -57,10 +58,17 @@ impl GpuReplay {
             });
         }
 
+        let seen = surfaces_seen(
+            scene,
+            instance_surfaces,
+            live_surfaces.len(),
+            viewport.aspect(),
+        );
+        let levels_of = |index: usize, size| seen[index].then(|| surface_levels(size));
         let mut live_textures =
             std::mem::take(&mut ctx.replay_resources.scene3d_mut().live_textures);
         let prepared = self
-            .rasterize_live_surfaces(live_surfaces, surface_levels, &mut live_textures, ctx)
+            .rasterize_live_surfaces(live_surfaces, levels_of, &mut live_textures, ctx)
             .map(|()| {
                 self.prepare_scene3d_passes(
                     scene,
@@ -83,7 +91,7 @@ impl GpuReplay {
         &self,
         scene: &Arc<Scene3d>,
         instance_surfaces: &[Option<u16>],
-        live_textures: &mut Vec<PooledTexture>,
+        live_textures: &mut Vec<Option<PooledTexture>>,
         viewport: SpatialViewport,
         key: Option<SceneImageKey>,
         ctx: &mut ReplayContext<'_>,
@@ -129,7 +137,7 @@ impl GpuReplay {
         resources
             .texture_cache_mut()
             .encode_pending_mipmaps(encoder);
-        for surface in &*live_textures {
+        for surface in live_textures.iter().flatten() {
             let texture = surface.texture();
             resources.texture_cache().mipmaps().encode_with(
                 &pipes_3d.surface_levels,
@@ -150,7 +158,10 @@ impl GpuReplay {
         let shadow_map = shadow_light.map(|_| scenes.ensure_shadow_map(device));
 
         let sdr_range = resources.texture_cache().sdr_range();
-        complete &= instances.arrange(drawn, &fallbacks, sdr_range, |mesh| scenes.has_mesh(mesh));
+        let view = scene.camera().view_matrix();
+        complete &= instances.arrange(drawn, &fallbacks, sdr_range, &view, |mesh| {
+            scenes.has_mesh(mesh)
+        });
         let region = instances.region(
             &scene_uniforms(
                 scene,
@@ -240,7 +251,7 @@ impl GpuReplay {
         };
         push_mesh_passes(&mut recording, &targets, &draw, &gpu, scenes, encoder);
 
-        scenes.held_live.append(live_textures);
+        scenes.held_live.extend(live_textures.drain(..).flatten());
         #[cfg(all(test, feature = "testing"))]
         {
             scenes.passes_prepared += recording.pass_count() as u64;

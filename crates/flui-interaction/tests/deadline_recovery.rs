@@ -674,8 +674,17 @@ fn disarm_wake_cannot_make_an_old_up_retire_a_replacement_contact() {
 /// A press released by a callback of its own deadline was held to its timeout: it is announced,
 /// whether it had already won its contact or still has to ask for it.
 ///
-/// Red-check: keep the released press as not won, and the lone one is never announced; leave it
-/// without a vote, and the contended one is not.
+/// Red-check: take a press that has won as not won at its deadline, and the lone one is never
+/// announced; leave one that has not without its vote, and the contended one is not.
+/// ```diff
+/// src/gesture/recognizers/long_press.rs
+/// -            let already_won = state.won;
+/// +            let already_won = false;
+/// ```
+/// ```diff
+/// src/gesture/recognizers/long_press.rs
+/// -                self.contact.accept_with_recovery(scope);
+/// ```
 fn a_release_during_the_deadline_is_still_a_long_press() {
     use flui_interaction::events::{PointerKind, make_down_event_for_id, make_up_event_for_id};
     use flui_interaction::gesture::{

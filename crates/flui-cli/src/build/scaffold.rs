@@ -186,6 +186,7 @@ pub(crate) fn scaffold_platform_plan(
                             params.package,
                         ),
                         names_languages: false,
+                        orientation: None,
                     },
                     &crate::declarations::Declarations::default(),
                 ),

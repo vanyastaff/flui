@@ -377,7 +377,10 @@ impl FramePainter {
     /// Closes the current partial-frame region pass, sealing its segment so
     /// the pass's `draw_order` range is exact (ADR-0454 §3, ADR-0464 §4).
     pub(crate) fn end_region_pass(&mut self) {
-        self.finish_current_segment();
+        self.recording().target.close();
+        if let Some(DrawItem::Backdrop(pane)) = self.draw_order.last_mut() {
+            pane.ends_a_rect = true;
+        }
         if let Some(last) = self.partial_rects.last_mut() {
             last.items.end = self.draw_order.len();
         }
@@ -890,7 +893,7 @@ impl FramePainter {
             "Drawing commands"
         );
 
-        self.finish_current_segment();
+        self.recording().target.close();
         encoder.count_work(self.send_glyphs()?);
         let items = &mut self.draw_order;
         let follow = self.fills_to_follow.take();
@@ -1387,15 +1390,14 @@ impl FramePainter {
     }
 
     pub(crate) fn emit_spatial_op(&mut self, mut op: crate::record::spatial::SpatialOp) {
-        self.finish_current_segment();
         op.scissor = self.state.current_scissor();
         op.clip = (!self.state.clip_chain_ref().is_unclipped()).then(|| {
             crate::record::command_ir::GroupClip {
                 chain: self.state.clip_chain(),
             }
         });
-        self.draw_order
-            .push(crate::record::command_ir::DrawItem::Spatial(op));
+        let item = crate::record::command_ir::DrawItem::Spatial(op);
+        self.recording().target.push_apart(item);
     }
 
     /// Records `record_body` over `background`, then `custom_shader` over the whole of `map`'s

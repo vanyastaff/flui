@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use flui_foundation::{Variable, ViewKey};
 use flui_objects::{
-    Placement, RenderSliverCarousel, RenderSliverFixedExtentList, RenderSliverGrid,
+    ItemEffect, Placement, RenderSliverCarousel, RenderSliverFixedExtentList, RenderSliverGrid,
     RenderSliverList, RenderSliverVariedExtentList, RenderSliverWheel, RenderTreeSliver,
 };
 use flui_rendering::RenderUpdateImpact;
@@ -122,7 +122,23 @@ pub trait LazyMultiBoxRender:
         let _ = placement;
         RenderUpdateImpact::NONE
     }
+
+    /// Show each item through `effect`, or as it is laid out with `None`. Only a
+    /// [`ShowsItemEffect`] object is given one.
+    fn set_item_effect(&mut self, effect: Option<&Rc<dyn ItemEffect>>) -> RenderUpdateImpact {
+        let _ = effect;
+        RenderUpdateImpact::NONE
+    }
 }
+
+/// A [`LazyMultiBoxRender`] that shows its items through an [`ItemEffect`]: the lists and the grid,
+/// which show them one after another as they are laid out.
+pub trait ShowsItemEffect: LazyMultiBoxRender {}
+
+impl ShowsItemEffect for RenderSliverList {}
+impl ShowsItemEffect for RenderSliverVariedExtentList {}
+impl ShowsItemEffect for RenderSliverFixedExtentList {}
+impl ShowsItemEffect for RenderSliverGrid {}
 
 /// Implements [`LazyRender`] for the objects of flui-objects, whose source ends at the first index
 /// the builder declines: a declined index clamps the count, so every index past it lies past the

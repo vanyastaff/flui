@@ -622,6 +622,17 @@ pub(super) fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
 ///
 /// Red-check: tell the corner of a small node by its own size, or leave the drawn track as it was
 /// in `set_text_direction`.
+/// ```diff
+/// src/proxy/animated_transform.rs
+/// -        let corner = centre.x.hypot(centre.y).max(OUTSIDE);
+/// +        let corner = centre.x.hypot(centre.y).max(1e-3);
+/// ```
+/// ```diff
+/// src/proxy/animated_transform.rs
+///                  self.kind = Kind::Slide(direction);
+///                  if self.drawn.is_some() {
+/// -                    self.drawn = self.track_over(self.cell.size());
+/// ```
 pub(super) fn harness_an_animated_transforms_track_follows_its_node() {
     use flui_foundation::TextDirection;
     use flui_layer::{Spring, SpringTrack, TrackTime, TransformTrack};

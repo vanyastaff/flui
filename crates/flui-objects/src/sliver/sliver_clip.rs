@@ -385,8 +385,8 @@ impl RenderSliverClip<RRect> {
 }
 
 /// `shape` with its leading edge moved to the origin Flutter's `getClipOriginForOverlap` gives:
-/// the part of the shape that may slide under the overlap (`inside_extent`, less the sliver's own
-/// obstruction) is pushed up by the scroll offset, and the edge stays at or after minus that
+/// the part of the shape that may slide under the overlap (`inside_extent`, less what the sliver keeps
+/// pinned past its end) is pushed up by the scroll offset, and the edge stays at or after minus that
 /// part and at or before the end of the overlap. A negative overlap (a preceding sliver that
 /// lays out more than it paints, which the commit only warns about) leaves nothing to keep
 /// clear of, so the edge stays at or before the sliver's own. The moved edge never passes the
@@ -400,9 +400,8 @@ fn moved_to_overlap<S: SliverClipGeometry>(
     geometry: &SliverGeometry,
     behavior: ClipOverlapBehavior,
 ) -> S {
-    let flexible = (shape.inside_extent(constraints.axis(), behavior)
-        - geometry.max_scroll_obstruction_extent)
-        .max(0.0);
+    let flexible =
+        (shape.inside_extent(constraints.axis(), behavior) - geometry.pinned_extent).max(0.0);
     // Flutter's lower bound is `-min(flexible, scroll_offset)`. It differs from `-flexible` only
     // where the scroll offset is below `flexible`, and there `flexible - scroll_offset` is above
     // both bounds, so the origin is the same.

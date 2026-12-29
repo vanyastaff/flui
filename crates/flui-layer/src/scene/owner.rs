@@ -864,9 +864,11 @@ impl SceneWriter<'_> {
 
     /// `content`'s stream with the effects at the given entries replaced by
     /// new layers, the stream shared: how a composited-layer update
-    /// republishes a boundary without repainting it. It costs the content's
-    /// effects and the few siblings beside one that now draws otherwise, not its
-    /// chunks, and is written into a content the owner reclaimed when it holds
+    /// republishes a boundary without repainting it. It copies the
+    /// block of sixteen layers it writes into and reads the few siblings beside an
+    /// effect that now draws otherwise, not the content's chunks, and its other effects
+    /// only where a version looks a replaced one up otherwise (a leader made a clip). It
+    /// is written into a content the owner reclaimed when it holds
     /// one ([`SceneOwner::restock`]).
     ///
     /// # Errors

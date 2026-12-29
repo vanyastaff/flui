@@ -1480,7 +1480,8 @@ items while it paints.
 `RenderSliverClip<S>` (`RenderSliverClipRect`, `RenderSliverClipRRect`) passes layout through
 to its child and then builds its shape over the sliver's maximum paint rectangle
 (`sliver/max_paint_rect.rs`, Flutter 3.50.1's `getMaxPaintRect`: the geometry's maximum paint
-extent from where the leading edge is now, `scroll_offset + cache_extent + cache_origin` where
+extent from where the leading edge is now, less what the sliver keeps pinned past its end
+(`SliverGeometry::pinned_extent`), `scroll_offset + cache_extent + cache_origin` where
 that extent is infinite, across the claimed cross-axis extent). Unless
 `ClipOverlapBehavior::None`, the leading edge moves to the end of a preceding pinned sliver's
 overlap by Flutter's `getClipOriginForOverlap`, and never past the opposite edge, so the shape
@@ -1697,9 +1698,11 @@ out tight at the size of the `SurfaceBinding` at that index, painted inside
 `PaintContext::with_mesh_surface` under the `MeshSurfaceId` the view minted for the binding, and the
 scene shown binds that id as a `SurfaceContent::Layer` on the instance, so the children's subtrees are
 recorded before the scene that samples them. A hit meets the meshes nearest first and enters the child of each, until one is hit, at the
-hit's `surface_2d_point` (`uv` times the binding's size) through a translation entry, then the view
-reports itself hit, so a widget in the child wins a gesture over the view's own `on_pick`. A child's
-paint transform and window geometry stay its flat layout at the view's origin.
+hit's `surface_2d_point` (`uv` times the binding's size) through the map of the plane hit
+(`Scene3d::surface_transform_at`), then the view reports itself hit, so a widget in the child wins a
+gesture over the view's own `on_pick`. A child's paint transform is `Scene3d::surface_transform`, so its
+window geometry and semantics stand where the mesh shows it, and a child on a mesh that
+`Scene3d::may_show` denies has no semantics.
 Pinned by `harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface` and
 `harness_scene3d_view_enters_the_child_of_the_nearest_mesh`.
 

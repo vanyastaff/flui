@@ -2,7 +2,7 @@
 //! samples, the group its batch binds and its per-instance vertex data.
 
 use flui_foundation::geometry::Matrix4;
-use flui_painting::scene3d::{MeshInstance3d, PbrMaterial, SurfaceContent};
+use flui_painting::scene3d::{MeshInstance3d, SurfaceContent};
 
 use crate::resources::{GpuResources, image_range::ImageRangeBinding, texture_pool::PooledTexture};
 
@@ -48,6 +48,12 @@ pub(super) struct MaterialViews {
 }
 
 impl MaterialViews {
+    /// Whether a texel of the material's base colour may cover a pixel in part, though the
+    /// material does not blend: every texture may, for none states its alpha.
+    pub(super) const fn may_be_translucent(&self) -> bool {
+        self.base.is_some()
+    }
+
     /// What the material binds: its own textures, and the stand-ins that leave
     /// its factors as they are for those it lacks.
     pub(super) fn binding(
@@ -73,7 +79,7 @@ impl MaterialViews {
 pub(super) fn resolve_materials(
     instances: &[MeshInstance3d],
     instance_surfaces: &[Option<u16>],
-    live_textures: &[PooledTexture],
+    live_textures: &[Option<PooledTexture>],
     resources: &mut GpuResources,
     views: &mut Vec<MaterialViews>,
 ) -> bool {
@@ -98,7 +104,7 @@ pub(super) fn resolve_materials(
                 instance_surfaces
                     .get(idx)
                     .and_then(|&slot| slot)
-                    .and_then(|s_idx| live_textures.get(usize::from(s_idx)))
+                    .and_then(|s_idx| live_textures.get(usize::from(s_idx))?.as_ref())
                     .map(|t| t.view().clone()),
                 None,
                 BaseTexels::Surface,
@@ -126,12 +132,6 @@ pub(super) fn resolve_materials(
         });
     }
     complete
-}
-
-/// Whether an instance of `material` composites through WBOIT: it blends,
-/// or its base colour is not opaque.
-pub(super) fn is_translucent(material: &PbrMaterial) -> bool {
-    material.alpha_blend || material.base_color[3] < 0.999
 }
 
 /// The per-instance vertex data of `inst`, whose material resolved to `views`.

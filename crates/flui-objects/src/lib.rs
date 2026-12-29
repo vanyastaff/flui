@@ -98,7 +98,7 @@ pub use proxy::{
     RenderLeaderLayer, RenderMask, RenderOpacity, RenderOverPopups, RenderPaintAnchor,
     RenderPhysicalModel, RenderPhysicalShape, RenderPopup, RenderRepaintBoundary,
     RenderSemanticsAnnotations, RenderShaderMask, RenderShimmerMask, RenderSkeleton,
-    RenderSubtreeAnchor, RenderVisibility, TransformMotion, ValueTrack,
+    RenderSubtreeAnchor, RenderVisibility, ScrollItems, ScrolledItem, TransformMotion, ValueTrack,
 };
 pub use proxy::{
     GatedCustomAction, RenderExcludeSemantics, RenderIndexedSemantics, RenderMergeSemantics,
@@ -139,10 +139,10 @@ pub use sliver::{
     RenderSliverClipRect, SliverClipGeometry,
 };
 pub use sliver::{
-    EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, MAX_TREE_REVEALS,
-    RenderSliverVariedExtentList, RenderTreeSliver, RosterEdit, RosterId, RosterRevision,
-    StickyRows, StickyRowsError, TreeIndentation, TreeIndentationError, TreeReveal,
-    TreeRowDelegate,
+    EAGER_EXTENT_LIMIT, ItemAppearance, ItemEffect, ItemExtentDelegate, ItemExtentDimensions,
+    ItemProgress, MAX_TREE_REVEALS, RenderSliverVariedExtentList, RenderTreeSliver, RosterEdit,
+    RosterId, RosterRevision, StickyRows, StickyRowsError, TreeIndentation, TreeIndentationError,
+    TreeReveal, TreeRowDelegate,
 };
 pub use sliver::{
     FloatingHeaderMode, FloatingMode, FloatingPinnedMode, RenderSliverFloatingExtentHeader,

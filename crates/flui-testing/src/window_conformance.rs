@@ -82,9 +82,9 @@ use flui_platform::input::regions::{InputRegion, InputRegionKind};
 use flui_platform::popup::{PlacementSide, PopupCommand, PopupPage, PopupPlacement, PopupShow};
 use flui_platform::{
     AdmissionError, AppTitleBar, ApplyError, AspectRatio, Attention, Availability, CursorGrab,
-    EventTime, FrameRateHint, FrameRequest, IconImage, PlatformWindow, SizeConstraints,
-    Unsupported, UnsupportedReason, WindowCapability, WindowCommand, WindowExtent, WindowFocus,
-    WindowFrame, WindowLevel, WindowMaterial, WindowMode, WindowPosition, WindowState,
+    EventTime, FrameRateHint, FrameRequest, IconImage, PlatformWindow, ScreenOrientation,
+    SizeConstraints, Unsupported, UnsupportedReason, WindowCapability, WindowCommand, WindowExtent,
+    WindowFocus, WindowFrame, WindowLevel, WindowMaterial, WindowMode, WindowPosition, WindowState,
 };
 
 use crate::window_commands::AdmitAndApply;
@@ -372,6 +372,9 @@ fn sample_commands(state: &WindowState) -> Vec<WindowCommand> {
         WindowCommand::ExcludeFromCapture(false),
         WindowCommand::KeepScreenOn(true),
         WindowCommand::KeepScreenOn(false),
+        WindowCommand::HoldOrientation(Some(ScreenOrientation::Landscape)),
+        WindowCommand::HoldOrientation(Some(ScreenOrientation::Current)),
+        WindowCommand::HoldOrientation(None),
         WindowCommand::Popup(PopupCommand::Show(Box::new(PopupShow::new(
             popup,
             PopupPage::new(
