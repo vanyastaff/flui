@@ -5,5 +5,5 @@
 
 ### Changed
 
-- **`flui-material`**: the Android selection toolbar grows into its column over 140 ms, as Flutter's
-  does, on the side of the text where all of it fits.
+- **`flui-material`**: the Android selection toolbar grows into its column over 140 ms, the time
+  Flutter takes, on the side of the text where all of it fits.

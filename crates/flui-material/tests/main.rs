@@ -861,6 +861,10 @@ fn text_input_contracts() {
             selection_toolbar::the_open_toolbar_does_not_grow_under_reduced_motion,
         ),
         (
+            "selection_toolbar::an open toolbar given other commands shows its row",
+            selection_toolbar::an_open_toolbar_given_other_commands_shows_its_row,
+        ),
+        (
             "text_field::tapping the decorated area focuses the field and reaches the decorator",
             text_field::tapping_the_decorated_area_focuses_the_field_and_reaches_the_decorator,
         ),

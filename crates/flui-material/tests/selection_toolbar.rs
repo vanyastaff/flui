@@ -466,26 +466,6 @@ fn shown_card(t: &mut Tester, glyph: &str) -> (Rect, f64, f64) {
     })
 }
 
-/// An app of 150 by 400 with a text `top` from its top, whose touch toolbar holds its last command
-/// behind the more button.
-fn narrow_toolbar_at(top: f64, motion: MotionOverride) -> Tester {
-    let mut t = Tester::mount_in(
-        MaterialApp::new(
-            Padding::new(EdgeInsets::new(top, 0.0, 0.0, 20.0)).child(
-                Align::new(Alignment::TOP_LEFT).child(
-                    SelectionArea::new(Text::new("alpha beta"))
-                        .menu_command(GestureCommand::new("Go", Go)),
-                ),
-            ),
-        )
-        .theme(ThemeData::light()),
-        TestWindow::new(WindowSpec::new(150, 400).platform(TargetPlatform::Android)),
-    );
-    t.platform().set_motion(motion);
-    long_press_middle(&mut t);
-    t
-}
-
 /// The open toolbar has its whole box from its first frame, on the side of the text where all of
 /// it fits, and grows inside it from the height of the row, away from the text. The second text
 /// has room over it for the row and none for the column, so opening moves the toolbar under it.
@@ -497,6 +477,13 @@ pub fn the_open_toolbar_grows_away_from_the_text_in_a_box_that_stands_still() {
         let mut t = narrow_toolbar_at(top, MotionOverride::Full);
         t.tap(&find::button("More"));
         let mut frames = vec![shown_card(&mut t, BACK)];
+        // The end it has not grown to is not there for assistive technology either.
+        let far = if above { "Back" } else { "Go" };
+        assert_eq!(
+            buttons_named(&mut t, far),
+            0,
+            "{far} at {top} before the growth"
+        );
         for _ in 0..20 {
             t.pump_for(Duration::from_millis(16));
             frames.push(shown_card(&mut t, BACK));
@@ -532,6 +519,7 @@ pub fn the_open_toolbar_grows_away_from_the_text_in_a_box_that_stands_still() {
             "through heights between the two: {heights:?}"
         );
         assert_eq!(heights.last(), Some(&card.height()), "to all of the card");
+        assert_eq!(buttons_named(&mut t, far), 1, "{far} at {top} after it");
 
         // Back at the row nothing is cut.
         t.tap(&find::button("Back"));
@@ -547,12 +535,51 @@ pub fn the_open_toolbar_grows_away_from_the_text_in_a_box_that_stands_still() {
     }
 }
 
-/// Under reduced motion the open toolbar is whole in the first frame it stands still in.
+/// Under reduced motion the frame that opens the toolbar shows all of it.
 pub fn the_open_toolbar_does_not_grow_under_reduced_motion() {
     let mut t = narrow_toolbar_at(250.0, MotionOverride::Reduce);
     t.tap(&find::button("More"));
-    t.pump_for(Duration::from_millis(16));
     let (card, top, bottom) = shown_card(&mut t, BACK);
     assert_eq!((top, bottom), (card.top(), card.bottom()));
+    t.finish();
+}
+
+/// A text `top` from the top of the window whose menu ends in `commands`.
+fn app_at(top: f64, commands: &[&'static str]) -> MaterialApp {
+    let area = commands.iter().fold(
+        SelectionArea::new(Text::new("alpha beta")),
+        |area, command| area.menu_command(GestureCommand::new(*command, Go)),
+    );
+    MaterialApp::new(
+        Padding::new(EdgeInsets::new(top, 0.0, 0.0, 20.0))
+            .child(Align::new(Alignment::TOP_LEFT).child(area)),
+    )
+    .theme(ThemeData::light())
+}
+
+/// [`app_at`] in a window of 150 by 400, whose touch toolbar holds its last command, `Go`, behind
+/// the more button.
+fn narrow_toolbar_at(top: f64, motion: MotionOverride) -> Tester {
+    let mut t = Tester::mount_in(
+        app_at(top, &["Go"]),
+        TestWindow::new(WindowSpec::new(150, 400).platform(TargetPlatform::Android)),
+    );
+    t.platform().set_motion(motion);
+    long_press_middle(&mut t);
+    t
+}
+
+/// An open toolbar given other commands goes back to its row, where the first of them stand.
+pub fn an_open_toolbar_given_other_commands_shows_its_row() {
+    let mut t = narrow_toolbar_at(250.0, MotionOverride::Full);
+    t.tap(&find::button("More"));
+    t.pump_for(Duration::from_millis(200));
+    assert_eq!(buttons_named(&mut t, "Back"), 1);
+    t.replace_root(app_at(250.0, &["Go", "Stay"]));
+    settle(&mut t);
+    assert_eq!(
+        (buttons_named(&mut t, "Back"), buttons_named(&mut t, "More")),
+        (0, 1)
+    );
     t.finish();
 }

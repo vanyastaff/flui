@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use flui_animation::{Animation, MotionSpec};
+use flui_animation::{Animation, MotionPolicy, MotionSpec};
 use flui_foundation::CreationSite;
 use flui_foundation::geometry::{Rect, Size};
 use flui_objects::{ClipShape, RenderClip};
@@ -14,6 +14,8 @@ use flui_view::prelude::*;
 use flui_view::{Child, ConfiguredView, RenderObjectContext, impl_render_view};
 
 use super::placement::{ToolbarPlacementWatch, ToolbarSide};
+use flui_view::environment::MediaQuery;
+
 use crate::AnimatedBuilder;
 use crate::animated::implicitly_animated::{ImplicitMotion, MotionBuilder};
 
@@ -106,6 +108,8 @@ impl std::fmt::Debug for ToolbarUnfold {
 #[derive(Debug)]
 pub struct ToolbarUnfoldState {
     grown: ImplicitMotion<f64>,
+    /// Whether motion is reduced: a run would show the row for a frame before the clock ends it.
+    is_motion_reduced: bool,
 }
 
 impl StatefulView for ToolbarUnfold {
@@ -114,21 +118,29 @@ impl StatefulView for ToolbarUnfold {
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
         ToolbarUnfoldState {
             grown: ImplicitMotion::new("ToolbarUnfold", 1.0, 1.0, &self.motion),
+            is_motion_reduced: false,
         }
+    }
+}
+
+impl ToolbarUnfoldState {
+    fn read_ambient(&mut self, ctx: &dyn LifecycleContext) {
+        self.grown.bind(ctx);
+        self.is_motion_reduced = MediaQuery::motion_of(ctx) == Some(MotionPolicy::Reduce);
     }
 }
 
 impl ViewState<ToolbarUnfold> for ToolbarUnfoldState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.grown.bind(ctx);
+        self.read_ambient(ctx);
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        self.grown.bind(ctx);
+        self.read_ambient(ctx);
     }
 
     fn did_update_view(&mut self, old_view: &ToolbarUnfold, new_view: &ToolbarUnfold) {
-        if new_view.open && !old_view.open {
+        if new_view.open && !old_view.open && !self.is_motion_reduced {
             // Refused, the toolbar is whole, as the last run left it.
             self.grown.restart_then(0.0, 1.0, &new_view.motion, || {});
         }
