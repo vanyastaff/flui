@@ -350,7 +350,6 @@ pub(crate) fn shown_bounds(
     state: &TreeState,
     node: &NodeRef<'_>,
 ) -> Option<Bounds<f64>> {
-<<<<<<< HEAD
     let ratio = owner.device_pixel_ratio();
     let mut shown = logical_bounds(node, ratio)?;
     let mut surface = state.root();
@@ -371,46 +370,6 @@ pub(crate) fn shown_bounds(
         shown = shown.intersect(&surface)?;
     }
     (!shown.is_empty()).then_some(shown)
-=======
-    let rect = logical_bounds(node, published_ratio);
-    let window = logical_bounds(&state.root(), published_ratio);
-    let shown = rect.and_then(|rect| match window {
-        Some(window) => rect.intersect(&window),
-        None => Some(rect),
-    });
-    clipped(shown, clipping_ancestors(node), published_ratio)
-}
-
-/// The part of `node`'s bounds, in logical pixels, that the clipping ancestors `counts` admits
-/// show, whatever the window shows: what a node on a popup shows on it. `None` as
-/// [`shown_bounds`] answers it.
-pub(crate) fn shown_by_clips(
-    node: &NodeRef<'_>,
-    published_ratio: f64,
-    counts: impl Fn(&NodeRef<'_>) -> bool,
-) -> Option<Bounds<f64>> {
-    clipped(
-        logical_bounds(node, published_ratio),
-        clipping_ancestors(node).filter(counts),
-        published_ratio,
-    )
-}
-
-/// What `clips` leave of `shown`; `None` when that is empty.
-fn clipped<'s>(
-    shown: Option<Bounds<f64>>,
-    clips: impl Iterator<Item = NodeRef<'s>>,
-    published_ratio: f64,
-) -> Option<Bounds<f64>> {
-    clips
-        .fold(shown, |shown, clip| {
-            match logical_bounds(&clip, published_ratio) {
-                Some(clip) => shown.and_then(|shown| shown.intersect(&clip)),
-                None => shown,
-            }
-        })
-        .filter(|shown| !shown.is_empty())
->>>>>>> origin/main
 }
 
 /// Whether `node` is the page of a popup or stands in one.

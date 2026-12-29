@@ -68,11 +68,7 @@ use flui_protocol::{
 };
 
 use crate::agent::{
-<<<<<<< HEAD
     AgentFilter, Placement, Published, WireReadError, element_id, is_on_popup, shown_bounds,
-=======
-    AgentFilter, Placement, Published, WireReadError, element_id, shown_bounds, shown_by_clips,
->>>>>>> origin/main
     wire_node,
 };
 use crate::owner::SemanticsOwner;
@@ -173,9 +169,7 @@ impl SemanticsOwner {
     /// `revealed` answers how much of a rect in the window's coordinates, which
     /// this render object or a region of it takes up, a pointer reaches once it
     /// is scrolled into view: `PipelineOwner::revealed_size` in
-    /// `flui-rendering`. What it answers `None` for is not judged. `popup_of` answers
-    /// the popup an element stands on, which shows past the window and past the popup it
-    /// was opened from: `PipelineOwner::popup_of`.
+    /// `flui-rendering`. What it answers `None` for is not judged.
     ///
     /// # Errors
     ///
@@ -185,7 +179,6 @@ impl SemanticsOwner {
         minimum: MinimumTarget,
         placement: Placement,
         revealed: impl Fn(RenderId, Rect<f64>) -> Option<Size>,
-        popup_of: impl Fn(ElementId) -> Option<RenderId>,
     ) -> Result<Vec<AuditFinding>, WireReadError> {
         let filter = AgentFilter::of(self);
         // The size `element` was laid out with, and what a pointer reaches of it.
@@ -207,21 +200,8 @@ impl SemanticsOwner {
                 if !is_target(&node, &wire) {
                     continue;
                 }
-<<<<<<< HEAD
                 // Nothing shows it, and it is not judged.
                 if shown_bounds(self, state, &node).is_none() {
-=======
-                // Nothing shows any of it now, and it is not judged. A popup shows past the window,
-                // so there only the clips on that popup hide it.
-                let shown = if let Some(popup) = popup_of(id) {
-                    shown_by_clips(&node, published_ratio, |clip| {
-                        element_id(clip).and_then(&popup_of) == Some(popup)
-                    })
-                } else {
-                    shown_bounds(state, &node, published_ratio)
-                };
-                if shown.is_none() {
->>>>>>> origin/main
                     continue;
                 }
                 // One laid out with no size is what `audit_unreachable` finds.
