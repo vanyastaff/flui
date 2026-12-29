@@ -8,15 +8,21 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_material::{ButtonStyle, ElevatedButton, InkWell, Theme, ThemeData};
-use flui_objects::{RenderErrorBox, RenderPadding, RenderPhysicalModel};
+use flui_material::{
+    AnimatedIcons, ButtonStyle, ElevatedButton, IconButton, InkWell, Theme, ThemeData,
+};
+use flui_objects::{RenderErrorBox, RenderIcon, RenderPadding, RenderPhysicalModel};
 use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::layout::Mounted;
+use flui_sdk::animation::ConstantAnimation;
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::Color;
+use flui_sdk::painting::typography::{TextSpan, TextStyle};
+use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    SizedBox, Text, WidgetState, WidgetStateProperty, WidgetStates, WidgetStatesController,
+    AnimatedIcon, Icon, IconData, IconTheme, IconThemeData, Row, SizedBox, Text, WidgetState,
+    WidgetStateProperty, WidgetStates, WidgetStatesController,
 };
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
 
@@ -189,6 +195,128 @@ pub fn hovering_and_pressing_a_button_repaints_without_building() {
         at_rest, detach,
         "coming to rest builds what a well's detach builds, and nothing of the button"
     );
+    t.finish();
+}
+
+/// A foreground that varies by state repaints the label and an icon in it and
+/// builds nothing, on a text button and on an icon button alike; an icon size and an opacity
+/// set above the button reaches the icon, for which the button names none.
+///
+/// Red-check: the label takes the foreground of the last build.
+/// ```diff
+/// src/button_style_button.rs
+/// -            label = label.live_color(foreground.clone());
+/// +            label = label.live_color(PaintValue::Fixed(foreground.get()));
+/// ```
+///
+/// Red-check: the button's icon theme hides the enclosing one's fields.
+/// ```diff
+/// src/button_style_button.rs
+/// -        let mut icons = IconTheme::maybe_of(ctx)
+/// -            .unwrap_or_default()
+/// -            .merge(&view.icons);
+/// +        let _ = ctx;
+/// +        let mut icons = view.icons.clone();
+/// ```
+pub fn a_foreground_that_varies_by_state_repaints_the_label_and_the_icon() {
+    let style = || ButtonStyle {
+        foreground_color: Some(WidgetStateProperty::resolve_with(
+            |states: &WidgetStates| Some(by_state(states)),
+        )),
+        ..ButtonStyle::default()
+    };
+    let icon = || Icon::new(IconData::new(0x41)).semantic_label("Star");
+    let sized = |button: BoxedView| {
+        Theme::new(
+            ThemeData::light(),
+            IconTheme::new(IconThemeData::default().size(18.0).opacity(0.5), button),
+        )
+    };
+    let label = || Row::new(vec![icon().boxed(), Text::new("Save").boxed()]);
+    let text_button = ElevatedButton::new(label()).on_pressed(|_ctx| {});
+    let icon_button = IconButton::new(icon()).on_pressed(|_ctx| {});
+    let (attach, _) = well_painter_builds();
+    let glyphs = |t: &mut Tester| {
+        let commands = t.frame().draw_list();
+        let mut colors = Vec::new();
+        for command in &commands {
+            if let DrawOp::Paragraph { fill, .. } = &command.op {
+                colors.extend(fill.color());
+            }
+        }
+        colors
+    };
+    for (view, has_text, side) in [
+        (text_button.style(style()).boxed(), true, 18.0),
+        (icon_button.style(style()).boxed(), false, 24.0),
+    ] {
+        // The icon comes first and takes half of the colour, the text the whole of it.
+        let drawn = |color: Color| {
+            let icon = std::iter::once(color.with_opacity(0.5));
+            icon.chain(has_text.then_some(color)).collect::<Vec<_>>()
+        };
+        let mut t = Tester::mount_in(sized(view), window());
+        assert_eq!(glyphs(&mut t), drawn(IDLE));
+        let shown = t.frame().only::<RenderIcon>().expect("one icon").rect();
+        assert_eq!(shown.expect("it is laid out").width(), side);
+
+        let mouse = HeldPointer::mouse();
+        let hovered = builds(&mut t, |t| mouse.move_to(t, ON));
+        assert_eq!(glyphs(&mut t), drawn(HOVERED));
+        assert_eq!(hovered, attach, "a hover builds what a well's does");
+        let pressed = builds(&mut t, |t| mouse.press(t, ON));
+        assert_eq!(glyphs(&mut t), drawn(PRESSED));
+        assert_eq!(pressed, 0, "a press builds nothing");
+        t.finish();
+    }
+}
+
+/// Of a label's text and its icons, what names no colour follows the
+/// foreground, an icon of paths too, and a span that names one keeps it,
+/// though it be the very foreground of the button at rest.
+pub fn what_names_its_colour_in_a_label_keeps_it() {
+    let foreground =
+        WidgetStateProperty::resolve_with(|states: &WidgetStates| Some(by_state(states)));
+    let style = ButtonStyle {
+        foreground_color: Some(foreground),
+        ..ButtonStyle::default()
+    };
+    let named = TextSpan::styled("b", TextStyle::new().with_color(IDLE));
+    let label = Row::new(vec![
+        Text::rich(TextSpan::new("a ").with_child(named)).boxed(),
+        AnimatedIcon::new(AnimatedIcons::MENU_CLOSE, ConstantAnimation::new(0.0))
+            .size(12.0)
+            .boxed(),
+    ]);
+    let button = ElevatedButton::new(label)
+        .on_pressed(|_ctx| {})
+        .style(style);
+    let mut t = Tester::mount_in(Theme::new(ThemeData::light(), button), window());
+    let inks = |t: &mut Tester| {
+        let commands = t.frame().draw_list();
+        let (mut texts, mut icons) = (Vec::new(), Vec::new());
+        for command in &commands {
+            match &command.op {
+                DrawOp::Paragraph {
+                    paragraph, fill, ..
+                } => texts.extend(
+                    paragraph
+                        .runs()
+                        .map(|run| run.fill().unwrap_or(fill).color().expect("one colour")),
+                ),
+                DrawOp::Path { paint, .. } => icons.push(paint.color),
+                _ => {}
+            }
+        }
+        icons.dedup();
+        (texts, icons)
+    };
+    assert_eq!(inks(&mut t), (vec![IDLE, IDLE], vec![IDLE]));
+    let mouse = HeldPointer::mouse();
+    mouse.move_to(&mut t, ON);
+    assert_eq!(inks(&mut t), (vec![HOVERED, IDLE], vec![HOVERED]));
+    mouse.press(&mut t, ON);
+    assert_eq!(inks(&mut t), (vec![PRESSED, IDLE], vec![PRESSED]));
     t.finish();
 }
 

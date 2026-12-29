@@ -5,11 +5,15 @@ use flui_semantics::SemanticsAnchor;
 
 use super::super::leaders::TextLeaders;
 use super::links::{ShownLinksListener, SpanRuns, TextLinkFocus, TextLinkRoute};
+use crate::SubtreeAnchor;
 
-/// What answers the links of a paragraph and shows its selection. Most text has neither, so a
+/// What answers the links of a paragraph, shows its selection and names it. Most text has none, so a
 /// paragraph holds this behind a pointer, made when a field is first set and kept from then on.
 #[derive(Debug)]
 pub(super) struct Interaction {
+    /// Where the paragraph publishes its own id while it is mounted, for
+    /// whoever measures its glyphs.
+    pub(super) anchor: Option<SubtreeAnchor>,
     /// The text cut where its link or cursor changes.
     pub(super) runs: SpanRuns,
     /// How the owner reaches each link, in
@@ -49,6 +53,7 @@ impl Interaction {
 
     pub(super) const fn none() -> Self {
         Self {
+            anchor: None,
             runs: SpanRuns::NONE,
             link_routes: Vec::new(),
             link_focus: None,

@@ -19,8 +19,14 @@ use crate::typography::SpanPaint;
 use crate::typography::{TextDecoration, TextStyle};
 
 type CachedBackgrounds = Box<[(Rect<f64>, Color)]>;
-/// The stretches, and the colour of the paragraph they were found in, where it is one.
-type CachedDecorations = (Option<Color>, Box<[Ruled]>);
+
+/// The stretches found for the spans' decorations.
+#[derive(Debug)]
+struct CachedDecorations {
+    /// The paragraph's colour, where a span that names it shares a line with the text beside it.
+    joined: Option<Color>,
+    stretches: Box<[Ruled]>,
+}
 
 #[derive(Debug, Default)]
 struct DecorCache {
@@ -163,6 +169,10 @@ impl SpanDecor {
 
     /// The stretches the spans' decorations are drawn along, over glyphs painted as `fills`
     /// says in a paragraph drawn with `root`. The fills of one layout stand while its decor does.
+    ///
+    /// A stretch does not hold the paragraph's fill, so those found once serve every colour given
+    /// at paint. Only a span that names the very colour the paragraph is painted in shares a line
+    /// with the text beside it, which the colour therefore decides.
     pub(super) fn decorated(
         &self,
         layout: &ParagraphLayout,
@@ -172,22 +182,31 @@ impl SpanDecor {
         if self.decorations.is_empty() {
             return Cow::Borrowed(&[]);
         }
-        let stretches = || {
+        let stretches = |joined: Option<Color>| {
             Ruled::along(layout, &|site| {
                 let decoration = self.decorations.get(site.span).copied().flatten()?;
-                Drawn::of(decoration, site.span, fills, root)
+                Drawn::of(decoration, site.span, fills, joined)
             })
         };
-        // A stretch names the paragraph's gradient and holds none of it.
         let root = root.color();
+        let joins = |found: &[Ruled]| {
+            root.is_some_and(|root| found.iter().any(|ruled| ruled.is_drawn_in(root)))
+        };
         let cache = self.cache.get_or_init(Box::default);
-        let (cached_root, cached_stretches) = cache
-            .decorations
-            .get_or_init(|| (root, stretches().into_boxed_slice()));
-        if *cached_root == root {
-            return Cow::Borrowed(cached_stretches);
+        let cached = cache.decorations.get_or_init(|| {
+            let apart = stretches(None);
+            let joined = root.filter(|_| joins(&apart));
+            let found = joined.map_or(apart, |root| stretches(Some(root)));
+            CachedDecorations {
+                joined,
+                stretches: found.into_boxed_slice(),
+            }
+        });
+        match cached.joined {
+            Some(_) if cached.joined != root => Cow::Owned(stretches(root)),
+            None if joins(&cached.stretches) => Cow::Owned(stretches(root)),
+            _ => Cow::Borrowed(&cached.stretches),
         }
-        Cow::Owned(stretches())
     }
 
     /// Whether some span has a background.

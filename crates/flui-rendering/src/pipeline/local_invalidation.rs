@@ -283,6 +283,13 @@ impl LocalDirtyInbox {
             .is_some_and(|attachment| attachment.holds(id, epoch) && attachment.active)
     }
 
+    /// The epoch `id` is attached under, while it is.
+    fn attached(&self, id: RenderId) -> Option<AttachmentEpoch> {
+        let attachments = self.attachments.borrow();
+        let attachment = attachments.get(slot_index(id))?.as_ref()?;
+        (attachment.active && attachment.generation == id.generation()).then_some(attachment.epoch)
+    }
+
     /// Withdraws `epoch` of `id`: its marks are dropped and its handles
     /// refuse marks for good.
     fn withdraw(&self, id: RenderId, epoch: AttachmentEpoch) {
@@ -322,6 +329,42 @@ pub struct LocalRenderInvalidationHandle {
     epoch: AttachmentEpoch,
 }
 
+/// The node of a [`LocalRenderInvalidationHandle`] and its owner, without the attachment.
+///
+/// An object keeps it in place of the handle where a page holds the object by the thousand and few
+/// of them ever listen to anything: it is a third smaller.
+#[derive(Clone)]
+pub struct LocalRenderNode {
+    inbox: Weak<LocalDirtyInbox>,
+    id: RenderId,
+}
+
+impl LocalRenderNode {
+    /// The node.
+    #[must_use]
+    pub fn id(&self) -> RenderId {
+        self.id
+    }
+
+    /// The handle of the node's present attachment; `None` while it is detached and once its owner is
+    /// gone.
+    #[must_use]
+    pub fn handle(&self) -> Option<LocalRenderInvalidationHandle> {
+        let epoch = self.inbox.upgrade()?.attached(self.id)?;
+        Some(LocalRenderInvalidationHandle {
+            inbox: Weak::clone(&self.inbox),
+            id: self.id,
+            epoch,
+        })
+    }
+}
+
+impl std::fmt::Debug for LocalRenderNode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("LocalRenderNode").field(&self.id).finish()
+    }
+}
+
 impl std::fmt::Debug for LocalRenderInvalidationHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let active = self
@@ -340,6 +383,15 @@ impl LocalRenderInvalidationHandle {
     #[must_use]
     pub fn id(&self) -> RenderId {
         self.id
+    }
+
+    /// The node without the attachment.
+    #[must_use]
+    pub fn node(&self) -> LocalRenderNode {
+        LocalRenderNode {
+            inbox: Weak::clone(&self.inbox),
+            id: self.id,
+        }
     }
 
     /// The attachment interval this capability addresses.
