@@ -18,7 +18,7 @@ use flui_foundation::{
     FrameEpoch, FrameStamp, GpuFault, MonotonicClock, SurfaceGeneration, SystemClock,
 };
 use flui_layer::{
-    DamageMode, DamageRegion, RasterBase, RedrawScratch, SceneSnapshot, SceneVersionId, SurfaceKey,
+    DamageMode, RasterBase, RedrawScratch, SceneSnapshot, SceneVersionId, SurfaceKey,
 };
 use flui_runtime::sink::SubmitVerdict;
 
@@ -279,16 +279,10 @@ impl EmbeddedPainter {
             stage.generation,
         );
         let textures = self.link.textures(!stage.has_textures);
-        let mut damage = stage.base.damage_for(&publication, surface);
-        // A new image changes the pixels of what draws it and of nothing else (ADR-0304 §9).
-        if !matches!(damage, DamageRegion::Full(_)) && !textures.is_empty() {
-            let users = publication.scene.texture_damage(
-                textures.changed(),
-                surface.size,
-                &mut self.scratch,
-            );
-            damage = stage.base.thresholded(damage.union(users), surface.size);
-        }
+        let damage =
+            stage
+                .base
+                .damage_for(&publication, surface, textures.changed(), &mut self.scratch);
         let version = publication.scene.id();
         let stamp = FrameStamp::new(
             self.link.frames().address(),

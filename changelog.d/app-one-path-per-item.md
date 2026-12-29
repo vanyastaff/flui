@@ -1,6 +1,6 @@
 ### Changed
 
-- `flui-app`: every public item is at the crate root once. The `flui_app::app` and `flui_app::app::runner` modules are no longer public, so `flui_app::app::register_font` and `flui_app::app::runner::register_font` are `flui_app::register_font`, and `flui_app::app::AppConfig` is `flui_app::AppConfig`; `flui_app::app::DevReload` is now `flui_app::DevReload`. The facade's paths (`flui::app`, `flui::AppConfig`) are unchanged.
+- `flui-app`: every public item is at the crate root once. The `flui_app::app` and `flui_app::app::runner` modules are no longer public, so `flui_app::app::register_font` and `flui_app::app::runner::register_font` are `flui_app::register_font`, and `flui_app::app::AppConfig` is `flui_app::AppConfig`. The facade's paths (`flui::app`, `flui::AppConfig`) are unchanged.
 - `flui_app::AppConfig`'s fields are no longer public: an application sets them through the builder methods, which carry the field names (`AppConfig::new().title("Notes").size(900, 700)`). The struct is no longer `#[non_exhaustive]`, since nothing can construct it by literal.
 
 ### Removed

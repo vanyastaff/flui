@@ -8,7 +8,7 @@ use flui_painting::styling::Color;
 use flui_painting::typography::{
     BaselineShift, DecorationThickness, FontStyle, FontWeight, TextAlign, TextDecoration,
     TextDecorationLines, TextDecorationSkipInk, TextDecorationStyle, TextOverflow, TextSpan,
-    TextStyle,
+    TextStyle, TextWrap,
 };
 use flui_painting::{
     Canvas, DisplayList, DrawOp, FontCollection, LongTextPainter, TextContext, TextMeasurement,
@@ -196,7 +196,7 @@ pub(crate) fn an_underline_leaves_the_ink_that_crosses_it_free() {
             "cut at its start",
             underlined("nothing of this and happy days")
                 .with_overflow(TextOverflow::StartEllipsis)
-                .with_wrap(false),
+                .with_wrap(TextWrap::NoWrap),
             900.0,
             1.0,
             3,

@@ -15,7 +15,7 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, OnceLock};
 
 use crate::typography::{
-    Hyphens, InlineSpan, TextAlign, TextBaseline, TextLanguage, TextOverflow, TextStyle,
+    Hyphens, InlineSpan, TextAlign, TextBaseline, TextLanguage, TextOverflow, TextStyle, TextWrap,
 };
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
@@ -113,8 +113,8 @@ pub struct TextPainter {
     /// Maximum number of lines before truncation.
     pub(super) max_lines: Option<NonZeroU32>,
 
-    /// Whether lines break where the box is too narrow for them.
-    pub(super) wrap: bool,
+    /// Where lines end beside the hard breaks.
+    pub(super) wrap: TextWrap,
 
     /// What is left out where the box is too small, and what stands for it.
     pub(super) overflow: TextOverflow,
@@ -237,7 +237,7 @@ impl TextPainter {
             text_sizing: None,
             font_weight_adjustment: 0,
             max_lines: None,
-            wrap: true,
+            wrap: TextWrap::Wrap,
             overflow: TextOverflow::Visible,
             hyphens: Hyphens::Manual,
             layout_cache: None,
@@ -297,9 +297,9 @@ impl TextPainter {
         self
     }
 
-    /// Sets whether lines break where the box is too narrow for them.
+    /// Sets where lines end beside the hard breaks.
     #[must_use]
-    pub fn with_wrap(mut self, wrap: bool) -> Self {
+    pub fn with_wrap(mut self, wrap: TextWrap) -> Self {
         self.set_wrap(wrap);
         self
     }
@@ -380,11 +380,10 @@ impl TextPainter {
         self.max_lines.map(NonZeroU32::get)
     }
 
-    /// Whether lines break where the box is too narrow for them, and not at hard
-    /// breaks alone.
+    /// Where lines end beside the hard breaks.
     #[inline]
     #[must_use]
-    pub fn wrap(&self) -> bool {
+    pub fn wrap(&self) -> TextWrap {
         self.wrap
     }
 
@@ -528,8 +527,8 @@ impl TextPainter {
         }
     }
 
-    /// Sets whether lines break where the box is too narrow for them.
-    pub fn set_wrap(&mut self, wrap: bool) -> Invalidation {
+    /// Sets where lines end beside the hard breaks.
+    pub fn set_wrap(&mut self, wrap: TextWrap) -> Invalidation {
         if self.wrap == wrap {
             return Invalidation::None;
         }

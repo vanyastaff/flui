@@ -498,7 +498,7 @@ overlay, by `flui-runtime`:
 
 An external texture is not a layer: `RenderTexture` (`flui-objects`) records a `DrawOp::Texture`
 into its picture (ADR-0233), the version indexes each chunk's texture draws, and a texture frame
-damages those users (`SceneVersion::texture_damage`), while the host hands each frame's
+damages those users (`RasterBase::damage_for`, the one place a host asks for a frame's damage), while the host hands each frame's
 `TextureRegistry` updates to the backend before it renders. A frame is an `Image` or an
 `ExternalSurface` the producer lends (`external_surface.rs`, ADR-0444): the registry begins its
 `SurfaceAccess` when it takes the surface, each holder keeps a clone, and the producer's `ended`

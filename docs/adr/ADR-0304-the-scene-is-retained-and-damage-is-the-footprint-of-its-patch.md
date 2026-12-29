@@ -773,7 +773,8 @@ footprints of that texture's users in the version it draws, closed under §6
 (`SceneVersion::texture_damage`, which reads the texture-user index and works in a
 `RedrawScratch` the host keeps between frames); a texture no entry draws damages nothing.
 Damage already `Full` takes no union, and the union is held to the threshold the publication's
-damage was (`RasterBase::thresholded`, which `damage_for` answers through). A frame that carries a
+damage was: `RasterBase::damage_for` answers both together, so every host composes a frame's damage
+the same way. A frame that carries a
 texture frame and is not shown loses neither: a frame superseded in the slot's inbox folds its
 damage and its texture updates into the survivor (`executor/sender.rs`), and one the
 executor does not show (`NotShown`, a render error or panic) leaves the slot owing a full redraw

@@ -9,7 +9,8 @@ use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_painting::styling::{Color, Shadow};
 use flui_painting::testing::{bound_shape_cache, text_context_rebreaks, text_context_shapings};
 use flui_painting::typography::{
-    FontStyle, FontWeight, InlineSpan, TextAlign, TextDecoration, TextOverflow, TextSpan, TextStyle,
+    FontStyle, FontWeight, InlineSpan, TextAlign, TextDecoration, TextOverflow, TextSpan,
+    TextStyle, TextWrap,
 };
 use flui_painting::{
     Canvas, DamageExtent, DrawOp, FontCollection, Invalidation, MeasuringCanvas, ShapedParagraph,
@@ -570,15 +571,17 @@ pub(crate) fn any_text_dragged_lays_out_what_a_fresh_one_does() {
         select(vec![TextDirection::Ltr, TextDirection::Rtl]),
         select(vec![None, None, Some(1), Some(2)]),
         select(vec![
-            (TextOverflow::Visible, true),
-            (TextOverflow::Visible, true),
-            (TextOverflow::Clip, false),
-            (TextOverflow::Ellipsis, true),
-            (TextOverflow::Ellipsis, false),
-            (TextOverflow::StartEllipsis, true),
-            (TextOverflow::StartEllipsis, false),
-            (TextOverflow::MiddleEllipsis, true),
-            (TextOverflow::MiddleEllipsis, false),
+            (TextOverflow::Visible, TextWrap::Wrap),
+            (TextOverflow::Visible, TextWrap::Wrap),
+            (TextOverflow::Visible, TextWrap::Balance),
+            (TextOverflow::Ellipsis, TextWrap::Balance),
+            (TextOverflow::Clip, TextWrap::NoWrap),
+            (TextOverflow::Ellipsis, TextWrap::Wrap),
+            (TextOverflow::Ellipsis, TextWrap::NoWrap),
+            (TextOverflow::StartEllipsis, TextWrap::Wrap),
+            (TextOverflow::StartEllipsis, TextWrap::NoWrap),
+            (TextOverflow::MiddleEllipsis, TextWrap::Wrap),
+            (TextOverflow::MiddleEllipsis, TextWrap::NoWrap),
         ]),
         // One size and the font's own spacing: lines that are added up.
         select(vec![None, None, Some(16.0), Some(15.4)]),
