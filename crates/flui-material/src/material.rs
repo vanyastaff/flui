@@ -13,6 +13,8 @@
 //! ([`SurfaceOutline`](flui_sdk::rendering::objects::SurfaceOutline)): a hit
 //! test and a comparison of two shapes build no path.
 
+use std::cell::OnceCell;
+
 use flui_sdk::foundation::CreationSite;
 use flui_sdk::painting::PaintValue;
 use flui_sdk::painting::paint::Clip;
@@ -243,7 +245,11 @@ impl StatelessView for Material {
         // theme does not rebuild every surface. No `Theme` ancestor: the light
         // baseline, as Flutter's `Theme.of` falls back to
         // `ThemeData.fallback()`.
-        let scheme = || Theme::color_scheme_of(ctx).unwrap_or_else(ColorScheme::light);
+        // Read at most once, and not at all by a surface that names both colors.
+        let scheme = OnceCell::new();
+        let scheme = || {
+            scheme.get_or_init(|| Theme::color_scheme_of(ctx).unwrap_or_else(ColorScheme::light))
+        };
         let color = match &self.color {
             Some(color) => color.clone(),
             None => PaintValue::Fixed(scheme().surface),

@@ -10,9 +10,10 @@ use std::rc::Rc;
 
 use flui_material::{
     AppBar, AppBarThemeData, ButtonStyle, Card, CardThemeData, Dialog, DialogThemeData, Drawer,
-    ElevatedButton, ElevatedButtonThemeData, FilledButton, IconButton, Material, MaterialShape,
-    NavigationBar, NavigationBarThemeData, NavigationDestination, OutlinedButton, SliverAppBar,
-    TextButton, Theme, ThemeData,
+    ElevatedButton, ElevatedButtonThemeData, FilledButton, FilledButtonThemeData, IconButton,
+    IconButtonThemeData, Material, MaterialShape, NavigationBar, NavigationBarThemeData,
+    NavigationDestination, OutlinedButton, OutlinedButtonThemeData, SliverAppBar, TextButton,
+    TextButtonThemeData, Theme, ThemeData,
 };
 use flui_objects::RenderPhysicalModel;
 use flui_protocol::geometry::LogicalPoint;
@@ -164,12 +165,17 @@ pub fn an_elevated_surface_casts_its_shadow_in_the_color_it_is_given() {
             shadow_color: Some(themed),
             ..NavigationBarThemeData::default()
         });
-        theme.elevated_button_theme = Some(ElevatedButtonThemeData {
-            style: Some(ButtonStyle {
+        let style = || {
+            Some(ButtonStyle {
                 shadow_color: Some(WidgetStateProperty::all(Some(themed))),
                 ..ButtonStyle::default()
-            }),
-        });
+            })
+        };
+        theme.elevated_button_theme = Some(ElevatedButtonThemeData { style: style() });
+        theme.filled_button_theme = Some(FilledButtonThemeData { style: style() });
+        theme.outlined_button_theme = Some(OutlinedButtonThemeData { style: style() });
+        theme.text_button_theme = Some(TextButtonThemeData { style: style() });
+        theme.icon_button_theme = Some(IconButtonThemeData { style: style() });
         theme
     };
 
@@ -249,29 +255,29 @@ pub fn an_elevated_surface_casts_its_shadow_in_the_color_it_is_given() {
         (
             "a filled button",
             raised!(FilledButton::new(Text::new("Send"))),
-            [Some(scheme), Some(scheme)],
+            [Some(scheme), Some(themed)],
         ),
         (
             "a tonal button",
             raised!(FilledButton::tonal(Text::new("Send"))),
-            [Some(scheme), Some(scheme)],
+            [Some(scheme), Some(themed)],
         ),
         (
             "an outlined button",
             raised!(OutlinedButton::new(Text::new("Send"))),
-            [None, None],
+            [None, Some(themed)],
         ),
         (
             "a text button",
             raised!(TextButton::new(Text::new("Send"))),
-            [None, None],
+            [None, Some(themed)],
         ),
         (
             "an icon button",
             raised!(IconButton::new(
                 Icon::new(IconData::new(0x41)).semantic_label("Star")
             )),
-            [None, None],
+            [None, Some(themed)],
         ),
     ];
     for (name, build, [by_default, by_theme]) in cases {
