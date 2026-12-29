@@ -215,6 +215,8 @@ mod lazy_window_cap;
 mod listenable_relays;
 #[path = "listener.rs"]
 mod listener;
+#[path = "live_color.rs"]
+mod live_color;
 #[path = "localizations.rs"]
 mod localizations;
 #[path = "media_query_fields.rs"]

@@ -263,15 +263,16 @@ impl<T: Copy + PartialEq> PaintValue<T> {
             Self::Live(live) => (live.read)(&*live.source),
         }
     }
+}
 
-    /// Whether `other` paints the same: an equal fixed value, or the same
-    /// field of the same source, compared by its `Rc`.
-    ///
-    /// A field compared by its reading function may compare unequal to
-    /// itself when the compiler made two copies of the function; that costs
-    /// a repaint and no subscription, since the source is the same.
-    #[must_use]
-    pub fn paints_alike(&self, other: &Self) -> bool {
+/// Two values are equal when they paint the same: an equal fixed value, or
+/// the same field of the same source, compared by its `Rc`.
+///
+/// A field compared by its reading function may compare unequal to itself
+/// when the compiler made two copies of the function; that costs a repaint
+/// and no subscription, since the source is the same.
+impl<T: Copy + PartialEq> PartialEq for PaintValue<T> {
+    fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Fixed(a), Self::Fixed(b)) => a == b,
             (Self::Live(a), Self::Live(b)) => {

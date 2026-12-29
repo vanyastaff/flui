@@ -192,6 +192,14 @@ fn action_component_contracts() {
             button_states_at_paint::hovering_and_pressing_a_button_repaints_without_building,
         ),
         (
+            "button_states_at_paint::a foreground that varies by state repaints the label and the icon",
+            button_states_at_paint::a_foreground_that_varies_by_state_repaints_the_label_and_the_icon,
+        ),
+        (
+            "button_states_at_paint::what names its colour in a label keeps it",
+            button_states_at_paint::what_names_its_colour_in_a_label_keeps_it,
+        ),
+        (
             "button_states_at_paint::a state that changes the padding rebuilds the button",
             button_states_at_paint::a_state_that_changes_the_padding_rebuilds_the_button,
         ),

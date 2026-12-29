@@ -267,7 +267,13 @@ jobs:
           cargo kani setup
 
       - name: cargo kani (flui-foundation)
-        run: cargo kani -p flui-foundation --output-format terse
+        # Kani takes no `--locked`, so the lock file is checked first; and its
+        # compiler is a nightly, whose own warnings are not this job's.
+        env:
+          CARGO_BUILD_WARNINGS: warn
+        run: |
+          cargo fetch --locked
+          cargo kani -p flui-foundation --output-format terse
 
   random-trees:
     name: random widget trees

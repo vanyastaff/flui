@@ -18,7 +18,7 @@ mod text_context;
 
 pub(crate) use dirty::PaintKind;
 pub use handle::{RenderInvalidationHandle, SendError as DirtySendError};
-pub use local_invalidation::LocalRenderInvalidationHandle;
+pub use local_invalidation::{LocalRenderInvalidationHandle, LocalRenderNode};
 pub(crate) use node_record::NodeRecord;
 pub use notifier::DeferredVisualUpdate;
 #[cfg(any(test, feature = "testing"))]

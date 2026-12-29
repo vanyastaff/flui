@@ -4,8 +4,18 @@
 
 use std::rc::Rc;
 
+use flui_foundation::TextDirection;
+use flui_foundation::geometry::Size;
+use flui_foundation::inspect::Inspect;
+use flui_objects::{RenderIcon, RenderParagraph};
 use flui_painting::styling::Color;
+use flui_painting::typography::{TextSpan, TextStyle};
 use flui_painting::{PaintRecord, PaintSource, PaintValue, RecordField};
+use flui_rendering::RenderUpdateImpact;
+use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::parent_data::BoxParentData;
+use flui_rendering::testing::{FrameRun, RenderTester, box_node, update_render_object};
+use flui_rendering::traits::RenderBox;
 
 /// A source that paints one value.
 pub(crate) type OneValue<T> = PaintSource<(T,)>;
@@ -74,3 +84,78 @@ pub(crate) const SHADOW: RecordField<1> = RecordField;
 
 /// The elevation of a [`SurfaceSource`].
 pub(crate) const ELEVATION: RecordField<2> = RecordField;
+
+/// Mounts `text`, which paints in what a source holds, and holds that a
+/// change of the source repaints it alone, that a detached one listens to
+/// nothing, and that it takes the source `set_color` gives it while mounted.
+fn follows_its_live_color<T: RenderBox<ParentData = BoxParentData> + Inspect>(
+    text: T,
+    set_color: fn(&mut T, Option<PaintValue<Color>>) -> RenderUpdateImpact,
+) {
+    let painted = |run: &FrameRun| run.draw_list().colors();
+    let ink = one_value(Color::rgb(1, 2, 3));
+    let mut text = text;
+    let _: RenderUpdateImpact = set_color(&mut text, Some(live(&ink)));
+    let mut run = RenderTester::mount(box_node(text))
+        .with_constraints(BoxConstraints::loose(Size::new(200.0, 200.0)))
+        .run_frame();
+    assert_eq!(painted(&run), [Color::rgb(1, 2, 3)]);
+    assert_eq!(ink.listeners(), 1, "a mounted text listens to its colour");
+
+    set(&ink, Color::rgb(4, 5, 6));
+    assert_eq!(run.owner_mut().drain_pending_dirty(), 1);
+    run.pump();
+    assert_eq!(painted(&run), [Color::rgb(4, 5, 6)]);
+
+    // Another source, and none, while it is mounted.
+    let root = run.root();
+    let other = one_value(Color::rgb(7, 8, 9));
+    update_render_object::<T>(run.owner_mut(), root, |text| {
+        set_color(text, Some(live(&other)))
+    });
+    assert_eq!([ink.listeners(), other.listeners()], [0, 1]);
+    run.pump();
+    assert_eq!(painted(&run), [Color::rgb(7, 8, 9)]);
+
+    let detached = run
+        .owner_mut()
+        .detach_render_subtrees(&[root])
+        .expect("the text detaches");
+    assert_eq!(other.listeners(), 0, "a detached text listens to nothing");
+    run.owner_mut()
+        .attach_render_subtrees(detached)
+        .expect("the text attaches again");
+    assert_eq!(other.listeners(), 1);
+
+    update_render_object::<T>(run.owner_mut(), root, |text| set_color(text, None));
+    assert_eq!(other.listeners(), 0);
+    run.pump();
+    assert_eq!(
+        painted(&run),
+        [Color::BLACK],
+        "without a colour it is black"
+    );
+}
+
+/// Red-check: a detached text keeps listening to its colour.
+/// ```diff
+/// src/text/live_color.rs
+/// -            live.subscription.detach(&mut failure);
+/// +            let _ = live;
+/// ```
+pub(crate) fn harness_paragraph_follows_its_live_color() {
+    let text = RenderParagraph::new(TextSpan::new("named"), TextDirection::Ltr);
+    follows_its_live_color(text, RenderParagraph::set_live_color);
+}
+
+/// Red-check: an icon given a colour while it is mounted does not listen to it.
+/// ```diff
+/// src/text/live_color.rs
+///          let replaced = std::mem::replace(&mut self.live, next);
+///          let mut failure = FirstPanic::new();
+/// -        self.follow(&mut failure);
+/// ```
+pub(crate) fn harness_icon_follows_its_live_color() {
+    let icon = RenderIcon::new(24.0, Some('A'), TextStyle::new());
+    follows_its_live_color(icon, |icon, color| icon.set_live_color(color, 1.0));
+}

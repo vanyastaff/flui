@@ -4,9 +4,10 @@ use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit, Untyped, Value};
 use flui_foundation::{Leaf, TextScaleProfile, TextSize, TextSizeRequest, TextSizingIntent};
+use flui_painting::styling::Color;
 use flui_painting::typography::{InlineSpan, TextSpan, TextStyle};
 use flui_painting::{
-    Invalidation, TextConstraints, TextPainter, TextResolvedSize, TextSizing,
+    Canvas, Invalidation, PaintValue, TextConstraints, TextPainter, TextResolvedSize, TextSizing,
     typography::TextBaseline as PainterBaseline,
 };
 use flui_rendering::constraints::BoxConstraints;
@@ -15,8 +16,11 @@ use flui_rendering::context::{
     PaintContext,
 };
 use flui_rendering::parent_data::BoxParentData;
+use flui_rendering::pipeline::LocalRenderInvalidationHandle;
 use flui_rendering::traits::{RenderBox, TextBaseline};
 use flui_rendering::{RenderResult, RenderUpdateImpact, TextContextMut};
+
+use super::live_color::LiveColor;
 
 /// A leaf icon whose authored side resolves during measurement, even without a glyph.
 #[derive(Debug)]
@@ -31,6 +35,10 @@ pub struct RenderIcon {
     mirrored: bool,
     painter: TextPainter,
     glyph_offset: Offset,
+    /// The colour of a glyph whose style names none, where it is read at paint, and what its alpha
+    /// is multiplied by.
+    live_color: LiveColor,
+    opacity: f64,
     resolved_side: Option<TextResolvedSize>,
 }
 
@@ -53,6 +61,8 @@ impl RenderIcon {
                 .with_text_direction(TextDirection::Ltr)
                 .with_text_sizing(Some(TextSizing::fixed())),
             glyph_offset: Offset::ZERO,
+            live_color: LiveColor::default(),
+            opacity: 1.0,
             resolved_side: None,
         }
     }
@@ -86,6 +96,40 @@ impl RenderIcon {
         }
         self.mirrored = mirrored;
         RenderUpdateImpact::PAINT
+    }
+
+    /// Paint the glyph of a style that names no fill in `color`, read at each paint, with its alpha
+    /// multiplied by `opacity`; a change of the colour repaints the glyph and shapes nothing
+    /// (ADR-0423 §4). `None` paints it black. An opacity that is not finite leaves the colour as
+    /// it is.
+    pub fn set_live_color(
+        &mut self,
+        color: Option<PaintValue<Color>>,
+        opacity: f64,
+    ) -> RenderUpdateImpact {
+        let opacity = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let faded = opacity != self.opacity && color.is_some();
+        self.opacity = opacity;
+        let impact = self.live_color.set(color);
+        if faded {
+            impact | RenderUpdateImpact::PAINT
+        } else {
+            impact
+        }
+    }
+
+    fn paint_glyph(&self, painter: &TextPainter, canvas: &mut Canvas) {
+        match self.live_color.get() {
+            Some(color) => {
+                let alpha = f64::from(color.opacity()) * self.opacity;
+                painter.paint_with_root_color(canvas, self.glyph_offset, color.with_opacity(alpha));
+            }
+            None => painter.paint(canvas, self.glyph_offset),
+        }
     }
 
     /// Replace authored inputs while retaining this mounted render object.
@@ -197,6 +241,7 @@ impl Inspect for RenderIcon {
 
     fn inspect(&self, out: &mut Fields<'_>) {
         out.field("side", &self.side).unit(Unit::LogicalPx);
+        out.field("live_color", &self.live_color.get());
         if let Some(glyph) = self.glyph {
             out.field("text", &*glyph.encode_utf8(&mut [0; 4]));
         }
@@ -215,6 +260,14 @@ impl RenderBox for RenderIcon {
     /// The default `hit_test` misses outside the size before anything else, and the type
     /// has no hit-test transform or expanded hit area (ADR-0440).
     const HIT_TEST_STAYS_IN_SIZE: bool = true;
+
+    fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
+        self.live_color.attach(&handle);
+    }
+
+    fn detach(&mut self) {
+        self.live_color.detach();
+    }
 
     fn perform_layout(
         &mut self,
@@ -342,10 +395,10 @@ impl RenderBox for RenderIcon {
                 canvas.save();
                 canvas.translate(size.width, 0.0);
                 canvas.scale(-1.0, 1.0);
-                painter.paint(canvas, self.glyph_offset);
+                self.paint_glyph(painter, canvas);
                 canvas.restore();
             } else {
-                painter.paint(ctx.canvas(), self.glyph_offset);
+                self.paint_glyph(painter, ctx.canvas());
             }
         }
     }

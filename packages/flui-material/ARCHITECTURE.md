@@ -480,11 +480,11 @@ which also apply at once.
 body `Text` paints in `MaterialApp`'s red 48 px fallback without the
 publication; a `ListTile` title keeps `body_large`/`on_surface`).
 
-### A button's state colours are one record its surface reads at paint
+### A button's state colours are one record its surface and its label read at paint
 
 `ButtonStyleButtonCore`'s state and its controller's listener share one `ButtonStyleSource`, the
 one allocation the button makes for its painted state: a `flui_painting::PaintSource` (a
-`flui_foundation::Hosted` value) whose `PaintRecord` holds the background and the elevation as one
+`flui_foundation::Hosted` value) whose `PaintRecord` holds the background, the elevation and the foreground as one
 `Cell` record beside a `StyleOwner` (the style tiers with the computed default style inline,
 the build fields of the last build as the listener compares them, and the mark of a running
 resolve), with the source's listener list in the same allocation. The source is the `Listenable`
@@ -502,8 +502,10 @@ records again; M3's defaults set them as constants, so a button's source is 128 
 After the first hover, a hover and a press allocate nothing on this path, the controller's real
 listener and the mounted surface's relay included
 (`a_hover_and_press_after_the_first_allocate_nothing`, counted by the lib test binary's
-`CountingAllocator` around each state change). This is the first step of ADR-0423:
-§4 adds the label's foreground to the record.
+`CountingAllocator` around each state change).
+The label's paragraphs and icons take the foreground (`FOREGROUND`, `RecordField<2>`) the same way,
+through `DefaultTextStyle::live_color` and one `IconTheme`: the ambient theme with the button's
+fields over it (`IconThemeData::merge`), of which `IconButton` sets the size and the symbol effect.
 The resolve, its commit and the listener are `src/state_source.rs`'s, generic over the family's
 `StateStyle`. `Checkbox` is the second family: its painter reads the fill, the mark's colour and
 the outline from its source and returns the source from `repaint`. Its state reads the theme in
@@ -528,10 +530,9 @@ states moved as above, or when a resolver panics; it schedules before a panickin
 resumes. A resolver's panic is contained there, commits nothing, and the rebuild raises it in
 `build`, where the build boundary puts the error view in the button's place. `build` records the
 build fields only when its commit held no reader's panic, so the next change of the states
-rebuilds the button out of its error view. The label still takes the foreground at build, folded
-into its text style, so the text style compared for a rebuild carries it. A style or theme change
+rebuilds the button out of its error view. A style or theme change
 that leaves the states alone commits in `build` and repaints the surface.
-`button_states_at_paint` (the hover and press counts, a padding that varies by state, a
+`button_states_at_paint` (the hover and press counts, a foreground and a padding that vary by state, a
 panicking resolver, a style or theme change, a button removed while pressed),
 `a_resolver_that_panics_commits_no_field`, `a_panicking_record_reader_does_not_drop_the_rebuild`,
 `a_resolver_that_writes_the_states_commits_the_newest`,

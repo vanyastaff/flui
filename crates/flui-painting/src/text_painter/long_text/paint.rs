@@ -9,7 +9,7 @@ use smallvec::SmallVec;
 use super::blocks::LaidBlock;
 use super::{Block, Laid, LongTextPainter};
 use crate::canvas::Canvas;
-use crate::display_list::{PlacedFills, ShapedParagraph};
+use crate::display_list::{PlacedFills, ShapedParagraph, UNFILLED};
 use crate::parley_text::GlyphFills;
 use crate::text_layout::drawn_fill;
 use crate::text_painter::decor::{SpanDecor, paint_shadow, shadow_reach};
@@ -134,7 +134,7 @@ impl LongTextPainter {
         }
 
         // One gradient over the whole text, whichever blocks are in view.
-        let fill = drawn_fill(Some(&self.style), || self.blocks.box_of_text());
+        let fill = drawn_fill(Some(&self.style), UNFILLED, || self.blocks.box_of_text());
         let decorated: SmallVec<[_; INLINE_BLOCKS]> = blocks
             .iter()
             .map(|shown| {
@@ -151,7 +151,7 @@ impl LongTextPainter {
                     }
                     stretches.to_mut().extend(Ruled::along(layout, &|site| {
                         let drawn =
-                            Drawn::of(*decoration, site.span, &GlyphFills::default(), &fill);
+                            Drawn::of(*decoration, site.span, &GlyphFills::default(), fill.color());
                         drawn.filter(|_| site.is_in(&range))
                     }));
                 }

@@ -157,6 +157,7 @@ struct Script {
     sampled: Vec<(SlotId, flui_layer::TrackTime)>,
     attaches: VecDeque<ScriptedAnswer>,
     resizes: VecDeque<ScriptedAnswer>,
+    releases: VecDeque<ScriptedAnswer>,
     restores: VecDeque<ScriptedAnswer>,
     renders: VecDeque<ScriptedAnswer>,
     debug_overlay_answers: VecDeque<ScriptedAnswer>,
@@ -387,6 +388,12 @@ impl ScriptedSlots {
     /// Answer the next unanswered resize with `answer`.
     pub fn script_resize(&self, answer: ScriptedAnswer) {
         self.script.lock().resizes.push_back(answer);
+    }
+
+    /// Answer the next unanswered release with `answer`, of which only a panic
+    /// shows: a release has no error to give.
+    pub fn script_release(&self, answer: ScriptedAnswer) {
+        self.script.lock().releases.push_back(answer);
     }
 
     /// Answer the next unanswered restore with `answer`.
@@ -820,8 +827,8 @@ impl ScriptedSlots {
             SlotCall::Textures(_) => script.texture_answers.pop_front(),
             SlotCall::Resize(..) => script.resizes.pop_front(),
             SlotCall::Restore(_) => script.restores.pop_front(),
-            SlotCall::Release(_)
-            | SlotCall::DisplayColor(..)
+            SlotCall::Release(_) => script.releases.pop_front(),
+            SlotCall::DisplayColor(..)
             | SlotCall::Subpixels(..)
             | SlotCall::FrameLatency(..)
             | SlotCall::SwapMode(..)
@@ -893,7 +900,7 @@ impl RasterBackend for ScriptedSlots {
             .lock()
             .last_presented_stamp
             .retain(|(s, _)| *s != slot);
-        let _none = self.answer(SlotCall::Release(slot));
+        let _shows_nothing = self.succeed(SlotCall::Release(slot), "release");
     }
 
     fn restore(&mut self, slot: SlotId, surface: PendingSurface) -> Result<()> {
