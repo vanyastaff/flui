@@ -1,5 +1,5 @@
-// Cook-Torrance GGX metallic-roughness PBR shader with 4-tap PCF directional
-// shadows, point and spot lights, tangent-space normal mapping,
+// Cook-Torrance GGX metallic-roughness PBR shader with 4-tap PCF
+// shadows (ADR-0571), point and spot lights, tangent-space normal mapping,
 // spherical-harmonic image-based light through the split-sum DFG table, and
 // ACES tone mapping (ADR-0435). Each draw covers a batch of instances; a mesh
 // instance's transform and material factors arrive as per-instance vertex
@@ -7,6 +7,9 @@
 
 const PI: f32 = 3.141592653589793;
 const MAX_PUNCTUAL_LIGHTS: u32 = 8u;
+const MAX_DIRECTIONAL_LIGHTS: u32 = 4u;
+// Texels a surface the light only grazes is lifted by beyond the one every surface is.
+const SHADOW_GRAZING_LIFT: f32 = 2.0;
 
 // One point or spot light (`GpuPunctualLight`, `scene3d/uniforms.rs`).
 struct PunctualLight {
@@ -20,21 +23,33 @@ struct PunctualLight {
     cone: vec4<f32>,
 }
 
+// Where the shadow of a light is in `shadow_atlas` (`GpuLightShadow`, `scene3d/uniforms.rs`).
+struct LightShadow {
+    // The columns of the light's view-projection, or two tile origins each for a cube.
+    view: array<vec4<f32>, 4>,
+    // xy = where the tile starts, zw = its extent, as shares of the atlas
+    tile: vec4<f32>,
+    // x = kind (0 none, 1 one view, 2 the six faces of a cube), y = side of a texel at a distance
+    // of one (0 for a directional light), z, w = depth of a face at a distance d along it: z - w / d
+    params: vec4<f32>,
+}
+
 struct Scene3dUniforms {
     view_proj: mat4x4<f32>,
-    light_view_proj: mat4x4<f32>,
     // xyz = world camera position, w = output encoding (0 = SDR Unorm sRGB-encoded, 1 = hardware sRGB linear, 2 = HDR Rgba16Float extended-sRGB)
     camera_pos: vec4<f32>,
-    // x = shadow map bound, y = directional lights drawn (0..4), z = punctual lights drawn (0..8),
-    // w = last level of `environment_map` (0 = the scene has none)
+    // x = directional lights drawn (0..4), y = punctual lights drawn (0..8),
+    // z = last level of `environment_map` (0 = the scene has none)
     counts: vec4<u32>,
     // The environment's radiance as nine SH coefficients times its intensity (`RadianceSh9`'s order).
     radiance_sh: array<vec4<f32>, 9>,
-    // xyz = unit vector from surface toward light, w = uses_shadow_map (1.0 or 0.0)
+    // xyz = unit vector from surface toward light
     light_dirs: array<vec4<f32>, 4>,
     // xyz = linear light color * intensity
     light_colors: array<vec4<f32>, 4>,
     punctual: array<PunctualLight, MAX_PUNCTUAL_LIGHTS>,
+    // Of the directional lights, then of the punctual ones.
+    shadows: array<LightShadow, 12>,
     // x = window headroom over SDR white (`1.0` with no presentation blit), read by `image_sample`.
     // y = the intensity of `environment_map`.
     headroom: vec4<f32>,
@@ -43,7 +58,7 @@ struct Scene3dUniforms {
 @group(0) @binding(0)
 var<uniform> scene_u: Scene3dUniforms;
 @group(0) @binding(1)
-var shadow_map: texture_depth_2d;
+var shadow_atlas: texture_depth_2d;
 @group(0) @binding(2)
 var shadow_sampler: sampler_comparison;
 // The split-sum DFG table: (A, B) at (n.v, perceptual roughness), `scene3d/dfg.rs`.
@@ -51,7 +66,7 @@ var shadow_sampler: sampler_comparison;
 var dfg_table: texture_2d<f32>;
 @group(0) @binding(4)
 var clamped_sampler: sampler;
-// The scene's surroundings, level `i` blurred by the lobe of roughness `i / counts.w` (ADR-0569).
+// The scene's surroundings, level `i` blurred by the lobe of roughness `i / counts.z` (ADR-0569).
 @group(0) @binding(5)
 var environment_map: texture_cube<f32>;
 
@@ -175,25 +190,84 @@ fn directBrdf(
     return d * vis * f + kD * diffuse_color * (1.0 / PI);
 }
 
-fn sampleShadowPcf(world_pos: vec3<f32>, nDotL: f32) -> f32 {
-    let light_clip = scene_u.light_view_proj * vec4<f32>(world_pos, 1.0);
-    if (light_clip.w <= 0.0) {
+// How much of the light of slot `index` reaches the surface at `world_pos`, from 0 to 1. `normal` is
+// that of the surface before its normal map, and `nDotL` the cosine to the light, `distance` away.
+fn sampleShadow(index: u32, world_pos: vec3<f32>, normal: vec3<f32>, nDotL: f32, distance: f32) -> f32 {
+    let kind = scene_u.shadows[index].params.x;
+    if (kind < 0.5) {
         return 1.0;
     }
-    let ndc = light_clip.xyz / light_clip.w;
-    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z < 0.0 || ndc.z > 1.0) {
+    let tile = scene_u.shadows[index].tile;
+    let params = scene_u.shadows[index].params;
+    // A texel of a light at a point covers more of the world the farther it is, so the surface is
+    // read a texel's width off itself, more where the light grazes it.
+    let lift = normal * (params.y * distance * (1.0 + SHADOW_GRAZING_LIFT * (1.0 - nDotL)));
+    let position = world_pos + lift;
+    var origin = tile.xy;
+    var local: vec2<f32>;
+    var depth: f32;
+    if (kind > 1.5) {
+        let offset = position - scene_u.punctual[index - MAX_DIRECTIONAL_LIGHTS].position.xyz;
+        let face = shadowFace(offset);
+        let origins = scene_u.shadows[index].view[face.index / 2u];
+        origin = select(origins.xy, origins.zw, (face.index & 1u) == 1u);
+        let atlas_width = f32(textureDimensions(shadow_atlas).x);
+        // The tile's side at a distance of one.
+        let spread = params.y * tile.z * atlas_width;
+        let along = max(face.along, 1e-6);
+        local = vec2<f32>(0.5) + vec2<f32>(face.across.x, -face.across.y) / (along * spread);
+        depth = params.z - params.w / along;
+    } else {
+        let view = scene_u.shadows[index].view;
+        let clip = mat4x4<f32>(view[0], view[1], view[2], view[3]) * vec4<f32>(position, 1.0);
+        if (clip.w <= 0.0) {
+            return 1.0;
+        }
+        let ndc = clip.xyz / clip.w;
+        local = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+        depth = ndc.z;
+        if (params.y == 0.0) {
+            depth = depth - max(0.0025 * (1.0 - nDotL), 0.0008);
+        }
+    }
+    if (any(local < vec2<f32>(0.0)) || any(local > vec2<f32>(1.0)) || depth < 0.0 || depth > 1.0) {
         return 1.0;
     }
-    let bias = max(0.0025 * (1.0 - nDotL), 0.0008);
-    let ref_z = ndc.z - bias;
-    let shadow_dims = max(vec2<f32>(textureDimensions(shadow_map)), vec2<f32>(1.0));
-    let texel = vec2<f32>(1.0) / shadow_dims;
-    let s0 = textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-0.5, -0.5) * texel, ref_z);
-    let s1 = textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(0.5, -0.5) * texel, ref_z);
-    let s2 = textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-0.5, 0.5) * texel, ref_z);
-    let s3 = textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(0.5, 0.5) * texel, ref_z);
-    return 0.25 * (s0 + s1 + s2 + s3);
+    let texel = vec2<f32>(1.0) / vec2<f32>(textureDimensions(shadow_atlas));
+    // The filter stays inside the tile: past its edge is another light's.
+    let low = origin + 0.5 * texel;
+    let high = origin + tile.zw - 0.5 * texel;
+    let uv = origin + local * tile.zw;
+    var lit = 0.0;
+    for (var tap = 0u; tap < 4u; tap = tap + 1u) {
+        let corner = vec2<f32>(f32(tap & 1u), f32(tap >> 1u)) - vec2<f32>(0.5);
+        let at = clamp(uv + corner * texel, low, high);
+        lit = lit + textureSampleCompareLevel(shadow_atlas, shadow_sampler, at, depth);
+    }
+    return 0.25 * lit;
+}
+
+struct ShadowFace {
+    index: u32,
+    // The distance along the axis the face looks along.
+    along: f32,
+    // To the right and up in the face, at that distance.
+    across: vec2<f32>,
+}
+
+// The face of the cube around a light that `offset` from it falls in (`CUBE`, `scene3d/shadows.rs`).
+fn shadowFace(offset: vec3<f32>) -> ShadowFace {
+    let size = abs(offset);
+    if (size.x >= size.y && size.x >= size.z) {
+        let ahead = offset.x > 0.0;
+        return ShadowFace(select(1u, 0u, ahead), size.x, vec2<f32>(select(-offset.z, offset.z, ahead), offset.y));
+    }
+    if (size.y >= size.z) {
+        let ahead = offset.y > 0.0;
+        return ShadowFace(select(3u, 2u, ahead), size.y, vec2<f32>(select(-offset.x, offset.x, ahead), offset.z));
+    }
+    let ahead = offset.z > 0.0;
+    return ShadowFace(select(5u, 4u, ahead), size.z, vec2<f32>(select(offset.x, -offset.x, ahead), offset.y));
 }
 
 @vertex
@@ -256,6 +330,7 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
     if (!is_front) {
         n = -n;
     }
+    let surface_n = n;
     if (in.pbr_params.z > 0.5) {
         let ortho_fallback = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(n.x) > 0.9);
         let t = safeNormalize(in.world_tangent.xyz - n * dot(n, in.world_tangent.xyz), ortho_fallback);
@@ -276,16 +351,13 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
     let dfg = textureSampleLevel(dfg_table, clamped_sampler, vec2<f32>(nDotV, perceptual_roughness), 0.0).rg;
 
     for (var i: u32 = 0u; i < 4u; i = i + 1u) {
-        if (i >= scene_u.counts.y) {
+        if (i >= scene_u.counts.x) {
             break;
         }
         let l_dir = safeNormalize(scene_u.light_dirs[i].xyz, vec3<f32>(0.0, 1.0, 0.0));
         let nDotL = clamp(dot(n, l_dir), 0.0, 1.0);
         if (nDotL > 0.0) {
-            var shadow = 1.0;
-            if (scene_u.counts.x != 0u && scene_u.light_dirs[i].w > 0.5) {
-                shadow = sampleShadowPcf(in.world_pos, nDotL);
-            }
+            let shadow = sampleShadow(i, in.world_pos, surface_n, nDotL, 1.0);
             let brdf = directBrdf(n, v, l_dir, nDotV, alpha_roughness, f0, diffuse_color);
             radiance = radiance + brdf * scene_u.light_colors[i].xyz * (nDotL * shadow);
         }
@@ -294,7 +366,7 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
     // Point and spot lights: inverse-square falloff windowed to zero at the
     // range, and the square of the cone's ramp in cos(angle) (ADR-0435 §2).
     for (var i: u32 = 0u; i < MAX_PUNCTUAL_LIGHTS; i = i + 1u) {
-        if (i >= scene_u.counts.z) {
+        if (i >= scene_u.counts.y) {
             break;
         }
         let light = scene_u.punctual[i];
@@ -306,8 +378,15 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
         let window = clamp(1.0 - reach * reach, 0.0, 1.0);
         let falloff = window * window / max(distance_sq, 1e-4);
         let ramp = clamp(dot(light.direction.xyz, -l_dir) * light.cone.x + light.cone.y, 0.0, 1.0);
+        let strength = nDotL * falloff * ramp * ramp;
+        if (strength <= 0.0) {
+            continue;
+        }
+        let shadow = sampleShadow(
+            MAX_DIRECTIONAL_LIGHTS + i, in.world_pos, surface_n, nDotL, sqrt(distance_sq),
+        );
         let brdf = directBrdf(n, v, l_dir, nDotV, alpha_roughness, f0, diffuse_color);
-        radiance = radiance + brdf * light.color.xyz * (nDotL * falloff * ramp * ramp);
+        radiance = radiance + brdf * light.color.xyz * (strength * shadow);
     }
 
     // Image-based light: diffuse from the irradiance at the normal, specular
@@ -317,9 +396,9 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
     let env_irradiance = evalRadianceSh(n, 2.0 / 3.0, 0.25);
     let r_dir = reflect(-v, n);
     var env_reflected: vec3<f32>;
-    if (scene_u.counts.w > 0u) {
+    if (scene_u.counts.z > 0u) {
         // At an explicit level, so the read needs no derivative.
-        let level = perceptual_roughness * f32(scene_u.counts.w);
+        let level = perceptual_roughness * f32(scene_u.counts.z);
         env_reflected = textureSampleLevel(environment_map, clamped_sampler, r_dir, level).rgb
             * scene_u.headroom.y;
     } else {

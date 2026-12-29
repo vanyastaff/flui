@@ -516,6 +516,8 @@ pub fn punctual_lights_and_radiance_reach_equality_and_fingerprint() {
         base().punctual_light(spot),
         base().punctual_light(spot.cone(0.1, 0.5)),
         base().punctual_light(spot).punctual_light(point),
+        base().punctual_light(point.shadows(true)),
+        base().punctual_light(spot.shadows(true)),
         base().with_environment(EnvironmentLight3d::from_radiance(
             RadianceSh9::new(coefficients),
             1.0,

@@ -23,6 +23,8 @@ pub struct PointLight3d {
     pub intensity: f32,
     /// Distance at which the light reaches zero (`> 0.0`); infinite by default.
     pub range: f32,
+    /// Whether what stands in the light casts a shadow (`false` by default).
+    pub casts_shadows: bool,
 }
 
 impl PointLight3d {
@@ -34,6 +36,7 @@ impl PointLight3d {
             color,
             intensity,
             range: f32::INFINITY,
+            casts_shadows: false,
         }
     }
 
@@ -41,6 +44,13 @@ impl PointLight3d {
     #[must_use]
     pub const fn range(mut self, range: f32) -> Self {
         self.range = range;
+        self
+    }
+
+    /// Sets whether the light casts shadows.
+    #[must_use]
+    pub const fn shadows(mut self, casts_shadows: bool) -> Self {
+        self.casts_shadows = casts_shadows;
         self
     }
 
@@ -77,6 +87,8 @@ pub struct SpotLight3d {
     /// Half-angle in radians past which the light is zero (`π/4` by default,
     /// at most `π/2`).
     pub outer_cone_angle: f32,
+    /// Whether what stands in the light casts a shadow (`false` by default).
+    pub casts_shadows: bool,
 }
 
 impl SpotLight3d {
@@ -97,6 +109,7 @@ impl SpotLight3d {
             range: f32::INFINITY,
             inner_cone_angle: 0.0,
             outer_cone_angle: std::f32::consts::FRAC_PI_4,
+            casts_shadows: false,
         }
     }
 
@@ -112,6 +125,13 @@ impl SpotLight3d {
     #[must_use]
     pub const fn range(mut self, range: f32) -> Self {
         self.range = range;
+        self
+    }
+
+    /// Sets whether the light casts shadows.
+    #[must_use]
+    pub const fn shadows(mut self, casts_shadows: bool) -> Self {
+        self.casts_shadows = casts_shadows;
         self
     }
 

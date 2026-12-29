@@ -1,8 +1,8 @@
-//! Lazy, bounded 3D GPU mesh cache, fallback material textures, shadow-map
-//! target, and the reclamation of what no scene used of late.
+//! Lazy, bounded 3D GPU mesh cache, fallback material textures, shadow
+//! atlases, and the reclamation of what no scene used of late.
 //!
 //! The meshes and environment maps are cache-class holders of the memory ledger (ADR-0461), the
-//! kept targets and the shadow map a transient one, which the ledger's one
+//! kept targets and the shadow atlases a transient one, which the ledger's one
 //! order evicts and which go after 60 draws unused.
 
 use std::num::NonZeroU64;
@@ -18,13 +18,14 @@ use crate::resources::memory::{
 };
 
 use super::{
-    DEPTH_FORMAT, SHADOW_MAP_SIZE, WBOIT_ACCUM_FORMAT, WBOIT_WEIGHT_FORMAT,
-    bindings::SceneSamplers, kept_targets::KeptTargets, uniforms::GpuVertex3d,
+    DEPTH_FORMAT, WBOIT_ACCUM_FORMAT, WBOIT_WEIGHT_FORMAT, bindings::SceneSamplers,
+    kept_targets::KeptTargets, shadow_atlas::ShadowAtlases, shadows::ShadowPlan,
+    uniforms::GpuVertex3d,
 };
 
 /// Maximum cached `Mesh3d` GPU vertex/index buffer pairs retained.
 const MAX_CACHED_MESHES: usize = 256;
-/// Draws a kept target or the shadow map can stay unused before the memory pass
+/// Draws a kept target or a shadow atlas can stay unused before the memory pass
 /// evicts it.
 const MAX_ATTACHMENT_IDLE_FRAMES: u64 = 60;
 
@@ -34,11 +35,6 @@ pub(super) struct CachedGpuMesh {
     pub(super) index_count: u32,
     pub(super) byte_size: usize,
     pub(super) last_used_frame: u64,
-}
-
-/// The bytes of the shadow map.
-fn shadow_map_bytes() -> u64 {
-    u64::from(SHADOW_MAP_SIZE) * u64::from(SHADOW_MAP_SIZE) * 4
 }
 
 /// What a scene binds in place of a texture it lacks, and the DFG table. A view
@@ -70,13 +66,15 @@ pub(crate) struct Scene3dResources {
     pub(super) environments: super::environments::EnvironmentMaps,
     /// The ledger's draw tick now being drawn.
     pub(super) current_frame: u64,
-    /// The meshes and the shadow map dropped since the last report, which
+    /// The meshes and the shadow atlases dropped since the last report, which
     /// work already submitted may still read; the kept targets count
     /// their own.
     dropped: DroppedBytes,
     fallbacks: Option<FallbackTextures>,
-    /// The directional light's map and the frame it was last used in.
-    shadow_map: Option<(wgpu::TextureView, u64)>,
+    /// What the lights of the scenes draw their shadows into.
+    shadow_atlases: ShadowAtlases,
+    /// Scratch: the shadows of the scene being prepared.
+    pub(super) shadows: ShadowPlan,
     pub(super) samplers: SceneSamplers,
     /// What a later pass of a scene reads.
     pub(super) kept_targets: KeptTargets,
@@ -113,7 +111,7 @@ pub(crate) struct Scene3dResources {
 
 impl Scene3dResources {
     /// Creates `Scene3dResources` with zero GPU textures allocated up front;
-    /// fallback textures and shadow maps are created lazily on first 3D draw.
+    /// fallback textures and shadow atlases are created lazily on first 3D draw.
     pub(crate) fn new(device: &wgpu::Device) -> Self {
         Self {
             meshes: FxHashMap::default(),
@@ -123,7 +121,8 @@ impl Scene3dResources {
             current_frame: 0,
             dropped: DroppedBytes::default(),
             fallbacks: None,
-            shadow_map: None,
+            shadow_atlases: ShadowAtlases::default(),
+            shadows: ShadowPlan::default(),
             samplers: SceneSamplers::new(device),
             kept_targets: KeptTargets::default(),
             spare_recordings: Vec::new(),
@@ -184,7 +183,7 @@ impl Scene3dResources {
         self.encode_worker.recorded()
     }
 
-    /// Drops the attachments and the shadow map last used before `before`,
+    /// Drops the attachments and the shadow atlases last used before `before`,
     /// and the kept groups that name one, which would hold it alive; answers the
     /// bytes dropped.
     fn evict_attachments(&mut self, before: u64) -> u64 {
@@ -192,13 +191,10 @@ impl Scene3dResources {
         if self.kept_targets.evict_before(before) {
             self.bind_groups.forget_wboit_resolve();
         }
-        if self
-            .shadow_map
-            .take_if(|(_, used)| *used < before)
-            .is_some()
-        {
+        let shadows = self.shadow_atlases.evict_before(before);
+        if shadows > 0 {
             self.bind_groups.forget_scene_groups();
-            self.dropped.add(MemoryClass::Transient, shadow_map_bytes());
+            self.dropped.add(MemoryClass::Transient, shadows);
         }
         held - self.attachment_bytes()
     }
@@ -252,15 +248,15 @@ impl Scene3dResources {
         bytes
     }
 
-    /// The bytes of the attachments and the shadow map.
+    /// The bytes of the attachments and the shadow atlases.
     fn attachment_bytes(&self) -> u64 {
-        let shadow = self.shadow_map.as_ref().map_or(0, |_| shadow_map_bytes());
+        let shadow = self.shadow_atlases.bytes();
         self.kept_targets.bytes().saturating_add(shadow)
     }
 
-    /// The draw count of the least recently used attachment or shadow map.
+    /// The draw count of the least recently used attachment or shadow atlas.
     fn oldest_attachment(&self) -> Option<u64> {
-        let shadow = self.shadow_map.as_ref().map(|(_, used)| *used);
+        let shadow = self.shadow_atlases.oldest();
         self.kept_targets.oldest().into_iter().chain(shadow).min()
     }
 
@@ -358,32 +354,15 @@ impl Scene3dResources {
         })
     }
 
-    pub(super) fn ensure_shadow_map(&mut self, device: &wgpu::Device) -> wgpu::TextureView {
-        let frame = self.current_frame;
-        let creations = &mut self.texture_creations;
-        let entry = self.shadow_map.get_or_insert_with(|| {
-            *creations = creations.saturating_add(1);
-            let tex = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("FLUI Scene3d Shadow Map"),
-                size: wgpu::Extent3d {
-                    width: SHADOW_MAP_SIZE,
-                    height: SHADOW_MAP_SIZE,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            });
-            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-            (view, frame)
-        });
-        entry.1 = frame;
-        entry.0.clone()
+    /// The shadow atlas of `size`, used in this frame.
+    pub(super) fn ensure_shadow_atlas(
+        &mut self,
+        device: &wgpu::Device,
+        size: (u32, u32),
+    ) -> wgpu::TextureView {
+        let (view, created) = (self.shadow_atlases).ensure(device, size, self.current_frame);
+        self.texture_creations += u64::from(created);
+        view
     }
 
     /// The cube of `map`, used in this frame.
@@ -598,7 +577,7 @@ impl MemoryHolder for Scene3dResources {
 mod tests {
     use super::{super::bindings::SceneBinding, *};
 
-    /// WBOIT targets pushed out by a full set, and targets and a shadow map evicted
+    /// WBOIT targets pushed out by a full set, and targets and a shadow atlas evicted
     /// as idle, take the kept groups over them along, so nothing holds a dropped
     /// texture alive.
     ///
@@ -606,7 +585,7 @@ mod tests {
     /// from `evict_attachments`, or the one of `kept_target`, and a group outlives
     /// the texture it names.
     #[test]
-    fn a_dropped_shadow_map_or_wboit_target_drops_the_groups_over_it() {
+    fn a_dropped_shadow_atlas_or_wboit_target_drops_the_groups_over_it() {
         let Some((device, queue)) =
             crate::tests::support::try_test_device_and_queue("Scene3d bind group eviction")
         else {
@@ -618,7 +597,7 @@ mod tests {
             wgpu::TextureFormat::Rgba8Unorm,
         )
         .expect("the test device draws 3D");
-        let shadow_view = resources.ensure_shadow_map(&device);
+        let shadow_view = resources.ensure_shadow_atlas(&device, (1024, 1024));
         let fallbacks = resources.ensure_fallbacks(&device, &queue).clone();
         let binding = |buffer: &wgpu::Buffer| SceneBinding {
             buffer: buffer.clone(),
@@ -669,7 +648,7 @@ mod tests {
             resources.begin_draw(ledger.tick());
             let _ = crate::resources::memory::evict_aged(&ledger, &mut [&mut resources]);
         }
-        assert!(resources.shadow_map.is_none() && resources.kept_targets.is_empty());
+        assert!(resources.shadow_atlases.bytes() == 0 && resources.kept_targets.is_empty());
         assert_eq!(
             resources.bind_groups.held_groups(),
             (false, 0, false),
@@ -709,10 +688,10 @@ mod tests {
 
         ledger.advance_tick();
         resources.begin_draw(ledger.tick());
-        let shadow = resources.ensure_shadow_map(&device);
+        let shadow = resources.ensure_shadow_atlas(&device, (1024, 1024));
         let dfg = resources.ensure_fallbacks(&device, &queue).dfg.clone();
         let environment = resources.ensure_environment(&device, &queue, &old);
-        let region = resources.frame_data.write(&device, &queue, &[0; 1024]);
+        let region = resources.frame_data.write(&device, &queue, &[0; 2048]);
         let binding = SceneBinding {
             buffer: region.buffer,
             shadow,
@@ -761,7 +740,7 @@ mod tests {
             wgpu::TextureFormat::Rgba8Unorm,
         )
         .expect("the test device draws 3D");
-        let shadow_view = resources.ensure_shadow_map(&device);
+        let shadow_view = resources.ensure_shadow_atlas(&device, (1024, 1024));
         let fallbacks = resources.ensure_fallbacks(&device, &queue).clone();
         let binding = |buffer: &wgpu::Buffer| SceneBinding {
             buffer: buffer.clone(),
