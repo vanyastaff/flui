@@ -1954,7 +1954,7 @@ pub(crate) fn a_text_and_its_paragraph_share_one_string() {
 
     use flui_painting::typography::SharedText;
 
-    let given: Arc<str> = Arc::from("Delivered");
+    let given: Arc<str> = Arc::from("Delivered to the front door");
     let mut t = Tester::mount(loose_space(1000.0, Text::new(Arc::clone(&given))));
     let shown = t
         .frame()
@@ -1962,7 +1962,7 @@ pub(crate) fn a_text_and_its_paragraph_share_one_string() {
     let [(_, shown)] = shown.as_slice() else {
         panic!("one paragraph is shown: {shown:?}");
     };
-    assert!(Arc::ptr_eq(shown.as_arc(), &given), "{shown:?}");
+    assert_eq!(shown.as_ptr(), given.as_ptr(), "{shown:?}");
     t.finish();
 }
 

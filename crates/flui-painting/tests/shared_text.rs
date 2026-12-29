@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use flui_foundation::testing::heap::HeapCounts;
 use flui_painting::typography::{InlineSpan, SharedText, TextSpan};
 use rustc_hash::FxHashMap;
 
@@ -39,27 +40,39 @@ fn a_shared_text_is_its_text() {
     assert_eq!(SharedText::from('é'), "é");
 }
 
-/// An `Arc<str>` is taken and given back as it is, a clone counts a holder, and every empty text is
-/// one.
+/// A text of up to [`SharedText::IN_PLACE`] bytes asks nothing of the heap, made of whatever and
+/// copied; a longer one is one block, its copies share it, and an `Arc<str>` of that length is
+/// taken as it is.
 #[test]
-fn a_copy_shares_the_string() {
-    let given = Arc::<str>::from("Paid");
-    let text = SharedText::from(Arc::clone(&given));
-    let copy = text.clone();
-    assert!(Arc::ptr_eq(text.as_arc(), &given) && Arc::ptr_eq(copy.as_arc(), &given));
-    assert!(Arc::ptr_eq(&Arc::<str>::from(copy), &given));
-    let empty = [SharedText::from(""), SharedText::from(String::new())];
-    assert!(Arc::ptr_eq(empty[0].as_arc(), empty[1].as_arc()));
+fn only_a_long_text_is_allocated_and_only_once() {
+    let long = "a label longer than that";
+    let short = &long[..SharedText::IN_PLACE];
+    assert_eq!((short.len(), long.len()), (23, 24));
+    for (text, blocks) in [("", 0), ("Paid", 0), (short, 0), (long, 1)] {
+        let (owned, given) = (text.to_owned(), Arc::<str>::from(text));
+        let made = |make: &dyn Fn() -> SharedText| HeapCounts::during(make);
+        let (spent, made_of_str) = made(&|| SharedText::from(text));
+        assert_eq!(spent.allocations, blocks, "from {text:?}");
+        let (spent, _) = made(&|| SharedText::from(&owned));
+        assert_eq!(spent.allocations, blocks, "from the String {text:?}");
+        let (spent, taken) = made(&|| SharedText::from(Arc::clone(&given)));
+        assert_eq!(spent.allocations, 0, "from the Arc {text:?}");
+        assert_eq!(taken.as_ptr() == given.as_ptr(), blocks == 1, "{text:?}");
+        let (spent, copy) = made(&|| made_of_str.clone());
+        assert_eq!(spent.allocations, 0, "a copy of {text:?}");
+        assert_eq!(copy.as_ptr() == made_of_str.as_ptr(), blocks == 1);
+        assert_eq!([made_of_str, taken, copy], [text, text, text]);
+    }
 }
 
 /// The plain text of one span is the span's own string; that of several is their texts joined.
 #[test]
 fn a_lone_span_lends_its_string_as_the_plain_text() {
-    let text = SharedText::from("Paid ");
+    let text = SharedText::from("Paid on the last day of ");
     let lone = InlineSpan::from(TextSpan::new(text.clone()));
-    assert!(Arc::ptr_eq(lone.to_plain_text().as_arc(), text.as_arc()));
+    assert_eq!(lone.to_plain_text().as_ptr(), text.as_ptr());
     let several = TextSpan::new(text).with_child(TextSpan::new("today"));
-    assert_eq!(several.to_plain_text(), "Paid today");
+    assert_eq!(several.to_plain_text(), "Paid on the last day of today");
     assert_eq!(TextSpan::default().to_plain_text(), "");
 }
 

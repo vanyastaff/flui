@@ -179,7 +179,7 @@ pub(super) struct Shaping {
     pub(super) parted: u32,
     /// The text the layout holds, shared with every paragraph painted from the
     /// shaping.
-    pub(super) text: Arc<str>,
+    pub(super) text: SharedText,
     /// Whether its soft hyphens show where a line ends with one.
     pub(super) hyphens: Hyphens,
     /// One is held inline, as most text has.
@@ -227,7 +227,7 @@ impl Shaping {
             has_broken: false,
             room: 0,
             parted: 0,
-            text: Arc::default(),
+            text: SharedText::default(),
             hyphens: Hyphens::Manual,
             spans: SmallVec::new(),
             content_widths: (0.0, 0.0),
@@ -337,7 +337,7 @@ impl Shaping {
             overhang,
         } = self;
         (*has_broken, *parted) = (false, 0);
-        *text = Arc::default();
+        *text = SharedText::default();
         *hyphens = Hyphens::Manual;
         *content_widths = (0.0, 0.0);
         (*set_closer, *one_line_box) = (false, false);
@@ -370,7 +370,7 @@ impl Shaping {
         if !widths.min.is_finite() || !widths.max.is_finite() {
             return Err(TextLayoutError::NonFiniteGeometry);
         }
-        let (text, widths) = (Arc::clone(&self.text), (widths.min, widths.max));
+        let (text, widths) = (self.text.clone(), (widths.min, widths.max));
         let of = Hyphenated {
             text: &text,
             hyphens: self.hyphens,
