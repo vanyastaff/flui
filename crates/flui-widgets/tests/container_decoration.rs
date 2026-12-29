@@ -3,6 +3,7 @@
 
 use flui_objects::RenderContainer;
 use flui_painting::styling::{BoxDecoration, Color};
+use flui_rendering::layout::Mounted;
 use flui_testing::scenario::Tester;
 use flui_widgets::Container;
 
@@ -16,7 +17,7 @@ fn decorated(color: Color) -> Container {
 /// The decoration of every container of the frame, in tree order.
 fn decorations(t: &mut Tester) -> Vec<Option<BoxDecoration>> {
     t.frame()
-        .read_all::<RenderContainer, _>(|node| node.decoration().cloned())
+        .read_all::<Mounted<RenderContainer>, _>(|node| node.configuration().decoration().cloned())
         .into_iter()
         .map(|(_, decoration)| decoration)
         .collect()

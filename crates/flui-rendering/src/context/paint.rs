@@ -426,6 +426,14 @@ impl FragmentRecorder {
         self.anchor_read.set(false);
     }
 
+    /// Moves the recording [`Self::begin`] started, before the node paints, to `origin`, where
+    /// `anchor` is what the node reads of its paint anchor.
+    pub(crate) fn move_to(&mut self, origin: Offset, anchor: Option<PaintAnchor>) {
+        debug_assert!(!self.open, "BUG: a node is moved before it paints");
+        self.origin = origin;
+        self.anchor = anchor;
+    }
+
     /// Whether the node since [`Self::begin`] read its paint anchor.
     pub(crate) fn anchor_read(&self) -> bool {
         self.anchor_read.get()

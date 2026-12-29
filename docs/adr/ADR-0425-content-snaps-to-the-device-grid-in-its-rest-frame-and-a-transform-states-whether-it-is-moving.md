@@ -333,32 +333,40 @@ contained where a panic in `value()` is. A paused run is still a run, so its tra
 `moving`.
 
 **One owner of the layer-or-offset fork.** One function answers whether a matrix is carried as
-a layer, and every render object that splits on a translation asks it:
+a layer, and every render object that shows a translation at rest without one asks it:
 
 ```rust
-// flui-objects, layout/transform.rs, in place of `matrix_owns_transform_layer` (:541)
-/// Whether a matrix that paints is carried as a layer: while moving, every matrix but the
-/// identity, a pure translation included; at rest, every matrix that is not a pure translation.
-pub(crate) fn transform_owns_layer(matrix: &Matrix4, motion: Motion) -> bool;
-
+// flui-rendering, traits/paint_effects.rs
+impl PaintTransform {
+    pub const fn new(matrix: Matrix4, motion: Motion) -> Self;
+    /// Whether nothing painted through the matrix can occupy a pixel.
+    pub fn is_collapsed(&self) -> bool;
+    /// Whether a layer carries it: while moving, every matrix but the identity, a pure translation
+    /// included; at rest, every matrix that is not a pure translation; a collapsed one never.
+    pub fn needs_layer(&self) -> bool;
+    /// How far a matrix without a layer moves what is painted.
+    pub fn move_without_layer(&self) -> Option<Offset>;
+}
+// flui-objects
 impl RenderTransform {
     /// States whether a run or a gesture is changing the matrix; `AtRest` when never called.
     pub fn set_motion(&mut self, motion: Motion) -> RenderUpdateImpact;
 }
 impl RenderContainer {
     /// The same statement for the container's transform.
-    pub fn set_transform_motion(&mut self, motion: Motion) -> RenderUpdateImpact;
+    pub fn with_transform_motion(self, motion: Motion) -> Self;
 }
 // flui-widgets
 impl Transform { pub fn motion(self, motion: Motion) -> Self; }
 impl Container { pub fn transform_motion(self, motion: Motion) -> Self; }
 ```
 
-`RenderTransform`'s `paint`, `paint_effects` and `owns_effect_layer` (`transform.rs:441-443`,
-`:465-470`, `:186`), `RenderContainer`'s `owns_effect_layer`, `paint_translation` and
-`paint_effects` (`container.rs:287-289`, `:435-439`, `:706-712`) call it where each tests
-`as_translation` itself today; what `RenderFittedBox` shows is always at rest.
-Each setter of the matrix or the motion compares its answer before and after: a layer on both
+`RenderTransform` and the hook `transform` of a configuration, which `RenderContainer` has, ask it.
+`RenderAnimatedTransform` asks `is_collapsed` alone and keeps a layer for every other matrix but the
+identity, whatever the motion; what `RenderFittedBox` shows is always at rest. A move without a
+layer is the node's own place: `RenderObject::own_move` reports it and the paint walk adds it, so the
+picture and the coordinates read one answer.
+A change of the matrix or the motion compares the answer before and after: a layer on both
 sides is a composited-layer update, a crossing is a paint. A moving translation therefore
 reaches the engine as a `moving` layer, and a rebuilt `Transform` or `Container` that says it
 moves is patched per tick where today each tick repaints its subtree. This narrows to a
@@ -742,7 +750,7 @@ frame path. A viewport that gains a retained scroll translation moves the snap o
 
 ### §7 When motion starts and ends
 
-Each line follows `commit` (`animated_transform.rs:335-384`) and the setters of
+Each line follows `commit` (`animated_transform.rs:335-384`) and the updates of
 `RenderTransform` and `RenderContainer`.
 
 - **Start on the identity.** The sample leaves the identity, which adds the layer: the
@@ -860,7 +868,7 @@ below. Each change's tests are the rows of "Targets" with its name and its list 
   rewrites `crates/flui-animation/docs/ARCHITECTURE.md:140-146` and `:199-202` (when value
   listeners are notified).
 - **The statement change** builds the rest of §2: `Motion`, `TransformLayer`,
-  `PaintTransform` and their exports, the sample, `transform_owns_layer` and its callers,
+  `PaintTransform` and their exports, the sample, `PaintTransform::needs_layer` and its callers,
   every driver's statement, the viewer's notifier. The engine reads a layer's matrix and not
   yet its motion, so no pixel moves; a moving translation of `RenderTransform` and
   `RenderContainer` becomes a layer. It rewrites `crates/flui-objects/ARCHITECTURE.md:596-617`
@@ -966,8 +974,8 @@ The statement change:
   a flip of the motion alone marks a composited-layer update and no paint; an end on the
   identity marks paint. `harness_animated_transform_tick_dirty_marking` keeps passing.
 - `harness_a_moving_translation_owns_a_layer` (harness row, *new*): for `RenderTransform` and
-  `RenderContainer`, `paint`, `paint_effects` and the setters agree for a translation at rest
-  and moving, and the motion's setter alone marks a paint at the crossing.
+  `RenderContainer`, the picture, `paint_effects` and the updates agree for a translation at rest
+  and moving, and the motion alone marks a paint at the crossing.
 - `a_rebuilt_transform_comes_to_rest_with_its_run` reads each node's `paint_effects` through
   `Tester::frame` (the shared-axis page in `crates/flui-material/tests/`), and
   `a_source_disposed_mid_run_leaves_no_moving_layer` holds §2's three owners.

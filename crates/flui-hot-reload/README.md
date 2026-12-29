@@ -30,8 +30,8 @@ with `cargo ndk` and pushes it to the device ([`docs/hot-reload.md`](../../docs/
 
 ## Installing in a host
 
-`flui-app` does not depend on this crate. A host installs one of its
-`DevReloadHook`s (ADR-0311) on its configuration, and the runner drives it.
+`flui-app` does not depend on this crate. A host installs one of its hooks
+(ADR-0311) on its configuration, and the runner drives it.
 The hooks sit behind the `host-hook` feature, which only a host's development
 build turns on (an application adds this package itself, ADR-0311 §6, or runs
 under the launcher `flui run` builds); a scene plugin leaves it off. The
@@ -43,11 +43,11 @@ and the Android runner drives only that hook (ADR-0391):
 use flui_hot_reload::ScenePluginHook;
 
 // A scene plugin on the desktop or iOS:
-let config = AppConfig::new().dev_reload(ScenePluginHook::new(scene_path));
+let config = AppConfig::new().dev_scene(move || ScenePluginHook::new(&scene_path));
 
 // Android `flui run --scene`:
 let path = ScenePluginHook::device_library_path(app.internal_data_path().as_deref());
-let config = AppConfig::new().dev_reload(ScenePluginHook::new(path));
+let config = AppConfig::new().dev_scene(move || ScenePluginHook::new(&path));
 ```
 
 ## Documentation

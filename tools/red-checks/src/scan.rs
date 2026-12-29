@@ -283,8 +283,13 @@ pub fn in_words(text: &str) -> Vec<usize> {
         if said.is_none() || line.contains("Red-check") {
             found.extend(unread.take());
         }
-        if line.trim_start().starts_with("//") && line.contains("Red-check") {
-            unread = Some(at + 1);
+        if line.contains("Red-check") {
+            if said.is_some() {
+                unread = Some(at + 1);
+            } else if line.trim_start().starts_with("//") {
+                // No diff under it is its own: a break is read from documentation alone.
+                found.push(at + 1);
+            }
         } else if said.is_some_and(|said| said.trim_end() == DIFF) {
             unread = None;
         }

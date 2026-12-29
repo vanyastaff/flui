@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use red_checks::{Break, Site};
+use red_checks::{Break, Site, in_words};
 
 const CODE: &str = "\
 fn total(pixels: usize, held: usize) -> usize {
@@ -188,4 +188,64 @@ fn a_test_is_found_under_any_attribute_and_on_one_line() {
         .map(|test| (test.function.as_str(), test.lines.clone()))
         .collect();
     assert_eq!(found, [("short", 2..3), ("long", 7..10)]);
+}
+
+/// A break in words is one no diff follows, whatever stands around it: another break with a diff
+/// under the same test, the end of the file, or a plain comment, which no diff belongs to.
+///
+/// Red-check: let a diff under a plain comment take it for read.
+/// ```diff
+/// src/scan.rs
+/// -            if said.is_some() {
+/// +            if true {
+/// ```
+/// Red-check: forget a break at the end of the file.
+/// ```diff
+/// src/scan.rs
+/// -    found.extend(unread);
+/// +    let _ = unread;
+/// ```
+#[test]
+fn a_break_in_words_is_told_from_one_with_a_diff() {
+    let diff = "/// ```diff\n/// src/a.rs\n/// -x\n/// ```\n";
+    let rows = [
+        (
+            "with a diff",
+            format!("/// Red-check: a.\n{diff}fn t() {{}}\n"),
+            vec![],
+        ),
+        (
+            "in words",
+            "/// Red-check: a.\nfn t() {}\n".to_owned(),
+            vec![1],
+        ),
+        (
+            "in words before one with a diff",
+            format!("/// Red-check: a.\n/// Red-check: b.\n{diff}fn t() {{}}\n"),
+            vec![1],
+        ),
+        (
+            "in words after one with a diff",
+            format!("/// Red-check: a.\n{diff}/// Red-check: b.\nfn t() {{}}\n"),
+            vec![6],
+        ),
+        (
+            "a plain comment over a diff",
+            format!("// Red-check: a.\n{diff}fn t() {{}}\n"),
+            vec![1],
+        ),
+        (
+            "at the end of the file",
+            "fn t() {}\n/// Red-check: a.".to_owned(),
+            vec![2],
+        ),
+        (
+            "in a string",
+            "fn t() { let a = \"Red-check: a\"; }\n".to_owned(),
+            vec![],
+        ),
+    ];
+    for (name, text, lines) in rows {
+        assert_eq!(in_words(&text), lines, "{name}");
+    }
 }

@@ -80,6 +80,12 @@ var mr_tex: texture_2d<f32>;
 // of `base_color_tex` (`include/image_sample.wgsl`).
 @group(1) @binding(5)
 var normal_tex: texture_2d<f32>;
+// sRGB-encoded, a factor of the emissive radiance.
+@group(1) @binding(6)
+var emissive_tex: texture_2d<f32>;
+// r = how much of its surroundings the point sees.
+@group(1) @binding(7)
+var occlusion_tex: texture_2d<f32>;
 
 struct VertexIn {
     @location(0) position: vec3<f32>,
@@ -94,11 +100,12 @@ struct InstanceIn {
     @location(5) model_col1: vec4<f32>,
     @location(6) model_col2: vec4<f32>,
     @location(7) model_col3: vec4<f32>,
+    // w = how much of `occlusion_tex` is applied
     @location(8) normal_col0: vec4<f32>,
     @location(9) normal_col1: vec4<f32>,
     @location(10) normal_col2: vec4<f32>,
     @location(11) base_color: vec4<f32>,
-    // x = metallic, y = roughness, z = has_normal_map, w = base texture mode (0 none, 1 sRGB image, 2 premultiplied live surface)
+    // x = metallic, y = roughness, z = normal map scale (0 = no map), w = base texture mode (0 none, 1 sRGB image, 2 premultiplied live surface)
     @location(12) pbr_params: vec4<f32>,
     // xyz = linear emissive, w = has_mr_map
     @location(13) emissive: vec4<f32>,
@@ -113,6 +120,7 @@ struct VertexOut {
     @location(4) @interpolate(flat) base_color: vec4<f32>,
     @location(5) @interpolate(flat) pbr_params: vec4<f32>,
     @location(6) @interpolate(flat) emissive: vec4<f32>,
+    @location(7) @interpolate(flat) occlusion_strength: f32,
 }
 
 fn srgbToLinear(rgb: vec3<f32>) -> vec3<f32> {
@@ -145,6 +153,13 @@ fn fSchlick(u: f32, f0: vec3<f32>) -> vec3<f32> {
     let m = clamp(1.0 - u, 0.0, 1.0);
     let m2 = m * m;
     return f0 + (vec3<f32>(1.0) - f0) * (m2 * m2 * m);
+}
+
+// How much of the reflection reaches a point that sees `open` of its surroundings, by Lagarde's fit
+// ("Physically Based Rendering in Filament", specular occlusion): a rough surface loses as much of it
+// as of its diffuse light, a smooth one less head-on and more at a grazing view.
+fn openToReflection(nDotV: f32, open: f32, alpha_roughness: f32) -> f32 {
+    return clamp(pow(nDotV + open, exp2(-16.0 * alpha_roughness - 1.0)) - 1.0 + open, 0.0, 1.0);
 }
 
 fn safeNormalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
@@ -291,16 +306,19 @@ fn vs_main(in: VertexIn, instance: InstanceIn) -> VertexOut {
     out.base_color = instance.base_color;
     out.pbr_params = instance.pbr_params;
     out.emissive = instance.emissive;
+    out.occlusion_strength = instance.normal_col0.w;
     return out;
 }
 
 // Shades a fragment and answers its premultiplied, output-encoded colour.
-// The three texture samples come first, before any branch on a per-fragment
+// The five texture samples come first, before any branch on a per-fragment
 // value, so their implicit derivatives are taken in uniform control flow.
 fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
     let raw_base = textureSample(base_color_tex, mat_sampler, in.uv);
     let mr_sample = textureSample(mr_tex, mat_sampler, in.uv);
     let nrm_sample = textureSample(normal_tex, mat_sampler, in.uv);
+    let glow_sample = textureSample(emissive_tex, mat_sampler, in.uv);
+    let open_sample = textureSample(occlusion_tex, mat_sampler, in.uv);
 
     // `pbr_params.w` encodes base texture format:
     //   0.0 = no base texture (white 1.0 linear)
@@ -331,12 +349,13 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
         n = -n;
     }
     let surface_n = n;
-    if (in.pbr_params.z > 0.5) {
+    if (in.pbr_params.z != 0.0) {
         let ortho_fallback = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(n.x) > 0.9);
         let t = safeNormalize(in.world_tangent.xyz - n * dot(n, in.world_tangent.xyz), ortho_fallback);
         let b = cross(n, t) * in.world_tangent.w;
         let tsn = nrm_sample.xyz * 2.0 - vec3<f32>(1.0);
-        n = safeNormalize(t * tsn.x + b * tsn.y + n * tsn.z, n);
+        let tilt = tsn.xy * in.pbr_params.z;
+        n = safeNormalize(t * tilt.x + b * tilt.y + n * tsn.z, n);
     }
 
     let v = safeNormalize(scene_u.camera_pos.xyz - in.world_pos, vec3<f32>(0.0, 0.0, 1.0));
@@ -345,7 +364,7 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
     let f0 = mix(vec3<f32>(0.04), base_linear, metallic);
     let diffuse_color = base_linear * (1.0 - metallic);
 
-    var radiance = in.emissive.xyz;
+    var radiance = in.emissive.xyz * srgbToLinear(glow_sample.rgb);
     // The DFG table is read at an explicit level, so the read needs no
     // derivative and may follow the branches above.
     let dfg = textureSampleLevel(dfg_table, clamped_sampler, vec2<f32>(nDotV, perceptual_roughness), 0.0).rg;
@@ -410,7 +429,9 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
     }
     let env_spec = env_reflected * fr;
     let env_diff = env_irradiance * diffuse_color * (vec3<f32>(1.0) - fr);
-    radiance = radiance + env_diff + env_spec;
+    // A point in a crease sees less of the surroundings, and of a lamp as much as any.
+    let open = 1.0 + in.occlusion_strength * (open_sample.r - 1.0);
+    radiance = radiance + env_diff * open + env_spec * openToReflection(nDotV, open, alpha_roughness);
 
     let out_mode = scene_u.camera_pos.w;
     var encoded: vec3<f32>;

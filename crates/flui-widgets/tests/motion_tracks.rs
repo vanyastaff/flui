@@ -624,8 +624,9 @@ pub(crate) fn a_container_changes_its_colour_with_no_frame_of_the_tree() {
     let shown = |t: &mut Tester| {
         let mut frame = t.frame();
         let at = frame.shown_at();
-        let grounds =
-            frame.read_all::<RenderContainer, (Option<Color>, Option<ColorTrack>)>(|node| {
+        let grounds = frame
+            .read_all::<Mounted<RenderContainer>, (Option<Color>, Option<ColorTrack>)>(|node| {
+                let node = node.configuration();
                 (node.color(), node.drawn_color_track().cloned())
             });
         let [(_, (color, track))] = &grounds[..] else {

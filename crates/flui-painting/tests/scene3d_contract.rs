@@ -721,6 +721,19 @@ pub fn content_hash_follows_equality_and_every_builder() {
             "normal map",
             with_material(&|m| m.normal_map(image.clone())),
         ),
+        ("normal map scale", with_material(&|m| m.normal_scale(0.5))),
+        (
+            "emissive map",
+            with_material(&|m| m.emissive_map(image.clone())),
+        ),
+        (
+            "occlusion map",
+            with_material(&|m| m.occlusion_map(image.clone())),
+        ),
+        (
+            "occlusion strength",
+            with_material(&|m| m.occlusion_strength(0.5)),
+        ),
         (
             "alpha blend",
             with_material(&|mut m| {
