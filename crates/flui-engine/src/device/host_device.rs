@@ -74,6 +74,12 @@ impl HostDevice {
         self
     }
 
+    /// The device, for work of the application's beside the engine's.
+    #[must_use]
+    pub const fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
     /// Refuses a device the engine cannot draw on: a lost one, one whose
     /// handler no longer hears for its watch, and one that lacks a limit,
     /// each of which is named.

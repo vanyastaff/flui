@@ -235,6 +235,22 @@ impl GpuContext {
         Ok(self.install_on(adapter, domain))
     }
 
+    /// Whether the device the context draws on is there and heard, so that a
+    /// frame may be drawn: what each frame would answer otherwise.
+    ///
+    /// # Errors
+    /// [`Error::DeviceLost`], and [`Error::GpuErrorHandlerReplaced`] on a
+    /// device an application lent whose watch was displaced.
+    pub fn host_device_stands(&self) -> Result<()> {
+        if self.rebuilding || self.domain.is_lost() {
+            return Err(Error::DeviceLost);
+        }
+        if (self.domain.watch()).is_some_and(crate::device::DeviceWatch::is_displaced) {
+            return Err(Error::GpuErrorHandlerReplaced);
+        }
+        Ok(())
+    }
+
     /// Lets the instance and the windows' surfaces of a device go for
     /// `instance`, whose next device `recipe` asks for.
     fn leave_instance(&mut self, instance: wgpu::Instance, recipe: DeviceRecipe) {

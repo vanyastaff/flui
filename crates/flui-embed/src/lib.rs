@@ -51,6 +51,8 @@
 
 mod frame;
 mod options;
+#[cfg(feature = "wgpu-31")]
+mod painter;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod turn;
@@ -58,8 +60,16 @@ mod ui;
 mod wake;
 mod window;
 
+#[cfg(feature = "wgpu-31")]
+pub use flui_engine::{
+    Error as EngineError,
+    device::{DeviceWatch, HostDevice, LimitReduction},
+    wgpu,
+};
 pub use frame::EmbeddedFrame;
 pub use options::EmbedOptions;
+#[cfg(feature = "wgpu-31")]
+pub use painter::{Drawn, EmbeddedPainter, PaintError, PaintLink};
 pub use turn::{NextTurn, Turn};
 pub use ui::{EmbedError, EmbeddedUi, InputHandled};
 pub use window::TextInputTarget;

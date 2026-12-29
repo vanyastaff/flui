@@ -16,13 +16,15 @@ use flui_runtime::owner::WindowObservation;
 use flui_runtime::platform_input_time;
 use flui_runtime::presentation::PresentationWindow;
 use flui_runtime::settledness::Unsettled;
-use flui_runtime::sink::{FrameSettlement, FrameSink, Settled, SubmitVerdict};
+use flui_runtime::sink::{FrameSink, Settled, SubmitVerdict};
 use flui_runtime::ui_runtime::{RuntimeHostServices, TurnDue, UiRuntime, UiRuntimeError};
 use flui_scheduler::ClockSource;
 use flui_view::IntoView;
 use web_time::Instant;
 
 use crate::frame::{FRAMES_ALIVE, FrameLink};
+#[cfg(feature = "wgpu-31")]
+use crate::painter::{PaintLink, PainterLink, PictureOwed};
 use crate::wake::LoopWake;
 use crate::window::EmbeddedWindow;
 use crate::{EmbedOptions, EmbeddedFrame, NextTurn, TextInputTarget, Turn};
@@ -64,6 +66,8 @@ pub struct EmbeddedUi {
     window: Rc<EmbeddedWindow>,
     clock: ManualClock,
     link: Arc<FrameLink>,
+    #[cfg(feature = "wgpu-31")]
+    painter: Arc<PainterLink>,
     wake: Arc<LoopWake>,
     fonts: FontCollection,
     /// The generation of `fonts` the interface was last told of.
@@ -140,11 +144,28 @@ impl EmbeddedUi {
         runtime
             .attach_root_widget(&flui_widgets::app_root(root))
             .expect("BUG: a runtime made here has no root yet");
+        let link = Arc::new(FrameLink::new(
+            PresentationAddress {
+                ui_runtime_id: runtime.id(),
+                presentation_id: runtime.presentation_id(),
+            },
+            Arc::clone(&wake),
+        ));
+        #[cfg(feature = "wgpu-31")]
+        let painter = Arc::new(PainterLink::new(
+            Arc::clone(&link),
+            runtime
+                .texture_registry(runtime.presentation_id())
+                .expect("BUG: a runtime made here has its presentation"),
+            Arc::clone(&wake),
+        ));
         Ok(Self {
             runtime,
             window,
             clock,
-            link: Arc::new(FrameLink::new(Arc::clone(&wake))),
+            link,
+            #[cfg(feature = "wgpu-31")]
+            painter,
             wake,
             fonts_seen: fonts.generation(),
             fonts,
@@ -169,17 +190,14 @@ impl EmbeddedUi {
     pub fn turn(&mut self, now: Instant) -> Turn {
         let turning = self.wake.turning();
         self.catch_up(now);
-        let address = PresentationAddress {
-            ui_runtime_id: self.runtime.id(),
-            presentation_id: self.runtime.presentation_id(),
-        };
+        let address = self.link.address();
         // One at a time: a panic out of one leaves the rest for the next turn.
-        while let Some((epoch, verdict)) = self.link.take_ended() {
+        while let Some(settlement) = self.link.take_ended() {
             // A frame that ends after a newer one was drawn has no record any more: `Stale`.
-            let _: Settled = self
-                .runtime
-                .settle_frame(FrameSettlement::new(address, epoch, verdict));
+            let _: Settled = self.runtime.settle_frame(settlement);
         }
+        #[cfg(feature = "wgpu-31")]
+        self.hear_painter();
         let fonts = self.fonts.generation();
         if self.fonts_seen != fonts {
             self.fonts_seen = fonts;
@@ -202,13 +220,56 @@ impl EmbeddedUi {
         let _ = self.runtime.turn_due(&mut self.unsettled);
         let next = match self.unsettled.wake() {
             // One that a callback of this turn dropped.
-            _ if self.link.has_ended() => NextTurn::Now,
+            _ if self.link.has_ended() || self.painter_has_word() => NextTurn::Now,
             Some(at) if at <= self.unsettled.at() => NextTurn::Now,
             Some(at) => NextTurn::At(at),
             None => NextTurn::WhenWoken,
         };
         turning.finish();
         Turn { frame, next }
+    }
+
+    /// Makes the link for the painter that draws this interface from now on
+    /// ([`EmbeddedPainter::try_new`](crate::EmbeddedPainter::try_new)). It may go to another
+    /// thread.
+    ///
+    /// Each call makes the one before it old: a painter that has an older link draws no more, so
+    /// an application that restarts its render thread links again and need not wait for the
+    /// painter that was there. The next turn answers with a whole frame, at rest too.
+    #[cfg(feature = "wgpu-31")]
+    pub fn link(&self) -> PaintLink {
+        self.painter.link()
+    }
+
+    /// Whether the painter said something no turn has heard.
+    #[cfg(feature = "wgpu-31")]
+    fn painter_has_word(&self) -> bool {
+        self.painter.has_word()
+    }
+
+    #[cfg(not(feature = "wgpu-31"))]
+    #[expect(
+        clippy::unused_self,
+        reason = "what it answers with a painter reads one"
+    )]
+    const fn painter_has_word(&self) -> bool {
+        false
+    }
+
+    /// Owes the painter the picture it asked for, and reports the panics of the code it drew.
+    /// After the settlements: a frame lost with a device waits no more once there is another.
+    #[cfg(feature = "wgpu-31")]
+    fn hear_painter(&self) {
+        match self.painter.take_owed() {
+            Some(PictureOwed::Anew) => self.runtime.redraw_primary_scene_anew(),
+            Some(PictureOwed::Again) => self.runtime.redraw_primary_scene(),
+            None => {}
+        }
+        let address = self.link.address();
+        for caught in self.painter.take_panics() {
+            self.runtime
+                .report_contained_panic(address, caught.payload(), caught.location());
+        }
     }
 
     /// Runs the runtime's frame, and gives what it published.
@@ -316,10 +377,7 @@ impl EmbeddedUi {
     }
 
     fn observe(&self, observation: WindowObservation) {
-        let address = PresentationAddress {
-            ui_runtime_id: self.runtime.id(),
-            presentation_id: self.runtime.presentation_id(),
-        };
+        let address = self.link.address();
         // The painter takes a frame's size from the frame, so there is no surface to resize here.
         self.runtime
             .apply_window_observation(address, observation, &|_| {});
