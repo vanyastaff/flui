@@ -516,4 +516,3 @@ fn a_skin_gltf_does_not_allow_refuses_the_file() {
 
 /// An accessor of floats where joints are wanted.
 const WEIGHTS_AS_SHARES: &str = r#""bufferView":0,"componentType":5126,"count":4,"type":"VEC4""#;
-
