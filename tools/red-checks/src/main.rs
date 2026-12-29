@@ -21,13 +21,13 @@ struct Options {
 
 fn main() -> Result<ExitCode> {
     let options = Options::parse();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let root = root
-        .canonicalize()
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
         .context("the checkout this was built from")?;
     let mut tree = None;
     let (mut proofs, mut faults) = (0, 0);
-    for sources in Sources::of_checkout(&root)? {
+    for sources in Sources::of_checkout(root)? {
         let package = sources.package.display().to_string();
         let mut chosen = Vec::new();
         for named in sources.breaks()? {
@@ -59,7 +59,7 @@ fn main() -> Result<ExitCode> {
         }
         let tree = match &mut tree {
             Some(tree) => tree,
-            none => none.insert(Tree::of_checkout(&root)?),
+            none => none.insert(Tree::of_checkout(root)?),
         };
         let mut tests: Vec<&str> = chosen.iter().map(|(.., test)| test.as_str()).collect();
         tests.sort_unstable();

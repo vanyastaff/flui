@@ -64,7 +64,7 @@ impl Sources {
             package
                 .files
                 .iter()
-                .any(|(_, text)| text.contains("/// ```diff"))
+                .any(|(_, text)| text.contains("```diff"))
         });
         Ok(packages)
     }
@@ -90,11 +90,22 @@ impl Sources {
     pub fn test_of(&self, site: &Site) -> Option<String> {
         let mut files: Vec<_> = self.files.iter().collect();
         files.sort_by_key(|(file, _)| *file != site.file);
-        files.into_iter().find_map(|(file, text)| {
-            Site::tests_in(file, text)
-                .into_iter()
-                .find(|test| test == site || test.names(text, &site.function))
-                .map(|test| test.function)
-        })
+        let tests: Vec<(Site, &str)> = files
+            .into_iter()
+            .flat_map(|(file, text)| {
+                let tests = Site::tests_in(file, text);
+                tests.into_iter().map(move |test| (test, text.as_str()))
+            })
+            .collect();
+        // Another test above it may have its name in a comment.
+        tests
+            .iter()
+            .find(|(test, _)| test == site)
+            .or_else(|| {
+                tests
+                    .iter()
+                    .find(|(test, text)| test.names(text, &site.function))
+            })
+            .map(|(test, _)| test.function.clone())
     }
 }

@@ -1,7 +1,7 @@
 //! Reads the breaks out of a source file, and finds the code each one changes.
 
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail, ensure};
 
@@ -92,11 +92,19 @@ impl Break {
                 .collect()
         };
         let (before, after) = (side('-', '+'), side('+', '-'));
+        let file = PathBuf::from(file.trim());
+        // Only a file of the package is written, and only in the worktree.
+        ensure!(
+            file.components()
+                .all(|part| matches!(part, Component::Normal(_))),
+            "a break changes a file of its package, not {}",
+            file.display()
+        );
         ensure!(!before.is_empty(), "a break's diff has a line of the code");
         ensure!(before != after, "a break's diff changes something");
         Ok(Self {
             site,
-            file: PathBuf::from(file.trim()),
+            file,
             before,
             after,
         })
@@ -157,14 +165,18 @@ impl Site {
             + lines[at..]
                 .iter()
                 .position(|line| function(line).is_some())?;
-        // Only attributes may stand between the comment and its function.
+        // Only attributes and comments may stand between the comment and its function.
         let mut depth = 0_i32;
         for line in &lines[at..next] {
             let line = line.trim();
+            if line.starts_with("//") {
+                continue;
+            }
             if depth == 0 && !line.starts_with("#[") {
                 return None;
             }
-            for sign in line.chars() {
+            // Every other part stands between quotes, where a bracket is a word's own.
+            for sign in line.split('"').step_by(2).flat_map(str::chars) {
                 depth += match sign {
                     '[' | '(' => 1,
                     ']' | ')' => -1,
@@ -178,7 +190,12 @@ impl Site {
     fn at(file: &Path, lines: &[&str], start: usize) -> Option<Self> {
         let indent = lines[start].len() - lines[start].trim_start().len();
         let close = format!("{}}}", &lines[start][..indent]);
-        let length = lines[start..].iter().position(|line| *line == close)?;
+        let is_one_line = lines[start].contains('{') && lines[start].trim_end().ends_with('}');
+        let length = if is_one_line {
+            0
+        } else {
+            lines[start..].iter().position(|line| *line == close)?
+        };
         Some(Self {
             file: file.to_owned(),
             function: function(lines[start])?.to_owned(),

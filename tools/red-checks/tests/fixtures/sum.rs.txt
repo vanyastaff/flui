@@ -14,7 +14,9 @@ mod tests {
     /// +    first
     /// ```
     #[test]
+    #[ignore = "left out of ordinary runs"]
     fn notices() {
+        // Two numbers, where `holds_too_little` has one.
         assert_eq!(sum(1, 2), 3);
     }
 

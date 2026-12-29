@@ -31,7 +31,9 @@ fn each_test_is_judged_by_its_break_and_the_checkout_stays_whole() {
     let checkout = tempfile::tempdir().expect("a scratch directory");
     let root = checkout.path();
     std::fs::create_dir(root.join("src")).expect("made");
-    std::fs::write(root.join("src/lib.rs"), LIB).expect("written");
+    let committed = LIB.replace("sum(1, 2), 3", "sum(1, 0), 1");
+    assert_ne!(committed, LIB);
+    std::fs::write(root.join("src/lib.rs"), committed).expect("written");
     let manifest = "[package]\nname = \"sum\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
     std::fs::write(root.join("Cargo.toml"), manifest).expect("written");
     let lock = "version = 4\n\n[[package]]\nname = \"sum\"\nversion = \"0.1.0\"\n";
@@ -43,6 +45,9 @@ fn each_test_is_judged_by_its_break_and_the_checkout_stays_whole() {
         root,
         &["commit", "--quiet", "--no-gpg-sign", "--message", "sum"],
     );
+
+    // Not committed yet: a run judges the code as it stands.
+    std::fs::write(root.join("src/lib.rs"), LIB).expect("written");
 
     let packages = Sources::of_checkout(root).expect("the sources are read");
     let [sources] = packages.as_slice() else {

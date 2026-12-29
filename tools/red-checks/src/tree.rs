@@ -23,10 +23,12 @@ impl Tree {
     /// Git makes no worktree there.
     pub fn of_checkout(root: &Path) -> Result<Self> {
         // A commit of the changes that no branch holds; nothing when there are none.
-        let changed = git(root, &["stash", "create"])?;
+        // It has an author, for a machine that names none.
+        let author = ["-c", "user.name=red-checks", "-c", "user.email=red-checks"];
+        let changed = git(root, &[&author[..], &["stash", "create"]].concat())?;
         let commit = if changed.is_empty() { "HEAD" } else { &changed };
         let commit = git(root, &["rev-parse", commit])?;
-        let tree = root.join("target/red-checks");
+        let tree = root.join("target").join("red-checks");
         if tree.join(".git").exists() {
             git(
                 &tree,
@@ -93,6 +95,8 @@ impl Tree {
                 "--all-features",
                 "--no-fail-fast",
             ])
+            // One left out of ordinary runs would pass unrun, and seem to notice nothing.
+            .args(["--run-ignored", "all"])
             .args(["--status-level", "fail", "--final-status-level", "none"])
             .args(["-E", &filter])
             .output()

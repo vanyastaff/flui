@@ -79,6 +79,8 @@ fn a_diff_that_breaks_nothing_is_refused() {
         ("-pixels + held\n+pixels", "the file it changes"),
         ("src/lib.rs\n+pixels", "a line of the code"),
         ("src/lib.rs\n pixels + held", "changes something"),
+        ("../other/src/lib.rs\n-pixels", "a file of its package"),
+        ("/src/lib.rs\n-pixels", "a file of its package"),
     ] {
         let refused = refusal(diff);
         assert!(refused.contains(reason), "{diff}: {refused}");
@@ -112,4 +114,16 @@ fn a_test_names_the_cases_it_runs() {
     assert!(table.names(text, "a_case"));
     assert!(!table.names(text, "a_case_of_another"));
     assert!(!table.names(text, "case"));
+}
+
+#[test]
+fn a_test_is_found_under_any_attribute_and_on_one_line() {
+    let text = "#[test]\nfn short() {}\n\n#[test]\n#[should_panic(expected = \"a (\")]\n\
+                // Slow.\nfn long() {\n    run();\n}\n";
+    let tests = Site::tests_in(Path::new("a.rs"), text);
+    let found: Vec<_> = tests
+        .iter()
+        .map(|test| (test.function.as_str(), test.lines.clone()))
+        .collect();
+    assert_eq!(found, [("short", 2..3), ("long", 7..10)]);
 }
