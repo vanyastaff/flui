@@ -218,23 +218,27 @@ impl TextureKey {
             && sides != sides.map(whole_cells)
     }
 
-    /// The key of the texture an image shader and a 3D scene read, which the sampler can tile:
-    /// the texels of [`Self::drawn`] with none past the image's, which a wrapped read would take.
-    pub(crate) fn standalone(image: &Image, mip_chain: bool) -> Self {
-        let drawn = Self::drawn(image, mip_chain);
-        let is_packed = image.pixels() == ImagePixels::Rgba8
+    /// Whether [`Self::drawn`] would put `image` on an atlas page.
+    fn is_packed(image: &Image) -> bool {
+        image.pixels() == ImagePixels::Rgba8
             && matches!(image.content(), ImageContent::Pixels { .. })
             && matches!(image.range(), ImageRange::Sdr)
-            && fits_in_atlas(image.width(), image.height());
+            && fits_in_atlas(image.width(), image.height())
+    }
+
+    /// The key of the texture an image shader, a program's slot and a 3D scene read a colour from,
+    /// which the sampler can tile: the texels of [`Self::drawn`] with none past the image's, which
+    /// a wrapped read would take.
+    pub(crate) fn standalone(image: &Image, mip_chain: bool) -> Self {
         Self {
-            own: is_packed || (mip_chain && Self::is_padded(image)),
-            ..drawn
+            premultiplied: Self::drawn(image, mip_chain).premultiplied,
+            ..Self::as_given(image, mip_chain)
         }
     }
 
-    /// The key of `image`'s texture with the texels as the image gives them, for a shader
-    /// that weighs their alpha itself or reads other data than a colour from them: a
-    /// fragment program and a 3D material's data maps.
+    /// The key of [`Self::standalone`]'s texture with the texels as the image gives them, for a
+    /// reader of other data than a colour: a slot of a program at `FilterQuality::None` and a 3D
+    /// material's data maps.
     ///
     /// It is the key of [`Self::drawn`] too for an opaque `KTX2` image, which says so before its
     /// texels are read, and for an image wider than sRGB whose chain needs no texel past its own.
@@ -249,7 +253,7 @@ impl TextureKey {
                 _ => mip_chain,
             },
             premultiplied: false,
-            own: mip_chain && Self::is_padded(image),
+            own: Self::is_packed(image) || (mip_chain && Self::is_padded(image)),
             tile: None,
         }
     }

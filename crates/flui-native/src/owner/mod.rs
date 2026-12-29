@@ -156,7 +156,7 @@ use std::sync::Arc;
 use std::thread::ThreadId;
 
 use flui_foundation::{ClaimHandle, ClaimOutcome};
-use flui_platform::capability::WayBack;
+use flui_platform::capability::{DockMenu, WayBack};
 use flui_platform::text::store::TextStoreHost;
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 
@@ -405,6 +405,12 @@ impl OwnerPlatform {
     /// to come forward, which the next window activated or shown spends.
     pub fn keep_way_back(&self, way_back: WayBack) {
         self.platform.keep_way_back(way_back);
+    }
+
+    /// Show the entries of `menu` on the application's Dock tile, beside the system's
+    /// own, as they are whenever the user opens it. Only macOS has a Dock.
+    pub fn keep_dock_menu(&self, menu: DockMenu) {
+        self.platform.keep_dock_menu(menu);
     }
 
     /// Where the application `app` keeps its data on this platform.

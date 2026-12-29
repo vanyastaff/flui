@@ -80,8 +80,8 @@ impl PipelineOwner {
     /// A target that owns no effect in this content cannot be served by a
     /// patch either: its effect layers did not exist when the content was
     /// recorded. A childless `RenderRotatedBox` is a real caller of that
-    /// branch: its setter reports `COMPOSITED_LAYER_UPDATE` for a same-parity
-    /// turn change whether or not it has a child, while `paint_effects`
+    /// branch: a change between its two odd turns marks `COMPOSITED_LAYER_UPDATE`
+    /// whether or not it has a child, while `paint_effects`
     /// returns no transform without one. An empty patch reported as `Some`
     /// would keep the stale content and strand the node's own flag.
     ///

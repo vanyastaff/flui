@@ -1,6 +1,6 @@
 //! The presentation capabilities a runtime installs on the owner (lifecycle, window, scheduler, focus, hit-test handles) and the tree observer.
 
-use super::{BuildOwner, notify_detached};
+use super::{BuildOwner, ExternalBuildScheduler, notify_detached};
 use crate::owner::global_key_scope::GlobalKeyScope;
 #[cfg(test)]
 use crate::owner::global_key_scope::OwnerTag;
@@ -187,7 +187,10 @@ impl BuildOwner {
     where
         F: Fn() + Send + Sync + 'static,
     {
-        self.on_build_scheduled = Some(Arc::new(callback));
+        self.scheduler = ExternalBuildScheduler::from_parts(
+            Arc::clone(&self.external_inbox),
+            Some(Arc::new(callback)),
+        );
         self.reactive.set_scheduler(self.external_scheduler());
     }
 

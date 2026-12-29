@@ -36,7 +36,7 @@ use crate::{
         inherited_dependencies::InheritedDependencies,
         layout_builder::LayoutBuilderRegistry,
     },
-    tree::ElementNode,
+    tree::{BuildPassNumber, ElementNode},
 };
 
 use super::external_build_inbox::BuildPremise;
@@ -191,14 +191,10 @@ pub struct BuildOwner {
     #[cfg(debug_assertions)]
     scope_depth: usize,
 
-    /// Callback to be called when a build is scheduled.
-    ///
-    /// `pub(crate)` so the [`ElementOwner`](super::ElementOwner)
-    /// split-borrow can fire it from `schedule_build_for` without
-    /// re-borrowing the owner. Stored as `Arc` (not `Box`) so an
-    /// `ExternalBuildScheduler` captured by an animation listener can clone
-    /// and fire it as a frame request from outside a frame.
-    pub(crate) on_build_scheduled: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// The handle every element keeps: [`Self::external_inbox`] and the callback to be called when a
+    /// build is scheduled ([`Self::set_on_build_scheduled`]), which the [`ElementOwner`](super::ElementOwner)
+    /// split-borrow fires from `schedule_build_for` without re-borrowing the owner.
+    pub(crate) scheduler: ExternalBuildScheduler,
 
     /// Inbox of element ids and causes scheduled through an
     /// `ExternalBuildScheduler` handle — typically an animation/listenable
@@ -236,8 +232,8 @@ pub struct BuildOwner {
     /// [`Self::build_scope_impl`], and every one of those mid-frame
     /// re-entrant callers reaches `build_scope_impl` directly instead of
     /// `build_scope`, so none of them re-runs the reset. See
-    /// [`Self::built_this_frame`] for what counts as a re-entry and
-    /// [`Self::reentered_this_frame`] for the one that is free.
+    /// [`Self::build_pass`] for what counts as a re-entry and for the one
+    /// that is free.
     pub(crate) mid_drain_absorbs_left: usize,
 
     /// Whether the mid-drain absorb budget ran out at some point since the
@@ -248,36 +244,32 @@ pub struct BuildOwner {
     /// still left, the streak is over and the warning may fire again.
     pub(crate) mid_drain_cap_streak: bool,
 
-    /// Element ids that have completed a build during the CURRENT
-    /// `build_scope` call. Cleared at `build_scope` entry.
+    /// The current `build_scope` call, by the number each element keeps of the last one it completed
+    /// a build in (`ElementNode::last_build`).
     ///
     /// A mid-drain absorb for an id already dirty (on the heap or in a
     /// deferred layout-builder-scope bucket) is always a free merge. A
-    /// Vacant absorb for an id NOT in this set is the first time it has come
+    /// Vacant absorb for an element that has NOT built in this pass is the first time it has come
     /// up this frame and is also free — a page whose N unrelated elements
     /// each get notified once in one frame performs N such absorbs, all
-    /// legitimate. A Vacant absorb for an id ALREADY in this set is a
+    /// legitimate. A Vacant absorb for an element that ALREADY has is a
     /// RE-ENTRY — it built, its `dirty_reasons` entry was removed, and it
     /// landed in the inbox again before the next pop, whether from itself
     /// (a self-reschedule), from a child it just built notifying it back,
     /// from the other half of an A↔B ping-pong, or from an element built after
-    /// it that changed what it listens to. [`Self::reentered_this_frame`] says
-    /// which re-entries are charged.
-    pub(crate) built_this_frame: SlotSet<ElementId>,
-
-    /// Element ids whose one free re-entry of the current `build_scope` call
-    /// is spent. Cleared with [`Self::built_this_frame`].
+    /// it that changed what it listens to.
     ///
+    /// The first re-entry of an element in a pass is free.
     /// A mount builds a subtree whole before the next one, so an element that
     /// changes a shared listenable while it mounts reaches every listener the
     /// mount built before it, each of them once. Rebuilding each once is the
     /// frame's work, not a loop, and leaving some for the next frame would
     /// show two values of one listenable side by side. A later re-entry of the
     /// same id spends one unit of [`Self::mid_drain_absorbs_left`].
-    reentered_this_frame: SlotSet<ElementId>,
+    build_pass: BuildPassNumber,
     /// How many elements this frame's drain rebuilt for each cause — the
     /// per-frame telemetry ADR-0074 §8 measures against (`FrameStats` has no
-    /// rebuild figure). Reset with `built_this_frame` at every `build_scope`,
+    /// rebuild figure). Reset with the pass at every `build_scope`,
     /// beside the running totals ([`BuildTotals`]) no reset touches.
     /// Boxed so the owner grows by one pointer, not by a counter table.
     frame_builds: Box<FrameBuildCounts>,
@@ -455,6 +447,7 @@ impl BuildOwner {
         let focus_manager = std::mem::ManuallyDrop::new(focus_manager);
         let owner_tag = mint();
         let focus_manager = std::mem::ManuallyDrop::into_inner(focus_manager);
+        let external_inbox = Arc::new(ExternalBuildInbox::default());
         let owner = Self {
             dirty_elements: DirtyQueue::default(),
             dirty_reasons: FxHashMap::default(),
@@ -475,15 +468,14 @@ impl BuildOwner {
             building: false,
             #[cfg(debug_assertions)]
             scope_depth: 0,
-            on_build_scheduled: None,
-            external_inbox: Arc::new(ExternalBuildInbox::default()),
+            scheduler: ExternalBuildScheduler::from_parts(Arc::clone(&external_inbox), None),
+            external_inbox,
             landed_builds: Vec::new(),
             dependent_records: Vec::new(),
             growing_path: first_build::GrowingPath::default(),
             mid_drain_absorbs_left: MAX_MID_DRAIN_ABSORBS,
             mid_drain_cap_streak: false,
-            built_this_frame: SlotSet::new(),
-            reentered_this_frame: SlotSet::new(),
+            build_pass: BuildPassNumber::FIRST,
             frame_builds: Box::default(),
             element_counts: ElementCounts::default(),
             build_profiles: BuildProfiles::default(),
@@ -538,7 +530,7 @@ impl BuildOwner {
             }
         };
         self.external_inbox
-            .request_frame_contained(newly_queued, self.on_build_scheduled.as_deref());
+            .request_frame_contained(newly_queued, self.scheduler.request_frame());
     }
 
     /// Capture accepted local and external build input for a suspended segment.
@@ -578,9 +570,9 @@ impl BuildOwner {
             inherited_dependencies: &mut self.inherited_dependencies,
             keep_alive: self.keep_alive.clone(),
             unmount_hooks: self.unmount_hooks.clone(),
-            frame_wake: super::element_owner::FrameWake::Now(self.on_build_scheduled.as_deref()),
+            frame_wake: super::element_owner::FrameWake::Now(self.scheduler.request_frame()),
             external_inbox: &self.external_inbox,
-            external_request_frame: self.on_build_scheduled.as_ref(),
+            external_scheduler: &self.scheduler,
             // Lifecycle paths (mount/unmount/update) get no live-tree view;
             // only the `build_scope` drain sets `build_view`.
             build_view: None,
@@ -1436,7 +1428,7 @@ mod tests {
     /// returns a leaf from its own `build()` uses THIS type, not the shared
     /// `TestView` every other test in this module also mounts: without the
     /// skip, a parent rebuilding and re-declaring the same leaf every time
-    /// would reschedule that hidden leaf too (and re-fire `on_build_scheduled`)
+    /// would reschedule that hidden leaf too (and re-fire the wake callback)
     /// on every one of the PARENT's own rebuilds — noise unrelated to
     /// whatever an absorption test is actually driving. Scoped to this dedicated
     /// type, rather than added to `TestView` itself, because `TestView` is
@@ -1593,10 +1585,10 @@ mod tests {
     /// `std::panic::resume_unwind`, which unwinds the function's own stack
     /// frame before a LATER flush placed after the loop ever runs.
     ///
-    /// Pre-arms the exact capping precondition directly on `owner`'s
-    /// `pub(crate)` fields — a `victim` id already recorded in
-    /// `built_this_frame` with a fresh landing sitting in the inbox and the
-    /// budget already at zero — rather than grinding through
+    /// Pre-arms the exact capping precondition directly on the `pub(crate)`
+    /// fields of `owner` and the tree: a `victim` that already built in
+    /// the current pass with a fresh landing sitting in the inbox and the
+    /// budget already at zero, rather than grinding through
     /// `MAX_MID_DRAIN_ABSORBS` real re-entries to reach it. This makes the
     /// cap fire on the drain's very FIRST absorb call, before its first pop;
     /// `root` (the only thing actually scheduled onto the heap) then builds
@@ -1608,7 +1600,7 @@ mod tests {
     /// recoverable one (since root has no parent to substitute).
     ///
     /// Calls `build_scope_impl` directly, not `build_scope`: the public
-    /// entry point resets `mid_drain_absorbs_left`/`built_this_frame` at
+    /// entry point resets `mid_drain_absorbs_left`/`build_pass` at
     /// every call, which would erase the precondition this test just armed.
     fn mid_drain_panic_after_a_cap_still_flushes_the_capped_id_to_the_inbox() {
         let mut owner = BuildOwner::new();
@@ -1627,16 +1619,17 @@ mod tests {
 
         // An otherwise-irrelevant already-mounted element stands in for "the
         // id this drain already built once and capped a re-entry for" —
-        // only its presence in `built_this_frame` and the inbox matters,
-        // not anything about its own view. The four writes below fake the
-        // invariant a real frame establishes (`victim ∈ built_this_frame` ⇔
+        // only its build in this pass and its landing in the inbox matter,
+        // not anything about its own view. The writes below fake the
+        // invariant a real frame establishes (the victim is recorded in the pass ⇔
         // it completed a build this `build_scope`; its free re-entry spent;
         // budget exhausted; a fresh schedule for it pending) so the test
         // reaches the capped path
         // without grinding through sixteen genuine re-entries.
         let victim = insert_child(&mut tree, &mut owner, root, 0);
-        owner.built_this_frame.insert(victim);
-        owner.reentered_this_frame.insert(victim);
+        let last_build = &tree.get(victim).expect("the victim is mounted").last_build;
+        assert!(last_build.record(owner.build_pass));
+        assert!(!last_build.charges(owner.build_pass), "the free re-entry");
         owner.mid_drain_absorbs_left = 0;
         owner.external_inbox.merge_transport(
             victim,

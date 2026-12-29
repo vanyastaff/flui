@@ -346,7 +346,7 @@ pub struct RenderClip<S: ClipShape> {
 }
 
 /// The layer, and the semantics where the clip begins or ends to cut them.
-pub(super) fn behavior_change(shown: &Clip, next: &Clip) -> RenderUpdateImpact {
+pub(crate) fn behavior_change(shown: &Clip, next: &Clip) -> RenderUpdateImpact {
     if shown == next {
         RenderUpdateImpact::NONE
     } else if (*shown == Clip::None) == (*next == Clip::None) {
@@ -394,8 +394,8 @@ impl<S: ClipShape + Default> RenderClip<S> {
 
 impl<S: ClipShape> Render for RenderClip<S> {
     type Children = Through;
-    const HOOKS: Hooks<Self> =
-        Hooks::<Self>::NONE.clip(|shown| shown.node.shape.cut(shown.size, shown.node.behavior));
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
+        .clip(|shown| Some(shown.node.shape.cut(shown.size, shown.node.behavior)));
 }
 
 impl<S: ClipShape> Inspect for RenderClip<S> {

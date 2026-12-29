@@ -215,7 +215,7 @@ impl<T> PagedSlab<T> {
     ///
     /// # Panics
     ///
-    /// Past `u32::MAX` slots.
+    /// Past the slot `u32::MAX`, the last a link names.
     pub fn insert(&mut self, value: T) -> usize {
         let slot = if let Some(vacant) = self.vacant {
             let slot = &mut self.slots[vacant as usize];
@@ -229,7 +229,7 @@ impl<T> PagedSlab<T> {
             let slot = self.slots.len();
             assert!(
                 u32::try_from(slot).is_ok(),
-                "BUG: a slab holds at most u32::MAX slots"
+                "BUG: a slab has no slot past u32::MAX"
             );
             self.slots.push(Slot::Occupied(value));
             slot

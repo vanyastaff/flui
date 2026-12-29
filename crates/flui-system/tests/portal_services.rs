@@ -86,7 +86,7 @@ fn the_portal_on_a_bus_answers_every_service_as_the_linux_plugin_does() {
         same::<GlobalShortcutCapability>(&on_bus),
         same::<TaskbarCapability>(&on_bus),
         same::<UserDirCapability>(&on_bus),
-        same::<flui_system::jump_list::JumpListCapability>(&on_bus),
+        same::<flui_system::quick_actions::QuickActionCapability>(&on_bus),
         same::<flui_system::os::OsCapability>(&on_bus),
         same::<GrantCapability>(&on_bus),
         same::<SecretCapability>(&on_bus),

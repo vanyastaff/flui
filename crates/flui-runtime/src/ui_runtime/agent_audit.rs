@@ -168,7 +168,14 @@ fn run(
         AuditRule::Unnamed => semantics_rule(state, |owner| owner.audit_unnamed(placement)),
         AuditRule::TargetSize => match minimum_target(state) {
             (Some(minimum), pointer) => {
-                match semantics_rule(state, |owner| owner.audit_target_size(minimum, placement)) {
+                let read = state.pipeline().with(|pipeline| {
+                    semantics_outcome(pipeline.semantics_owner().map(|owner| {
+                        owner.audit_target_size(minimum, placement, |id, rect| {
+                            pipeline.revealed_size(id, rect)
+                        })
+                    }))
+                });
+                match read {
                     RuleOutcome::Checked(found) => RuleOutcome::Checked(
                         found
                             .into_iter()

@@ -399,14 +399,14 @@ pub(super) fn degraded_child_run(
                                 BoxConstraints::tight_for(width, height),
                             )))
                             .child(
-                                box_node(RenderConstrainedOverflowBox::new(
+                                box_node(Mounted::new(RenderConstrainedOverflowBox::new(
                                     Alignment::TOP_LEFT,
                                     None,
                                     None,
                                     None,
                                     None,
                                     flui_objects::OverflowBoxFit::Max,
-                                ))
+                                )))
                                 .child(failing_box(EXTENT)),
                             ),
                         ),

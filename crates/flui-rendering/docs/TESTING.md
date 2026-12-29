@@ -453,24 +453,23 @@ has no reader for it: the boxes that answer it live in `flui-objects`. A test re
 object's own `has_visual_overflow()` through the run's owner:
 
 ```rust
-use flui_objects::{RenderColoredBox, RenderFittedBox};
+use flui_objects::{RenderColoredBox, RenderWrap};
 use flui_rendering::testing::{Probe, RenderTester, box_node};
 use flui_foundation::geometry::Size;
-use flui_painting::{Alignment, BoxFit, paint::Clip};
 
 let run = RenderTester::mount(
-    box_node(RenderFittedBox::new(BoxFit::None, Alignment::CENTER, Clip::None))
-        .label("fitted")
-        .child(box_node(RenderColoredBox::red(100.0, 100.0))),
+    box_node(RenderWrap::new())
+        .label("wrap")
+        .child(box_node(RenderColoredBox::red(40.0, 100.0))),
 )
 .with_size(Size::new(50.0, 50.0))
 .run_layout();
 
-let fitted = run
+let wrap = run
     .owner()
-    .render_object::<RenderFittedBox>(run.id("fitted"))
-    .expect("the labelled node is the fitted box");
-assert!(fitted.has_visual_overflow());   // 100×100 child in 50×50 box
+    .render_object::<RenderWrap>(run.id("wrap"))
+    .expect("the labelled node is the wrap");
+assert!(wrap.has_visual_overflow());   // a child 100 high in a box of 50
 ```
 
 A box whose clip follows an `OverflowClip` answers `true` before its first layout and after

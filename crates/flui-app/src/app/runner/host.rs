@@ -910,6 +910,7 @@ pub(crate) fn install_owner_platform(owner: flui_native::OwnerPlatform) {
             let _woken = proxy.wake();
         });
         owner.keep_way_back(bridge.way_back());
+        owner.keep_dock_menu(bridge.dock_menu());
     }
     #[cfg(all(not(target_os = "android"), not(target_os = "ios")))]
     let identity = {
