@@ -470,13 +470,15 @@ struct FragmentProgramInner {
 ///
 /// The images of [`FragmentShader::try_image`] are read by `flui_image(slot: u32, uv: vec2<f32>)
 /// -> vec4<f32>`, straight RGBA, tiled and filtered as the slot's [`ImageShader`] says. At
-/// [`FilterQuality::Medium`] and `High` a minified image is averaged over what a pixel covers, which
+/// [`FilterQuality::Medium`](crate::paint::FilterQuality::Medium) and `High` a minified image is
+/// averaged over what a pixel covers, which
 /// `flui_image` takes to be what the fill's own `uv` covers. A program that scales or bends `uv` says
 /// how far its coordinate moves from one pixel to the next across and down:
 /// `flui_image_grad(0u, uv * 8.0, flui_uv_dx() * 8.0, flui_uv_dy() * 8.0)`. All of them may be called
 /// under a branch and in a loop.
 ///
-/// A slot of any quality but [`FilterQuality::None`] is a colour, weighed by its alpha and as precise as
+/// A slot of any quality but [`FilterQuality::None`](crate::paint::FilterQuality::None) is a colour,
+/// weighed by its alpha and as precise as
 /// a byte multiplied by it. A slot of `None` answers each texel as the image gives it, which is what a
 /// table read by a value, or an alpha that is a channel of its own, needs.
 ///

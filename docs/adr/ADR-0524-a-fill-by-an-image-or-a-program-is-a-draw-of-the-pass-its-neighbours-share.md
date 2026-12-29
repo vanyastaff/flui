@@ -3,7 +3,7 @@
 - **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-24
 - **Revised:** 2026-12-28: an anti-aliased path is covered by its tiles (ADR-0555), and the triangles are
-  what is left
+  what is left; 2026-12-29: the blocks of a draw are counted again (ADR-0564)
 - **Supersedes:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
   §1 only, and only its rule that a shader fill is a composite with a pass of its own
 - **Related:** [ADR-0489](ADR-0489-a-draw-under-one-rounded-clip-is-cut-by-the-slot-it-carries-in-every-pass.md)

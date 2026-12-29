@@ -4,6 +4,7 @@
 - **Date:** 2026-12-16
 - **Revised:** 2026-12-24: §1 gives the textures of a program and its uniform block a group each (ADR-0524).
 - **Revised:** 2026-12-29: §5 states the range of a program's answer, which the host cut to `0..=1`.
+- **Revised:** 2026-12-29: §1 states the images of a slot as ADR-0564 has them.
 - **Supersedes:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
   §1 for `ProgramDraws`' fields only: `ProgramDraws` and
   `ProgramPipelineKey` gain the program's uses (`Paint`, `Filter`, `Mask`)

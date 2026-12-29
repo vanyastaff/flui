@@ -15,7 +15,7 @@ use flui_painting::{
 use crate::headless::HeadlessRenderer;
 
 /// The sides of the frame and of the square filled in it. No centre of its pixels lies on the side
-/// between two texels of [`fine`] or [`coarse`], where adapters differ in the texel they read.
+/// between two texels of `fine` or `coarse`, where adapters differ in the texel they read.
 const FRAME: u32 = 72;
 const SIDE: f64 = 48.0;
 

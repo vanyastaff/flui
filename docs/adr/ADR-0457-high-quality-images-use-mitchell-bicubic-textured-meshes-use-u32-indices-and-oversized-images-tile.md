@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-12-18)
 - **Date:** 2026-12-16
-- **Revised:** 2026-12-29, one clamp for every cubic keeps an extended colour (§1);
+- **Revised:** 2026-12-29, one clamp for every cubic keeps an extended colour (§1), and only a slot at `None` is read as given (§3);
   2026-12-25, an image past the texture side is held as the levels of its chain that
   fit, for every reader, and tiles only where an image draw shows more than they hold (§3); a
   gradient, a colour and a fragment program are read at a mesh's texture
