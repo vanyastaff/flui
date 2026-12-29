@@ -262,7 +262,12 @@ fn a_through_node_states_the_contract_of_a_wrapper() {
         TypeId::of::<SliverPhysicalParentData>()
     );
     assert!(RenderObject::<BoxProtocol>::hit_test_stays_in_size(&plain));
-    assert!(RenderObject::<BoxProtocol>::forwards_baseline_to_only_child(&plain));
+    assert!(
+        RenderObject::<BoxProtocol>::forwards_baseline_to_only_child(
+            &plain,
+            TextBaseline::Alphabetic
+        )
+    );
     assert!(!RenderObject::<SliverProtocol>::hit_test_stays_in_size(
         &plain
     ));
@@ -453,7 +458,7 @@ fn an_offstage_box_is_out_of_the_picture_with_its_child_laid_out() {
         (
             node.hit_slop_area(least, PointerKind::Touch).is_some(),
             node.blocks_hit_slop(),
-            node.forwards_baseline_to_only_child(),
+            node.forwards_baseline_to_only_child(TextBaseline::Alphabetic),
             node.paint_effects(least).opacity.map(PaintOpacity::alpha),
             node.excludes_semantics_subtree(),
         )
@@ -1042,7 +1047,7 @@ struct Lineless {}
 
 impl Render for Lineless {
     type Children = Through;
-    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.line(Line::None);
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.line(|_, _| Line::None);
 }
 
 /// A box without a line answers no baseline before a layout and forwards none after it.
@@ -1068,7 +1073,12 @@ fn a_box_without_a_line_has_no_baseline() {
         None
     );
     let node = Mounted::new(Lineless {});
-    assert!(!RenderObject::<BoxProtocol>::forwards_baseline_to_only_child(&node));
+    assert!(
+        !RenderObject::<BoxProtocol>::forwards_baseline_to_only_child(
+            &node,
+            TextBaseline::Alphabetic
+        )
+    );
 }
 
 /// Names itself where it is told to, if anywhere.

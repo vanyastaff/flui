@@ -47,10 +47,10 @@ struct Cut {}
 
 impl Render for Cut {
     type Children = Through;
-    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.clip(|shown| PaintClip::Rect {
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.clip(|shown| Some(PaintClip::Rect {
         rect: Rect::from_origin_size(Point::ZERO, shown.size),
         behavior: Clip::HardEdge,
-    });
+    }));
 }
 
 fn main() {

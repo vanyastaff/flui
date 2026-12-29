@@ -6,8 +6,8 @@
 //! the semantics visit and the reported clip all read it.
 //!
 //! The overflow boxes (`RenderStack`, `RenderIndexedStack`, `RenderWrap`,
-//! `RenderGrid`, `RenderFittedBox`, `RenderAnimatedSize`,
-//! `RenderConstraintsTransformBox`, `RenderAnimatedInset`) are each built by an
+//! `RenderGrid`, `RenderAnimatedSize`, `RenderAnimatedInset`, and the configurations
+//! `RenderFittedBox` and `RenderConstraintsTransformBox`) are each built by an
 //! [`OverflowBox`] over the same content: a 200×200
 //! unclipped stack holding `target`, which lies partly outside the 100×100
 //! box, and `wholly`, which lies wholly outside it. Each child is a labelled
@@ -75,11 +75,12 @@ use flui_rendering::delegates::{
     SliverGridDelegate, SliverGridDelegateWithFixedCrossAxisCount, SliverGridLayout,
 };
 use flui_rendering::input_regions::{InputRegion, InputRegionKind};
-use flui_rendering::layout::Mounted;
+use flui_rendering::layout::{BoxLayout, Mounted};
 use flui_rendering::parent_data::{
     BoxParentData, SliverMultiBoxAdaptorParentData, StackParentData,
 };
 use flui_rendering::pipeline::PipelineOwner;
+use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::testing::{
     FrameRun, ParentDataSeed, Probe, RenderTester, TreeNode, box_node, inspect, sliver_node,
 };
@@ -214,6 +215,54 @@ macro_rules! overflow_box {
     };
 }
 
+/// The [`OverflowBox`] of a configuration `$ty`, which keeps no answer apart from its clip:
+/// it overflows where it cuts, so not under `Clip::None`. `$with_clip` is the configuration
+/// with another clip.
+macro_rules! configured_overflow_box {
+    ($name:literal, $ty:ty, $over:expr, $with_clip:expr) => {
+        OverflowBox {
+            name: $name,
+            over: $over,
+            inside: $over,
+            overflows: |owner: &PipelineOwner, id: RenderId| {
+                let size = owner
+                    .render_tree()
+                    .get(id)
+                    .and_then(|node| node.as_box()?.state().geometry())
+                    .unwrap_or(BOX.size());
+                clip_of_configured::<$ty>(owner, id, size).is_some()
+            },
+            clip_of: clip_of_configured::<$ty>,
+            empty: remove_the_child,
+            set_clip: |run: &mut FrameRun, clip: Clip| {
+                let id = run.id("box");
+                let with_clip: fn(&$ty, Clip) -> $ty = $with_clip;
+                flui_rendering::testing::update_render_object::<Mounted<$ty>>(
+                    run.owner_mut(),
+                    id,
+                    |object| {
+                        let mut next = with_clip(object.configuration(), clip);
+                        object.update(&mut next)
+                    },
+                );
+            },
+        }
+    };
+}
+
+fn clip_of_configured<T: BoxLayout>(
+    owner: &PipelineOwner,
+    id: RenderId,
+    size: Size,
+) -> Option<Rect> {
+    let object = owner
+        .render_object::<Mounted<T>>(id)
+        .expect("the box is the type under test");
+    flui_rendering::traits::RenderObject::<BoxProtocol>::describe_approximate_paint_clip(
+        object, 0, size,
+    )
+}
+
 /// The constraints that size every box but the animated one to [`BOX`].
 fn tight_box(object: TreeNode) -> TreeNode {
     box_node(Mounted::new(RenderConstrainedBox::new(
@@ -292,11 +341,11 @@ fn remove_every_child(run: &mut FrameRun) {
 
 fn fitted_box(clip: Clip, child: TreeNode) -> TreeNode {
     tight_box(
-        box_node(RenderFittedBox::new(
+        box_node(Mounted::new(RenderFittedBox::new(
             BoxFit::None,
             Alignment::TOP_LEFT,
             clip,
-        ))
+        )))
         .child(child),
     )
 }
@@ -339,11 +388,11 @@ fn animated_size_over(clip: Clip, alignment: Alignment, child: TreeNode) -> Tree
 
 fn constraints_transform_box(clip: Clip, child: TreeNode) -> TreeNode {
     tight_box(
-        box_node(RenderConstraintsTransformBox::new(
+        box_node(Mounted::new(RenderConstraintsTransformBox::new(
             Alignment::TOP_LEFT,
             None,
             clip,
-        ))
+        )))
         .child(child),
     )
 }
@@ -404,18 +453,24 @@ const WRAP_THAT_STOPS: OverflowBox = overflow_box!(
     remove_every_child
 );
 const FITTED_BOX: OverflowBox =
-    overflow_box!("fitted_box", RenderFittedBox, fitted_box, remove_the_child);
+    configured_overflow_box!("fitted_box", RenderFittedBox, fitted_box, |shown, clip| {
+        shown.clone().with_clip_behavior(clip)
+    });
 const ANIMATED_SIZE: OverflowBox = overflow_box!(
     "animated_size",
     RenderAnimatedSize,
     animated_size,
     remove_the_child
 );
-const CONSTRAINTS_TRANSFORM_BOX: OverflowBox = overflow_box!(
+const CONSTRAINTS_TRANSFORM_BOX: OverflowBox = configured_overflow_box!(
     "constraints_transform_box",
     RenderConstraintsTransformBox,
     constraints_transform_box,
-    remove_the_child
+    |shown, clip| RenderConstraintsTransformBox::new(
+        shown.alignment(),
+        shown.constrained_axis(),
+        clip
+    )
 );
 
 const ANIMATED_INSET: OverflowBox = overflow_box!(
@@ -748,7 +803,7 @@ pub(super) fn harness_wrap_that_stops_hits_and_publishes_a_child_only_where_it_p
 }
 
 pub(super) fn harness_fitted_box_hits_and_publishes_a_child_only_where_it_paints() {
-    hits_and_publishes_a_child_only_where_it_paints::<RenderFittedBox>(FITTED_BOX, || {
+    hits_and_publishes_a_child_only_where_it_paints::<Mounted<RenderFittedBox>>(FITTED_BOX, || {
         fitted_box(Clip::HardEdge, content(leaf_of(TARGET)))
     });
 }
@@ -760,7 +815,7 @@ pub(super) fn harness_animated_size_hits_and_publishes_a_child_only_where_it_pai
 }
 
 pub(super) fn harness_constraints_transform_box_hits_and_publishes_a_child_only_where_it_paints() {
-    hits_and_publishes_a_child_only_where_it_paints::<RenderConstraintsTransformBox>(
+    hits_and_publishes_a_child_only_where_it_paints::<Mounted<RenderConstraintsTransformBox>>(
         CONSTRAINTS_TRANSFORM_BOX,
         || constraints_transform_box(Clip::HardEdge, content(leaf_of(TARGET))),
     );
@@ -2812,12 +2867,13 @@ impl RenderBox for FailsWhenArmed {
 /// failed pass moved children, so no earlier answer is true of them. A child
 /// whose own layout panics hands the box a stand-in size, which says nothing
 /// of where the child is drawn, so that pass counts as failed too.
-/// `RenderFittedBox` reads no baseline in its layout, so the baseline panic
-/// does not reach it.
+/// `RenderFittedBox` and `RenderConstraintsTransformBox` read no baseline in their layout, so that panic
+/// does not reach them.
 pub(super) fn harness_an_overflow_box_clips_after_a_layout_that_fails() {
     for object in OVERFLOW_BOXES {
         let name = object.name;
-        let failures: &[Failure] = if object.name == FITTED_BOX.name {
+        let reads_no_line = [FITTED_BOX.name, CONSTRAINTS_TRANSFORM_BOX.name];
+        let failures: &[Failure] = if reads_no_line.contains(&object.name) {
             &[Failure::Refuses, Failure::PanicsInLayout]
         } else {
             &[Failure::Refuses, Failure::Panics, Failure::PanicsInLayout]
@@ -3049,11 +3105,11 @@ pub(super) fn harness_a_child_that_fits_exactly_does_not_clip() {
     let run = mount(
         Host::Alone,
         sized(
-            box_node(RenderConstraintsTransformBox::new(
+            box_node(Mounted::new(RenderConstraintsTransformBox::new(
                 Alignment::BOTTOM_RIGHT,
                 None,
                 Clip::HardEdge,
-            ))
+            )))
             .child(leaf()),
         ),
     );
@@ -3075,11 +3131,11 @@ pub(super) fn harness_a_child_that_fits_exactly_does_not_clip() {
             BoxConstraints::tight(size),
         )))
         .child(
-            box_node(RenderFittedBox::new(
+            box_node(Mounted::new(RenderFittedBox::new(
                 BoxFit::Cover,
                 Alignment::TOP_LEFT,
                 Clip::HardEdge,
-            ))
+            )))
             .label("box")
             .child(leaf_of(Rect::from_origin_size(Point::ZERO, child))),
         ),
@@ -3251,12 +3307,14 @@ pub(super) fn harness_no_overflow_reports_no_clip() {
         );
         assert!(!records_a_clip(&run), "{name}: and none is pushed");
 
-        let run = mount(
+        let mut run = mount(
             Host::Alone,
-            (object.over)(Clip::None, content(leaf_of(TARGET))),
+            (object.over)(Clip::HardEdge, content(leaf_of(TARGET))),
         );
         let id = run.id("box");
         assert!((object.overflows)(run.owner(), id), "{name}");
+        (object.set_clip)(&mut run, Clip::None);
+        run.pump();
         assert_eq!(
             (object.clip_of)(run.owner(), id, run.box_geometry(id)),
             None,
@@ -3288,10 +3346,13 @@ pub(super) fn harness_no_overflow_reports_no_clip() {
         (FITTED_BOX.overflows)(run.owner(), id),
         "precondition: an unscaled fit crops the content"
     );
-    flui_rendering::testing::update_render_object::<RenderFittedBox>(
+    flui_rendering::testing::update_render_object::<Mounted<RenderFittedBox>>(
         run.owner_mut(),
         id,
-        |fitted| fitted.set_fit(BoxFit::Contain),
+        |fitted| {
+            let mut next = fitted.configuration().clone().with_fit(BoxFit::Contain);
+            fitted.update(&mut next)
+        },
     );
     run.pump();
     assert!(
@@ -3326,10 +3387,15 @@ pub(super) fn harness_an_overflow_box_clips_before_its_first_layout() {
     assert!(wrap.has_visual_overflow(), "wrap");
     assert_eq!(wrap.describe_approximate_paint_clip(0, size), clip, "wrap");
 
-    let fitted = RenderFittedBox::new(BoxFit::None, Alignment::TOP_LEFT, Clip::HardEdge);
-    assert!(fitted.has_visual_overflow(), "fitted_box");
+    let fitted = Mounted::new(RenderFittedBox::new(
+        BoxFit::None,
+        Alignment::TOP_LEFT,
+        Clip::HardEdge,
+    ));
     assert_eq!(
-        fitted.describe_approximate_paint_clip(0, size),
+        flui_rendering::traits::RenderObject::<BoxProtocol>::describe_approximate_paint_clip(
+            &fitted, 0, size
+        ),
         clip,
         "fitted_box"
     );
@@ -3342,10 +3408,15 @@ pub(super) fn harness_an_overflow_box_clips_before_its_first_layout() {
         "animated_size"
     );
 
-    let transform = RenderConstraintsTransformBox::new(Alignment::TOP_LEFT, None, Clip::HardEdge);
-    assert!(transform.has_visual_overflow(), "constraints_transform_box");
+    let transform = Mounted::new(RenderConstraintsTransformBox::new(
+        Alignment::TOP_LEFT,
+        None,
+        Clip::HardEdge,
+    ));
     assert_eq!(
-        transform.describe_approximate_paint_clip(0, size),
+        flui_rendering::traits::RenderObject::<BoxProtocol>::describe_approximate_paint_clip(
+            &transform, 0, size
+        ),
         clip,
         "constraints_transform_box"
     );
@@ -3512,11 +3583,11 @@ pub(super) fn harness_an_overflow_by_one_operand_alone_clips() {
         let run = mount(
             Host::Alone,
             tight_box(
-                box_node(RenderConstraintsTransformBox::new(
+                box_node(Mounted::new(RenderConstraintsTransformBox::new(
                     side.pushing_alignment(),
                     None,
                     Clip::HardEdge,
-                ))
+                )))
                 .child(leaf()),
             ),
         );
@@ -3547,11 +3618,11 @@ pub(super) fn harness_an_overflow_by_one_operand_alone_clips() {
     let run = mount(
         Host::Alone,
         tight_box(
-            box_node(RenderFittedBox::new(
+            box_node(Mounted::new(RenderFittedBox::new(
                 BoxFit::None,
                 Alignment::TOP_LEFT,
                 Clip::HardEdge,
-            ))
+            )))
             .child(leaf_of(Rect::from_ltrb(0.0, 0.0, 100.01, 50.0))),
         ),
     );
@@ -3564,11 +3635,11 @@ pub(super) fn harness_an_overflow_by_one_operand_alone_clips() {
         let run = mount(
             Host::Alone,
             tight_box(
-                box_node(RenderFittedBox::new(
+                box_node(Mounted::new(RenderFittedBox::new(
                     BoxFit::Cover,
                     Alignment::CENTER,
                     Clip::HardEdge,
-                ))
+                )))
                 .child(seen_child("leaf", leaf_of(rect))),
             ),
         );
@@ -3883,11 +3954,11 @@ pub(super) fn harness_an_overflow_box_clips_after_a_size_the_walk_refuses() {
             ),
             (
                 || {
-                    box_node(RenderFittedBox::new(
+                    box_node(Mounted::new(RenderFittedBox::new(
                         BoxFit::None,
                         Alignment::TOP_LEFT,
                         Clip::HardEdge,
-                    ))
+                    )))
                     .child(fitting())
                 },
                 FITTED_BOX,
@@ -3904,11 +3975,11 @@ pub(super) fn harness_an_overflow_box_clips_after_a_size_the_walk_refuses() {
             ),
             (
                 || {
-                    box_node(RenderConstraintsTransformBox::new(
+                    box_node(Mounted::new(RenderConstraintsTransformBox::new(
                         Alignment::TOP_LEFT,
                         None,
                         Clip::HardEdge,
-                    ))
+                    )))
                     .child(fitting())
                 },
                 CONSTRAINTS_TRANSFORM_BOX,

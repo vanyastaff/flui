@@ -5,7 +5,7 @@ use flui_foundation::CreationSite;
 use flui_objects::RenderBaseline;
 use flui_painting::typography::TextBaseline;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Positions its child so the child's `baseline_type` baseline sits `baseline`
 /// device pixels below this box's top edge.
@@ -39,26 +39,16 @@ impl Baseline {
     }
 }
 
-impl RenderView for Baseline {
+impl ConfiguredView for Baseline {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderBaseline;
+    type Render = RenderBaseline;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderBaseline>,
+    ) -> RenderBaseline {
         RenderBaseline::new(self.kind, self.distance)
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_baseline(self.kind);
-        impact |= render_object.set_baseline_offset(self.distance);
-        impact
     }
 
     flui_view::single_child_view_children!();

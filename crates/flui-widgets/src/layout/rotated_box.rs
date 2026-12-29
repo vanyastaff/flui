@@ -3,7 +3,7 @@
 use flui_foundation::CreationSite;
 use flui_objects::RenderRotatedBox;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Rotates its child by a whole number of clockwise 90° turns.
 ///
@@ -42,25 +42,16 @@ impl RotatedBox {
     }
 }
 
-impl RenderView for RotatedBox {
+impl ConfiguredView for RotatedBox {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderRotatedBox;
+    type Render = RenderRotatedBox;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderRotatedBox>,
+    ) -> RenderRotatedBox {
         RenderRotatedBox::new(self.quarter_turns)
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_quarter_turns(self.quarter_turns);
-        impact
     }
 
     flui_view::single_child_view_children!();

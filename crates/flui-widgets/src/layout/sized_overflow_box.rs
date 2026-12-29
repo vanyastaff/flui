@@ -5,7 +5,7 @@ use flui_foundation::geometry::Size;
 use flui_objects::RenderSizedOverflowBox;
 use flui_painting::{Alignment, AlignmentGeometry};
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 use crate::Directionality;
 
@@ -56,27 +56,19 @@ impl SizedOverflowBox {
     }
 }
 
-impl RenderView for SizedOverflowBox {
+impl ConfiguredView for SizedOverflowBox {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderSizedOverflowBox;
+    type Render = RenderSizedOverflowBox;
 
-    fn create_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> Self::RenderObject {
+    fn configure(
+        &self,
+        ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderSizedOverflowBox>,
+    ) -> RenderSizedOverflowBox {
         RenderSizedOverflowBox::new(
             Directionality::resolve_alignment(ctx, self.alignment),
             self.requested_size,
         )
-    }
-
-    fn update_render_object(
-        &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |=
-            render_object.set_alignment(Directionality::resolve_alignment(ctx, self.alignment));
-        impact |= render_object.set_requested_size(self.requested_size);
-        impact
     }
 
     flui_view::single_child_view_children!();
