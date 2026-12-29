@@ -96,7 +96,7 @@ hold it in all the boxes it is kept in. A painter back in a box the cache has a 
 cache has the lines too, and otherwise keeps its own.
 
 §4. **A label that changes is a label again.** It has no buffers. Its next text is shaped in the ones the
-context keeps, in the place of the old one, and takes four blocks from the heap where a copy of a layout
+context keeps, in the place of the old one, and takes three blocks from the heap, besides the text its span holds, where a copy of a layout
 takes more than twelve. A changed text that is measured before its layout would copy a layout each time, so
 from the first such measurement on it is shaped in buffers of its painter's own
 (`Shaping::serves`) and stays in lines: the first such value asks for those buffers, and each later value of
@@ -104,7 +104,7 @@ a counter in a table's cell allocates what it did.
 
 ### Consequences
 
-- Good, because a label of nine letters keeps 448 bytes in five blocks where it kept 1.6 kB in more
+- Good, because a label of nine letters keeps 416 bytes in four blocks, besides the text its span holds, where it kept 1.6 kB in more
   than twelve, all its painter's layout holds counted.
 - Good, because a kept text is counted for fewer bytes, so the shape cache's bound holds more pages.
 - Good, because an aligned label moves with its box without a breaking.

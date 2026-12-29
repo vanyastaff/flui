@@ -22,8 +22,8 @@ use flui::prelude::*;
 use flui::rendering::HitTestBehavior;
 use flui::semantics::Toggled;
 use flui::widgets::{
-    Animated, AnimatedAlign, AnimatedContainer, ExcludeSemantics, GestureDetector, MotionBuilder,
-    Semantics,
+    Actions, ActivateIntent, Animated, AnimatedAlign, AnimatedContainer, ButtonActivateIntent,
+    CallbackAction, ExcludeSemantics, Focus, FocusRing, GestureDetector, MotionBuilder, Semantics,
 };
 
 use crate::ScreenSize;
@@ -285,10 +285,18 @@ fn switch_row(
         .checkbox(Toggled::from_bool(shown))
         .label(name)
         .child(
-            GestureDetector::new()
-                .behavior(HitTestBehavior::Opaque)
-                .on_tap(move |ctx| on.update(ctx, |on| *on = !*on))
-                .child(ExcludeSemantics::new().child(row(code, tint, name, toggle(shown)))),
+            Actions::new(Focus::new(FocusRing::new(
+                GestureDetector::new()
+                    .behavior(HitTestBehavior::Opaque)
+                    .on_tap(move |ctx| on.update(ctx, |on| *on = !*on))
+                    .child(ExcludeSemantics::new().child(row(code, tint, name, toggle(shown)))),
+            )))
+            .action(CallbackAction::new(move |ctx, _: &ActivateIntent| {
+                let _gone = on.update(ctx, |on| *on = !*on);
+            }))
+            .action(CallbackAction::new(move |ctx, _: &ButtonActivateIntent| {
+                let _gone = on.update(ctx, |on| *on = !*on);
+            })),
         )
         .boxed()
 }

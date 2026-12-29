@@ -1,11 +1,12 @@
 //! Answering another client's request for a selection.
 //!
-//! A `SelectionRequest` for `TARGETS`, `TIMESTAMP`, a text form or a
-//! `MULTIPLE` of them (the `request` module) is answered by writing the
-//! requestor's properties and sending it `SelectionNotify`; anything else, or
-//! a request older than the ownership, is refused with property `None`. Text
-//! longer than one request goes `INCR` (the `transfer` module). A request
-//! into the thread's own window is never answered.
+//! A `SelectionRequest` for `TARGETS`, `TIMESTAMP`, a text form, a type the
+//! write carries beside its text or a `MULTIPLE` of them (the `request`
+//! module) is answered by writing the requestor's properties and sending it
+//! `SelectionNotify`; anything else, or a request older than the ownership,
+//! is refused with property `None`. What is longer than one request goes
+//! `INCR` (the `transfer` module). A request into the thread's own window is
+//! never answered.
 //!
 //! A request answered in the step that heard it is answered before any later
 //! event is handled. One for the primary selection's text waits while the
@@ -18,8 +19,6 @@
 //! refused without asking the closure. One that waits past
 //! [`TRANSFER_TIMEOUT`], or whose offer stopped being the selection, is
 //! refused.
-
-use std::sync::Arc;
 
 use flui_platform::ClipboardWrite;
 use web_time::Instant;
@@ -34,10 +33,11 @@ use x11rb::{CURRENT_TIME, NONE};
 use super::super::command::{Generation, Name};
 use super::own::{Content, Encodings};
 use super::report::Diagnostic;
+use super::representation::Representation;
 use super::request::{Conversion, Request, Verdict, answered_in};
 use super::transfer::{DeletionsHeard, NotHeard};
 use super::{Phase, Selections};
-use crate::clipboard::text::{CONCEALED_HINT_VALUE, TextForm};
+use crate::clipboard::text::CONCEALED_HINT_VALUE;
 use crate::host::{MAX_TRANSFERS, TRANSFER_TIMEOUT};
 
 /// The most requests waiting on the owner thread for the primary
@@ -84,13 +84,13 @@ impl Selections {
                 // A pair that names no property has nowhere to be answered.
                 _ if property == NONE => Verdict::Refused,
                 Converted::Now(verdict) => verdict,
-                Converted::Long(form, text, len) => {
+                Converted::Long(long) => {
                     let heard = match heard {
                         Some(heard) => heard,
                         None => *heard.insert(self.hear_transfers(event.requestor)?),
                     };
                     match heard {
-                        Ok(heard) => Verdict::Incremental(form, text, len, heard),
+                        Ok(heard) => Verdict::Incremental(long, heard),
                         Err(NotHeard::Gone) => return Ok(()),
                         Err(NotHeard::Refused) => Verdict::Refused,
                     }
@@ -137,7 +137,10 @@ impl Selections {
         let concealed = matches!(&owned.content, Content::Text(encodings) if encodings.concealed);
         if target == atoms.targets {
             let mut targets = vec![atoms.targets, atoms.timestamp, atoms.multiple, atoms.text];
-            targets.extend(atoms.forms);
+            match &owned.content {
+                Content::Text(encodings) => targets.extend(encodings.targets(atoms)),
+                Content::Offered(_) => targets.extend(atoms.forms),
+            }
             if concealed {
                 targets.push(atoms.concealed_hint);
             }
@@ -155,13 +158,15 @@ impl Selections {
         if target == atoms.save_targets && name == Name::Clipboard {
             return Converted::Now(Verdict::SavesTargets);
         }
-        let Some(form) = atoms.form_of(target) else {
-            return REFUSED;
-        };
-        match owned.text_in(form) {
-            None => Converted::Now(Verdict::Asked(form)),
-            Some((text, len)) if len <= chunk => Converted::Now(Verdict::Whole(form, text, len)),
-            Some((text, len)) => Converted::Long(form, text, len),
+        match &owned.content {
+            Content::Offered(_) => atoms
+                .form_of(target)
+                .map_or(REFUSED, |form| Converted::Now(Verdict::Asked(form))),
+            Content::Text(encodings) => match encodings.converted(atoms, target) {
+                None => REFUSED,
+                Some(whole) if whole.len <= chunk => Converted::Now(Verdict::Whole(whole)),
+                Some(long) => Converted::Long(long),
+            },
         }
     }
 
@@ -248,10 +253,9 @@ impl Selections {
                 else {
                     continue;
                 };
-                let form = *form;
-                let (text, len) = (Arc::clone(&encodings.text), encodings.len_in(form));
-                if len <= self.chunk {
-                    conversion.verdict = Verdict::Whole(form, text, len);
+                let text = encodings.in_form(&self.atoms, *form);
+                if text.len <= self.chunk {
+                    conversion.verdict = Verdict::Whole(text);
                     continue;
                 }
                 let heard = match heard {
@@ -259,7 +263,7 @@ impl Selections {
                     None => *heard.insert(self.watch_deletions(request.event.requestor)?),
                 };
                 conversion.verdict = match heard {
-                    Ok(heard) => Verdict::Incremental(form, text, len, heard),
+                    Ok(heard) => Verdict::Incremental(text, heard),
                     Err(NotHeard::Gone) => continue 'requests,
                     Err(NotHeard::Refused) => Verdict::Refused,
                 };
@@ -359,20 +363,18 @@ impl Selections {
                     CONCEALED_HINT_VALUE,
                 )?;
             }
-            Verdict::Whole(form, text, len) => {
-                let (bytes, _) = form.encode_chunk(&text, 0, len);
+            Verdict::Whole(whole) => {
+                let (bytes, _) = whole.body.chunk(0, whole.len);
                 self.connection.change_property8(
                     PropMode::REPLACE,
                     requestor,
                     property,
-                    self.atoms.form(form),
+                    whole.kind,
                     &bytes,
                 )?;
             }
-            Verdict::Incremental(form, text, len, heard) => {
-                if let Err(refused) =
-                    self.start_transfer(requestor, property, form, text, len, heard)?
-                {
+            Verdict::Incremental(long, heard) => {
+                if let Err(refused) = self.start_transfer(requestor, property, long, heard)? {
                     self.diagnostics.push(Diagnostic::Transfer(refused));
                     return Ok(false);
                 }
@@ -408,9 +410,9 @@ impl Selections {
 enum Converted {
     /// Decided.
     Now(Verdict),
-    /// Text longer than one request, and its length in the form: it goes
-    /// `INCR` once the requestor's property deletions are heard.
-    Long(TextForm, Arc<str>, usize),
+    /// A representation longer than one request: it goes `INCR` once the
+    /// requestor's property deletions are heard.
+    Long(Representation),
 }
 
 /// Whether server time `time` is no earlier than `since`, across the

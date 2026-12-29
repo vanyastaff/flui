@@ -7,8 +7,6 @@
 //! every target is answered, and a target refused leaves the others
 //! answered.
 
-use std::sync::Arc;
-
 use x11rb::NONE;
 use x11rb::errors::{ReplyError, ReplyOrIdError};
 use x11rb::protocol::xproto::{self, AtomEnum, ConnectionExt as _, SelectionRequestEvent};
@@ -16,11 +14,12 @@ use x11rb::protocol::xproto::{self, AtomEnum, ConnectionExt as _, SelectionReque
 use super::super::connection::{Replied, reply_within};
 use super::Selections;
 use super::report::Diagnostic;
+use super::representation::Representation;
 use super::transfer::{DeletionsHeard, NotHeard};
 use crate::clipboard::text::TextForm;
 
-/// The most targets one `MULTIPLE` asks for: several times what the
-/// clipboard offers. One that asks for more is refused unread.
+/// The most targets one `MULTIPLE` asks for: several times what an ordinary
+/// copy offers. One that asks for more is refused unread.
 pub(super) const MAX_CONVERSIONS: u32 = 32;
 
 /// A request, each of its targets decided.
@@ -50,11 +49,11 @@ pub(super) enum Verdict {
     /// clipboard manager as the application ends: an empty property, as for a
     /// target with a side effect.
     SavesTargets,
-    /// Text that fits one request, and its length in the form.
-    Whole(TextForm, Arc<str>, usize),
-    /// Text that goes `INCR`, and its length, to a requestor whose property
+    /// A representation that fits one request.
+    Whole(Representation),
+    /// A representation that goes `INCR` to a requestor whose property
     /// deletions the thread hears.
-    Incremental(TextForm, Arc<str>, usize, DeletionsHeard),
+    Incremental(Representation, DeletionsHeard),
     /// Text only the owner thread has; refused when the request is answered
     /// without it.
     Asked(TextForm),
@@ -63,7 +62,7 @@ pub(super) enum Verdict {
 }
 
 impl Request {
-    /// Whether text of the request goes `INCR`.
+    /// Whether any of the request goes `INCR`.
     pub(super) fn transfers(&self) -> bool {
         self.conversions
             .iter()

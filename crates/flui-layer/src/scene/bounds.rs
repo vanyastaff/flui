@@ -56,7 +56,7 @@ enum Why {
 impl BoundsRefit {
     /// Brings `next`'s stored bounds up to date with the patch that made it
     /// from `base`, whose stored bounds are. `moved` holds the followers
-    /// whose transform the patch changed, by their address in either version;
+    /// the patch moved, showed or hid, by their address in either version;
     /// `reads` counts the effects and slots read to do so.
     pub(super) fn run(
         &mut self,

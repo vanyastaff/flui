@@ -1,4 +1,4 @@
-//! Text longer than one request, written `INCR`, and what the thread hears
+//! What is longer than one request, written `INCR`, and what the thread hears
 //! of the windows that wait on it.
 //!
 //! The property says how much is coming, and each time the requestor deletes
@@ -13,8 +13,6 @@
 //! hear for another reason, or does not answer about in time, is refused
 //! ([`NotHeard`]).
 
-use std::sync::Arc;
-
 use web_time::Instant;
 use x11rb::connection::Connection as _;
 use x11rb::errors::ReplyOrIdError;
@@ -26,15 +24,15 @@ use x11rb::wrapper::ConnectionExt as _;
 use x11rb::x11_utils::X11Error;
 
 use super::super::connection::{Replied, checked};
-use super::hand_over::SAVED_TARGETS;
+use super::representation::{Body, Representation};
 use super::{Phase, Selections};
-use crate::clipboard::text::TextForm;
 use crate::host::{MAX_TEXT, MAX_TRANSFERS, TRANSFER_TIMEOUT};
 
-/// The most bytes of text the `INCR` writes hold at once, each shared text
-/// counted once: room for the text owned now and one an ended ownership
-/// left, which a transfer keeps writing (ICCCM §2.2). Each encodes its form
-/// a chunk at a time, so the texts are all it holds.
+/// The most bytes the `INCR` writes hold at once, each shared representation
+/// counted once: room for the longest text a read takes, owned now, and one an
+/// ended ownership left, which a transfer keeps writing (ICCCM §2.2). Each
+/// encodes its form a chunk at a time, so the representations are all it
+/// holds. A longer one, which a picture may be, goes out alone.
 const TRANSFER_BUDGET: usize = 2 * MAX_TEXT;
 
 /// What the thread hears of a requestor's window while a transfer writes to
@@ -48,10 +46,8 @@ pub(super) fn transfer_events() -> EventMask {
 pub(super) struct Transfer {
     pub(super) requestor: xproto::Window,
     pub(super) property: xproto::Atom,
-    pub(super) kind: xproto::Atom,
-    pub(super) form: TextForm,
-    pub(super) text: Arc<str>,
-    /// The byte of `text` the next chunk starts at.
+    pub(super) long: Representation,
+    /// The byte of what `long` holds the next chunk starts at.
     pub(super) written: usize,
     /// Whether the zero-length chunk that ends it is written.
     pub(super) ended: bool,
@@ -62,9 +58,9 @@ pub(super) struct Transfer {
 #[derive(Debug, Clone, Copy)]
 pub(super) enum TransferRefused {
     /// [`MAX_TRANSFERS`] transfers run, or as the text goes to the clipboard
-    /// manager, [`SAVED_TARGETS`] of its own.
+    /// manager, one for each target it is asked to save.
     Writers,
-    /// The text would take the transfers past [`TRANSFER_BUDGET`].
+    /// The representation would take the transfers past [`TRANSFER_BUDGET`].
     Budget,
     /// The length does not fit the header's 32 bits.
     Length,
@@ -115,17 +111,14 @@ impl NotHeard {
 }
 
 impl Selections {
-    /// Start an `INCR` transfer of `text` in `form`, `len` bytes of it, into
-    /// `requestor`'s `property`, its chunks encoded as they are written;
-    /// `_heard` proves the requestor's deletions, which ask for them, are
-    /// heard.
+    /// Start an `INCR` transfer of `long` into `requestor`'s `property`, its
+    /// chunks encoded as they are written; `_heard` proves the requestor's
+    /// deletions, which ask for them, are heard.
     pub(super) fn start_transfer(
         &mut self,
         requestor: xproto::Window,
         property: xproto::Atom,
-        form: TextForm,
-        text: Arc<str>,
-        len: usize,
+        long: Representation,
         _heard: DeletionsHeard,
     ) -> Result<Result<(), TransferRefused>, ReplyOrIdError> {
         if !self.transfers_to(requestor) {
@@ -142,15 +135,15 @@ impl Selections {
                 .iter()
                 .filter(|transfer| self.is_client_of(transfer.requestor, hand_over.manager))
                 .count();
-            if saving >= SAVED_TARGETS {
+            if saving >= self.saved_targets().len() {
                 return Ok(Err(TransferRefused::Writers));
             }
         } else if self.transfers.len() >= MAX_TRANSFERS {
             return Ok(Err(TransferRefused::Writers));
-        } else if !self.within_budget(&text) {
+        } else if !self.within_budget(&long.body) {
             return Ok(Err(TransferRefused::Budget));
         }
-        let Ok(size) = u32::try_from(len) else {
+        let Ok(size) = u32::try_from(long.len) else {
             return Ok(Err(TransferRefused::Length));
         };
         self.connection.change_property32(
@@ -163,9 +156,7 @@ impl Selections {
         self.transfers.push(Transfer {
             requestor,
             property,
-            kind: self.atoms.form(form),
-            form,
-            text,
+            long,
             written: 0,
             ended: false,
             deadline: Instant::now() + TRANSFER_TIMEOUT,
@@ -212,10 +203,7 @@ impl Selections {
             self.release(requestor, transfer_events())?;
             return Ok(());
         }
-        let (chunk, next) =
-            transfer
-                .form
-                .encode_chunk(&transfer.text, transfer.written, self.chunk);
+        let (chunk, next) = transfer.long.body.chunk(transfer.written, self.chunk);
         transfer.ended = chunk.is_empty();
         transfer.written = next;
         transfer.deadline = Instant::now() + TRANSFER_TIMEOUT;
@@ -223,28 +211,29 @@ impl Selections {
             PropMode::REPLACE,
             requestor,
             property,
-            transfer.kind,
+            transfer.long.kind,
             &chunk,
         )?;
         Ok(())
     }
 
-    /// Whether a transfer of `text` may start. A transfer goes on after the
+    /// Whether a transfer of `body` may start. A transfer goes on after the
     /// ownership whose text it writes ends (ICCCM §2.2), so what the
     /// transfers hold is bounded when each starts: [`TRANSFER_BUDGET`] bytes
-    /// in all, each shared text counted once.
-    fn within_budget(&self, text: &Arc<str>) -> bool {
-        let mut held: Vec<&Arc<str>> = Vec::new();
+    /// in all, each shared allocation counted once, or one longer than that.
+    fn within_budget(&self, body: &Body) -> bool {
+        let mut held: Vec<&Body> = Vec::new();
         for transfer in &self.transfers {
-            if !held.iter().any(|kept| Arc::ptr_eq(kept, &transfer.text)) {
-                held.push(&transfer.text);
+            let long = &transfer.long.body;
+            if !held.iter().any(|kept| kept.shares(long)) {
+                held.push(long);
             }
         }
-        if held.iter().any(|kept| Arc::ptr_eq(kept, text)) {
+        if held.is_empty() || held.iter().any(|kept| kept.shares(body)) {
             return true;
         }
-        let total: usize = held.iter().map(|kept| kept.len()).sum();
-        total.saturating_add(text.len()) <= TRANSFER_BUDGET
+        let total: usize = held.iter().map(|kept| kept.held()).sum();
+        total.saturating_add(body.held()) <= TRANSFER_BUDGET
     }
 
     /// What the thread needs to hear of `requestor`'s window for what waits

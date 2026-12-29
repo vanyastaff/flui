@@ -613,6 +613,10 @@ fn a_tap_on_a_wheel_item_reaches_its_detector() {
     t.tap(&find::text("item 10"));
     t.tap(&find::text("item 12"));
     assert_eq!(*taps.borrow(), [10, 12]);
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
+    );
     t.finish();
 }
 

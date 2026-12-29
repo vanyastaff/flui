@@ -57,6 +57,7 @@ mod cell_update;
 #[path = "frame_unwind.rs"]
 mod frame_unwind;
 
+mod follower_places;
 #[path = "leader_watch.rs"]
 mod leader_watch;
 

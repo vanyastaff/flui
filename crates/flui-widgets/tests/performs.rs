@@ -529,6 +529,10 @@ fn a_click_of_an_annotation_takes_arguments() {
         let asked = t.try_semantics_action_with(&take, ActionName::Invoke, given.clone());
         assert_eq!(asked.is_ok(), with_arguments_last);
         drop(asked);
+        t.expect_finding(
+            flui_protocol::audit::AuditRule::NoKeyboard,
+            "an annotation answers a click, and nothing hosts its focus",
+        );
         t.finish();
     }
     assert_eq!(*clicks.borrow(), [ArgumentValues::new(), given]);

@@ -775,6 +775,10 @@ pub(crate) fn an_agent_reaches_a_painted_region_on_the_hit_rects_a_clip_leaves()
     t.with(assistive_technology).tap(&split);
     assert_eq!(taps.get(), 1, "the region's click runs");
     t.tap(&split);
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
+    );
     t.finish();
 }
 

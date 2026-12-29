@@ -109,7 +109,7 @@ matrix, because a constructor cannot check them:
 
 - the menu opens on right-click, on long-press built as `Sequenced` (ADR-0208) whose duration is
   at least the OS accessibility floor (`SystemPreferences`, ADR-0172), and on the platform menu
-  key where the preset declares one (Menu, Shift+F10); where none exists (macOS), the
+  key where the preset declares one (Menu, Shift+F10, Control+Enter on Apple platforms); where none exists, the
   focus-revealed control is the keyboard and AT path;
 - the row, in focus traversal, publishes `ShowContextMenu` and one `CustomAction` per item, and
   each item is its own `Intent`;
@@ -117,7 +117,7 @@ matrix, because a constructor cannot check them:
   preset's `min_target`, 2.5.8, never obscured, 2.4.11) is kept until the per-widget input-path
   matrix shows the platform adapter routes the menu;
 - every platform preset declares its pointer triggers (secondary click on desktop, long press on
-  touch); a table row per preset asserts at least one; where no menu key exists (macOS) the
+  touch); a table row per preset asserts at least one; where no menu key exists the
   keyboard and AT path is the focus-revealed control;
 - the menu and its items are reachable without hover.
 
@@ -193,9 +193,10 @@ GestureAlternatives::handle(&self, &dyn BuildContext) -> CommandHandle   // the 
   widget builds with `handle(ctx)` in its own `build`. An intent nothing answers is a
   `flui::a11y` warning on the path that tried.
 - **Keys.** A command's own keys bind while focus is in the row, less any the platform reserves
-  (§1.2's list, plus the Cocoa Control-letter text bindings on Apple platforms), each dropped
+  (§1.2's list, the keys that open the context menu, and the Cocoa Control-letter text bindings on Apple
+  platforms), each dropped
   with a warning. `ShowContextMenuIntent` is the menu's intent; its defaults
-  (`ShowContextMenuIntent::default_keys`: Menu and Shift+F10, Menu alone on Android, none on
+  (`ShowContextMenuIntent::default_keys`: Menu and Shift+F10, Menu alone on Android, Control+Enter on
   Apple platforms) are root bindings of `DefaultFocusTraversal`.
 - **The menu's pointer triggers.** Secondary click for a mouse, pen, trackpad or virtual pointer
   (a dwell device's right click); a long press,

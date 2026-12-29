@@ -69,12 +69,14 @@ pub(crate) use text::{GlyphDraw, GlyphInk, ParagraphDrawn, field_quad_bounds, ou
 mod images;
 mod mesh_gradients;
 pub(crate) use images::ExternalTexturePlacement;
+mod lines;
 mod paths;
 #[cfg(test)]
 mod pixel_edges;
 mod rings;
 pub(crate) use rings::stroked_or_blurred_ring;
 mod shader_fills;
+mod shadows;
 mod shapes;
 pub(crate) use shapes::{arc_draws, arc_path};
 mod text;

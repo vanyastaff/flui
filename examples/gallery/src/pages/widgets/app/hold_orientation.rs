@@ -1,5 +1,5 @@
 use flui::prelude::*;
-use flui::widgets::ScreenOrientation;
+use flui::widgets::{RawButton, ScreenOrientation};
 
 use crate::page::{Page, Story};
 use crate::pages::stage;
@@ -34,9 +34,8 @@ impl ViewState<Turning> for Asked {
         Column::new((
             HoldOrientation::new(
                 orientation,
-                GestureDetector::new()
-                    .on_tap(move |ctx| asked.update(ctx, |at| *at = (*at + 1) % ASKED.len()))
-                    .child(stage::subject()),
+                RawButton::new(Semantics::new().label("Turn").child(stage::subject()))
+                    .on_pressed(move |ctx| asked.update(ctx, |at| *at = (*at + 1) % ASKED.len())),
             ),
             Text::new(line),
         ))

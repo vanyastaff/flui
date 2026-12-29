@@ -2198,6 +2198,13 @@ fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
         1,
         "the child is painted under one mesh surface"
     );
+    let zoom = tree.iter().find_map(|(_, node)| match node.layer() {
+        Layer::MeshSurface(layer) => Some(layer.zoom()),
+        _ => None,
+    });
+    let shown = cube_scene().surface_zoom(0, surface, Size::new(200.0, 200.0));
+    assert_eq!(zoom, Some(shown), "at the size the camera shows it");
+    assert!(shown[1] > 1.0, "a square face is higher than the child");
     assert_eq!(
         run.draw_list()
             .count(|op| matches!(op, DrawOp::Rect { .. })),
@@ -22944,13 +22951,16 @@ fn render_table_relayout_allocates_zero_heap_and_handles_infinite_flex_tracks() 
 fn render_paragraph_selection_and_handles_repaint_without_plain_text_allocations() {
     use flui_foundation::testing::heap::HeapCounts;
 
-    // Repainting a 16 KiB single-line paragraph with an active selection and both handle leaders
+    // Repainting a 16 KiB line of two spans, whose texts are joined to be read, with an active selection and both handle leaders
     // costs what the highlight and the two leader layers take beside the repaint without them,
     // and no copy of the text (`InlineSpan::to_plain_text`), which is 16 KiB each.
     let text = format!("alpha beta {}", "x".repeat(16_384));
     let copy = text.len() as u64;
-    let mut paragraph =
-        RenderParagraph::new(TextSpan::new(text), TextDirection::Ltr).with_wrap(false);
+    let mut paragraph = RenderParagraph::new(
+        TextSpan::new("> ").with_child(TextSpan::new(text)),
+        TextDirection::Ltr,
+    )
+    .with_wrap(false);
     let _ = paragraph.set_selection_color(Color::BLUE);
     let links = [LayerLink::new(), LayerLink::new()];
     let select = |p: &mut RenderParagraph, range: Option<std::ops::Range<usize>>| {

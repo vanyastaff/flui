@@ -41,5 +41,11 @@ fn a_row_switches_only_what_it_names() {
 
     t.tap(&lights);
     t.expect(&lights, matcher::checked());
+
+    for key in ["Enter", " "] {
+        let before = t.read(&lights).checked;
+        t.press_keys_on(&lights, &[key]);
+        assert_ne!(t.read(&lights).checked, before, "{key:?} switches it");
+    }
     t.finish();
 }

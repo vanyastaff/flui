@@ -148,8 +148,8 @@ impl GestureCommand {
     /// Also perform the command on `activator` while focus is in the row.
     ///
     /// A key that already means something on the platform the tree follows
-    /// ([`PlatformConvention`]) — Tab, Enter, Space or Escape, going back,
-    /// closing the window or tab, or typing and editing in a text field — is
+    /// ([`PlatformConvention`]) (Tab, Enter, Space or Escape, the context menu, going back,
+    /// closing the window or tab, or typing and editing in a text field) is
     /// not bound, with a warning: Escape never performs a command
     /// (ADR-0216 §1).
     #[must_use]

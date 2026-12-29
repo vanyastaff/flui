@@ -2,9 +2,8 @@
 //!
 //! [`RenderBox::content_fit`]: crate::traits::RenderBox::content_fit
 
-use std::rc::Rc;
-
 use flui_foundation::geometry::Size;
+use flui_painting::typography::SharedText;
 
 /// How the content of a laid-out box stands to the size the box took.
 ///
@@ -32,7 +31,7 @@ pub enum ContentFit {
 #[non_exhaustive]
 pub struct UnfitText {
     /// The text, whole.
-    pub text: Rc<str>,
+    pub text: SharedText,
     /// The room the lines that were kept take, in logical pixels.
     pub lines: Size,
     /// What becomes of the part with no room.
@@ -57,7 +56,7 @@ pub enum UnfitPart {
 impl UnfitText {
     /// `text`, whose kept lines take `lines` of room.
     #[must_use]
-    pub const fn new(text: Rc<str>, lines: Size, rest: UnfitPart) -> Self {
+    pub const fn new(text: SharedText, lines: Size, rest: UnfitPart) -> Self {
         Self { text, lines, rest }
     }
 }

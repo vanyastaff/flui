@@ -54,7 +54,7 @@ impl Diagnostic {
             }
             Self::Transfer(TransferRefused::Budget) => {
                 tracing::debug!(
-                    "an X11 selection transfer past the retained-text budget was refused"
+                    "an X11 selection transfer past the budget of bytes held was refused"
                 );
             }
             Self::Transfer(TransferRefused::Length) => {

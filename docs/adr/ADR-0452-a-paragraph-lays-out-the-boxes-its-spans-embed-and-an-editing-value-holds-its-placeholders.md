@@ -94,7 +94,7 @@ position in it. The span types name a placeholder, and nothing lays one out:
 | A paragraph's spoken label reads a placeholder as U+FFFC | `SemanticsPieces::of` (`text_spans.rs:163`) |
 | `Text` is one element that owns its paragraph, compared with the view it replaces; `RichText` holds a span and no child, and `Text::rich` takes a `TextSpan` | `impl StatefulRenderView for Text` (`crates/flui-widgets/src/text/text.rs:397`), its equality (`:275`), `Text::rich` (`:137`); `RichText` (`crates/flui-widgets/src/text/rich_text.rs:44`, `:65`) |
 | A render view with state builds one child | `RenderViewState::child` (`crates/flui-view/src/view/stateful_render.rs:131`), read once by the element (`crates/flui-view/src/element/stateful_render.rs:173`) |
-| A field's text is one shared string: a clone counts a holder, and an edit copies the text only when another holder keeps the older version | `SharedText` (`crates/flui-widgets/src/text/shared_text.rs:14`, `replace` at `:19`), ADR-0492 §6; `ControllerInner.text` (`crates/flui-widgets/src/text/controller.rs:144`), written at `:69`, `:79`, `:190`, `:640`, `:659`, `:689` and `:1151` |
+| A field's text is one shared string: a clone counts a holder, and an edit copies the text only when another holder keeps the older version | `EditingSnapshot` (`crates/flui-widgets/src/text/editing_text.rs`), ADR-0492 §6; `ControllerInner::text` (`crates/flui-widgets/src/text/controller.rs`) |
 | The field undoes and redoes its edits from steps that hold the removed and the inserted text | `EditHistory` and `Step` (`crates/flui-widgets/src/text/edit_history.rs:34`, `:23`), `Step::between` (`:132`), `TextEditingController::undo` and `redo` (`controller.rs:1033`, `:1039`); `set_text` begins a new history (`:692`) |
 | An input session edits a copy of that text by range and writes the whole copy back | `Doc` (`crates/flui-widgets/src/text/text_store.rs:111`), `Doc::replace` (`:193`), the session's copy (`:599`), `write_back` (`:619`) and `SessionWrite` (`controller.rs:198`) |
 | An application edit drops a session that opened before it | `ControllerInner.generation` (`controller.rs:157`), `write_session` (`:1139`) |
@@ -1084,7 +1084,7 @@ pub struct InlineContentBuilder { /* private */ }
 impl InlineContentBuilder {
     pub fn new() -> Self;
     /// Appends text in the current style.
-    pub fn text(&mut self, text: impl Into<String>) -> &mut Self;
+    pub fn text(&mut self, text: impl Into<SharedText>) -> &mut Self;
     /// Appends a span and its subtree as authored.
     pub fn span(&mut self, span: TextSpan) -> &mut Self;
     /// Appends a measured placeholder and the child that fills it.
