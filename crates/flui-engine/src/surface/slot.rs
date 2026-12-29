@@ -195,11 +195,7 @@ impl WindowSlot {
     fn scripted(
         surface: PendingSurface,
         request: ColorRequest,
-        (config, supports_copy_src, color): (
-            wgpu::SurfaceConfiguration,
-            bool,
-            ResolvedSurfaceColor,
-        ),
+        (config, color): (wgpu::SurfaceConfiguration, ResolvedSurfaceColor),
         answers: AcquireScript,
     ) -> Self {
         let mut slot = Self::unconfigured(surface, request);
@@ -216,7 +212,6 @@ impl WindowSlot {
             extent,
             settling: Settling::over(),
             color,
-            supports_copy_src,
             owed_configures: OwedConfigures::on(wgpu::Backend::Vulkan),
         });
         slot.doubles.acquire_answers = Some(answers);
@@ -262,12 +257,7 @@ impl WindowSlot {
             view_formats: Vec::new(),
             color_space: color.color_space(),
         };
-        Self::scripted(
-            surface,
-            color.request(),
-            (config, false, color),
-            answers.into(),
-        )
+        Self::scripted(surface, color.request(), (config, color), answers.into())
     }
 
     /// A scripted window slot configured against `offer` and `request`, with a
@@ -302,7 +292,6 @@ impl WindowSlot {
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn offering_copy_src(mut self) -> Self {
         if let Some(configured) = self.configured.as_mut() {
-            configured.supports_copy_src = true;
             configured.chain.config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
         self
@@ -883,7 +872,7 @@ impl WindowSlot {
             pacing: self.lease.pacing(),
             offered: offer.capabilities.present_modes.clone(),
         };
-        let (config, supports_copy_src, color) = derive_surface_config(
+        let (config, color) = derive_surface_config(
             &offer,
             self.swap.resolve(modes.pacing, &modes.offered),
             width,
@@ -916,7 +905,6 @@ impl WindowSlot {
             extent: (width, height),
             settling: Settling::over(),
             color,
-            supports_copy_src,
             owed_configures: OwedConfigures::on(gpu.adapter.get_info().backend),
         });
         self.frame.surface_changed();

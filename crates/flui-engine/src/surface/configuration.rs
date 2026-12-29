@@ -21,7 +21,6 @@ pub(super) struct Configured {
     /// Whether that size is still changing.
     pub(super) settling: Settling,
     pub(super) color: ResolvedSurfaceColor,
-    pub(super) supports_copy_src: bool,
     /// The configures the surface is owed for the images it lent. They are
     /// this configuration's: one derived again from the surface's
     /// capabilities starts unanswered, and a released surface leaves none.
@@ -52,6 +51,12 @@ impl HeldChain {
     /// The size of its textures.
     pub(super) const fn size(&self) -> (u32, u32) {
         (self.config.width, self.config.height)
+    }
+
+    /// Whether a frame may draw straight into its textures: what reads back what lies
+    /// beneath it copies from them.
+    pub(super) const fn can_be_copied_from(&self) -> bool {
+        self.config.usage.contains(wgpu::TextureUsages::COPY_SRC)
     }
 
     /// The surface took `config`, which made a new chain in place of this one.
@@ -101,7 +106,7 @@ impl Configured {
     /// Whether a frame renders into the retained target and reaches the
     /// surface through the presentation blit.
     pub(super) fn needs_intermediate(&self) -> bool {
-        !self.supports_copy_src
+        !self.chain.can_be_copied_from()
             || self.color.output() != OutputEncoding::Identity
             || self.extent != self.chain.size()
     }
@@ -260,14 +265,11 @@ pub(super) fn configure_in_scope(
     None
 }
 
-/// Derive a [`wgpu::SurfaceConfiguration`] for `surface` from its own
-/// capabilities on `adapter`.
+/// The [`wgpu::SurfaceConfiguration`] of `width` by `height` that a surface with
+/// `offer` takes, with the colour the request was granted.
 ///
-/// Returns the config — with `width`/`height` threaded in from the caller,
-/// since only the caller knows which size is authoritative — whether the
-/// surface supports `COPY_SRC` (which both picks `usage` here and decides
-/// whether a frame renders directly into the swapchain image), and the
-/// colour the request was granted.
+/// Its usage holds `COPY_SRC` where the surface offers it, which decides whether a
+/// frame draws straight into the swapchain image ([`HeldChain::can_be_copied_from`]).
 ///
 /// Every configuration of a slot's surface goes through here: a first
 /// configure, a resize past a released span, a restored surface, a rebuilt
@@ -284,7 +286,7 @@ pub(super) fn derive_surface_config(
     latency: FrameLatency,
     color: ColorRequest,
     may_show_material: bool,
-) -> Result<(wgpu::SurfaceConfiguration, bool, ResolvedSurfaceColor)> {
+) -> Result<(wgpu::SurfaceConfiguration, ResolvedSurfaceColor)> {
     let surface_caps = &offer.capabilities;
     let surface_color = ResolvedSurfaceColor::resolve(
         color.requested,
@@ -342,7 +344,7 @@ pub(super) fn derive_surface_config(
         desired_maximum_frame_latency: latency.frames(),
     };
 
-    Ok((config, supports_copy_src, surface_color))
+    Ok((config, surface_color))
 }
 
 /// The alpha mode of a surface that offers `offered`, for a window that can
@@ -445,7 +447,7 @@ mod alpha_mode_tests {
         alpha_modes: &[wgpu::CompositeAlphaMode],
         material: bool,
     ) -> wgpu::CompositeAlphaMode {
-        let (config, _, _) = derive_surface_config(
+        let (config, _) = derive_surface_config(
             &offer(alpha_modes),
             wgpu::PresentMode::Fifo,
             16,
