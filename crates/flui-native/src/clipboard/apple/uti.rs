@@ -2,6 +2,9 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(any(target_os = "macos", test))]
+use std::borrow::Cow;
+
 use flui_platform::{ClipboardFormat, transfer::data::Mime};
 
 /// The media types the system has an identifier of its own for, each with it. Any other media
@@ -40,15 +43,59 @@ pub(crate) fn uti_for_mime(mime: &Mime) -> &str {
         .map_or(mime.as_str(), |(_, uti)| uti)
 }
 
-/// The media type the pasteboard type `name` carries: that of an identifier the table knows, or
+/// The identifier under which a drag offers a media type the table does not know. An item of a drag
+/// takes identifiers alone, whose alphabet is letters, digits, dots and hyphens, so every other byte,
+/// and a capital, is a hyphen and its two hexadecimal digits.
+#[cfg(any(target_os = "macos", test))]
+const MEDIA_TYPE_PREFIX: &str = "dev.flui.media-type.";
+
+/// The identifier an item of a drag offers `media_type` under, which [`media_type_of`] reads back.
+#[cfg(any(target_os = "macos", test))]
+#[must_use]
+pub(crate) fn item_type_of(media_type: &str) -> Cow<'static, str> {
+    if let Some((_, uti)) = NAMED.iter().find(|(known, _)| *known == media_type) {
+        return Cow::Borrowed(uti);
+    }
+    let mut name = String::from(MEDIA_TYPE_PREFIX);
+    for byte in media_type.bytes() {
+        if byte.is_ascii_lowercase() || byte.is_ascii_digit() {
+            name.push(char::from(byte));
+        } else {
+            name.push('-');
+            for half in [byte >> 4, byte & 0xF] {
+                name.extend(char::from_digit(u32::from(half), 16));
+            }
+        }
+    }
+    Cow::Owned(name)
+}
+
+/// The media type [`item_type_of`] wrote as `name`; `None` for any other name.
+#[cfg(any(target_os = "macos", test))]
+fn media_type_in(name: &str) -> Option<String> {
+    let mut bytes = name.strip_prefix(MEDIA_TYPE_PREFIX)?.bytes();
+    let mut media_type = Vec::new();
+    while let Some(byte) = bytes.next() {
+        media_type.push(if byte == b'-' {
+            let mut half = || char::from(bytes.next()?).to_digit(16);
+            u8::try_from(half()? * 16 + half()?).ok()?
+        } else {
+            byte
+        });
+    }
+    String::from_utf8(media_type).ok()
+}
+
+/// The media type the pasteboard type `name` carries: that of an identifier the table knows,
+/// one a drag of FLUI wrote ([`item_type_of`]), or
 /// `name` itself, which is one where an application wrote its own ([`uti_for_mime`]).
 #[cfg(any(target_os = "macos", test))]
 #[must_use]
-pub(crate) fn media_type_of(name: &str) -> &str {
-    NAMED
-        .iter()
-        .find(|(_, uti)| *uti == name)
-        .map_or(name, |(media_type, _)| media_type)
+pub(crate) fn media_type_of(name: &str) -> Cow<'_, str> {
+    if let Some((media_type, _)) = NAMED.iter().find(|(_, uti)| *uti == name) {
+        return Cow::Borrowed(media_type);
+    }
+    media_type_in(name).map_or(Cow::Borrowed(name), Cow::Owned)
 }
 
 /// Every identifier of the table.
@@ -80,7 +127,7 @@ mod tests {
     #[test]
     fn a_pasteboard_type_names_the_media_type_it_was_written_for() {
         for uti in named_utis() {
-            let mime = Mime::new(media_type_of(uti));
+            let mime = Mime::new(&media_type_of(uti));
             assert!(
                 named_utis().any(|known| known == uti_for_mime(&mime)),
                 "{uti}"
@@ -96,5 +143,24 @@ mod tests {
             media_type_of("application/x-flui-node"),
             "application/x-flui-node"
         );
+    }
+
+    #[test]
+    fn a_drag_names_any_media_type_by_an_identifier_it_is_read_back_from() {
+        assert_eq!(item_type_of("image/png"), "public.png");
+        for media_type in ["application/x-flui-node", "text/x-É; charset=\"UTF-8\""] {
+            let name = item_type_of(media_type);
+            assert!(
+                (name.bytes()).all(|byte| byte.is_ascii_lowercase()
+                    || byte.is_ascii_digit()
+                    || b".-".contains(&byte)),
+                "{name}"
+            );
+            assert_eq!(media_type_of(&name), media_type);
+        }
+        // Another's name under the prefix is no media type of ours.
+        for name in ["dev.flui.media-type.a-2", "dev.flui.media-type.-ff"] {
+            assert_eq!(media_type_of(name), name);
+        }
     }
 }

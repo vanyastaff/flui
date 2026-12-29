@@ -21,6 +21,8 @@
 mod drops;
 #[cfg(target_os = "macos")]
 mod macos;
+#[forbid(unsafe_code)]
+mod session;
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::AppKitDrops;
