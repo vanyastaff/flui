@@ -323,13 +323,14 @@ fn a_tap_enters_the_nearer_of_two_crossed_cards_and_each_keeps_its_state() {
     }));
     // The card turned by a positive angle has its left side towards the camera.
     click(&mut t, 150.0, 200.0);
-    assert_eq!(counts(), [1, 0], "the first card is nearer on the left");
+    click(&mut t, 150.0, 200.0);
+    assert_eq!(counts(), [2, 0], "the first card is nearer on the left");
     click(&mut t, 250.0, 200.0);
-    assert_eq!(counts(), [1, 1], "the second is nearer on the right");
+    assert_eq!(counts(), [2, 1], "the second is nearer on the right");
 
     click(&mut t, 8.0, 8.0);
     click(&mut t, 150.0, 200.0);
-    assert_eq!(counts(), [1, 1], "the first card shows no child any more");
+    assert_eq!(counts(), [2, 1], "the first card shows no child any more");
     click(&mut t, 250.0, 200.0);
     assert_eq!(
         counts(),
