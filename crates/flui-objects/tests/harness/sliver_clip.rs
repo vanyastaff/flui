@@ -1082,14 +1082,14 @@ pub(super) fn harness_sliver_clip_under_a_narrowed_cross_axis_takes_the_narrow_e
         } else {
             (None, Some(70.0))
         };
-        let wide = box_node(RenderConstrainedOverflowBox::new(
+        let wide = box_node(Mounted::new(RenderConstrainedOverflowBox::new(
             Alignment::TOP_LEFT,
             width,
             width,
             height,
             height,
             flui_objects::OverflowBoxFit::DeferToChild,
-        ))
+        )))
         .child(content(axis, CONTENT, 70.0));
         let run = frame(
             axis,

@@ -16,7 +16,7 @@
   `asks_child_outside_size`, for a box whose child is shown elsewhere; and `line` with `Line`, which
   hides the baseline of the child. `RenderObject::draws_itself` answers whether a node paints more
   than its child: one that does not shows neither its opacity nor its filter while it has no child.
-- **`flui-rendering`**: the hook `clip`, one `PaintClip` that cuts the picture, the hits and the
+- **`flui-rendering`**: the hook `clip`, one `PaintClip`, or none, that cuts the picture, the hits and the
   semantics of a box wrapper alike. `PaintClip::contains` and `PaintClip::approximate_bounds` answer
   a hit and the bounds for assistive technology, and `traits::read_path_clip` the path the last paint
   asked for.
@@ -50,6 +50,14 @@
   question about the content, and with the kind of children `One` a `Kid`, which is laid out once,
   has a size only then, and is hidden unless it is placed. The hook `same_room` names two rooms the
   box cannot tell apart.
+- **`flui-rendering`**: the kind of children `One<BoxProtocol, Kept>`, whose node keeps where its last
+  layout placed the child. A hook reads it as `Shown::child_rect`, `is_sound` and `overflows`; a type
+  that keeps no place does not compile with one.
+- **`flui-rendering`**: the hook `present` with `Presented`: one matrix says where a child is shown over
+  where the layout placed it, and the picture, the coordinates, the hits and the semantics follow it.
+- **`flui-rendering`**: for a body of a `BoxLayout`, `Laid::line`, the baseline of a laid out child,
+  live and predicted alike; `Kid::overlay`, a child that decides nothing of the size and is not asked
+  for one; and `Room::OPEN`, `open`, `flipped` and `clamp_keeping_ratio`.
 
 ### Changed
 
@@ -140,6 +148,14 @@
   `RenderIntrinsicHeight` are configurations, mounted as `Mounted::new(RenderPadding::new(insets))`
   and changed by `Mounted::update`.
   `RenderAlign` is inspected with its `alignment`, and a `Center` as a `RenderAlign`.
+- **`flui-objects`**: `RenderBaseline`, `RenderConstrainedOverflowBox`, `RenderSizedOverflowBox`,
+  `RenderConstraintsTransformBox`, `RenderRotatedBox`, `RenderFittedBox` and
+  `RenderFractionalTranslation` are configurations too, mounted as
+  `Mounted::new(RenderRotatedBox::new(1))` and changed by `Mounted::update`.
+- **`flui-rendering`**: `RenderObject::forwards_baseline_to_only_child` is given the kind of baseline that
+  is asked for, so a box can forward one kind and place the other.
+- **`flui-objects`**: a box turned by no quarter, or by a whole turn, and a `RenderFittedBox` that
+  only moves its child paint without a layer of their own.
 
 ### Fixed
 
@@ -184,6 +200,11 @@
   particular, or for its width at no height, asks its child within its own limits, as its layout does. So
   the answer above a text held to a width is the height the text takes. A `RenderIntrinsicWidth` with a
   step for the height asks its child for it as its layout does too.
+- **`flui-objects`**: the intrinsic sizes of a `RenderBaseline`, a `RenderFittedBox` and the overflow
+  boxes are the sizes their layouts take: a line placed below its child adds to the height, a fitted box
+  answers for the scaled child, and an overflow box asks its child within the bounds it lays it out in.
+- **`flui-objects`**: a `RenderConstrainedOverflowBox` that fills its room takes the size of its child
+  along an axis without an end, not an infinite one.
 - **`flui-rendering`**: a box whose parent laid it out and left it out of the picture lends the parent
   no baseline.
 
@@ -242,7 +263,8 @@
 - **`flui-rendering`**: `RenderAbstractViewport`, `RevealedOffset` and further items without a caller.
 - **`flui-objects`**: `RenderCenter`, in place of which stands `RenderAlign::new(Alignment::CENTER)`,
   with `with_width_factor` and `with_height_factor`.
-- **`flui-objects`**: the setters of the eight boxes of one child that are configurations now.
+- **`flui-objects`**: the setters of the fifteen boxes of one child that are configurations now, and
+  `has_visual_overflow` of `RenderConstraintsTransformBox` and `RenderFittedBox`.
 - **`flui-objects`**: `RenderLimitedBox::DEFAULT_MAX_WIDTH` and `DEFAULT_MAX_HEIGHT`, which were `None`.
 - **`flui-rendering`**: `context::DryBaselineChildRequest` and `context::DryBaselineChildResponse`: a dry
   baseline asks its child by `DryLayoutChildRequest`.

@@ -609,8 +609,8 @@ pub(crate) fn matrix_collapses(matrix: &Matrix4) -> bool {
 /// identity, a pure translation included; at rest, every matrix that is not a pure translation
 /// (ADR-0425 §2). A matrix that collapses ([`matrix_collapses`]) paints nothing and owns none.
 ///
-/// The one owner of the layer-or-offset fork: `RenderTransform`, `RenderContainer` and
-/// `RenderFittedBox` each ask it, and a setter of the matrix or the motion compares its answer
+/// The one owner of the layer-or-offset fork: `RenderTransform` and
+/// `RenderContainer` each ask it, and a setter of the matrix or the motion compares its answer
 /// before and after, so a layer on both sides patches the layer (`COMPOSITED_LAYER_UPDATE`) and a
 /// crossing repaints (`PAINT`). A matrix it does not carry as a layer is painted as a plain child
 /// offset ([`offset_of_unlayered`]).

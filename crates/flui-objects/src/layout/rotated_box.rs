@@ -1,374 +1,119 @@
-//! `RenderRotatedBox` — rotates its child by a whole number of quarter turns.
-//!
-//! Layout swaps width↔height constraints for odd turn counts; the paint matrix
-//! rotates the child around the center of the parent's slot. Two recorded
-//! decisions, both in `flui-rendering/ARCHITECTURE.md` (`## Mapping decisions`):
-//! a same-parity turn change is served as a composited-layer update rather
-//! than a relayout, and an even turn reports the child's baseline.
-//!
-//! # Design notes
-//!
-//! * `quarter_turns: i32` — negative values
-//!   rotate counter-clockwise, and the angle is reduced via `rem_euclid(4)`
-//!   before constructing the paint matrix so large inputs don't accumulate
-//!   floating-point error.
-//! * The paint matrix is a pure computation over `(parent_size, child_size,
-//!   quarter_turns)` — no stale cached transform field that can
-//!   drift from state.
-//! * `set_quarter_turns` reports the narrowest impact the change actually
-//!   needs instead of a relayout on every changed value: an unchanged
-//!   effective angle (mod 4) reports no impact at all, a parity-preserving
-//!   turn (same even/odd class, different quadrant) reports an update-only
-//!   composited-layer commit instead of a full repaint, and only a parity
-//!   change (odd ↔ even) forces layout. See `set_quarter_turns`'s own doc
-//!   for the exact split and the premise it rests on.
+//! `RenderRotatedBox`: one child, turned by a whole number of quarter turns.
 
-use flui_foundation::Single;
 use flui_foundation::geometry::{Matrix4, Offset, Size};
-
-use flui_rendering::{
-    constraints::BoxConstraints,
-    context::{
-        BoxDryBaselineContext, BoxDryLayoutContext, BoxHitTestContext, BoxIntrinsicsContext,
-        BoxLayoutContext,
-    },
-    parent_data::BoxParentData,
-    traits::{PaintEffects, PaintTransform, RenderBox},
+use flui_foundation::inspect::{Fields, Inspect};
+use flui_rendering::layout::{
+    BoxLayout, Hooks, Kept, KidsOf, Line, One, Presented, Render, RenderConfig, Room, Shown,
 };
+use flui_rendering::protocol::BoxProtocol;
+use flui_rendering::{RenderResult, RenderUpdateImpact};
 
-// ============================================================================
-// RENDER OBJECT
-// ============================================================================
-
-/// Rotates its child by a whole number of quarter turns (multiples of 90°).
+/// A render object that turns its child by a whole number of quarter turns, in layout too: the
+/// box is as large as the turned child, and an odd turn exchanges the width and the height.
 ///
-/// Odd turn counts (1, 3, −1, −3, …) swap the width and height axes: the
-/// child is laid out in a "portrait" slot when the parent is "landscape" and
-/// vice versa.  Even turn counts (0, 2, −2, …) preserve axis orientation.
+/// An even turn keeps the child's line of text where it was, so the box aligns with a row of text
+/// as its child would. Under an odd turn the line stands upright and the box has none.
 ///
-/// The widget's own size is:
-/// - **Even turns**: same as the child's size.
-/// - **Odd turns**: `(child.height, child.width)` — width and height swapped.
-#[derive(Debug, Clone)]
+/// Without a child it takes the least room, whatever the turn.
+#[derive(Debug, Clone, RenderConfig)]
 pub struct RenderRotatedBox {
-    /// Number of clockwise 90° rotations.  Negative = counter-clockwise.
-    /// Reduced mod 4 when computing the paint matrix angle.
+    /// Clockwise; reduced to the turn within a full one where it is used.
+    #[affects(by = turn_change)]
     quarter_turns: i32,
-    /// Size of the most recently laid-out child, used by the paint matrix and
-    /// hit-test transform to compute child-center offsets.
-    child_size: Size,
-    /// True after the first successful `perform_layout` with a child present.
-    has_child: bool,
+}
+
+/// What a change of the turn moves: nothing for the same turn some full ones apart, the layout
+/// where the axes are exchanged, and else the matrix alone. A half turn is a layer, and none is
+/// not; both odd turns are layers.
+fn turn_change(shown: &i32, next: &i32) -> RenderUpdateImpact {
+    if shown.rem_euclid(4) == next.rem_euclid(4) {
+        RenderUpdateImpact::NONE
+    } else if is_odd(*shown) != is_odd(*next) {
+        RenderUpdateImpact::LAYOUT
+    } else if is_odd(*next) {
+        RenderUpdateImpact::COMPOSITED_LAYER_UPDATE | RenderUpdateImpact::SEMANTICS
+    } else {
+        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
+    }
+}
+
+const fn is_odd(quarter_turns: i32) -> bool {
+    quarter_turns % 2 != 0
 }
 
 impl RenderRotatedBox {
-    /// Creates the render object with the given quarter-turn count.
-    pub fn new(quarter_turns: i32) -> Self {
-        Self {
-            quarter_turns,
-            child_size: Size::ZERO,
-            has_child: false,
-        }
+    /// A box that turns its child by `quarter_turns` times 90°: clockwise, or against the clock for
+    /// a negative number.
+    #[must_use]
+    pub const fn new(quarter_turns: i32) -> Self {
+        Self { quarter_turns }
     }
 
-    /// Returns the current quarter-turn count.
-    #[inline]
-    pub fn quarter_turns(&self) -> i32 {
+    /// The number of quarter turns, as it was given.
+    #[must_use]
+    pub const fn quarter_turns(&self) -> i32 {
         self.quarter_turns
     }
 
-    /// Replaces the quarter-turn count and reports the narrowest observable
-    /// impact for the change.
-    ///
-    /// - Unchanged raw value, or a value that reduces to the same quadrant
-    ///   mod 4 (e.g. `1` → `5`, `-2` → `2`, `1` → `-3`):
-    ///   [`NONE`](flui_rendering::RenderUpdateImpact::NONE). The raw value is
-    ///   still stored — `quarter_turns()` reflects exactly what was set — but
-    ///   the paint matrix and layout are byte-identical, so nothing
-    ///   downstream needs to react.
-    /// - Same parity (even ↔ even or odd ↔ odd), different quadrant (e.g.
-    ///   `0` → `2`, `1` → `-1`):
-    ///   [`COMPOSITED_LAYER_UPDATE`](flui_rendering::RenderUpdateImpact::COMPOSITED_LAYER_UPDATE)
-    ///   `|` [`SEMANTICS`](flui_rendering::RenderUpdateImpact::SEMANTICS).
-    ///   `perform_layout`, `compute_dry_layout`, the four intrinsic queries,
-    ///   `compute_dry_baseline`, and `forwards_baseline_to_only_child` all
-    ///   key off `is_vertical` (private) — the turn's parity — and never the
-    ///   exact value, so layout is unchanged and only the paint matrix
-    ///   rotates: the retained subtree can be patched in place instead of
-    ///   repainted. No test pins that these methods are turn-blind up to
-    ///   parity.
-    /// - Parity change (e.g. `0` → `1`, `3` → `4`):
-    ///   [`LAYOUT`](flui_rendering::RenderUpdateImpact::LAYOUT) — axes swap,
-    ///   so the child must be re-laid-out under (un)flipped constraints.
-    pub fn set_quarter_turns(&mut self, quarter_turns: i32) -> flui_rendering::RenderUpdateImpact {
-        if self.quarter_turns == quarter_turns {
-            return flui_rendering::RenderUpdateImpact::NONE;
+    /// `size` with its sides exchanged by an odd turn: the size of the box for that of the child,
+    /// and the other way round.
+    const fn turned(&self, size: Size) -> Size {
+        if is_odd(self.quarter_turns) {
+            Size::new(size.height, size.width)
+        } else {
+            size
         }
-        let old_mod4 = self.quarter_turns.rem_euclid(4);
-        let new_mod4 = quarter_turns.rem_euclid(4);
-        self.quarter_turns = quarter_turns;
-
-        if old_mod4 == new_mod4 {
-            // Same effective angle: identical paint matrix, identical layout.
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        // `old_mod4`/`new_mod4` are already reduced to [0, 3] by
-        // `rem_euclid(4)`, so `% 2` on them reads their parity directly —
-        // no separate `rem_euclid(2)` pass over the (possibly negative) raw
-        // values needed.
-        if old_mod4 % 2 != new_mod4 % 2 {
-            // Axis swap: the child must be re-laid-out under (un)flipped
-            // constraints.
-            return flui_rendering::RenderUpdateImpact::LAYOUT;
-        }
-        // Same parity, different quadrant: layout, child size, and origin
-        // are all unchanged — only the paint matrix rotates, so the retained
-        // subtree can be patched in place instead of repainted.
-        flui_rendering::RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
-            | flui_rendering::RenderUpdateImpact::SEMANTICS
-    }
-
-    /// Returns `true` when the quarter-turn count is odd (axes are swapped).
-    ///
-    /// `set_quarter_turns`'s parity-preserving fast path (module doc)
-    /// depends on every layout-phase method reading `quarter_turns` ONLY
-    /// through this predicate, never the exact raw value; no test pins it. A
-    /// method that branches on the exact turn instead would go stale under
-    /// that fast path: the setter would report no relayout for a change the
-    /// method actually treats differently.
-    #[inline]
-    fn is_vertical(&self) -> bool {
-        // `rem_euclid(2)` handles negative values correctly:
-        // -1.rem_euclid(2) = 1 ≠ 0, so -1 turn is still vertical.
-        self.quarter_turns.rem_euclid(2) != 0
-    }
-
-    /// Builds the paint matrix for the given parent and child sizes.
-    ///
-    /// Step 1: shift to the parent's center (`parent_size / 2`).
-    /// Step 2: rotate by `quarter_turns mod 4 × π/2`.
-    /// Step 3: shift back by the child's center (`-child_size / 2`).
-    ///
-    /// The resulting matrix transforms child-local coordinates to parent-local
-    /// coordinates.  The pipeline applies it during paint; `hit_test` inverts
-    /// it to recover the child-local position from the incoming pointer.
-    fn build_paint_matrix(parent_size: Size, child_size: Size, quarter_turns: i32) -> Matrix4 {
-        Matrix4::translation(parent_size.width / 2.0, parent_size.height / 2.0, 0.0)
-            * Matrix4::quarter_turns(quarter_turns)
-            * Matrix4::translation(-child_size.width / 2.0, -child_size.height / 2.0, 0.0)
     }
 }
 
-impl flui_foundation::inspect::Inspect for RenderRotatedBox {
+/// The turn about the centre of the child, which is brought to the centre of the box.
+fn turned_about_centre(shown: &Shown<'_, RenderRotatedBox>) -> Presented {
+    let turns = shown.node.quarter_turns;
+    let size = shown.size;
+    let child = shown.node.turned(size);
+    Presented::through(
+        Matrix4::translation(size.width / 2.0, size.height / 2.0, 0.0)
+            * Matrix4::quarter_turns(turns)
+            * Matrix4::translation(-child.width / 2.0, -child.height / 2.0, 0.0),
+    )
+}
+
+impl Inspect for RenderRotatedBox {
     fn kind(&self) -> &'static str {
         "RenderRotatedBox"
     }
 
-    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+    fn inspect(&self, out: &mut Fields<'_>) {
         out.field("quarter_turns", &self.quarter_turns);
     }
 }
 
-impl RenderBox for RenderRotatedBox {
-    type Arity = Single;
-    type ParentData = BoxParentData;
-
-    fn perform_layout(
-        &mut self,
-        ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
-    ) -> flui_rendering::RenderResult<Size> {
-        // Reads `quarter_turns` only through `is_vertical()` — see that
-        // method's doc and `set_quarter_turns`'s fast path.
-        let constraints = *ctx.constraints();
-
-        if ctx.child_count() == 0 {
-            self.has_child = false;
-            self.child_size = Size::ZERO;
-            // Nothing to rotate: the smallest size the constraints allow,
-            // whatever the turn. Flipping first would swap the
-            // axes of a non-square constraint and answer a size outside it.
-            return Ok(constraints.smallest());
-        }
-        self.has_child = true;
-
-        // Odd turns: pass flipped constraints to child so it sizes within the
-        // parent's available space along the rotated axes.
-        let child_constraints = if self.is_vertical() {
-            constraints.flipped()
-        } else {
-            constraints
-        };
-        let child_size = ctx.layout_child(0, child_constraints)?;
-        self.child_size = child_size;
-
-        // Position child at origin — the paint matrix handles centering.
-        ctx.position_child(0, Offset::ZERO);
-
-        // Our claimed size: swap child dimensions for odd turns.
-        if self.is_vertical() {
-            Ok(Size::new(child_size.height, child_size.width))
-        } else {
-            Ok(child_size)
-        }
-    }
-
-    fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Single, BoxParentData>) -> bool {
-        // The walk already mapped the position through the inverse of
-        // `hit_test_transform` (the paint matrix), refusing a degenerate one
-        // before this call: it is in the child's space.
-        self.has_child && ctx.hit_test_child(0, *ctx.position())
-    }
-
-    // ---- paint effects / hit-test transform ---------------------------------
-
-    fn paint_effects(&self, size: Size) -> PaintEffects {
-        if !self.has_child {
-            return PaintEffects::NONE;
-        }
-        PaintEffects::NONE.with_transform(PaintTransform::at_rest(Self::build_paint_matrix(
-            size,
-            self.child_size,
-            self.quarter_turns,
-        )))
-    }
-
-    fn hit_test_transform(&self, size: Size, _at: flui_layer::TrackTime) -> Option<Matrix4> {
-        // Same matrix as paint; the pipeline uses hit_test_transform to push
-        // an accumulated-transform entry onto the HitTestResult.
-        if !self.has_child {
-            return None;
-        }
-        Some(Self::build_paint_matrix(
-            size,
-            self.child_size,
-            self.quarter_turns,
-        ))
-    }
-
-    // ---- intrinsic dimensions -----------------------------------------------
-    //
-    // Odd quarter_turns swap width↔height axes; even turns pass through.
-
-    fn compute_min_intrinsic_width(
-        &self,
-        height: f64,
-        ctx: &mut BoxIntrinsicsContext<'_>,
-    ) -> flui_rendering::RenderResult<f64> {
-        if ctx.child_count() == 0 {
-            return Ok(0.0);
-        }
-        if self.is_vertical() {
-            ctx.child_min_intrinsic_height(0, height)
-        } else {
-            ctx.child_min_intrinsic_width(0, height)
-        }
-    }
-
-    fn compute_max_intrinsic_width(
-        &self,
-        height: f64,
-        ctx: &mut BoxIntrinsicsContext<'_>,
-    ) -> flui_rendering::RenderResult<f64> {
-        if ctx.child_count() == 0 {
-            return Ok(0.0);
-        }
-        if self.is_vertical() {
-            ctx.child_max_intrinsic_height(0, height)
-        } else {
-            ctx.child_max_intrinsic_width(0, height)
-        }
-    }
-
-    fn compute_min_intrinsic_height(
-        &self,
-        width: f64,
-        ctx: &mut BoxIntrinsicsContext<'_>,
-    ) -> flui_rendering::RenderResult<f64> {
-        if ctx.child_count() == 0 {
-            return Ok(0.0);
-        }
-        if self.is_vertical() {
-            ctx.child_min_intrinsic_width(0, width)
-        } else {
-            ctx.child_min_intrinsic_height(0, width)
-        }
-    }
-
-    fn compute_max_intrinsic_height(
-        &self,
-        width: f64,
-        ctx: &mut BoxIntrinsicsContext<'_>,
-    ) -> flui_rendering::RenderResult<f64> {
-        if ctx.child_count() == 0 {
-            return Ok(0.0);
-        }
-        if self.is_vertical() {
-            ctx.child_max_intrinsic_width(0, width)
-        } else {
-            ctx.child_max_intrinsic_height(0, width)
-        }
-    }
-
-    fn compute_dry_layout(
-        &self,
-        constraints: BoxConstraints,
-        ctx: &mut BoxDryLayoutContext<'_>,
-    ) -> flui_rendering::RenderResult<Size> {
-        if ctx.child_count() == 0 {
-            // Same answer as `perform_layout`'s childless branch: the turn
-            // does not enter it.
-            return Ok(constraints.smallest());
-        }
-        let child_constraints = if self.is_vertical() {
-            constraints.flipped()
-        } else {
-            constraints
-        };
-        let child_size = ctx.child_dry_layout(0, child_constraints)?;
-        if self.is_vertical() {
-            Ok(Size::new(child_size.height, child_size.width))
-        } else {
-            Ok(child_size)
-        }
-    }
-
-    /// The live half of the baseline contract below: for an even turn the
-    /// layout driver walks to the child and answers with its baseline
-    /// unchanged, exactly as it does for a pure proxy; for an odd turn there
-    /// is no horizontal baseline to offer. Reads the turn only through its
-    /// parity, like every other layout-phase method here.
-    fn forwards_baseline_to_only_child(&self) -> bool {
-        !self.is_vertical()
-    }
-
-    /// A rotated box has a baseline only for an even turn, and then it is the
-    /// child's own, unchanged. A baseline is a layout line: an even turn keeps
-    /// the box's size and its horizontal axis, so the box takes part in
-    /// baseline alignment as its unrotated self would (the glyphs flip in
-    /// place at turn 2) — the same model draw-time rotations use, here in
-    /// `RenderTransform` and in Compose's `Modifier.rotate` / SwiftUI's
-    /// `.rotationEffect`. An odd turn rotates the baseline axis into the
-    /// vertical, so there is no horizontal baseline and the box is treated
-    /// like any child without one.
-    ///
-    /// The even-turn answer follows the child. See
-    /// `flui-rendering/ARCHITECTURE.md` (`## Mapping decisions`,
-    /// "`RenderRotatedBox` reports a baseline only for an even turn"); no test
-    /// asserts it. Reads the turn only through `is_vertical()`, which is what
-    /// keeps `set_quarter_turns`'s same-parity fast path valid.
-    fn compute_dry_baseline(
-        &self,
-        constraints: BoxConstraints,
-        baseline: flui_rendering::traits::TextBaseline,
-        ctx: &mut BoxDryBaselineContext<'_>,
-    ) -> flui_rendering::RenderResult<Option<f64>> {
-        if ctx.child_count() == 0 || self.is_vertical() {
-            return Ok(None);
-        }
-        ctx.child_dry_baseline(0, constraints, baseline)
-    }
+impl Render for RenderRotatedBox {
+    type Children = One<BoxProtocol, Kept>;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
+        .line(|turn, _| {
+            if is_odd(turn.quarter_turns) {
+                Line::None
+            } else {
+                Line::Child
+            }
+        })
+        .present(|shown| Some(turned_about_centre(shown)));
 }
 
-// ===========================================================================
-// Tests
-// ===========================================================================
+impl BoxLayout for RenderRotatedBox {
+    fn layout(&self, room: Room, child: KidsOf<'_, Self>) -> RenderResult<Size> {
+        let Some(child) = child else {
+            return Ok(room.clamp(Size::ZERO));
+        };
+        let inside = if is_odd(self.quarter_turns) {
+            room.flipped()
+        } else {
+            room
+        };
+        let child = child.layout(inside)?;
+        let size = self.turned(child.size());
+        child.place(Offset::ZERO);
+        Ok(size)
+    }
+}
