@@ -1697,7 +1697,7 @@ impl DragHandle {
             armed: true,
         };
         // An at-start backend decides now; a failed start leaves no session.
-        if matches!(timing, OsDragStart::AtStart { .. })
+        if matches!(timing, OsDragStart::AtStart)
             && let Err(error) = escalate(&shared, slot, id, DragMoment::Start, Siblings::ByOs)
         {
             return Err(error);

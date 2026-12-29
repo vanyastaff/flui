@@ -18,7 +18,8 @@ use flui_platform::{Unsupported, UnsupportedReason};
 const COPY: TransferActions = TransferActions::COPY;
 const MOVE: TransferActions = TransferActions::MOVE;
 const AT_LEAVE: OsDragStart = OsDragStart::OnLeavingWindow;
-const AT_START: OsDragStart = OsDragStart::AtStart { eager_data: false };
+const AT_START: OsDragStart = OsDragStart::AtStart;
+const AT_LIFT: OsDragStart = OsDragStart::AtLift;
 
 fn key() -> DragSessionKey {
     let session = IdMint::<DragSessionId>::new().next().expect("fresh mint");
@@ -352,6 +353,55 @@ fn escalation_decision_table() {
         ),
         Ok(None)
     );
+}
+
+/// Where the system lifts the press, the lift alone decides; it decides for no other backend.
+#[test]
+fn a_lift_is_the_one_moment_of_a_backend_that_lifts() {
+    let outside = AllowedActions::new(MOVE, COPY);
+    let within = AllowedActions::within(MOVE);
+    let full = OsSessionPlan {
+        offer: OsOffer::Full,
+        advertised: COPY | MOVE,
+    };
+    let identity = OsSessionPlan {
+        offer: OsOffer::IdentityOnly,
+        advertised: MOVE,
+    };
+    let rows = [
+        (AT_LIFT, DragMoment::Start, DragReach::System, outside, None),
+        (
+            AT_LIFT,
+            DragMoment::LeavesWindow,
+            DragReach::System,
+            outside,
+            None,
+        ),
+        (
+            AT_LIFT,
+            DragMoment::Lift,
+            DragReach::System,
+            outside,
+            Some(full),
+        ),
+        (
+            AT_LIFT,
+            DragMoment::Lift,
+            DragReach::Runtime,
+            within,
+            Some(identity),
+        ),
+        (AT_LIFT, DragMoment::Lift, DragReach::Window, outside, None),
+        (AT_START, DragMoment::Lift, DragReach::System, outside, None),
+        (AT_LEAVE, DragMoment::Lift, DragReach::System, outside, None),
+    ];
+    for (start, moment, reach, allowed, expected) in rows {
+        assert_eq!(
+            plan(start, moment, reach, allowed, true),
+            Ok(expected),
+            "{start:?} at {moment:?}, reaching {reach:?}"
+        );
+    }
 }
 
 #[test]

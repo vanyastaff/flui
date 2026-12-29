@@ -28,11 +28,11 @@ fn source<B: BackendUnderTest>(backend: &mut B) -> Result<Rc<dyn PlatformDragSou
 
 fn at_start_timing<B: BackendUnderTest>(backend: &mut B) -> Result<OsDragStart, Outcome> {
     let source = source(backend)?;
-    if matches!(backend.drag_start(), OsDragStart::AtStart { .. }) {
+    if matches!(backend.drag_start(), OsDragStart::AtStart) {
         Ok(source.start_timing())
     } else {
         Err(Ok(RowOutcome::NotApplicable(
-            "the backend starts its session when the pointer leaves the window",
+            "the backend starts its session after the drag began",
         )))
     }
 }
@@ -90,8 +90,8 @@ pub(super) fn a_drag_source_starts_when_the_backend_declares<B: BackendUnderTest
     }
 }
 
-/// A backend that starts at lift never escalates mid-drag, and starts a full session at the
-/// start when the drag reaches the system (UIKit's `UIDragSession`, the browser's `dragstart`).
+/// A backend that starts with the drag never escalates mid-drag, and starts a full session at the
+/// start when the drag reaches the system (the browser's `dragstart`).
 pub(super) fn an_at_start_backend_never_escalates_mid_drag<B: BackendUnderTest>(
     backend: &mut B,
 ) -> Outcome {
@@ -186,7 +186,7 @@ pub(super) fn a_leaving_backend_escalates_when_the_pointer_leaves_the_window<
     };
     if !matches!(backend.drag_start(), OsDragStart::OnLeavingWindow) {
         return Ok(RowOutcome::NotApplicable(
-            "the backend starts its session at the start of the drag",
+            "the backend starts its session before the pointer leaves",
         ));
     }
     let timing = source.start_timing();
@@ -222,10 +222,54 @@ pub(super) fn a_leaving_backend_escalates_when_the_pointer_leaves_the_window<
     }
 }
 
+/// A backend whose system lifts the press starts nothing as the drag starts or leaves the window;
+/// at the lift it starts a full session, or one of the identity alone for a sibling presentation.
+pub(super) fn a_lifting_backend_starts_its_session_at_the_lift_alone<B: BackendUnderTest>(
+    backend: &mut B,
+) -> Outcome {
+    let source = match source(backend) {
+        Ok(source) => source,
+        Err(outcome) => return outcome,
+    };
+    if !matches!(backend.drag_start(), OsDragStart::AtLift) {
+        return Ok(RowOutcome::NotApplicable(
+            "the backend starts its session itself",
+        ));
+    }
+    let timing = source.start_timing();
+    for moment in [DragMoment::Start, DragMoment::LeavesWindow] {
+        let early = plan_os_session(timing, moment, DragReach::System, OUTSIDE, true, true);
+        if early != Ok(None) {
+            return Err(RowFailure::output(format!(
+                "started without a lift, at {moment:?}: {early:?}"
+            )));
+        }
+    }
+    let planned = [
+        (DragReach::System, OUTSIDE, OsOffer::Full, OUTSIDE.union()),
+        (
+            DragReach::Runtime,
+            WITHIN,
+            OsOffer::IdentityOnly,
+            TransferActions::MOVE,
+        ),
+    ];
+    for (reach, allowed, offer, advertised) in planned {
+        let lifted = plan_os_session(timing, DragMoment::Lift, reach, allowed, true, true);
+        if lifted != Ok(Some(OsSessionPlan { offer, advertised })) {
+            return Err(RowFailure::output(format!(
+                "a lift of a drag that reaches {reach:?} started {lifted:?}"
+            )));
+        }
+    }
+    Ok(RowOutcome::Held)
+}
+
 /// The moment a backend of `start` decides at.
 fn moment_of(start: OsDragStart) -> DragMoment {
     match start {
         OsDragStart::OnLeavingWindow => DragMoment::LeavesWindow,
-        OsDragStart::AtStart { .. } => DragMoment::Start,
+        OsDragStart::AtLift => DragMoment::Lift,
+        OsDragStart::AtStart => DragMoment::Start,
     }
 }

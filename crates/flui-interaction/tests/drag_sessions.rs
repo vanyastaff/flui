@@ -1072,9 +1072,9 @@ fn an_at_start_backend_decides_at_the_start_and_never_escalates_later() {
             WindowId::try_from_raw(2).expect("a nonzero window id"),
             f.hit.clone(),
         );
-        let ios = window(Some(OsDragStart::AtStart { eager_data: false }));
+        let web = window(Some(OsDragStart::AtStart));
         let items = || vec![DragItem::new().with_value(1_u8)];
-        let session = f.start_with(Rc::clone(&ios), AllowedActions::within(MOVE), None, items());
+        let session = f.start_with(Rc::clone(&web), AllowedActions::within(MOVE), None, items());
         assert_eq!(
             session.stage(),
             Ok(DragStage::EscalationPending),
@@ -1084,7 +1084,7 @@ fn an_at_start_backend_decides_at_the_start_and_never_escalates_later() {
 
         // Window reach is not an OS session even at the start.
         let reorder = f.start_with(
-            Rc::clone(&ios),
+            Rc::clone(&web),
             AllowedActions::within(MOVE),
             Some(DragReach::Window),
             items(),
@@ -1099,7 +1099,7 @@ fn an_at_start_backend_decides_at_the_start_and_never_escalates_later() {
 
         // No sibling: nothing at the start, nothing later.
         let lone = Fixture::new(&InteractionLane::try_new().expect("lane"));
-        let session = lone.start_with(Rc::clone(&ios), AllowedActions::within(MOVE), None, items());
+        let session = lone.start_with(Rc::clone(&web), AllowedActions::within(MOVE), None, items());
         assert_eq!(session.stage(), Ok(DragStage::Armed));
         // An unavailable backend refuses a start that needs the OS.
         let none = window(None);
@@ -3302,7 +3302,7 @@ fn an_os_session_names_its_press_and_offers_only_what_it_can() {
             "nothing to enter"
         );
         assert_eq!(session.stage(), Ok(DragStage::InWindow));
-        // A backend that starts its session as the drag starts (the web, iOS)
+        // A backend that starts its session as the drag starts (the web)
         // decides the terms then: the drag does not start, as for any other
         // refusal of an at-start session.
         let claimed = TransferFormat::Custom {
@@ -3311,7 +3311,7 @@ fn an_os_session_names_its_press_and_offers_only_what_it_can() {
                 flui_platform::transfer::drag::IDENTITY_ESSENCE
             )),
         };
-        let at_start = window(Some(OsDragStart::AtStart { eager_data: false }));
+        let at_start = window(Some(OsDragStart::AtStart));
         let start = DragStart::new(
             f.presentation,
             vec![
@@ -4566,9 +4566,9 @@ fn a_cancel_inside_the_drop_does_not_take_the_item_back() {
 #[test]
 fn escape_cancels_a_drag_waiting_for_the_os() {
     in_lane(|f| {
-        let ios = window(Some(OsDragStart::AtStart { eager_data: false }));
+        let web = window(Some(OsDragStart::AtStart));
         let session = f.start_with(
-            ios,
+            web,
             AllowedActions::new(COPY, COPY),
             None,
             vec![DragItem::new().with_text("x")],
@@ -4919,7 +4919,7 @@ impl HitTestProbe for FallibleProbe {
 #[test]
 fn os_refusal_after_releasing_session_concludes_and_does_not_show_cursor() {
     in_lane(|f| {
-        let w = window(Some(OsDragStart::AtStart { eager_data: false }));
+        let w = window(Some(OsDragStart::AtStart));
         let tracker = flui_interaction::pointer::MouseTracker::new();
         let shown_cursors: Rc<RefCell<Vec<flui_platform::Cursor>>> = Rc::default();
         let shown_clone = Rc::clone(&shown_cursors);
@@ -5168,7 +5168,7 @@ fn cancel_hold_and_drop_inside_dropped_preserve_committed_drop_and_avoid_orphans
 fn escape_cancels_pending_escalation_cross_window_hover_and_held_transfer() {
     // Subcase 1: EscalationPending cancelled by Escape.
     in_lane(|f| {
-        let w = window(Some(OsDragStart::AtStart { eager_data: false }));
+        let w = window(Some(OsDragStart::AtStart));
         let session = f.start_with(
             w,
             AllowedActions::new(MOVE, MOVE),
@@ -5256,7 +5256,7 @@ fn escape_cancels_pending_escalation_cross_window_hover_and_held_transfer() {
 fn escalation_pending_move_returns_escalating_and_release_clears_pending() {
     // Subcase 1: pointer_moved returns Escalating without observer:moved; release clears pending.
     in_lane(|f| {
-        let w = window(Some(OsDragStart::AtStart { eager_data: false }));
+        let w = window(Some(OsDragStart::AtStart));
         let session = f.start_with(
             w,
             AllowedActions::new(MOVE, MOVE),

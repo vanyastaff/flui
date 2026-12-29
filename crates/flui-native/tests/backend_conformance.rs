@@ -1271,8 +1271,8 @@ impl BackendUnderTest for SharedAssembly {
         let declared = self.profile.drag?;
         let timing = if self.faulty(Fault::WrongDragTiming) {
             match declared {
-                OsDragStart::OnLeavingWindow => OsDragStart::AtStart { eager_data: false },
-                OsDragStart::AtStart { .. } => OsDragStart::OnLeavingWindow,
+                OsDragStart::OnLeavingWindow => OsDragStart::AtStart,
+                OsDragStart::AtLift | OsDragStart::AtStart => OsDragStart::OnLeavingWindow,
             }
         } else {
             declared
@@ -1995,7 +1995,7 @@ fn uikit_os_drag_conforms() {
     assert_backend_conforms(&mut SharedAssembly::new(uikit_os_drag()));
 }
 
-/// UIKit once its native drag session lands, at lift. The web starts its HTML
+/// UIKit once its native drag session lands, as it lifts the press. The web starts its HTML
 /// drag at `dragstart`; Win32 its OLE session when the pointer leaves the window.
 fn uikit_os_drag() -> Profile {
     with_os_drag(uikit(), input_availability::IOS_DRAG_START)
@@ -2230,6 +2230,11 @@ const BROKEN: &[BrokenRow] = &[
     ),
     (
         "an_at_start_backend_never_escalates_mid_drag",
+        Fault::WrongDragTiming,
+        web,
+    ),
+    (
+        "a_lifting_backend_starts_its_session_at_the_lift_alone",
         Fault::WrongDragTiming,
         uikit_os_drag,
     ),

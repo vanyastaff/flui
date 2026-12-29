@@ -238,23 +238,24 @@ impl DragSessionKey {
     }
 }
 
-/// When a backend can start an OS drag session (ADR-0211 §11).
+/// When a backend can start an OS drag session (ADR-0211 §11, ADR-0577 §1).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[expect(
     clippy::exhaustive_enums,
-    reason = "a backend starts a session whenever the pointer leaves the window, or only as the gesture starts (ADR-0211 §11)"
+    reason = "a session leaves its window as the pointer does, as the system lifts its press, or as the drag starts"
 )]
 pub enum OsDragStart {
     /// Any time: the session starts in-window and escalates when the pointer
     /// leaves the window (Win32, AppKit, Android, Wayland).
     OnLeavingWindow,
-    /// Only at the start of the drag, never mid-gesture: HTML drag on the web
-    /// (`eager_data`: the browser allows no lazy data, so representations are
-    /// materialized at `dragstart`) and `UIDragSession` on iOS.
-    AtStart {
-        /// Whether representations must be materialized before the session.
-        eager_data: bool,
-    },
+    /// When the system's own drag gesture lifts the press the drag is on, and
+    /// at no other time: UIKit asks for the items then and offers no call
+    /// that starts a drag.
+    AtLift,
+    /// Only at the start of the drag, never mid-gesture, with its
+    /// representations made then: HTML drag on the web, where the browser
+    /// allows no lazy data.
+    AtStart,
 }
 
 /// How an OS drag session ended, as the source sees it.
@@ -754,7 +755,8 @@ pub const fn validate_session(
 /// The OS session a drag becomes at `moment`, if any.
 ///
 /// `start` is the backend's [`OsDragStart`]; `moment` is
-/// [`DragMoment::Start`] when the drag begins and [`DragMoment::LeavesWindow`]
+/// [`DragMoment::Start`] when the drag begins, [`DragMoment::Lift`] when the
+/// system lifts its press and [`DragMoment::LeavesWindow`]
 /// when its pointer leaves the window. `available` is whether the backend can
 /// start OS drags at all; `sibling_presentation` whether the source runtime has
 /// another open presentation.
@@ -774,7 +776,8 @@ pub const fn plan_os_session(
     let now = matches!(
         (start, moment),
         (OsDragStart::OnLeavingWindow, DragMoment::LeavesWindow)
-            | (OsDragStart::AtStart { .. }, DragMoment::Start)
+            | (OsDragStart::AtLift, DragMoment::Lift)
+            | (OsDragStart::AtStart, DragMoment::Start)
     );
     if !now {
         return Ok(None);
@@ -812,6 +815,8 @@ pub enum DragMoment {
     Start,
     /// The pointer leaves the window the drag began in.
     LeavesWindow,
+    /// The system lifts the press the drag is on.
+    Lift,
 }
 
 #[cfg(test)]

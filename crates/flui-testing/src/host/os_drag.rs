@@ -16,7 +16,7 @@ use flui_platform::{Unsupported, UnsupportedReason};
 /// modal session that ends inside its start, as Win32's `DoDragDrop` does,
 /// the way a test chose with [`end_with`](Self::end_with). Until a test
 /// chooses, the OS refuses every session and the drag stays in its window.
-/// [`start_with_the_drag`](Self::start_with_the_drag) plays the iOS and web kind instead.
+/// [`start_with_the_drag`](Self::start_with_the_drag) plays the web kind instead.
 #[derive(Default)]
 pub struct HeadlessOsDrags {
     end: Cell<Option<OsDragEnd>>,
@@ -53,7 +53,7 @@ impl HeadlessOsDrags {
         self.end.set(Some(end));
     }
 
-    /// Take over every later drag as it starts, as iOS and a browser do, and keep it running until
+    /// Take over every later drag as it starts, as a browser does, and keep it running until
     /// [`finish`](Self::finish).
     pub fn start_with_the_drag(&self) {
         self.end.set(None);
@@ -77,7 +77,7 @@ impl HeadlessOsDrags {
 impl PlatformDragSource for HeadlessOsDrags {
     fn start_timing(&self) -> OsDragStart {
         if self.at_start.get() {
-            OsDragStart::AtStart { eager_data: false }
+            OsDragStart::AtStart
         } else {
             OsDragStart::OnLeavingWindow
         }
