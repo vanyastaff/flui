@@ -1403,8 +1403,11 @@ impl View for ReadsNumbers {
 /// Red-check: keep the reads of an element's earlier build when it builds again (the second row
 /// is woken by the number it no longer reads).
 /// ```diff
-/// src/owner/inherited_dependencies.rs
-/// -            edge.build = FieldSet::NONE;
+/// src/reactive/ledger.rs
+/// -                edge.build = FieldSet::NONE;
+/// -                edge.looked.set(Lookups::BUILD, false);
+/// -                !edge.lifecycle.is_empty() || !edge.looked.is_empty()
+/// +                true
 /// ```
 #[test]
 fn an_element_is_woken_by_what_its_last_build_read() {
@@ -1492,7 +1495,7 @@ impl View for ReadsWhenMounted {
 ///
 /// Red-check: forget the reads of a lifecycle hook with those of a build.
 /// ```diff
-/// src/owner/inherited_dependencies.rs
+/// src/reactive/ledger.rs
 ///  edge.build = FieldSet::NONE;
 /// +            edge.lifecycle = FieldSet::NONE;
 /// ```
