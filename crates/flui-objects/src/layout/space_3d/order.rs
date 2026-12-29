@@ -269,9 +269,10 @@ mod tests {
     /// How near a plane under `pose` is where it is seen at a point, if it is seen there.
     fn seen_at((pose, width, height): &(Matrix4, f64, f64), x: f64, y: f64) -> Option<f64> {
         let seen = Matrix4::camera_at(600.0) * *pose;
-        let (u, v) = seen.flattened().try_inverse()?.unproject_to_plane(x, y)?;
-        let [_, _, z] = seen.transform_point3([u, v, 0.0]);
-        (u.abs() < width / 2.0 && v.abs() < height / 2.0).then_some(z)
+        let on_plane = seen.flattened().try_inverse()?.unproject_to_plane(x, y)?;
+        let nearness = seen.transform_point3([on_plane.0, on_plane.1, 0.0])[2];
+        let is_inside = on_plane.0.abs() < width / 2.0 && on_plane.1.abs() < height / 2.0;
+        is_inside.then_some(nearness)
     }
 
     /// Whether an edge of the box of `own` goes through the box of `other`.
