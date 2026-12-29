@@ -112,8 +112,13 @@ fn reflected(room: &[([f32; 3], f32)], normal: [f32; 3], roughness: f32) -> f32 
 /// window's radiance on the levels summed whole, and on the sharper ones within 3% on average and
 /// 12% at the edge, where 32 samples meet a step.
 ///
-/// Red-check: pass the roughness of a level in place of its square to `Lobe::new` or to
-/// `integrated`, and the level is twice too wide.
+/// Red-check: give the lobe the roughness of a level in place of its square, and the level is twice
+/// too wide.
+/// ```diff
+/// src/scene3d/environment_map.rs
+/// -            let alpha = roughness * roughness;
+/// +            let alpha = roughness;
+/// ```
 #[test]
 fn each_level_is_what_a_surface_of_its_roughness_reflects() {
     let map = EnvironmentMap::try_from_equirect(&panorama(1024, |direction| {
@@ -149,7 +154,19 @@ fn each_level_is_what_a_surface_of_its_roughness_reflects() {
 /// The sharpest level is the panorama itself, each texel the colour of the direction it looks in,
 /// on every face and across every edge.
 ///
-/// Red-check: swap two arms of `direction_on`, or drop the minus of `-z` in `Panorama::sample`.
+/// Red-check: swap two faces, or read the panorama from its other side.
+/// ```diff
+/// src/scene3d/environment_map/cube.rs
+/// -        0 => [1.0, -v, -u],
+/// -        1 => [-1.0, -v, u],
+/// +        1 => [1.0, -v, -u],
+/// +        0 => [-1.0, -v, u],
+/// ```
+/// ```diff
+/// src/scene3d/environment_map/cube.rs
+/// -        let column = (x.atan2(-z) + PI) / TAU * self.width as f32 - 0.5;
+/// +        let column = (x.atan2(z) + PI) / TAU * self.width as f32 - 0.5;
+/// ```
 #[test]
 fn the_sharpest_level_mirrors_the_panorama() {
     let encoded = |direction: [f32; 3]| direction.map(|axis| (127.5 + 127.5 * axis).round() as u8);
@@ -211,7 +228,12 @@ fn a_map_is_its_texels() {
 /// colour outside sRGB has, takes nothing from its neighbours: the last level of a room half at
 /// four and half below zero holds what one half at four and half black does.
 ///
-/// Red-check: drop the `max(0.0)` of `Panorama::new`.
+/// Red-check: let radiance below zero into the mean.
+/// ```diff
+/// src/scene3d/environment_map/cube.rs
+/// -                            *sum += value.max(0.0);
+/// +                            *sum += value;
+/// ```
 #[test]
 fn radiance_past_white_is_kept_and_below_zero_is_none() {
     let room = |dark: f32| {

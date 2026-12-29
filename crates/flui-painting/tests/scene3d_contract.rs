@@ -442,8 +442,14 @@ pub fn a_ray_answers_every_instance_nearest_first() {
 /// normals, so none is culled for its far side, and across each the tangent follows `u` and the
 /// bitangent goes against `v`, so a picture on it is not mirrored.
 ///
-/// Red-check: let `u` run the other way about `uv_sphere` (`nz` and the tangent's `z` without
-/// their minus) and the sphere shows its inside.
+/// Red-check: let `u` run the other way about the sphere, which then shows its inside.
+/// ```diff
+/// src/scene3d/mesh.rs
+/// -                let nz = -sin_phi * sin_theta;
+/// -                let tangent = [-sin_theta, 0.0, -cos_theta, 1.0];
+/// +                let nz = sin_phi * sin_theta;
+/// +                let tangent = [-sin_theta, 0.0, cos_theta, 1.0];
+/// ```
 pub fn the_made_meshes_face_outwards_and_carry_pictures_unmirrored() {
     let sub = |to: [f32; 3], from: [f32; 3]| -> [f32; 3] {
         std::array::from_fn(|axis| to[axis] - from[axis])
