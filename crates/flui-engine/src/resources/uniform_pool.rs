@@ -52,7 +52,7 @@ pub(crate) const GRADIENT_PATCHES_UNIFORM_BYTES: u64 = 176;
 /// `pipelines::fragment_program` lays out and asserts.
 pub(crate) const PROGRAM_HOST_UNIFORM_BYTES: u64 = 4512;
 
-/// Size in bytes of `ImageSourceFilter` (`include/color_filter.wgsl`), which
+/// Size in bytes of `ImageSourceFilter` (`color_filter.wgsl`), which
 /// `record::image_source` lays out and asserts.
 pub(crate) const IMAGE_FILTER_UNIFORM_BYTES: u64 = 112;
 

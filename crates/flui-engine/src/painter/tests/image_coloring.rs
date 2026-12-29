@@ -4,7 +4,10 @@
 use super::{clip_frames::Stage, *};
 use flui_foundation::geometry::Matrix4;
 use flui_painting::{
-    paint::{BlendMode, ColorFilter, ColorMatrix, Image, ImagePixels, ImageRepeat, Paint},
+    paint::{
+        BlendMode, ColorFilter, ColorMatrix, GainMap, GainMapChannels, GainMapMetadata,
+        GainMapPixels, Image, ImagePixels, ImageRange, ImageRepeat, Paint,
+    },
     styling::Color,
 };
 
@@ -175,6 +178,16 @@ fn a_filter_holds_what_lies_past_the_range_of_the_target() {
     let texels = texel.as_flattened().repeat((SIDE * SIDE) as usize);
     let wide = Image::try_from_pixels(SIDE, SIDE, texels, ImagePixels::Rgba16Float)
         .expect("a picture of half floats");
+    let map = GainMapPixels::try_new(
+        SIDE,
+        SIDE,
+        GainMapChannels::One,
+        vec![200; (SIDE * SIDE) as usize],
+    );
+    let map = GainMap::try_new(map.expect("a map"), GainMapMetadata::new(0.0, 2.0));
+    let gained = Image::solid_color(SIDE, SIDE, Color::rgb(100, 220, 240))
+        .try_with_range(ImageRange::GainMapped(map.expect("metadata")))
+        .expect("the map fits its base");
     let white = Image::from_rgba8(SIDE, SIDE, vec![255; (SIDE * SIDE * 4) as usize]);
     let paint = Paint::fill(Color::rgb(128, 128, 128));
     let mut stage = Stage::new(SIZE);
@@ -182,10 +195,17 @@ fn a_filter_holds_what_lies_past_the_range_of_the_target() {
     let light = Color::rgb(230, 230, 230);
     let past_red = Color::display_p3(1.0, 0.0, 0.0, 1.0);
     assert!(past_red.is_extended());
-    for (what, image, color) in [("a picture", &wide, light), ("a colour", &white, past_red)] {
+    for (what, image, color) in [
+        ("a picture", &wide, light),
+        ("a gained picture", &gained, light),
+        ("a colour", &white, past_red),
+    ] {
         for &blend_mode in flui_painting::testing::EVERY_BLEND_MODE {
             let mut shown = |filter: ColorFilter| {
-                let frame = stage.frame(|painter| draw(painter, image, 8, filter, &paint));
+                let frame = stage.frame(|painter| {
+                    painter.sample_images_for(4.0);
+                    draw(painter, image, 8, filter, &paint);
+                });
                 frame.expect("the frame renders").pixels
             };
             let carried = shown(ColorFilter::Mode { color, blend_mode });
