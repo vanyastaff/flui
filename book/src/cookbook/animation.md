@@ -48,11 +48,12 @@ impl ViewState<Panel> for PanelState {
         ))
     }
 }
+# use flui::rendering::layout::Mounted;
 # use flui::rendering::objects::RenderContainer;
 # use flui::testing::scenario::{Tester, find};
 # let mut t = Tester::mount(Panel);
 # let width = |t: &mut Tester<_>| {
-#     t.frame().only::<RenderContainer>().expect("one panel").size.expect("laid out").width
+#     t.frame().only::<Mounted<RenderContainer>>().expect("one panel").size.expect("laid out").width
 # };
 # assert_eq!(width(&mut t), 100.0);
 # t.tap(&find::button("Toggle"));

@@ -13,7 +13,7 @@ use flui_painting::styling::Color;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::traits::Motion;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// A convenience widget that composes common painting, positioning, and sizing
 /// behaviour around a single child.
@@ -239,43 +239,28 @@ impl Container {
     }
 }
 
-impl RenderView for Container {
+impl ConfiguredView for Container {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderContainer;
+    type Render = RenderContainer;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        let mut render_object = RenderContainer::new();
-        let _ = render_object.set_alignment(self.alignment);
-        let _ = render_object.set_padding(self.padding);
-        let _ = render_object.set_margin(self.margin.unwrap_or_default());
-        let _ = render_object.set_color(self.color);
-        let _ = render_object.set_color_track(self.color_track.clone());
-        let _ = render_object.set_shared_decoration(self.decoration.clone());
-        let _ = render_object.set_additional_constraints(self.effective_constraints());
-        let _ = render_object.set_transform(self.transform.as_deref().copied());
-        let _ = render_object.set_transform_motion(self.transform_motion);
-        render_object
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_alignment(self.alignment);
-        impact |= render_object.set_padding(self.padding);
-        impact |= render_object.set_margin(self.margin.unwrap_or_default());
-        impact |= render_object.set_color(self.color);
-        impact |= render_object.set_color_track(self.color_track.clone());
-        impact |= render_object.set_shared_decoration(self.decoration.clone());
-        impact |= render_object.set_additional_constraints(self.effective_constraints());
-        impact |= render_object.set_transform(self.transform.as_deref().copied());
-        impact |= render_object.set_transform_motion(self.transform_motion);
-        impact
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderContainer>,
+    ) -> RenderContainer {
+        let configured = RenderContainer::new()
+            .with_alignment(self.alignment)
+            .with_padding(self.padding)
+            .with_margin(self.margin.unwrap_or_default())
+            .with_color(self.color)
+            .with_color_track(self.color_track.clone())
+            .with_additional_constraints(self.effective_constraints())
+            .with_transform(self.transform.as_deref().copied())
+            .with_transform_motion(self.transform_motion);
+        match &self.decoration {
+            Some(decoration) => configured.with_decoration(Arc::clone(decoration)),
+            None => configured,
+        }
     }
 
     flui_view::single_child_view_children!();

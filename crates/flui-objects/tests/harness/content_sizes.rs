@@ -4,8 +4,9 @@
 //! Each row was taken from the object as it was before its layout and its answers became one body,
 //! so a row that moves is either a type the ADR lists, with the reason beside it, or a defect.
 //! Three have moved: "a widest" and the two "limited" over words say at an open width how high the
-//! words are in the width the box lays them out in, and said it of one line before.
-
+//! Five have moved: "a widest", the two "limited", "a container of a width" and "a container of a
+//! widest" over words say at an open width how high the words are in the width the box lays them out
+//! in, and said it of one line before.
 use std::fmt::Write;
 use std::rc::Rc;
 
@@ -14,12 +15,13 @@ use flui_foundation::Leaf;
 use flui_foundation::geometry::{Axis, EdgeInsets, Offset, RelativeRect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_objects::{
-    AspectRatioFactor, CrossAxisAlignment, FractionFactor, OverflowBoxFit, RenderAlign,
-    RenderAnimatedInset, RenderAnimatedSizeFactor, RenderAspectRatio, RenderBaseline,
+    AspectRatioFactor, CrossAxisAlignment, FractionFactor, LayoutConstraintsCell, OverflowBoxFit,
+    RenderAlign, RenderAnimatedInset, RenderAnimatedSizeFactor, RenderAspectRatio, RenderBaseline,
     RenderColoredBox, RenderConstrainedBox, RenderConstrainedOverflowBox,
-    RenderConstraintsTransformBox, RenderFittedBox, RenderFlex, RenderFractionalTranslation,
-    RenderFractionallySizedBox, RenderIntrinsicHeight, RenderIntrinsicWidth, RenderLimitedBox,
-    RenderMask, RenderPadding, RenderRotatedBox, RenderSizedOverflowBox, TranslationFraction,
+    RenderConstraintsTransformBox, RenderContainer, RenderFittedBox, RenderFlex,
+    RenderFractionalTranslation, RenderFractionallySizedBox, RenderIntrinsicHeight,
+    RenderIntrinsicWidth, RenderLayoutBuilder, RenderLimitedBox, RenderMask, RenderPadding,
+    RenderRotatedBox, RenderSizedOverflowBox, TranslationFraction,
 };
 use flui_painting::paint::Clip;
 use flui_painting::{Alignment, BoxFit};
@@ -209,6 +211,17 @@ fn a_mask_stands_on_the_line_of_its_content() {
     }
 }
 
+/// A container with a margin and a padding.
+fn contained(alignment: Option<Alignment>, limits: Option<BoxConstraints>) -> TreeNode {
+    box_node(Mounted::new(
+        RenderContainer::new()
+            .with_margin(EdgeInsets::new(1.0, 2.0, 3.0, 4.0))
+            .with_padding(EdgeInsets::new(5.0, 6.0, 7.0, 8.0))
+            .with_alignment(alignment)
+            .with_additional_constraints(limits),
+    ))
+}
+
 #[test]
 fn the_content_sizes_of_a_family_are_pinned() {
     let half = FractionFactor::HALF;
@@ -368,9 +381,41 @@ fn the_content_sizes_of_a_family_are_pinned() {
                 Alignment::TOP_LEFT,
             )))
         }),
+        answers("a container", || contained(None, None)),
+        answers("a container that aligns", || {
+            contained(Some(Alignment::BOTTOM_RIGHT), None)
+        }),
+        answers("a container of a width", || {
+            contained(None, Some(BoxConstraints::new(70.0, 70.0, 0.0, INF)))
+        }),
+        answers("a container of a height that aligns", || {
+            let high = BoxConstraints::new(0.0, INF, 45.0, 45.0);
+            contained(Some(Alignment::CENTER), Some(high))
+        }),
+        answers("a container of a size", || {
+            contained(None, Some(BoxConstraints::tight(Size::new(70.0, 45.0))))
+        }),
+        answers("a container of a widest", || {
+            contained(None, Some(BoxConstraints::new(30.0, 60.0, 0.0, INF)))
+        }),
     ]
     .concat();
     assert_eq!(answers, ANSWERS, "the answers now:\n{answers}");
+}
+
+/// A container whose own limits leave one width answers with it over a child that says nothing of
+/// its size before a layout.
+#[test]
+fn a_container_of_one_width_answers_over_a_child_that_does_not() {
+    let limits = BoxConstraints::new(70.0, 70.0, 0.0, INF);
+    let builder = RenderLayoutBuilder::new(Rc::new(LayoutConstraintsCell::new()));
+    let mut run =
+        RenderTester::mount(contained(None, Some(limits)).child(box_node(builder))).run_mount();
+    let root = run.root();
+    for across in [INF, 50.0] {
+        assert_eq!(run.min_intrinsic_width(root, across), 76.0);
+        assert_eq!(run.max_intrinsic_width(root, across), 76.0);
+    }
 }
 
 /// A child whose one side follows the other is asked within the limits it is laid out in: these
@@ -476,4 +521,16 @@ inset by an animation over words: w 40 120 h 17 17 ; w 40 120 h 47 47 | 120x17 1
 inset by an animation over nothing: w 20 20 h 7 7 ; w 20 20 h 7 7 | 20x7 - ; 20x7 - ; 20x7 - ; 150x7 - ; 60x60 -
 half of the height by an animation over words: w 20 100 h 5 5 ; w 20 100 h 10 10 | 100x5 8 ; 50x10 8 ; 300x5 8 ; 150x5 8 ; 60x60 8
 half of the height by an animation over nothing: w 0 0 h 0 0 ; w 0 0 h 0 0 | 0x0 - ; 50x0 - ; 300x0 - ; 150x0 - ; 60x60 -
+a container over words: w 40 120 h 26 26 ; w 40 120 h 56 56 | 120x26 14 ; 50x56 14 ; 120x26 14 ; 150x26 14 ; 60x60 14
+a container over nothing: w 20 20 h 16 16 ; w 20 20 h 16 16 | 20x16 - ; 50x16 - ; 300x200 - ; 150x200 - ; 60x60 -
+a container that aligns over words: w 40 120 h 26 26 ; w 40 120 h 56 56 | 120x26 14 ; 50x56 14 ; 300x200 188 ; 150x200 188 ; 60x60 28
+a container that aligns over nothing: w 20 20 h 16 16 ; w 20 20 h 16 16 | 20x16 - ; 50x16 - ; 300x200 - ; 150x200 - ; 60x60 -
+a container of a width over words: w 76 76 h 36 36 ; w 76 76 h 56 56 | 76x36 14 ; 50x56 14 ; 76x36 14 ; 150x26 14 ; 60x60 14
+a container of a width over nothing: w 76 76 h 16 16 ; w 76 76 h 16 16 | 76x16 - ; 50x16 - ; 76x200 - ; 150x200 - ; 60x60 -
+a container of a height that aligns over words: w 40 120 h 49 49 ; w 40 120 h 49 49 | 120x49 25.5 ; 50x49 14 ; 300x49 25.5 ; 150x49 25.5 ; 60x60 21
+a container of a height that aligns over nothing: w 20 20 h 49 49 ; w 20 20 h 49 49 | 20x49 - ; 50x49 - ; 300x49 - ; 150x49 - ; 60x60 -
+a container of a size over words: w 76 76 h 49 49 ; w 76 76 h 49 49 | 76x49 14 ; 50x49 14 ; 76x49 14 ; 150x49 14 ; 60x60 14
+a container of a size over nothing: w 76 76 h 49 49 ; w 76 76 h 49 49 | 76x49 - ; 50x49 - ; 76x49 - ; 150x49 - ; 60x60 -
+a container of a widest over words: w 40 66 h 46 46 ; w 40 66 h 56 56 | 66x46 14 ; 50x56 14 ; 66x46 14 ; 150x26 14 ; 60x60 14
+a container of a widest over nothing: w 36 36 h 16 16 ; w 36 36 h 16 16 | 66x16 - ; 50x16 - ; 66x200 - ; 150x200 - ; 60x60 -
 ";

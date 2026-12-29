@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use flui::foundation::RebuildReason;
 use flui::geometry::Rect;
+use flui::rendering::layout::Mounted;
 use flui::rendering::objects::{RenderContainer, RenderCustomPaint, RenderEditable};
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::scenario::gesture::{Gesture, Pointer, Wheel, tap_at};
@@ -154,7 +155,7 @@ const MONTHS: usize = 12;
 /// the page is that narrow.
 fn bars(t: &mut UnobservedTester) -> usize {
     t.frame()
-        .render_all::<RenderContainer>()
+        .render_all::<Mounted<RenderContainer>>()
         .into_iter()
         .filter_map(|bar| bar.rect())
         .filter(|rect| (rect.width() - 12.0).abs() < 0.01)

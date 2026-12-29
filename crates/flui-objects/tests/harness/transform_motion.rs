@@ -20,13 +20,14 @@ use flui_objects::{
 };
 use flui_painting::Alignment;
 use flui_painting::styling::Color;
-use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::layout::Mounted;
+use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::testing::{
     FrameRun, RenderReads, RenderTester, box_node, update_render_object,
 };
 use flui_rendering::traits::{Motion, RenderBox};
+use flui_rendering::{RenderObject, RenderUpdateImpact};
 
 /// Nodes a composited-layer update repaints in these shapes: the root row,
 /// which re-records around the boundary's patched capture. A repaint of the
@@ -326,25 +327,33 @@ pub(super) fn harness_a_moving_translation_owns_a_layer() {
     }
     fn container_motion(run: &mut FrameRun, motion: Motion) -> RenderUpdateImpact {
         let impact = Cell::new(RenderUpdateImpact::NONE);
-        let id = run.only::<RenderContainer>().expect("one container").render;
-        update_render_object::<RenderContainer>(run.owner_mut(), id, |node| {
-            impact.set(node.set_transform_motion(motion));
+        let id = run
+            .only::<Mounted<RenderContainer>>()
+            .expect("one container")
+            .render;
+        update_render_object::<Mounted<RenderContainer>>(run.owner_mut(), id, |node| {
+            let next = node.configuration().clone().with_transform_motion(motion);
+            impact.set(node.update(&mut { next }));
             impact.get()
         });
         impact.get()
     }
     fn container_matrix(run: &mut FrameRun, matrix: Matrix4) -> RenderUpdateImpact {
         let impact = Cell::new(RenderUpdateImpact::NONE);
-        let id = run.only::<RenderContainer>().expect("one container").render;
-        update_render_object::<RenderContainer>(run.owner_mut(), id, |node| {
-            impact.set(node.set_transform(Some(matrix)));
+        let id = run
+            .only::<Mounted<RenderContainer>>()
+            .expect("one container")
+            .render;
+        update_render_object::<Mounted<RenderContainer>>(run.owner_mut(), id, |node| {
+            let next = node.configuration().clone().with_transform(matrix);
+            impact.set(node.update(&mut { next }));
             impact.get()
         });
         impact.get()
     }
     fn container_effect(run: &FrameRun) -> Option<Motion> {
-        run.read_all::<RenderContainer, Option<Motion>>(|node| {
-            RenderBox::paint_effects(node, CHILD)
+        run.read_all::<Mounted<RenderContainer>, Option<Motion>>(|node| {
+            RenderObject::<BoxProtocol>::paint_effects(node, CHILD)
                 .transform
                 .map(|transform| transform.motion())
         })[0]
@@ -369,8 +378,10 @@ pub(super) fn harness_a_moving_translation_owns_a_layer() {
         ),
         (
             "RenderContainer",
-            box_node(RenderContainer::new().with_transform(translation))
-                .child(box_node(RenderColoredBox::red(CHILD.width, CHILD.height))),
+            box_node(Mounted::new(
+                RenderContainer::new().with_transform(translation),
+            ))
+            .child(box_node(RenderColoredBox::red(CHILD.width, CHILD.height))),
             container_motion,
             container_matrix,
             container_effect,

@@ -72,6 +72,20 @@
   `remember_settled` leave the next one, and `propose` asks something outside, a `Decides`, to start a
   motion or move a position. Both are taken over once a frame, after its last layout, however often the
   body ran, and a question leaves neither.
+- **`flui-rendering`**: `RenderObject::own_move`, how far a whole node is shown from where it lies without
+  a layer. The paint walk, the coordinates and the presented boxes add it, so no render object adds it to
+  its draw calls and its children by hand.
+- **`flui-rendering`**: `PaintTransform::new`, and `is_collapsed`, `needs_layer` and
+  `move_without_layer`, which say whether a matrix paints anything, whether a layer carries it, and how
+  far it moves without one.
+- **`flui-rendering`**: the hook `transform` shows a whole box through a matrix, its own paint included:
+  the picture, the hits, the coordinates and the semantics follow it. The hook `hit_child` narrows where
+  the child of a box is asked, and `Laid::place_in` with `Shown::child_area` keeps the area a child is
+  aligned in for it.
+- **`flui-rendering`**: `Cx::device_pixel_ratio`, the ratio in the body of a layout. A new ratio lays out
+  the boxes whose body read it and no other.
+- **`flui-rendering`**: `layout::Stated`, a value in a field of a configuration with the motion track its
+  view states for it, drawn until it settles. `layout::Settles` is what such a track says of itself.
 
 ### Changed
 
@@ -181,6 +195,12 @@
   announced to assistive technology, as it is not seen.
 - **`flui-testing`**: `has_visual_overflow` of a widget test answers for a `FittedBox`, an `AnimatedSize` and an
   `UnconstrainedBox` whether the box cuts a child, so `false` where it clips nothing.
+- **`flui-objects`**: `RenderContainer` is a configuration, mounted as
+  `Mounted::new(RenderContainer::new().with_color(color))`. `with_decoration` takes a `BoxDecoration` or an
+  `Arc` of one held elsewhere too, and the other builders a value or an `Option`. Asked how high it is at an
+  open width, a container whose constraints bound its width answers for that width, and answered for one
+  line before.
+- **`flui-rendering`**: `skip_paint` of a render object is given its size.
 
 ### Fixed
 
@@ -299,3 +319,5 @@
 - **`flui-objects`**: `RenderLimitedBox::DEFAULT_MAX_WIDTH` and `DEFAULT_MAX_HEIGHT`, which were `None`.
 - **`flui-rendering`**: `context::DryBaselineChildRequest` and `context::DryBaselineChildResponse`: a dry
   baseline asks its child by `DryLayoutChildRequest`.
+- **`flui-objects`**: the setters of `RenderContainer`, and its `child_offset` and `inner_size`: the latter is
+  the size of the node less `margin()`.

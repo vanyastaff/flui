@@ -800,10 +800,11 @@ crate's tests for a type that keeps a record without running the shared row.
 ### A transform states whether it is moving
 
 **Rule:** a transform states its motion with its matrix (ADR-0425 §2): `Moving`
-while a run or a gesture holds it, `AtRest` otherwise. `transform_owns_layer`
-(`layout/transform.rs`) is the one owner of the fork between a layer and a
-plain child offset, and `RenderTransform` and `RenderContainer`
-answer through it. A child shown by a `present` hook (ADR-0521 §6) is at rest and follows the
+while a run or a gesture holds it, `AtRest` otherwise. `PaintTransform::needs_layer`
+(`crates/flui-rendering/src/traits/paint_effects.rs`) is the one owner of the fork between a layer
+and a plain move, which `RenderObject::own_move` reports to the paint walk, and `RenderTransform`,
+the hook `transform` of `RenderContainer` (ADR-0521 §6) and `RenderAnimatedTransform`
+answer through it. A child shown by a `present` hook is at rest and follows the
 same rule. A translation at rest is a child offset,
 with no layer, so a static `Transform.translate` costs nothing. A moving
 translation keeps a layer, because without one each frame repaints the moved

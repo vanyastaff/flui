@@ -265,8 +265,10 @@ fn an_own_move_is_inside_the_nodes_own_clip() {
         snapshot
             .lines()
             .find(|line| line.contains("Clip"))
-            .map(|line| line.trim().to_owned())
-            .unwrap_or_else(|| panic!("no clip layer in {snapshot}"))
+            .map_or_else(
+                || panic!("no clip layer in {snapshot}"),
+                |line| line.trim().to_owned(),
+            )
     };
     assert_eq!(clip_of(false), clip_of(true));
 }

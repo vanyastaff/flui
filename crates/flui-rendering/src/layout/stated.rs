@@ -96,6 +96,12 @@ impl<V, T> Stated<V, T> {
     }
 }
 
+impl<V: Default, T> Default for Stated<V, T> {
+    fn default() -> Self {
+        Self::new(V::default())
+    }
+}
+
 /// The track of a field, drawn until it settles.
 #[derive(Debug, Clone)]
 pub(super) struct Drawn<T> {
