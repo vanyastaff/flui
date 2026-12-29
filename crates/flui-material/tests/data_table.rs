@@ -429,7 +429,7 @@ pub fn each_builder_of_a_look_does_what_the_field_of_the_theme_does() {
         (
             "decoration",
             |table| table.decoration(BoxDecoration::with_color(Color::RED)),
-            |look| look.decoration = Some(BoxDecoration::with_color(Color::RED)),
+            |look| look.decoration = Some(BoxDecoration::with_color(Color::RED).into()),
         ),
         (
             "data_row_color",

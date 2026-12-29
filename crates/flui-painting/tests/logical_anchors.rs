@@ -1,11 +1,14 @@
-//! Gradients and decoration images whose anchors follow the text direction (ADR-0579 §2).
+//! Decorations, gradients and images that follow the text direction (ADR-0579).
 
 use flui_foundation::TextDirection::{Ltr, Rtl};
+use flui_foundation::geometry::{Offset, Radius};
 use flui_painting::paint::{Image, TileMode};
 use flui_painting::styling::{
-    BoxDecoration, Color, DecorationImage, Gradient, LinearGradient, RadialGradient, SweepGradient,
+    Border, BorderDirectional, BorderRadius, BorderRadiusDirectional, BorderSide, BorderStyle,
+    BoxDecoration, BoxShadow, Color, DecorationGeometry, DecorationImage, Gradient, LinearGradient,
+    RadialGradient, SweepGradient,
 };
-use flui_painting::{Alignment, AlignmentDirectional, AlignmentGeometry};
+use flui_painting::{Alignment, AlignmentDirectional, AlignmentGeometry, BoxShape};
 
 const RAMP: [Color; 2] = [Color::RED, Color::BLUE];
 
@@ -88,4 +91,72 @@ pub(crate) fn a_decoration_image_resolves_its_alignment() {
         either.resolve(Ltr),
         image().with_alignment(Alignment::BOTTOM_RIGHT)
     );
+}
+
+/// A logical decoration resolves every part that has a side and keeps the others.
+pub(crate) fn a_logical_decoration_resolves_every_part() {
+    let rule = |width| Some(BorderSide::new(Color::GREEN, width, BorderStyle::Solid));
+    let radius = |radius| Radius::circular(radius);
+    let shadow = BoxShadow::new(Color::BLACK, Offset::new(3.0, 1.0), 2.0, 0.0);
+    let red = Image::solid_color(1, 1, Color::RED);
+    let image = DecorationImage::new(red);
+    let logical = BoxDecoration::<f64, _>::directional()
+        .set_color(Some(Color::BLUE))
+        .set_box_shadow(Some(vec![shadow]))
+        .set_shape(BoxShape::Circle)
+        .border(BorderDirectional::new(
+            rule(1.0),
+            rule(2.0),
+            rule(3.0),
+            rule(4.0),
+        ))
+        .border_radius(BorderRadiusDirectional {
+            top_start: radius(1.0),
+            top_end: radius(2.0),
+            bottom_start: radius(3.0),
+            bottom_end: radius(4.0),
+        })
+        .gradient(LinearGradient::along_text(RAMP))
+        .image(image.clone().with_alignment(AlignmentDirectional::TOP_END));
+    let physical = BoxDecoration::with_color(Color::BLUE)
+        .set_box_shadow(Some(vec![shadow]))
+        .set_shape(BoxShape::Circle)
+        .set_border(Some(Border::new(
+            rule(2.0),
+            rule(1.0),
+            rule(4.0),
+            rule(3.0),
+        )))
+        .set_border_radius(Some(BorderRadius {
+            top_left: radius(2.0),
+            top_right: radius(1.0),
+            bottom_left: radius(4.0),
+            bottom_right: radius(3.0),
+        }))
+        .set_gradient(Some(
+            LinearGradient::new(Alignment::CENTER_RIGHT, Alignment::CENTER_LEFT, RAMP).into(),
+        ));
+    let mut expected = physical.clone();
+    expected.image = Some(Box::new(image.with_alignment(Alignment::TOP_LEFT)));
+    assert_eq!(logical.clone().resolve(Rtl), expected);
+
+    let either = DecorationGeometry::from(logical);
+    assert_eq!(either.resolve_with(|| Rtl), expected);
+    // A physical one asks for no direction, and its parts stay in a logical one.
+    let either = DecorationGeometry::from(physical.clone());
+    assert_eq!(either.resolve_with(|| unreachable!()), physical);
+    let kept = BoxDecoration::<f64, _>::directional()
+        .border(physical.border.unwrap())
+        .border_radius(physical.border_radius.unwrap())
+        .resolve(Rtl);
+    assert_eq!(
+        (kept.border, kept.border_radius),
+        (physical.border, physical.border_radius)
+    );
+}
+
+/// The frame of a decoration costs a physical one nothing: 304 bytes, as before it had one.
+pub(crate) fn a_physical_decoration_keeps_its_size() {
+    let size = size_of::<BoxDecoration>();
+    assert!(size <= 304, "a BoxDecoration takes {size} bytes");
 }

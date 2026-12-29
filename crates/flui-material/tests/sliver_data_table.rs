@@ -381,7 +381,7 @@ pub fn the_heading_hides_the_rows_under_it() {
     ] {
         let style = DataTableThemeData {
             heading_row_color: color.map(|color| WidgetStateProperty::all(Some(color))),
-            decoration,
+            decoration: decoration.map(Into::into),
             ..DataTableThemeData::default()
         };
         let mut t = mount(SliverDataTable::new(columns(), 3, row).style(style));
@@ -559,9 +559,15 @@ pub fn the_decoration_shows_at_the_heading() {
     let edge = Color::rgb(0, 128, 0);
     let style = DataTableThemeData {
         heading_row_color: Some(WidgetStateProperty::all(Some(tint))),
-        decoration: Some(BoxDecoration::with_color(fill).set_border(Some(Border::all(
-            BorderSide::new(edge, 1.0, BorderStyle::Solid),
-        )))),
+        decoration: Some(
+            BoxDecoration::with_color(fill)
+                .set_border(Some(Border::all(BorderSide::new(
+                    edge,
+                    1.0,
+                    BorderStyle::Solid,
+                ))))
+                .into(),
+        ),
         ..DataTableThemeData::default()
     };
     let mut t = mount(SliverDataTable::new(columns(), 3, row).style(style));
@@ -624,7 +630,7 @@ pub fn a_decoration_is_drawn_as_around_a_box() {
         t.finish();
 
         let table = SliverDataTable::new(columns(), 3, row).style(DataTableThemeData {
-            decoration: Some(decoration.clone()),
+            decoration: Some(decoration.clone().into()),
             ..DataTableThemeData::default()
         });
         let mut t = mount(table);
@@ -652,7 +658,7 @@ pub fn a_decoration_that_comes_keeps_the_rows() {
             DataRow::new(vec![DataCell::new(Name { name, made })])
         })
         .style(DataTableThemeData {
-            decoration,
+            decoration: decoration.map(Into::into),
             ..DataTableThemeData::default()
         })
     };
