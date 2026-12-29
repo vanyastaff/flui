@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use flui_protocol::error::{ErrorCode, ErrorObject, HandleKind, Retry};
 use flui_protocol::method::{
-    AppLaunch, AppProcess, Authority, Method as _, ServedBy, SessionClose,
+    self, AppLaunch, AppProcess, AppReload, Authority, Method as _, ServedBy, SessionClose,
+    WindowLayoutShifts,
 };
 use flui_protocol::process::ProcessState;
 use flui_protocol::report::Report;
@@ -21,6 +22,7 @@ use flui_protocol::session::{
 use serde_json::{Value, json};
 
 use super::calls::Call;
+use super::layouts::Layouts;
 use super::traces::Traces;
 use super::{App, Grant, Host};
 use crate::rows::{Arguments, Row, qualify_refusal};
@@ -211,6 +213,8 @@ pub(super) struct Session<H> {
     interrupt: Interrupt,
     /// The traces it keeps of its calls.
     traces: Option<Traces>,
+    /// The layouts it keeps, where the model has the tool that compares them.
+    layouts: Option<Layouts>,
 }
 
 impl<H: Host> Session<H> {
@@ -232,6 +236,9 @@ impl<H: Host> Session<H> {
             idle_timeout: grant.idle_timeout,
             interrupt: left,
             traces: Traces::of(grant),
+            layouts: method::find(WindowLayoutShifts::NAME)
+                .is_some_and(|row| grant.lists(row))
+                .then(Layouts::default),
         }
     }
 
@@ -290,6 +297,11 @@ impl<H: Host> Session<H> {
 
     fn make(&mut self, row: &Row, arguments: &Arguments) -> (Outcome, News) {
         if row.method().served_by == ServedBy::Supervisor {
+            if row.name == AppReload::NAME
+                && let Some(layouts) = &mut self.layouts
+            {
+                layouts.keep_before_a_reload(self.host.app().ok(), &self.interrupt);
+            }
             let answer = arguments
                 .for_run(None)
                 .and_then(|params| self.host.run(row.name, params, &self.interrupt))
@@ -398,6 +410,9 @@ impl<H: Host> Session<H> {
             self.close(role);
         }
         self.host.launch(params, &self.interrupt)?;
+        if let Some(layouts) = &mut self.layouts {
+            layouts.forget();
+        }
         let role = self
             .traces
             .as_ref()
@@ -652,7 +667,12 @@ impl<H: Host> Session<H> {
             let params = arguments.for_run(Some(run))?;
             let answered = connection.interruptible(&self.interrupt, |connection| {
                 let params = with_a_window(connection, run, row, params)?;
-                connection.call_with_payload(row.name, params)
+                match &mut self.layouts {
+                    Some(layouts) if row.name == WindowLayoutShifts::NAME => layouts
+                        .answer(connection, params)
+                        .map(|value| (value, None)),
+                    _ => connection.call_with_payload(row.name, params),
+                }
             });
             let error = match answered {
                 Ok((value, image)) => {

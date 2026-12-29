@@ -451,11 +451,11 @@ fn a_frame_admits_what_its_draws_bind() {
             triangle.line_to(Point::new(56.0, 16.0));
             triangle.line_to(Point::new(24.0, 56.0));
             triangle.close();
-            // Under a mode of its own each takes the passes that others share.
+            // The blender cannot take their coverage under this mode, so each has passes of its own.
             let blur = MaskFilter::blur(BlurStyle::Normal, 4.0).expect("a finite sigma");
             let paint = Paint::fill(Color::BLACK)
                 .with_mask_filter(blur)
-                .with_blend_mode(BlendMode::Multiply);
+                .with_blend_mode(BlendMode::SrcIn);
             for _ in 0..shadows {
                 painter.draw_path(&triangle, &paint);
             }

@@ -537,6 +537,14 @@ shader_texts! {
         wgsl_source!("texture_instanced.wgsl"),
         wgsl_source!("texture_lens.wgsl")
     ];
+    /// A layer, a filter or a shadow mixed with a copy of what is under it (`DrawRun::ReadingImage`).
+    TEXTURE_READING = assembly![
+        CLIP_CARRIED,
+        CLIP_TABLE,
+        BLEND_MATH,
+        texture_shader!(@image sampled, unfiltered),
+        wgsl_source!("texture_reading.wgsl")
+    ];
     /// Letters on whole device pixels (`GlyphInstance`).
     GLYPH_INSTANCED = assembly![
         CLIP_CARRIED,
@@ -773,9 +781,7 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
     SCENE3D_WBOIT_RESOLVE = wgsl_source!("scene3d/wboit_resolve.wgsl");
 }
 
-/// The module of blend formulas and mode numbers the composed shaders import,
-/// read by the test that holds its numbers to [`blend_mode_number`].
-#[cfg(test)]
+/// The module of blend formulas and mode numbers, which the composed shaders import.
 const BLEND_MATH: ShaderText = wgsl_source!("blend_math.wgsl");
 
 /// `glyph_coverage` of the glyph shaders under a compute entry point that
@@ -830,15 +836,18 @@ const PROGRAM_HOST: ShaderText = wgsl_source!("fragment_program_host.wgsl");
 pub(crate) const FRAGMENT_PROGRAM_SUFFIX: ShaderText =
     assembly![FRAGMENT_FOLDED, FRAGMENT_ISOLATED];
 
-/// The `clamp_plus` override of `ADVANCED_BLEND` and the portable coverage
+/// The `clamp_plus` override of `ADVANCED_BLEND`, `TEXTURE_READING` and the portable coverage
 /// composite for a pipeline that writes `format`: `Plus` clamps its sum to
 /// `1.0` on a unit-range target and keeps a sum above it on a float target
 /// (`Rgba16Float` extended-range output), where alpha alone stays clamped.
-pub(crate) fn clamp_plus_constant(format: wgpu::TextureFormat) -> [(&'static str, f64); 1] {
-    [(
-        "clamp_plus",
-        if is_extended_range(format) { 0.0 } else { 1.0 },
-    )]
+pub(crate) const fn clamp_plus_constant(
+    format: wgpu::TextureFormat,
+) -> &'static [(&'static str, f64)] {
+    if is_extended_range(format) {
+        &[("clamp_plus", 0.0)]
+    } else {
+        &[("clamp_plus", 1.0)]
+    }
 }
 
 /// Whether a target of `format` holds values above 1.0, and its blender takes them.

@@ -76,6 +76,18 @@ check() { # <what it asks> <command…>
   echo "   $((SECONDS - began)) s"
 }
 
+# The targets of the named packages an application builds, set in `built`: cargo refuses `--lib`
+# where none of them has a library, as for `flui-cli` alone.
+built=()
+targets_of() { # <package…>
+  built=(--bins)
+  if cargo metadata --locked --no-deps --format-version 1 |
+    jq -e --args '[.packages[] | select(.name | IN($ARGS.positional[])) | .targets[].kind[]]
+      | any(IN("lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"))' "$@" >/dev/null; then
+    built=(--lib --bins)
+  fi
+}
+
 check 'no two ADRs share a number' tools/adr-numbers.sh
 check 'the breaks the tests quote still find their code' \
   "${cargo[@]}" test -q --locked -p red-checks --test every_break
@@ -83,18 +95,22 @@ if [ ${#packages[@]} -gt 0 ]; then
   named=()
   for package in "${packages[@]}"; do named+=(-p "$package"); done
   check 'every target builds' "${cargo[@]}" check -q --locked --all-targets "${named[@]}"
+  targets_of "${packages[@]}"
   check 'as an application builds them' \
-    "${cargo[@]}" clippy -q --locked --lib --bins "${named[@]}" -- -D warnings
+    "${cargo[@]}" clippy -q --locked "${built[@]}" "${named[@]}" -- -D warnings
 
   # The packages the full lane builds for the web, less those that say `wasm = false`.
   web=()
-  while IFS= read -r package; do web+=(-p "$package"); done < <(
+  while IFS= read -r package; do web+=("$package"); done < <(
     cargo metadata --locked --no-deps --format-version 1 |
       jq -r '.packages[] | select(.metadata.flui.wasm != false) | .name' | grep -xF -f <(printf '%s\n' "${packages[@]}"))
   if [ ${#web[@]} -gt 0 ]; then
     rustup target add wasm32-unknown-unknown 2>/dev/null
+    targets_of "${web[@]}"
+    named=()
+    for package in "${web[@]}"; do named+=(-p "$package"); done
     check 'for the web' \
-      "${cargo[@]}" clippy -q --locked --lib --bins --target wasm32-unknown-unknown "${web[@]}" -- -D warnings
+      "${cargo[@]}" clippy -q --locked "${built[@]}" --target wasm32-unknown-unknown "${named[@]}" -- -D warnings
   fi
 
   if printf '%s\n' "${packages[@]}" | grep -qx flui-native; then

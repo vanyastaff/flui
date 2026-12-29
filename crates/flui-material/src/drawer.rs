@@ -203,6 +203,7 @@ fn end_rounded_shape(side: HorizontalSide) -> MaterialShape {
 pub struct Drawer {
     background_color: Option<Color>,
     elevation: f64,
+    shadow_color: Option<Color>,
     width: f64,
     child: Option<BoxedView>,
     #[view(site)]
@@ -217,6 +218,7 @@ impl Drawer {
         Self {
             background_color: None,
             elevation: ELEVATION,
+            shadow_color: None,
             width: DEFAULT_DRAWER_WIDTH,
             child: None,
             site: CreationSite::here(),
@@ -237,6 +239,14 @@ impl Drawer {
     #[must_use]
     pub fn elevation(mut self, elevation: f64) -> Self {
         self.elevation = elevation;
+        self
+    }
+
+    /// Overrides the color of the shadow the elevation casts. Defaults to
+    /// transparent: the M3 drawer casts no shadow at any elevation.
+    #[must_use]
+    pub fn shadow_color(mut self, color: Color) -> Self {
+        self.shadow_color = Some(color);
         self
     }
 
@@ -304,6 +314,7 @@ impl StatelessView for Drawer {
         let mut material = Material::new()
             .color(background_color)
             .elevation(self.elevation)
+            .shadow_color(self.shadow_color.unwrap_or(Color::TRANSPARENT))
             .shape(end_rounded_shape(side))
             .clip_behavior(Clip::AntiAlias);
         if let Some(child) = &self.child {

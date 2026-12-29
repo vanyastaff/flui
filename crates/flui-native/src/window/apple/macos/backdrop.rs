@@ -345,7 +345,6 @@ fn new_view<V: ClassType + MainThreadOnly>(main: MainThreadMarker) -> Option<Ret
 /// Put `backdrop` behind the window's content.
 fn install(window: &MacOSWindow, backdrop: MacOSBackdrop) -> Result<(), MacOSBackdropError> {
     let current = content_of(window)?;
-    content_view::let_what_is_under_show(&window.view);
     match backdrop {
         MacOSBackdrop::Material(material) => {
             if let Content::Material(effect) = &current {
@@ -355,6 +354,7 @@ fn install(window: &MacOSWindow, backdrop: MacOSBackdrop) -> Result<(), MacOSBac
             let effect = new_view::<NSVisualEffectView>(window.main)
                 .ok_or(MacOSBackdropError::NoBackdropView)?;
             configure_material(&effect, material);
+            content_view::let_what_is_under_show(&window.view);
             take_away(window, current);
             let root = window.root();
             effect.setFrame(root.bounds());
@@ -369,6 +369,7 @@ fn install(window: &MacOSWindow, backdrop: MacOSBackdrop) -> Result<(), MacOSBac
             let glass_view = new_view::<NSGlassEffectView>(window.main)
                 .ok_or(MacOSBackdropError::NoBackdropView)?;
             configure_glass(&glass_view, glass);
+            content_view::let_what_is_under_show(&window.view);
             take_away(window, current);
             embed(window, &glass_view);
             Ok(())

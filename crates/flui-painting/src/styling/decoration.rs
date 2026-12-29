@@ -525,7 +525,8 @@ where
     /// Between such decorations a lerp may start from one that itself moves, as another lerp does.
     ///
     /// ```
-    /// use flui_painting::styling::{BoxDecoration, BoxShape, Color};
+    /// use flui_painting::BoxShape;
+    /// use flui_painting::styling::{BoxDecoration, Color};
     ///
     /// let red = BoxDecoration::<f64>::with_color(Color::RED);
     /// let blue = BoxDecoration::with_color(Color::BLUE);

@@ -33,7 +33,7 @@ fn ring(control: impl IntoView, theme: ThemeData, ratio: f64) -> (RRect, RRect) 
 }
 
 /// The themes and the controls whose ring a theme's side names.
-fn sided(side: BorderSide) -> [(&'static str, BoxedView, ThemeData); 2] {
+fn sided(side: BorderSide) -> Vec<(&'static str, BoxedView, ThemeData)> {
     let mut chip = ThemeData::light();
     chip.chip_theme = Some(ChipThemeData {
         side: Some(side),
@@ -44,7 +44,7 @@ fn sided(side: BorderSide) -> [(&'static str, BoxedView, ThemeData); 2] {
         side: Some(WidgetStateProperty::all(Some(side))),
         ..CheckboxThemeData::default()
     });
-    [
+    vec![
         ("chip", Chip::new(Text::new("Chip")).boxed(), chip),
         (
             "checkbox",
@@ -97,10 +97,14 @@ pub fn a_controls_ring_is_whole_device_pixels_wide() {
 /// the edge has half of its width on each side of it.
 pub fn a_controls_ring_stands_where_its_side_is_aligned() {
     let side = BorderSide::new(RING, 2.0, BorderStyle::Solid);
-    let inside = sided(side).map(|(case, control, theme)| (case, ring(control, theme, 1.0)));
+    let inside: Vec<_> = sided(side)
+        .into_iter()
+        .map(|(case, control, theme)| (case, ring(control, theme, 1.0)))
+        .collect();
     for (align, out) in [(1.0, 2.0), (0.5, 1.0)] {
-        for ((case, control, theme), (_, (shape, _))) in
-            sided(side.with_stroke_align(align)).into_iter().zip(inside)
+        for ((case, control, theme), (_, (shape, _))) in sided(side.with_stroke_align(align))
+            .into_iter()
+            .zip(inside.clone())
         {
             let (outer, inner) = ring(control, theme, 1.0);
             assert_eq!(

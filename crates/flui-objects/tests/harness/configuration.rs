@@ -555,6 +555,13 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
         .child(leaf())
     }),
+    ("RenderSpace3d", || {
+        let places = [BackFace::Mirrored, BackFace::Hidden]
+            .map(|back| Placement3d::new(Matrix4::rotation_y(0.4), back));
+        box_node(RenderSpace3d::new(places.to_vec()).with_perspective(Some(600.0)))
+            .child(leaf())
+            .child(leaf())
+    }),
     ("RenderTable", || {
         box_node(RenderTable::new(2))
             .child(leaf())
