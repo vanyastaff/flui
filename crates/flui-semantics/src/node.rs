@@ -99,6 +99,9 @@ pub struct SemanticsNode {
     /// No child is painted outside `rect`, so a child wholly outside it is
     /// off screen (a scrollable's content past its viewport).
     clips_children: bool,
+    /// The node is the page of a popup, shown on a surface of its own (ADR-0536 §6): the window and
+    /// the nodes above cut nothing from it, and its own rect cuts what is below.
+    popup_page: bool,
 
     // ========== State ==========
     /// Whether this node is marked dirty and needs update.
@@ -116,6 +119,7 @@ impl SemanticsNode {
             rect: Rect::ZERO,
             reveal_rect: Rect::ZERO,
             clips_children: false,
+            popup_page: false,
             origin: Offset::ZERO,
             dirty: true,
         }
@@ -379,6 +383,21 @@ impl SemanticsNode {
     #[must_use]
     pub fn clips_children(&self) -> bool {
         self.clips_children
+    }
+
+    /// Declare the node the page of a popup, which is shown whole on a surface past whatever holds
+    /// it. Assembly derives it from the render object.
+    pub fn set_popup_page(&mut self, page: bool) {
+        if self.popup_page != page {
+            self.popup_page = page;
+            self.dirty = true;
+        }
+    }
+
+    /// Whether the node is the page of a popup.
+    #[must_use]
+    pub fn is_popup_page(&self) -> bool {
+        self.popup_page
     }
 
     // ========== State ==========
