@@ -31,6 +31,9 @@
   switch from the action the intent finds.
 - **Revised:** 2026-12-23: §4 lets a state build no child, for a render object that takes none, and
   several, for one that takes them.
+- **Revised:** 2026-12-29: §5 names where the dependents of a published value are kept and how they
+  are woken: the reactive graph's ledger, where the element is a source, and a mark of that source
+  (ADR-0549 §3).
 
 ## Context and problem statement
 
@@ -304,7 +307,7 @@ enclosing chain) and a signal it reads rebuilds the element, as a read in `build
 (ADR-0074). The hook writes into a staging list: a panic in it, or in an `update_should_notify`,
 leaves the published values as they were and is recorded against the element as a `provide`
 failure. The values a run replaces are dropped after the new ones are published and their
-dependents scheduled, so a `Drop` that panics loses no notification.
+source marked, so a `Drop` that panics loses no notification.
 
 A value is keyed by its type in the node's inherited scope (`ElementNode::inherited`), the map
 `InheritedElement` registers in, so a descendant's `ctx.depend_on::<T, _>(..)` finds the nearest
@@ -312,17 +315,18 @@ provider of `T` in O(1) whichever kind of element it is. An element's own reads 
 it, so a provider never finds itself, and a state that publishes from its first build (its
 `init_state` runs there, not at mount) enters the scope before its children mount. Each
 published type owns one field of the dependent's field set, so a value that changes wakes the
-readers of that value only. Dependents are recorded in the ledger that holds an inherited
-element's (`InheritedDependencies` in the build owner), and are notified by the same path:
+readers of that value only. The element is a source of the reactive graph's ledger, as an
+inherited element is (ADR-0549 §3), and its dependents are woken by the same path:
 
-- after each run of `provide`, a value whose `update_should_notify(old)` is `true` notifies its
-  dependents, exactly as `InheritedBehavior::on_view_updated` does;
+- after each run of `provide`, a value whose `update_should_notify(old)` is `true` marks its
+  field of the source, exactly as `InheritedBehavior::on_view_updated` does, and the drain's
+  fan-out wakes its readers;
 - a subtree moved under another provider re-resolves its scope and its dependents receive
   `did_change_dependencies`, by the routine that re-scopes a moved subtree today;
-- unmounting the provider releases its dependents by the routine that releases an inherited
-  element's;
+- unmounting the provider releases its source with the other sources it owns, as an inherited
+  element's is;
 - a run of `provide` that publishes a different set of types than the previous run re-scopes the
-  element's subtree and wakes every descendant that read an inherited value, since the
+  element's subtree and wakes every descendant that looked a provider up, since the
   provider it resolves may have moved. The node does this when a behaviour is added or removed.
 
 `FocusParent` (the node descendants attach their focus nodes under) and `EnclosingActions` (the

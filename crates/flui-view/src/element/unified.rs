@@ -406,6 +406,14 @@ where
         self.behavior.on_deactivate(&mut self.core, owner);
         self.core.deactivate();
     }
+
+    fn note_lookups_ended(&mut self) {
+        self.core.note_lookups_ended();
+    }
+
+    fn take_lookups_ended(&mut self) -> bool {
+        self.core.take_lookups_ended()
+    }
 }
 
 // ============================================================================

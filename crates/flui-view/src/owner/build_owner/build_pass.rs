@@ -2,7 +2,6 @@
 
 use super::super::external_build_inbox::{ExternalBuildInbox, PendingBuilds};
 use super::{BuildOwner, BuildScopeTarget, raise};
-use crate::context::DependentRecord;
 use crate::tree::{ElementNode, ElementTree, SeatedReplacement};
 use crate::view::{ChildViews, NoErrorViewAbove};
 use flui_foundation::panic::FirstPanic;
@@ -55,9 +54,6 @@ fn has_a_cause_of_its_own(reasons: RebuildReasons) -> bool {
 /// What the build half of one element returned.
 pub(super) struct BuiltViews {
     pub(super) views: ChildViews,
-    /// The build panicked and the element shows the error view instead: what
-    /// it read says nothing about what it depends on.
-    pub(super) recovered: bool,
     /// How long the build took, where a profile counts.
     pub(super) time: Option<Duration>,
 }
@@ -426,15 +422,6 @@ impl BuildOwner {
         // one entry observed something land while THIS drain was actively
         // in progress, which is what the field name promises.
         let mut first_pop = true;
-        // One buffer of dependency records serves every element this drain
-        // builds: each build fills it, the drain below empties it. The owner
-        // keeps it between drains; a drain nested inside this one finds the
-        // field empty and starts its own.
-        let mut dependent_records = std::mem::take(&mut self.dependent_records);
-        debug_assert!(
-            dependent_records.is_empty(),
-            "every build's records were drained"
-        );
         let mut scope_memo = if matches!(target, BuildScopeTarget::All) {
             None
         } else {
@@ -569,13 +556,8 @@ impl BuildOwner {
                 },
                 needs_did_change,
                 &mut capped_leftover.owed_frame,
-                &mut dependent_records,
             );
-            let BuiltViews {
-                views,
-                recovered,
-                time,
-            } = match built {
+            let BuiltViews { views, time } = match built {
                 Ok(built) => built,
                 Err(caught) => {
                     if let Err(caught) = self.replace_failed_lifecycle_element(
@@ -617,27 +599,6 @@ impl BuildOwner {
             self.pending_dependency_changes.remove(id);
             self.note_built(tree, id, reasons, time);
 
-            // Reset-on-build (ADR-0074 §5.5; dependencies do not
-            // accumulate until unmount): the fields this
-            // element is recorded as reading at each of its providers go back
-            // to NONE, the build's own reads are re-applied from the sink, and a
-            // provider it no longer read drops the entry. A field read only in
-            // an earlier build therefore stops rebuilding this element.
-            //
-            // A build that panicked and was recovered (ErrorView substituted;
-            // `build_or_recover` sets the owner's `build_recovered` flag) may
-            // have stopped before reading its providers: the empty sink says nothing
-            // about what the element depends on, so its previous masks are kept
-            // (the sink's records are still added) and it keeps receiving the
-            // notifications that let a fixed condition rebuild it.
-            if recovered {
-                self.record_reads(tree, &mut dependent_records);
-            } else {
-                self.inherited_dependencies.forget_build_reads(id);
-                self.record_reads(tree, &mut dependent_records);
-                self.inherited_dependencies.drop_unread(id);
-            }
-
             self.refresh_provided_scope(tree, id);
 
             // An element without children has nothing to reconcile: its
@@ -649,7 +610,6 @@ impl BuildOwner {
                     reasons,
                     views,
                     &mut capped_leftover.owed_frame,
-                    &mut dependent_records,
                 );
                 if let Some(memo) = scope_memo.as_mut() {
                     memo.clear();
@@ -694,7 +654,6 @@ impl BuildOwner {
             }
         }
 
-        self.dependent_records = dependent_records;
         if let (Some(queues), Some(memo)) = (self.build_scope_queues.as_mut(), scope_memo) {
             queues.scope_memo = memo;
         }
@@ -725,9 +684,9 @@ impl BuildOwner {
     ///
     /// Taking the element out frees the tree for a shared borrow, so its
     /// `build()` resolves inherited and ancestor lookups against the real
-    /// tree (`ElementOwner::build_view`). The providers it reads are buffered
-    /// in `records`, which is left empty when the build unwinds: what it read
-    /// by then is recorded here.
+    /// tree (`ElementOwner::build_view`). What it reads and looks up is an edge
+    /// of the graph's ledger from the read on, and the half this opens decides
+    /// what a build that did not complete keeps (ADR-0549 §1).
     ///
     /// User `build()` is recovered one level down. The lifecycle calls
     /// reachable here (stateful hooks, `update_render_object`) catch only
@@ -744,15 +703,13 @@ impl BuildOwner {
         }: BuildPlace,
         needs_did_change: bool,
         owed_frame: &mut bool,
-        records: &mut Vec<DependentRecord>,
     ) -> Result<BuiltViews, FirstPanic> {
         let mut element = tree
             .take_element(id)
             .expect("BUG: an element about to build stands in its slot");
         let had_render_object = element.element().render_id().is_some();
-        let dep_sink = std::cell::RefCell::new(std::mem::take(records));
         // Set by `build_or_recover` if this element's build panics and is
-        // recovered (reset-on-build then keeps its masks).
+        // recovered (its half then ends as one that unwound).
         let build_recovered = std::cell::Cell::new(false);
         let mut caught = FirstPanic::new();
         // The element's reads are edges of the graph's ledger from the read on (ADR-0549 §1). A
@@ -762,10 +719,7 @@ impl BuildOwner {
         let started = self.build_profiles.start();
         let views = caught.contain(|| {
             let mut owner = self.element_owner_in_pass(owed_frame);
-            owner.build_view = Some(super::super::BuildHandle {
-                tree: &*tree,
-                dep_sink: &dep_sink,
-            });
+            owner.build_view = Some(super::super::BuildHandle { tree: &*tree });
             owner.build_recovered = Some(&build_recovered);
             if needs_did_change {
                 if location.is_some() {
@@ -809,23 +763,14 @@ impl BuildOwner {
         {
             tree.mark_render_reorder_needed_for(parent);
         }
-        *records = dep_sink.into_inner();
         let Some(views) = views else {
-            // The state may stay with its element, and its hooks do not run again for the next
-            // build: what they read is recorded now. What the build itself read is forgotten when
-            // the element builds again, as the reads of any build are.
-            self.record_reads(tree, records);
             return Err(caught);
         };
         debug_assert!(
             self.lifecycle_panic_handoff.take().is_disarmed(),
             "successful lifecycle windows must disarm their handoff immediately"
         );
-        Ok(BuiltViews {
-            views,
-            recovered: build_recovered.get(),
-            time,
-        })
+        Ok(BuiltViews { views, time })
     }
 
     /// Count a build that ran to completion, in `time` where a profile counts, and tell the tree
@@ -862,17 +807,6 @@ impl BuildOwner {
                         reasons,
                     ));
                 });
-            }
-        }
-    }
-
-    /// Record the reads of one build in the ledger, emptying `records`. This
-    /// runs before the next element builds, so a provider that notifies later in
-    /// the drain finds the dependent.
-    pub(super) fn record_reads(&mut self, tree: &ElementTree, records: &mut Vec<DependentRecord>) {
-        for read in records.drain(..) {
-            if read.provider.is_none_or(|provider| tree.contains(provider)) {
-                self.inherited_dependencies.record(&read);
             }
         }
     }

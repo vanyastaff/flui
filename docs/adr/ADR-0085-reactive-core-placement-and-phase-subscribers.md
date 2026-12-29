@@ -12,6 +12,8 @@
 - **Revised:** 2026-11-30 — §2 and Verification: the test-seam context `ElementBuildContext`
   is gone, so `make_build_ctx` mints the one sink and the §2 tests read through the
   `LiveBuildContext` a mounted view builds with.
+- **Revised:** 2026-12-29: §5 says what a build that reads no signal pays in the ledger of
+  ADR-0549, in place of a count over the reader tables that ledger replaced.
 - **Superseded-by:** [ADR-0549](ADR-0549-a-reactive-read-is-an-edge-of-one-ledger-and-a-field-of-a-model-is-a-bit-of-its-source.md)
   for §2's `ReaderSink::subscribe`, which takes a second argument, and §2's list of handles in
   `read_scope` only, which gains `FieldSet`, `FieldMask`, `Observable`, `FieldOf`, `Model`,
@@ -349,12 +351,10 @@ itself (main with `--features signals` against the change, three runs each) prin
 count tables; its timings moved up to 3.6x between runs of the same binary, so they are not
 reported.
 
-A build in a tree that reads no signal pays a branch rather than a hash: `HashMap::get` returns
-early on an empty table, and `forget_element_reads` and `release_element` check
-`element_reads` and `owned_by_element` for emptiness before their removals, which hash even on an
-empty table. Counted by callgrind on `flui-view`'s `perf` scenarios in release (local host, not
-the `perf-gates` runner), the check takes 23 068 of 13 080 901 instructions off
-`perf_mounting_1000_rows` and moves the others by 0.04% at most.
+A build in a tree that reads no signal pays a branch: the end of a build half whose reader holds
+no edge and read nothing returns without a walk (`Ledger::end`), and an unmount of an element that
+reads and owns nothing reads one slot of the ledger's element table. The ledger holds no table
+keyed by a hash (ADR-0549 §1).
 
 ### 6. The graph stays in `flui-view`; there is no `flui-reactive` crate
 

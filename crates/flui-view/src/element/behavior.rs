@@ -59,34 +59,13 @@ impl LiveBuildContextChoice<'_> {
     }
 }
 
-/// Length of the drain's dependency sink before a lifecycle hook runs (`None`
-/// outside a drain, where reads are recorded directly as lifecycle reads).
-fn lifecycle_sink_len(owner: &crate::ElementOwner<'_>) -> Option<usize> {
-    owner
-        .build_view
-        .map(|handle| handle.dep_sink.borrow().len())
-}
-
-/// Tag every dependency record a lifecycle hook pushed since `start` so the
-/// drain keeps it across rebuilds (ADR-0074 §5.5: reset-on-build re-derives
-/// only what `build` reads).
-fn mark_lifecycle_records(owner: &crate::ElementOwner<'_>, start: Option<usize>) {
-    let (Some(handle), Some(start)) = (owner.build_view, start) else {
-        return;
-    };
-    let mut sink = handle.dep_sink.borrow_mut();
-    for record in sink.iter_mut().skip(start) {
-        record.lifecycle = true;
-    }
-}
-
 /// Runs a state's hook that its element cannot go on without (`init_state`,
 /// `did_update_view`, `apply_view`, `did_change_dependencies`, `activate`).
 ///
-/// The hook is user code. Dependency records it pushes are tagged as
-/// lifecycle reads. A panic is staged against the element through the armed
-/// lifecycle handoff, so the seam that called in substitutes the element
-/// (ADR-0287), and then resumes.
+/// The hook is user code, run inside a hook window: a lookup it makes is a
+/// hook's, and a signal it reads records nothing (ADR-0549 §1). A panic is
+/// staged against the element through the armed lifecycle handoff, so the seam
+/// that called in substitutes the element (ADR-0287), and then resumes.
 pub(super) fn armed_state_hook<V, A>(
     core: &ElementCore<V, A>,
     owner: &mut crate::ElementOwner<'_>,
@@ -97,14 +76,12 @@ pub(super) fn armed_state_hook<V, A>(
     V: Clone + 'static,
     A: ElementArity,
 {
-    let sink_start = lifecycle_sink_len(owner);
     let mut caught = FirstPanic::new();
     // A signal read inside the hook records nothing (ADR-0549 §1): no hook runs again for a
     // signal. The window closes when the hook returns or unwinds.
     let window = owner.reactive.hook_window();
     caught.contain(run);
     drop(window);
-    mark_lifecycle_records(owner, sink_start);
     if caught.is_held() {
         armed_hook_failed(
             core.state(),
@@ -139,8 +116,9 @@ fn armed_hook_failed(
 /// A panic in either is recorded as an `init_state` panic and resumed. The
 /// half-made state unwinds out of `create_and_init` and is dropped there and
 /// the signals it created are released: before a state exists its element owns
-/// no other slot, so a retry starts from nothing. Both run inside a hook window,
-/// so a signal they read records nothing (ADR-0549 §1).
+/// no other slot, so a retry starts from nothing; what they looked up stays a
+/// hook's lookup. Both run inside a hook window, so a signal they read records
+/// nothing (ADR-0549 §1).
 pub(super) fn first_state<V, A, S>(
     core: &ElementCore<V, A>,
     owner: &mut crate::ElementOwner<'_>,
@@ -151,14 +129,12 @@ where
     V: Clone + 'static,
     A: ElementArity,
 {
-    let sink_start = lifecycle_sink_len(owner);
     let mut caught = FirstPanic::new();
     // A signal read inside `create_state` or `init_state` records nothing (ADR-0549 §1).
     let window = owner.reactive.hook_window();
     let state = caught.contain(create_and_init);
     drop(window);
     if let Some(state) = state {
-        mark_lifecycle_records(owner, sink_start);
         return state;
     }
     owner.record_armed_lifecycle_panic(
@@ -172,7 +148,7 @@ where
     // A released value's destructor panic is discarded behind the
     // initialization panic, which stays the first.
     if let Some(element) = core.self_id() {
-        caught.contain(|| owner.release_reactive(element));
+        caught.contain(|| owner.reactive.release_owned(element));
     }
     caught
         .into_caught()
@@ -279,7 +255,7 @@ fn provide_failed(
 /// Pick the build context for `core`'s `build()` from `owner`.
 ///
 /// `BuildHandle` is `Copy`, so reading `owner.build_view` lifts the borrowed
-/// tree/sink references (lifetime `'a`, tied to the data — not to this `&`
+/// tree reference (lifetime `'a`, tied to the data and not to this `&`
 /// borrow of `owner`) out cleanly; the returned `LiveBuildContextChoice<'a>` does not
 /// keep `owner` borrowed, so the caller can still pass `owner` on mutably.
 pub(crate) fn make_build_ctx<'a, V, A>(
@@ -330,7 +306,6 @@ fn live_build_ctx<'a>(
         element_id,
         tree_depth,
         handle.tree,
-        handle.dep_sink,
         core.rebuild_handle(),
         crate::context::BuildCapabilities {
             focus_manager: owner.focus_manager,
@@ -770,10 +745,6 @@ where
 
     publication_hooks!();
 
-    fn on_unmount(&mut self, core: &mut ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {
-        self.publication.release(core.self_id(), owner);
-    }
-
     fn drop_state(&mut self, failure: &mut FirstPanic) {
         self.publication.retire(failure);
     }
@@ -1152,7 +1123,6 @@ where
     /// `dispose` panicked, rather than leaving every later element in the
     /// finalize pass un-unmounted.
     fn on_unmount(&mut self, core: &mut ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {
-        self.publication.release(core.self_id(), owner);
         if self.state.is_none() {
             return;
         }
@@ -1514,9 +1484,10 @@ pub(super) fn finish_render_build(core: &CoreState, render_id: Option<RenderId>,
 /// Publishes the view itself to the subtree. Similar to ProxyView but with
 /// `update_should_notify` logic to optimize dependent rebuilds.
 ///
-/// Who reads it, and which of its fields
-/// ([`FieldSet`](crate::view::FieldSet)), is on record in the build owner's
-/// `InheritedDependencies`, which an update that changed a field asks.
+/// The element is a source of the reactive graph's ledger from its mount
+/// on (ADR-0549 §3): who looked it up, and which of its fields
+/// ([`FieldSet`](crate::view::FieldSet)) each read, are that source's edges, and
+/// an update that changed a field marks it.
 #[derive(Debug)]
 pub struct InheritedBehavior<V: InheritedView> {
     /// The inherited view itself, in the core's shared allocation.
@@ -1529,6 +1500,9 @@ pub struct InheritedBehavior<V: InheritedView> {
     /// the behavior-trait routing — so the behavior shares the core's
     /// allocation of the view, refreshed on every `on_view_updated`.
     view_cache: std::rc::Rc<V>,
+    /// The element's source in the reactive graph, minted at its mount
+    /// and released with the element.
+    source: Option<crate::reactive::SignalSlot>,
     /// Marker for view type.
     _phantom: PhantomData<V>,
 }
@@ -1539,6 +1513,7 @@ impl<V: InheritedView> InheritedBehavior<V> {
     pub fn new(view: &std::rc::Rc<V>) -> Self {
         Self {
             view_cache: std::rc::Rc::clone(view),
+            source: None,
             _phantom: PhantomData,
         }
     }
@@ -1563,6 +1538,7 @@ where
         (type_id == TypeId::of::<V>()).then_some(crate::element::ProvidedRef {
             value: &*self.view_cache as &dyn std::any::Any,
             field: None,
+            source: self.source,
         })
     }
 }
@@ -1578,6 +1554,16 @@ where
 
     fn as_inherited_access(&self) -> Option<&dyn crate::element::InheritedElementAccess> {
         Some(self)
+    }
+
+    fn on_mount(&mut self, core: &mut ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {
+        // A source from the mount on, so a descendant mounted below an element that has not
+        // built yet still finds it.
+        if self.source.is_none()
+            && let Some(element) = core.self_id()
+        {
+            self.source = owner.reactive.publishing_source(element);
+        }
     }
 
     fn build_into_views(
@@ -1600,8 +1586,9 @@ where
 
         // Field-granular: the provider reports WHICH fields changed
         // (`ALL` for a provider that never opted in — the
-        // `update_should_notify` default), and only dependents whose recorded
-        // mask intersects are scheduled. One path for both granularities.
+        // `update_should_notify` default), computed with no borrow of the
+        // graph held, and the mark wakes only the readers whose fields meet
+        // them.
         #[expect(
             clippy::disallowed_methods,
             reason = "ADR-0549: the mask is typed by this provider's own data"
@@ -1612,20 +1599,11 @@ where
         } else {
             tracing::debug!(
                 changed = changed.bits(),
-                "InheritedBehavior::on_view_updated notifying dependents",
+                "InheritedBehavior::on_view_updated marking its source",
             );
-            if let Some(provider) = core.self_id() {
-                owner.notify_dependents(provider, changed);
+            if let Some(source) = self.source {
+                owner.mark_published(source, changed);
             }
-        }
-    }
-
-    fn on_unmount(&mut self, core: &mut ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {
-        // A subtree's teardown removes the dependents first; a provider torn
-        // down on its own still has them.
-        if let Some(provider) = core.self_id() {
-            let count = owner.inherited_dependencies.release_provider(provider);
-            tracing::debug!("InheritedBehavior::on_unmount cleared {} dependents", count);
         }
     }
 }

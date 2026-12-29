@@ -738,13 +738,83 @@ impl Reactive {
         }
     }
 
-    /// Whether a hook window is open.
-    #[expect(
-        dead_code,
-        reason = "ADR-0549 §1: a lookup of a publishing element, which the move of the inherited reads onto this ledger calls"
-    )]
-    pub(crate) fn in_hook(&self) -> bool {
-        self.flags.in_hook.get()
+    /// The source of `element`, which publishes to its subtree: a slot with no value, owned by
+    /// the element and released with it (ADR-0549 §3). Minted inside the build that first
+    /// publishes, which the refusals of a build leave alone: they refuse the slots user code asks
+    /// for. `None` once the graph has closed, or while the element releases what it owns.
+    pub(crate) fn publishing_source(&self, element: ElementId) -> Option<SignalSlot> {
+        let mut inner = self.inner.borrow_mut();
+        if inner.closed || inner.retiring.contains(&element) {
+            return None;
+        }
+        let index = Self::claim_index(&mut inner, None, Some(element));
+        let generation = inner
+            .generations
+            .generation(index)
+            .expect("BUG: a claimed slot carries the generation the claim stepped it to");
+        Some(SignalSlot::new(self.id, index, generation.as_u32()))
+    }
+
+    /// Record that `reader` looked a publishing element up and read `fields` of what it found:
+    /// `Some(source)` the provider's source, `None` no provider. Inside a hook window the lookup
+    /// is a hook's. Nothing with no half open, by another element than the half's reader, or for
+    /// a stale source.
+    pub(crate) fn look_up(&self, reader: ElementId, source: Option<SignalSlot>, fields: FieldSet) {
+        let hook = self.flags.in_hook.get();
+        let mut inner = self.inner.borrow_mut();
+        let index = match source {
+            Some(slot) => {
+                if self.check(&inner, slot).is_err() {
+                    return;
+                }
+                Some(slot.index())
+            }
+            None => None,
+        };
+        inner.ledger.look_up(reader, index, fields, hook);
+    }
+
+    /// `fields` of what the element of `source` publishes changed: mark the source. `Some`
+    /// whether the mark is fresh when it left work pending, which the caller admits through its
+    /// pass's frame wake (`ElementOwner::mark_published`). Nobody is scheduled here.
+    pub(crate) fn mark_published(&self, source: SignalSlot, fields: FieldSet) -> Option<bool> {
+        let mut inner = self.inner.borrow_mut();
+        self.check(&inner, source).ok()?;
+        match inner.ledger.mark(source.index(), fields) {
+            Marked::Pending { fresh } => {
+                self.flags.marked.set(true);
+                Some(fresh)
+            }
+            Marked::Unread => None,
+        }
+    }
+
+    /// `reader` left the tree for now: each of its lookups ends, since what it finds depends on
+    /// where it stands next. Returns whether one did; the element keeps that answer for its
+    /// activation, which runs `did_change_dependencies` before its next build.
+    pub(crate) fn deactivate(&self, reader: ElementId) -> bool {
+        let (ended, found_open) = self.inner.borrow_mut().ledger.deactivate(reader);
+        if found_open {
+            report_half_left_open("an element was deactivated");
+        }
+        ended
+    }
+
+    /// Whether `reader` holds a lookup of a publishing element, found or not: a change of the
+    /// types an element above it publishes may move what it finds.
+    pub(crate) fn looks_up_a_provider(&self, reader: ElementId) -> bool {
+        self.inner.borrow().ledger.looks_up_a_provider(reader)
+    }
+
+    /// The readers of what `provider` publishes, in the order each first looked it up
+    /// (test/diagnostic probe).
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn published_readers(&self, provider: ElementId) -> Vec<ElementId> {
+        let inner = self.inner.borrow();
+        inner
+            .ledger
+            .published_by(provider)
+            .map_or_else(Vec::new, |index| inner.ledger.readers_of(index))
     }
 
     /// Record that `reader` read `fields` of `slot` in its build. Nothing inside a hook window,
@@ -811,12 +881,22 @@ impl Reactive {
     /// [`Reactive::try_signal_owned_by`]), so the release ends after one pass
     /// and leaves no slot owned by the departed element.
     pub(crate) fn release_element(&self, element: ElementId) {
+        self.release_slots_of(element, true);
+    }
+
+    /// Releases every slot owned by `element` and leaves its edges: a state that failed to be
+    /// made keeps what its hooks looked up (ADR-0549 §1), and its element stays.
+    pub(crate) fn release_owned(&self, element: ElementId) {
+        self.release_slots_of(element, false);
+    }
+
+    fn release_slots_of(&self, element: ElementId, unmount: bool) {
         let (released, values, found_open) = {
             let mut inner = self.inner.borrow_mut();
             if inner.preserving_close {
                 return;
             }
-            let found_open = inner.ledger.unmount(element);
+            let found_open = unmount && inner.ledger.unmount(element);
             let owned = inner.ledger.owned_by(element);
             if owned.is_empty() {
                 drop(inner);
@@ -1420,6 +1500,11 @@ impl Reactive {
             self.record_read(reader, slot, FieldSet::ALL);
         }
         half.end(true);
+    }
+
+    /// The bytes the ledger's edges and element table hold, used or not.
+    pub(crate) fn ledger_room_bytes(&self) -> usize {
+        self.inner.borrow().ledger.room_bytes()
     }
 
     /// The readers the next fan-out wakes, with their reasons, in the order woken.

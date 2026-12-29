@@ -7,10 +7,11 @@
 //! scope, and a descendant's `ctx.depend_on::<T, _>(..)` resolves the nearest
 //! provider of `T` whichever kind of element it is.
 //!
-//! The build owner's `InheritedDependencies` records who reads them, as it does
-//! for an inherited element. Each published type owns one bit of the reader's
-//! [`FieldSet`], so a value that changes notifies only
-//! the elements that read that value.
+//! The element is a source of the reactive graph's ledger from the first
+//! `provide` that stages a value on (ADR-0549 §3), and who looked it up is that
+//! source's edges. Each published type owns one bit of the reader's
+//! [`FieldSet`], so a value that changes wakes only the elements that read
+//! that value.
 
 use std::any::{Any, TypeId};
 
@@ -168,6 +169,9 @@ pub(crate) struct ProvidedValues {
     /// The emptied slots of the values the last commit replaced, which the
     /// next `provide` fills before it allocates (see [`Provided`]).
     spares: Spares,
+    /// The element's source in the reactive graph, minted by the first
+    /// `provide` that staged a value and released with the element.
+    source: Option<crate::reactive::SignalSlot>,
 }
 
 impl std::fmt::Debug for ProvidedValues {
@@ -272,6 +276,7 @@ impl crate::element::InheritedElementAccess for ProvidedValues {
         Some(crate::element::ProvidedRef {
             value: slot.0.get(),
             field: Some(self.known_field_of(type_id)),
+            source: self.source,
         })
     }
 }
@@ -292,8 +297,10 @@ impl Publication {
     ///
     /// The hook writes into a staging list, so a panic in it, or in an
     /// `update_should_notify` it leads to, leaves the published values as they
-    /// were. Dependents of a value that changed are scheduled after the
-    /// commit.
+    /// were. The first run that stages a value mints the element's source,
+    /// inside the armed build (ADR-0549 §3); the fields of the values that
+    /// changed are marked on it after the commit, and the drain's fan-out wakes
+    /// their readers.
     pub(crate) fn publish(
         &mut self,
         provider: Option<ElementId>,
@@ -312,16 +319,21 @@ impl Publication {
         let values = match &mut self.values {
             Some(values) => values,
             None if staged.is_empty() => return,
-            None => self.values.insert(Box::default()),
+            None => {
+                let values = self.values.insert(Box::default());
+                values.source =
+                    provider.and_then(|element| owner.reactive.publishing_source(element));
+                values
+            }
         };
         let (outcome, mut replaced) = values.commit(staged);
         self.scope_stale |= outcome.set_changed;
-        if let Some(provider) = provider {
-            owner.notify_dependents(provider, outcome.changed);
+        if let Some(source) = values.source {
+            owner.mark_published(source, outcome.changed);
         }
         // A value's `Drop` that panics unwinds from here with the new values
-        // published, the scope marked and the dependents scheduled; the
-        // replaced slots not yet emptied drop their values with it.
+        // published, the scope marked and the source marked; the replaced
+        // slots not yet emptied drop their values with it.
         for slot in &mut replaced {
             slot.0.clear();
         }
@@ -338,15 +350,6 @@ impl Publication {
         self.values
             .as_deref()
             .map(|values| values as &dyn crate::element::InheritedElementAccess)
-    }
-
-    /// The element is unmounting: nothing reads its values any more.
-    pub(crate) fn release(&self, provider: Option<ElementId>, owner: &mut crate::ElementOwner<'_>) {
-        if self.values.is_some()
-            && let Some(provider) = provider
-        {
-            owner.inherited_dependencies.release_provider(provider);
-        }
     }
 
     /// Drops the values, each on its own: one whose destructor panics leaves the rest to drop

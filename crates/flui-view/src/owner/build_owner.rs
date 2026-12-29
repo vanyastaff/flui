@@ -33,7 +33,6 @@ use crate::{
         DuplicateGlobalKey, GlobalKeyRegistry, GlobalKeyReservations, LifecyclePanicHandoff,
         RebuildReason, RecoveredPanic, global_key_scope,
         global_key_scope::{GlobalKeyScope, OwnerTag},
-        inherited_dependencies::InheritedDependencies,
         layout_builder::LayoutBuilderRegistry,
     },
     tree::ElementNode,
@@ -56,6 +55,7 @@ mod hand_assembled;
 mod inactive_elements;
 mod layout_scopes;
 mod presentation_handles;
+mod provided_scope;
 mod reclaim;
 mod retired_elements;
 
@@ -143,16 +143,14 @@ pub struct BuildOwner {
     /// behavior to call `ViewState::did_change_dependencies`) when the
     /// id is present, then removes the entry.
     ///
-    /// Populated by [`InheritedBehavior::on_view_updated`](crate::element::InheritedBehavior)
-    /// when `update_should_notify == true`. Cleared on element unmount
+    /// Populated by the drain's absorb for a reader the fan-out woke through a
+    /// lookup (ADR-0549 §1), by a scope refresh and by an activation. Cleared on element unmount
     /// (the dependent leaves the tree before its rebuild ever runs).
     ///
     /// `pub(crate)` for the [`ElementOwner`](super::ElementOwner)
     /// split-borrow.
     pub(crate) pending_dependency_changes: SlotSet<ElementId>,
 
-    /// Which element reads which inherited value, in both directions.
-    pub(crate) inherited_dependencies: InheritedDependencies,
     /// ADR-0074: the UI runtime's reactive graph. Constructed with the owner,
     /// re-pointed at the external inbox whenever the frame-request callback
     /// changes (`set_on_build_scheduled`).
@@ -216,11 +214,6 @@ pub struct BuildOwner {
     /// The kept buffer `absorb_mid_drain_inbox` moves the inbox's requests
     /// into, so a steady frame's drain allocates nothing.
     landed_builds: Vec<(ElementId, RebuildReasons)>,
-
-    /// The kept buffer each drain's builds record their inherited reads
-    /// into and the drain empties after every build, so a steady frame's
-    /// dependency bookkeeping allocates nothing.
-    dependent_records: Vec<crate::context::DependentRecord>,
 
     /// The kept path of the first build of a subtree, empty between builds,
     /// so mounting one row at a time allocates no path a row.
@@ -464,7 +457,6 @@ impl BuildOwner {
             inactive_elements: Vec::new(),
             retired: Retired::new(),
             pending_dependency_changes: SlotSet::new(),
-            inherited_dependencies: InheritedDependencies::default(),
             reactive: crate::reactive::Reactive::new(),
             keep_alive: super::KeepAliveHolds::default(),
             unmount_hooks: super::UnmountHooks::default(),
@@ -478,7 +470,6 @@ impl BuildOwner {
             on_build_scheduled: None,
             external_inbox: Arc::new(ExternalBuildInbox::default()),
             landed_builds: Vec::new(),
-            dependent_records: Vec::new(),
             growing_path: first_build::GrowingPath::default(),
             mid_drain_absorbs_left: MAX_MID_DRAIN_ABSORBS,
             mid_drain_cap_streak: false,
@@ -575,7 +566,6 @@ impl BuildOwner {
             inactive_elements: &mut self.inactive_elements,
             retired: &mut self.retired,
             pending_dependency_changes: &mut self.pending_dependency_changes,
-            inherited_dependencies: &mut self.inherited_dependencies,
             keep_alive: self.keep_alive.clone(),
             unmount_hooks: self.unmount_hooks.clone(),
             frame_wake: super::element_owner::FrameWake::Now(self.on_build_scheduled.as_deref()),
@@ -1092,55 +1082,6 @@ mod tests {
 
         owner.build_scope_target(&mut tree, BuildScopeTarget::LayoutBuilder(inner));
         assert!(owner.pending_rebuild_reasons(descendant).is_none());
-    }
-
-    /// A stateless view whose build reads an inherited value, so each build
-    /// records one dependency.
-    #[derive(Clone, crate::StatelessView)]
-    struct ReadsHapticsMode;
-
-    impl crate::StatelessView for ReadsHapticsMode {
-        fn build(&self, ctx: &dyn crate::BuildContext) -> impl crate::IntoView {
-            let _ = crate::HapticsMode::is_enabled(ctx);
-            TestView
-        }
-    }
-
-    fn a_rebuild_records_its_reads_into_the_buffer_the_owner_keeps() {
-        let mut owner = BuildOwner::new();
-        let mut tree = ElementTree::new();
-        let root = tree.mount_root(&TestView.boxed(), &mut owner.element_owner_mut());
-        settle_initial_builds(&mut tree, &mut owner);
-        let reader = tree.insert(
-            &ReadsHapticsMode.boxed(),
-            root,
-            0,
-            &mut owner.element_owner_mut(),
-        );
-        let rebuild = |tree: &mut ElementTree, owner: &mut BuildOwner| {
-            tree.mark_needs_build(reader);
-            owner.schedule_build_for(reader, 1, RebuildReason::StateChange);
-            owner.build_scope(tree);
-        };
-        rebuild(&mut tree, &mut owner);
-        assert!(
-            owner.dependent_records.capacity() > 0,
-            "the drain hands back the buffer its build recorded into"
-        );
-        let kept = owner.dependent_records.as_ptr();
-
-        for _ in 0..3 {
-            rebuild(&mut tree, &mut owner);
-            assert!(
-                owner.dependent_records.is_empty(),
-                "every record was applied before the drain ended"
-            );
-            assert_eq!(
-                owner.dependent_records.as_ptr(),
-                kept,
-                "a rebuild records into the same buffer, not a new one"
-            );
-        }
     }
 
     #[cfg(test)]
@@ -1805,7 +1746,6 @@ mod tests {
                 ("direct_build_scheduling_retries_a_failed_wake", direct_build_scheduling_retries_a_failed_wake as fn()),
                 ("a_panicking_report_of_a_failed_wake_does_not_unwind", a_panicking_report_of_a_failed_wake_does_not_unwind),
                 ("nested_scope_quarantines_work_until_its_own_drain", nested_scope_quarantines_work_until_its_own_drain as fn()),
-                ("a_rebuild_records_its_reads_into_the_buffer_the_owner_keeps", a_rebuild_records_its_reads_into_the_buffer_the_owner_keeps as fn()),
                 ("queued_work_follows_a_live_global_key_reparent_across_build_scopes", queued_work_follows_a_live_global_key_reparent_across_build_scopes as fn()),
                 ("duplicate_global_key_across_owners_sharing_a_scope_fails_eagerly_and_leaves_first_tree_undisturbed", duplicate_global_key_across_owners_sharing_a_scope_fails_eagerly_and_leaves_first_tree_undisturbed as fn()),
                 ("mount_in_b_after_a_finalizes_is_fresh_mount_no_state_carryover", mount_in_b_after_a_finalizes_is_fresh_mount_no_state_carryover as fn()),

@@ -517,6 +517,14 @@ impl ElementBase for ElementKind {
         self.element_mut().deactivate(owner);
     }
 
+    fn note_lookups_ended(&mut self) {
+        self.element_mut().note_lookups_ended();
+    }
+
+    fn take_lookups_ended(&mut self) -> bool {
+        self.element_mut().take_lookups_ended()
+    }
+
     fn update(&mut self, new_view: &dyn crate::view::View, owner: &mut crate::ElementOwner<'_>) {
         self.element_mut().update(new_view, owner);
     }

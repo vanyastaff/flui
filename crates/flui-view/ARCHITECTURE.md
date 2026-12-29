@@ -117,10 +117,11 @@ outside the region is admitted for no key. Pinned in this crate by
 ### Missing inherited providers remain ancestry dependencies
 
 A `depend_on` lookup that returns `None` still depends on the element's ancestry
-([ADR-0187](../../docs/adr/ADR-0187-missing-inherited-dependencies.md)). The ledger of
-inherited reads holds a miss as an edge of the element that names no provider, so no
-provider notifies through it. Deactivation drops every edge of the element and leaves
-the reactivation marker in their place; permanent teardown drops both.
+([ADR-0187](../../docs/adr/ADR-0187-missing-inherited-dependencies.md)). The reactive graph's
+ledger holds a miss as an edge of the element whose source is `ABSENT`, on the element's list
+alone, so no mark reaches it; a change of the types an element above publishes wakes it.
+Deactivation ends every lookup of the element, found or not, and its element keeps a flag that
+its activation takes; permanent teardown drops both (ADR-0549 §1).
 Lifecycle misses persist like lifecycle masks. Successful builds replace their
 missing reads; contained failures preserve the previously accepted ones and add
 new reads. `get` keeps its existing non-subscribing lookup contract.
@@ -512,8 +513,8 @@ entry asks for a frame) for a saving with no measured cost — take it up
 only if a wake-count oracle ever shows the cost is real.
 
 **Decision 4 (a build pass owes its own wakes):**
-An entry the pass schedules through its `ElementOwner` (a provider notifying
-its dependents, a child scheduling itself during reconciliation, a lazy
+An entry the pass schedules through its `ElementOwner` (a provider marking its source,
+a child scheduling itself during reconciliation, a lazy
 sliver mounting a child) does not run `on_build_scheduled` where it is
 scheduled: `FrameWake::AfterPass` records the wake as owed, and
 `drain_prepared_build_target` delivers it once every element is back in the
@@ -679,15 +680,17 @@ is the all-bits mask; an empty mask is promoted to a whole-provider dependency r
 silently opting out. There is no read path that does not record a dependency.
 
 **Typing.** Aspects are compile-time field masks and every public read depends. There is no blanket `Data: PartialEq` bound — the diff
-comes from the opt-in derive. Inherited field dependencies and signal reads have separate
-registries, feeding the same owner scheduler and depth-ordered build drain (ADR-0074 §5.5).
+comes from the opt-in derive. A lookup and a signal read are edges of one ledger, the reactive
+graph's, where an element that publishes is a source (ADR-0549 §1, §3): a provider that changed
+marks its source, and the drain's fan-out wakes the readers whose fields meet the change before its
+next pop, as it does for a signal.
 
-**Cost.** The build owner keeps one ledger of the reads, `InheritedDependencies`: a read is one
-48-byte edge on the list of its provider and on the list of its reader. A provider that changed
-walks its readers in the order they came, and a build or a removal walks the few edges of its own
-element. An edge that begins or ends costs at most one lookup, of its provider in a table that
-holds only the providers something reads, however many readers that provider has. A memory notice
-closes the ledger up to the reads it holds.
+**Cost.** A lookup is one 48-byte edge on the list of its provider's source and on the list of
+its reader, entered by their slots and found at the reader's cursor when a build looks up what its
+last build did, in that order. A mark is three stores and a push; the fan-out walks the marked
+source's readers once, in the order each first looked it up. A provider's release turns its edges
+into tombstones its readers free as they pass them, one store an edge. A memory notice closes the
+ledger up to the reads it holds.
 
 ### An element of any kind publishes values to its subtree
 
@@ -697,17 +700,18 @@ run right before each build and write `ProvidedValue`s into a `Provided` sink
 ([ADR-0322](../../docs/adr/ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) §5).
 The element registers each value's type in its node's inherited scope, so `ctx.depend_on::<T, _>`
 resolves the nearest provider of `T` whichever kind of element it is, and an element's own reads
-resolve above it. Dependents are kept in the ledger that holds an inherited element's; a
+resolve above it. The element is a source of the reactive graph's ledger from the first run that
+stages a value, as an inherited element is from its mount; a
 publishing element gives each type one field of the dependent's `FieldSet`, so a value that
 changes wakes the readers of that value only.
 
 **Failure paths.** The hook writes into a staging list and every `update_should_notify` runs
 before anything is replaced: a panic in either leaves the published values as they were and is
 recorded as `LifecycleHook::Provide`. The replaced values drop after the new ones are published,
-the scope marked and the dependents scheduled (ADR-0287). The hook runs inside the reactive build
+the scope marked and the source marked (ADR-0287). The hook runs inside the reactive build
 phase of its element, so its signal reads belong to the build that follows. A run that publishes
 another set of types re-derives the scope of the element's subtree and wakes every descendant
-that read an inherited value.
+that looked a provider up.
 
 **Cost.** A replaced value drops and leaves its allocation, empty, to the element's next run, which
 keeps two: a value of a type the element published before takes one, so a rebuild that publishes
@@ -724,11 +728,11 @@ rebuild (`LayoutBuilder`, `SliverLayoutBuilder` and the persistent headers, whic
 child themselves, push from their update instead and read no inherited data). A view swap only
 marks the element dirty; every
 caller of an element update schedules a dirty child, so the push follows in the same drain, and a
-dependency notification reaches the same push. There the context carries the borrowed tree:
-`RenderObjectContext::depend_on::<I>` resolves the nearest `I` and records a whole-provider
-dependency (a missed provider records an ancestry miss) through the build's deferred sink, as
-`BuildContext::depend_on` does. The drain applies the sink under reset-on-build, so the
-dependencies of one push replace the previous push's and a provider the push no longer read is
+dependency change reaches the same push. There the context carries the borrowed tree:
+`RenderObjectContext::depend_on::<I>` resolves the nearest `I` and looks it up as an edge of the
+reactive graph's ledger (a missed provider is an ancestry miss), as `BuildContext::depend_on`
+does. The end of the build half drops what the push no longer read, so the dependencies of one
+push replace the previous push's and a provider the push no longer read is
 pruned: a widget that reads `Directionality` only for a directional alignment stops depending on
 it once its alignment is absolute.
 

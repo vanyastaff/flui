@@ -16,3 +16,10 @@
 - **`flui-foundation`**: `ReaderSink::subscribe` takes the `FieldSet` the read named, and
   `FieldSet` and `FieldMask` live in `flui_foundation::read_scope` (still re-exported by
   `flui-view`).
+- **`flui-view`**: an inherited lookup is an edge of the reactive graph's ledger, where an
+  element that publishes is a source: a provider that changed marks its source, and the drain
+  wakes its readers before its next pop, with `did_change_dependencies` pending, where it queued
+  them at the change. `dirty_count` and `has_pending_dependency_change` show them only after
+  that absorb (ADR-0549 §1, §3).
+- **`flui-view`**: what a `create_state` or `init_state` that panicked looked up stays a hook's
+  lookup until its element is deactivated, so the state made in its place is told of a change.

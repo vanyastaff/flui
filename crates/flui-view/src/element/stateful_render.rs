@@ -176,11 +176,9 @@ where
         children
     }
 
-    /// Releases the published values, disposes an initialized state, then
-    /// removes the render object. A panicking `dispose` is contained, so the
-    /// render object is removed either way.
+    /// Disposes an initialized state, then removes the render object. A panicking
+    /// `dispose` is contained, so the render object is removed either way.
     fn on_unmount(&mut self, core: &mut ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {
-        self.publication.release(core.self_id(), owner);
         if let Some(state) = self.state.as_mut() {
             contained_state_hook(
                 core,

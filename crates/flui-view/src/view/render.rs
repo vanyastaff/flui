@@ -9,7 +9,7 @@ use std::any::TypeId;
 use flui_foundation::ElementId;
 
 use crate::InheritedView;
-use crate::context::{DependentRecord, read_inherited};
+use crate::context::read_inherited;
 use crate::reactive::{Reactive, WriterSource};
 use crate::tree::ElementTree;
 
@@ -36,11 +36,6 @@ pub struct RenderObjectContext<'a> {
     /// This element, for the inherited lookup's ancestry and the recorded
     /// dependency.
     element_id: Option<ElementId>,
-    /// This element's tree depth, for the dependent's dirty-heap ordering.
-    depth: usize,
-    /// The deferred dependent-record sink [`depend_on`](Self::depend_on)
-    /// records into; drained by `build_scope`.
-    dep_sink: Option<&'a std::cell::RefCell<Vec<DependentRecord>>>,
     /// Whether the presentation collects its semantics tree.
     collects_semantics: bool,
 }
@@ -72,8 +67,6 @@ impl<'a> RenderObjectContext<'a> {
             graph,
             tree: None,
             element_id: None,
-            depth: 0,
-            dep_sink: None,
             collects_semantics,
         }
     }
@@ -86,8 +79,6 @@ impl<'a> RenderObjectContext<'a> {
         graph: Option<&'a Reactive>,
         tree: &'a ElementTree,
         element_id: ElementId,
-        depth: usize,
-        dep_sink: &'a std::cell::RefCell<Vec<DependentRecord>>,
         collects_semantics: bool,
     ) -> Self {
         Self {
@@ -95,8 +86,6 @@ impl<'a> RenderObjectContext<'a> {
             graph,
             tree: Some(tree),
             element_id: Some(element_id),
-            depth,
-            dep_sink: Some(dep_sink),
             collects_semantics,
         }
     }
@@ -154,8 +143,7 @@ impl<'a> RenderObjectContext<'a> {
         let value = read_inherited(
             self.tree?,
             self.element_id?,
-            self.depth,
-            self.dep_sink?,
+            self.graph?,
             TypeId::of::<I>(),
             mask,
         )?;

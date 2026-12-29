@@ -277,7 +277,6 @@ impl BuildOwner {
             inactive_elements: &mut self.inactive_elements,
             retired: &mut self.retired,
             pending_dependency_changes: &mut self.pending_dependency_changes,
-            inherited_dependencies: &mut self.inherited_dependencies,
             keep_alive: self.keep_alive.clone(),
             unmount_hooks: self.unmount_hooks.clone(),
             frame_wake: super::super::element_owner::FrameWake::AfterPass(&mut wake_guard.owed),

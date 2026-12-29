@@ -228,10 +228,6 @@ enum ReadBy {
     /// A build's read: a signal or a model through `read`, or a lookup.
     Build { lookup: bool },
     /// A lifecycle hook's lookup.
-    #[expect(
-        dead_code,
-        reason = "ADR-0549 §1: a lookup of a publishing element, which the move of the inherited reads onto this ledger calls"
-    )]
     Hook,
 }
 
@@ -405,6 +401,19 @@ impl Ledger {
         // The list holds the newest first.
         owned.reverse();
         owned
+    }
+
+    /// The source `owner` publishes through: its one owned source with no value.
+    #[cfg(any(test, feature = "testing"))]
+    pub(super) fn published_by(&self, owner: ElementId) -> Option<u32> {
+        let mut at = self.first_owned(owner);
+        while let Some(index) = at.index() {
+            if self.sources[index].value.is_none() {
+                return Some(u32::try_from(index).expect("BUG: a source slot fits u32"));
+            }
+            at = self.owned[index][1];
+        }
+        None
     }
 
     fn first_owned(&self, owner: ElementId) -> SourceAt {
@@ -616,10 +625,6 @@ impl Ledger {
 
     /// A lookup of a publishing element by `reader`. `None`: no provider answered. `hook`: a
     /// lifecycle hook looked it up.
-    #[expect(
-        dead_code,
-        reason = "ADR-0549 §1: a lookup of a publishing element, which the move of the inherited reads onto this ledger calls"
-    )]
     pub(super) fn look_up(
         &mut self,
         reader: ElementId,
@@ -937,13 +942,6 @@ impl Ledger {
     /// `reader` left the tree for now: what it finds from a publishing element depends on where
     /// it stands next, so each edge with a lookup ends, and so does each tombstone. Returns
     /// whether an edge with a lookup ended, and whether a half was found open.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "ADR-0549 §1: a lookup of a publishing element, which the move of the inherited reads onto this ledger calls"
-        )
-    )]
     pub(super) fn deactivate(&mut self, reader: ElementId) -> (bool, bool) {
         let found_open = self.end_left_open();
         let mut ended = false;
@@ -969,10 +967,6 @@ impl Ledger {
     }
 
     /// Whether an edge of `reader` holds a lookup of a publishing element, found or not.
-    #[expect(
-        dead_code,
-        reason = "ADR-0549 §1: a lookup of a publishing element, which the move of the inherited reads onto this ledger calls"
-    )]
     pub(super) fn looks_up_a_provider(&self, reader: ElementId) -> bool {
         let mut at = self.first_edge(reader);
         while let Some(position) = at.position() {

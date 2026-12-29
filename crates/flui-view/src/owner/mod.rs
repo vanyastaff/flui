@@ -18,7 +18,6 @@ mod external_build_inbox;
 mod global_key_registry;
 mod global_key_reservations;
 mod global_key_scope;
-mod inherited_dependencies;
 mod keep_alive;
 #[cfg(any(flui_dev_reload, feature = "testing"))]
 mod kept_image;

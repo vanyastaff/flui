@@ -82,6 +82,11 @@ pub(crate) struct CoreState {
     /// the element on the external build inbox, and the drain marks it dirty.
     owed: Cell<OwedBuild>,
 
+    /// Whether the element's last deactivation ended a lookup of a publishing element: its
+    /// activation then runs `did_change_dependencies` before its next build, since what it finds
+    /// depends on where it stands (ADR-0549 §1).
+    lookups_ended: bool,
+
     /// Owner-local handle to the render tree's `PipelineOwner`, propagated
     /// from parent elements. Typed directly -- no `Arc<dyn Any>` erasure --
     /// since `PipelineCell` is already a concrete, non-generic type.
@@ -138,6 +143,7 @@ impl CoreState {
             lifecycle: Lifecycle::Initial,
             depth: 0,
             owed: Cell::new(OwedBuild::First),
+            lookups_ended: false,
             pipeline_owner: None,
             self_id: None,
             external_scheduler: None,
@@ -423,6 +429,16 @@ where
     #[inline]
     pub fn deactivate(&mut self) {
         self.state.deactivate(TypeId::of::<V>());
+    }
+
+    /// Remembers that the element's deactivation ended a lookup of a publishing element.
+    pub(crate) fn note_lookups_ended(&mut self) {
+        self.state.lookups_ended = true;
+    }
+
+    /// Whether the element's last deactivation ended a lookup, which this answer forgets.
+    pub(crate) fn take_lookups_ended(&mut self) -> bool {
+        std::mem::take(&mut self.state.lookups_ended)
     }
 
     // ========================================================================

@@ -8,7 +8,8 @@ use crate::RebuildReason;
 
 impl ElementTree {
     /// Reactivate a subtree and schedule dependency lifecycle work for every
-    /// node with an inherited read, including a lookup that found no provider.
+    /// node whose deactivation ended a lookup, including one that found no
+    /// provider (ADR-0549 §1).
     ///
     /// A node that is still owed a build is queued for it too, unless it waits
     /// in the queue with its reasons: the queue drops the entry of an inactive
@@ -28,8 +29,10 @@ impl ElementTree {
             self.stack_owned_children(id, owner.child_manager_registry, &mut stack);
 
             let mut owed = None;
+            let mut lookups_ended = false;
             if let Some(node) = self.get_mut(id) {
                 node.element_mut().activate(owner);
+                lookups_ended = node.element_mut().take_lookups_ended();
                 let element = node.element();
                 owed = element.is_dirty().then(|| {
                     if element.awaits_first_build() {
@@ -39,7 +42,7 @@ impl ElementTree {
                     }
                 });
             }
-            if owner.inherited_dependencies.activate(id) {
+            if lookups_ended {
                 owner.note_dependency_change(id);
                 owner.schedule_build_for(id, depth, RebuildReason::DependencyChange);
             } else if let Some(reason) = owed
@@ -50,10 +53,12 @@ impl ElementTree {
         }
     }
 
-    /// Deactivate a subtree and drop what its elements read from providers.
+    /// Deactivate a subtree and end what its elements looked up: what each
+    /// finds depends on where it stands next.
     ///
-    /// Nothing reads through an inactive element once this returns, so a
-    /// notification later in the same frame does not schedule one.
+    /// No lookup of an inactive element stands once this returns, so a
+    /// provider's change later in the same frame does not wake one. Its signal
+    /// reads stand: a write wakes it, and its activation builds it.
     pub(super) fn deactivate_subtree(
         &mut self,
         root: ElementId,
@@ -62,8 +67,11 @@ impl ElementTree {
         let mut stack = vec![root];
         while let Some(id) = stack.pop() {
             self.stack_owned_children(id, owner.child_manager_registry, &mut stack);
-            owner.inherited_dependencies.deactivate(id);
+            let lookups_ended = owner.reactive.deactivate(id);
             if let Some(node) = self.get_mut(id) {
+                if lookups_ended {
+                    node.element_mut().note_lookups_ended();
+                }
                 node.element_mut().deactivate(owner);
             }
         }

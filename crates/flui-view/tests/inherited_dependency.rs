@@ -180,7 +180,6 @@ fn insert_built(
 // ============================================================================
 
 pub(crate) fn inherited_update_notifies_dependents() {
-    // Same scaffolding as the depend_on-records-dependent test above.
     let (tree, owner) = create_tree_and_owner();
 
     let provider_v1 = ThemeProvider {
@@ -193,24 +192,20 @@ pub(crate) fn inherited_update_notifies_dependents() {
         &mut owner.borrow_mut().element_owner_mut(),
     );
 
-    // A child whose build records its dependency via depend_on.
-    let _reader = insert_built(
-        &tree,
-        &owner,
-        &theme_reader(&Recording::new()),
-        provider_id,
-        0,
-    );
+    // A child whose build looks the provider up through depend_on.
+    let recording = Recording::new();
+    let _reader = insert_built(&tree, &owner, &theme_reader(&recording), provider_id, 0);
 
-    // Confirm the dirty list is currently empty (registration alone does
-    // not schedule a build).
+    // Looking a provider up schedules nothing.
     assert_eq!(
         owner.borrow().dirty_count(),
         0,
         "no dirty elements pre-update"
     );
+    let built = recording.count(Record::Built);
 
-    // Now rebuild the InheritedView with a different MyTheme.
+    // Now rebuild the InheritedView with a different MyTheme. The change marks the provider's
+    // source, and the drain's fan-out wakes its reader before the next pop (ADR-0549 §3).
     let provider_v2 = ThemeProvider {
         theme: MyTheme { color: 0x0000_FF00 },
         child: DummyChild.boxed(),
@@ -220,12 +215,17 @@ pub(crate) fn inherited_update_notifies_dependents() {
         &provider_v2,
         &mut owner.borrow_mut().element_owner_mut(),
     );
+    owner.borrow_mut().build_scope(&mut tree.borrow_mut());
 
-    // The dependent (child_id) should now be marked dirty.
     assert_eq!(
-        owner.borrow().dirty_count(),
+        recording.count(Record::Built) - built,
         1,
-        "dependent should be scheduled for rebuild"
+        "the dependent builds once"
+    );
+    assert_eq!(
+        recording.count(Record::DependenciesChanged),
+        1,
+        "its did_change_dependencies runs before that build"
     );
 }
 
@@ -339,13 +339,8 @@ pub(crate) fn unmounted_dependent_is_removed_from_provider_before_next_notificat
     );
 
     // A child whose build registers it as a dependent.
-    let child_id = insert_built(
-        &tree,
-        &owner,
-        &theme_reader(&Recording::new()),
-        provider_id,
-        0,
-    );
+    let recording = Recording::new();
+    let child_id = insert_built(&tree, &owner, &theme_reader(&recording), provider_id, 0);
     assert_eq!(
         owner.borrow().inherited_dependents(provider_id),
         [child_id],
@@ -361,8 +356,9 @@ pub(crate) fn unmounted_dependent_is_removed_from_provider_before_next_notificat
         [],
         "unmount must remove the dependent from the provider immediately",
     );
+    let built = recording.count(Record::Built);
 
-    // A later provider update must not schedule the removed element. This
+    // A later provider update must not wake the removed element. This
     // asserts both memory ownership and notification cost: historical
     // dependents cannot accumulate in a long-lived provider.
     let provider_v2 = ThemeProvider {
@@ -374,16 +370,25 @@ pub(crate) fn unmounted_dependent_is_removed_from_provider_before_next_notificat
         &provider_v2,
         &mut owner.borrow_mut().element_owner_mut(),
     );
+    owner.borrow_mut().build_scope(&mut tree.borrow_mut());
 
     assert_eq!(
-        owner.borrow().dirty_count(),
-        0,
-        "a provider update must not enqueue an already-unmounted dependent",
+        owner.borrow().inherited_dependents(provider_id),
+        [],
+        "the update lists no removed dependent"
+    );
+    assert_eq!(
+        (
+            recording.count(Record::Built) - built,
+            recording.count(Record::DependenciesChanged)
+        ),
+        (0, 0),
+        "the drain after the update runs neither the build nor the hook of a removed dependent",
     );
 }
 
 /// A provider keeps every dependent through removals in any order, and an
-/// update schedules exactly the ones still mounted.
+/// update wakes exactly the ones still mounted.
 pub(crate) fn a_provider_with_many_dependents_keeps_exactly_the_mounted_ones() {
     let (tree, owner) = create_tree_and_owner();
     let provider_id = tree.borrow_mut().mount_root(
@@ -394,16 +399,9 @@ pub(crate) fn a_provider_with_many_dependents_keeps_exactly_the_mounted_ones() {
         .boxed(),
         &mut owner.borrow_mut().element_owner_mut(),
     );
+    let recording = Recording::new();
     let children: Vec<_> = (0..20)
-        .map(|slot| {
-            insert_built(
-                &tree,
-                &owner,
-                &theme_reader(&Recording::new()),
-                provider_id,
-                slot,
-            )
-        })
+        .map(|slot| insert_built(&tree, &owner, &theme_reader(&recording), provider_id, slot))
         .collect();
     // From the front, the back and the middle.
     let removed: Vec<usize> = vec![0, 19, 7, 8, 9, 10, 11, 12, 13, 1, 2, 3];
@@ -416,6 +414,7 @@ pub(crate) fn a_provider_with_many_dependents_keeps_exactly_the_mounted_ones() {
         .map(|slot| children[slot])
         .collect();
     assert_eq!(owner.borrow().inherited_dependents(provider_id), kept);
+    let built = recording.count(Record::Built);
     tree.borrow_mut().update(
         provider_id,
         &ThemeProvider {
@@ -424,20 +423,26 @@ pub(crate) fn a_provider_with_many_dependents_keeps_exactly_the_mounted_ones() {
         },
         &mut owner.borrow_mut().element_owner_mut(),
     );
+    owner.borrow_mut().build_scope(&mut tree.borrow_mut());
+    let mounted = children.len() - removed.len();
     assert_eq!(
-        owner.borrow().dirty_count(),
-        children.len() - removed.len(),
-        "an update schedules every mounted dependent and no removed one",
+        (
+            recording.count(Record::Built) - built,
+            recording.count(Record::DependenciesChanged)
+        ),
+        (mounted, mounted),
+        "an update wakes every mounted dependent once and no removed one",
     );
 }
 
-/// A dependent that reads `ThemeProvider` `reads` times in each build and
-/// logs its tag when its dependencies change.
+/// A dependent that reads `ThemeProvider` `reads` times in each build, counts its builds in
+/// `builds` and logs its tag when its dependencies change.
 #[derive(Clone)]
 struct TaggedDependent {
     tag: usize,
     reads: usize,
     log: Rc<RefCell<Vec<usize>>>,
+    builds: Rc<std::cell::Cell<usize>>,
 }
 
 struct TaggedDependentState(Rc<RefCell<Vec<usize>>>, usize);
@@ -460,6 +465,7 @@ impl flui_view::ViewState<TaggedDependent> for TaggedDependentState {
         self.0.borrow_mut().push(self.1);
     }
     fn build(&self, view: &TaggedDependent, ctx: &dyn BuildContext) -> impl IntoView {
+        view.builds.set(view.builds.get() + 1);
         for _ in 0..view.reads {
             let _ = ctx.depend_on::<ThemeProvider, ()>(|_| ());
         }
@@ -468,11 +474,12 @@ impl flui_view::ViewState<TaggedDependent> for TaggedDependentState {
 }
 
 /// Dependents that come after others left follow the ones that stayed: each is
-/// notified once, in registration order, and a second read in one build or a
+/// woken once, in registration order, and a second read in one build or a
 /// later rebuild adds no second entry.
 pub(crate) fn dependents_that_come_after_others_left_follow_the_ones_that_stayed() {
     let (tree, owner) = create_tree_and_owner();
     let log = Rc::new(RefCell::new(Vec::new()));
+    let builds = Rc::new(std::cell::Cell::new(0));
     let provider_id = tree.borrow_mut().mount_root(
         &ThemeProvider {
             theme: MyTheme { color: 1 },
@@ -488,6 +495,7 @@ pub(crate) fn dependents_that_come_after_others_left_follow_the_ones_that_stayed
                 // One dependent reads the provider twice in each build.
                 reads: if tag == 5 { 2 } else { 1 },
                 log: Rc::clone(&log),
+                builds: Rc::clone(&builds),
             }
             .boxed(),
             provider_id,
@@ -541,8 +549,13 @@ pub(crate) fn dependents_that_come_after_others_left_follow_the_ones_that_stayed
         },
         &mut owner.borrow_mut().element_owner_mut(),
     );
-    assert_eq!(owner.borrow().dirty_count(), 13);
+    let built = builds.get();
     owner.borrow_mut().build_scope(&mut tree.borrow_mut());
+    assert_eq!(
+        builds.get() - built,
+        13,
+        "the drain builds every live dependent once"
+    );
     let expected: Vec<usize> = (0..25).filter(|slot| !removed.contains(slot)).collect();
     assert_eq!(
         *log.borrow(),

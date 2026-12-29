@@ -1,7 +1,7 @@
 //! The build-time [`BuildContext`]/[`LifecycleContext`] implementation a
 //! behavior constructs during [`BuildOwner::build_scope`](crate::owner::BuildOwner):
-//! a borrowed view of the live tree and the deferred dependent-record sink,
-//! plus the shared [`DependentRecord`] and [`BuildCapabilities`] it carries.
+//! a borrowed view of the live tree and the element's reads, plus the shared
+//! [`BuildCapabilities`] it carries.
 
 use std::{
     any::{Any, TypeId},
@@ -14,60 +14,41 @@ use flui_interaction::focus::FocusManager;
 use super::build_context::{BuildContext, LifecycleContext};
 use crate::{
     element::Notification,
-    reactive::{ElementReads, ReadScope, ScopeRef},
+    reactive::{ElementReads, Reactive, ReadScope, ScopeRef},
     tree::ElementTree,
 };
 
-#[derive(Debug)]
-pub(crate) struct DependentRecord {
-    /// The provider read from, or an ancestry-dependent lookup that missed.
-    pub(crate) provider: Option<ElementId>,
-    /// The element that read it (and must rebuild when it changes).
-    pub(crate) dependent: ElementId,
-    /// The dependent's tree depth (for dirty-heap ordering).
-    pub(crate) depth: usize,
-    /// The provider fields the dependent read.
-    pub(crate) mask: crate::view::FieldSet,
-    /// Recorded from `init_state` / `did_change_dependencies` rather than
-    /// `build`: such reads are kept until unmount (they accumulate),
-    /// not re-derived per build (ADR-0074 §5.5). Set by the
-    /// stateful behavior after the hook returns.
-    pub(crate) lifecycle: bool,
-}
-
-/// Read the nearest value of `type_id` above `reader`, which stands at `depth`, and record in
-/// `sink` that it depends on the fields in `mask`. `None` when nothing above publishes the type,
-/// which is recorded as a miss, so a later mount reschedules the reader.
+/// Read the nearest value of `type_id` above `reader` and record in the graph's ledger that the
+/// reader looked it up and read `mask` of it. `None` when nothing above publishes the type, which
+/// is recorded as a lookup that found no provider, so a later provider above wakes the reader.
 ///
-/// The read is recorded before the value is returned, so it stands also when the caller panics
-/// over the value. Which reads of a build that did not finish are kept is the drain's to decide
-/// (`BuildOwner::run_build_half`).
+/// The lookup is an edge from here on (ADR-0549 §1), before the value is returned, so it stands
+/// also when the caller panics over the value: the end of the build half decides what a build
+/// that did not finish keeps.
 pub(crate) fn read_inherited<'t>(
     tree: &'t ElementTree,
     reader: ElementId,
-    depth: usize,
-    sink: &std::cell::RefCell<Vec<DependentRecord>>,
+    graph: &Reactive,
     type_id: TypeId,
     mask: crate::view::FieldSet,
 ) -> Option<&'t dyn Any> {
-    let provider = tree.enclosing_provider(reader, type_id);
-    let provided = provider
+    let provided = tree
+        .enclosing_provider(reader, type_id)
         .and_then(|provider| tree.get(provider))
         .and_then(crate::tree::ElementNode::element_opt)
         .and_then(crate::view::ElementBase::as_inherited)
         .and_then(|accessor| accessor.provided(type_id));
-    // An element that publishes several values keeps one field per type: the dependent records
+    let Some(provided) = provided else {
+        graph.look_up(reader, None, crate::view::FieldSet::NONE);
+        return None;
+    };
+    // An element that publishes several values keeps one field per type: the reader records
     // that field, whatever the caller named.
-    let mask = provided.and_then(|provided| provided.field).unwrap_or(mask);
-    // The tree is read-only during a build, so the write is deferred to the drain.
-    sink.borrow_mut().push(DependentRecord {
-        provider,
-        dependent: reader,
-        depth,
-        mask,
-        lifecycle: false,
-    });
-    provided.map(|provided| provided.value)
+    let fields = provided.field.unwrap_or(mask);
+    if let Some(source) = provided.source {
+        graph.look_up(reader, Some(source), fields);
+    }
+    Some(provided.value)
 }
 
 /// Build-time [`BuildContext`] backed by a live, borrowed read view of the
@@ -82,10 +63,8 @@ pub(crate) fn read_inherited<'t>(
 /// live node, and the in-flight node reads back as a hole via
 /// [`element_opt`](crate::tree::ElementNode::element_opt).
 ///
-/// Inherited dependencies cannot be written here (the tree is read-only),
-/// so they are buffered into `dep_sink` and applied by `build_scope` after
-/// the element is restored. `mark_needs_build` during build is a
-/// forbidden no-op.
+/// An inherited lookup is an edge of the graph's ledger from the lookup on
+/// (ADR-0549 §1). `mark_needs_build` during build is a forbidden no-op.
 /// Owner- and presentation-scoped capabilities a `BuildContext` is handed
 /// rather than computing or selecting from ambient state.
 ///
@@ -131,7 +110,6 @@ pub(crate) struct LiveBuildContext<'b> {
     element_id: ElementId,
     depth: usize,
     tree: &'b ElementTree,
-    dep_sink: &'b std::cell::RefCell<Vec<DependentRecord>>,
     /// Owned rebuild capability for `element_id`, minted by `make_build_ctx`
     /// from the element's own core. Cloned out by
     /// [`LifecycleContext::rebuild_handle`]; the build itself never schedules —
@@ -143,13 +121,11 @@ pub(crate) struct LiveBuildContext<'b> {
 
 impl<'b> LiveBuildContext<'b> {
     /// Construct a build-time context for `element_id` (at `depth`) over a
-    /// borrowed view of `tree`, buffering inherited dependencies into
-    /// `dep_sink`.
+    /// borrowed view of `tree`.
     pub(crate) fn new(
         element_id: ElementId,
         depth: usize,
         tree: &'b ElementTree,
-        dep_sink: &'b std::cell::RefCell<Vec<DependentRecord>>,
         rebuild: crate::RebuildHandle,
         capabilities: BuildCapabilities<'b>,
     ) -> Self {
@@ -157,7 +133,6 @@ impl<'b> LiveBuildContext<'b> {
             element_id,
             depth,
             tree,
-            dep_sink,
             rebuild,
             capabilities,
         }
@@ -249,8 +224,7 @@ impl BuildContext for LiveBuildContext<'_> {
         let read = read_inherited(
             self.tree,
             self.element_id,
-            self.depth,
-            self.dep_sink,
+            self.capabilities.reads.graph(),
             type_id,
             mask,
         );
