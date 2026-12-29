@@ -601,6 +601,21 @@ pub(super) fn harness_decorated_sliver_around_a_pinned_child_follows_it() {
                 "{case}: the decoration covers the stretched header"
             );
         }
+
+        // A header that a group pins leaves with it, so the decoration of the group ends where the
+        // group does. The group is 200 long: at 180 its last 20 are left, less than the header.
+        let group = sliver_node(RenderSliverMainAxisGroup::new())
+            .child(
+                sliver_node(RenderPinnedHeaderSliver::new(HeaderFrameRecord::new()))
+                    .child(box_node(RenderColoredBox::red(size.width, size.height))),
+            )
+            .child(content(axis, CONTENT - HEADER, CROSS));
+        let run = pinned_run(axis, 180.0, group);
+        assert_eq!(
+            blue_rects(&drawn(&run)),
+            vec![physical(axis, (-180.0, 20.0), (0.0, CROSS))],
+            "{axis:?}: the decoration ends with the group"
+        );
     }
 }
 

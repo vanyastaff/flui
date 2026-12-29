@@ -4,11 +4,8 @@
 //! `ElevatedButton` does (only `default_style` differs, covered by
 //! `icon_button.rs`'s own unit tests), so this file's job is narrower: prove
 //! the parts unique to `IconButton` — its toggle state, its hover layer, a labelled icon naming
-//! it, and (the part `icon_button.rs`'s unit tests structurally cannot reach, since
-//! `IconButton::build` resolves `icon_color` against a `WidgetStates`
-//! snapshot it builds itself, not `ButtonStyleButtonCore`'s own
-//! `WidgetStatesController`) that the disabled/enabled/overridden icon color
-//! actually reaches the `IconTheme` ancestor the icon child reads. Each button's icon is
+//! it, and that the disabled, enabled and overridden foreground reaches the `IconTheme`
+//! ancestor the icon child reads. Each button's icon is
 //! labelled, as an application labels an icon-only button, since the end of a test audits the
 //! window and refuses an unnamed control.
 
@@ -82,7 +79,7 @@ pub fn icon_button_theme_slot_reaches_the_icons_icon_theme() {
         .clone()
         .expect("IconThemeProbe must have built at least once");
     assert_eq!(
-        resolved.color,
+        resolved.color.map(|color| color.get()),
         Some(themed_color),
         "a configured icon_button_theme.style.foreground_color must reach the icon's IconTheme",
     );
@@ -136,6 +133,7 @@ pub fn a_selected_icon_button_takes_the_primary_color() {
             .clone()
             .expect("IconThemeProbe must have built at least once")
             .color
+            .map(|color| color.get())
     };
     assert_eq!(
         icon_color(|probe| IconButton::new(probe).selected(true).on_pressed(|_ctx| {})),

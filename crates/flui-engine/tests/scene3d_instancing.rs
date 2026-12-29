@@ -2,6 +2,8 @@
 //! instanced draw per pass, from bind groups it keeps across frames
 //! (ADR-0434).
 
+use std::sync::Arc;
+
 use flui_engine::{
     testing::{FrameEncoder, FramePainter, record_scene_version},
     wgpu,
@@ -253,4 +255,57 @@ fn a_warm_frame_of_many_viewport_sizes_creates_no_texture() {
         assert_eq!(warm.render_passes, cold.render_passes, "frame {step}");
         assert_eq!(warm.texture_creations, 0, "frame {step}: {warm:?}");
     }
+}
+
+/// A live surface costs its passes, one at least for each of its six levels, only where its face may
+/// be seen: of the six faces of a cube looked at square, one; with double-sided faces, all.
+///
+/// Red-check: answer `true` for every surface in `surfaces_seen`.
+#[test]
+fn a_face_turned_away_from_the_camera_draws_no_surface() {
+    let Some(gpu) = gpu_or_skip() else {
+        return;
+    };
+    let cube =
+        |faces: usize, double_sided: bool| {
+            let camera = Camera3d::perspective([0.0, 0.0, 4.0], [0.0, 0.0, 0.0], 0.8);
+            let turns = [0.0, 90.0, 180.0, 270.0].map(|y: f64| Matrix4::rotation_y(y.to_radians()));
+            let tips = [90.0, -90.0].map(|x: f64| Matrix4::rotation_x(x.to_radians()));
+            let scene = turns.into_iter().chain(tips).take(faces).fold(
+                Scene3d::new(camera),
+                |scene, turn| {
+                    let mut face = Canvas::new();
+                    face.draw_rect(
+                        Rect::from_xywh(0.0, 0.0, 32.0, 64.0),
+                        &flui_painting::paint::Paint::fill(Color::RED),
+                    );
+                    let material = PbrMaterial::from_color(Color::WHITE, 0.5)
+                        .double_sided(double_sided)
+                        .try_live_2d_surface(Arc::new(face.finish()), 64, 64, Color::BLACK)
+                        .expect("a surface of one depth");
+                    scene.with_instance(MeshInstance3d::new(
+                        Mesh3d::quad(1.0, 1.0),
+                        material,
+                        turn * Matrix4::translation(0.0, 0.0, 0.5),
+                    ))
+                },
+            );
+            let mut canvas = Canvas::new();
+            canvas.draw_scene3d(Rect::from_xywh(0.0, 0.0, 256.0, 256.0), scene);
+            let mut builder = SceneBuilder::new();
+            builder.add_picture(canvas.finish());
+            let (work, _) = frame(&gpu, &mut painter(&gpu), &builder.build());
+            work.render_passes
+        };
+    let (none, one) = (cube(0, false), cube(1, false));
+    assert!(
+        one >= none + 6,
+        "a surface has a pass for each level: {none} and {one}"
+    );
+    assert_eq!(cube(6, false), one, "one face is towards the camera");
+    assert_eq!(
+        cube(6, true),
+        one + 5 * 6,
+        "each further face adds its six levels"
+    );
 }
