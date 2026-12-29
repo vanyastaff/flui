@@ -228,7 +228,7 @@ fn a_hook_answers_in_both_trees() {
         let size = Size::new(30.0, 20.0);
         (
             node.paint_effects(size).opacity.map(PaintOpacity::alpha),
-            node.skip_paint(),
+            node.skip_paint(size),
             [0, 1].map(|slot| node.visits_child_for_semantics(slot, size)),
         )
     }

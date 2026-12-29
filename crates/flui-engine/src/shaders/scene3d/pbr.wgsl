@@ -461,11 +461,12 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
 
 // The share of the pixel a cut-out covers, one where its alpha is at least the cutoff: a ramp a
 // pixel wide about the place where it is. Where the alpha changes by more in a pixel than from the
-// cutoff to nothing or to one, the ramp ends there, so an empty texel covers nothing and a full one
-// all of a pixel. It takes derivatives, so it is called before any branch.
-fn cutoutCoverage(alpha: f32, cutoff: f32) -> f32 {
+// cutoff to nothing or to that of a full texel, `whole`, the ramp ends there, so an empty texel
+// covers nothing and a full one all of a pixel. It takes derivatives, so it is called before any
+// branch.
+fn cutoutCoverage(alpha: f32, cutoff: f32, whole: f32) -> f32 {
     let change = length(vec2<f32>(dpdx(alpha), dpdy(alpha)));
-    let ramp = min(change, 2.0 * min(cutoff, 1.0 - cutoff));
+    let ramp = min(change, 2.0 * min(cutoff, whole - cutoff));
     let there = select(0.0, 1.0, alpha >= cutoff);
     return select(there, clamp((alpha - cutoff) / ramp + 0.5, 0.0, 1.0), ramp > 1e-4);
 }
@@ -478,7 +479,7 @@ fn cutoutAlpha(in: VertexOut) -> f32 {
 // The samples of a pixel a cut-out covers, as the alpha the device turns into them.
 @fragment
 fn fs_cutout_coverage(in: VertexOut) -> @location(0) vec4<f32> {
-    let coverage = cutoutCoverage(cutoutAlpha(in), in.factors.z);
+    let coverage = cutoutCoverage(cutoutAlpha(in), in.factors.z, in.base_color.a);
     if (coverage <= 0.0) {
         discard;
     }
@@ -489,7 +490,7 @@ fn fs_cutout_coverage(in: VertexOut) -> @location(0) vec4<f32> {
 // holes, which the coverage tells apart.
 @fragment
 fn fs_cutout_light(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
-    let coverage = cutoutCoverage(cutoutAlpha(in), in.factors.z);
+    let coverage = cutoutCoverage(cutoutAlpha(in), in.factors.z, in.base_color.a);
     let shaded = shadePremultiplied(in, is_front);
     if (coverage <= 0.0) {
         discard;

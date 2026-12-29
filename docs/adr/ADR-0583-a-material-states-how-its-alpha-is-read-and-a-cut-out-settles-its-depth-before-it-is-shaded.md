@@ -68,9 +68,9 @@ It replaces `PbrMaterial::alpha_blend`, field and method. A translucent instance
 as `Cutout` with `alphaCutoff` or 0.5, and `BLEND` as `Blend`; the writer states the mode, `BLEND` for
 what is translucent. A cutoff that is not finite makes the material not finite.
 
-An image under `Opaque` is loaded with its texels as the file gives them and not premultiplied, so a
-texel of alpha zero shows the colour it stores. A live surface, which is premultiplied as it is drawn,
-shows its colours over black.
+An image under `Opaque`, or under a cutoff of zero, is loaded with its texels as the file gives them and
+not premultiplied, so a texel of alpha zero shows the colour it stores. A live surface, which is
+premultiplied as it is drawn, shows its colours over black.
 
 ### §2 A cut-out is drawn twice at four samples
 
@@ -82,8 +82,9 @@ At four samples the cut-outs are drawn twice in that pass:
 
 1. Their depth, with no colour written. The pipeline has alpha to coverage on, and the shader answers
    `(alpha - cutoff) / ramp + 0.5`, where `ramp` is how much the alpha changes in a pixel, at most twice
-   the way from the cutoff to zero or to one. So an empty texel covers nothing and a full one covers
-   all; where the alpha does not change it is compared with the cutoff.
+   the way from the cutoff to zero or to the base alpha, which is that of a full texel. So an empty
+   texel covers nothing and a full one covers all; where the alpha does not change it is compared with
+   the cutoff.
 2. Their light, with an alpha of one, where the depth is equal. A pixel whose coverage is zero is
    discarded, for another surface may lie at that very depth behind a hole.
 
@@ -116,6 +117,8 @@ built ahead of the frames (`DeferredPipeline::Scene3dCutouts`).
   sampled three times.
 - Bad, because the levels of a texture average its alpha: a cut-out with more gaps than leaves loses area
   as it goes away. `docs/gaps.md` says so.
+- Bad, because an image is premultiplied in its eight bits: under a cutoff of a few hundredths the
+  colours of the faintest texels that are there come out coarse.
 - Bad, because a ray and a drag meet the whole mesh, holes included.
 - Neutral, because which samples a share of a pixel fills is the device's choice. Where another surface
   lies at the very depth of a cut-out, the pixels its edge crosses may show either.
@@ -124,6 +127,7 @@ built ahead of the frames (`DeferredPipeline::Scene3dCutouts`).
 
 - `scene3d_cutout_readback`: `a_cut_out_ends_where_its_alpha_meets_the_cutoff`, `a_texel_is_there_or_not`,
   `the_ramp_of_an_edge_ends_at_an_empty_texel_and_a_full_one`,
+  `a_cutoff_of_nothing_shows_what_a_transparent_texel_stores`,
   `the_leaves_of_a_mesh_hide_each_other_in_any_order`, `a_hole_shows_a_surface_at_the_same_depth`,
   `a_cut_out_casts_its_shape`, `an_opaque_material_ignores_its_alpha`.
 - `scene3d_glb_maps`: `a_material_takes_the_meaning_of_its_alpha`,

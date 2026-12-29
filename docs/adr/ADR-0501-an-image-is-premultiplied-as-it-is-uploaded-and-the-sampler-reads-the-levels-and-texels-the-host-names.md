@@ -5,6 +5,7 @@
 - **Revised:** 2026-12-24: the two routes' pipelines are placed in the warm-up's lists (ADR-0513 §4), where a
   first set and a worker's list held them.
 - **Revised:** 2026-12-29: §1 and §6 state what a fragment program reads as ADR-0564 has it.
+- **Revised:** 2026-12-29: §4 states which filters are a colour of the draw and what binds the others.
 - **Supersedes:** [ADR-0457](ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md)
   for the taps an image draw and an image shader load one by one (option 2, §1), the colour filter on
   each (option 2, §1) and the anisotropic image sampler with its target (option 5, §1);
@@ -115,7 +116,7 @@ pixel and every picture is still the one the walk draws.
   transparent texels. One that stays straight, of half floats or of blocks, is interpolated there as it is:
   the 3D shaders have no walk.
 - A reader of other data than a colour (a slot of a fragment program at `FilterQuality::None`, a material's
-  data maps), or of a colour whose alpha is ignored (a base colour under `AlphaMode::Opaque`, ADR-0583 §1),
+  data maps), or of a colour seen where its alpha is zero (a base colour under `AlphaMode::Opaque`, ADR-0583 §1),
   asks for `TextureKey::as_given`, which is never premultiplied. The key
   says which of the two an entry is, so an image used both ways has two entries, but for a `KTX2` image that
   is opaque or whose blocks the device samples, which has one.
@@ -186,6 +187,14 @@ pixel and every picture is still the one the walk draws.
   `Canvas::draw_image_filtered` under an opaque paint and a `ColorFilter` layer over the image draw the
   same picture. Under a translucent paint they differ by design: the draw filters the image and then
   fades it, the layer filters what was faded.
+- A filter by a blend mode often comes to a product with one colour (`ImageColoring`,
+  `record/image_source.rs`): `Modulate`, `DstIn` and `DstOut` to the sample times a colour, `SrcIn`, and
+  `SrcAtop` of an opaque colour, to its alpha times one. That colour joins the tint and a bit of the read
+  asks for the alpha alone, so a row of icons in as many colours is one draw. A product is not held to
+  `0..=1` as a filter is, so a colour past that keeps its filter, and so does an image with a range or of half floats but for its
+  alpha. A sprite's own colour lies beneath its image: the same, its two operands swapped.
+- Any other filter is a uniform the draw binds at an offset of the frame's ring, in the pass its neighbours share.
+  Images in a row under one filter are one draw.
 
 ### §5. No anisotropic sampler
 

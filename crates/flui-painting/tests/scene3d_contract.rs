@@ -933,6 +933,13 @@ pub fn a_generated_tangent_knows_a_mirrored_mapping() {
 /// +                _ = cutoff;
 /// ```
 ///
+/// Red-check: the cutoff left out of what a kept image is compared by
+/// ```diff
+/// src/scene3d/scene.rs
+/// -            self.f32(cutoff);
+/// +            _ = cutoff;
+/// ```
+///
 /// Red-check: any cutoff taken
 /// ```diff
 /// src/scene3d/scene.rs
@@ -957,11 +964,17 @@ fn a_cutoff_is_part_of_what_a_material_is() {
             Matrix4::IDENTITY,
         ));
         let mut canvas = Canvas::new();
+        let content = scene.content_hash();
         canvas.draw_scene3d(Rect::from_xywh(0.0, 0.0, 10.0, 10.0), scene);
-        canvas.finish().fingerprint()
+        (canvas.finish().fingerprint(), content)
     });
-    for (index, print) in prints.iter().enumerate() {
-        assert!(!prints[..index].contains(print), "{:?}", modes[index]);
+    for (index, (print, content)) in prints.iter().enumerate() {
+        let mut before = prints[..index].iter();
+        assert!(
+            before.all(|(other, hash)| other != print && hash != content),
+            "{:?}",
+            modes[index]
+        );
     }
     let cutoff = |cutoff| PbrMaterial::default().alpha_mode(AlphaMode::Cutout { cutoff });
     assert!(cutoff(0.5).is_finite());

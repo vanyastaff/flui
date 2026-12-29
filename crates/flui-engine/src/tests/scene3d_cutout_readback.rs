@@ -142,13 +142,21 @@ fn a_texel_is_there_or_not() {
 }
 
 /// A pixel in the middle of a full texel is covered, and one in the middle of an empty texel is
-/// not, also where the alpha jumps between the two and the cutoff is near to one of them.
+/// not, also where the alpha jumps between the two and the cutoff is near to one of them. A full
+/// texel has the alpha of the base colour.
 ///
 /// Red-check: the ramp reaches past an empty texel and a full one
 /// ```diff
 /// src/shaders/scene3d/pbr.wgsl
-/// -    let ramp = min(change, 2.0 * min(cutoff, 1.0 - cutoff));
+/// -    let ramp = min(change, 2.0 * min(cutoff, whole - cutoff));
 /// +    let ramp = change;
+/// ```
+///
+/// Red-check: a full texel taken for one whatever the base colour
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -    let ramp = min(change, 2.0 * min(cutoff, whole - cutoff));
+/// +    let ramp = min(change, 2.0 * min(cutoff, 1.0 - cutoff));
 /// ```
 #[test]
 fn the_ramp_of_an_edge_ends_at_an_empty_texel_and_a_full_one() {
@@ -158,16 +166,18 @@ fn the_ramp_of_an_edge_ends_at_an_empty_texel_and_a_full_one() {
     // The jump lies between two pixels that take their derivative together.
     // An anisotropic sampler takes some of the neighbour, which is a sample of the four at most.
     let image = alphas(|x, _| if x < 81 { 0 } else { 255 });
-    for cutoff in [0.2, 0.8] {
+    for (cutoff, whole) in [(0.2, 1.0), (0.8, 1.0), (0.4, 0.5)] {
+        let mut material = cutout(image.clone(), cutoff, [GLOW; 3]);
+        material.base_color[3] = whole;
         let scene = unlit(front_orthographic())
             .with_msaa_samples(4)
-            .with_instance(wall(cutout(image.clone(), cutoff, [GLOW; 3])));
+            .with_instance(wall(material));
         let shares = shares(&render_160x100(&renderer, scene), 50);
         for (x, share) in shares.iter().enumerate() {
             let want = if x < 81 { 0.0 } else { 1.0 };
             assert!(
                 (share - want).abs() < 0.3,
-                "cutoff {cutoff}, pixel {x}: {share}"
+                "cutoff {cutoff} of {whole}, pixel {x}: {share}"
             );
         }
     }
@@ -348,8 +358,8 @@ fn a_cut_out_casts_its_shape() {
 /// Red-check: the colours multiplied by their alpha as they are uploaded
 /// ```diff
 /// src/replay/scene3d/materials.rs
-/// -                let reads_alpha = inst.material.alpha_mode != AlphaMode::Opaque;
-/// +                let reads_alpha = true;
+/// -        AlphaMode::Opaque => false,
+/// +        AlphaMode::Opaque => true,
 /// ```
 ///
 /// Red-check: the alpha read
@@ -377,4 +387,31 @@ fn an_opaque_material_ignores_its_alpha() {
     assert!(pixel_at(&whole, 160, 80, 50)[0] > 100);
     assert!(draw([0, 0, 128, 255], 1.0) == whole, "the texels' alpha");
     assert!(draw([255; 4], 0.3) == whole, "the base colour's alpha");
+}
+
+/// At a cutoff of nothing every texel is there, and one of no alpha shows the colour it stores.
+///
+/// Red-check: the colours multiplied by their alpha whatever the cutoff
+/// ```diff
+/// src/replay/scene3d/materials.rs
+/// -        AlphaMode::Cutout { cutoff } => cutoff > 0.0,
+/// +        AlphaMode::Cutout { .. } => true,
+/// ```
+#[test]
+fn a_cutoff_of_nothing_shows_what_a_transparent_texel_stores() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let draw = |alpha: u8| {
+        let texel = [200, 120, 40, alpha];
+        let material = PbrMaterial::from_color(Color::WHITE, 1.0)
+            .base_color_image(Image::from_rgba8(1, 1, texel.to_vec()))
+            .alpha_mode(AlphaMode::Cutout { cutoff: 0.0 });
+        let sky = EnvironmentLight3d::new([0.6; 3], [0.6; 3], 1.0);
+        let scene = unlit(front_orthographic()).with_environment(sky);
+        render_160x100(&renderer, scene.with_instance(wall(material)))
+    };
+    let whole = draw(255);
+    assert!(pixel_at(&whole, 160, 80, 50)[0] > 100);
+    assert!(draw(0) == whole, "a texel of no alpha");
 }

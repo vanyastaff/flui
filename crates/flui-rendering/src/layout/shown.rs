@@ -6,6 +6,7 @@ use flui_foundation::geometry::{Matrix4, Offset, PRECISION_ERROR_TOLERANCE, Poin
 
 use super::{Kept, One, Render};
 use crate::protocol::BoxProtocol;
+use crate::traits::PaintTransform;
 
 /// What a mounted node shows, lent to the hooks that draw or measure: its configuration and what
 /// its last layout committed.
@@ -32,6 +33,13 @@ impl<T: Render<Children = One<BoxProtocol, Kept>>> Shown<'_, T> {
     #[must_use]
     pub const fn child_rect(&self) -> Option<Rect> {
         self.child.rect
+    }
+
+    /// The area that layout aligned the child in ([`Laid::place_in`](super::Laid::place_in)), in the
+    /// coordinates of the box. `None` where it was [placed](super::Laid::place) in none.
+    #[must_use]
+    pub const fn child_area(&self) -> Option<Rect> {
+        self.child.area
     }
 
     /// Whether [`child_rect`](Self::child_rect) is what the box shows: `false` before the first
@@ -67,6 +75,8 @@ fn leaves(size: Size, child: Rect) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChildPlace {
     pub(super) rect: Option<Rect>,
+    /// The area the child was aligned in, where the body said so.
+    pub(super) area: Option<Rect>,
     pub(super) is_sound: bool,
 }
 
@@ -74,6 +84,7 @@ impl ChildPlace {
     /// Of a node no layout has reached.
     pub(super) const UNKNOWN: Self = Self {
         rect: None,
+        area: None,
         is_sound: false,
     };
 
@@ -171,8 +182,7 @@ impl Presented {
     /// Whether nothing of the child can be seen: its plane is drawn as a line or a point, or
     /// nowhere.
     pub(super) fn is_collapsed(&self) -> bool {
-        let determinant = self.matrix.flattened().determinant();
-        determinant == 0.0 || !determinant.is_finite()
+        PaintTransform::at_rest(self.matrix).is_collapsed()
     }
 
     /// The move the matrix is, which needs no layer of its own.

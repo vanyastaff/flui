@@ -95,9 +95,8 @@ pub(super) fn resolve_materials(
     for (idx, inst) in instances.iter().enumerate() {
         let (base_view, base_range, base_texels) = match &inst.material.base_color_texture {
             Some(SurfaceContent::Image(img)) => {
-                // Its hidden colours show where the alpha is ignored.
-                let reads_alpha = inst.material.alpha_mode != AlphaMode::Opaque;
-                let loaded = load_color_texture(resources, img, reads_alpha);
+                let loaded =
+                    load_color_texture(resources, img, hides_colour(inst.material.alpha_mode));
                 complete &= loaded.is_some();
                 match loaded {
                     Some(texture) if texture.is_premultiplied => (
@@ -181,11 +180,22 @@ pub(super) fn mesh_instance(
     }
 }
 
+/// Whether a texel of no alpha is never seen, so that its colour must not bleed into its neighbours'.
+/// Where it is seen, the texture keeps the colour it stores.
+fn hides_colour(mode: AlphaMode) -> bool {
+    match mode {
+        AlphaMode::Opaque => false,
+        AlphaMode::Cutout { cutoff } => cutoff > 0.0,
+        _ => true,
+    }
+}
+
 /// How `pbr.wgsl` reads the alpha of a material, and the cutoff of a cut-out: `0` as it is, `1`
-/// compared with the cutoff, `2` not at all.
+/// compared with the cutoff, `2` compared so while the colour of a texel is taken without it.
 fn alpha_reading(mode: AlphaMode) -> [f32; 2] {
     match mode {
-        AlphaMode::Cutout { cutoff } => [1.0, cutoff],
+        AlphaMode::Cutout { cutoff } if hides_colour(mode) => [1.0, cutoff],
+        AlphaMode::Cutout { cutoff } => [2.0, cutoff],
         AlphaMode::Opaque => [2.0, 0.0],
         _ => [0.0, 0.0],
     }

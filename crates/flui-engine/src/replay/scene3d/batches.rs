@@ -214,7 +214,7 @@ mod tests {
         }
     }
 
-    /// Interleaved instances of two meshes and two blend classes land in
+    /// Interleaved instances of two meshes and two kinds of surface land in
     /// contiguous ranges, mesh by mesh, each in scene order within its batch.
     #[test]
     fn interleaved_instances_are_placed_contiguous_per_batch_and_mesh() {
