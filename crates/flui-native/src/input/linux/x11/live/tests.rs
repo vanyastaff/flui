@@ -50,6 +50,12 @@ impl WindowHandler for ResetsTheCursor {
     fn location_requested(&self, _: String) {}
     fn back_gesture(&self, _: flui_platform::BackGestureEvent) {}
 
+    fn native_view(
+        &self,
+        _: flui_foundation::NativeViewId,
+        _: flui_platform::native_view::NativeViewEvent,
+    ) {
+    }
     fn menu_bar(&self, _: flui_platform::menu::MenuBarEvent) {}
     fn is_menu_entry_enabled(&self, _: flui_platform::menu::MenuEntryId) -> bool {
         false
@@ -313,6 +319,12 @@ impl WindowHandler for KeysHeard {
     fn location_requested(&self, _: String) {}
     fn back_gesture(&self, _: flui_platform::BackGestureEvent) {}
 
+    fn native_view(
+        &self,
+        _: flui_foundation::NativeViewId,
+        _: flui_platform::native_view::NativeViewEvent,
+    ) {
+    }
     fn menu_bar(&self, _: flui_platform::menu::MenuBarEvent) {}
     fn is_menu_entry_enabled(&self, _: flui_platform::menu::MenuEntryId) -> bool {
         false

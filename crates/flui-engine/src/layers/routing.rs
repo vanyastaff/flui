@@ -101,6 +101,9 @@ fn dispatch_command(command: DrawCommand<'_>, dispatcher: &mut LayerDispatcher<'
                 transform,
             );
         }
+        DrawOp::NativeView { view, dst } => {
+            dispatcher.render_native_view(*view, *dst, transform);
+        }
         DrawOp::Shadow {
             path,
             color,

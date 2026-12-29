@@ -19,6 +19,8 @@ use crate::executor::{
     FrameStatus, RasterCommand, RasterExecutor, SendOutcome, SlotConfig, SlotId, SlotTarget,
 };
 
+#[cfg(feature = "testing")]
+mod native_views;
 #[cfg(not(target_arch = "wasm32"))]
 mod pipelines;
 #[cfg(feature = "testing")]

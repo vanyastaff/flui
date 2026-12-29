@@ -1855,6 +1855,8 @@ pub(crate) struct PendingOpacityLayer {
     /// attached to the composite's `TextureInstance` in `flush_opacity_layer`,
     /// so the clip's coverage multiplies the finished group exactly once.
     pub(crate) composite_clip: Option<GroupClip>,
+    /// Which half of a layer with a native view in it this is, if one.
+    pub(crate) half: Option<super::compositor::GroupHalf>,
     /// Its number where a segment draws its quads (`record::content_place`), so that its own turn draws
     /// nothing into the attachment.
     pub(crate) shown_as: Option<ShownContent>,

@@ -1,0 +1,267 @@
+//! The motion of a value that is sent from one end to the next as a whole, a mesh or a lens: a track of
+//! runs that add up (ADR-0439 §2) where the raster side can draw it, run on the UI thread where it
+//! cannot.
+
+use std::fmt;
+use std::rc::Rc;
+
+use flui_animation::{Animatable, Animation, MotionSpec, Vsync};
+use flui_foundation::geometry::Lerp;
+use flui_layer::{LensMix, LensTrack, MeshTrack, MotionTrack, TrackSample, TrackTime};
+use flui_painting::styling::MeshGradient;
+use flui_scheduler::ClockSource;
+use flui_view::environment::VsyncScope;
+use flui_view::prelude::LifecycleContext;
+
+use super::implicitly_animated::ImplicitMotion;
+use super::tracked_motion::{clock_of, raster_track};
+
+/// A track of runs that add up.
+pub(crate) trait SentTrack: Clone + 'static {
+    /// What the track moves.
+    type Value: Clone + PartialEq + 'static;
+
+    /// Whether a motion leads from one value to the other: where none does, the new one shows at once.
+    fn meets(begin: &Self::Value, end: &Self::Value) -> bool;
+
+    /// The value at `t` of the way between two that [meet](Self::meets).
+    fn between(begin: &Self::Value, end: &Self::Value, t: f64) -> Self::Value;
+
+    /// `under_way`, or a track at rest at `shown`, sent to `end`; `None` where no track states it.
+    fn sent(
+        under_way: Option<&Self>,
+        shown: &Self::Value,
+        end: &Self::Value,
+        at: TrackTime,
+        fade: MotionTrack,
+    ) -> Option<Self>;
+
+    /// The value at `at`.
+    fn value_at(&self, at: TrackTime) -> Self::Value;
+}
+
+/// Meshes meet on the same grid.
+impl SentTrack for MeshTrack {
+    type Value = MeshGradient;
+
+    fn meets(begin: &MeshGradient, end: &MeshGradient) -> bool {
+        (begin.columns(), begin.rows()) == (end.columns(), end.rows())
+    }
+
+    fn between(begin: &MeshGradient, end: &MeshGradient, t: f64) -> MeshGradient {
+        begin.lerp_to(end, t)
+    }
+
+    fn sent(
+        under_way: Option<&Self>,
+        shown: &MeshGradient,
+        end: &MeshGradient,
+        at: TrackTime,
+        fade: MotionTrack,
+    ) -> Option<Self> {
+        let under_way = under_way.map_or_else(|| Self::still(shown.clone()), Self::clone);
+        under_way.try_sent(end.clone(), at, fade).ok()
+    }
+
+    fn value_at(&self, at: TrackTime) -> MeshGradient {
+        self.mesh_at(at)
+    }
+}
+
+/// A lens meets any other, and no lens meets none.
+impl SentTrack for LensTrack {
+    type Value = Option<LensMix>;
+
+    fn meets(begin: &Option<LensMix>, end: &Option<LensMix>) -> bool {
+        begin.is_some() && end.is_some()
+    }
+
+    fn between(begin: &Option<LensMix>, end: &Option<LensMix>, t: f64) -> Option<LensMix> {
+        Some(begin.as_ref()?.lerp_to(end.as_ref()?, t))
+    }
+
+    fn sent(
+        under_way: Option<&Self>,
+        shown: &Option<LensMix>,
+        end: &Option<LensMix>,
+        at: TrackTime,
+        fade: MotionTrack,
+    ) -> Option<Self> {
+        let (shown, end) = ((*shown)?, (*end)?);
+        let under_way = under_way.map_or_else(|| Self::still(shown), Self::clone);
+        under_way.try_sent(end, at, fade).ok()
+    }
+
+    fn value_at(&self, at: TrackTime) -> Option<LensMix> {
+        Some(self.mix_at(at))
+    }
+}
+
+/// The two ends of a run.
+struct Ends<T: SentTrack> {
+    begin: T::Value,
+    end: T::Value,
+}
+
+impl<T: SentTrack> Clone for Ends<T> {
+    fn clone(&self) -> Self {
+        Self {
+            begin: self.begin.clone(),
+            end: self.end.clone(),
+        }
+    }
+}
+
+impl<T: SentTrack> Animatable for Ends<T> {
+    type Value = T::Value;
+
+    fn transform(&self, t: f64) -> T::Value {
+        if t == 0.0 {
+            self.begin.clone()
+        } else if t == 1.0 {
+            self.end.clone()
+        } else {
+            T::between(&self.begin, &self.end, t)
+        }
+    }
+}
+
+/// The owner of one value that is sent from end to end.
+///
+/// A new end is stated as a track, with the animation held at that end, when the motion has a form the
+/// raster side evaluates and the clock runs in real time ([`Vsync::runs_in_real_time`]): each part of
+/// the value goes on from where it is, at its speed. Otherwise the tree moves it from the value shown,
+/// at rest.
+pub(crate) struct SentMotion<T: SentTrack> {
+    /// The two ends of a run the tree moves; the same one twice where a track draws the motion.
+    ends: Ends<T>,
+    progress: ImplicitMotion<f64>,
+    /// `ends` at `progress`.
+    source: Rc<dyn Animation<T::Value>>,
+    /// The run stated last, kept after it settles until the tree moves the value instead.
+    track: Option<T>,
+    clock: Option<ClockSource>,
+    vsync: Option<Vsync>,
+}
+
+impl<T: SentTrack> fmt::Debug for SentMotion<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SentMotion")
+            .field("tracked", &self.track.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<T: SentTrack> SentMotion<T> {
+    /// At rest at `value`.
+    pub(crate) fn new(
+        label: &'static str,
+        value: T::Value,
+        motion: &MotionSpec,
+        ctx: &dyn LifecycleContext,
+    ) -> Self {
+        let progress = ImplicitMotion::new(label, 1.0, 1.0, motion);
+        let ends = Ends {
+            begin: value.clone(),
+            end: value,
+        };
+        Self {
+            source: Rc::new(ends.clone().animate(Rc::new(progress.stream()))),
+            ends,
+            progress,
+            track: None,
+            clock: clock_of(ctx),
+            vsync: None,
+        }
+    }
+
+    /// Follow the ambient clock: call from `init_state` and `did_change_dependencies`.
+    pub(crate) fn bind(&mut self, ctx: &dyn LifecycleContext) {
+        self.vsync = VsyncScope::maybe_of(ctx);
+        self.progress.bind_to(self.vsync.as_ref());
+    }
+
+    /// The value the tree shows, held at the end of the motion while a track draws it.
+    pub(crate) fn source(&self) -> Rc<dyn Animation<T::Value>> {
+        Rc::clone(&self.source)
+    }
+
+    /// The value a run of the tree starts from, for a render object not mounted yet.
+    pub(crate) fn begin(&self) -> &T::Value {
+        &self.ends.begin
+    }
+
+    /// The track that draws the value in place of [`Self::source`].
+    pub(crate) fn track(&self) -> Option<T> {
+        self.track.clone()
+    }
+
+    fn now(&self) -> TrackTime {
+        (self.clock.as_ref()).map_or(TrackTime::REST, |clock| TrackTime::now(clock))
+    }
+
+    /// The value shown at `now`.
+    fn shown(&self, now: TrackTime) -> T::Value {
+        match &self.track {
+            Some(track) => track.value_at(now),
+            None => self.ends.transform(self.progress.value()),
+        }
+    }
+
+    /// The motion to `end` from `shown` at `now` as a track; `None` where the tree is to move it.
+    fn lay(
+        &self,
+        shown: &T::Value,
+        end: &T::Value,
+        motion: &MotionSpec,
+        now: TrackTime,
+    ) -> Option<T> {
+        if self.clock.is_none() || !self.vsync.as_ref().is_some_and(Vsync::runs_in_real_time) {
+            return None;
+        }
+        let whole = TrackSample {
+            value: 1.0,
+            velocity: 0.0,
+        };
+        let fade = raster_track(motion, now, whole, 0.0)?;
+        T::sent(self.track.as_ref(), shown, end, now, fade)
+    }
+
+    /// Move toward `end` by `motion`; the same end leaves a stated track alone.
+    pub(crate) fn retarget(&mut self, end: T::Value, motion: &MotionSpec) {
+        if end == self.ends.end {
+            // A motion change alone applies to a run the tree moves.
+            if self.track.is_none() {
+                self.progress.retarget(1.0, motion);
+            }
+            return;
+        }
+        let now = self.now();
+        let shown = self.shown(now);
+        let meets = T::meets(&shown, &end);
+        let track = if meets {
+            self.lay(&shown, &end, motion, now)
+        } else {
+            None
+        };
+        let moves = meets && track.is_none();
+        let begin = if moves { shown } else { end.clone() };
+        let ends = Ends { begin, end };
+        let source = Rc::new(ends.clone().animate(Rc::new(self.progress.stream())));
+        let origin = if moves { 0.0 } else { 1.0 };
+        let (ends_slot, source_slot, track_slot) =
+            (&mut self.ends, &mut self.source, &mut self.track);
+        // Installed as the run is admitted: a motion that is refused leaves the run as it was.
+        let mut replaced = None;
+        self.progress.restart_then(origin, 1.0, motion, || {
+            *ends_slot = ends;
+            *track_slot = track;
+            replaced = Some(std::mem::replace(source_slot, source));
+        });
+        drop(replaced);
+    }
+
+    pub(crate) fn dispose(&mut self) {
+        self.progress.dispose();
+    }
+}

@@ -902,6 +902,9 @@ impl HeadlessHost {
     pub(super) fn close_presentation(&mut self, id: PresentationId) -> bool {
         let address = self.address(id);
         let mut first = FirstPanic::new();
+        if self.is_open(HeadlessWindowId(id)) {
+            self.close_native_views(HeadlessWindowId(id), &mut first);
+        }
         let closed = first.contain(|| self.remove_presentation(id));
         // A close that panicked has removed the window already: the table
         // hears of it either way, and ignores a window it does not keep.

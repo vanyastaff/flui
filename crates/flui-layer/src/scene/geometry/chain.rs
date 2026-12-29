@@ -46,11 +46,15 @@ pub(crate) fn map_out_spread(links: &Links<'_>, scope: Scope) -> Reach {
     let mut carried = 0.0;
     for (index, link) in links.steps().iter().enumerate() {
         match link {
-            Link::Clip(_) | Link::Swept(_) | Link::Filter(..) | Link::Extent(_) => {
+            Link::Clip(..) | Link::Swept(_) | Link::Filter(..) | Link::Extent(_) => {
                 ctms.push((ctm, carried));
             }
             Link::Popup(_) | Link::Hidden | Link::Everywhere => {}
-            Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) => {
+            Link::Translate(_)
+            | Link::Matrix(..)
+            | Link::Resolved(_)
+            | Link::Carried(_)
+            | Link::Swung(_) => {
                 if let Some(camera) = links.enter(link, &mut ctm, &mut carried) {
                     cameras.push((index, camera));
                 }
@@ -60,7 +64,11 @@ pub(crate) fn map_out_spread(links: &Links<'_>, scope: Scope) -> Reach {
     let mut out = landed(&ctm, scope, carried);
     for (index, link) in links.steps().iter().enumerate().rev() {
         out = match *link {
-            Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) => {
+            Link::Translate(_)
+            | Link::Matrix(..)
+            | Link::Resolved(_)
+            | Link::Carried(_)
+            | Link::Swung(_) => {
                 if cameras.last().is_some_and(|(at, _)| *at == index)
                     && let Some((_, camera)) = cameras.pop()
                 {
@@ -71,12 +79,14 @@ pub(crate) fn map_out_spread(links: &Links<'_>, scope: Scope) -> Reach {
             }
             Link::Popup(_) | Link::Hidden => Reach::Nothing,
             Link::Everywhere => Reach::Unbounded,
-            Link::Clip(_) | Link::Swept(_) | Link::Filter(..) | Link::Extent(_) => {
+            Link::Clip(..) | Link::Swept(_) | Link::Filter(..) | Link::Extent(_) => {
                 let (ctm, carried) = ctms
                     .pop()
                     .expect("BUG: every step of the chain that reads its space has its map");
                 match *link {
-                    Link::Clip(clip) => clipped(out, pixels_of(mapped(&ctm, clip)).spread(carried)),
+                    Link::Clip(clip, _) => {
+                        clipped(out, pixels_of(mapped(&ctm, clip)).spread(carried))
+                    }
                     Link::Swept(sweep) => swept(out, sweep.under(&ctm)),
                     Link::Filter(filter, _) => filtered(filter, out, &ctm),
                     Link::Extent(rect) => out.union(mapped(&ctm, rect).spread(carried)),
@@ -178,13 +188,15 @@ impl Chain {
     pub(crate) fn extend(mut self, links: &Links<'_>, steps: &mut Steps) -> Self {
         for link in links.steps() {
             let step = match *link {
-                Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) => {
-                    match links.enter(link, &mut self.ctm, &mut self.carried) {
-                        Some(camera) => Outer::Camera(camera),
-                        None => continue,
-                    }
-                }
-                Link::Clip(clip) => {
+                Link::Translate(_)
+                | Link::Matrix(..)
+                | Link::Resolved(_)
+                | Link::Carried(_)
+                | Link::Swung(_) => match links.enter(link, &mut self.ctm, &mut self.carried) {
+                    Some(camera) => Outer::Camera(camera),
+                    None => continue,
+                },
+                Link::Clip(clip, _) => {
                     let clip = pixels_of(mapped(&self.ctm, clip)).spread(self.carried);
                     if let Some(&(Outer::Clip(outer), outward)) =
                         self.innermost.map(|at| steps.get(at))

@@ -7,6 +7,7 @@
 pub(crate) mod add;
 pub(crate) mod analyze;
 pub(crate) mod build;
+pub(crate) mod check;
 pub(crate) mod clean;
 pub(crate) mod completions;
 pub(crate) mod create;

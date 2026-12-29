@@ -11,6 +11,7 @@ use flui_painting::styling::{Color, Shadow};
 use flui_painting::testing::{text_context_rebreaks, text_context_shapings};
 use flui_painting::typography::{
     TextAlign, TextBaseline, TextDecoration, TextOverflow, TextPosition, TextSpan, TextStyle,
+    TextWrap,
 };
 use flui_painting::{
     Canvas, DisplayList, DrawOp, Invalidation, TextConstraints, TextContext, TextMeasurement,
@@ -38,7 +39,9 @@ const FAMILY: &str = "\u{1f469}\u{200d}\u{1f467}";
 const PROBE_ARABIC: &[u8] = include_bytes!("../assets/fonts/probe-arabic-ligature.ttf");
 
 fn label(text: TextSpan, overflow: TextOverflow) -> TextPainter {
-    painter(text).with_wrap(false).with_overflow(overflow)
+    painter(text)
+        .with_wrap(TextWrap::NoWrap)
+        .with_overflow(overflow)
 }
 
 fn laid_out(mut painter: TextPainter, width: f64) -> TextPainter {
@@ -854,7 +857,7 @@ pub(crate) fn a_box_keeps_the_lines_it_is_high_for() {
     let spaced = TextSpan::styled("one\ntwo", sized(14.0))
         .with_child(TextSpan::styled("\n", sized(40.0)))
         .with_child(TextSpan::styled("three\nfour", sized(14.0)));
-    for wrap in [true, false] {
+    for wrap in [TextWrap::Wrap, TextWrap::NoWrap] {
         let set = |overflow| {
             painter(spaced.clone())
                 .with_wrap(wrap)
@@ -875,8 +878,8 @@ pub(crate) fn a_box_keeps_the_lines_it_is_high_for() {
             let mut cut = set(TextOverflow::Ellipsis);
             in_box(&mut cut, &mut ctx, 300.0, height);
             let lines = cut.line_metrics().len();
-            assert_eq!(lines, kept, "wrap {wrap}, in a box {height} high");
-            assert!(cut.height() <= height + 0.01, "wrap {wrap}, {height} high");
+            assert_eq!(lines, kept, "{wrap:?}, in a box {height} high");
+            assert!(cut.height() <= height + 0.01, "{wrap:?}, {height} high");
         }
     }
 }
@@ -1026,5 +1029,38 @@ pub(crate) fn a_drag_of_a_cut_label_shapes_nothing() {
         let shaped = text_context_shapings(&ctx) - before;
         // The cache keeps what it sees a second time.
         assert_eq!(shaped, if at < 2 { 2 } else { 1 }, "{name}");
+    }
+}
+
+/// A cut label whose text holds a character that moves the pen back, dragged pixel by pixel, hides
+/// what a fresh one hides: the box has room for the character before that one too.
+pub(crate) fn a_drag_over_letters_set_back_hides_what_a_fresh_label_does() {
+    let style = |size, spacing| {
+        let style = TextStyle::new().with_font_size(size);
+        style.with_letter_spacing(spacing)
+    };
+    let text = TextSpan::new("")
+        .with_child(TextSpan::new("1,234.5n\u{a0}").with_style(style(10.0, -3.0)))
+        .with_child(TextSpan::new("a long word").with_style(style(32.0, -3.0)));
+    let fonts = fonts();
+    for overflow in CUTS {
+        let mut moved = label(text.clone(), overflow);
+        let mut ctx = TextContext::new(&fonts);
+        let mut cuts = BTreeSet::new();
+        for width in (600..=1700)
+            .rev()
+            .step_by(3)
+            .map(|tenths| f64::from(tenths) / 10.0)
+        {
+            moved.layout(&mut ctx, 0.0, width).expect("lays out");
+            let mut fresh = label(text.clone(), overflow);
+            fresh
+                .layout(&mut keeping_nothing(&fonts), 0.0, width)
+                .expect("lays out");
+            assert_eq!(hidden(&moved), hidden(&fresh), "{overflow:?} in {width}");
+            assert_eq!(moved.size(), fresh.size(), "{overflow:?} in {width}");
+            cuts.extend(hidden(&fresh).into_iter().map(|cut| (cut.start, cut.end)));
+        }
+        assert!(cuts.len() > 5, "{overflow:?}: {cuts:?}");
     }
 }

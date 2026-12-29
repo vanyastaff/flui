@@ -31,6 +31,8 @@ mod follower;
 mod inspect;
 #[path = "leader_placement.rs"]
 mod leader_placement;
+#[path = "native_views.rs"]
+mod native_views;
 #[path = "pending_log.rs"]
 mod pending_log;
 
@@ -500,6 +502,10 @@ fn scene_patch_damage() {
             (
                 "a_texture_frame_damages_the_footprint_of_its_users",
                 d::a_texture_frame_damages_the_footprint_of_its_users,
+            ),
+            (
+                "a_frame_s_damage_is_composed_in_one_place",
+                d::a_frame_s_damage_is_composed_in_one_place,
             ),
             (
                 "a_version_draws_only_the_textures_of_attached_users",

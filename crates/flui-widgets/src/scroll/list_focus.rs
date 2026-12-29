@@ -264,20 +264,24 @@ impl ListFocusController {
     /// mounts after the list scrolls to it. `false` when the row cannot be
     /// reached (not built, and the list has no scroll position to move).
     fn move_to(&self, index: usize) -> bool {
+        let cause = match self.current_row() {
+            Some(current) if index < current => FocusCause::TraversalBack,
+            _ => FocusCause::Traversal,
+        };
         if let Some(node) = self
             .row_node(index)
             .and_then(|marker| focus_target(&marker))
         {
             self.inner.pending.set(None);
             self.remember(index);
-            let _ = node.request_focus_with(FocusCause::Traversal);
+            let _ = node.request_focus_with(cause);
             return true;
         }
         if !self.reach_row(index) {
             return false;
         }
         self.remember(index);
-        let _ = self.inner.node.request_focus_with(FocusCause::Traversal);
+        let _ = self.inner.node.request_focus_with(cause);
         true
     }
 
@@ -488,7 +492,11 @@ impl ListFocusController {
             .and_then(|marker| focus_target(&marker))
         {
             self.inner.pending.set(None);
-            let _ = node.request_focus_with(FocusCause::Traversal);
+            // The list held the focus meanwhile, which came the way the row's does.
+            let cause = (self.inner.node.focus_cause())
+                .filter(|cause| cause.is_traversal())
+                .unwrap_or(FocusCause::Traversal);
+            let _ = node.request_focus_with(cause);
         }
     }
 

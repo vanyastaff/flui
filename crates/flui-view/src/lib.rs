@@ -153,7 +153,7 @@ pub use lifecycle::{
 };
 pub use window_handle::{
     FullscreenHold, OrientationHold, PopupPlace, ScreenHold, ShowPopupError, WindowClosed,
-    WindowHandle, WindowMenuBar, WindowPopup, WindowSubscription,
+    WindowHandle, WindowMenuBar, WindowNativeView, WindowPopup, WindowSubscription,
 };
 // Opening windows beyond the first, owned by the code that opens them
 mod windows;

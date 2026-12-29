@@ -173,8 +173,6 @@ pub use app::{
 // The entry macro's seam: `#[flui::main]` expands to calls into it.
 #[doc(hidden)]
 pub use app::__entry;
-// The development reload driver `AppConfig::dev_reload` installs.
-pub use app::DevReload;
 // The main window's handle and its window requests need the desktop runner:
 // desktop only, matching `run_desktop`'s own cfg gate.
 #[cfg(all(

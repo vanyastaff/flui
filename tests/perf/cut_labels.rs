@@ -3,7 +3,7 @@
 
 use std::num::NonZeroU32;
 
-use flui::painting::typography::TextOverflow;
+use flui::painting::typography::{TextOverflow, TextWrap};
 use flui::rendering::objects::RenderParagraph;
 use flui::widgets::{Column, SingleChildScrollView, Text};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
@@ -21,7 +21,7 @@ fn column() -> UnobservedTester {
     let label = |index: usize| {
         let path = format!("projects/{index}/assembled/drawings/section {index} of the hull.pdf");
         Text::new(path)
-            .wrap(false)
+            .wrap(TextWrap::NoWrap)
             .overflow(TextOverflow::MiddleEllipsis)
     };
     let labels = (0..LABELS).map(label).collect::<Vec<Text>>();

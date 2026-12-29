@@ -1090,9 +1090,9 @@ It sits in this crate, below the runtime, so the host (`flui-app`) and the tool
 `flui-sdk`'s `view` glob re-export with no new SDK item. The trait is the driver half — `attach`, `detach`,
 `poll` (a `ReloadEvent::Loaded(CodeVersion)` per new build), `run_entry`, `image_code`
 and `applied` (a `ReloadOutcome`, ADR-0393 §3); the per-call seam a code patcher needs arrives with
-its first producer (ADR-0311 §7). Its bound is still `Send + 'static` and the application installs an
-instance; ADR-0311 makes it `'static` alone, built by each loop from a factory, as
-`dev_reload::DevSceneHook` is ([Accepted ADR sections not built yet](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
+its first producer (ADR-0311 §7). Both hooks are `'static` and not `Send`: each event loop builds its
+own on its owner thread from the factory the application installs, so a hook keeps owner-local state
+without a lock.
 
 A scene hook is a trait of its own with one method, `scene_frame`, which draws a window's frame in
 place of the widget tree. It lends the scene to a callback so a scene built by a plugin image cannot

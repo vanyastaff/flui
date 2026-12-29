@@ -1337,6 +1337,10 @@ fn keyboard_focus_contracts() {
             focus_is_visible_after_keyboard_and_assistive_moves,
         ),
         (
+            "a focused node tells what brought the focus",
+            a_focused_node_tells_what_brought_the_focus,
+        ),
+        (
             "a modality change notifies the focused node",
             modality_change_notifies_the_focused_node,
         ),
@@ -1857,6 +1861,26 @@ fn focus_is_visible_after_keyboard_and_assistive_moves() {
         nodes[1].has_visible_focus(),
         "assistive technology shows it"
     );
+}
+
+fn a_focused_node_tells_what_brought_the_focus() {
+    let (manager, nodes, _attachments) = manager_with_nodes(2);
+    assert_eq!(nodes[0].focus_cause(), None);
+    let _ = nodes[0].request_focus();
+    assert_eq!(nodes[0].focus_cause(), Some(FocusCause::Programmatic));
+    let heard = Rc::new(Cell::new(None));
+    let _subscription = nodes[1].subscribe({
+        let (heard, node) = (Rc::clone(&heard), Rc::downgrade(&nodes[1]));
+        move || heard.set(node.upgrade().and_then(|node| node.focus_cause()))
+    });
+    assert!(manager.focus_next());
+    assert_eq!(heard.get(), Some(FocusCause::Traversal), "a listener reads");
+    assert_eq!(nodes[0].focus_cause(), None);
+    assert!(manager.focus_previous());
+    assert_eq!(nodes[0].focus_cause(), Some(FocusCause::TraversalBack));
+    // The root scope goes round.
+    assert!(nodes[0].previous_focus());
+    assert_eq!(nodes[1].focus_cause(), Some(FocusCause::TraversalBack));
 }
 
 fn modality_change_notifies_the_focused_node() {

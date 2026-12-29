@@ -60,7 +60,6 @@ pub use flui_runtime::owner_turn::CloseRequestHandler;
 pub use flui_runtime::owner_turn::{CloseRequest, CloseRequestError, CloseResponse};
 #[cfg(not(target_os = "ios"))]
 pub use flui_view::CloseReason;
-pub use hot_reload::DevReload;
 #[cfg(feature = "images")]
 pub use window_icon::{WindowIconDecodeError, decode_window_icon};
 // The recording hook (ADR-0215 §1): the tap and the records it observes.
