@@ -708,8 +708,8 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         let _ = handle;
     }
 
-    /// The scene this box's paint effects stated a track in was drawn with every track settled
-    /// at `at`. Default: [`RenderUpdateImpact::NONE`](crate::RenderUpdateImpact::NONE). See
+    /// The scene this box's paint effects stated a track in was drawn with one of them settled
+    /// by `at`. Default: [`RenderUpdateImpact::NONE`](crate::RenderUpdateImpact::NONE). See
     /// [`RenderObject::track_settled`].
     fn track_settled(&mut self, at: flui_layer::TrackTime) -> crate::RenderUpdateImpact {
         let _ = at;

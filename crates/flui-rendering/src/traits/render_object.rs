@@ -974,8 +974,8 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         let _ = handle;
     }
 
-    /// The raster side drew the scene this node's paint effects stated a track in with every
-    /// track settled at `at` (ADR-0439 §6): a node that keeps a track past its settle time
+    /// The raster side drew the scene this node's paint effects stated a track in at `at`, by when
+    /// one of them settled (ADR-0439 §6): a node that keeps a track past its settle time
     /// drops it here, so its layer is a plain one again and the raster side stops evaluating
     /// it, and answers the marks that takes. Called by
     /// [`PipelineOwner::settle_tracks`](crate::pipeline::PipelineOwner::settle_tracks) for each
