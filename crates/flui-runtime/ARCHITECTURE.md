@@ -1660,6 +1660,13 @@ render object or view that panics while the tree is read (`kind`, `inspect`) ans
 `InspectPanicked` (`platform`) first and then continues on the owner thread, as an action does;
 pinned by `a_render_object_that_panics_while_read_answers_platform_before_the_owner_resumes`.
 
+**Where an element stands.** `layout.explain` (`agent_layout.rs`, ADR-0582) reads the committed layout
+and the version the scene last applied through `flui-rendering`'s `PipelineOwner::standing`, and
+writes the answer for the wire: distances to a hundredth of a pixel, a render object as its name, its
+kind, its measures and its creation site. A measure is an allow-list of value kinds (`measure`), so a
+text a render object describes itself with is in no answer; pinned by
+`a_wide_text_stands_where_its_letters_are` in `flui-testing`.
+
 **Audit.** `audit.screen` answers at the owner's turn (`agent_audit.rs`) and writes no rule of its
 own: `unnamed`, `target_size`, `unreachable` and `no_keyboard` are `flui-semantics`' `SemanticsOwner::audit_unnamed`,
 `audit_target_size` (by `flui-rendering`'s `PipelineOwner::revealed_size`), `audit_unreachable` and `audit_no_keyboard` over the committed tree, `content_overflow` and `text_cut`

@@ -1194,6 +1194,133 @@ fn elements_are_read_as_lines() {
     }
 }
 
+/// Where an element stands is read as a few lines: the distance, whose doing it is and the line to
+/// change, and of the gaps the odd one alone.
+#[test]
+fn where_an_element_stands_is_a_few_lines() {
+    let part = |node: &str, kind: &str, set: &str, line: u32| {
+        json!({
+            "node": node, "kind": kind, "set": set,
+            "made_at": { "file": "src/toolbar.rs", "line": line, "column": 9 },
+        })
+    };
+    let gap = |after: &str, before: &str, extra: Option<Value>| {
+        let spacing = json!({ "by": part("r12", "RenderFlex", "spacing=8", 20), "size": 8.0 });
+        let size = if extra.is_some() { 12.0 } else { 8.0 };
+        json!({
+            "after": after, "before": before, "size": size,
+            "parts": std::iter::once(spacing).chain(extra).collect::<Vec<_>>(),
+        })
+    };
+    let padded = json!({ "by": part("r40", "RenderPadding", "padding=left 4", 31), "size": 4.0 });
+    let answer = json!({
+        "frame": 412,
+        "element": "w1/e9",
+        "rect": { "x": 120.0, "y": 40.0, "width": 96.0, "height": 36.0 },
+        "placed": {
+            "content": part("r33", "RenderParagraph", "", 26),
+            "rect": { "x": 142.0, "y": 48.0, "width": 64.0, "height": 19.0 },
+            "against": part("r20", "RenderDecoratedBox", "", 24),
+            "around": { "x": 120.0, "y": 40.0, "width": 96.0, "height": 36.0 },
+            "insets": { "left": 22.0, "right": 10.0, "top": 8.0, "bottom": 9.0 },
+            "right": 6.0,
+            "down": -0.5,
+            "shifts": [
+                { "by": part("r31", "RenderPadding", "padding=left 16 right 4", 25),
+                  "right": 6.0, "down": 0.0 },
+                { "by": part("r32", "RenderAlign", "", 24), "right": 0.0, "down": -0.5 },
+            ],
+            "letters_below": 0.5,
+        },
+        "row": {
+            "parent": part("r12", "RenderFlex", "spacing=8", 20),
+            "gaps": [
+                gap("w1/e7", "w1/e8", None),
+                gap("w1/e8", "w1/e9", None),
+                gap("w1/e9", "w1/e10", Some(padded)),
+            ],
+            "at": 2,
+            "usual": 8.0,
+        },
+    });
+    let mut client = Client::start(
+        every_tier(),
+        vec![app(move |_, _| Reply::Result(answer.clone()))],
+    );
+    let answered = client.call("layout_explain", json!({ "element": "e9@0001" }));
+    assert_eq!(
+        text_of(&answered),
+        "e9@0001 at 120,40, 96 × 36 (frame 412)\n\
+         RenderParagraph r33 in RenderDecoratedBox r20: 6 right, 0.5 up\n\
+         \x20 inside its edges by left 22, right 10, top 8, bottom 9\n\
+         \x20 6 right by RenderPadding r31 (padding=left 16 right 4) at src/toolbar.rs:25:9\n\
+         \x20 0.5 up by RenderAlign r32 at src/toolbar.rs:24:9\n\
+         \x20 the letters stand 0.5 below the middle of their lines\n\
+         row in RenderFlex r12: gaps 8, 8, 12; it stands after 2 of them; most are 8\n\
+         \x20 12 between e9@0001 and e10@0001: 8 RenderFlex r12 (spacing=8) at \
+         src/toolbar.rs:20:9, 4 RenderPadding r40 (padding=left 4) at src/toolbar.rs:31:9\n"
+    );
+}
+
+/// What there is nothing to say of is said in as many words, gaps that are all alike are taken apart
+/// once, and more gaps than fit are counted.
+#[test]
+fn where_an_element_stands_is_said_when_nothing_is_wrong() {
+    let part = |node: &str| json!({ "node": node, "kind": "RenderFlex" });
+    let at = json!({ "x": 0.0, "y": 0.0, "width": 40.0, "height": 40.0 });
+    let gaps = |sizes: &[f64]| -> Vec<Value> {
+        let gap =
+            |size: &f64| json!({ "size": size, "parts": [{ "by": part("r1"), "size": size }] });
+        sizes.iter().map(gap).collect()
+    };
+    let reading = |extra: Value| {
+        let mut reading = json!({ "frame": 3, "element": "w1/e9", "rect": at });
+        for (name, value) in extra.as_object().expect("fields") {
+            reading[name] = value.clone();
+        }
+        reading
+    };
+    let first = "e9@0001 at 0,0, 40 × 40 (frame 3)\n";
+    let centred = json!({ "placed": {
+        "content": part("r5"), "rect": at, "against": part("r4"), "around": at,
+        "insets": { "left": 0.0, "right": 0.0, "top": 0.0, "bottom": 0.0 },
+        "right": 0.0, "down": 0.0,
+    } });
+    let alike = json!({ "column": {
+        "parent": part("r1"), "gaps": gaps(&[8.0, 8.0]), "at": 0, "usual": 8.0,
+    } });
+    let uneven: Vec<f64> = (0..16).map(|size| 1000.0 + f64::from(size)).collect();
+    let uneven = json!({ "row": { "parent": part("r1"), "gaps": gaps(&uneven), "at": 0 } });
+    let said = |extra: Value| {
+        let answer = reading(extra);
+        let app = app(move |_, _| Reply::Result(answer.clone()));
+        let mut client = Client::start(every_tier(), vec![app]);
+        text_of(&client.call("layout_explain", json!({ "element": "e9@0001" }))).to_owned()
+    };
+    assert_eq!(
+        said(centred),
+        format!(
+            "{first}RenderFlex r5 in RenderFlex r4: in its centre\n  \
+             inside its edges by left 0, right 0, top 0, bottom 0\n"
+        )
+    );
+    let nothing = "nothing in it is drawn, or nothing is drawn around it\n";
+    assert_eq!(said(json!({})), format!("{first}{nothing}"));
+    assert_eq!(
+        said(alike),
+        format!(
+            "{first}{nothing}column in RenderFlex r1: gaps 8, 8; it stands after 0 of them\n  \
+             8 between one with no element and one with no element: 8 RenderFlex r1\n"
+        )
+    );
+    let all = said(uneven.clone());
+    assert_eq!(all.lines().count(), 19, "{all}");
+    let row = Row::find("layout.explain").expect("its row");
+    let few = row.text(&reading(uneven), Some(run(1).mark()), 600);
+    let few = few.expect("lines");
+    assert!(few.contains(" more gaps\n") && few.len() < 700, "{few}");
+}
+
 /// What does not fit leaves whole lines out. Entries that are alike are one line where they last ran,
 /// so the third of these ran before the second too: no number of a line that is written has the rest
 /// after it, and the part is read again from its start.
@@ -1427,7 +1554,7 @@ fn an_answer_of_an_unknown_form_is_passed_on_within_the_budget() {
 fn every_answer_that_holds_elements_is_written_as_lines() {
     for row in ROWS {
         let schema = row.answer_schema();
-        let holds = ["Node", "NodeInTree", "TrailEntry"]
+        let holds = ["Node", "NodeInTree", "TrailEntry", "LayoutPart"]
             .iter()
             .any(|part| schema["$defs"][part].is_object());
         assert_eq!(row.is_lines(), holds, "{}", row.name);
@@ -3261,4 +3388,32 @@ fn a_launched_app_that_ends_at_once_leaves_its_last_words() {
     );
     let asked = client.asked.lock().clone();
     assert_eq!(asked.last().map(|(name, _)| name.as_str()), Some("ended"));
+}
+
+/// The connection a launch opened is not idle, however long the model edited before it asked.
+#[test]
+fn a_launch_after_a_long_edit_keeps_its_connection() {
+    let idle_timeout = Duration::from_secs(1);
+    let mut client = Client::start(
+        Grant {
+            idle_timeout: Some(idle_timeout),
+            ..everything()
+        },
+        Vec::new(),
+    );
+    client
+        .launches
+        .lock()
+        .push_back(Ok(app(|name, _| match name {
+            "session.holds" => Reply::Result(json!({ "windows": [], "app_subscriptions": [] })),
+            _ => read(),
+        })));
+    std::thread::sleep(idle_timeout);
+    let launched = client.call("app_launch", json!({ "target": "desktop" }));
+    assert_eq!(launched["isError"], false, "{launched}");
+    // Time enough to close one taken for idle, and less than makes it so.
+    std::thread::sleep(idle_timeout / 4);
+    let window = &launched["structuredContent"]["windows"][0];
+    let log = client.call("window_log", json!({ "window": window }));
+    assert_eq!(log["isError"], false, "{log}");
 }
