@@ -350,15 +350,24 @@ impl SpanRuns {
     }
 
     /// Gives signs that stand alone the language of the words before them, or after where none are,
-    /// so the full stop behind a phrase is no stretch of its own.
+    /// so the full stop behind a phrase is no stretch of its own. Words on the same side of a link's
+    /// edge or an inline child go before those past it, which the text may be cut at.
     fn settle_languages(&mut self) {
         let first = self.runs.iter().find(|run| has_words(&run.label));
         let mut language = first.and_then(|run| run.language);
-        for run in &mut self.runs {
-            if has_words(&run.label) {
-                language = run.language;
-            } else {
-                run.language = language;
+        let in_one_part = |one: &SpanRun, next: &SpanRun| {
+            one.link == next.link && one.before_child == next.before_child
+        };
+        for part in self.runs.chunk_by_mut(in_one_part) {
+            if let Some(words) = part.iter().find(|run| has_words(&run.label)) {
+                language = words.language;
+            }
+            for run in part {
+                if has_words(&run.label) {
+                    language = run.language;
+                } else {
+                    run.language = language;
+                }
             }
         }
     }

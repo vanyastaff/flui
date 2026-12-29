@@ -83,6 +83,30 @@ impl SemanticsConfiguration {
             && !is_one(self.language(), other.language())
     }
 
+    /// Whether this node is about to take words of `other`, by the rules of a merge: labels and
+    /// hints join, and of the rest the first stands.
+    fn takes_words_of(&self, other: &Self) -> bool {
+        let own = &self.attributes;
+        let (mine, theirs) = (own.rare(), other.attributes.rare());
+        let first = [
+            (
+                own.value.as_deref().is_none_or(str::is_empty),
+                &other.attributes.value,
+            ),
+            (mine.tooltip.is_none(), &theirs.tooltip),
+            (mine.placeholder.is_none(), &theirs.placeholder),
+        ];
+        [&other.attributes.label, &other.attributes.hint]
+            .into_iter()
+            .chain(
+                first
+                    .into_iter()
+                    .filter_map(|(is_free, text)| is_free.then_some(text)),
+            )
+            .flatten()
+            .any(|text| text.chars().any(char::is_alphanumeric))
+    }
+
     /// Takes the language of `other`, whose words this node is about to take. One that says no
     /// words lends none: this node's are not its, whatever language it states.
     pub(super) fn absorb_language(&mut self, other: &Self) {
@@ -90,7 +114,7 @@ impl SemanticsConfiguration {
         let mine = self.attributes.rare();
         if mine.language.is_some()
             || (theirs.is_none() && mine.words_language.is_none())
-            || !other.says_words()
+            || !self.takes_words_of(other)
         {
             return;
         }

@@ -88,6 +88,7 @@
 //! | `RenderToolbarItems` | `harness_toolbar_items_*` | yes | yes | yes | yes | split, semantics |
 //! | `RenderToolbarPages` | `harness_toolbar_pages_*` | yes | yes | yes | yes | report, semantics |
 //! | `RenderFlow` | `harness_flow_*` | yes | yes | yes | yes | order, paint transform |
+//! | `RenderSpace3d` | `harness_space_3d_*` | yes | yes | yes | yes | order, hidden backs, paint transform, baseline |
 //! | `RenderTable` | `harness_table_*` | yes | yes | yes | yes | column widths |
 //! | `RenderAbsorbPointer` | `harness_absorb_pointer_*` | yes | yes | — | yes | — |
 //! | `RenderContentShape` | `harness_content_shape_*` | yes | yes | — | yes | — |
@@ -248,6 +249,8 @@ mod sliver_layout_builder;
 mod sliver_pass_through;
 #[path = "harness/sliver_testing.rs"]
 mod sliver_testing;
+#[path = "harness/space_3d.rs"]
+mod space_3d;
 #[path = "harness/sticky_rows.rs"]
 mod sticky_rows;
 #[path = "harness/tap_region.rs"]
@@ -422,6 +425,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderIndexedStack",
     "RenderListBody",
     "RenderFlow",
+    "RenderSpace3d",
     "RenderTable",
     "RenderGrid",
     "RenderTheater",
@@ -10790,6 +10794,35 @@ fn harness_physical_model_draws_each_outline_as_the_simplest_shape() {
     }
 }
 
+/// A raised surface whose shadow is transparent records no shadow, however its color channels are
+/// set, and still paints its fill; a shadow barely there is recorded.
+fn harness_physical_model_transparent_shadow_records_nothing() {
+    for (shadow, recorded) in [
+        (Color::TRANSPARENT, 0),
+        (Color::rgba(255, 0, 0, 0), 0),
+        (Color::rgba(255, 0, 0, 1), 1),
+    ] {
+        let run = RenderTester::mount(box_node(
+            rounded_surface()
+                .with_elevation(4.0)
+                .with_shadow_color(shadow),
+        ))
+        .with_size(Size::new(96.0, 64.0))
+        .run_frame();
+        let commands = run.draw_list();
+        assert_eq!(
+            commands.count(|op| matches!(op, DrawOp::Shadow { .. })),
+            recorded,
+            "{shadow:?}; commands:\n{commands:#?}",
+        );
+        assert_eq!(
+            commands.count(|op| matches!(op, DrawOp::RRect { .. })),
+            1,
+            "{shadow:?}; commands:\n{commands:#?}",
+        );
+    }
+}
+
 /// A negative, NaN or infinite elevation, whether built in or set on a live
 /// model, is stored as `0.0`: the model casts no shadow and still paints its
 /// fill and child.
@@ -12031,7 +12064,7 @@ fn harness_toolbar_items_hide_what_does_not_fit_behind_the_button() {
     assert_descendant_properties(
         &run.render_snapshot(),
         "RenderToolbarItems",
-        &["expanded", "text_direction"],
+        &["expanded", "text_direction", "row_height"],
     );
     assert_eq!(
         run.render_snapshot()
@@ -12042,6 +12075,62 @@ fn harness_toolbar_items_hide_what_does_not_fit_behind_the_button() {
         Ok(3),
         "how many items the layout put in the row is a fact of the node"
     );
+}
+
+/// The row's height caps its children, whatever they ask for; the column gives them all of it,
+/// and an expanded toolbar whose items all fit is still a row.
+fn harness_toolbar_items_a_row_is_capped_and_a_column_is_not() {
+    let asks = |label: &'static str, width: f64| {
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::new(width, f64::INFINITY, 48.0, f64::INFINITY),
+        )))
+        .label(label)
+    };
+    let tester = |row_height: f64, expanded: bool, max_width: f64| {
+        RenderTester::mount(
+            box_node(
+                RenderToolbarItems::new(ToolbarItemsSplit::new())
+                    .with_row_height(row_height)
+                    .with_expanded(expanded),
+            )
+            .child(asks("a", 30.0))
+            .child(asks("b", 30.0))
+            .child(asks("c", 30.0))
+            .child(asks("more", 10.0)),
+        )
+        .with_constraints(BoxConstraints::new(0.0, max_width, 0.0, 200.0))
+    };
+    // The cap, whether expanded, the room, and the height of the toolbar.
+    for (row_height, expanded, max_width, height) in [
+        (44.0, false, 70.0, 44.0),
+        (44.0, false, 200.0, 44.0),
+        (44.0, true, 70.0, 96.0),
+        (44.0, true, 200.0, 44.0),
+        (60.0, false, 70.0, 48.0),
+        (f64::INFINITY, false, 70.0, 48.0),
+        (f64::NAN, false, 70.0, 48.0),
+        (-1.0, false, 70.0, 48.0),
+        // The first item gives up the button's room, and keeps the row's height.
+        (44.0, false, 35.0, 44.0),
+    ] {
+        let mut run = tester(row_height, expanded, max_width).run_frame();
+        let case = format!("a row of {row_height}, expanded {expanded}, in {max_width}");
+        let root = run.root();
+        assert_eq!(run.box_geometry(root).height, height, "{case}");
+        let constraints = BoxConstraints::new(0.0, max_width, 0.0, 200.0);
+        assert_eq!(run.dry_layout(root, constraints).height, height, "{case}");
+        assert_eq!(run.max_intrinsic_height(root, max_width), height, "{case}");
+    }
+
+    let mut run = tester(f64::INFINITY, false, 70.0).run_frame();
+    let root = run.root();
+    flui_rendering::testing::update_render_object::<RenderToolbarItems>(
+        run.owner_mut(),
+        root,
+        |object| object.set_row_height(44.0),
+    );
+    run.pump();
+    assert_eq!(run.box_geometry(root).height, 44.0, "a new cap lays out");
 }
 
 /// Every command stays reachable: a first item too wide beside the button
@@ -18210,6 +18299,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     sliver_layout_builder,
     sliver_pass_through,
     sliver_testing,
+    space_3d,
     sticky_rows,
     tap_region,
     text_leaders,
@@ -20576,6 +20666,10 @@ fn family_clips_and_effects() {
                 harness_physical_model_unusable_elevation_casts_no_shadow,
             ),
             (
+                "physical_model_transparent_shadow_records_nothing",
+                harness_physical_model_transparent_shadow_records_nothing,
+            ),
+            (
                 "physical_shape_live_values_repaint_without_layout",
                 harness_physical_shape_live_values_repaint_without_layout,
             ),
@@ -20996,6 +21090,10 @@ fn family_multi_child() {
             (
                 "toolbar_items_keep_every_command_reachable",
                 harness_toolbar_items_keep_every_command_reachable,
+            ),
+            (
+                "toolbar_items_a_row_is_capped_and_a_column_is_not",
+                harness_toolbar_items_a_row_is_capped_and_a_column_is_not,
             ),
         ],
     );
@@ -23606,6 +23704,39 @@ fn family_filters() {
             (
                 "a_filtered_nodes_effects_read_allocates_nothing",
                 filters::harness_a_filtered_nodes_effects_read_allocates_nothing,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_space_3d() {
+    run_family(
+        "space_3d",
+        &[
+            (
+                "space_3d_draws_its_planes_from_the_farthest_and_hits_the_nearest",
+                space_3d::harness_space_3d_draws_its_planes_from_the_farthest_and_hits_the_nearest,
+            ),
+            (
+                "space_3d_draws_a_wide_plane_behind_a_narrow_one_first",
+                space_3d::harness_space_3d_draws_a_wide_plane_behind_a_narrow_one_first,
+            ),
+            (
+                "space_3d_neither_draws_nor_hits_a_hidden_back",
+                space_3d::harness_space_3d_neither_draws_nor_hits_a_hidden_back,
+            ),
+            (
+                "space_3d_answers_where_a_plane_is_drawn",
+                space_3d::harness_space_3d_answers_where_a_plane_is_drawn,
+            ),
+            (
+                "space_3d_is_hit_on_a_plane_past_its_box",
+                space_3d::harness_space_3d_is_hit_on_a_plane_past_its_box,
+            ),
+            (
+                "space_3d_stands_a_plane_with_no_place_in_the_middle",
+                space_3d::harness_space_3d_stands_a_plane_with_no_place_in_the_middle,
             ),
         ],
     );

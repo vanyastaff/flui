@@ -99,6 +99,9 @@ mod windows_foreground;
 #[path = "windows_host_events.rs"]
 #[cfg(target_os = "windows")]
 mod windows_host_events;
+#[path = "windows_native_views.rs"]
+#[cfg(target_os = "windows")]
+mod windows_native_views;
 #[path = "windows_popups.rs"]
 #[cfg(target_os = "windows")]
 mod windows_popups;

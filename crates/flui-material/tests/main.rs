@@ -849,6 +849,10 @@ fn text_input_contracts() {
             selection_toolbar::the_toolbar_s_more_button_opens_a_column_whose_commands_run,
         ),
         (
+            "selection_toolbar::a press on a toolbar button is shown",
+            selection_toolbar::a_press_on_a_toolbar_button_is_shown,
+        ),
+        (
             "text_field::tapping the decorated area focuses the field and reaches the decorator",
             text_field::tapping_the_decorated_area_focuses_the_field_and_reaches_the_decorator,
         ),
@@ -1267,6 +1271,14 @@ fn surface_contracts() {
         (
             "material::a material without a color paints the theme surface",
             material::a_material_without_a_color_paints_the_theme_surface,
+        ),
+        (
+            "material::an elevated surface casts its shadow in the color it is given",
+            material::an_elevated_surface_casts_its_shadow_in_the_color_it_is_given,
+        ),
+        (
+            "material::a shadow follows the theme",
+            material::a_shadow_follows_the_theme,
         ),
         (
             "card::card theme slot reaches the mounted materials color and elevation",

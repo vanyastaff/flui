@@ -199,3 +199,29 @@ fn words_in_another_language_stay_out_of_an_authors() {
         assert!(node.can_absorb(&beneath, true), "{case}, in a control");
     }
 }
+
+/// A value, a tooltip and a placeholder that the node has already stay its own, and so does their
+/// language: what a merge leaves behind says nothing for the node.
+#[test]
+fn words_a_merge_leaves_behind_lend_no_language() {
+    type Set = fn(&mut SemanticsConfiguration, &str);
+    let sets: [(&str, Set); 3] = [
+        ("value", |config, text| config.set_value(text)),
+        ("tooltip", |config, text| config.set_tooltip(text)),
+        ("placeholder", |config, text| config.set_placeholder(text)),
+    ];
+    for (name, set) in sets {
+        let of = |text: &str, language: &str| {
+            let mut config = SemanticsConfiguration::new();
+            set(&mut config, text);
+            config.set_words_language(language);
+            config
+        };
+        let taken = [of("Bonjour", "fr"), of("Hallo", "de")];
+        assert_eq!(
+            merged(SemanticsConfiguration::new(), &taken).as_deref(),
+            Some("fr"),
+            "{name}"
+        );
+    }
+}

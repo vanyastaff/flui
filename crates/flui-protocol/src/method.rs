@@ -813,6 +813,10 @@ macro_rules! __method_table {
             /// what the application made of them, and the platform whose conventions its widgets follow.
             WindowEnvironment = "window.environment", Agent(window), ReadOnly, leaves nothing, Control,
                 $crate::session::WindowParams => $crate::window::Environment;
+            /// What moved in a window since the last reload, or since the layout `from`: each change of a
+            /// distance or a size once, with the elements it moved. Keeps the layout of now under a name.
+            WindowLayoutShifts = "window.layout_shifts", Driver, ReadOnly, leaves nothing, Layout,
+                $crate::layout::LayoutShiftsParams => $crate::layout::LayoutShiftsReading;
             /// The app's windows.
             WindowList = "window.list", Agent, ReadOnly, leaves nothing, Core,
                 $crate::session::Empty => $crate::window::Windows;

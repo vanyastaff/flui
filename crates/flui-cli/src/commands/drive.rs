@@ -38,6 +38,7 @@ use flui_driver::{Driver, Error};
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::method::{
     AppLaunch, Change, Method as _, ServedBy, SessionAttach, SessionClose, SessionHolds,
+    WindowLayoutShifts,
 };
 use flui_protocol::session::{ClientRole, Qualified, RunMark};
 use flui_protocol::window::{Pixels, Screenshot};
@@ -253,6 +254,12 @@ fn admit(row: &Row, params: Value, is_held: bool) -> CliResult<Arguments> {
         SessionAttach::NAME => {
             return no_command(
                 "each command attaches to the app its session file names (`--session`)",
+            );
+        }
+        WindowLayoutShifts::NAME => {
+            return no_command(
+                "it compares with a layout an earlier call kept, and a command keeps none: `flui mcp` does, \
+                 and a test holds one to a file with `expect_layout`",
             );
         }
         SessionHolds::NAME if !is_held => {

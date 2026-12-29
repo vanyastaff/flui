@@ -124,7 +124,7 @@ pub mod window_handler;
 
 mod frame_report;
 pub(crate) use frame_report::ReportSection;
-pub use frame_report::{FrameReport, ProbeReport, SceneReport};
+pub use frame_report::{FrameReport, ProbeReport, SceneReport, raster_counters};
 
 /// Takes what the last frame's publication found wrong: a tree with a defect or
 /// with several nodes that claim focus, an edit the tree refused, a custom action

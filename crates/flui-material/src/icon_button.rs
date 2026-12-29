@@ -68,6 +68,7 @@ pub(crate) const ICON_BUTTON_ICON_SIZE: f64 = 24.0;
 ///   identical, and the rest of this button family already makes the same
 ///   substitution.
 /// - `elevation` — always `0.0`.
+/// - `shadow_color`: transparent. A style that raises the button names one.
 /// - `padding` — `EdgeInsets::all(8.0)`.
 /// - `minimum_size` — `Size(40.0, 40.0)`.
 /// - `maximum_size` — `Size::INFINITY`.
@@ -302,6 +303,7 @@ fn default_style(theme: &ThemeData) -> ButtonStyle {
             pressed_hovered_overlay(states, base)
         })),
         elevation: Some(WidgetStateProperty::all(Some(0.0))),
+        shadow_color: Some(WidgetStateProperty::all(Some(Color::TRANSPARENT))),
         padding: Some(WidgetStateProperty::all(Some(EdgeInsets::all(8.0)))),
         minimum_size: Some(WidgetStateProperty::all(Some(Size::new(40.0, 40.0)))),
         fixed_size: None,

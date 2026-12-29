@@ -414,7 +414,7 @@ pub mod platform {
     pub mod native_view {
         pub use flui_platform::native_view::{
             FocusSide, MountedNativeView, NativeContainer, NativeViewError, NativeViewEvent,
-            NativeViewEvents, NativeViewMounting, NativeViewSource, NotPlaced,
+            NativeViewEvents, NativeViewMessage, NativeViewMounting, NativeViewSource, NotPlaced,
         };
     }
     /// Capabilities: what an application registers, and the contracts a provider and a host meet.

@@ -382,6 +382,8 @@ mod sliver_table_reveal;
 mod sliver_visibility;
 #[path = "snap_step.rs"]
 mod snap_step;
+#[path = "space_3d.rs"]
+mod space_3d;
 mod spoken_language;
 #[path = "stack_positioned.rs"]
 mod stack_positioned;

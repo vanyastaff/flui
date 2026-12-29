@@ -205,6 +205,15 @@ pub enum TestError {
         /// The step.
         diagnosis: Box<Diagnosis>,
     },
+    /// A held frame's elements are not where the file has them, or there is no such file
+    /// (`Settled::expect_layout`).
+    #[non_exhaustive]
+    Layout {
+        /// What moved, or what is wrong with the file.
+        reason: String,
+        /// The step.
+        diagnosis: Box<Diagnosis>,
+    },
     /// The renderer the window was mounted with gave no image of a frame a recomputation compares
     /// ([`TestWindow::drawn_by`](super::TestWindow::drawn_by)).
     #[non_exhaustive]
@@ -267,6 +276,7 @@ impl TestError {
             | Self::Unanswered { diagnosis, .. }
             | Self::Stale { diagnosis, .. }
             | Self::Golden { diagnosis, .. }
+            | Self::Layout { diagnosis, .. }
             | Self::NotDrawn { diagnosis, .. }
             | Self::NotRecomputed { diagnosis } => diagnosis,
         }
@@ -292,6 +302,7 @@ impl TestError {
             | Self::Unanswered { diagnosis, .. }
             | Self::Stale { diagnosis, .. }
             | Self::Golden { diagnosis, .. }
+            | Self::Layout { diagnosis, .. }
             | Self::NotDrawn { diagnosis, .. }
             | Self::NotRecomputed { diagnosis } => diagnosis,
         }
@@ -446,7 +457,7 @@ impl TestError {
                 }
                 Ok(())
             }
-            Self::Golden { reason, .. } => f.write_str(reason),
+            Self::Golden { reason, .. } | Self::Layout { reason, .. } => f.write_str(reason),
             Self::NotDrawn { reason, .. } => {
                 write!(
                     f,
