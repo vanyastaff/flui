@@ -86,6 +86,32 @@ pub(crate) fn bit(kind: DirtyKind) -> u8 {
     }
 }
 
+/// The nodes whose layout a frame driver has given a pass for already
+/// ([`PipelineCell::note_layout_marks`](super::PipelineCell::note_layout_marks)).
+///
+/// A mark and an unread tick of an animation are noted apart: a tick that moved no layout does
+/// not use up the pass of a mark made after it.
+#[derive(Debug, Default)]
+pub struct NotedLayouts {
+    marked: SlotSet<RenderId>,
+    ticked: SlotSet<RenderId>,
+}
+
+impl NotedLayouts {
+    /// Forgets every node, once something was built that may give one a reason to ask again.
+    pub fn clear(&mut self) {
+        self.marked.clear();
+        self.ticked.clear();
+    }
+
+    /// Notes what `marks` of `id` may lay out, and answers whether any of it is new.
+    fn note(&mut self, id: RenderId, marks: u8) -> bool {
+        let marked = marks & bit(DirtyKind::Layout) != 0 && self.marked.insert(id);
+        let ticked = marks & SAMPLE != 0 && self.ticked.insert(id);
+        marked || ticked
+    }
+}
+
 pub(crate) struct LocalDirtyInbox {
     /// One entry per render-tree slot index that has been bound, the
     /// attachment it holds now.
@@ -156,8 +182,9 @@ impl LocalDirtyInbox {
         !self.pending.borrow().is_empty()
     }
 
-    /// Adds each node with a pending layout mark to `asked`, and answers whether one was not in it.
-    pub(crate) fn note_layout_marks(&self, asked: &mut SlotSet<RenderId>) -> bool {
+    /// Adds each node with a pending layout mark, or with an animation to read that may ask for a
+    /// layout, to `noted`, and answers whether anything was new to it.
+    pub(crate) fn note_layout_marks(&self, noted: &mut NotedLayouts) -> bool {
         let attachments = self.attachments.borrow();
         let mut any_new = false;
         for &id in self.pending.borrow().iter() {
@@ -166,9 +193,7 @@ impl LocalDirtyInbox {
                 .and_then(Option::as_ref)
                 .filter(|attachment| attachment.generation == id.generation())
                 .map_or(0, |attachment| attachment.marks);
-            if marks & bit(DirtyKind::Layout) != 0 {
-                any_new |= asked.insert(id);
-            }
+            any_new |= noted.note(id, marks);
         }
         any_new
     }
@@ -258,6 +283,13 @@ impl LocalDirtyInbox {
             .is_some_and(|attachment| attachment.holds(id, epoch) && attachment.active)
     }
 
+    /// The epoch `id` is attached under, while it is.
+    fn attached(&self, id: RenderId) -> Option<AttachmentEpoch> {
+        let attachments = self.attachments.borrow();
+        let attachment = attachments.get(slot_index(id))?.as_ref()?;
+        (attachment.active && attachment.generation == id.generation()).then_some(attachment.epoch)
+    }
+
     /// Withdraws `epoch` of `id`: its marks are dropped and its handles
     /// refuse marks for good.
     fn withdraw(&self, id: RenderId, epoch: AttachmentEpoch) {
@@ -297,6 +329,42 @@ pub struct LocalRenderInvalidationHandle {
     epoch: AttachmentEpoch,
 }
 
+/// The node of a [`LocalRenderInvalidationHandle`] and its owner, without the attachment.
+///
+/// An object keeps it in place of the handle where a page holds the object by the thousand and few
+/// of them ever listen to anything: it is a third smaller.
+#[derive(Clone)]
+pub struct LocalRenderNode {
+    inbox: Weak<LocalDirtyInbox>,
+    id: RenderId,
+}
+
+impl LocalRenderNode {
+    /// The node.
+    #[must_use]
+    pub fn id(&self) -> RenderId {
+        self.id
+    }
+
+    /// The handle of the node's present attachment; `None` while it is detached and once its owner is
+    /// gone.
+    #[must_use]
+    pub fn handle(&self) -> Option<LocalRenderInvalidationHandle> {
+        let epoch = self.inbox.upgrade()?.attached(self.id)?;
+        Some(LocalRenderInvalidationHandle {
+            inbox: Weak::clone(&self.inbox),
+            id: self.id,
+            epoch,
+        })
+    }
+}
+
+impl std::fmt::Debug for LocalRenderNode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("LocalRenderNode").field(&self.id).finish()
+    }
+}
+
 impl std::fmt::Debug for LocalRenderInvalidationHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let active = self
@@ -315,6 +383,15 @@ impl LocalRenderInvalidationHandle {
     #[must_use]
     pub fn id(&self) -> RenderId {
         self.id
+    }
+
+    /// The node without the attachment.
+    #[must_use]
+    pub fn node(&self) -> LocalRenderNode {
+        LocalRenderNode {
+            inbox: Weak::clone(&self.inbox),
+            id: self.id,
+        }
     }
 
     /// The attachment interval this capability addresses.

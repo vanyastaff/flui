@@ -356,8 +356,8 @@ impl FramePainter {
     }
 
     /// Records what follows as pass `pass` of a partial frame. A grouped
-    /// backdrop filter shares its group's snapshot only within its pass:
-    /// each pass clears and redraws its own rect, so a snapshot an earlier
+    /// backdrop filter shares its group's backdrop only within its pass:
+    /// each pass clears and redraws its own rect, so a copy an earlier
     /// pass took holds the previous frame's pixels where this one draws.
     pub(crate) fn begin_region_pass(&mut self, pass: u32) {
         self.region_pass = pass;

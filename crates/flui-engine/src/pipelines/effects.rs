@@ -14,7 +14,7 @@ use flui_painting::paint::BlendMode;
 
 use crate::device::pipeline_device::PipelineDevice;
 use crate::device::pipeline_table::{GroupLayout, PipelineLayout};
-use crate::device::samples::{PassDepth, Samples, StrokeDepth};
+use crate::device::samples::{DepthUse, PassDepth, Samples};
 use crate::pipelines::unit_quad::{QuadPipelineSpec, create_unit_quad_pipeline};
 use crate::pipelines::variants::{BlendAssembly, BlendKey};
 use crate::shaders::keys::{BlendSources, CoverageShaderSources, GRADIENT_STOP_ROW_BYTES};
@@ -97,7 +97,7 @@ pub(crate) struct GradientPipelines {
     /// How many colours the device's blender takes, which says what modes share a pipeline.
     sources: BlendSources,
     cache: FxHashMap<(GradientKind, BlendKey, Samples, PassDepth), wgpu::RenderPipeline>,
-    isolation_cache: FxHashMap<(GradientKind, Samples, StrokeDepth), wgpu::RenderPipeline>,
+    isolation_cache: FxHashMap<(GradientKind, Samples, DepthUse), wgpu::RenderPipeline>,
     isolation_layout: PipelineLayout,
     isolation_bind_group_layout: GroupLayout,
 }
@@ -194,10 +194,10 @@ impl GradientPipelines {
         gpu: PipelineDevice<'_>,
         kind: GradientKind,
         samples: Samples,
-        stroke_depth: StrokeDepth,
+        depth_use: DepthUse,
     ) -> &wgpu::RenderPipeline {
         self.isolation_cache
-            .entry((kind, samples, stroke_depth))
+            .entry((kind, samples, depth_use))
             .or_insert_with(|| {
                 create_unit_quad_pipeline(
                     gpu,
@@ -216,7 +216,7 @@ impl GradientPipelines {
                         constants: &[],
                     },
                     samples,
-                    PassDepth::single_coverage(stroke_depth).state(),
+                    PassDepth::single_coverage(depth_use).state(),
                 )
             })
     }

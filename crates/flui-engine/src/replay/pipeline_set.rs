@@ -21,7 +21,7 @@ use crate::{
     device::{
         pipeline_device::{BuildCount, PipelineDevice, PipelineSource},
         pipeline_table::GroupLayout,
-        samples::{PassDepth, Samples, StrokeDepth},
+        samples::{DepthUse, PassDepth, Samples},
     },
     filters::pass_set::{Filters, PassSet},
     pipelines::{
@@ -43,8 +43,8 @@ use crate::{
 };
 
 /// One of something per sample count and stroke depth of a pass
-/// (`[Samples::index][StrokeDepth::index]`).
-type PerPass<T> = [[T; 2]; 2];
+/// (`[Samples::index][DepthUse::index]`).
+type PerPass<T> = [[T; DepthUse::COUNT]; 2];
 
 /// The pipelines of one target format.
 pub(crate) struct PipelineSet {
@@ -60,8 +60,8 @@ pub(crate) struct PipelineSet {
     run_layouts: RunLayouts,
     runs: PerPass<[OnceCell<wgpu::RenderPipeline>; RunPipeline::COUNT]>,
     early_z: [OnceCell<wgpu::RenderPipeline>; EarlyZPipeline::COUNT],
-    /// By `StrokeDepth::index()` (ADR-0454 §3, ADR-0481 §4).
-    sample_seeds: [OnceCell<SampleSeed>; 2],
+    /// By `DepthUse::index()` (ADR-0454 §3, ADR-0481 §4).
+    sample_seeds: [OnceCell<SampleSeed>; DepthUse::COUNT],
 
     pub(super) gradients: GradientPipelines,
 
@@ -209,21 +209,21 @@ impl PipelineSet {
     }
 
     /// The pipeline that draws `kind`'s runs in a pass at `samples` and
-    /// `stroke_depth`.
+    /// `depth_use`.
     pub(crate) fn run_pipeline(
         &self,
         device: &wgpu::Device,
         kind: RunPipeline,
         samples: Samples,
-        stroke_depth: StrokeDepth,
+        depth_use: DepthUse,
     ) -> &wgpu::RenderPipeline {
-        self.runs[samples.index()][stroke_depth.index()][kind as usize].get_or_init(|| {
+        self.runs[samples.index()][depth_use.index()][kind as usize].get_or_init(|| {
             kind.create(
                 self.frame_device(device),
                 self.surface_format,
                 &self.run_layouts,
                 samples,
-                stroke_depth,
+                depth_use,
             )
         })
     }
@@ -243,14 +243,10 @@ impl PipelineSet {
         })
     }
 
-    /// The draws a four-sample pass with `stroke_depth` opens and closes with.
-    pub(crate) fn sample_seed(
-        &self,
-        device: &wgpu::Device,
-        stroke_depth: StrokeDepth,
-    ) -> &SampleSeed {
-        self.sample_seeds[stroke_depth.index()].get_or_init(|| {
-            SampleSeed::new(self.frame_device(device), self.surface_format, stroke_depth)
+    /// The draws a four-sample pass with `depth_use` opens and closes with.
+    pub(crate) fn sample_seed(&self, device: &wgpu::Device, depth_use: DepthUse) -> &SampleSeed {
+        self.sample_seeds[depth_use.index()].get_or_init(|| {
+            SampleSeed::new(self.frame_device(device), self.surface_format, depth_use)
         })
     }
 
@@ -281,14 +277,14 @@ impl PipelineSet {
     }
 
     /// The Y'CbCr pipeline of an external texture for a pass at `samples` and
-    /// `stroke_depth`.
+    /// `depth_use`.
     pub(crate) fn external_yuv(
         &self,
         device: &wgpu::Device,
         samples: Samples,
-        stroke_depth: StrokeDepth,
+        depth_use: DepthUse,
     ) -> &wgpu::RenderPipeline {
-        self.external_yuv[samples.index()][stroke_depth.index()].get_or_init(|| {
+        self.external_yuv[samples.index()][depth_use.index()].get_or_init(|| {
             external_yuv::create_pipeline(
                 self.frame_device(device),
                 self.surface_format,
@@ -298,7 +294,7 @@ impl PipelineSet {
                     &self.clip_table_bind_group_layout,
                 ],
                 samples,
-                stroke_depth,
+                depth_use,
             )
         })
     }
@@ -339,10 +335,10 @@ impl PipelineSet {
         device: &wgpu::Device,
         geometry: ShapeGeometry,
         samples: Samples,
-        stroke_depth: StrokeDepth,
+        depth_use: DepthUse,
     ) -> &wgpu::RenderPipeline {
         let gpu = self.source.on_frame(device, &self.demanded);
-        self.shapes[geometry as usize].isolation(gpu, samples, stroke_depth)
+        self.shapes[geometry as usize].isolation(gpu, samples, depth_use)
     }
 
     /// The layout of the clip chain an isolated shape reads.
@@ -370,10 +366,10 @@ impl PipelineSet {
         device: &wgpu::Device,
         kind: GradientKind,
         samples: Samples,
-        stroke_depth: StrokeDepth,
+        depth_use: DepthUse,
     ) -> &wgpu::RenderPipeline {
         let gpu = self.source.on_frame(device, &self.demanded);
-        self.gradients.isolation(gpu, kind, samples, stroke_depth)
+        self.gradients.isolation(gpu, kind, samples, depth_use)
     }
 
     /// The layout of the clip chain an isolated gradient reads.

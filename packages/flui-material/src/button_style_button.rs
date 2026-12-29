@@ -47,8 +47,9 @@
 //!             description: button, identifier, toggled: selected when a toggle)
 //!       Padding(padding)
 //!         Align(alignment, as large as the label)
-//!           DefaultTextStyle(text_style with foreground_color folded into its `color`)
-//!             child
+//!           IconTheme(the ambient one, its colour the foreground read at paint)
+//!             DefaultTextStyle(text_style, its colour the foreground read at paint)
+//!               child
 //! ```
 //!
 //! Flutter wraps all of this in `Semantics(container: true, button: true,
@@ -80,15 +81,15 @@
 //! The state resolves the whole style against the controller's states in one
 //! function, into locals, in the controller's listener and in `build`, which
 //! follows every change of the view or of a dependency. The painted fields
-//! (background and elevation) are one `PaintedRecord` in the
+//! (background, elevation and foreground) are one `PaintedRecord` in the
 //! `ButtonStyleSource` the state shares with its listener: a `PaintSource`,
 //! one allocation that also holds the style tiers and the source's listener
 //! list. The `Material` surface reads both fields from that source at paint,
 //! by `SURFACE_FILL` and `SURFACE_ELEVATION`, through one subscription, so a
 //! hover or a press that moves only those repaints the surface and builds
 //! nothing. The listener schedules a rebuild only when a field the build
-//! reads (padding, the three sizes, shape, the text style with the
-//! foreground folded in) or `Disabled` resolves otherwise than at the last
+//! reads (padding, the three sizes, shape, the text style without its
+//! colour) or `Disabled` resolves otherwise than at the last
 //! build, or when the states move under it as below, and schedules it
 //! before a panic of the record's reader resumes. A resolver that panics in
 //! the listener changes no field and schedules a rebuild, whose `build`
@@ -104,9 +105,10 @@
 //! (`WidgetStatesController::is_disposing`) resolves nothing: the listener
 //! schedules a rebuild, which a button being removed never runs.
 //!
-//! The label still takes the foreground at build, folded into its text
-//! style, so a style whose foreground varies by state rebuilds on that
-//! change; the label reading it at paint is ADR-0423 §4, not built yet.
+//! The label and the icons read the foreground the same way: the default text
+//! style carries it as its live colour and the icon theme as its colour
+//! (ADR-0423 §4), so a foreground that varies by state repaints them too, and
+//! a text or an icon that names a colour keeps it.
 //!
 //! [`overlay_color`](crate::ButtonStyle::overlay_color) is the one property
 //! NOT baked to a single value here: it is handed to `InkWell` as a live
@@ -128,8 +130,8 @@ use flui_sdk::rendering::objects::RenderPhysicalModel;
 use flui_sdk::semantics::{SemanticsRole, Toggled};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Align, BoundPress, ConstrainedBox, DefaultTextStyle, Padding, WidgetState, WidgetStateProperty,
-    WidgetStates, WidgetStatesController,
+    Align, BoundPress, ConstrainedBox, DefaultTextStyle, IconTheme, IconThemeData, Padding,
+    WidgetState, WidgetStateProperty, WidgetStates, WidgetStatesController,
 };
 
 use crate::button_style::ButtonStyle;
@@ -213,6 +215,9 @@ pub(crate) struct ButtonStyleButtonCore {
     default_style: DefaultStyle,
     identifier: Option<std::sync::Arc<str>>,
     selected: Option<bool>,
+    /// What an icon in the child takes besides the foreground: the fields a
+    /// button of its own sets over the enclosing theme's.
+    icons: IconThemeData,
     child: BoxedView,
 }
 
@@ -229,6 +234,7 @@ impl ButtonStyleButtonCore {
             default_style,
             identifier: None,
             selected: None,
+            icons: IconThemeData::default(),
             child,
         }
     }
@@ -267,6 +273,13 @@ impl ButtonStyleButtonCore {
     #[must_use]
     pub(crate) fn identifier(mut self, identifier: Option<std::sync::Arc<str>>) -> Self {
         self.identifier = identifier;
+        self
+    }
+
+    /// Sets the icon theme's fields that are the button's own.
+    #[must_use]
+    pub(crate) fn icons(mut self, icons: IconThemeData) -> Self {
+        self.icons = icons;
         self
     }
 
@@ -351,10 +364,12 @@ struct BuildFields {
     padding: EdgeInsets,
     constraints: BoxConstraints,
     shape: MaterialShape,
-    /// The label's text style, the foreground folded into its colour: the
-    /// label reads its colour at build until it reads it at paint
-    /// (ADR-0423 §4).
+    /// The label's text style, without a colour where the style has a
+    /// foreground: the label reads that at paint (ADR-0423 §4).
     text_style: TextStyle,
+    /// Whether the style has a foreground; without one the label takes its
+    /// text style's colour, and an icon the ambient one.
+    has_foreground: bool,
     /// Semantics and the node's switches read it (ADR-0322 §2).
     disabled: bool,
 }
@@ -371,6 +386,9 @@ struct Built {
     /// tiers.
     layout: Option<Box<(EdgeInsets, BoxConstraints, MaterialShape)>>,
     text_style: TextStyle,
+    /// Whether the style has a foreground; without one the label takes its
+    /// text style's colour, and an icon the ambient one.
+    has_foreground: bool,
     disabled: bool,
 }
 
@@ -390,6 +408,7 @@ impl Built {
         Self {
             layout,
             text_style: build.text_style.clone(),
+            has_foreground: build.has_foreground,
             disabled: build.disabled,
         }
     }
@@ -397,6 +416,7 @@ impl Built {
     /// Whether `build` differs from this record in a field it keeps.
     fn differs(&self, build: &BuildFields) -> bool {
         self.disabled != build.disabled
+            || self.has_foreground != build.has_foreground
             || self.text_style != build.text_style
             || self
                 .layout
@@ -419,6 +439,9 @@ struct PaintedFields {
     /// [`RenderPhysicalModel::shadow_elevation`] paints it, so the record
     /// notifies only for a change the surface paints.
     elevation: f64,
+    /// What the label and the icons are drawn in where they name no colour;
+    /// without a foreground nothing reads it.
+    foreground: Color,
 }
 
 impl PaintedFields {
@@ -427,32 +450,38 @@ impl PaintedFields {
     const UNRESOLVED: Self = Self {
         background: Color::TRANSPARENT,
         elevation: 0.0,
+        foreground: Color::BLACK,
     };
 
     /// `background` and the elevation the surface paints for `elevation`.
-    fn new(background: Color, elevation: f64) -> Self {
+    fn new(background: Color, elevation: f64, foreground: Option<Color>) -> Self {
         Self {
             background,
             elevation: RenderPhysicalModel::shadow_elevation(elevation),
+            foreground: foreground.unwrap_or(Self::UNRESOLVED.foreground),
         }
     }
 
     /// The record the source holds, in the order [`SURFACE_FILL`] and
     /// [`SURFACE_ELEVATION`] read it.
     fn record(self) -> PaintedRecord {
-        (self.background, self.elevation)
+        (self.background, self.elevation, self.foreground)
     }
 }
 
-/// What the surface reads from the button's source at paint: its fill,
-/// then its elevation.
-type PaintedRecord = (Color, f64);
+/// What is read from the button's source at paint: the surface's fill and
+/// elevation, then the colour of the label and the icons.
+type PaintedRecord = (Color, f64, Color);
 
 /// The surface's fill, read from the button's source at paint.
 const SURFACE_FILL: RecordField<0> = RecordField;
 
 /// The surface's elevation, read from the button's source at paint.
 const SURFACE_ELEVATION: RecordField<1> = RecordField;
+
+/// The colour of the label and the icons, read from the button's source at
+/// paint.
+const FOREGROUND: RecordField<2> = RecordField;
 
 /// What the button's state, its controller's listener and its surface share: the
 /// painted record the surface reads at paint ([`SURFACE_FILL`],
@@ -531,12 +560,16 @@ impl StateStyle for RefCell<StyleTiers> {
         let text_style =
             resolve_field!(states, widget_style, theme_style, default_style, text_style);
 
-        let painted = PaintedFields::new(background, elevation).record();
+        let painted = PaintedFields::new(background, elevation, foreground).record();
         let build = BuildFields {
             padding,
             constraints: effective_constraints(minimum_size, maximum_size, fixed_size),
             shape,
-            text_style: fold_foreground_into_text_style(text_style, foreground),
+            text_style: match foreground {
+                Some(_) => text_style.unwrap_or_default().with_fill(None),
+                None => text_style.unwrap_or_default(),
+            },
+            has_foreground: foreground.is_some(),
             disabled: states.contains_state(WidgetState::Disabled),
         };
         (painted, build)
@@ -630,7 +663,7 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
         // the build that follows.
     }
 
-    fn build(&self, view: &ButtonStyleButtonCore, _ctx: &dyn BuildContext) -> impl IntoView {
+    fn build(&self, view: &ButtonStyleButtonCore, ctx: &dyn BuildContext) -> impl IntoView {
         // Every change of the view or of a dependency builds, so the build
         // is where the painted record takes a new style's colours.
         let BuildFields {
@@ -638,6 +671,7 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
             constraints,
             shape,
             text_style,
+            has_foreground,
             disabled: _,
         } = self.source.compose(&self.states);
 
@@ -669,6 +703,16 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
         if let Some(selected) = view.selected {
             description = description.toggled(Toggled::from_bool(selected));
         }
+        let mut label = DefaultTextStyle::new(text_style, view.child.clone());
+        // Over the enclosing theme's, which a new one would unset.
+        let mut icons = IconTheme::maybe_of(ctx)
+            .unwrap_or_default()
+            .merge(&view.icons);
+        if has_foreground {
+            let foreground = PaintValue::live(Rc::clone(&self.source), FOREGROUND);
+            label = label.live_color(foreground.clone());
+            icons = icons.color(foreground);
+        }
         let ink_well = InkWell::new()
             .child(
                 Padding::new(padding).child(
@@ -677,7 +721,7 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
                     Align::new(alignment)
                         .width_factor(1.0)
                         .height_factor(1.0)
-                        .child(DefaultTextStyle::new(text_style, view.child.clone())),
+                        .child(IconTheme::new(icons, label)),
                 ),
             )
             .shape(shape)
@@ -699,21 +743,6 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
                 .shape(shape)
                 .child(ink_well),
         )
-    }
-}
-
-/// Folds `foreground_color` into `text_style`'s own `color`.
-/// `foreground_color` takes precedence over whatever color `text_style` already carries (see
-/// [`ButtonStyle::foreground_color`](crate::ButtonStyle::foreground_color)'s
-/// doc comment).
-fn fold_foreground_into_text_style(
-    text_style: Option<TextStyle>,
-    foreground_color: Option<Color>,
-) -> TextStyle {
-    let text_style = text_style.unwrap_or_default();
-    match foreground_color {
-        Some(color) => text_style.with_color(color),
-        None => text_style,
     }
 }
 
@@ -795,10 +824,11 @@ mod tests {
 
     impl Painted for ButtonStyleSource {
         fn painted(&self) -> PaintedFields {
-            let (background, elevation) = self.record();
+            let (background, elevation, foreground) = self.record();
             PaintedFields {
                 background,
                 elevation,
+                foreground,
             }
         }
     }

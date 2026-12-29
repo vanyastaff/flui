@@ -7,7 +7,7 @@ use std::rc::Rc;
 use flui_foundation::Leaf;
 use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
-use flui_objects::RenderColoredBox;
+use flui_objects::{RenderColoredBox, RenderSemanticsAnnotations};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::BoxLayoutContext;
 use flui_rendering::layout::{
@@ -18,6 +18,7 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::testing::{FrameRun, Probe, RenderTester, TreeNode, box_node};
 use flui_rendering::traits::RenderBox;
 use flui_rendering::{RenderError, RenderResult};
+use flui_semantics::SemanticsConfiguration;
 
 /// 100 by 100, with its child in the room of its own size at (10, 20), shown as `seen` says.
 #[derive(Debug, RenderConfig)]
@@ -50,16 +51,32 @@ impl BoxLayout for Shows {
 
 /// A child of 20 by 10 at (10, 20) in a box of 100 by 100, seen as `seen` says.
 fn shown(seen: Option<Presented>) -> FrameRun {
+    let mut described = SemanticsConfiguration::new();
+    described.set_label("child");
     RenderTester::mount(
-        box_node(Mounted::new(Shows { seen }))
-            .child(box_node(RenderColoredBox::red(20.0, 10.0)).label("child")),
+        box_node(Mounted::new(Shows { seen })).child(
+            box_node(Mounted::new(
+                RenderSemanticsAnnotations::from_configuration(described).with_container(true),
+            ))
+            .label("child")
+            .child(box_node(RenderColoredBox::red(20.0, 10.0))),
+        ),
     )
     .with_constraints(BoxConstraints::tight(Size::new(100.0, 100.0)))
+    .with_semantics_enabled()
     .run_frame()
 }
 
 fn is_hit(run: &FrameRun, x: f64, y: f64) -> bool {
     run.hit(x, y).contains(&run.id("child"))
+}
+
+fn is_described(run: &FrameRun) -> bool {
+    let semantics = run.pipeline().semantics_owner().expect("enabled");
+    semantics
+        .tree()
+        .iter()
+        .any(|(_, node)| node.label().is_some_and(|label| label == "child"))
 }
 
 fn transforms(run: &FrameRun) -> usize {
@@ -87,6 +104,7 @@ fn a_matrix_moves_picture_hits_and_coordinates() {
     // (10, 20) to (30, 30), doubled.
     assert_eq!(corner(&run), (20.0, 40.0));
     assert!(is_hit(&run, 58.0, 58.0));
+    assert!(is_described(&run));
     assert!(!is_hit(&run, 12.0, 22.0), "where the layout placed it");
     assert_eq!(transforms(&run), 1);
     let hit = run
@@ -136,6 +154,7 @@ fn a_child_shown_nowhere_reaches_nobody() {
     ] {
         let run = shown(seen);
         assert!(run.draw_list().colors().is_empty(), "{name}");
+        assert!(!is_described(&run), "{name}");
         assert!(
             !is_hit(&run, 15.0, 25.0) && !is_hit(&run, 0.0, 25.0),
             "{name}"

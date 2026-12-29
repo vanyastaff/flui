@@ -6,7 +6,8 @@
 //! A field is its tree's root under a loose width, so its coordinates are
 //! the root's.
 
-use std::ops::Bound;
+use std::ops::{Bound, Range};
+use std::rc::Rc;
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect, Size};
@@ -792,6 +793,56 @@ pub(super) fn harness_editable_lines_paint_what_is_in_view() {
         }
         assert!(painted.len() <= 64, "{} lines painted", painted.len());
     }
+}
+
+/// The words a checker found have a wavy line each, those out of view cost nothing, and the one
+/// being composed has the line of the composition alone.
+pub(super) fn harness_editable_lines_underline_the_misspelled_words_in_view() {
+    let text = numbered(300);
+    // "line" of every line, the last word of each being its number.
+    let words: Rc<[Range<usize>]> = text
+        .match_indices("line")
+        .map(|(at, word)| at..at + word.len())
+        .collect();
+    let commands = |field: RenderEditable| laid_out(field, loose(f64::INFINITY)).draw_list().len();
+    let shown = |lines: FieldLines, first: u32| {
+        field(&text, FieldLines::ONE).with_lines(
+            lines,
+            Some(ScrollPosition::fixed(f64::from(first) * line_height())),
+        )
+    };
+    let three = FieldLines::many(3..=3);
+    let marked = |mut field: RenderEditable, words: &Rc<[Range<usize>]>| {
+        assert_eq!(
+            field.set_misspelled(Rc::clone(words)),
+            RenderUpdateImpact::PAINT
+        );
+        assert_eq!(
+            field.set_misspelled(Rc::clone(words)),
+            RenderUpdateImpact::NONE
+        );
+        field
+    };
+    for first in [0, 100, 297] {
+        let plain = commands(shown(three, first));
+        let lines = commands(marked(shown(three, first), &words)) - plain;
+        assert!((3..=64).contains(&lines), "{lines} words underlined");
+    }
+
+    let one = field("one twox three", FieldLines::ONE);
+    let plain = commands(one);
+    let words: Rc<[Range<usize>]> = Rc::from([0..3, 4..8]);
+    let field = || marked(field("one twox three", FieldLines::ONE), &words);
+    assert_eq!(commands(field()) - plain, 2, "a line for each");
+    // The second word is composed, and then with the space before it, which touches the first.
+    assert_eq!(
+        commands(field().with_composing_range(Some(4..8))) - plain,
+        2
+    );
+    assert_eq!(
+        commands(field().with_composing_range(Some(3..8))) - plain,
+        1
+    );
 }
 
 /// A shorter text takes the caret and the selection back inside it, in a field of one

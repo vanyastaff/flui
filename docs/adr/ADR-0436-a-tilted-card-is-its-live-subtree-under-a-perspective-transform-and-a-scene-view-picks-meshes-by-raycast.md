@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
-- **Revised:** 2026-12-10: the GPU engine draws a transform layer with a perspective row (ADR-0437), so the Consequences no longer limit the card to the headless and test hosts; §3 is built, its seam decided by [ADR-0438](ADR-0438-a-meshs-live-surface-is-a-layer-subtree-recorded-under-its-id-and-entered-by-the-raycasts-uv.md), so §2's render object takes an optional surface child
+- **Revised:** 2026-12-10: the GPU engine draws a transform layer with a perspective row (ADR-0437), so the Consequences no longer limit the card to the headless and test hosts; §3 is built, its seam decided by [ADR-0438](ADR-0438-a-meshs-live-surface-is-a-layer-subtree-recorded-under-its-id-and-entered-by-the-raycasts-uv.md), so §2's render object takes a surface child for each of several instances (2026-12-29)
 - **Related:** [ADR-0432](ADR-0432-a-frames-3d-scenes-record-on-an-encode-worker-and-bind-one-group-per-material.md)
   (how a frame records its `Scene3d`), [ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md)
   and [ADR-0435](ADR-0435-a-scene3d-shades-eight-punctual-lights-in-one-forward-loop-and-its-environment-as-sh9-radiance-through-a-precomputed-dfg-table.md)
@@ -149,8 +149,8 @@ it at the camera plane once it draws a projective transform (`docs/gaps.md`).
 Chosen option 1. `flui_objects::RenderScene3dView` takes the largest size its
 constraints allow (the smallest on an unbounded axis, as `RenderTexture`), paints
 `canvas.draw_scene3d(box, scene)`, repaints only for an unequal scene (`Scene3d: PartialEq`), and
-is hit at a position only when `Scene3d::raycast(position, box)` meets a mesh. Its one optional
-child is §3's surface.
+is hit at a position only when a ray through it (`Scene3d::raycast`) meets a mesh. Its children
+are §3's surfaces.
 `flui_widgets::Scene3dView` builds it:
 
 ```rust

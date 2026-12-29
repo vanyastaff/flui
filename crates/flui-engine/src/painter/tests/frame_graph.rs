@@ -59,8 +59,16 @@ fn chain() -> ImageFilterSpec {
 /// Records `draw` into a painter and lowers the draw order onto its frame
 /// graph.
 fn lowered(draw: impl FnOnce(&mut FramePainter)) -> (FramePainter, Vec<DrawItem>) {
+    lowered_onto((SIZE, SIZE), draw)
+}
+
+/// [`lowered`] on an attachment of `size`.
+fn lowered_onto(
+    size: (u32, u32),
+    draw: impl FnOnce(&mut FramePainter),
+) -> (FramePainter, Vec<DrawItem>) {
     let (device, queue) = crate::tests::support::test_device_and_queue("Frame graph lowering");
-    let mut painter = FramePainter::with_shared_device(device, queue, FORMAT, (SIZE, SIZE));
+    let mut painter = FramePainter::with_shared_device(device, queue, FORMAT, size);
     draw(&mut painter);
     painter.finish_current_segment();
     let mut items = std::mem::take(&mut painter.draw_order);
@@ -69,8 +77,8 @@ fn lowered(draw: impl FnOnce(&mut FramePainter)) -> (FramePainter, Vec<DrawItem>
             &mut items,
             crate::graph::frame::FrameAttachment {
                 origin: AttachmentOrigin::ROOT,
-                size: (SIZE, SIZE),
-                backing: Some((SIZE, SIZE)),
+                size,
+                backing: Some(size),
             },
             FORMAT,
             8192,
@@ -514,12 +522,9 @@ fn grouped_backdrop(
         .expect("the backdrop records");
 }
 
-/// Every backdrop read is a stage of the frame graph: the first member of a
-/// group in an attachment captures the group's snapshot by a copy pass of the
-/// attachment, every member copies the rect it samples from that snapshot,
-/// blurs it into transients and composites the last into the attachment; a
-/// second member of one size draws into the first one's slots, and a member
-/// inside a layer captures the layer's content afresh.
+/// The reads of a backdrop group are stages of the frame graph: the first in an attachment copies
+/// what the group reads of it and blurs that, two panes side by side show parts of one run, and a
+/// pane inside a layer copies the layer's content afresh.
 #[test]
 fn backdrop_reads_lower_onto_one_aliased_graph() {
     let group = flui_layer::BackdropGroupKey::new();
@@ -537,97 +542,96 @@ fn backdrop_reads_lower_onto_one_aliased_graph() {
     });
     let frame = painter.replay_resources.frame_graph();
     let graph = frame.graph();
-    let (textures, schedule) = graph.textures_and_schedule();
-    let backdrops = items
-        .iter()
-        .filter_map(|item| match item {
-            DrawItem::Backdrop(op) => Some(op),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let [first, second] = backdrops.as_slice() else {
-        panic!(
-            "two backdrops at the root, got {:?}",
-            items.iter().map(item_kind).collect::<Vec<_>>()
-        );
-    };
+    let (textures, _) = graph.textures_and_schedule();
     let Some(DrawItem::OpacityLayer(layer)) = items.last() else {
         panic!("the layer is recorded last");
     };
-    let [DrawItem::Backdrop(nested)] = layer.items.as_slice() else {
-        panic!(
-            "the layer holds one backdrop, got {:?}",
-            layer.items.iter().map(item_kind).collect::<Vec<_>>()
-        );
+    let stages = |items: &[DrawItem]| {
+        let reads = items.iter().filter_map(|item| match item {
+            DrawItem::Backdrop(op) => Some(frame.backdrop(op.stage.expect("a lowered read"))),
+            _ => None,
+        });
+        reads.collect::<Vec<_>>()
     };
+    let [(first_makes, Some(first)), (second_makes, Some(second))] = &stages(&items)[..] else {
+        panic!("two panes that show something at the root");
+    };
+    assert_eq!((first_makes.clone(), second_makes.len()), (0..1, 0));
+    assert_eq!((first.run, second.run), (0, 0), "one run serves both panes");
+    let [(nested_makes, Some(nested))] = &stages(&layer.items)[..] else {
+        panic!("one pane in the layer");
+    };
+    assert_eq!((nested_makes.clone(), nested.run), (1..2, 1));
 
-    let (Some((snapshot, true)), Some(first_steps)) = frame.backdrop(first.stage) else {
-        panic!("the group's first member captures its snapshot and writes");
-    };
-    let (Some((second_snapshot, false)), Some(second_steps)) = frame.backdrop(second.stage) else {
-        panic!("the group's second member reads the snapshot and writes");
-    };
-    assert_eq!(
-        snapshot, second_snapshot,
-        "one snapshot per group and attachment"
-    );
-    let pass_of = |texture: TextureHandle| {
-        (0..graph.pass_count())
-            .map(|index| {
-                graph.pass(crate::graph::PassId(
-                    u32::try_from(index).expect("BUG: a test frame has few passes"),
-                ))
-            })
+    let copied = |run: u32| {
+        let (copy, effect) = frame.backdrop_steps(frame.backdrop_run(run));
+        assert!(!effect.is_empty(), "the blur writes");
+        let pass = (0..graph.pass_count())
+            .map(|index| graph.pass(crate::graph::PassId(index as u32)))
             .find(|pass| {
-                pass.color_writes
-                    .iter()
-                    .any(|write| write.target == texture)
+                let mut writes = pass.color_writes.iter();
+                writes.any(|write| write.target == copy.texture())
             })
-            .expect("a pass writes the stage's texture")
-    };
-    let capture = pass_of(snapshot.texture());
-    assert_eq!(capture.kind, crate::graph::PassKind::Copy);
-    let [root] = capture.reads.as_slice() else {
-        panic!("the capture copies one texture");
+            .expect("a pass writes the copy");
+        assert_eq!(pass.kind, crate::graph::PassKind::Copy);
+        let [read] = pass.reads.as_slice() else {
+            panic!("a copy reads one texture");
+        };
+        *read
     };
     assert!(matches!(
-        textures[root.0 as usize].kind,
+        textures[copied(0).0 as usize].kind,
         TextureBacking::Imported { exported: true }
     ));
-    for steps in [first_steps, second_steps] {
-        let copy = pass_of(steps.copy.texture());
-        assert_eq!(copy.kind, crate::graph::PassKind::Copy);
-        assert_eq!(
-            copy.reads.as_slice(),
-            &[snapshot.texture()],
-            "a member copies from the group's snapshot"
-        );
-        assert!(!frame.backdrop_effect(steps).is_empty(), "the blur writes");
-    }
-    let slots_of = |steps: crate::graph::frame::BackdropSteps| {
-        std::iter::once(steps.copy)
-            .chain(frame.backdrop_effect(steps).iter().copied())
-            .map(|step| interval(schedule, step.texture()).physical_slot)
-            .collect::<Vec<usize>>()
-    };
-    assert_eq!(
-        slots_of(first_steps),
-        slots_of(second_steps),
-        "the second member draws into the first one's slots"
-    );
-
-    let (Some((nested_snapshot, true)), Some(_)) = frame.backdrop(nested.stage) else {
-        panic!("the member inside the layer captures the layer afresh");
-    };
     let (layer_content, _) = frame.layer(layer.stage);
-    assert_eq!(
-        pass_of(nested_snapshot.texture()).reads.as_slice(),
-        &[layer_content.texture()],
-        "the layer's snapshot copies the layer's content"
-    );
-    let written = assert_stored_only_for_later_readers(graph);
-    assert!(written >= 9, "the frame lowers its backdrops: {written}");
+    assert_eq!(copied(1), layer_content.texture());
+    assert_stored_only_for_later_readers(graph);
     painter.release_frame_graph_for_test();
+}
+
+/// The runs that serve a backdrop group's panes of `boxes` on an attachment of 1920x1080, one for
+/// each pane, blurred by `sigma` of its index.
+fn runs_of_panes(boxes: &[Rect], sigma: impl Fn(usize) -> f64) -> Vec<u32> {
+    let group = flui_layer::BackdropGroupKey::new();
+    let (mut painter, items) = lowered_onto((1920, 1080), |painter| {
+        for (at, &pane) in boxes.iter().enumerate() {
+            let blur = flui_painting::paint::ImageFilter::blur(
+                flui_painting::paint::FilterLength::new(sigma(at)),
+            );
+            painter
+                .record_backdrop_filter(pane, &blur, BlendMode::SrcOver, Some(&group))
+                .expect("the backdrop records");
+        }
+    });
+    let frame = painter.replay_resources.frame_graph();
+    let shown = items.iter().filter_map(|item| match item {
+        DrawItem::Backdrop(op) => frame.backdrop(op.stage?).1.map(|shown| shown.run),
+        _ => None,
+    });
+    let runs = shown.collect();
+    painter.release_frame_graph_for_test();
+    runs
+}
+
+/// A page of cards takes one run, in whatever order its rows close; bars at the top and at the
+/// bottom take one each, since a blur of the page between them costs more; and panes that blur
+/// otherwise never share.
+#[test]
+fn panes_of_a_group_share_a_run_where_that_costs_less() {
+    let cards: Vec<Rect> = (0..24)
+        .map(|at| {
+            let (column, row) = (f64::from(at % 6), f64::from(at / 6));
+            Rect::from_xywh(20.0 + column * 316.0, 20.0 + row * 265.0, 300.0, 245.0)
+        })
+        .collect();
+    assert_eq!(runs_of_panes(&cards, |_| 10.0), [0; 24]);
+    let bars = [
+        Rect::from_xywh(0.0, 0.0, 1920.0, 64.0),
+        Rect::from_xywh(0.0, 1000.0, 1920.0, 80.0),
+    ];
+    assert_eq!(runs_of_panes(&bars, |_| 10.0), [0, 1]);
+    let sigmas = [10.0, 4.0, 10.0, 4.0];
+    assert_eq!(runs_of_panes(&cards[..4], |at| sigmas[at]), [0, 1, 0, 1]);
 }
 
 /// Bytes of the transient `texture` of `graph`.
@@ -702,11 +706,12 @@ fn a_layer_over_a_backdrop_and_an_image_filter_binds_less_than_the_pool_path() {
     );
 
     let (content, _) = frame.layer(layer.stage);
-    let (None, Some(steps)) = frame.backdrop(backdrop.stage) else {
-        panic!("an ungrouped backdrop writes and captures nothing");
+    let (_, Some(shown)) = frame.backdrop(backdrop.stage.expect("a lowered read")) else {
+        panic!("the backdrop writes");
     };
-    let backdrop_bytes = std::iter::once(steps.copy)
-        .chain(frame.backdrop_effect(steps).iter().copied())
+    let (copy, effect) = frame.backdrop_steps(frame.backdrop_run(shown.run));
+    let backdrop_bytes = std::iter::once(copy)
+        .chain(effect.iter().copied())
         .map(|step| texture_bytes(graph, step.texture()))
         .sum::<u64>();
     let pool_peak = filter_bound + texture_bytes(graph, content.texture()) + backdrop_bytes;

@@ -810,6 +810,7 @@ fn is_host_reserved_ident(ident: &str) -> bool {
             | "cubicWeights"
             | "bicubicImage"
             | "Footprint"
+            | "isBoundedStep"
             | "footprintOf"
             | "readPoint"
             | "averagedImage"

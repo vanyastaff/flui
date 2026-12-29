@@ -145,6 +145,8 @@ mod editable_text_lines;
 )]
 #[path = "editable_text_platform_selection.rs"]
 mod editable_text_platform_selection;
+#[path = "editable_text_spelling.rs"]
+mod editable_text_spelling;
 #[path = "editing_value.rs"]
 mod editing_value;
 #[path = "equal_views.rs"]
@@ -217,6 +219,8 @@ mod list_wheel;
 mod listenable_relays;
 #[path = "listener.rs"]
 mod listener;
+#[path = "live_color.rs"]
+mod live_color;
 #[path = "localizations.rs"]
 mod localizations;
 #[path = "media_query_fields.rs"]

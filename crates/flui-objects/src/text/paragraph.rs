@@ -44,20 +44,20 @@ use flui_painting::typography::{
     TextPosition, TextSpan,
 };
 use flui_painting::{
-    Invalidation, TextConstraints, TextPainter, paint::Paint,
+    Canvas, Invalidation, PaintValue, TextConstraints, TextPainter, paint::Paint,
     typography::TextBaseline as PainterBaseline,
 };
 
 use flui_interaction::{events::Cursor, pointer::CursorRequest};
 use flui_rendering::{
-    RenderResult,
+    RenderResult, RenderUpdateImpact,
     constraints::BoxConstraints,
     context::{
         BoxDryBaselineContext, BoxDryLayoutContext, BoxHitTestContext, BoxIntrinsicsContext,
         BoxLayoutContext, PaintContext,
     },
     parent_data::BoxParentData,
-    pipeline::LocalRenderInvalidationHandle,
+    pipeline::{LocalRenderInvalidationHandle, LocalRenderNode},
     traits::{ContentFit, RenderBox, TextBaseline, UnfitPart, UnfitText},
 };
 use flui_semantics::{SemanticsAnchor, SemanticsConfiguration, SemanticsRegions, TextContent};
@@ -69,6 +69,7 @@ use crate::shown::InlineParts;
 use crate::text::inline_children::{
     boxes_of_widths, child_constraints, dry_boxes, lay_out_children,
 };
+use crate::text::live_color::LiveColor;
 use crate::text::runs::{LaidLines, text_runs};
 
 use interaction::Interaction;
@@ -93,11 +94,9 @@ pub struct RenderParagraph {
     painter: TextPainter,
     /// What answers its links and shows a selection; `None` until the text first has either.
     interaction: Option<Box<Interaction>>,
-    /// Where the paragraph publishes its own id while it is mounted, for
-    /// whoever measures its glyphs.
-    anchor: Option<SubtreeAnchor>,
-    /// The paragraph's id while it is mounted.
-    mounted: Option<RenderId>,
+    /// The colour of the text that names no fill, where it is read at paint,
+    /// and the paragraph's node while it is mounted.
+    live_color: LiveColor,
     /// What [`plain_text`](Self::plain_text) answers, once asked since the
     /// text last changed.
     plain_text: OnceCell<Rc<str>>,
@@ -106,7 +105,7 @@ pub struct RenderParagraph {
 }
 
 // A page holds one for every text on it.
-const _: () = assert!(size_of::<RenderParagraph>() <= 392);
+const _: () = assert!(size_of::<RenderParagraph>() <= 400);
 
 impl RenderParagraph {
     /// Creates a paragraph for `text` laid out in `direction`.
@@ -117,8 +116,7 @@ impl RenderParagraph {
             painter: TextPainter::new()
                 .with_text(text)
                 .with_text_direction(direction),
-            anchor: None,
-            mounted: None,
+            live_color: LiveColor::default(),
             plain_text: OnceCell::new(),
             inline_parts: InlineParts::new(),
         }
@@ -135,14 +133,28 @@ impl RenderParagraph {
             .get_or_insert_with(|| Box::new(Interaction::none()))
     }
 
+    /// The paragraph's id while it is mounted.
+    fn mounted(&self) -> Option<RenderId> {
+        self.live_color.node().map(LocalRenderNode::id)
+    }
+
+    /// Paints the text that names no fill in `color`, read at each paint, so
+    /// a change of it repaints the text and shapes nothing (ADR-0423 §4).
+    /// `None` paints it black. A span that names a fill keeps it.
+    pub fn set_live_color(&mut self, color: Option<PaintValue<Color>>) -> RenderUpdateImpact {
+        self.live_color.set(color)
+    }
+
     /// Publishes this paragraph's identity into `anchor` while it is mounted,
     /// so its owner can measure its glyphs; `None` publishes nowhere. The
     /// previous anchor stops naming this paragraph.
     pub fn set_anchor(&mut self, anchor: Option<SubtreeAnchor>) {
-        if let Some(id) = self.mounted {
-            SubtreeAnchor::hand_over(self.anchor.as_ref(), anchor.as_ref(), id);
+        if let Some(id) = self.mounted() {
+            SubtreeAnchor::hand_over(self.interaction().anchor.as_ref(), anchor.as_ref(), id);
         }
-        self.anchor = anchor;
+        if anchor.is_some() || self.interaction().anchor.is_some() {
+            self.interaction_mut().anchor = anchor;
+        }
     }
 
     /// The text of its spans in order, which every byte offset into this
@@ -336,12 +348,22 @@ impl RenderParagraph {
         }
     }
 
+    /// Paints the glyphs, in the live colour where they name no fill.
+    fn paint_glyphs(&self, canvas: &mut Canvas) {
+        match self.live_color.get() {
+            Some(color) => self
+                .painter
+                .paint_with_root_color(canvas, Offset::ZERO, color),
+            None => self.painter.paint(canvas, Offset::ZERO),
+        }
+    }
+
     /// Paints the glyphs over the highlight of those that are selected.
     fn paint_text(&self, ctx: &mut PaintContext<'_, Variable>) {
         self.paint_selection(ctx);
         match self.painter.ink_bounds() {
-            Some(ink) => ctx.draw_within(ink, |canvas| self.painter.paint(canvas, Offset::ZERO)),
-            None => self.painter.paint(ctx.canvas(), Offset::ZERO),
+            Some(ink) => ctx.draw_within(ink, |canvas| self.paint_glyphs(canvas)),
+            None => self.paint_glyphs(ctx.canvas()),
         }
     }
 
@@ -905,6 +927,7 @@ impl Inspect for RenderParagraph {
         );
         out.field("selection_color", &self.interaction().selection_color);
         out.field("leaders", &self.interaction().leaders);
+        out.field("live_color", &self.live_color.get());
         out.field("max_lines", &self.painter.max_lines());
         out.field("overflow", &self.painter.overflow());
         // The plain text lets a test find a paragraph by its content without walking the
@@ -1074,18 +1097,20 @@ impl RenderBox for RenderParagraph {
     const HIT_TEST_STAYS_IN_SIZE: bool = true;
 
     fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
-        self.mounted = Some(handle.id());
-        if let Some(anchor) = &self.anchor {
-            anchor.publish(handle.id());
+        let id = handle.id();
+        self.live_color.attach(&handle);
+        if let Some(anchor) = &self.interaction().anchor {
+            anchor.publish(id);
         }
     }
 
     fn detach(&mut self) {
-        if let Some(id) = self.mounted.take()
-            && let Some(anchor) = &self.anchor
+        if let Some(id) = self.mounted()
+            && let Some(anchor) = &self.interaction().anchor
         {
             anchor.withdraw(id);
         }
+        self.live_color.detach();
     }
 
     fn perform_layout(
@@ -1291,7 +1316,7 @@ impl RenderBox for RenderParagraph {
                 ctx.canvas().save();
                 ctx.canvas().clip_rect(rect);
                 self.paint_selection(ctx);
-                self.painter.paint(ctx.canvas(), Offset::ZERO);
+                self.paint_glyphs(ctx.canvas());
                 ctx.canvas().restore();
                 if !self.interaction().leaders.is_empty() {
                     ctx.with_clip_rect(rect, Clip::HardEdge, |ctx| {

@@ -108,6 +108,11 @@ fn circles(t: &mut Tester) -> Vec<Color> {
 
 /// Red-check: rebuild the control from its controller's listener on every state
 /// change, and the press, the release and the leave each build.
+/// ```diff
+/// src/painted_control.rs
+/// -        built != build
+/// +        true || built != build
+/// ```
 pub fn hovering_and_pressing_a_radio_or_a_switch_repaints_without_building() {
     let (attach, detach) = well_painter_builds();
     for (name, control) in CONTROLS {
@@ -141,6 +146,11 @@ pub fn hovering_and_pressing_a_radio_or_a_switch_repaints_without_building() {
 ///
 /// Red-check: return no source from the painter's `repaint`, and the scene
 /// keeps the colour of the first theme.
+/// ```diff
+/// src/radio.rs
+/// -        Some(Rc::clone(&self.source) as Rc<dyn Listenable>)
+/// +        None
+/// ```
 pub fn a_radio_or_a_switch_changed_with_no_pointer_repaints() {
     for (name, control) in CONTROLS {
         let mut t = mount(under(theme(|_| IDLE), control(true)));
@@ -183,6 +193,11 @@ pub fn a_radio_or_a_switch_changed_with_no_pointer_repaints() {
 ///
 /// Red-check: resolve one end for both, or keep the switch from hearing its
 /// position, and the thumb's colour is not its place's.
+/// ```diff
+/// src/switch.rs
+/// -            on: self.resolve_end(states.with_state(WidgetState::Selected)),
+/// +            on: self.resolve_end(states.without_state(WidgetState::Selected)),
+/// ```
 pub fn a_switch_hovered_during_a_toggle_blends_its_hovered_ends() {
     const RESTING: [Color; 2] = [Color::rgb(0, 100, 0), Color::rgb(200, 100, 0)];
     const HOVERING: [Color; 2] = [Color::rgb(0, 100, 80), Color::rgb(200, 100, 80)];

@@ -6,7 +6,10 @@ use std::rc::Rc;
 
 use flui_animation::{Animation, AnimationController, ConstantAnimation, DrivenController};
 use flui_foundation::geometry::{Matrix4, Size};
-use flui_foundation::{CreationSite, Listenable, TextDirection};
+use flui_foundation::{
+    CreationSite, Listenable, ListenerCallback, ListenerObserver, Subscription, TextDirection,
+};
+use flui_painting::PaintValue;
 use flui_painting::paint::Paint;
 use flui_painting::styling::Color;
 use flui_view::ViewExt;
@@ -221,7 +224,11 @@ impl ViewState<AnimatedIcon> for AnimatedIconState {
     fn build(&self, view: &AnimatedIcon, ctx: &dyn BuildContext) -> impl IntoView {
         let theme = IconTheme::of(ctx);
         let size = view.size.or(theme.size).unwrap_or(24.0);
-        let color = view.color.or(theme.color).unwrap_or(Color::BLACK);
+        let color = view
+            .color
+            .map(PaintValue::Fixed)
+            .or_else(|| theme.color.clone())
+            .unwrap_or(PaintValue::Fixed(Color::BLACK));
         let mirrored = view.data.match_text_direction()
             && Directionality::maybe_of(ctx) == Some(TextDirection::Rtl);
         let built = match view.path_effect {
@@ -240,7 +247,8 @@ impl ViewState<AnimatedIcon> for AnimatedIconState {
                 let state = (Rc::clone(&self.last), view.clone());
                 AnimatedBuilder::new(Rc::clone(&trim.draw) as Rc<dyn Listenable>, move || {
                     let (last, view) = &state;
-                    Self::paint_with(last, view, size, color, mirrored, Some(trim.fraction()))
+                    let trim = Some(trim.fraction());
+                    Self::paint_with(last, view, size, color.clone(), mirrored, trim)
                 })
                 .boxed()
             }
@@ -269,7 +277,7 @@ impl AnimatedIconState {
         &self,
         view: &AnimatedIcon,
         size: f64,
-        color: Color,
+        color: PaintValue<Color>,
         mirrored: bool,
         trim: Option<f64>,
     ) -> CustomPaint {
@@ -280,7 +288,7 @@ impl AnimatedIconState {
         last: &Rc<Cell<f64>>,
         view: &AnimatedIcon,
         size: f64,
-        color: Color,
+        color: PaintValue<Color>,
         mirrored: bool,
         trim: Option<f64>,
     ) -> CustomPaint {
@@ -295,6 +303,22 @@ impl AnimatedIconState {
         CustomPaint::new()
             .size(Size::new(size, size))
             .painter(painter)
+    }
+}
+
+/// Tells of a change of either of two sources: the progress and the live colour an icon paints.
+struct EitherOf(Rc<dyn Listenable>, Rc<dyn Listenable>);
+
+impl Listenable for EitherOf {
+    fn listen(&self, listener: ListenerCallback) -> Subscription {
+        Subscription::joined(self.0.listen(Rc::clone(&listener)), self.1.listen(listener))
+    }
+
+    fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription {
+        Subscription::joined(
+            self.0.listen_with_recovery(Rc::clone(&relay)),
+            self.1.listen_with_recovery(relay),
+        )
     }
 }
 
@@ -324,7 +348,7 @@ struct IconPainter {
     progress: Rc<dyn Animation<f64>>,
     /// The last finite progress drawn, kept by the icon's state across rebuilds.
     last: Rc<Cell<f64>>,
-    color: Color,
+    color: PaintValue<Color>,
     mirrored: bool,
     /// The drawn fraction of each path under a path effect.
     trim: Option<f64>,
@@ -370,7 +394,8 @@ impl CustomPainter for IconPainter {
             placement =
                 Matrix4::translation(side, 0.0, 0.0) * Matrix4::scaling(-1.0, 1.0, 1.0) * placement;
         }
-        let opacity = f64::from(self.color.opacity());
+        let color = self.color.get();
+        let opacity = f64::from(color.opacity());
         for (path, path_opacity) in frame {
             if path_opacity <= 0.0 {
                 continue;
@@ -380,7 +405,7 @@ impl CustomPainter for IconPainter {
                     Some(drawn) if drawn < 1.0 => path.trim(0.0, drawn),
                     _ => path,
                 };
-                let color = self.color.with_opacity(opacity * path_opacity);
+                let color = color.with_opacity(opacity * path_opacity);
                 canvas.draw_path(&path, &Paint::fill(color));
             }
         }
@@ -391,6 +416,10 @@ impl CustomPainter for IconPainter {
     }
 
     fn repaint(&self) -> Option<Rc<dyn Listenable>> {
-        Some(Rc::clone(&self.progress) as Rc<dyn Listenable>)
+        let progress = Rc::clone(&self.progress) as Rc<dyn Listenable>;
+        Some(match self.color.listenable() {
+            Some(color) => Rc::new(EitherOf(progress, color)),
+            None => progress,
+        })
     }
 }

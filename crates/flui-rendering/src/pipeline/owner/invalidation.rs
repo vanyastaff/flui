@@ -2,9 +2,10 @@
 //! visual-update request to the host.
 
 use flui_foundation::RenderId;
-use flui_foundation::panic::{FailureClass, FirstPanic, PanicRecovery, RecoveryScope};
+use flui_foundation::panic::{FailureClass, PanicRecovery, RecoveryScope};
 
 use crate::RenderUpdateImpact;
+use crate::layout::Sampling;
 use crate::pipeline::handle::DirtyKind;
 use crate::pipeline::local_invalidation::{SAMPLE, bit, bits};
 
@@ -124,7 +125,8 @@ impl PipelineOwner {
             {
                 continue;
             }
-            let marks = self.read_animations(queued.id, queued.marks, recovery);
+            let sampling = Sampling::before_layout();
+            let marks = self.read_animations(queued.id, queued.marks, sampling, recovery);
             for kind in [
                 DirtyKind::Layout,
                 DirtyKind::Paint,
@@ -145,15 +147,16 @@ impl PipelineOwner {
 
     /// Takes the marks of `kinds` raised in the local dirty inbox by an earlier phase of this
     /// frame, so the phase that serves them does so now and not in the next frame. Marks of
-    /// other kinds (such as `Layout`) stay queued for the next full drain, those of an animation
-    /// read here included.
+    /// other kinds (such as `Layout`) stay queued for the next full drain, and so does an animation
+    /// whose new value affects the layout, which is over.
     pub(super) fn drain_marks_of_this_frame(&mut self, kinds: &[DirtyKind]) {
         if !self.local_dirty.has_pending() {
             return;
         }
-        let mask = kinds.iter().fold(SAMPLE, |mask, &kind| mask | bit(kind));
+        let served = kinds.iter().fold(0, |served, &kind| served | bit(kind));
         let mut local = std::mem::take(&mut self.local_drained);
-        self.local_dirty.drain_mask_into(mask, &mut local);
+        self.local_dirty
+            .drain_mask_into(served | SAMPLE, &mut local);
         if local.is_empty() {
             self.local_drained = local;
             return;
@@ -169,8 +172,9 @@ impl PipelineOwner {
                 {
                     continue;
                 }
-                let marks = self.read_animations(queued.id, queued.marks, &mut scope);
-                let of_later_phases = marks & !mask;
+                let sampling = Sampling::after_layout();
+                let marks = self.read_animations(queued.id, queued.marks, sampling, &mut scope);
+                let of_later_phases = marks & !served;
                 if of_later_phases != 0 {
                     self.local_dirty
                         .retain(queued.id, queued.epoch, of_later_phases);
@@ -188,8 +192,15 @@ impl PipelineOwner {
     }
 
     /// Serves the [`SAMPLE`] mark of a drained node: reads its animations, and answers the other
-    /// marks it was drained with, joined by those of the values that changed.
-    fn read_animations(&mut self, id: RenderId, marks: u8, recovery: &mut RecoveryScope<'_>) -> u8 {
+    /// marks it was drained with, joined by those of the values that changed. [`SAMPLE`] is among
+    /// them where a value waits for the next layout.
+    fn read_animations(
+        &mut self,
+        id: RenderId,
+        marks: u8,
+        mut sampling: Sampling,
+        recovery: &mut RecoveryScope<'_>,
+    ) -> u8 {
         let asked = marks & !SAMPLE;
         if marks == asked {
             return asked;
@@ -197,13 +208,13 @@ impl PipelineOwner {
         let Some(node) = self.render_tree.get_mut(id) else {
             return asked;
         };
-        let mut failure = FirstPanic::new();
         let mut impact = RenderUpdateImpact::NONE;
         recovery.run_classified(FailureClass::Unknown, |_| {
-            impact = node.sample_animations(&mut failure);
+            impact = node.sample_animations(&mut sampling);
         });
-        recovery.run_classified(FailureClass::Unknown, |_| failure.resume());
-        asked | bits(impact)
+        let postponed = if sampling.has_postponed() { SAMPLE } else { 0 };
+        recovery.run_classified(FailureClass::Unknown, |_| sampling.finish());
+        asked | bits(impact) | postponed
     }
 
     fn apply_pending_mark(

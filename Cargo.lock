@@ -2696,6 +2696,7 @@ version = "0.1.0-dev"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
+ "encoding_rs",
  "flui-foundation",
  "flui-platform",
  "flui-protocol",
@@ -2703,6 +2704,7 @@ dependencies = [
  "flui-testing",
  "flui-view",
  "futures-util",
+ "icu_segmenter",
  "jni",
  "js-sys",
  "libc",
@@ -2718,6 +2720,7 @@ dependencies = [
  "rustix 1.1.7",
  "serde",
  "sha2",
+ "spellbook",
  "tempfile",
  "thiserror 2.0.24",
  "toml",
@@ -6165,6 +6168,16 @@ checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "spellbook"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d204abcbdf8e88729306a8d0ca01a79d8a49969fe1f84696909d6dbc4321c1a"
+dependencies = [
+ "foldhash",
+ "hashbrown 0.17.2",
 ]
 
 [[package]]
