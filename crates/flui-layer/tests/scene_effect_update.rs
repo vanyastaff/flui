@@ -672,7 +672,7 @@ fn asked(version: &SceneVersion, named: &Named, points: &[Point<f64>]) -> String
 /// holds, no less, or no less than a full diff finds, as a read of the whole may take in more than it
 /// draws.
 pub(crate) fn updates_of_a_crowded_content_equal_it_built_anew(run: &mut Run) {
-    let (mut updates, mut in_blocks) = (0, 0);
+    let (mut updates, mut in_blocks, mut by_diff) = (0, 0, 0);
     for case in 0..200_u64 {
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ (case + 1).wrapping_mul(0x2545_F491_4F6C_DD1D));
         let mut owner = run.owner();
@@ -741,7 +741,9 @@ pub(crate) fn updates_of_a_crowded_content_equal_it_built_anew(run: &mut Run) {
             let enough = match (damages[0], damages[1]) {
                 _ if run.unshared => damages[0] == damages[1],
                 (DamageRegion::Region(one), DamageRegion::Region(other)) => {
-                    (other.rects().iter()).all(|&rect| covered(one.rects(), rect)) || as_diffed[0]
+                    let covers = (other.rects().iter()).all(|&rect| covered(one.rects(), rect));
+                    by_diff += usize::from(!covers);
+                    covers || as_diffed[0]
                 }
                 (DamageRegion::Full(_), _) | (_, DamageRegion::Unchanged) => true,
                 _ => false,
@@ -751,4 +753,10 @@ pub(crate) fn updates_of_a_crowded_content_equal_it_built_anew(run: &mut Run) {
         }
     }
     assert!(updates > 1000 && in_blocks > 100, "{updates} {in_blocks}");
+    // A diff answers one rect, so a region with a hole in it would pass by it: it stands in for
+    // the content built anew now and then, not in its place.
+    assert!(
+        by_diff <= 4,
+        "{by_diff} updates of 800 damage less than one built anew"
+    );
 }

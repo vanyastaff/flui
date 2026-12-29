@@ -1,8 +1,6 @@
 //! What a follower resolves to: the map that lands its children on its leader, and where the
 //! scene draws a leader (ADR-0276, ADR-0304 §4).
 
-use std::cell::Cell;
-
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
 use smallvec::SmallVec;
 
@@ -14,7 +12,7 @@ use crate::layer::Layer;
 use crate::link::{MAX_FOLLOWER_NESTING, invert};
 use crate::scene::content::{BoundaryContent, EntryIndex};
 use crate::scene::id::NodeKey;
-use crate::scene::version::{Address, LeaderPlacement, VersionInner};
+use crate::scene::version::{Address, LeaderPlacement};
 use crate::track::TrackTime;
 use crate::{LayerLink, LeaderClip};
 
@@ -41,19 +39,6 @@ enum Up {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Unattached;
 
-/// What the follower resolutions of a patch's footprint report.
-pub(crate) struct Watch<'v> {
-    /// Every resolution, nested ones included.
-    pub(crate) resolutions: Cell<u64>,
-    /// Whether the patch changed an entry of the version, or anything on the way from it to the root.
-    pub(crate) changed: &'v dyn Fn(&VersionInner, Address) -> bool,
-    /// Whether a resolution met a follower under [`LeaderClip::Hide`] with a
-    /// change on its leader's branch: a clip there can show or hide it,
-    /// and with it every follower whose chain passes through it, with no
-    /// transform changed.
-    pub(crate) hiding_changed: Cell<bool>,
-}
-
 impl<'v> Geometry<'v> {
     /// The leader a follower of `link` resolves against: the last attached
     /// one in the index. A published node no slot reaches draws nothing, so a
@@ -75,10 +60,9 @@ impl<'v> Geometry<'v> {
     /// with `F` the map of the follower's parent space and `L` the leader's,
     /// its own offset applied, both from their lowest common ancestor. This is
     /// `resolve_follower_transform`'s rule (ADR-0276), its nesting counted
-    /// the same way. A leader clip that hides the follower is not consulted: a
-    /// footprint that shows a hidden follower over-reports, and a watching
-    /// reader reports each one under `LeaderClip::Hide` whose leader's branch
-    /// the patch changed, this one or one on either chain.
+    /// the same way. Only a reader of what is shown
+    /// ([`Self::shown`]) consults the leader clips that hide a follower, this one or one on either
+    /// chain: a footprint that shows a hidden one over-reports.
     ///
     /// Tracks are read at rest whenever the scene is drawn, as the renderer reads them: a
     /// follower inside a tracked transform moves with it, and one whose leader is stands where
@@ -89,10 +73,8 @@ impl<'v> Geometry<'v> {
 
     /// [`Self::resolve`], by a reader at rest.
     fn resolve_at_rest(self, at: Address, nesting: usize) -> Result<Matrix4, Unresolved> {
-        if let Some(watch) = self.watch {
-            watch
-                .resolutions
-                .set(watch.resolutions.get().saturating_add(1));
+        if let Some(resolutions) = self.resolutions {
+            resolutions.set(resolutions.get().saturating_add(1));
         }
         if nesting > MAX_FOLLOWER_NESTING {
             return Err(Unresolved::TooDeep);
@@ -122,12 +104,6 @@ impl<'v> Geometry<'v> {
         else {
             return unlinked();
         };
-        if let Some(watch) = self.watch
-            && follower.leader_clip() == LeaderClip::Hide
-            && (watch.changed)(self.version, leader_at)
-        {
-            watch.hiding_changed.set(true);
-        }
         if self.is_inside(leader_at, at) {
             tracing::warn!(
                 "a leader is inside its follower's subtree (a leader must precede its \
@@ -148,11 +124,17 @@ impl<'v> Geometry<'v> {
             leader_up.pop();
             follower_up.pop();
         }
-        if self.clip_hides && follower.leader_clip() == LeaderClip::Hide {
-            self.admit_anchor(&leader_up, follower.anchor_point(leader), chains)?;
-        }
         let mut leader_links = Links::new();
-        self.up_links(&leader_up, &mut leader_links, chains);
+        // Where the links of each step end, outermost first.
+        let mut ends: SmallVec<[usize; 16]> = SmallVec::new();
+        for step in leader_up.iter().rev() {
+            self.up_links(std::slice::from_ref(step), &mut leader_links, chains);
+            ends.push(leader_links.steps().len());
+        }
+        if self.clip_hides && follower.leader_clip() == LeaderClip::Hide {
+            let anchor = follower.anchor_point(leader);
+            self.admit_anchor(&leader_up, &leader_links, &ends, anchor)?;
+        }
         let mut follower_links = Links::new();
         self.up_links(&follower_up, &mut follower_links, chains);
         let leader_ctm = product(&leader_links)?;
@@ -292,39 +274,41 @@ impl<'v> Geometry<'v> {
     /// point, projected through the chain below that clip, as
     /// `resolve_follower_transform` tests it: `Hidden` when one leaves it out. The page of a popup is
     /// the last clip tested.
-    fn admit_anchor(self, steps: &[Up], anchor: Offset, nesting: usize) -> Result<(), Unresolved> {
+    ///
+    /// `links` are those of the steps, outermost first, and `ends` where those of each step end: the
+    /// followers among the steps are resolved in them once, for the clips and for the chain.
+    fn admit_anchor(
+        self,
+        steps: &[Up],
+        links: &Links<'_>,
+        ends: &[usize],
+        anchor: Offset,
+    ) -> Result<(), Unresolved> {
         let mut chain = Matrix4::IDENTITY;
         for (index, step) in steps.iter().enumerate() {
-            let mut links = Links::new();
-            match *step {
-                Up::Place(node) => {
-                    links.push(Link::Translate(self.record(node).placement().offset()));
-                }
-                Up::Effect(at) => {
-                    let Some(layer) = self.record(at.node).content().effect_layer(at.entry) else {
-                        continue;
+            if index > 0
+                && let Up::Effect(at) = *step
+                && let Some(layer) = self.record(at.node).content().effect_layer(at.entry)
+            {
+                let (x, y) = chain
+                    .project_plane_point(anchor.dx, anchor.dy)
+                    .ok_or(Unresolved::Hidden)?;
+                if let Layer::Popup(popup) = layer {
+                    // The page is shown whole on its surface: what clips it above cuts
+                    // nothing of it.
+                    return if popup.page().contains(Point::new(x, y)) {
+                        Ok(())
+                    } else {
+                        Err(Unresolved::Hidden)
                     };
-                    if index > 0 {
-                        let (x, y) = chain
-                            .project_plane_point(anchor.dx, anchor.dy)
-                            .ok_or(Unresolved::Hidden)?;
-                        if let Layer::Popup(popup) = layer {
-                            // The page is shown whole on its surface: what clips it above cuts
-                            // nothing of it.
-                            return if popup.page().contains(Point::new(x, y)) {
-                                Ok(())
-                            } else {
-                                Err(Unresolved::Hidden)
-                            };
-                        }
-                        if !layer.clip_admits(Point::new(x, y)) {
-                            return Err(Unresolved::Hidden);
-                        }
-                    }
-                    self.effect_links(layer, at, &mut links, nesting);
+                }
+                if !layer.clip_admits(Point::new(x, y)) {
+                    return Err(Unresolved::Hidden);
                 }
             }
-            chain = product(&links)? * chain;
+            let outer = ends.len() - 1 - index;
+            let start = outer.checked_sub(1).map_or(0, |outside| ends[outside]);
+            chain = product_of(links, &links.steps()[start..ends[outer]], |_| Ok(()))? * chain;
         }
         Ok(())
     }
@@ -387,13 +371,13 @@ fn clip_on_surface(ctm: &Matrix4, clip: Rect<f64>) -> Option<Rect<f64>> {
 /// The map `links`, outermost first, lead out through. A popup among them keeps the scale and the
 /// turn above it.
 pub(super) fn product(links: &Links<'_>) -> Result<Matrix4, Unresolved> {
-    product_by(links, |_| Ok(()))
+    product_of(links, links.steps(), |_| Ok(()))
 }
 
 /// As [`product`], for links that start at the surface: what is above a popup moves the corner of its
 /// page alone, which is drawn on a surface of its own (ADR-0536 §5).
 fn surface_product(links: &Links<'_>) -> Result<Matrix4, Unresolved> {
-    product_by(links, |ctm| {
+    product_of(links, links.steps(), |ctm| {
         *ctm = at_its_corner(ctm)?;
         Ok(())
     })
@@ -407,13 +391,14 @@ fn at_its_corner(ctm: &Matrix4) -> Result<Matrix4, Unresolved> {
     finite(Matrix4::translation(x, y, 0.0))
 }
 
-/// The product of `links`, with what `at_popup` makes of the map above each popup.
-fn product_by(
-    links: &Links<'_>,
+/// The product of `steps` of `links`, with what `at_popup` makes of the map above each popup.
+fn product_of<'v>(
+    links: &Links<'v>,
+    steps: &[Link<'v>],
     at_popup: impl Fn(&mut Matrix4) -> Result<(), Unresolved>,
 ) -> Result<Matrix4, Unresolved> {
     let mut ctm = Matrix4::IDENTITY;
-    for link in links.steps() {
+    for link in steps {
         match link {
             Link::Hidden => return Err(Unresolved::Hidden),
             Link::Popup(_) => at_popup(&mut ctm)?,

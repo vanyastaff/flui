@@ -526,6 +526,14 @@ fn scene_patch_damage() {
                 d::a_boundary_slotted_or_left_out_moves_its_followers,
             ),
             (
+                "a_follower_that_starts_to_hide_moves_the_followers_of_what_it_holds",
+                d::a_follower_that_starts_to_hide_moves_the_followers_of_what_it_holds,
+            ),
+            (
+                "a_hidden_follower_moves_the_bound_that_holds_it",
+                d::a_hidden_follower_moves_the_bound_that_holds_it,
+            ),
+            (
                 "a_patch_off_every_chain_resolves_no_follower",
                 d::a_patch_off_every_chain_resolves_no_follower,
             ),

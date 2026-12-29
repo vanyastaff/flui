@@ -64,12 +64,6 @@ impl<'p> Changes<'p> {
             && std::iter::successors(Some(entry), |at| entries[at.get()].parent())
                 .any(|at| self.replaced.binary_search(&(node.table_key(), at)).is_ok())
     }
-
-    /// Whether the patch changed anything on the way from `at` to the top of `version`, one of the
-    /// two.
-    pub(super) fn above(&self, version: &VersionInner, at: Address) -> bool {
-        std::iter::successors(Some(at), |at| version.slot_of(at.node)).any(|at| self.at(at))
-    }
 }
 
 /// The contents of `node` before the patch and after it, where they hold the same entries.

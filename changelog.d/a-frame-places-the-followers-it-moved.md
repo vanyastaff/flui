@@ -9,4 +9,6 @@
 
 ### Fixed
 
-- **`flui-layer`**: an animated effect no longer repaints every tooltip, handle or marker (a follower that hides with its leader's clips) of its repaint boundary: only a change over the follower or its leader does.
+- **`flui-layer`**: an animated effect no longer repaints every tooltip, handle or marker (a follower that hides with its leader's clips) of its repaint boundary: only a change that moves, shows or hides one does.
+- **`flui-layer`**: a follower inside a menu, or by anything that is a follower itself, is repainted where that one starts or stops hiding with its leader's clips; its old pixels could stay.
+- **`flui-layer`**: an effect with more than sixteen children, one of which lands nowhere finite, reads the follower among them.

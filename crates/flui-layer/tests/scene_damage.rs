@@ -763,6 +763,112 @@ pub(crate) fn a_boundary_slotted_or_left_out_moves_its_followers() {
     }
 }
 
+/// A follower that starts to hide with its leader's clip, nothing over the leader changed, takes
+/// with it one that stands by a leader in its subtree, and brings it back when it hides no more:
+/// each time the second one has moved, and the place it stood in or comes to is damaged.
+pub(crate) fn a_follower_that_starts_to_hide_moves_the_followers_of_what_it_holds() {
+    let (outer, inner) = (LayerLink::new(), LayerLink::new());
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let (led, relay, following) = (writer.mint_node(), writer.mint_node(), writer.mint_node());
+    let mut content = BoundaryContent::builder();
+    let away = Rect::from_xywh(200.0, 200.0, 50.0, 50.0);
+    let clip = Effect::from(ClipRectLayer::new(away, Clip::HardEdge));
+    content.push_effect(clip, RenderId::new(1), 0);
+    let leader = LeaderLayer::new(outer, Size::new(10.0, 10.0));
+    content.push_effect(leader, RenderId::new(2), 0);
+    writer.push(publish(led, content.finish()));
+    let holding = |clip: LeaderClip| {
+        let mut content = BoundaryContent::builder();
+        let follower = FollowerLayer::new(outer).with_leader_clip(clip);
+        content.push_effect(follower, RenderId::new(3), 0);
+        let leader = LeaderLayer::new(inner, Size::new(10.0, 10.0));
+        content.push_effect(leader, RenderId::new(4), 0);
+        content.finish()
+    };
+    writer.push(publish(relay, holding(LeaderClip::Escape)));
+    let version = writer.next_content_version().expect("a version");
+    let mut content = BoundaryContent::builder();
+    let entry = content.push_effect(FollowerLayer::new(inner), RenderId::new(5), 0);
+    content.chunk(chunk(5, version, Rect::from_xywh(0.0, 0.0, 20.0, 20.0)));
+    writer.push(publish(following, content.finish()));
+    let mut top = BoundaryContent::builder();
+    for node in [led, relay, following] {
+        top.slot(node);
+    }
+    writer.push(publish(root, top.finish()));
+    owner.apply(SURFACE).expect("a follower of a follower");
+
+    let last = EntryAddress {
+        node: following,
+        entry,
+    };
+    for (clip, shown) in [(LeaderClip::Hide, false), (LeaderClip::Escape, true)] {
+        let since = owner.current().id();
+        owner.writer().push(publish(relay, holding(clip)));
+        owner.apply(SURFACE).expect("the first is recorded anew");
+        assert_eq!(owner.moved_followers().since(), Some(since));
+        assert_eq!(
+            (
+                owner.current().follower_transform(last).is_some(),
+                owner.moved_followers().holds(last)
+            ),
+            (shown, true),
+            "{clip:?}"
+        );
+        let damage = rects(owner.patch_damage());
+        assert!(
+            covered(&damage, covering(0.0, 0.0, 20.0, 20.0)),
+            "{clip:?}: {damage:?}"
+        );
+    }
+    drop(owner.renew(flui_layer::ResyncReason::Rebuilt));
+    let moved = owner.moved_followers();
+    assert_eq!((moved.since(), moved.is_empty()), (None, true), "a renewal");
+}
+
+/// A follower its leader's clip hides is drawn nowhere, but its boundary's bound holds it where it
+/// would stand: the bound follows the leader all the same.
+pub(crate) fn a_hidden_follower_moves_the_bound_that_holds_it() {
+    let link = LayerLink::new();
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let (led, following) = (writer.mint_node(), writer.mint_node());
+    let mut content = BoundaryContent::builder();
+    let away = Rect::from_xywh(700.0, 500.0, 50.0, 50.0);
+    let clip = Effect::from(ClipRectLayer::new(away, Clip::HardEdge));
+    content.push_effect(clip, RenderId::new(1), 0);
+    let leader = LeaderLayer::new(link, Size::new(10.0, 10.0));
+    content.push_effect(leader, RenderId::new(2), 0);
+    writer.push(publish(led, content.finish()));
+    let version = writer.next_content_version().expect("a version");
+    let mut content = BoundaryContent::builder();
+    let follower = FollowerLayer::new(link).with_leader_clip(LeaderClip::Hide);
+    let entry = content.push_effect(follower, RenderId::new(3), 0);
+    content.chunk(chunk(3, version, Rect::from_xywh(0.0, 0.0, 20.0, 20.0)));
+    writer.push(publish(following, content.finish()));
+    let mut top = BoundaryContent::builder();
+    top.slot(led);
+    top.slot(following);
+    writer.push(publish(root, top.finish()));
+    owner.apply(SURFACE).expect("a hidden follower");
+    let bounds = |owner: &SceneOwner| {
+        let at = EntryAddress {
+            node: following,
+            entry,
+        };
+        assert_eq!(owner.current().follower_transform(at), None, "hidden");
+        let node = owner.current().node(following).expect("its boundary");
+        node.subtree_bounds()
+    };
+    let before = bounds(&owner);
+    owner.writer().push(place(led, 100.0, 0.0));
+    owner.apply(SURFACE).expect("the leader moves");
+    assert_ne!(bounds(&owner), before);
+}
+
 /// A follower under `LeaderClip::Hide` that a clip on its leader's branch
 /// hides takes with it the leader inside it, and so another follower that
 /// escapes clips: the second follower's footprint is damaged, though only
@@ -1382,9 +1488,16 @@ pub(crate) fn nested_filter_kernels_add_along_the_chain() {
 
 /// Resolving nested followers costs their chains below the lowest common
 /// ancestor: twelve followers, each with its leader beside it inside the one
-/// before, resolve once in each version (24 resolutions), where both chains
-/// taken from the surface resolve every enclosing follower again (531 440).
+/// before, resolve at most once in each version (24 resolutions), whether or not they hide with their
+/// leader's clips, where both chains taken from the surface resolve every enclosing follower again
+/// (531 440).
 pub(crate) fn nested_followers_resolve_below_their_common_ancestor() {
+    for clip in [LeaderClip::Escape, LeaderClip::Hide] {
+        nested_followers_resolve_once(clip);
+    }
+}
+
+fn nested_followers_resolve_once(clip: LeaderClip) {
     const LEVELS: usize = 12;
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
@@ -1408,7 +1521,7 @@ pub(crate) fn nested_followers_resolve_below_their_common_ancestor() {
         );
         top.pop_effect();
         top.push_effect(
-            Effect::from(FollowerLayer::new(link)),
+            Effect::from(FollowerLayer::new(link).with_leader_clip(clip)),
             RenderId::new(1),
             ordinal + 1,
         );
@@ -1423,8 +1536,8 @@ pub(crate) fn nested_followers_resolve_below_their_common_ancestor() {
     owner.apply(SURFACE).expect("an unrelated move");
     let steps = owner.followers_resolved() - resolved;
     assert!(
-        steps <= u64::try_from(4 * LEVELS).expect("a small count"),
-        "{steps} resolutions for {LEVELS} levels"
+        steps <= u64::try_from(2 * LEVELS).expect("a small count"),
+        "{clip:?}: {steps} resolutions for {LEVELS} levels"
     );
 }
 

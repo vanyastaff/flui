@@ -303,7 +303,7 @@ a boundary leaves the followers beside it (`an_effect_replaced_beside_followers_
 stand under it, and reads none where it did no more than replace effects that hold no leader, no follower and
 no child boundary. `SceneOwner::moved_followers` names those that moved, for a reader that keeps where each
 stands. One under another follower, one whose leader is, one beside a second leader and one
-the root does not reach, itself or its leader, are always resolved. `find_annotation` reads the nodes
+the root does not reach, itself or its leader, are resolved whenever any follower is read. `find_annotation` reads the nodes
 that hold a region and the effects over them, not the scene. A picture
 effect changes its display list's damage extent. A subtree carries, beside its local
 bounds, a kernel in device pixels. How far a shadow or a mask blurs is in the bounds, since a map above
@@ -314,9 +314,9 @@ by and those a moving translation carries, the maximum of the children's and a s
 filter no length bounds, one with a tiled blur or a transform that is not a uniform scale, is unbounded
 up to the nearest clip. A
 footprint adds the kernel once the bounds are mapped to the surface. The region then closes over the filtered nodes of
-both versions. A follower under `LeaderClip::Hide` is damaged when the patch changes something on its
-leader's branch, and so is every follower whose chains pass through it, since hidden it hides
-them. A scope's footprint folds only its effects and slots, in one pass in paint order that keeps
+both versions. A follower that a leader's clip hides in one version and not in the other has moved, whatever hid it:
+its own `LeaderClip::Hide` or that of a follower on its chain
+(`a_follower_that_starts_to_hide_moves_the_followers_of_what_it_holds`). A scope's footprint folds only its effects and slots, in one pass in paint order that keeps
 the effects open around the entry it reads, each effect starting from its direct chunks' union; a
 clip over
 filters with a kernel bounds their scope by the clip. Any other clip keeps what a pixel shows of the

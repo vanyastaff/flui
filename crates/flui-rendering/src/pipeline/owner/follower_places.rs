@@ -80,9 +80,12 @@ impl FollowerPlaces {
         if !follows {
             self.places.clear();
         }
-        self.read = Some(version.id());
+        // A place is read through a `tracing` event at times: should a subscriber panic there, the
+        // next read places every follower.
+        self.read = None;
         Reading {
             places: &mut self.places,
+            read: &mut self.read,
             #[cfg(any(test, feature = "testing"))]
             followers_read: &mut self.followers_read,
             version,
@@ -95,6 +98,7 @@ impl FollowerPlaces {
 /// A read of the version last applied into the places ([`FollowerPlaces::read`]).
 pub(super) struct Reading<'s> {
     places: &'s mut FxHashMap<RenderId, FollowerPlace>,
+    read: &'s mut Option<SceneVersionId>,
     #[cfg(any(test, feature = "testing"))]
     followers_read: &'s mut u64,
     version: &'s SceneVersion,
@@ -114,7 +118,7 @@ impl Reading<'_> {
             if keeps && !self.moved.holds(at) {
                 debug_assert_eq!(
                     self.places.get(&id),
-                    Some(&self.read(at, origin)),
+                    Some(&self.resolve(at, origin)),
                     "BUG: a follower the patch moved is not among those it names"
                 );
                 continue;
@@ -123,14 +127,19 @@ impl Reading<'_> {
             {
                 *self.followers_read += 1;
             }
-            let place = self.read(at, origin);
+            let place = self.resolve(at, origin);
             self.places.insert(id, place);
         }
         followers.placed = true;
     }
 
+    /// Every follower of the version is placed.
+    pub(super) fn finish(self) {
+        *self.read = Some(self.version.id());
+    }
+
     /// The place of the follower at `at`, whose subtree paints at `origin`.
-    fn read(&self, at: EntryAddress, origin: Offset) -> FollowerPlace {
+    fn resolve(&self, at: EntryAddress, origin: Offset) -> FollowerPlace {
         match self.version.follower_transform(at) {
             // The subtree is recorded with its accumulated origin baked in and the engine
             // applies the transform outside it, while the hit-test walk and input regions

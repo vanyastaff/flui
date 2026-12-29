@@ -328,6 +328,7 @@ impl PipelineOwner {
                 reading.place(record.node, &mut record.followers);
             }
         }
+        reading.finish();
         // A scene is applied only after the root's layout, so the root has a
         // size. The empty window that stands in otherwise leaves every leader
         // the clip `Rect::ZERO`: nothing of it is read as shown until a frame

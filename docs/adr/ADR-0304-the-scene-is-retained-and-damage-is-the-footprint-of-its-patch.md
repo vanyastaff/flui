@@ -334,9 +334,10 @@ version before and after it:
   `followers_resolved`). A follower is passed over when the patch changes nothing on its chain or its
   leader's (it places no node there, records none anew, and replaces no effect over either), the root reaches both, the link has the one leader it had, and neither stands under
   another follower; the patch climbs from each node over the followers once, and reads for each
-  follower the effects over it in its own content. One whose transform changed damages its subtree
-  footprint under the old and the new transform, and so does one under `LeaderClip::Hide` whose leader's branch the patch
-  changed in the same sense, or whose chains pass through such a follower. A follower is no longer damaged every
+  follower the effects over it in its own content. One whose transform changed, or that a leader's clip hides in one
+  version alone, its own `LeaderClip::Hide` or that of a follower on its chain, damages its subtree footprint under
+  the old and the new transform. None is read where the patch only replaced effects that hold no leader, no follower
+  and no child boundary. A follower is no longer damaged every
   frame. The followers of a republished
   boundary pair with its old ones in one pass over each side's links (`follower_pairing_reads`).
 

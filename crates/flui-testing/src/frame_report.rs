@@ -228,7 +228,8 @@ pub struct ProbeReport {
     /// watches asserts it.
     pub leaders_read: u64,
     /// Followers whose place the pipeline read off an applied scene, to test hits where they are
-    /// drawn: those the scene moved or a boundary painted again, and no other.
+    /// drawn: those the scene moved or a boundary painted again, and every one where the pipeline did
+    /// not read the scene before.
     /// No baseline key either.
     pub followers_read: u64,
 }

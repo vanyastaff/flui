@@ -143,24 +143,27 @@ fn a_frame_places_the_followers_it_moved_and_no_other() {
     }
 }
 
-/// A follower whose boundary leaves the tree leaves no place behind, and those beside it, laid
-/// out anew, stand on their leaders.
+/// A follower that leaves the tree, with its boundary or out of one that stays, leaves no place
+/// behind, and those beside it, laid out anew, stand on their leaders.
 #[test]
 fn a_follower_that_left_has_no_place() {
-    let mut row = Row::of(4);
-    row.placed();
     let shown = |row: &Row| {
         let printed = format!("{:?}", row.owner);
         (0..=4).find(|count| printed.contains(&format!("followers_shown: {count},")))
     };
-    assert_eq!(shown(&row), Some(4));
-    let left = row.followers.remove(1);
-    row.leaders.remove(1);
-    let boundary = row.owner.render_tree().parent(left).expect("its boundary");
-    row.owner.remove_render_object(boundary);
-    row.placed();
-    assert_eq!(shown(&row), Some(3));
-    row.assert_followed("one left");
+    for with_its_boundary in [true, false] {
+        let mut row = Row::of(4);
+        row.placed();
+        assert_eq!(shown(&row), Some(4));
+        let left = row.followers.remove(1);
+        row.leaders.remove(1);
+        let boundary = row.owner.render_tree().parent(left).expect("its boundary");
+        let gone = if with_its_boundary { boundary } else { left };
+        row.owner.remove_render_object(gone);
+        row.placed();
+        assert_eq!(shown(&row), Some(3));
+        row.assert_followed("one left");
+    }
 }
 
 /// A version applied without the pipeline hearing of it moves followers no patch after it names:

@@ -2142,8 +2142,9 @@ fn spinner_cost(rows: usize, row_holds: RowHolds, among: bool) -> (FrameReport, 
         t.pump();
         assert_eq!(
             t.frame().report().probes.followers_read,
-            rows as u64,
-            "the frame that paints the rows without the spinner places the mark of each"
+            if among { rows as u64 } else { 0 },
+            "the frame without the spinner slides the rows whole, their marks with them, or paints \
+             them anew where the spinner was among them"
         );
     }
     t.finish();
@@ -2299,6 +2300,11 @@ fn perf_scaling_a_spinner_over_marked_rows_places_no_mark() {
     let [small_rows, large_rows] = OBSERVED_ROWS;
     let [small, large] =
         [small_rows, large_rows].map(|rows| spinner_cost(rows, RowHolds::Follower, false));
+    let (among, _) = spinner_cost(small_rows, RowHolds::Follower, true);
+    assert_eq!(
+        among.probes.followers_read, 0,
+        "nor with one among the rows"
+    );
     let _baseline = baseline::baselines().hold_scaling(
         ("spinner_over_100_marked_rows", &[], &small.1),
         ("spinner_over_300_marked_rows", &[], &large.1),

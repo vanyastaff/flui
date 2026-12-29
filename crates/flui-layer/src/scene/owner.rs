@@ -353,7 +353,7 @@ impl SceneOwner {
         MovedFollowers {
             since: self.patched,
             lineage: self.lineage,
-            moved: self.scratch.damage.moved_followers(),
+            moved: (self.patched).map_or(&[], |_| self.scratch.damage.moved_followers()),
         }
     }
 
@@ -539,6 +539,7 @@ impl SceneOwner {
         // The renewed version keeps the background: it is the window's, not
         // the lineage's, and a frame that publishes the renewal clears to it.
         let background = self.current.background();
+        self.patched = None;
         let replaced = std::mem::replace(
             &mut self.current,
             Self::root_version(self.lineage, &self.mint, &mut self.slots, background),
@@ -827,11 +828,12 @@ impl SceneOwner {
 }
 
 /// The followers of an owner's current version that stand elsewhere than in the version its last
-/// patch was applied to, or may be shown there and not here
-/// ([`SceneOwner::moved_followers`]).
+/// patch was applied to, or are shown in one of the two alone ([`SceneOwner::moved_followers`]).
 ///
-/// It leaves out a follower with no counterpart before the patch: one a boundary published anew
-/// holds for the first time.
+/// It speaks of the version [`Self::since`] names and of no other, so a reader compares that with
+/// the one it read before it takes a follower not named for one that stands still. A follower is
+/// compared with the one of its rank on its link in the same boundary: one that has none there
+/// before the patch is left out, and so may be followers of one boundary that exchange links.
 #[derive(Debug, Clone, Copy)]
 pub struct MovedFollowers<'o> {
     since: Option<SceneVersionId>,
