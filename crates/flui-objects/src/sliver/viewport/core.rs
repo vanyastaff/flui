@@ -681,11 +681,14 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
     /// clip applies to every child.
     pub(super) fn semantics_clip(&self, size: Size) -> SemanticsClip {
         let bounds = Rect::from_origin_size(Point::ZERO, size);
+        let along = self.axis_direction.axis();
         let cache = self.committed_clips.cache_extent;
-        if cache <= 0.0 {
-            return SemanticsClip::ScrollCache(bounds);
-        }
-        SemanticsClip::ScrollCache(grow_along_axis(bounds, self.axis_direction.axis(), cache))
+        let bounds = if cache <= 0.0 {
+            bounds
+        } else {
+            grow_along_axis(bounds, along, cache)
+        };
+        SemanticsClip::ScrollCache { bounds, along }
     }
 
     /// Hit tests the children in the reverse of paint order, the topmost

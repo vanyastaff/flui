@@ -37,7 +37,7 @@ A digest of a long save, which waits on nothing, takes one of as many places of 
 | Launcher entry | `TaskbarEntry` | `TaskbarBackend` | none: the whole state is sent |
 | User folders | `UserDirs` | `UserDirBackend` | `Completion` |
 | Grants | `Grants` | `GrantBackend` | `Completion` |
-| Jump list | `JumpList` | `JumpListBackend` | `Completion` |
+| Quick actions | `QuickActions` | `QuickActionBackend` | `Completion` |
 | Status icons | `StatusIcons` | `StatusArea` | a `StatusItem`'s events |
 | The OS | `Os` | `OsBackend` | a value |
 | Secrets | `Secrets` | `SecretBackend` | `Completion` |
@@ -214,7 +214,7 @@ decides what an application writes and hears. The rules of the code:
 
 Each OS call of the `win32` module sits behind a trait of its file
 (`DialogSystem`, `ShellSystem`, `MessageBoxSystem`, `ShareSystem`, `LoginRegistry`,
-`HotkeySystem`, `TaskbarSystem`, `JumpListSystem`, the known folders' lookup), whose one real
+`HotkeySystem`, `TaskbarSystem`, the known folders' lookup), whose one real
 implementation calls Win32 or COM; the provider's rules (what a request becomes, what an answer
 means, who hears it on every exit) are tested beside each file with the OS's answers as inputs, so
 no test shows a dialog, launches a handler, registers a hot key, writes a start-up entry or touches
@@ -247,7 +247,7 @@ Threads and apartments:
   re-enables its owner, so a dialog asked for before that thread has left its dialog answers
   `DialogError::Busy` rather than come up under a window the old one re-enables.
 - **The shell's other work runs a request per thread** (`ShellThreads`): the launcher, autostart,
-  the jump list, the user's folders, the share sheet's file check and its file resolution, each
+  the user's folders, the share sheet's file check and its file resolution, each
   inside the apartment its calls ask for, each holding one of the runtime's off-owner places
   (`ShellPool` over `off_owner`); a request past that answers `Unavailable`, and a thread that unwinds gives back its
   place and drops its resolver. A request still running `ShellThreads::ABANDON_AFTER` after it
@@ -328,14 +328,22 @@ enable an entry the user turned off answers `Disabled`, what the system grants. 
 is not shown, since the `Run` key asks nobody. A packaged process, whose manifest owns its start-up
 task, is refused.
 
+The quick actions are the taskbar button's jump list, each a shell link that starts the running
+executable with the action's link. The lists of one runtime are written one after another
+(`quick_actions::lane`), so the last one set stays. A shell call that never returns, as one on an
+unreachable redirected profile may, holds the lists behind it: 64 wait, and one past them is
+refused.
+
 A user folder is `SHGetKnownFolderPath`'s, on a shell thread, since a redirected folder may reach
 the network; `PublicShare` is `FOLDERID_Public`. A folder the user does not have answers none, and
 a relative path the system's contract excludes is `MalformedAnswer`.
 
 ## macOS (`macos`)
 
-macOS's nearest form of a jump list, the Dock menu, is the application delegate's, the host's, so
-the `macos` module has no jump list. Each provider's rules (what a request
+The Dock asks the application's delegate, the host's, for the menu of the quick actions, so the
+provider leaves the list in the `DockMenu` of its `ProviderContext`, which the host reads as it is
+asked ([ADR-0563](../../docs/adr/ADR-0563-a-quick-action-is-a-link-of-the-application-on-its-icon.md) §3).
+Each provider's rules (what a request
 becomes, what an answer means) are functions of its file over plain values, compiled and tested on
 every host (`macos::*::tests`, and `apple::*::tests` for what iOS shares); the AppKit, Foundation,
 ServiceManagement and Carbon calls are the
@@ -964,7 +972,7 @@ what is not built is in [`docs/gaps.md`](../../docs/gaps.md#sandbox-aware-file-a
   `web-share` permissions policy, which only its embedder grants (`NotDeclared`); without that
   word it is `Unavailable`. A share while one is still showing has no busy answer in the contract
   and is the browser's `InvalidStateError` (`Failed`). A dismissed sheet is not reported.
-- Autostart, global shortcuts, the user folders, the jump list and the system information answer
+- Autostart, global shortcuts, the user folders, the quick actions and the system information answer
   `NotOnThisPlatform`.
 
 ## Tests

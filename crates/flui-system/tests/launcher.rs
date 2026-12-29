@@ -5,8 +5,8 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_platform::capability::Abandoned;
 use flui_platform::capability::scripted::{Answer, Expect, Scenario, ScenarioFailure};
+use flui_platform::capability::{Abandoned, AppLinks};
 use flui_platform::launch::{
     ExternalUri, InvalidUri, LaunchError, LaunchResult, LauncherCapability, MAX_EXTERNAL_URI_LEN,
     REFUSED_SCHEMES, Scheme,
@@ -619,9 +619,17 @@ fn the_system_plugin_provides_the_shell_on_windows_the_portal_on_linux_and_refus
             [Ok(()), Ok(()), not_yet],
         ),
         (
-            "jump list",
-            provided::<flui_system::jump_list::JumpListCapability>(),
-            [Ok(()), for_good, for_good],
+            "quick actions",
+            provided::<flui_system::quick_actions::QuickActionCapability>(),
+            [
+                Err(AppLinks::UNDECLARED),
+                for_good,
+                if cfg!(target_os = "macos") {
+                    Err(AppLinks::UNDECLARED)
+                } else {
+                    for_good
+                },
+            ],
         ),
         (
             "system information",

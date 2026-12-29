@@ -567,6 +567,44 @@ fn an_environment_names_its_first_languages_and_counts_the_rest() {
     }
 }
 
+/// The files of an answer are held to their bound as they are read: a text that would decode to more is
+/// refused undecoded, here one that is no base64 at all, and so is the file that takes the sum past it.
+#[test]
+fn the_files_of_an_answer_hold_no_more_than_its_bound_together() {
+    use flui_protocol::dialog::{DialogAnswer, MAX_ANSWER_BYTES};
+
+    let whole = MAX_ANSWER_BYTES.div_ceil(3) * 4;
+    let zeros = |bytes: usize| "A".repeat(bytes / 3 * 4);
+    let read = |contents: &[String]| {
+        let files: Vec<_> = (contents.iter())
+            .map(|contents| json!({ "name": "a", "contents": contents }))
+            .collect();
+        let refusals = [
+            json!({ "files": files }),
+            json!({ "folder": { "name": "f", "files": files } }),
+        ]
+        .map(|answer| {
+            let read = serde_json::from_value::<DialogAnswer>(answer);
+            read.err().map(|error| error.to_string())
+        });
+        let [files, folder] = refusals;
+        assert_eq!(files, folder);
+        files
+    };
+    let half = MAX_ANSWER_BYTES / 2;
+    assert_eq!(read(&[zeros(half), zeros(half)]), None);
+    for past in [
+        vec!["!".repeat(whole + 1)],
+        vec!["A".repeat(whole)],
+        vec![zeros(half), zeros(half), zeros(half), "!".to_owned()],
+    ] {
+        let refused = read(&past).expect("more than an answer holds");
+        assert!(refused.contains("at most 512 KiB together"), "{refused}");
+    }
+    let refused = read(&["!".repeat(whole)]).expect("no base64");
+    assert!(refused.contains("base64"), "{refused}");
+}
+
 /// A tag is a language or nothing: one past the bound is counted, not cut, and the next one stands.
 #[test]
 fn an_environment_leaves_out_a_tag_past_its_bound_whole() {

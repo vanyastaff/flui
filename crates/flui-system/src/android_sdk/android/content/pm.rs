@@ -30,3 +30,34 @@ bind_java_type! {
         fn get_package_info(arg0: JString, arg1: jint) -> crate::android_sdk::android::content::pm::PackageInfo,
     },
 }
+
+bind_java_type! {
+    pub ShortcutInfoBuilderApi25 => "android.content.pm.ShortcutInfo$Builder",
+    type_map = {
+        crate::android_sdk::android::content::Context => "android.content.Context",
+        crate::android_sdk::android::content::Intent => "android.content.Intent",
+        crate::android_sdk::android::content::pm::ShortcutInfoBuilderApi25 => "android.content.pm.ShortcutInfo$Builder",
+    },
+    constructors {
+        fn new(arg0: crate::android_sdk::android::content::Context, arg1: JString),
+    },
+    methods {
+        fn build() -> "android.content.pm.ShortcutInfo",
+        fn set_intent(arg0: crate::android_sdk::android::content::Intent) -> crate::android_sdk::android::content::pm::ShortcutInfoBuilderApi25,
+        fn set_long_label(arg0: "java.lang.CharSequence") -> crate::android_sdk::android::content::pm::ShortcutInfoBuilderApi25,
+        fn set_rank(arg0: jint) -> crate::android_sdk::android::content::pm::ShortcutInfoBuilderApi25,
+        fn set_short_label(arg0: "java.lang.CharSequence") -> crate::android_sdk::android::content::pm::ShortcutInfoBuilderApi25,
+    },
+}
+
+bind_java_type! {
+    pub ShortcutManagerApi25 => "android.content.pm.ShortcutManager",
+    type_map = {
+        crate::android_sdk::java::util::List => "java.util.List",
+    },
+    methods {
+        fn get_manifest_shortcuts() -> crate::android_sdk::java::util::List,
+        fn get_max_shortcut_count_per_activity() -> jint,
+        fn set_dynamic_shortcuts(arg0: crate::android_sdk::java::util::List) -> jboolean,
+    },
+}

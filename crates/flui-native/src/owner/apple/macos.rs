@@ -21,6 +21,7 @@
 
 pub(crate) mod content_view;
 pub(crate) mod display_pass;
+mod dock_menu;
 mod loop_control;
 pub(crate) mod menu_bar;
 pub(crate) mod observation;
@@ -140,6 +141,7 @@ use crate::{
     platform::AppHandler,
     platform::Platform,
 };
+use flui_platform::capability::DockMenu;
 use flui_platform::{DisplayId, DisplaySnapshot, PlatformWindow, SystemPreferences};
 
 /// The windows the macOS loop tracks: the window feature's, which the loop
@@ -416,6 +418,10 @@ impl host::Launch for MacOSLoop {
 
     fn answers_the_desktop(&self) -> bool {
         true
+    }
+
+    fn keep_dock_menu(&self, menu: DockMenu) {
+        self.loop_control.keep_dock_menu(self.main, menu);
     }
 
     fn launch_value(&self, key: flui_platform::LaunchKey) -> Option<String> {

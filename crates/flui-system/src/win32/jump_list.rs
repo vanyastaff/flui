@@ -1,18 +1,15 @@
-//! The jump list over `ICustomDestinationList`: each task a shell link to
-//! the running executable with the task's arguments, quoted as the
-//! executable's start-up code splits a command line
-//! (`CommandLineToArgvW`), titled through `PKEY_Title`.
+//! The quick actions as the taskbar button's jump list, over
+//! `ICustomDestinationList`: each task a shell link that starts the running
+//! executable with the action's link as its one argument, which the host opens as
+//! it does the link of a registered scheme.
 //!
-//! The list is written to the user's profile, so each change runs on its
-//! own apartment thread ([`ShellThreads`]). An empty list deletes it.
+//! The list is written to the user's profile, so it is changed off the owner
+//! thread, inside an apartment the thread enters once. An empty list deletes it.
 
 use std::mem::DropGuard;
-use std::path::{Path, PathBuf};
-use std::rc::Rc;
-use std::sync::Arc;
+use std::path::Path;
 
-use flui_platform::capability::Resolver;
-use flui_platform::{SystemFailure, Unsupported, UnsupportedReason};
+use flui_platform::SystemFailure;
 use windows::Win32::Storage::EnhancedStorage::PKEY_Title;
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
@@ -27,10 +24,10 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{HSTRING, Interface as _, PCWSTR, PWSTR};
 
-use super::{ShellThreads, os_code, wide};
-use crate::jump_list::{
-    JumpListBackend, JumpListCapability, JumpListError, JumpListResult, JumpListTask,
-};
+use super::threads::Apartment;
+use super::{os_code, wide};
+use crate::quick_actions::lane::ActionList;
+use crate::quick_actions::{QuickAction, QuickActionChange, QuickActionError};
 
 /// `argument` as one argument of a command line, quoted so that
 /// `CommandLineToArgvW` reads it back as given: an argument with no space,
@@ -63,84 +60,28 @@ pub(super) fn quote(argument: &str) -> String {
     quoted
 }
 
-/// A task as the shell link is made from it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct TaskLink {
-    pub(super) title: String,
-    pub(super) arguments: String,
-    pub(super) description: Option<String>,
+/// The application's jump list, on the thread that changes it.
+pub(crate) struct JumpList {
+    _apartment: Apartment,
 }
 
-/// The links of `tasks`.
-pub(super) fn links(tasks: &[JumpListTask]) -> Vec<TaskLink> {
-    tasks
-        .iter()
-        .map(|task| TaskLink {
-            title: task.title.clone(),
-            arguments: task
-                .arguments
-                .iter()
-                .map(|argument| quote(argument))
-                .collect::<Vec<String>>()
-                .join(" "),
-            description: task.description.clone(),
-        })
-        .collect::<Vec<TaskLink>>()
-}
-
-/// The jump list as the provider reaches it, on a change's thread.
-pub(super) trait JumpListSystem: Send + Sync + 'static {
-    /// Replace the tasks with links to `executable`; none deletes the list.
-    fn commit(&self, executable: &Path, links: &[TaskLink]) -> Result<(), i32>;
-}
-
-/// [`JumpListBackend`] over `ICustomDestinationList`.
-pub(crate) struct WindowsJumpList {
-    system: Arc<dyn JumpListSystem>,
-    threads: Rc<ShellThreads>,
-}
-
-impl WindowsJumpList {
-    pub(crate) fn new(threads: Rc<ShellThreads>) -> Self {
-        Self::over(Arc::new(DestinationLists), threads)
-    }
-
-    pub(super) fn over(system: Arc<dyn JumpListSystem>, threads: Rc<ShellThreads>) -> Self {
-        Self { system, threads }
+impl JumpList {
+    /// The list, from this thread on.
+    pub(crate) fn on_this_thread() -> Self {
+        Self {
+            _apartment: Apartment::enter(),
+        }
     }
 }
 
-/// Write `links` through `system` for the running executable.
-fn commit(system: &dyn JumpListSystem, links: &[TaskLink]) -> JumpListResult {
-    let executable: PathBuf = std::env::current_exe().map_err(|error| {
-        JumpListError::Failed(SystemFailure::Os(error.raw_os_error().unwrap_or(i32::MAX)))
-    })?;
-    system
-        .commit(&executable, links)
-        .map_err(|code| JumpListError::Failed(SystemFailure::Os(code)))
-}
-
-impl JumpListBackend for WindowsJumpList {
-    fn set_tasks(&self, tasks: Vec<JumpListTask>, answer: Resolver<JumpListResult>) {
-        let links = links(&tasks);
-        let system = Arc::clone(&self.system);
-        self.threads.answer(
-            "flui-jump-list",
-            answer,
-            || {
-                Err(JumpListError::Unsupported(Unsupported::of::<
-                    JumpListCapability,
-                >(
-                    UnsupportedReason::Unavailable
-                )))
-            },
-            move || commit(&*system, &links),
-        );
+impl ActionList for JumpList {
+    fn set(&self, actions: &[QuickAction]) -> QuickActionChange {
+        let failed = |code| QuickActionError::Failed(SystemFailure::Os(code));
+        let executable = std::env::current_exe()
+            .map_err(|error| failed(error.raw_os_error().unwrap_or(i32::MAX)))?;
+        write(&executable, actions).map_err(failed)
     }
 }
-
-/// The real destination list.
-struct DestinationLists;
 
 fn code(error: &windows::core::Error) -> i32 {
     os_code(error.code())
@@ -165,8 +106,8 @@ fn title_value(title: &str) -> windows::core::Result<PROPVARIANT> {
     })
 }
 
-/// A shell link to `executable` for `link`.
-fn shell_link(executable: &Path, link: &TaskLink) -> windows::core::Result<IShellLinkW> {
+/// A shell link that starts `executable` with the link of `action`.
+fn shell_link(executable: &Path, action: &QuickAction) -> windows::core::Result<IShellLinkW> {
     // SAFETY: created and used on this apartment thread only; each string
     // is a NUL-terminated buffer or `HSTRING` that outlives its call, and
     // the title's value and its key outlive `SetValue`, which copies the
@@ -175,12 +116,12 @@ fn shell_link(executable: &Path, link: &TaskLink) -> windows::core::Result<IShel
         let shell_link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         let path = wide(executable);
         shell_link.SetPath(PCWSTR(path.as_ptr()))?;
-        shell_link.SetArguments(&HSTRING::from(link.arguments.as_str()))?;
-        if let Some(description) = &link.description {
-            shell_link.SetDescription(&HSTRING::from(description.as_str()))?;
+        shell_link.SetArguments(&HSTRING::from(quote(&action.link)))?;
+        if let Some(detail) = &action.detail {
+            shell_link.SetDescription(&HSTRING::from(detail.as_str()))?;
         }
         let store = shell_link.cast::<IPropertyStore>()?;
-        let value = title_value(&link.title)?;
+        let value = title_value(&action.title)?;
         let key = PKEY_Title;
         store.SetValue(&raw const key, &raw const value)?;
         store.Commit()?;
@@ -239,42 +180,42 @@ impl ListSession for ICustomDestinationList {
     }
 }
 
-impl JumpListSystem for DestinationLists {
-    fn commit(&self, executable: &Path, links: &[TaskLink]) -> Result<(), i32> {
-        // SAFETY: the list and collection are created and used on this
-        // apartment thread only; every call is a checked method of them.
-        let (list, tasks) = unsafe {
-            let list: ICustomDestinationList =
-                CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER)
-                    .map_err(|error| code(&error))?;
-            if links.is_empty() {
-                return list
-                    .DeleteList(PCWSTR::null())
-                    .map_err(|error| code(&error));
-            }
-            // The tasks are built before the session opens.
-            let collection: IObjectCollection =
-                CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)
-                    .map_err(|error| code(&error))?;
-            for link in links {
-                let shell_link = shell_link(executable, link).map_err(|error| code(&error))?;
-                collection
-                    .AddObject(&shell_link)
-                    .map_err(|error| code(&error))?;
-            }
-            let tasks = collection
-                .cast::<IObjectArray>()
+/// Replace the tasks of the jump list with `actions`, each starting `executable`;
+/// none deletes the list.
+fn write(executable: &Path, actions: &[QuickAction]) -> Result<(), i32> {
+    // SAFETY: the list and collection are created and used on this
+    // apartment thread only; every call is a checked method of them.
+    let (list, tasks) = unsafe {
+        let list: ICustomDestinationList =
+            CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER)
                 .map_err(|error| code(&error))?;
-            (list, tasks)
-        };
-        write_session(&list, &tasks)
-    }
+        if actions.is_empty() {
+            return list
+                .DeleteList(PCWSTR::null())
+                .map_err(|error| code(&error));
+        }
+        // The tasks are built before the session opens.
+        let collection: IObjectCollection =
+            CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)
+                .map_err(|error| code(&error))?;
+        for action in actions {
+            let shell_link = shell_link(executable, action).map_err(|error| code(&error))?;
+            collection
+                .AddObject(&shell_link)
+                .map_err(|error| code(&error))?;
+        }
+        let tasks = collection
+            .cast::<IObjectArray>()
+            .map_err(|error| code(&error))?;
+        (list, tasks)
+    };
+    write_session(&list, &tasks)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{TaskLink, links, quote};
-    use crate::jump_list::JumpListTask;
+    use super::quote;
+    use crate::quick_actions::QuickAction;
 
     #[test]
     fn an_argument_is_quoted_as_the_command_line_splitter_reads_it_back() {
@@ -295,27 +236,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_task_becomes_a_link_with_its_quoted_arguments() {
-        let task = JumpListTask::new("New note")
-            .argument("--new")
-            .argument("my notes")
-            .description("Start a note");
-        assert_eq!(
-            links(&[task]),
-            [TaskLink {
-                title: "New note".to_owned(),
-                arguments: "--new \"my notes\"".to_owned(),
-                description: Some("Start a note".to_owned()),
-            }]
-        );
-    }
-
     /// The shell's own link object, made on this thread and never written to
-    /// the profile: the title it was given is read back from its property
-    /// store after the value it was set from is gone.
+    /// the profile: it starts the program with the action's link, and the title
+    /// is read back from its property store after the value it was set from is
+    /// gone.
     #[test]
-    fn a_shell_link_holds_the_title_of_its_task() {
+    fn a_shell_link_opens_the_link_under_the_title() {
         use windows::Win32::Storage::EnhancedStorage::PKEY_Title;
         use windows::Win32::System::Variant::VT_LPWSTR;
         use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
@@ -324,13 +250,18 @@ mod tests {
         let _apartment = crate::win32::threads::Apartment::enter();
         let titles = ["New note", "Заметка 📝"];
         for title in titles {
-            let link = TaskLink {
-                title: title.to_owned(),
-                arguments: "--new".to_owned(),
-                description: Some("Start a note".to_owned()),
-            };
-            let shell_link = super::shell_link(std::path::Path::new(r"C:\flui\notes.exe"), &link)
+            let action = QuickAction::new(title, "notes:///note/two words").detail("Start a note");
+            let shell_link = super::shell_link(std::path::Path::new(r"C:\flui\notes.exe"), &action)
                 .expect("the shell makes a link");
+            let mut arguments = [0_u16; 64];
+            // SAFETY: called on the thread that made the link, inside the
+            // apartment entered above; the call writes within `arguments`.
+            unsafe { shell_link.GetArguments(&mut arguments) }.expect("the link has arguments");
+            let length = arguments.iter().position(|unit| *unit == 0);
+            assert_eq!(
+                String::from_utf16_lossy(&arguments[..length.expect("the text ends")]),
+                "\"notes:///note/two words\""
+            );
             let store = shell_link
                 .cast::<IPropertyStore>()
                 .expect("a shell link is a property store");
@@ -368,95 +299,6 @@ mod tests {
         let copy = value.clone();
         drop(value);
         assert_eq!(read(&copy), "New note");
-    }
-
-    /// A destination list that keeps the links it was committed, and fails
-    /// a commit with the code it was given.
-    #[derive(Default)]
-    struct KeptLists {
-        committed: flui_foundation::sync::CrossThreadMutex<Vec<Vec<TaskLink>>>,
-        fail: Option<i32>,
-    }
-
-    impl super::JumpListSystem for KeptLists {
-        fn commit(&self, _: &std::path::Path, links: &[TaskLink]) -> Result<(), i32> {
-            if let Some(code) = self.fail {
-                return Err(code);
-            }
-            self.committed.lock().push(links.to_vec());
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn a_task_list_is_committed_on_a_shell_thread_and_a_failure_is_the_systems() {
-        use std::cell::RefCell;
-        use std::rc::Rc;
-        use std::sync::Arc;
-
-        use flui_platform::SystemFailure;
-        use flui_platform::capability::Abandoned;
-
-        use crate::jump_list::{JumpList, JumpListError, JumpListResult};
-        use crate::testing::win32::TestOwner;
-        use crate::win32::ShellThreads;
-
-        let owner = TestOwner::new();
-        let ctx = owner.ctx(None);
-        let set = |jump_list: &JumpList, tasks: Vec<JumpListTask>| {
-            let landed: Rc<RefCell<Option<Result<JumpListResult, Abandoned>>>> = Rc::default();
-            let into = Rc::clone(&landed);
-            jump_list
-                .set_tasks(tasks)
-                .on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
-            owner.turn_until(|| landed.borrow().is_some());
-            landed
-                .borrow_mut()
-                .take()
-                .expect("landed")
-                .expect("not abandoned")
-        };
-
-        let kept = Arc::new(KeptLists::default());
-        let jump_list = JumpList::new(
-            super::WindowsJumpList::over(
-                Arc::clone(&kept) as Arc<dyn super::JumpListSystem>,
-                Rc::new(ShellThreads::default()),
-            ),
-            &ctx,
-        );
-        assert_eq!(
-            set(&jump_list, vec![JumpListTask::new("New").argument("a b")]),
-            Ok(())
-        );
-        assert_eq!(set(&jump_list, Vec::new()), Ok(()));
-        assert_eq!(
-            *kept.committed.lock(),
-            [
-                vec![TaskLink {
-                    title: "New".to_owned(),
-                    arguments: "\"a b\"".to_owned(),
-                    description: None,
-                }],
-                Vec::new(),
-            ],
-            "an empty list deletes the tasks"
-        );
-
-        let failing = JumpList::new(
-            super::WindowsJumpList::over(
-                Arc::new(KeptLists {
-                    fail: Some(5),
-                    ..KeptLists::default()
-                }),
-                Rc::new(ShellThreads::default()),
-            ),
-            &ctx,
-        );
-        assert_eq!(
-            set(&failing, vec![JumpListTask::new("New")]),
-            Err(JumpListError::Failed(SystemFailure::Os(5)))
-        );
     }
 
     /// A session that fails or panics at the steps it names and sends each

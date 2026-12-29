@@ -792,7 +792,7 @@ impl RenderNode {
     /// This node's current layout generation — see
     /// `RenderState::layout_generation`.
     #[inline]
-    pub fn layout_generation(&self) -> u64 {
+    pub fn layout_generation(&self) -> u32 {
         with_entry!(self, entry => entry.state().layout_generation())
     }
 
@@ -800,14 +800,14 @@ impl RenderNode {
     /// `RenderState::advance_layout_generation` for why this belongs at the
     /// commit rather than at layout entry.
     #[inline]
-    pub(crate) fn advance_layout_generation(&self) -> u64 {
+    pub(crate) fn advance_layout_generation(&self) -> u32 {
         with_entry!(self, entry => entry.state().advance_layout_generation())
     }
 
     /// Record that `parent` laid this node out during its `parent_generation`
     /// pass — see `RenderState::set_placed_by` for why both halves are stored.
     #[inline]
-    pub(crate) fn set_placed_by(&self, parent: flui_foundation::RenderId, parent_generation: u64) {
+    pub(crate) fn set_placed_by(&self, parent: flui_foundation::RenderId, parent_generation: u32) {
         with_entry!(self, entry => entry.state().set_placed_by(parent, parent_generation));
     }
 
@@ -816,7 +816,7 @@ impl RenderNode {
     pub(crate) fn set_left_out_by(
         &self,
         parent: flui_foundation::RenderId,
-        parent_generation: u64,
+        parent_generation: u32,
     ) {
         with_entry!(self, entry => entry.state().set_left_out_by(parent, parent_generation));
     }
@@ -824,7 +824,7 @@ impl RenderNode {
     /// Whether this node was laid out as a child during the parent's current
     /// pass — see `RenderState::was_placed_by`.
     #[inline]
-    pub fn was_placed_by(&self, parent: flui_foundation::RenderId, parent_generation: u64) -> bool {
+    pub fn was_placed_by(&self, parent: flui_foundation::RenderId, parent_generation: u32) -> bool {
         with_entry!(self, entry => entry.state().was_placed_by(parent, parent_generation))
     }
 

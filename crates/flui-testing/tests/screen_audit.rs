@@ -7,14 +7,15 @@ use flui_objects::TrackSize;
 use flui_painting::Alignment;
 use flui_painting::paint::Clip;
 use flui_painting::typography::TextOverflow;
-use flui_protocol::audit::AuditRule::{self, ContentOverflow, TextCut, Unreachable};
+use flui_protocol::audit::AuditRule::{self, ContentOverflow, TargetSize, TextCut, Unreachable};
 use flui_protocol::client::{Connection as _, EndChecks};
 use flui_testing::scenario::{TestError, TestWindow, Tester, WindowSpec};
 use flui_view::prelude::*;
 use flui_widgets::{
-    Align, ClipRect, Column, Expanded, Grid, Offstage, Opacity, OverflowBar, OverflowBox,
-    Positioned, RawButton, Row, ScrollView as _, SingleChildScrollView, SizedBox, Stack, Table,
-    TableRow, Text, UnconstrainedBox, Wrap,
+    Align, ClipRect, Column, CustomScrollView, Expanded, Grid, Offstage, Opacity, OverflowBar,
+    OverflowBox, PinnedHeaderSliver, Positioned, RawButton, RotatedBox, Row, ScrollController,
+    ScrollView as _, SingleChildScrollView, SizedBox, SliverClipRect, SliverConstrainedCrossAxis,
+    SliverMainAxisGroup, SliverToBoxAdapter, Stack, Table, TableRow, Text, UnconstrainedBox, Wrap,
 };
 
 /// A named button of `width` × `height`.
@@ -37,6 +38,26 @@ fn within(width: f64, height: f64, child: impl IntoView) -> BoxedView {
     Align::new(Alignment::TOP_LEFT)
         .child(SizedBox::new(width, height).child(child))
         .boxed()
+}
+
+/// What `rules` find on `screen`, shown in a window of 400 × 300.
+fn findings(name: &str, screen: BoxedView, rules: &[AuditRule]) -> Vec<(AuditRule, String)> {
+    let mut t = Tester::mount_in(screen, TestWindow::new(WindowSpec::new(400, 300)));
+    let found = match t.try_audit(rules) {
+        Ok(_) => Vec::new(),
+        Err(TestError::AuditFailed { report, .. }) => {
+            assert!(report.not_checked.is_empty(), "{name}: {report:?}");
+            report
+                .findings
+                .iter()
+                .map(|finding| (finding.rule, finding.detail.clone()))
+                .collect::<Vec<_>>()
+        }
+        Err(other) => panic!("{name}: {other}"),
+    };
+    let ended = t.connection_mut().finish(&EndChecks::none());
+    assert!(ended.is_empty(), "{name}: {ended:?}");
+    found
 }
 
 /// Each defect is found by its own rule alone, once, and said with the numbers that show it; its
@@ -326,19 +347,7 @@ fn a_screen_is_judged_by_the_room_its_content_has() {
     let rules = [ContentOverflow, TextCut, Unreachable];
     let mut wrong = Vec::new();
     for (name, screen, expected) in cases {
-        let mut t = Tester::mount_in(screen, TestWindow::new(WindowSpec::new(400, 300)));
-        let found = match t.try_audit(&rules) {
-            Ok(_) => Vec::new(),
-            Err(TestError::AuditFailed { report, .. }) => {
-                assert!(report.not_checked.is_empty(), "{name}: {report:?}");
-                report
-                    .findings
-                    .iter()
-                    .map(|finding| (finding.rule, finding.detail.clone()))
-                    .collect::<Vec<_>>()
-            }
-            Err(other) => panic!("{name}: {other}"),
-        };
+        let found = findings(name, screen, &rules);
         let as_expected = match (&found[..], expected) {
             ([], None) => true,
             ([(rule, detail)], Some((expected, parts))) => {
@@ -349,8 +358,229 @@ fn a_screen_is_judged_by_the_room_its_content_has() {
         if !as_expected {
             wrong.push(format!("{name}: expected {expected:?}, found {found:#?}"));
         }
-        let ended = t.connection_mut().finish(&EndChecks::none());
-        assert!(ended.is_empty(), "{name}: {ended:?}");
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// `content` in a scroll view of `width` × `height` that has scrolled `offset` along `axis`.
+fn scrolled(axis: Axis, width: f64, height: f64, offset: f64, content: BoxedView) -> BoxedView {
+    SizedBox::new(width, height)
+        .child(
+            SingleChildScrollView::new()
+                .scroll_direction(axis)
+                .controller(ScrollController::with_initial_scroll_offset(offset))
+                .child(content),
+        )
+        .boxed()
+}
+
+/// `row` above enough room to scroll it out of a list.
+fn first_of_a_list(row: BoxedView) -> BoxedView {
+    Column::new((row, SizedBox::new(100.0, 1000.0))).boxed()
+}
+
+/// `child` as a sliver.
+fn sliver(child: impl IntoView) -> BoxedView {
+    SliverToBoxAdapter::new().child(child).boxed()
+}
+
+/// `slivers`, and room to scroll them out, in a view that has scrolled `offset`.
+fn scrolled_slivers(offset: f64, mut slivers: Vec<BoxedView>) -> BoxedView {
+    slivers.push(sliver(SizedBox::new(100.0, 1000.0)));
+    SizedBox::new(100.0, 200.0)
+        .child(
+            CustomScrollView::new(slivers)
+                .controller(ScrollController::with_initial_scroll_offset(offset)),
+        )
+        .boxed()
+}
+
+/// A pinned header 40 px high.
+fn header() -> BoxedView {
+    PinnedHeaderSliver::new(SizedBox::new(100.0, 40.0)).boxed()
+}
+
+/// `child`, up to 100 px wide, in a box `width` × 48 px that it passes.
+fn overflowing(width: f64, child: BoxedView) -> BoxedView {
+    SizedBox::new(width, 48.0)
+        .child(
+            OverflowBox::new()
+                .alignment(Alignment::TOP_LEFT)
+                .max_width(100.0)
+                .child(child),
+        )
+        .boxed()
+}
+
+/// `child` laid out `width` × `height` in a box of `shown` px that clips what is past it.
+fn clipped(shown: (f64, f64), width: f64, height: f64, child: BoxedView) -> BoxedView {
+    SizedBox::new(shown.0, shown.1)
+        .child(
+            ClipRect::new().child(
+                OverflowBox::new()
+                    .alignment(Alignment::TOP_LEFT)
+                    .min_width(width)
+                    .max_width(width)
+                    .min_height(height)
+                    .max_height(height)
+                    .child(child),
+            ),
+        )
+        .boxed()
+}
+
+/// A target is judged by what a pointer reaches once every scroll view above it has shown what it
+/// can of it. What a scroll view hides along its axis, at its edge or under a pinned header, is not
+/// lost; what a clip that does not move hides is.
+#[test]
+fn a_target_is_judged_by_the_size_scrolling_gives_it() {
+    type Case = (&'static str, BoxedView, Option<&'static str>);
+    let roomy = || button("Roomy", 100.0, 48.0);
+    let small = || button("Small", 100.0, 20.0);
+    let (down, across) = (Axis::Vertical, Axis::Horizontal);
+    let cases: Vec<Case> = vec![
+        (
+            "a row of which a list shows 4 px",
+            scrolled(down, 100.0, 100.0, 44.0, first_of_a_list(roomy())),
+            None,
+        ),
+        (
+            "a small row of which a list shows 4 px",
+            scrolled(down, 100.0, 100.0, 16.0, first_of_a_list(small())),
+            Some("is 100 × 20 logical px, under"),
+        ),
+        (
+            "a button of which a list across shows 4 px",
+            scrolled(
+                across,
+                100.0,
+                48.0,
+                96.0,
+                Row::new((roomy(), SizedBox::new(1000.0, 48.0))).boxed(),
+            ),
+            None,
+        ),
+        (
+            "a row of which a list turned on its side shows 4 px",
+            RotatedBox::new(1)
+                .child(scrolled(down, 100.0, 100.0, 44.0, first_of_a_list(roomy())))
+                .boxed(),
+            None,
+        ),
+        (
+            "a row of which a pinned header leaves 4 px",
+            scrolled_slivers(44.0, vec![header(), sliver(roomy())]),
+            None,
+        ),
+        (
+            "a small row of which a pinned header leaves 4 px",
+            scrolled_slivers(16.0, vec![header(), sliver(small())]),
+            Some("is 100 × 20 logical px, under"),
+        ),
+        (
+            "a row of which the header of its group leaves 4 px",
+            scrolled_slivers(
+                44.0,
+                vec![SliverMainAxisGroup::new(vec![header(), sliver(roomy())]).boxed()],
+            ),
+            None,
+        ),
+        (
+            "a row of which a clip that ends at a pinned header leaves 4 px",
+            scrolled_slivers(
+                44.0,
+                vec![header(), SliverClipRect::new(sliver(roomy())).boxed()],
+            ),
+            None,
+        ),
+        (
+            "a row such a clip cuts at its side",
+            scrolled_slivers(
+                44.0,
+                vec![
+                    header(),
+                    SliverConstrainedCrossAxis::try_new(
+                        20.0,
+                        SliverClipRect::new(sliver(overflowing(20.0, roomy()))),
+                    )
+                    .expect("a finite width")
+                    .boxed(),
+                ],
+            ),
+            Some("is 20 × 48 logical px, clipped from its 100 × 48 bounds"),
+        ),
+        (
+            "a row longer than its list",
+            scrolled(
+                down,
+                100.0,
+                20.0,
+                0.0,
+                first_of_a_list(button("Tall", 100.0, 200.0)),
+            ),
+            Some("is 100 × 20 logical px, clipped from its 100 × 200 bounds"),
+        ),
+        (
+            "a row in a list inside a shorter list",
+            scrolled(
+                down,
+                100.0,
+                20.0,
+                0.0,
+                scrolled(down, 100.0, 300.0, 0.0, first_of_a_list(roomy())),
+            ),
+            Some("is 100 × 20 logical px, clipped from its 100 × 48 bounds"),
+        ),
+        (
+            "a row in a list a clip cuts",
+            clipped(
+                (100.0, 20.0),
+                100.0,
+                300.0,
+                scrolled(down, 100.0, 300.0, 0.0, first_of_a_list(roomy())),
+            ),
+            Some("is 100 × 20 logical px, clipped from its 100 × 48 bounds"),
+        ),
+        (
+            "a row a list cuts at its side",
+            scrolled(
+                down,
+                20.0,
+                100.0,
+                44.0,
+                first_of_a_list(overflowing(20.0, roomy())),
+            ),
+            Some("is 20 × 48 logical px, clipped from its 100 × 48 bounds"),
+        ),
+        (
+            "a button a clip cuts, half out of a list",
+            scrolled(
+                down,
+                100.0,
+                100.0,
+                16.0,
+                first_of_a_list(clipped((100.0, 20.0), 100.0, 48.0, roomy())),
+            ),
+            Some("is 100 × 20 logical px, clipped from its 100 × 48 bounds"),
+        ),
+        (
+            "a button the window cuts",
+            Stack::new((Positioned::new(roomy()).left(380.0).top(5.0),)).boxed(),
+            Some("is 20 × 48 logical px, clipped from its 100 × 48 bounds"),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, screen, expected) in cases {
+        let screen = Align::new(Alignment::TOP_LEFT).child(screen).boxed();
+        let found = findings(name, screen, &[TargetSize]);
+        let as_expected = match (&found[..], expected) {
+            ([], None) => true,
+            ([(_, detail)], Some(part)) => detail.contains(part),
+            _ => false,
+        };
+        if !as_expected {
+            wrong.push(format!("{name}: expected {expected:?}, found {found:#?}"));
+        }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

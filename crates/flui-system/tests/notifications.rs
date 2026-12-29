@@ -160,6 +160,18 @@ fn a_malformed_notification_is_refused_before_the_system_is_asked() {
     assert_eq!(system.notifications().shown().len(), 1);
 }
 
+/// Android finds the application by a scheme in the case its manifest has.
+#[test]
+fn a_press_leads_to_a_link_in_the_case_the_system_looks_for() {
+    let (mut host, system, notifications) = declaring_a_scheme();
+    let written = Notification::new("a", "MyApp:///Chat").button("b", "MYAPP:///Reply");
+    let posted = notifications.post(&CHAT, written);
+    assert_eq!(settled(&mut host, posted), Ok(Ok(())));
+    let (_, shown) = &system.notifications().shown()[0];
+    assert_eq!(shown.link, "myapp:///Chat");
+    assert_eq!(shown.buttons[0].link, "myapp:///Reply");
+}
+
 /// Nothing is shown before the user said yes, and posting asks them nothing.
 #[test]
 fn a_notification_waits_for_the_users_word() {

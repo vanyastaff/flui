@@ -48,7 +48,9 @@ impl UiRuntime {
     ///   `Ticker` that waits for something outside the application: no turn draws its next step
     ///   before the sink settles a frame, and the settlement wakes the loop;
     /// - a motion track the raster side draws (ADR-0439) is a `Ticker` of its window until the
-    ///   time it comes to rest: no frame serves it, and what the window shows moves until then;
+    ///   time it comes to rest: no frame serves it, and what the window shows moves until then. One
+    ///   that only frames move is work of the next frame, and while the sink is full a `Ticker` that
+    ///   waits for the sink;
     /// - a task woken on the owner's driver is the application's own work, which the next turn
     ///   polls whatever any window holds: listed with no window as the frame it scheduled
     ///   (`FrameScheduled`) while frames are on, and as `PendingWork` while they are off, when a
@@ -112,6 +114,13 @@ impl UiRuntime {
                             Some(presentation.id()),
                         );
                     }
+                }
+                if presentation.is_shown()
+                    && presentation.owes_tracks()
+                    && presentation.frames_in_flight().is_saturated()
+                {
+                    let window = super::agent::window_of(presentation.id());
+                    into.outside(UnsettledReason::Ticker, Some(window));
                 }
                 if presentation.is_shown()
                     && let Some(rest) = presentation.tracks_rest_at()

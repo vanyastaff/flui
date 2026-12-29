@@ -161,12 +161,8 @@ const FIELDS: [Field; 18] = [
     },
     Field {
         attribute: RoleAttribute::NumericRange,
-        declared: |a| a.rare().numeric_range.is_some(),
-        clear: |a| {
-            if let Some(rare) = a.rare_if_declared() {
-                rare.numeric_range = None;
-            }
-        },
+        declared: |a| a.numeric_range.is_some(),
+        clear: |a| a.numeric_range = None,
     },
     Field {
         attribute: RoleAttribute::Placeholder,
@@ -441,6 +437,8 @@ pub(crate) fn retain_applicable(attrs: &SemanticsAttributes) -> Cow<'_, Semantic
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use super::*;
     use crate::attributes::{Rare, RareAttributes};
 
@@ -565,12 +563,9 @@ mod tests {
         for (focusable, kept) in [(Some(true), true), (Some(false), false), (None, false)] {
             let mut attrs = SemanticsAttributes {
                 role: SemanticsRole::Separator,
-                rare: Rare::from(RareAttributes {
-                    numeric_range: Some(
-                        crate::NumericRange::try_new(4.0, 0.0, 10.0, 2.0).expect("finite fixture"),
-                    ),
-                    ..RareAttributes::default()
-                }),
+                numeric_range: Some(Rc::new(
+                    crate::NumericRange::try_new(4.0, 0.0, 10.0, 2.0).expect("finite fixture"),
+                )),
                 ..SemanticsAttributes::default()
             };
             attrs.states.focusable = focusable;

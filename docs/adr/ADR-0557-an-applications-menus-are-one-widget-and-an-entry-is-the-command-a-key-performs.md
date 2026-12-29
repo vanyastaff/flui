@@ -153,8 +153,9 @@ whether it can, and hold them where the user works.
 - Bad, because a strip in the window takes its height from the content on Windows and Linux.
 - Neutral, because an entry whose key the user changed in System Settings acts on both keys: the content hears the first.
 - Neutral, because KDE's global menu could take the picture over the bus the status icon has
-  ([protocol](https://wayland.app/protocols/kde-appmenu)). It waits, and so do the Dock menu, native context menus and the
-  bar of iPadOS.
+  ([protocol](https://wayland.app/protocols/kde-appmenu)). It waits, and so do native context menus and the bar of iPadOS.
+  The Dock menu holds links in place of commands
+  ([ADR-0563](ADR-0563-a-quick-action-is-a-link-of-the-application-on-its-icon.md)).
 
 ### Confirmation
 

@@ -30,7 +30,8 @@ pub(crate) use self::to_surface::ToSurface;
 
 use self::followers::{Unattached, Unresolved, product};
 use self::links::{Map, Moment, layer_links, standing};
-use super::content::{Entry, EntryIndex, LinkRole};
+use super::content::{Entry, EntryIndex};
+use super::holders::Feature;
 use super::id::NodeKey;
 use super::version::{Address, NodeRecord, VersionInner};
 use crate::damage::sweep::Sweep;
@@ -512,13 +513,7 @@ impl<'v> Geometry<'v> {
     /// Whether `key`'s content holds a follower, whose transform each
     /// version resolves on its own.
     pub(crate) fn holds_followers(self, key: NodeKey) -> bool {
-        self.version.record(key).is_some_and(|record| {
-            record
-                .content()
-                .links()
-                .iter()
-                .any(|(_, role, _)| *role == LinkRole::Follower)
-        })
+        self.version.holders.contains(Feature::Follower, key)
     }
 
     /// Where `key`'s subtree lands on the surface, from its stored bounds;
