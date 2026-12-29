@@ -165,3 +165,20 @@ pub(crate) fn a_right_to_left_toolbar_mirrors_its_page() {
     );
     t.finish();
 }
+
+/// The plain arrow of a page button stands in the middle of a toolbar taller than it.
+///
+/// Red-check: take the `Center` out of `plain_look`.
+pub(crate) fn a_plain_page_button_centres_its_arrow_in_a_tall_toolbar() {
+    let tall = (items(5).into_iter())
+        .map(|item| SizedBox::height(48.0).child(item).boxed())
+        .collect::<Vec<BoxedView>>();
+    let mut t = mount(ToolbarPages::new(tall));
+    assert_eq!(t.rect(&find::button("More")).height, 48.0);
+    t.expect_centred(&find::button("More"));
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "a toolbar alone, without the text whose keys do the same",
+    );
+    t.finish();
+}

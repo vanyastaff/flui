@@ -13,40 +13,43 @@
 
 use std::fmt::Write as _;
 
-use flui_protocol::geometry::LogicalRect;
-use flui_protocol::layout::{Gap, LayoutPart, LayoutReading, Placed, Spacing};
-use flui_protocol::overlay::SourceLocation;
-use flui_protocol::session::{Qualified, RunMark};
-use flui_protocol::tree::ElementRef;
+use super::{Gap, LayoutPart, LayoutReading, Placed, Spacing};
+use crate::geometry::LogicalRect;
+use crate::overlay::SourceLocation;
+use crate::session::{Qualified, RunMark};
+use crate::tree::ElementRef;
 
 /// What a letter off the middle of its line has to be off by to be told of: half a device pixel at a
 /// ratio of 2.
 const SEEN: f64 = 0.25;
 
-/// The reading `reading` of the run `run` as lines.
-/// They take at most about `budget` bytes, gaps left out where more do not fit.
-pub(super) fn lines(reading: &LayoutReading, run: RunMark, budget: usize) -> String {
-    let LogicalRect {
-        x,
-        y,
-        width,
-        height,
-    } = reading.rect;
-    let mut text = format!(
-        "{} at {x},{y}, {width} × {height} (frame {})\n",
-        named(Some(reading.element), run),
-        reading.frame
-    );
-    match &reading.placed {
-        Some(placed) => write_placed(placed, &mut text),
-        None => text.push_str("nothing in it is drawn, or nothing is drawn around it\n"),
-    }
-    for (direction, spacing) in [("row", &reading.row), ("column", &reading.column)] {
-        if let Some(spacing) = spacing {
-            write_spacing(direction, spacing, (run, budget), &mut text);
+impl LayoutReading {
+    /// The reading as lines, its handles those of the run `run` where the reader talks to more than
+    /// one. They take at most about `budget` bytes, gaps left out where more do not fit.
+    #[must_use]
+    pub fn lines(&self, run: Option<RunMark>, budget: usize) -> String {
+        let LogicalRect {
+            x,
+            y,
+            width,
+            height,
+        } = self.rect;
+        let mut text = format!(
+            "{} at {x},{y}, {width} × {height} (frame {})\n",
+            named(Some(self.element), run),
+            self.frame
+        );
+        match &self.placed {
+            Some(placed) => write_placed(placed, &mut text),
+            None => text.push_str("nothing in it is drawn, or nothing is drawn around it\n"),
         }
+        for (direction, spacing) in [("row", &self.row), ("column", &self.column)] {
+            if let Some(spacing) = spacing {
+                write_spacing(direction, spacing, (run, budget), &mut text);
+            }
+        }
+        text
     }
-    text
 }
 
 fn write_placed(placed: &Placed, text: &mut String) {
@@ -82,7 +85,7 @@ fn write_placed(placed: &Placed, text: &mut String) {
 fn write_spacing(
     direction: &str,
     spacing: &Spacing,
-    (run, budget): (RunMark, usize),
+    (run, budget): (Option<RunMark>, usize),
     text: &mut String,
 ) {
     let sizes: Vec<String> = spacing
@@ -119,7 +122,7 @@ fn write_spacing(
     }
 }
 
-fn write_gap(gap: &Gap, run: RunMark, text: &mut String) {
+fn write_gap(gap: &Gap, run: Option<RunMark>, text: &mut String) {
     let parts: Vec<String> = gap
         .parts
         .iter()
@@ -154,10 +157,13 @@ fn off(right: f64, down: f64) -> Option<String> {
 }
 
 /// The handle of `element`, as the next call takes it.
-fn named(element: Option<ElementRef>, run: RunMark) -> String {
+fn named(element: Option<ElementRef>, run: Option<RunMark>) -> String {
     element.map_or_else(
         || "one with no element".to_owned(),
-        |element| Qualified::new(element.element, run).to_string(),
+        |ElementRef { element, .. }| match run {
+            Some(run) => Qualified::new(element, run).to_string(),
+            None => element.to_string(),
+        },
     )
 }
 
