@@ -155,7 +155,7 @@ pub(super) fn follow_latch(
 ) {
     if let Some(rest) = rest {
         sequence.owe_leaf_settle(rest != WheelRest::WhereItIs);
-        if rest == WheelRest::WhenQuiet {
+        if rest == WheelRest::WhenQuiet && !matches!(end, ScrollLatchEnd::WithThisPacket) {
             sequence.settle_leaf_at(arena, arena.now() + QUIET_SETTLE);
         } else {
             sequence.settle_leaf_with_latch();

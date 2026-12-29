@@ -848,13 +848,13 @@ fn a_travel_that_panics_settles_by_the_spring() {
         VIEW,
         view(&scroll, 32.0, Rc::new(Fails(Rc::clone(&asked)))),
     );
-    let _ = catch_unwind(AssertUnwindSafe(|| fling(&mut t, 600.0)));
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        t.pump_for(Duration::from_secs(2));
-    }));
+    let lift = catch_unwind(AssertUnwindSafe(|| fling(&mut t, 600.0)));
+    assert!(lift.is_err(), "the policy's panic is the lift's");
+    t.pump_for(Duration::from_secs(2));
     assert_eq!(*asked.borrow(), 1);
     assert!(scroll.pixels() > 0.0);
     assert_eq!(scroll.pixels() % 32.0, 0.0, "at {}", scroll.pixels());
+    t.finish_unchecked("the policy's panic unwound the lift, which poisons the tester");
 }
 
 /// Takes the first pixels of the steps it is offered, as a collapsing header does.
@@ -1118,5 +1118,65 @@ fn a_click_in_the_quiet_on_an_item_reaches_it() {
     t.pump_for(Duration::from_secs(1));
     assert_eq!(taps.get(), 1, "between two, the press catches the wheel");
     assert_eq!(scroll.pixels(), 32.0);
+    t.finish();
+}
+
+/// Whole items, until its steps fail.
+#[derive(Debug)]
+struct Failing {
+    items: Items,
+    is_broken: Rc<Cell<bool>>,
+}
+
+impl SnapPolicy for Failing {
+    fn target(&self, metrics: &ScrollMetrics, velocity: f64) -> f64 {
+        self.items.target(metrics, velocity)
+    }
+
+    fn step(&self, metrics: &ScrollMetrics, from: f64, steps: i32) -> Option<f64> {
+        if self.is_broken.get() {
+            return Some(f64::NAN);
+        }
+        self.items.step(metrics, from, steps)
+    }
+}
+
+#[test]
+fn a_step_that_fails_costs_no_settle_owed_before_it() {
+    let failing = || {
+        let is_broken = Rc::new(Cell::new(false));
+        let policy: SharedSnapPolicy = Rc::new(Failing {
+            items: Items {
+                extent: 32.0,
+                travel: SnapTravel::Coast,
+            },
+            is_broken: Rc::clone(&is_broken),
+        });
+        let scroll = ScrollController::new();
+        let t = show(VIEW, VIEW, view(&scroll, 32.0, policy));
+        (is_broken, scroll, t)
+    };
+
+    let (is_broken, scroll, mut t) = failing();
+    t.perform(&stream(12.0));
+    is_broken.set(true);
+    t.perform(&stream(5.0));
+    assert_eq!(scroll.pixels(), 12.0, "premise: the packet is refused");
+    t.pump_for(Duration::from_secs(1));
+    assert_eq!(scroll.pixels(), 0.0, "the quiet after the first settles it");
+    t.finish();
+
+    let (is_broken, scroll, mut t) = failing();
+    let phase = |phase, dy| {
+        Gesture::new()
+            .wheel(wheel().precise().in_phase(phase, 0.0, dy))
+            .build()
+    };
+    t.perform(&phase(ScrollPhase::Began, 12.0));
+    is_broken.set(true);
+    t.perform(&phase(ScrollPhase::Ended, 5.0));
+    assert_eq!(scroll.pixels(), 12.0, "premise: the packet is refused");
+    t.pump_for(Duration::from_secs(1));
+    assert_eq!(scroll.pixels(), 0.0, "the latch ended with the packet");
     t.finish();
 }
