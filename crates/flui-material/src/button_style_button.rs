@@ -1492,7 +1492,8 @@ mod tests {
         build_now(&source, &controller);
         let mut surface = RenderTester::mount(box_node(
             RenderPhysicalModel::new(PaintValue::live(Rc::clone(&source), SURFACE_FILL))
-                .with_elevation(PaintValue::live(Rc::clone(&source), SURFACE_ELEVATION)),
+                .with_elevation(PaintValue::live(Rc::clone(&source), SURFACE_ELEVATION))
+                .with_shadow_color(PaintValue::live(Rc::clone(&source), SURFACE_SHADOW)),
         ))
         .run_frame();
         assert_eq!(source.listener_count(), 1, "the mounted surface's relay");

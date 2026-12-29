@@ -340,7 +340,7 @@ impl std::fmt::Debug for AppBar {
 
 /// [`AppBar`]'s theme-resolved colors and text styles — the M3 defaults
 /// applied to the caller's overrides, then coalesced. Factored out of [`AppBar::build`] so the
-/// resolution itself (a pure function of a [`ThemeData`] and the three
+/// resolution itself (a pure function of a [`ThemeData`] and the four
 /// override fields) is directly unit-testable without mounting a widget
 /// tree — see this module's tests.
 struct ResolvedAppBarStyle {
