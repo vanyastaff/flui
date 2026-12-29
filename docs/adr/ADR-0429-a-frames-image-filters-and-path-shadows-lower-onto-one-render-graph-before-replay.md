@@ -47,7 +47,7 @@ allocation and without moving replay's draw-order walk?
 - Every attachment's load and store from the one compiler: a write is stored only for a later
   reader and discarded otherwise.
 - Zero heap allocations on a warm frame for lowering, compiling and materializing
-  (`warm_frame_allocations`).
+  (`warm_frame_allocations`), but for the copy of a backdrop chain of a program or of several steps.
 - Replay stays a synchronous walk of `draw_order` (ADR-0414 §3); the graph decides targets and
   operations, not the order commands are encoded.
 - A kind moves wholly: once its passes are on the frame graph, no pool path for it stays.
@@ -88,15 +88,15 @@ the op's `stage` field (`FilterOp`, `PathShadowOp`, `PendingOpacityLayer`, `Adva
 | Path shadow | the `R8Unorm` mask (`Render2d`), the blur across (`Filter`, `R8Unorm`), the blur down (`Filter`, frame format) | `Composite` reading the tile, writing the context's attachment |
 | Layer (`OpacityLayer`) | the content cut to the layer's bounds (`Render2d`, clears), one `Filter` pass per `LayerFilter` (`ColorMatrix`, `Mode`, gamma) | `Composite` reading the last texture, writing the context's attachment |
 | Advanced shape | the foreground cut to the shape's bounds (`Render2d`, clears) | `Composite` reading it, writing the context's attachment |
-| Backdrop | the group snapshot (`Copy` of the attachment, by the group's first read in the attachment), the copy of the rect it samples (`Copy` of the snapshot or the attachment), one `Filter` pass per target of each step of its chain (`pass_target_sizes`, ADR-0468) | `Composite` reading the last target, writing the context's attachment |
+| Backdrop | on the first read of a group in the attachment, for each run of a chain that serves the group (ADR-0230): the copy of the rect it samples (`Copy` of the attachment) and one `Filter` pass per target of each step of the chain (`pass_target_sizes`, ADR-0468) | `Composite` reading the last target of the run that serves the read, writing the context's attachment |
 
 A stage that writes its context keeps its nested inputs live and orders them before their reader.
 A filter whose frame is empty or above `max_texture_dimension_2d`, and a layer or advanced shape
 whose bounds miss the attachment, declare nothing, since replay refuses or skips them before it
-reads a stage. A backdrop's sizes and its capture point come from `backdrop::Geometry::plan`, which
-the lowering and `replay_backdrop` both call; a read the plan skips or refuses declares nothing.
-Group snapshots are keyed by group and region pass and scoped to the attachment being lowered, as
-replay scopes them: a group inside a layer captures the layer's content afresh.
+reads a stage. A backdrop's sizes and its capture point come from `backdrop::Geometry::plan`, and
+replay encodes the plan the lowering kept; a read the plan skips or refuses declares nothing.
+A group is lowered inside one list of items and region pass: a group inside a layer captures the
+layer's content afresh.
 
 ```rust
 pub(crate) struct FrameGraph {
@@ -106,8 +106,8 @@ pub(crate) struct FrameGraph {
     steps: Vec<Step>,          // Step { pass: PassId, texture: TextureHandle }
     chain: Vec<Range<u32>>,
     pass_slots: Vec<u32>,
-    snapshots: Vec<(BackdropGroupKey, u32, Step)>, // per attachment, from `snapshot_scope`
-    // format, max_extent, snapshot_scope
+    backdrops: Vec<BackdropRun>, // chain, plan, copy and effect steps
+    // format, max_extent
 }
 impl FrameGraph {
     pub(crate) fn lower(&mut self, items: &mut [DrawItem], root: FrameAttachment,
@@ -127,8 +127,7 @@ encodes. A pass that reads a transient texture with no earlier writer is rejecte
 writes, is `CompileError::CycleDetected`.
 A `PassKind::Copy` pass writes its texture by `copy_texture_to_texture`; the compiler gives it a
 load and a store like any write, and replay clears the copy's target first only where the copy
-leaves texels unwritten (a resample's transparent halo). A group snapshot no later read copies
-from is culled, and replay captures it only when `FrameGraph::is_scheduled` says it survived.
+leaves texels unwritten (a resample's transparent halo).
 
 ### §3 Replay
 
@@ -152,7 +151,7 @@ returns, on every exit.
   image filter binds 54 400 of 96 016 declared bytes, where the pool path held 64 804 at its peak.
 - Good, because no offscreen stage chooses a load or a store: every transient's first write clears
   and a write nothing reads later is discarded.
-- Neutral, because `PassKind::Copy` is back on the graph for a backdrop's snapshot and copy.
+- Neutral, because `PassKind::Copy` is back on the graph for a backdrop's copy.
 - Bad, because packing matches exact descriptors: chains of different sizes in one frame share no
   slot (a frame of two chains and a filtered path shadow binds 123 474 of 238 422 bytes).
 - Bad, because clip masks and the backdrop copy of an advanced blend still take pool textures
@@ -169,8 +168,8 @@ returns, on every exit.
   layer composites into its parent's content inside that content's interval; the blend composite
   reads the advanced shape's foreground.
 - `painter::tests::frame_graph::backdrop_reads_lower_onto_one_aliased_graph`: a group's first read
-  captures one snapshot by a copy of the attachment, both reads copy from it and bind the same
-  slots, and a read inside a layer captures the layer's content.
+  copies the attachment, two reads side by side show parts of one run, and a read inside a layer
+  copies the layer's content.
 - `painter::tests::frame_graph::whole_frame_aliasing_binds_under_half_of_a_chains_declared_bytes`,
   `a_layer_filter_chain_binds_two_textures_of_its_size` and
   `a_layer_over_a_backdrop_and_an_image_filter_binds_less_than_the_pool_path`: the numbers above.
@@ -196,7 +195,8 @@ returns, on every exit.
 
 - Good, because the compiler sees the frame's intermediates and replay's walk is unchanged.
 - Good, because the graph's capacities, plans and steps are retained, so a warm frame allocates
-  nothing; Filament rebuilds its graph every frame the same way.
+  nothing but the copy of a backdrop chain of a program or of several steps; Filament rebuilds its
+  graph every frame the same way.
 - Bad, because the lowering repeats the walker's structure, and its frame for a stage must match
   replay's (held by an assertion for a path shadow).
 

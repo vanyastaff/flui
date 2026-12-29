@@ -446,7 +446,8 @@ Bounds stay local: an instance holds its extents and an affine matrix, with its 
   to the device through the transform above it; its content ends at the clips inside it; its reads are cut to
   what the output shows; its cost is charged to the frame by one model ([ADR-0447], [ADR-0468]).
 - **A backdrop filter reads what is under it before its children draw**, over one copy. Members of a backdrop
-  group read one capture, taken at the first that writes ([ADR-0230]).
+  group read one capture, taken at the first of them, and share a run of their filter where that costs less
+  ([ADR-0230]).
 - **A blur halves its input** until its sigma is small, and one route draws every blur ([ADR-0506]). A
   morphology costs the logarithm of its radius.
 - **A perspective row** draws its subtree offscreen and resamples it ([ADR-0437]).
