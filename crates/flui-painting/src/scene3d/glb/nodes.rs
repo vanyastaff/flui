@@ -56,7 +56,7 @@ pub(super) fn place(root: &JsonObject, meshes: &[Parts]) -> Result<Placed, GlbEr
             walk.hold(mesh, 0)?;
         }
     }
-    for at in roots(root, nodes) {
+    for at in roots(root, nodes)? {
         walk.visit(at, None, 0)?;
     }
     Ok(walk.placed)
@@ -64,8 +64,8 @@ pub(super) fn place(root: &JsonObject, meshes: &[Parts]) -> Result<Placed, GlbEr
 
 /// The nodes the file's scene starts from, and in a file without a scene those that are no node's
 /// child.
-fn roots(root: &JsonObject, nodes: &[JsonValue]) -> Vec<usize> {
-    let scene = root.get("scene").and_then(JsonValue::as_usize).unwrap_or(0);
+fn roots(root: &JsonObject, nodes: &[JsonValue]) -> Result<Vec<usize>, GlbError> {
+    let scene = whole_number(root, "scene")?.unwrap_or(0);
     let listed = root.get("scenes").and_then(|scenes| {
         scenes
             .as_arr()?
@@ -76,7 +76,7 @@ fn roots(root: &JsonObject, nodes: &[JsonValue]) -> Vec<usize> {
     });
     if let Some(listed) = listed {
         let listed = listed.iter().filter_map(JsonValue::as_usize);
-        return listed.filter(|&at| at < nodes.len()).collect();
+        return Ok(listed.filter(|&at| at < nodes.len()).collect());
     }
     let mut is_child = vec![false; nodes.len()];
     let children = nodes
@@ -87,7 +87,7 @@ fn roots(root: &JsonObject, nodes: &[JsonValue]) -> Vec<usize> {
             *is_child = true;
         }
     }
-    (0..nodes.len()).filter(|&at| !is_child[at]).collect()
+    Ok((0..nodes.len()).filter(|&at| !is_child[at]).collect())
 }
 
 /// A walk of the nodes of a file from its roots down.
@@ -118,7 +118,7 @@ impl Walk<'_> {
         if let Some(mesh) = mesh.and_then(|mesh| self.meshes.get(mesh)) {
             self.hold(mesh, node)?;
         }
-        if let Some(light) = self.lights.of_node(stated) {
+        if let Some(light) = self.lights.of_node(stated)? {
             if self.placed.lights.len() >= MAX_SCENE_LIGHTS {
                 return Err(GlbError::MalformedChunk);
             }

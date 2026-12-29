@@ -4,7 +4,10 @@
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
 use super::super::model::{NodeLight, Shape};
-use super::json::{JsonObject, JsonValue, extension};
+use super::{
+    GlbError,
+    json::{JsonObject, JsonValue, extension, whole_number},
+};
 
 const EXTENSION: &str = "KHR_lights_punctual";
 
@@ -69,8 +72,11 @@ impl Lights {
     }
 
     /// The light `node` names. An index the file does not list names none, as a node's mesh index does.
-    pub(super) fn of_node(&self, node: &JsonObject) -> Option<NodeLight> {
-        let named = extension(node, EXTENSION)?.get("light")?.as_usize()?;
-        *self.0.get(named)?
+    pub(super) fn of_node(&self, node: &JsonObject) -> Result<Option<NodeLight>, GlbError> {
+        let Some(named) = extension(node, EXTENSION) else {
+            return Ok(None);
+        };
+        let light = whole_number(named, "light")?;
+        Ok(light.and_then(|at| *self.0.get(at)?))
     }
 }

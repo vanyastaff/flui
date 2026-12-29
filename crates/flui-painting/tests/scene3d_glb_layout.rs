@@ -188,3 +188,28 @@ fn a_node_places_its_mesh_in_the_space_of_its_parent() {
         assert!(apart.fold(0.0, f64::max) < 1e-9, "{placed:?}");
     }
 }
+
+/// A file that means something this reader does not know is refused, not drawn as another: an index that
+/// is no whole number, and values put over those of a view.
+///
+/// Red-check: sparse values are passed over
+/// ```diff
+/// src/scene3d/glb/buffers.rs
+/// -            view: number("bufferView")?.filter(|_| !accessor.contains_key("sparse")),
+/// +            view: number("bufferView")?,
+/// ```
+#[test]
+fn a_file_that_would_be_drawn_as_another_is_refused() {
+    let mut layout = square(PACKED, 1, 1);
+    for bad in [
+        r#""scene":0.5,"nodes":[{"mesh":0}],"#,
+        r#""nodes":[{"mesh":0.5}],"#,
+    ] {
+        let read = Scene3d::from_glb_bytes(&layout.file(bad));
+        assert_eq!(read.err(), Some(GlbError::InvalidAccessor), "{bad}");
+    }
+    let sparse = r#""sparse":{"count":1},"count""#;
+    layout.accessors[0] = layout.accessors[0].replace(r#""count""#, sparse);
+    let read = Scene3d::from_glb_bytes(&layout.file(""));
+    assert_eq!(read.err(), Some(GlbError::InvalidAccessor), "sparse");
+}

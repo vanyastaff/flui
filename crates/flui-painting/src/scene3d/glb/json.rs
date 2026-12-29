@@ -82,7 +82,7 @@ impl JsonValue {
     )]
     pub(super) fn as_u32(&self) -> Option<u32> {
         let v = self.as_f64()?;
-        (v.is_finite() && v >= 0.0 && v <= f64::from(u32::MAX)).then_some(v as u32)
+        (v.fract() == 0.0 && v >= 0.0 && v <= f64::from(u32::MAX)).then_some(v as u32)
     }
 
     pub(super) fn as_f32_n<const N: usize>(&self) -> Option<[f32; N]> {

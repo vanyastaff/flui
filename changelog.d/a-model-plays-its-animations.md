@@ -9,5 +9,7 @@
 
 ### Fixed
 
-- **`flui-painting`**: a `.glb` that states an offset, a stride or an index that is no whole number is
-  refused. It was read as one that states none.
+- **`flui-painting`**: a `.glb` whose offset, stride, count, or index of an accessor, a mesh, a material
+  or a light is no whole number is refused. It was rounded down, or read as one that is not stated.
+- **`flui-painting`**: a `.glb` with a mesh of sparse accessors is refused. It was drawn with the values
+  under them.

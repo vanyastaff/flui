@@ -55,15 +55,16 @@ fn read_motion(
         let channel = channel.as_obj().ok_or(GlbError::MalformedChunk)?;
         let target = channel.get("target").and_then(JsonValue::as_obj);
         let target = target.ok_or(GlbError::MalformedChunk)?;
-        let Some(of_file) = whole_number(target, "node")? else {
-            continue;
-        };
         let sampler = channel
             .get("sampler")
             .and_then(|at| samplers.get(at.as_usize()?)?.as_obj())
             .ok_or(GlbError::MalformedChunk)?;
         let times = source.times(accessor(sampler, "input")?)?;
         end = end.max(times.last().copied().unwrap_or(0.0));
+
+        let Some(of_file) = whole_number(target, "node")? else {
+            continue;
+        };
 
         let path = target.get("path").and_then(JsonValue::as_str);
         let Some(property) = path.and_then(Property::named) else {
@@ -89,8 +90,20 @@ fn read_motion(
     let name = animation.get("name").and_then(JsonValue::as_str);
     Ok(Motion {
         name: name.map(str::to_owned),
-        duration: Duration::try_from_secs_f32(end).map_err(|_| GlbError::MalformedChunk)?,
+        duration: duration(end).ok_or(GlbError::MalformedChunk)?,
         channels,
+    })
+}
+
+/// The time `end`, in seconds, to the nanosecond above it and not the one below: an animation asked for its
+/// duration answers its last key.
+fn duration(end: f32) -> Option<Duration> {
+    let end = f64::from(end);
+    let nearest = Duration::try_from_secs_f64(end).ok()?;
+    Some(if nearest.as_secs_f64() < end {
+        nearest.saturating_add(Duration::from_nanos(1))
+    } else {
+        nearest
     })
 }
 

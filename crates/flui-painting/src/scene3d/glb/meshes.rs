@@ -12,7 +12,7 @@ use super::{
 };
 
 /// The `mode` of a primitive of triangles, which is what one without a `mode` is.
-const TRIANGLES: u32 = 4;
+const TRIANGLES: usize = 4;
 
 /// A mesh of a file: the triangles of each material.
 pub(super) type Parts = Vec<(Mesh3d, PbrMaterial)>;
@@ -58,15 +58,14 @@ pub(super) fn read_meshes(
         let mut parts = Vec::new();
         for primitive in primitives.unwrap_or(&[]) {
             let primitive = primitive.as_obj().ok_or(GlbError::MalformedChunk)?;
-            let mode = primitive.get("mode").and_then(JsonValue::as_u32);
+            let mode = whole_number(primitive, "mode")?;
             if mode.is_some_and(|mode| mode != TRIANGLES) {
                 continue;
             }
             let triangles = read_triangles(primitive, buffers, &mut allowance)?;
-            let material = primitive
-                .get("material")
-                .and_then(|at| materials.get(at.as_usize()?).cloned())
-                .unwrap_or_else(gltf_default_material);
+            let material = whole_number(primitive, "material")?;
+            let material = material.and_then(|at| materials.get(at).cloned());
+            let material = material.unwrap_or_else(gltf_default_material);
             parts.push((triangles, material));
         }
         read.push(parts);

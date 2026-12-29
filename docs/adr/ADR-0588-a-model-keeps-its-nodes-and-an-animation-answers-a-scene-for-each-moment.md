@@ -68,7 +68,7 @@ A rotation is a `UnitQuaternion` of `flui_foundation::geometry`, which `Matrix4:
 The model at rest is checked as it is read. An animation is not, for all its moments: an instance it
 carries past an `f32` gets a transform that draws nothing and is met by no ray, and keeps its index. A
 model that has lights at rest is never lit by the light of a scene without any, so a moment that takes the
-direction of its last light is dark.
+direction of its last light is dark, and a light carried past an `f32` does not shine.
 
 ### §4 A file is refused for what glTF does not allow
 
@@ -82,7 +82,7 @@ for the duration.
 
 - Good, because a scrub bar, a spring, a scroll offset or a controller drives an animation: whatever gives
   a time does.
-- Good, because the engine is not touched: a moment differs from the next in the transforms of its
+- Good, because the engine is not touched: a moment differs from the next in its lights and in the transforms of its
   instances, which are per-instance data already.
 - Bad, because each frame of an animation is a frame of the UI thread: a build, a scene and its record. A
   moment is a pure function of the model and the time, which is what option 3 would sample, so it may be
@@ -90,6 +90,7 @@ for the duration.
 - Bad, because two animations are not mixed. A cross-fade needs a pose between the time and the scene,
   with weights for each property.
 - Bad, because a mesh with a skin moves as a whole: joints need a matrix per joint in the vertex stage.
+- Bad, because no widget, example or gallery page plays a model yet: a page of the gallery is the next step.
 - Neutral, because every scene has a new identity, as each change of a scene has.
 
 ### Confirmation
@@ -98,7 +99,8 @@ for the duration.
   `a_rotation_turns_along_the_shorter_arc`, `what_a_node_holds_goes_with_it`,
   `an_animation_out_of_range_leaves_a_scene_that_can_be_drawn`,
   `a_channel_with_nothing_to_move_moves_nothing`, `keys_that_gltf_does_not_allow_refuse_the_model`,
-  `the_keys_of_a_file_are_bounded_together`, `a_moment_allocates_the_same_for_any_number_of_nodes`.
+  `an_animation_at_its_duration_is_at_its_last_key`, `the_keys_of_a_file_are_bounded_together`,
+  `a_moment_allocates_the_same_for_any_number_of_nodes`.
 - The lifetime of `Animation3d<'_>`: the compiler refuses one that outlives its model.
 
 ## Pros and cons of the options

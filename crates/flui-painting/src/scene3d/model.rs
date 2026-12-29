@@ -88,16 +88,21 @@ impl Place {
 impl ModelParts {
     /// The model with its nodes at `nodes`.
     fn shown(&self, nodes: &[Node]) -> Scene3d {
-        let mut transforms = transforms(nodes);
-        for transform in &mut transforms {
-            if !is_drawable(transform) {
+        let transforms = transforms(nodes);
+        let instances = self.instance_nodes.iter().map(|&node| {
+            let transform = transforms[node];
+            if is_drawable(&transform) {
+                transform
+            } else {
                 // It keeps its number among the instances, and nothing of it is drawn or met.
-                *transform = Matrix4::scaling(0.0, 0.0, 0.0);
+                Matrix4::scaling(0.0, 0.0, 0.0)
             }
-        }
-        let instances = self.instance_nodes.iter().map(|&node| transforms[node]);
+        });
         let scene = self.scene.with_transforms(instances);
-        let placed = |(node, light): &(usize, NodeLight)| light.placed(&transforms[*node]);
+        let placed = |(node, light): &(usize, NodeLight)| {
+            let world = &transforms[*node];
+            is_drawable(world).then(|| light.placed(world)).flatten()
+        };
         light::lit(scene, self.lights.iter().filter_map(placed))
     }
 }
@@ -175,7 +180,7 @@ impl<'a> Animation3d<'a> {
         self.motion.name.as_deref()
     }
 
-    /// The time of its last key, counted from its start.
+    /// The time of its last key, counted from its start, and at it the scene is that of the last key.
     #[must_use]
     pub fn duration(&self) -> Duration {
         self.motion.duration
@@ -186,7 +191,7 @@ impl<'a> Animation3d<'a> {
     /// the caller's to say, by the time it asks for.
     ///
     /// The instances keep their numbers from one scene to the next. One an animation carries past the
-    /// numbers a shader has is not drawn while it is there.
+    /// numbers a shader has is not drawn while it is there, and a light so placed does not shine.
     #[must_use]
     pub fn scene_at(&self, time: Duration) -> Scene3d {
         let mut nodes = self.model.nodes.clone();

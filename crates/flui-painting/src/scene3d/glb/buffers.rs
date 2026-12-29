@@ -23,7 +23,8 @@ struct View {
 
 /// `count` elements of `components` numbers in a view.
 struct Accessor {
-    /// `None` where the file names no view, which no reader here takes.
+    /// `None` where the file names no view, or puts other values over some of its elements (`sparse`): no
+    /// reader here takes either.
     view: Option<usize>,
     offset: usize,
     component_type: u32,
@@ -212,7 +213,7 @@ impl Accessor {
             _ => return Err(GlbError::InvalidAccessor),
         };
         Ok(Self {
-            view: number("bufferView")?,
+            view: number("bufferView")?.filter(|_| !accessor.contains_key("sparse")),
             offset: number("byteOffset")?.unwrap_or(0),
             component_type: component_type.ok_or(GlbError::InvalidAccessor)?,
             components,

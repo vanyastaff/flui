@@ -305,14 +305,22 @@ fn what_a_node_holds_goes_with_it() {
 }
 
 /// An instance carried past the numbers of a shader is drawn by nothing and keeps its number, so what an
-/// application says of another by its index still holds; and a light left without a direction leaves the
-/// scene dark, not lit by the light of a scene without any.
+/// application says of another by its index still holds. A light so far away, or left without a direction,
+/// shines on nothing: the
+/// scene is dark, not lit by the light of a scene without any.
 ///
 /// Red-check: a scene keeps the transform no shader can read
 /// ```diff
 /// src/scene3d/model.rs
-/// -            if !is_drawable(transform) {
-/// +            if transform.m[0].is_nan() {
+/// -            if is_drawable(&transform) {
+/// +            if !transform.m[0].is_nan() {
+/// ```
+///
+/// Red-check: a light past an `f32` shines from where its numbers fail
+/// ```diff
+/// src/scene3d/model.rs
+/// -            is_drawable(world).then(|| light.placed(world)).flatten()
+/// +            light.placed(world)
 /// ```
 ///
 /// Red-check: a scene whose light has no direction is lit by its own
@@ -325,7 +333,8 @@ fn what_a_node_holds_goes_with_it() {
 fn an_animation_out_of_range_leaves_a_scene_that_can_be_drawn() {
     let mut file = File::new(
         r#"{"children":[1,2,3]},{"mesh":0,"children":[4]},{"mesh":0,"translation":[1,2,3]},
-        {"extensions":{"KHR_lights_punctual":{"light":1}}},{"mesh":0,"scale":[1e30,1,1]}"#,
+        {"extensions":{"KHR_lights_punctual":{"light":1}}},
+        {"mesh":0,"scale":[1e30,1,1],"extensions":{"KHR_lights_punctual":{"light":0}}}"#,
     );
     let times = file.push(2, SCALAR, &[0.0, 1.0]);
     let grown = file.push(2, VEC3, &[1.0, 1.0, 1.0, 1e30, 1e30, 1e30]);
@@ -340,7 +349,10 @@ fn an_animation_out_of_range_leaves_a_scene_that_can_be_drawn() {
     let model = file.read().expect("the model reads");
     let far = model.animations().next().expect("one animation");
     let (start, end) = (after(far, 0.0), after(far, 1.0));
-    assert_eq!(start.lights().len(), 1);
+    assert_eq!(
+        [start.lights().len(), start.punctual_lights().len()],
+        [1, 1]
+    );
     assert!(end.lights().is_empty() && end.punctual_lights().is_empty());
     assert!(end.is_finite());
     assert_eq!(end.instances().len(), 3);
@@ -354,20 +366,47 @@ fn an_animation_out_of_range_leaves_a_scene_that_can_be_drawn() {
 fn a_channel_with_nothing_to_move_moves_nothing() {
     let mut file = File::new(r#"{"mesh":0},{"mesh":0}"#);
     let times = file.push(1, SCALAR, &[2.5]);
+    let later = file.push(1, SCALAR, &[3.5]);
     let moved = file.push(1, VEC3, &[1.0, 1.0, 1.0]);
     file.animate(
         "nothing",
         &[
             (r#""node":0,"path":"weights""#, times, 99, ""),
             (r#""node":0,"path":"pointer""#, times, 99, ""),
-            (r#""path":"translation""#, 99, 99, ""),
+            (r#""path":"pointer""#, later, 99, ""),
             (r#""node":1,"path":"translation""#, times, moved, ""),
         ],
     );
     let model = file.read().expect("the model reads");
     let nothing = model.animation("nothing").expect("named");
-    assert_eq!(nothing.duration(), Duration::from_millis(2_500));
+    assert_eq!(nothing.duration(), Duration::from_millis(3_500));
     assert_eq!(after(nothing, 2.5), model.scene());
+}
+
+/// An animation asked for its duration is at its last key, though the time of the key is seldom a whole
+/// number of nanoseconds: here the frames of ten seconds at 24 a second.
+///
+/// Red-check: the duration is the nearest nanosecond
+/// ```diff
+/// src/scene3d/glb/animations.rs
+/// -    Some(if nearest.as_secs_f64() < end {
+/// +    Some(if nearest.as_secs_f64() < 0.0 {
+/// ```
+#[test]
+fn an_animation_at_its_duration_is_at_its_last_key() {
+    let mut file = File::new(r#"{"mesh":0}"#);
+    let values = file.push(2, VEC3, &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    for frame in 1..=240_u8 {
+        let times = file.push(2, SCALAR, &[0.0, f32::from(frame) / 24.0]);
+        let step = r#","interpolation":"STEP""#;
+        let target = r#""node":0,"path":"translation""#;
+        file.animate("one of many", &[(target, times, values, step)]);
+    }
+    let model = file.read().expect("the model reads");
+    for (at, animation) in model.animations().enumerate() {
+        let end = animation.scene_at(animation.duration());
+        assert_eq!(place(&end, 0), [1.0, 0.0, 0.0], "frame {}", at + 1);
+    }
 }
 
 /// Keys glTF does not allow refuse the model, and its scene alone is read as before.
