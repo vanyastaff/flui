@@ -81,11 +81,11 @@
 //! The state resolves the whole style against the controller's states in one
 //! function, into locals, in the controller's listener and in `build`, which
 //! follows every change of the view or of a dependency. The painted fields
-//! (background, elevation and foreground) are one `PaintedRecord` in the
+//! (background, elevation, shadow and foreground) are one `PaintedRecord` in the
 //! `ButtonStyleSource` the state shares with its listener: a `PaintSource`,
 //! one allocation that also holds the style tiers and the source's listener
-//! list. The `Material` surface reads both fields from that source at paint,
-//! by `SURFACE_FILL` and `SURFACE_ELEVATION`, through one subscription, so a
+//! list. The `Material` surface reads the first three from that source at paint,
+//! by `SURFACE_FILL`, `SURFACE_ELEVATION` and `SURFACE_SHADOW`, through one subscription, so a
 //! hover or a press that moves only those repaints the surface and builds
 //! nothing. The listener schedules a rebuild only when a field the build
 //! reads (padding, the three sizes, shape, the text style without its
@@ -439,6 +439,8 @@ struct PaintedFields {
     /// [`RenderPhysicalModel::shadow_elevation`] paints it, so the record
     /// notifies only for a change the surface paints.
     elevation: f64,
+    /// The colour of the shadow the elevation casts.
+    shadow: Color,
     /// What the label and the icons are drawn in where they name no colour;
     /// without a foreground nothing reads it.
     foreground: Color,
@@ -450,28 +452,40 @@ impl PaintedFields {
     const UNRESOLVED: Self = Self {
         background: Color::TRANSPARENT,
         elevation: 0.0,
+        shadow: Color::BLACK,
         foreground: Color::BLACK,
     };
 
     /// `background` and the elevation the surface paints for `elevation`.
-    fn new(background: Color, elevation: f64, foreground: Option<Color>) -> Self {
+    fn new(
+        background: Color,
+        elevation: f64,
+        shadow: Option<Color>,
+        foreground: Option<Color>,
+    ) -> Self {
         Self {
             background,
             elevation: RenderPhysicalModel::shadow_elevation(elevation),
+            shadow: shadow.unwrap_or(Self::UNRESOLVED.shadow),
             foreground: foreground.unwrap_or(Self::UNRESOLVED.foreground),
         }
     }
 
-    /// The record the source holds, in the order [`SURFACE_FILL`] and
-    /// [`SURFACE_ELEVATION`] read it.
+    /// The record the source holds, in the order [`SURFACE_FILL`], [`SURFACE_ELEVATION`],
+    /// [`SURFACE_SHADOW`] and [`FOREGROUND`] read it.
     fn record(self) -> PaintedRecord {
-        (self.background, self.elevation, self.foreground)
+        (
+            self.background,
+            self.elevation,
+            self.shadow,
+            self.foreground,
+        )
     }
 }
 
 /// What is read from the button's source at paint: the surface's fill and
-/// elevation, then the colour of the label and the icons.
-type PaintedRecord = (Color, f64, Color);
+/// elevation, the shadow's colour, then the colour of the label and the icons.
+type PaintedRecord = (Color, f64, Color, Color);
 
 /// The surface's fill, read from the button's source at paint.
 const SURFACE_FILL: RecordField<0> = RecordField;
@@ -479,13 +493,16 @@ const SURFACE_FILL: RecordField<0> = RecordField;
 /// The surface's elevation, read from the button's source at paint.
 const SURFACE_ELEVATION: RecordField<1> = RecordField;
 
+/// The colour of the surface's shadow, read from the button's source at paint.
+const SURFACE_SHADOW: RecordField<2> = RecordField;
+
 /// The colour of the label and the icons, read from the button's source at
 /// paint.
-const FOREGROUND: RecordField<2> = RecordField;
+const FOREGROUND: RecordField<3> = RecordField;
 
 /// What the button's state, its controller's listener and its surface share: the
 /// painted record the surface reads at paint ([`SURFACE_FILL`],
-/// [`SURFACE_ELEVATION`]) beside the tiers it resolves from, the default style
+/// [`SURFACE_ELEVATION`], [`SURFACE_SHADOW`]) beside the tiers it resolves from, the default style
 /// inline. `did_update_view` alone replaces the tiers, and it never runs inside a
 /// resolve, so a resolve reads them under a shared borrow.
 type ButtonStyleSource = StateSource<RefCell<StyleTiers>>;
@@ -529,6 +546,13 @@ impl StateStyle for RefCell<StyleTiers> {
         );
         let elevation = resolve_field!(states, widget_style, theme_style, default_style, elevation)
             .unwrap_or(0.0);
+        let shadow = resolve_field!(
+            states,
+            widget_style,
+            theme_style,
+            default_style,
+            shadow_color
+        );
         let padding = resolve_field!(states, widget_style, theme_style, default_style, padding)
             .unwrap_or_default();
         let minimum_size = resolve_field!(
@@ -560,7 +584,7 @@ impl StateStyle for RefCell<StyleTiers> {
         let text_style =
             resolve_field!(states, widget_style, theme_style, default_style, text_style);
 
-        let painted = PaintedFields::new(background, elevation, foreground).record();
+        let painted = PaintedFields::new(background, elevation, shadow, foreground).record();
         let build = BuildFields {
             padding,
             constraints: effective_constraints(minimum_size, maximum_size, fixed_size),
@@ -733,13 +757,14 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
             .description(description)
             .press(view.press.clone());
 
-        // The surface reads its fill and elevation from the source at paint,
+        // The surface reads its fill, elevation and shadow from the source at paint,
         // through one subscription, so a state change that moves only them
         // repaints it without a build.
         ConstrainedBox::new(constraints).child(
             Material::new()
                 .color(PaintValue::live(Rc::clone(&self.source), SURFACE_FILL))
                 .elevation(PaintValue::live(Rc::clone(&self.source), SURFACE_ELEVATION))
+                .shadow_color(PaintValue::live(Rc::clone(&self.source), SURFACE_SHADOW))
                 .shape(shape)
                 .child(ink_well),
         )
@@ -824,10 +849,11 @@ mod tests {
 
     impl Painted for ButtonStyleSource {
         fn painted(&self) -> PaintedFields {
-            let (background, elevation, foreground) = self.record();
+            let (background, elevation, shadow, foreground) = self.record();
             PaintedFields {
                 background,
                 elevation,
+                shadow,
                 foreground,
             }
         }
@@ -1466,7 +1492,8 @@ mod tests {
         build_now(&source, &controller);
         let mut surface = RenderTester::mount(box_node(
             RenderPhysicalModel::new(PaintValue::live(Rc::clone(&source), SURFACE_FILL))
-                .with_elevation(PaintValue::live(Rc::clone(&source), SURFACE_ELEVATION)),
+                .with_elevation(PaintValue::live(Rc::clone(&source), SURFACE_ELEVATION))
+                .with_shadow_color(PaintValue::live(Rc::clone(&source), SURFACE_SHADOW)),
         ))
         .run_frame();
         assert_eq!(source.listener_count(), 1, "the mounted surface's relay");

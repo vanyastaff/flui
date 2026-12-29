@@ -38,13 +38,15 @@ use flui_sdk::view::BoxedView;
 use flui_sdk::view::EventContext;
 use flui_sdk::view::environment::PlatformConvention;
 use flui_sdk::view::prelude::*;
+use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::{
-    Align, BoxedWidgetsLocalizations, ConstrainedBox, DefaultTextStyle, Directionality,
-    ExcludeSemantics, Icon, IconData, MenuItem, Padding, PlainSelectionMenu, SelectionMenu,
-    SelectionPopup, Semantics, Text, ToolbarItems, ToolbarPlacementWatch, WidgetStateProperty,
+    Align, BoxedWidgetsLocalizations, ConstrainedBox, DefaultTextStyle, Directionality, Icon,
+    IconData, MenuItem, Padding, PlainSelectionMenu, SelectionMenu, SelectionPopup, Semantics,
+    Text, ToolbarItems, ToolbarPlacementWatch, WidgetStateProperty,
 };
 
 use crate::color_scheme::ColorScheme;
+
 use crate::elevated_button::pressed_hovered_overlay;
 use crate::ink_well::InkWell;
 use crate::material::Material;
@@ -118,13 +120,12 @@ fn button_padding(index: usize, count: usize) -> (f64, f64) {
 }
 
 /// One button of the toolbar: `child` shown at `align` in the room its
-/// padding leaves, `label` heard, `tap` run on a tap, a press and a hover shown in `ink`. It never
+/// padding leaves and naming it, `tap` run on a tap, a press and a hover shown in `ink`. It never
 /// takes the focus, so the field keeps it and its input
 /// session.
 #[track_caller]
 fn toolbar_button(
     child: BoxedView,
-    label: String,
     padding: (f64, f64),
     direction: TextDirection,
     align: Alignment,
@@ -135,32 +136,27 @@ fn toolbar_button(
         TextDirection::Ltr => padding,
         TextDirection::Rtl => (padding.1, padding.0),
     };
-    Semantics::new()
-        .container(true)
-        .role(SemanticsRole::Button)
-        .label(label)
+    InkWell::new()
+        .description(Description::container(SemanticsRole::Button))
+        .on_tap(move |ctx| tap(ctx))
+        .overlay_color(WidgetStateProperty::resolve_with(move |states| {
+            pressed_hovered_overlay(states, ink)
+        }))
         .child(
-            InkWell::new()
-                .on_tap(move |ctx| tap(ctx))
-                .overlay_color(WidgetStateProperty::resolve_with(move |states| {
-                    pressed_hovered_overlay(states, ink)
-                }))
-                .child(
-                    ConstrainedBox::new(BoxConstraints::new(
-                        MIN_TARGET,
-                        f64::INFINITY,
-                        MIN_TARGET,
-                        f64::INFINITY,
-                    ))
-                    .child(
-                        Padding::new(EdgeInsets::new(0.0, right, 0.0, left)).child(
-                            Align::new(align)
-                                .width_factor(1.0)
-                                .height_factor(1.0)
-                                .child(ExcludeSemantics::new().child(child)),
-                        ),
-                    ),
+            ConstrainedBox::new(BoxConstraints::new(
+                MIN_TARGET,
+                f64::INFINITY,
+                MIN_TARGET,
+                f64::INFINITY,
+            ))
+            .child(
+                Padding::new(EdgeInsets::new(0.0, right, 0.0, left)).child(
+                    Align::new(align)
+                        .width_factor(1.0)
+                        .height_factor(1.0)
+                        .child(child),
                 ),
+            ),
         )
         .boxed()
 }
@@ -206,7 +202,6 @@ impl SelectionMenu for MaterialSelectionMenu {
                         Text::new(item.label().to_owned()).direction(direction),
                     )
                     .boxed(),
-                    item.label().to_owned(),
                     button_padding(index, count),
                     direction,
                     start,
@@ -237,8 +232,10 @@ impl SelectionMenu for MaterialSelectionMenu {
                 };
                 let controller = controller.clone();
                 toolbar_button(
-                    Icon::new(glyph).color(icon_color).boxed(),
-                    label.to_owned(),
+                    Icon::new(glyph)
+                        .color(icon_color)
+                        .semantic_label(label)
+                        .boxed(),
                     (0.0, 0.0),
                     direction,
                     Alignment::CENTER,

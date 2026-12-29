@@ -1579,6 +1579,14 @@ checks what its owner reads against a model of the promise. The owner cannot see
 model keeps every state the thread may be in, lets each of them step, and drops those a reading contradicts;
 a run fails when none is left. `proptest` cuts the commands down to the few that matter.
 
+`crates/flui-widgets/tests/editing_model.rs` does the same for the public calls of a text field's
+`TextEditingController`, which leaves out what only a mounted field's text store and keys write: any
+edits, moves, undos and redos in any order beside a plain model of what its documentation promises, compared
+after every step. The model holds a whole copy of the field on either side of each step, so it shares no
+shortcut with the controller. A failure prints the shortest list of steps `proptest` found, and what it
+found becomes a row of `editable_text_history`, not a kept seed. A new method of the controller is a `Step`
+of the model.
+
 ### Where random cases have to get
 
 A property holds of every case that never gets near the state in question, so a test over random or

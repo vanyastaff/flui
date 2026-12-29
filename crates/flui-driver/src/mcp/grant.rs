@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use flui_protocol::method::{
     AppLaunch, Authority, Hold, Leaves, Method as _, MethodRow, ServedBy, SessionClose, Tier,
+    WindowLayoutShifts,
 };
 use flui_protocol::session::ClientRole;
 
@@ -139,7 +140,7 @@ impl Grant {
             .is_none_or(|needed| self.authorities.contains(&needed))
     }
 
-    fn lists(&self, row: &MethodRow) -> bool {
+    pub(super) fn lists(&self, row: &MethodRow) -> bool {
         let name = row.tool_name();
         unserved(row).is_none()
             && self.grants(row.tier)
@@ -199,9 +200,11 @@ fn unserved(row: &MethodRow) -> Option<&'static str> {
     match row.served_by {
         ServedBy::Agent | ServedBy::Supervisor => None,
         ServedBy::Driver if crate::compose::composes(row.name) => None,
-        // The server's own: its host starts the app, and it ends the connections it keeps.
+        // The server's own: its host starts the app, it ends the connections it keeps, and it keeps the
+        // layouts it compares.
         ServedBy::Driver if row.name == AppLaunch::NAME => None,
         ServedBy::Driver if row.name == SessionClose::NAME => None,
+        ServedBy::Driver if row.name == WindowLayoutShifts::NAME => None,
         ServedBy::Driver if row.needs.is_some() => {
             Some("it reaches past the app the server was started for")
         }
