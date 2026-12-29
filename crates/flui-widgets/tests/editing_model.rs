@@ -608,7 +608,7 @@ fn a_controller_does_what_the_model_of_editing_says() {
         redone: goals.must("a step was made again"),
         whole_history: goals.must("three steps and more were undone and made again"),
     };
-    proptest!(ProptestConfig::with_cases(1024), |(steps in vec(step(), 1..48))| {
+    proptest!(ProptestConfig::with_cases(4096), |(steps in vec(step(), 1..48))| {
         follow(&steps, &reached);
     });
 }
