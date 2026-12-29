@@ -288,7 +288,8 @@ fn a_card_shows_ink_just_past_its_clip() {
     };
     let mut page = Page::new(&effects, away);
     let without = shows(&page);
-    let (_, differ) = page.drawn_alike(&renderer, |parts, writer| parts.place(writer, past));
+    let (partial, differ) = page.drawn_alike(&renderer, |parts, writer| parts.place(writer, past));
+    assert!(partial, "the oval comes: a whole frame");
     assert!(differ.is_empty(), "the oval comes: {differ:?} differ");
     let with = shows(&page);
     let most = (without.iter().zip(&with))
@@ -296,6 +297,7 @@ fn a_card_shows_ink_just_past_its_clip() {
         .max();
     // 27 on lavapipe.
     assert!(most >= Some(10), "the oval shows by {most:?}");
-    let (_, differ) = page.drawn_alike(&renderer, |parts, writer| parts.place(writer, away));
+    let (partial, differ) = page.drawn_alike(&renderer, |parts, writer| parts.place(writer, away));
+    assert!(partial, "the oval leaves: a whole frame");
     assert!(differ.is_empty(), "the oval leaves: {differ:?} differ");
 }
