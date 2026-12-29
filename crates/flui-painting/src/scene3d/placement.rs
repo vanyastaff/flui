@@ -15,6 +15,10 @@ use super::{
 /// all of them.
 const MOST_TRIANGLES: usize = 1024;
 
+/// About the most triangles of an instance that [`Scene3d::surface_zoom`] looks at, which it does in
+/// each paint of the scene.
+const SAMPLED_TRIANGLES: usize = 256;
+
 /// The least determinant in `is_behind`, by the lengths it is made of, that counts as away from the
 /// camera: a triangle nearer to edge-on may round to either side on the device.
 const TURNED_AWAY: f64 = -1e-3;
@@ -95,13 +99,12 @@ impl Scene3d {
     ///
     /// It is one at least, and a [step](ShownPart::step), so that it stays while the camera moves a
     /// little. The whole surface has at most [`ShownPart::TEXELS_A_PIXEL`] texels for each point of
-    /// `viewport`, or its own size: one that overfills the view by more is softer than the view. A
-    /// mesh of more than 1024 triangles is not looked at and gets one.
+    /// `viewport`, or its own size: one that overfills the view by more is softer than the view. Of a
+    /// mesh of more than 256 triangles so many are looked at, spread over it.
     #[must_use]
     pub fn surface_zoom(&self, instance: usize, size: Size, viewport: Size) -> [f64; 2] {
         let has_area = |size: Size| size.is_finite() && size.width > 0.0 && size.height > 0.0;
-        let instance = (self.instances().get(instance))
-            .filter(|instance| instance.mesh.indices().len() <= 3 * MOST_TRIANGLES);
+        let instance = self.instances().get(instance);
         let (Some(instance), true) = (instance, has_area(size) && has_area(viewport)) else {
             return [1.0; 2];
         };
@@ -185,14 +188,19 @@ impl MeshInstance3d {
     /// covers where the view shows it, under `to_clip`, the map of the mesh to clip space.
     ///
     /// A triangle is taken by the box around its texture coordinates, so one of a curved mesh counts
-    /// a little more of its own plane than it covers.
+    /// a little more of its own plane than it covers. Coordinates past the surface show it again.
     fn surface_density(&self, to_clip: &Matrix4, size: Size, viewport: Size) -> [f64; 2] {
         let vertices = self.mesh.vertices();
         let culls = self.material.culls_backs();
-        let whole = Rect::from_ltrb(0.0, 0.0, size.width, size.height);
+        let triangles = self.mesh.indices().as_chunks::<3>().0;
         let mut most = [0.0_f64; 2];
-        for (index, triangle) in (0..).zip(self.mesh.indices().as_chunks::<3>().0) {
-            let corners = triangle.map(|vertex| &vertices[vertex as usize]);
+        // All of them, or one of each of so many equal runs, at another place in each: no row of a
+        // dense mesh is missed whole.
+        let samples = triangles.len().clamp(1, SAMPLED_TRIANGLES);
+        let (run, over) = (triangles.len() / samples, triangles.len() % samples);
+        for sample in 0..samples.min(triangles.len()) {
+            let index = sample * run + sample * over / samples + sample * 31 % run;
+            let corners = triangles[index].map(|vertex| &vertices[vertex as usize]);
             let is_culled = culls
                 && is_behind(corners.map(|vertex| {
                     let [x, y, z] = vertex.position.map(f64::from);
@@ -210,9 +218,7 @@ impl MeshInstance3d {
                 greatest(us) * size.width,
                 greatest(vs) * size.height,
             );
-            let shown = (around.intersect(&whole))
-                .and_then(|part| ShownPart::of(part, &(*to_clip * plane), viewport));
-            if let Some(shown) = shown {
+            if let Some(shown) = ShownPart::of(around, &(*to_clip * plane), viewport) {
                 most = [0, 1].map(|axis| most[axis].max(shown.density[axis]));
             }
         }
@@ -590,7 +596,7 @@ mod tests {
     /// A surface has a texel for each point of the view that shows it, in steps, up to four for each
     /// point of the whole view, and is never smaller than it is laid out.
     ///
-    /// Red-check: leave the bound out, or answer the density of the nearest corner alone.
+    /// Red-check: leave the bound out, or cut a triangle to the surface.
     #[test]
     fn a_surface_is_as_large_as_it_is_shown() {
         let size = Size::new(100.0, 50.0);
@@ -628,11 +634,39 @@ mod tests {
         assert_eq!(shown(quad(), beside, 1.0), [1.0, 1.0]);
         // A face of a cube holds the whole surface: a unit square, here half the view high.
         assert_eq!(shown(Mesh3d::cube(1.0), Matrix4::IDENTITY, 2.0), [1.0, 2.0]);
+        // Coordinates past the surface show it again: here its second and third copies.
+        let mut vertices = quad().vertices().to_vec();
+        for vertex in &mut vertices {
+            vertex.uv[0] = 1.0 + 2.0 * vertex.uv[0];
+        }
+        let copies = Mesh3d::try_new(vertices, quad().indices().to_vec()).expect("a valid mesh");
+        assert_eq!(shown(copies, Matrix4::IDENTITY, 1.0), [2.0, 4.0]);
         // A bound that one axis meets at its own size is spent on the other.
         assert_eq!(
             shown(Mesh3d::quad(0.02, 1.0), Matrix4::IDENTITY, 0.02),
             [1.0, 64.0]
         );
+    }
+
+    /// A dense mesh is as large as the same mesh of fewer triangles, each looked at.
+    #[test]
+    fn a_dense_mesh_is_as_large_as_a_coarse_one() {
+        let zoom = |sectors, stacks| {
+            let camera = Camera3d::perspective([0.0, 0.0, 3.0], [0.0; 3], 0.8);
+            let (scene, size, viewport) = tilted(Mesh3d::uv_sphere(1.0, sectors, stacks), camera);
+            scene.surface_zoom(0, size, viewport.size())
+        };
+        let coarse = zoom(16, 8);
+        assert!(coarse[0] > 1.0 && coarse[1] > 1.0, "{coarse:?}");
+        for (sectors, stacks) in [(32, 24), (64, 64), (256, 128)] {
+            let dense = zoom(sectors, stacks);
+            for (dense, coarse) in dense.into_iter().zip(coarse) {
+                assert!(
+                    (dense / coarse).log2().abs() < 0.26,
+                    "{dense} of {sectors} by {stacks} against {coarse}"
+                );
+            }
+        }
     }
 
     /// Under a camera near one side of a tilted surface the nearest point shown sets its size.

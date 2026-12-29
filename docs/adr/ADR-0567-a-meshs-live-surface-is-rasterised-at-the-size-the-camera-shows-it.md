@@ -63,8 +63,9 @@ impl PaintContext<'_, A> {
 The density of an axis is the most logical pixels of the view that a unit along it covers, over the
 triangles of the instance that are not culled. Each stands for the box around its texture coordinates on its
 own plane, cut by the view volume before any divide. A face of a quad or of a cube holds the whole surface,
-so its density is exact; a triangle of a curved mesh counts a little more of its plane than it covers. A mesh of
-more than 1024 triangles is not looked at, as `Scene3d::may_show` does not, and its surface has its own size.
+so its density is exact; a triangle of a curved mesh counts a little more of its plane than it covers.
+Coordinates past the surface count too, since the sampler repeats it there. Of a mesh of more than 256
+triangles so many are looked at, spread over it, since the neighbours of a dense mesh are shown alike.
 
 The zoom is the density in the steps of ADR-0543 §2, a power of the fourth root of two, and one at least: a
 surface shown small keeps its size, and its levels (ADR-0438 §3) answer for it.
@@ -80,7 +81,8 @@ comes to its own size leaves the rest to the other. The engine holds a side to 4
 `begin_mesh_surface` multiplies the device scale of each axis by the zoom. A surface with a zoom is recorded
 as under a moving transform (`Motion::Moving`): its scale changes with the camera and no texel of it is a
 pixel, so its glyphs are the distance fields ADR-0430 §1 gives a projection, one slot of the atlas at
-every step. A surface of its own size records at rest, as before.
+every step. A surface inside a zoomed one does the same, because its scale changes with the one around it. Any
+other surface of its own size records at rest.
 
 ### §4 One density
 
@@ -90,8 +92,14 @@ their bound from it.
 
 ### Consequences
 
-- Good, because a button, a list or a paragraph on a mesh is as sharp near the camera as it is flat, up
-  to four times the view's texels.
+- Good, because a button, a list or a paragraph on a mesh has a texel for each pixel however near the camera
+  is, up to four times the view's texels.
+- Bad, because text of a magnified surface is a distance field while the camera stands still too: small
+  text a little magnified is softer than the hinted mask of flat text.
+- Bad, because the bound of a surface inside another counts the pixels of the view in that one: nested scenes
+  multiply it, up to 4096 texels a side.
+- Bad, because the view looks at up to 256 triangles for each surface when it paints: about 0.1 ms for a sphere of
+  8 000 triangles, and a microsecond for a quad, on one core of a cloud x86-64 machine.
 - Good, because a scene that does not move paints no differently: the zoom is a part of the layer, and it
   changes where the scene does.
 - Bad, because a magnified surface costs more texels, and a third more again for its levels, in each frame
@@ -105,9 +113,11 @@ their bound from it.
 ### Confirmation
 
 - `flui-painting`: `scene3d::placement::tests::a_surface_is_as_large_as_it_is_shown` (§1 and §2: the steps, a
-  turned face, a culled one, a cube, the bound and what one axis leaves the other) and
+  turned face, a culled one, a cube, repeated coordinates, the bound and what one axis leaves the other),
+  `a_dense_mesh_is_as_large_as_a_coarse_one` and
   `a_receding_surface_is_as_large_as_its_nearest_point`, which measures the density apart from the code.
-- `flui-engine`: `tests::mesh_surface_readback::a_magnified_surface_keeps_its_edges` (§3, a readback against
+- `flui-engine`: `painter::tests::glyph_route::text_of_a_magnified_surface_is_a_distance_field` (§3),
+  `tests::mesh_surface_readback::a_magnified_surface_keeps_its_edges` (§1, a readback against
   the same surface at its own size), and the `record::card_window` tests of ADR-0543 over §4.
 - `flui-objects`: the `scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface` row reads the zoom from
   the painted layer.

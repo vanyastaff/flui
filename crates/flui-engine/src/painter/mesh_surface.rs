@@ -32,6 +32,8 @@ pub(crate) struct MeshSurfaces {
 
 struct OpenMeshSurface {
     id: MeshSurfaceId,
+    /// Whether its scale follows a camera, or that of a surface around it does.
+    is_zoomed: bool,
     isolation: OpenIsolation,
 }
 
@@ -171,14 +173,18 @@ impl FramePainter {
         let isolation = self.open_isolation(width as u32, height as u32);
         // A magnified surface changes its size with the camera and no texel of it is a pixel, so its
         // glyphs are the distance fields of a moving transform, one slot of the atlas at every size.
-        let motion = if layer.zoom() == [1.0; 2] {
-            Motion::AtRest
-        } else {
+        // So are those of a surface in it, whose scale changes with it.
+        let is_zoomed = layer.zoom() != [1.0; 2]
+            || (self.mesh_surfaces.open.last()).is_some_and(|around| around.is_zoomed);
+        let motion = if is_zoomed {
             Motion::Moving
+        } else {
+            Motion::AtRest
         };
         self.state.concat(&to_texels, motion);
         self.mesh_surfaces.open.push(OpenMeshSurface {
             id: layer.id(),
+            is_zoomed,
             isolation,
         });
         true
