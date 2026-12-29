@@ -9,6 +9,7 @@ mod bezier;
 mod blur;
 mod clip;
 mod color;
+mod mesh;
 mod repeat;
 mod spring;
 mod transform;
@@ -23,6 +24,7 @@ pub use blur::BlurTrack;
 pub(crate) use clip::difference;
 pub use clip::{ClipMotion, ClipTrack, inset_shape};
 pub use color::ColorTrack;
+pub use mesh::MeshTrack;
 pub use repeat::RepeatTrack;
 pub use spring::{Spring, SpringTrack};
 pub use transform::TransformTrack;
@@ -147,6 +149,12 @@ pub enum TrackError {
     /// A curve's track lasts longer than no time.
     #[error("a curve's track has a duration above zero")]
     Duration,
+    /// The two meshes of a run have other numbers of columns or rows.
+    #[error("the meshes a track goes between have the same columns and rows")]
+    Grid,
+    /// The weight a mesh fades out by goes from one to zero.
+    #[error("a mesh fades out by a track from one that rests at zero")]
+    Fade,
     /// The track comes to rest past the end of the timeline.
     #[error("the track rests past the end of the timeline")]
     NeverRests,

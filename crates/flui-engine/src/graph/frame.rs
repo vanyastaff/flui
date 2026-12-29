@@ -989,7 +989,7 @@ impl FrameGraphBuilder<'_> {
                 .rev()
                 .find_map(|at| steps.pass(at).last());
             let last = last.copied().unwrap_or(input);
-            self.show(content, last, Texels::of(op.output_fb()).map());
+            self.show(content, last, op.makes().map());
         }
     }
 

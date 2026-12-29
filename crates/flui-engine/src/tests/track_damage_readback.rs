@@ -12,13 +12,17 @@ use flui_foundation::geometry::{
 use flui_layer::{
     BackdropFilterLayer, BlurTrack, BoundaryContent, Chunk, ClipMotion, ClipRRectLayer,
     ClipSuperellipseLayer, ClipTrack, ColorFilterLayer, ColorTrack, ContentBuilder, CubicBezier,
-    CubicBezierTrack, DamageRegion, Effect, FullReason, ImageFilterLayer, LayerClip, MotionTrack,
-    OpacityLayer, RoundedShape, Scene, SceneNodeId, SceneOp, SceneOwner, SceneWriter, Spring,
-    SpringTrack, SurfaceKey, TrackTime, TransformLayer, TransformTrack,
+    CubicBezierTrack, DamageRegion, Effect, FullReason, ImageFilterLayer, LayerClip,
+    MeshMotionLayer, MeshTrack, MotionTrack, OpacityLayer, RoundedShape, Scene, SceneNodeId,
+    SceneOp, SceneOwner, SceneWriter, Spring, SpringTrack, SurfaceKey, TrackTime, TransformLayer,
+    TransformTrack,
 };
 use flui_painting::paint::{BlendMode, Clip, FilterLength, ImageFilter, Paint, TileMode};
 use flui_painting::typography::{TextSpan, TextStyle};
-use flui_painting::{Canvas, styling::Color};
+use flui_painting::{
+    Canvas,
+    styling::{Color, MeshGradient},
+};
 
 use crate::frame::damage::FramePlan;
 use crate::tests::retained_capture::RetainedCapture;
@@ -717,5 +721,74 @@ fn a_tick_of_sides_holds_the_corners_that_stand() {
     let card = LayerClip::from(opens.at_rest());
     for clips in [[card.clone(), opens.clone()], [opens, card]] {
         tick_clips(1, Matrix4::IDENTITY, page, &clips, Clip::AntiAlias);
+    }
+}
+
+/// Two boxes of a mesh gradient, one of whose points goes across and whose colours turn over, one
+/// on its way back from a change of mind.
+///
+/// Red-check: draw the mesh a command names where a layer moves it, or keep the recording of a
+/// chunk under such a layer, and nothing moves.
+#[test]
+fn a_tick_of_a_mesh_draws_what_a_full_frame_does() {
+    let mesh = |color, x| {
+        MeshGradient::try_even(3, [Color::BLUE, color, Color::WHITE].repeat(3))
+            .expect("three rows of three")
+            .with_point_at(1, 1, Point::new(x, 0.5))
+    };
+    let track = MeshTrack::still(mesh(Color::RED, 0.1))
+        .try_sent(mesh(Color::GREEN, 0.9), START, curve(1.0, 0.0))
+        .and_then(|track| track.try_sent(mesh(Color::RED, 0.4), START, curve(1.0, 0.0)))
+        .expect("one grid");
+    let boxes = [
+        Rect::from_xywh(100.0, 100.0, 160.0, 120.0),
+        Rect::from_xywh(700.0, 800.0, 200.0, 60.0),
+    ];
+    let gradient = |owner, writer: &mut SceneWriter<'_>, mesh: &MeshGradient, rect| {
+        let mut canvas = Canvas::new();
+        canvas.with_clip_rect(rect, |canvas| {
+            canvas.draw_mesh_gradient(mesh, rect, &Paint::fill(Color::WHITE));
+        });
+        Arc::new(Chunk::new(
+            RenderId::new(owner),
+            0,
+            writer.next_content_version().expect("a content version"),
+            canvas.finish(),
+        ))
+    };
+    let stand_in = MeshGradient::try_even(2, [Color::BLACK; 4]).expect("two rows of two");
+    let moving = |content: &mut ContentBuilder, writer: &mut SceneWriter<'_>| {
+        for (owner, rect) in (1..).zip(boxes) {
+            let layer = Effect::from(MeshMotionLayer::new(track.clone()));
+            content.push_effect(layer, RenderId::new(owner), 0);
+            content.chunk(gradient(10 + owner, writer, &stand_in, rect));
+            content.pop_effect();
+        }
+    };
+    tick_to_rest(2, moving);
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let picture = |write: &dyn Fn(&mut ContentBuilder, &mut SceneWriter<'_>), at| {
+        let mut owner = SceneOwner::new();
+        let root = owner.current().root();
+        let _first = publish(&mut owner, root, write);
+        let scene = Scene::from_version(owner.current().clone());
+        let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+        let first = DamageRegion::Full(FullReason::FirstFrame);
+        draw(&mut capture, &scene, first, at);
+        capture.read_rgba().expect("readback")
+    };
+    for at in [after(40), TrackTime::REST] {
+        let still = picture(
+            &|content, writer| {
+                for (owner, rect) in (1..).zip(boxes) {
+                    content.chunk(gradient(10 + owner, writer, &track.mesh_at(at), rect));
+                }
+            },
+            at,
+        );
+        assert!(picture(&moving, at) == still, "at {at:?}: another mesh");
     }
 }

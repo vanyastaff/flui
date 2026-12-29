@@ -12,7 +12,7 @@ use crate::{
     device::RenderTarget,
     error::Result,
     graph::PassTarget,
-    record::blur_plan::{MAX_PASSES, Texels},
+    record::blur_plan::MAX_PASSES,
     record::command_ir::{ChainStep, FilterOp, ImageFilterPass},
     resources::GpuResources,
 };
@@ -49,12 +49,17 @@ impl GpuReplay {
         }
 
         let dst_rect = op.output_support;
+        let holds = op.makes().map();
         self.composite_group_texture(
             &output.view,
             GroupCompositeSpec {
                 bounds: dst_rect,
-                uv: Texels::of(op.output_fb()).map().uv(dst_rect),
-                foreground_sampling: wgpu::FilterMode::Nearest,
+                uv: holds.uv(dst_rect),
+                foreground_sampling: if holds.is_reduced() {
+                    wgpu::FilterMode::Linear
+                } else {
+                    wgpu::FilterMode::Nearest
+                },
                 opacity: 1.0,
                 tint: [1.0; 3],
                 mode: flui_painting::paint::BlendMode::SrcOver,
