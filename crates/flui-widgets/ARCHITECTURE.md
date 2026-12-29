@@ -915,16 +915,19 @@ translation, so no new render object is needed.
 `motion::target_reverses_mid_flight_without_a_jump` and
 `motion::a_scale_effect_keeps_its_alignment_fixed` pin the three.
 
-### A shimmer publishes its phase; each skeleton paints its share
+### A shimmer publishes its sweep; each skeleton paints its share
 
-`Shimmer` owns one sweep and publishes its phase to the subtree; a `Skeleton`
+`Shimmer` owns one sweep, a `RepeatingMotion`, and publishes it to the subtree: a track the raster side
+moves the band by with no frame of the tree, or a phase to repaint by where the motion clock is not at
+its own rate (ADR-0439 §2). A shimmer that stands still has neither, and its skeletons are flat; a `Skeleton`
 paints its own slice of the one band, offset by its position under the
 shimmer's paint anchor, so every placeholder in a shimmer shares a band
 without an offscreen group. The shimmer effect over arbitrary content is a
 `ShaderMask` layer instead, which the engine already applies. The render-side choice is recorded in
 `flui-objects`' `ARCHITECTURE.md` ("Skeletons paint their own share of one
-shimmer band"). `skeletons_share_one_band` and
-`a_shimmer_effect_masks_the_child_mid_sweep` pin the two.
+shimmer band"). `skeletons_share_one_band`, `a_shimmer_sweeps_with_no_frame_of_the_tree`,
+`a_shimmer_keeps_its_place_as_the_clock_changes_pace` and
+`a_shimmer_effect_masks_the_child_mid_sweep` pin them.
 
 ### Particles step on the frame clock and stop when idle
 
