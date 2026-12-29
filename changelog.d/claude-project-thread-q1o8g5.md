@@ -287,7 +287,8 @@
 - **`flui-objects`**: the setters of the fifteen boxes of one child that are configurations now, and
   `has_visual_overflow` of `RenderConstraintsTransformBox` and `RenderFittedBox`, and `scale_factors`,
   `align_offset`, `source_offset` and `effective_transform` of the latter.
-- **`flui-objects`**: the setters of `RenderAnimatedSize`, and its `state` and `has_visual_overflow`.
+- **`flui-objects`**: `AnimatedSizeState`, and the setters of `RenderAnimatedSize`, its `state` and its
+  `has_visual_overflow`.
 - **`flui-testing`**: `fitted_box_transform` of a widget test, which nothing read.
 - **`flui-objects`**: `RenderLimitedBox::DEFAULT_MAX_WIDTH` and `DEFAULT_MAX_HEIGHT`, which were `None`.
 - **`flui-rendering`**: `context::DryBaselineChildRequest` and `context::DryBaselineChildResponse`: a dry

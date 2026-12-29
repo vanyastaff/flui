@@ -389,7 +389,9 @@ question and the end of a layout.
    does not count.
 5. **An `Ok` commits:** the size is clamped into the room and checked, then `Out`, size, lines,
    placements and the draft are swapped in together. What they replace is dropped after the walk, with
-   no borrow of the tree or the pipeline cell held. `Output::empty` runs inside the catch of the node's
+   no borrow of the tree or the pipeline cell held, but for a draft: one that a later run replaces, like
+   the one of a question, is dropped inside the walk, as whatever else a body made and did not return.
+   `Output::empty` runs inside the catch of the node's
    own layout, and storage whose `empty` panicked does not return to the pool.
 6. **A recoverable error** (`RenderError::is_recoverable_layout_error`) ends the walk. Nothing on the
    stack commits, the marks stay and no frame is presented (ADR-0181). What committed before it stays,
@@ -412,13 +414,14 @@ question and the end of a layout.
    - The proposal is decided. On `Again` the draft is dropped and the node runs in the next frame.
    - The memory is adopted. After a `remember` that changed it the node runs in the next frame.
    - The tells are heard. A panic in one does not undo the memory or silence the others.
-   - A panic in either call is contained and reported with the node's name, and the first one is the
+   - A panic in either call is contained and reported with the node's id, and the first one is the
      frame's. In a proposal it counts as `Again`. It is no failure of the node's layout.
 9. **A mark made while settling** for layout, by the walk or by a listener, waits in the inbox of the
    next frame and sets no flag before it. A mark for paint, layer or semantics is served by this frame,
    whose phases for it are still ahead.
 10. **A node may ask itself to run eight frames in a row,** by `Again` or by `remember`. The count is
-    its own, is reset by a mark from outside or by a run that asks for nothing, and does not poison
+    its own, is reset by a mark from outside, by a layout in another room or by a run that asks for
+    nothing, and does not poison
     the node. When it is spent the node stops asking and says so once, so a listener that always refuses
     does not keep the host awake.
 

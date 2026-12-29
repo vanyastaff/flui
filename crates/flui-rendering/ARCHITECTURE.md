@@ -194,7 +194,8 @@ remembers nor starts a motion. It leaves a draft: the memory it would have next 
   with the owner back in its cell around each call, since the one who decides runs user code. A frame
   started from there is refused by a panic. Phases driven by hand (`FramePass`) hand nothing over.
 - **`Verdict::Again` and a panic keep the memory** and lay the node out in the next frame; `Taken` adopts
-  the memory of the same run. A node asks for itself eight frames in a row at most.
+  the memory of the same run. A node asks for itself eight frames in a row at most; a layout that anything
+  else marked, or in another room, is not one of them (`apply_reruns`).
 - **`remember_settled` promises** that the body answers the room it has the same from the new memory, and
   costs no second layout. A node whose answer to a question is in use is laid out again even so, since
   that may have been about another room.

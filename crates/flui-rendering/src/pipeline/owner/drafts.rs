@@ -4,7 +4,6 @@
 use flui_foundation::RenderId;
 use flui_foundation::panic::FirstPanic;
 
-use crate::RenderUpdateImpact;
 use crate::layout::{DueDraft, Rerun, Settled, Verdict};
 use crate::pipeline::handle::AttachmentEpoch;
 
@@ -32,7 +31,19 @@ pub(super) fn hand_over(owner: &mut impl Lend) {
         let Some(mut draft) = owner.lend(|owner| owner.take_draft(id, epoch)) else {
             continue;
         };
-        let verdict = failure.contain(|| draft.decide()).unwrap_or(Verdict::Again);
+        if draft.is_void() {
+            failure.retire(draft);
+            continue;
+        }
+        let verdict = failure.contain(|| draft.decide()).unwrap_or_else(|| {
+            failure.contain(|| {
+                tracing::error!(
+                    id = id.as_u64(),
+                    "whoever decides on what the layout of a render object proposed panicked"
+                );
+            });
+            Verdict::Again
+        });
         let settled = match owner.lend(|owner| owner.settle_draft(id, epoch, draft, verdict)) {
             Ok(Some(settled)) => settled,
             Ok(None) => continue,
@@ -48,8 +59,7 @@ pub(super) fn hand_over(owner: &mut impl Lend) {
             Rerun::NextFrame => {
                 // In the inbox, which no phase of this frame takes a layout from.
                 let node = owner.lend(|owner| owner.local_render_invalidation_handle(id));
-                failure
-                    .contain(|| node.map(|node| node.request_update(RenderUpdateImpact::LAYOUT)));
+                failure.contain(|| node.map(|node| node.request_rerun()));
             }
             Rerun::Spent => {
                 failure.contain(|| {

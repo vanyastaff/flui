@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use flui_foundation::inspect::{Fields, Inspect};
 
-use super::{Render, RenderConfig};
+use super::{Render, RenderConfig, Room};
 use crate::error::{RenderError, RenderResult};
 
 /// How often in a row a node may ask for another layout of itself before it waits for one from
@@ -119,6 +119,8 @@ pub(super) struct Draft<M> {
     /// Whether the body may answer otherwise from `next`.
     runs_again: bool,
     proposal: Option<Box<dyn FnOnce() -> Verdict>>,
+    /// Whether the configuration it was made from has been replaced.
+    is_void: bool,
 }
 
 impl<M> fmt::Debug for Draft<M> {
@@ -136,6 +138,7 @@ impl<M> Draft<M> {
             next: None,
             runs_again: false,
             proposal: None,
+            is_void: false,
         }
     }
 
@@ -157,6 +160,7 @@ impl<M: PartialEq> Draft<M> {
 pub struct DueDraft {
     draft: Box<dyn Any>,
     proposal: Option<Box<dyn FnOnce() -> Verdict>>,
+    is_void: bool,
     /// Whether a layout above rests on what the node answered to a question.
     was_asked: bool,
 }
@@ -171,6 +175,11 @@ impl DueDraft {
     pub(crate) const fn of_a_node_asked(mut self, was_asked: bool) -> Self {
         self.was_asked = was_asked;
         self
+    }
+
+    /// Whether its configuration was replaced, so that nobody is to hear of it.
+    pub(crate) const fn is_void(&self) -> bool {
+        self.is_void
     }
 
     /// Asks for the proposal, if there is one.
@@ -221,19 +230,32 @@ pub trait Recall: Default + fmt::Debug + 'static {
         private_interfaces,
         reason = "only the derive names an implementor, and only this crate calls it"
     )]
-    fn leave(&mut self, _draft: Draft<Self::Memory>) -> bool {
+    fn leave(&mut self, _room: Room, _draft: Draft<Self::Memory>) -> bool {
         false
     }
 
-    /// Drops the draft that waits, and answers whether there was one.
+    /// Has the draft that waits come to nothing, and answers whether there was one. It is dropped where
+    /// it is replaced or handed over, since its `Drop` is user code.
     #[doc(hidden)]
-    fn drop_draft(&mut self) -> bool {
+    fn void_draft(&mut self) -> bool {
         false
     }
 
-    /// The node left the tree, whose owner forgets that a draft waits here.
+    /// The node is in a tree, whose owner knows of no draft here. Answers whether one waits.
     #[doc(hidden)]
-    fn part(&mut self) {}
+    fn arrive(&mut self) -> bool {
+        false
+    }
+
+    /// Whether the node asked for a layout it has not had yet, or has one whose draft waits.
+    #[doc(hidden)]
+    fn has_asked(&self) -> bool {
+        false
+    }
+
+    /// Something else than the node asked for its next layout.
+    #[doc(hidden)]
+    fn hear_outside(&mut self) {}
 
     #[doc(hidden)]
     fn take_draft(&mut self) -> Option<DueDraft> {
@@ -269,6 +291,8 @@ pub struct Remembered<M> {
     has_asked: bool,
     /// In how many frames running it did.
     asked: u8,
+    /// The room of the last layout.
+    room: Option<Room>,
 }
 
 impl<M: Default> Default for Remembered<M> {
@@ -279,6 +303,7 @@ impl<M: Default> Default for Remembered<M> {
             is_named: false,
             has_asked: false,
             asked: 0,
+            room: None,
         }
     }
 }
@@ -293,9 +318,9 @@ impl<M: Memory> Recall for Remembered<M> {
     }
 
     #[expect(private_interfaces, reason = "as in the trait")]
-    fn leave(&mut self, draft: Draft<M>) -> bool {
+    fn leave(&mut self, room: Room, draft: Draft<M>) -> bool {
         let is_new = !draft.is_empty();
-        if !is_new {
+        if !is_new || self.room.replace(room) != Some(room) {
             self.has_asked = false;
         }
         // What it replaces is dropped last, with the node complete.
@@ -303,21 +328,32 @@ impl<M: Memory> Recall for Remembered<M> {
         is_new && !std::mem::replace(&mut self.is_named, true)
     }
 
-    fn drop_draft(&mut self) -> bool {
-        self.draft.take().is_some()
+    fn void_draft(&mut self) -> bool {
+        (self.draft.as_mut()).is_some_and(|draft| !std::mem::replace(&mut draft.is_void, true))
     }
 
-    fn part(&mut self) {
-        self.is_named = false;
+    fn arrive(&mut self) -> bool {
+        self.is_named = self.draft.is_some();
+        self.is_named
+    }
+
+    fn has_asked(&self) -> bool {
+        self.has_asked
+    }
+
+    fn hear_outside(&mut self) {
+        self.has_asked = false;
     }
 
     fn take_draft(&mut self) -> Option<DueDraft> {
         self.is_named = false;
         let mut draft = self.draft.take()?;
         let proposal = draft.proposal.take();
+        let is_void = draft.is_void;
         Some(DueDraft {
             draft,
             proposal,
+            is_void,
             was_asked: false,
         })
     }

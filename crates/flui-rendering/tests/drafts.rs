@@ -434,6 +434,34 @@ fn a_listener_that_always_refuses_stops_waking_the_host() {
 }
 
 #[test]
+fn a_layout_asked_from_outside_is_not_counted_as_the_nodes_own() {
+    // Marked from outside in one case, given another room in the other.
+    for is_marked in [true, false] {
+        let host = Host::agreeable();
+        let (mut stage, curtain) = Stage::of(Curtain { open: true });
+        let stairs = stage.add(curtain, Stairs::new(100, &host));
+        for frame in 0..9_u32 {
+            if is_marked {
+                stage.mark(stairs);
+            } else {
+                let room = Size::new(100.0, 100.0 + f64::from(frame));
+                (stage.cell).with_mut(|owner| {
+                    owner.set_root_constraints(Some(BoxConstraints::loose(room)))
+                });
+            }
+            stage.frame();
+        }
+        let runs = host.runs.get();
+        stage.frame();
+        assert_eq!(
+            host.runs.get(),
+            runs + 1,
+            "marked {is_marked}: the node is heard when it asks by itself"
+        );
+    }
+}
+
+#[test]
 fn a_panic_of_whoever_decides_refuses_and_leaves_no_other_unheard() {
     let armed = Rc::new(Cell::new(true));
     let is_armed = Rc::clone(&armed);
@@ -523,6 +551,36 @@ fn a_draft_outlives_a_suspended_frame() {
     );
     stage.frame();
     assert_eq!(stage.width(stairs), 1.0);
+}
+
+#[test]
+fn a_node_that_moves_keeps_what_it_asked_for() {
+    let host = Host::agreeable();
+    let (mut stage, waiting) = Stage::of(Waiting { waits: true });
+    let moved = stage.add(waiting, Curtain { open: true });
+    let stairs = stage.add(moved, Stairs::new(1, &host));
+    let relocate = |stage: &Stage| {
+        stage.cell.with_mut(|owner| {
+            let token = owner
+                .detach_render_subtrees(&[moved])
+                .expect("the node is attached");
+            flui_rendering::testing::append_child(owner, waiting, moved);
+            owner
+                .attach_render_subtrees(token)
+                .expect("nothing changed while the node was out");
+        });
+    };
+    stage
+        .try_frame()
+        .expect_err("the frame waits for the text context");
+    relocate(&stage);
+    stage.update(waiting, Waiting { waits: false });
+    stage.frame();
+    assert_eq!(host.asked(), [1], "the draft that waited is heard");
+
+    relocate(&stage);
+    stage.frame();
+    assert_eq!(stage.width(stairs), 1.0, "and so is the layout asked for");
 }
 
 #[test]

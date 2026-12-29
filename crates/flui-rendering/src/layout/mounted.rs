@@ -6,7 +6,7 @@ use flui_layer::TrackTime;
 
 use super::memory::{Draft, DueDraft, MemoryOf, Recall, Settled, Verdict};
 use super::shown::{ChildPlace, ChildRecord};
-use super::{Children, Hooks, RenderConfig, Sampling, SubtreeAnchor};
+use super::{Children, Hooks, RenderConfig, Room, Sampling, SubtreeAnchor};
 use crate::RenderUpdateImpact;
 use crate::pipeline::LocalRenderInvalidationHandle;
 
@@ -73,7 +73,7 @@ impl<T: Render> Mounted<T> {
         let impact = update.mounted.configuration.update(next);
         drop(update);
         // The draft that waits may name a listener the update has replaced.
-        let impact = if self.recall.drop_draft() {
+        let impact = if self.recall.void_draft() {
             impact | RenderUpdateImpact::LAYOUT
         } else {
             impact
@@ -101,12 +101,17 @@ impl<T: Render> Mounted<T> {
     }
 
     /// Keeps what a layout left, in place of what the one before it did.
-    pub(super) fn leave(&mut self, draft: Draft<MemoryOf<T>>) {
-        if self.recall.leave(draft)
+    pub(super) fn leave(&mut self, room: Room, draft: Draft<MemoryOf<T>>) {
+        if self.recall.leave(room, draft)
             && let Some(node) = &self.node
         {
             node.note_draft();
         }
+    }
+
+    /// Something else than the node asked for its next layout.
+    pub(super) fn hear_outside(&mut self) {
+        self.recall.hear_outside();
     }
 
     pub(super) fn take_draft(&mut self) -> Option<DueDraft> {
@@ -126,14 +131,22 @@ impl<T: Render> Mounted<T> {
         if let Some(anchor) = self.anchor() {
             anchor.publish(node.id());
         }
+        if self.recall.arrive() {
+            node.note_draft();
+        }
+        // What it had asked for went with the tree it left.
+        let has_asked = self.recall.has_asked();
         self.node = Some(node);
         let impact = self.listen();
         self.mark(impact);
+        if has_asked && let Some(node) = &self.node {
+            // The node is in the tree by now, so its mark is taken.
+            let _ = node.request_rerun();
+        }
     }
 
     /// Takes back the name of the node that leaves the tree, and ends its subscriptions.
     pub(super) fn unmount(&mut self) {
-        self.recall.part();
         if let Some(node) = self.node.take()
             && let Some(anchor) = self.anchor()
         {

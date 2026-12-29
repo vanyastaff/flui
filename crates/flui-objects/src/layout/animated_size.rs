@@ -10,7 +10,7 @@
 //!
 //! One change of the child is moved to. A child that changes again in the very next layout is
 //! animated by somebody else, so the box follows it without a motion of its own until it rests
-//! ([`AnimatedSizeState`]).
+//! ([`Phase`]).
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -345,11 +345,7 @@ impl Decides<Resize> for Mover {
 
 /// How the box took the last sizes of its child.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Inspect)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "a box that animates its size is in one of these four states"
-)]
-pub enum AnimatedSizeState {
+pub enum Phase {
     /// It follows no child yet, and takes the size of the first without a motion.
     #[default]
     Start,
@@ -364,7 +360,7 @@ pub enum AnimatedSizeState {
 /// What the box remembers from frame to frame. Named by no public path.
 #[derive(Debug, Default, PartialEq)]
 pub struct Following {
-    state: AnimatedSizeState,
+    state: Phase,
     /// The size of the child the box last followed.
     target: Size,
     /// The motion by which the box was last sent to `target`. While there is one the box shows the
@@ -459,34 +455,35 @@ impl RenderAnimatedSize {
     fn follow(&self, child: Size, cx: &mut Cx<'_, Self>) -> RenderResult<Size> {
         let before = cx.memory();
         let shown = self.shown(before);
-        if self.reach == Reach::Gone {
+        // Asked of the motion itself: its owner may let it go without a word to the box.
+        if self.handle.reach() == Reach::Gone {
             return Ok(shown);
         }
         let has_changed = before.target != child;
         match before.state {
-            AnimatedSizeState::Start => {
-                self.rest(AnimatedSizeState::Stable, child, cx)?;
+            Phase::Start => {
+                self.rest(Phase::Stable, child, cx)?;
                 Ok(child)
             }
-            AnimatedSizeState::Changed | AnimatedSizeState::Unstable if has_changed => {
+            Phase::Changed | Phase::Unstable if has_changed => {
                 if before.run.is_some() {
                     cx.propose(&self.handle.0, Resize::Stop(child))?;
                 }
                 cx.remember(Following {
-                    state: AnimatedSizeState::Unstable,
+                    state: Phase::Unstable,
                     target: child,
                     run: None,
                 });
                 Ok(child)
             }
-            AnimatedSizeState::Stable if has_changed => self.go(shown, child, cx),
+            Phase::Stable if has_changed => self.go(shown, child, cx),
             // On its way by another motion than it is given now.
             _ if before.run.as_ref().is_some_and(|run| *run != self.motion) => {
                 self.go(shown, child, cx)
             }
             _ => {
                 cx.remember_settled(Following {
-                    state: AnimatedSizeState::Stable,
+                    state: Phase::Stable,
                     target: child,
                     run: before.run.clone(),
                 });
@@ -505,16 +502,16 @@ impl RenderAnimatedSize {
         cx.propose(&self.handle.0, resize)?;
         if self.reach == Reach::Lands || self.motion.is_immediate() {
             cx.remember_settled(Following {
-                state: AnimatedSizeState::Stable,
+                state: Phase::Stable,
                 target: to,
                 run: None,
             });
             return Ok(to);
         }
         let state = if cx.memory().target == to {
-            AnimatedSizeState::Stable
+            Phase::Stable
         } else {
-            AnimatedSizeState::Changed
+            Phase::Changed
         };
         cx.remember(Following {
             state,
@@ -525,12 +522,7 @@ impl RenderAnimatedSize {
     }
 
     /// Ends whatever run there is, with the box at `size`.
-    fn rest(
-        &self,
-        state: AnimatedSizeState,
-        size: Size,
-        cx: &mut Cx<'_, Self>,
-    ) -> RenderResult<()> {
+    fn rest(&self, state: Phase, size: Size, cx: &mut Cx<'_, Self>) -> RenderResult<()> {
         if cx.memory().run.is_some() {
             cx.propose(&self.handle.0, Resize::Stop(size))?;
         }
@@ -569,7 +561,7 @@ impl BoxLayout for RenderAnimatedSize {
     ) -> RenderResult<Size> {
         let least = room.clamp(Size::ZERO);
         let Some(child) = child else {
-            self.rest(AnimatedSizeState::Start, least, cx)?;
+            self.rest(Phase::Start, least, cx)?;
             return Ok(least);
         };
         let child = child.layout(room)?;
@@ -577,7 +569,7 @@ impl BoxLayout for RenderAnimatedSize {
         let shown = if room.is_content() {
             content
         } else if room.is_tight() {
-            self.rest(AnimatedSizeState::Start, least, cx)?;
+            self.rest(Phase::Start, least, cx)?;
             least
         } else if child.is_sound() {
             self.follow(content, cx)?

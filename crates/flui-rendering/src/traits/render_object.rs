@@ -1003,6 +1003,11 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         crate::RenderUpdateImpact::NONE
     }
 
+    /// Something else than the node itself asked for the layout it is about to have, so that it is not
+    /// counted among those a node asks for in a row.
+    #[doc(hidden)]
+    fn layout_asked_outside(&mut self) {}
+
     /// Lends out what the last layout of this node left for the end of the frame's layout, if
     /// anything: a [`Mounted`](crate::layout::Mounted) whose configuration remembers.
     #[doc(hidden)]

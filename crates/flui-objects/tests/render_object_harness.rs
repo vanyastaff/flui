@@ -16115,9 +16115,8 @@ fn harness_render_animated_size_retarget_mid_flight_has_no_discontinuous_jump() 
 
     // Second retarget while STILL mid-flight (the 10->50 run has not reached
     // t=1.0): begin must be the CURRENT committed value (continuous), not a
-    // degenerate collapse — this is the Stable->Changed formula, distinct
-    // from the Changed->Unstable degenerate-collapse case tested at the unit
-    // level.
+    // jump to the child, which is for one that changes in the very next layout
+    // (`..._follows_a_child_that_animates_itself`).
     run.update::<RenderColoredBox>(run.id("child"), |b| {
         assert_eq!(
             b.set_preferred_size(Size::new(90.0, 90.0)),
@@ -16185,6 +16184,7 @@ fn harness_render_animated_size_survives_its_owner_released_on_completion() {
         Size::new(50.0, 50.0),
         "without an owner the last shown size stays"
     );
+    run.pump_idle_frames(2);
 }
 
 /// Releasing the owner mid-resize freezes the shown size; dry layout reports
@@ -16348,6 +16348,69 @@ fn harness_render_animated_size_follows_at_once_until_its_motion_takes_time() {
         0.5,
         "halfway from 50 to 90",
     );
+}
+
+/// A child that changes in one layout after another is animated by somebody else: the box has its size
+/// at once, without a motion of its own, for as long as that lasts, and once the child has rested it
+/// animates the next change again.
+fn harness_render_animated_size_follows_a_child_that_animates_itself() {
+    // At the ninth frame running a node that asks for its own layouts is heard no more; these are not
+    // asked for by the box.
+    for frames in [3_u32, 9, 18] {
+        let (size, driver, mut clock) = animated_size_motion();
+        let mut run = RenderTester::mount(
+            box_node(Mounted::new(RenderAnimatedSize::new(
+                size.handle(),
+                linear_run(),
+            )))
+            .label("root")
+            .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("child")),
+        )
+        .with_constraints(loose(200.0))
+        .run_frame();
+        let grow = |run: &mut FrameRun, extent: f64| {
+            run.update::<RenderColoredBox>(run.id("child"), |b| {
+                let _ = b.set_preferred_size(Size::new(extent, extent));
+            });
+            run.pump();
+            run.box_geometry(run.root())
+        };
+
+        assert_eq!(grow(&mut run, 11.0), Size::new(10.0, 10.0));
+        assert!(driver.vsync().has_running(), "the first change is animated");
+        for frame in 1..frames {
+            let extent = 11.0 + f64::from(frame);
+            assert_eq!(
+                grow(&mut run, extent),
+                Size::new(extent, extent),
+                "frame {frame} of {frames}"
+            );
+            assert!(!driver.vsync().has_running(), "frame {frame} of {frames}");
+        }
+
+        // The child rests.
+        run.pump();
+        run.pump();
+        run.pump_idle_frames(2);
+        let shown = run.box_geometry(run.root());
+        assert_eq!(
+            grow(&mut run, 100.0),
+            shown,
+            "{frames}: it begins where it is"
+        );
+        tick_size(&driver, &mut clock, 0);
+        tick_size(&driver, &mut clock, 50);
+        run.pump();
+        assert_size_approx(
+            run.box_geometry(run.root()),
+            Size::new(
+                f64::midpoint(shown.width, 100.0),
+                f64::midpoint(shown.height, 100.0),
+            ),
+            0.5,
+            "halfway of the next change",
+        );
+    }
 }
 
 /// A curve that panics while the owner is taken out for a motion change
@@ -21894,6 +21957,10 @@ fn family_animation() {
             (
                 "render_animated_size_follows_at_once_until_its_motion_takes_time",
                 harness_render_animated_size_follows_at_once_until_its_motion_takes_time,
+            ),
+            (
+                "render_animated_size_follows_a_child_that_animates_itself",
+                harness_render_animated_size_follows_a_child_that_animates_itself,
             ),
             (
                 "render_animated_size_keeps_its_owner_through_a_curve_panic",

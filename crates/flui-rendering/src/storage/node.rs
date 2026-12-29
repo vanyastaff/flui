@@ -125,6 +125,11 @@ impl RenderNode {
         with_entry!(self, entry => entry.render_object_mut().sample_animations(sampling))
     }
 
+    /// Dispatches to [`RenderObject::layout_asked_outside`] on the underlying object.
+    pub(crate) fn layout_asked_outside(&mut self) {
+        with_entry!(self, entry => entry.render_object_mut().layout_asked_outside());
+    }
+
     /// Dispatches to [`RenderObject::take_draft`] on the underlying object.
     pub(crate) fn take_draft(&mut self) -> Option<crate::layout::DueDraft> {
         with_entry!(self, entry => {

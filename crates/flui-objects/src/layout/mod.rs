@@ -55,7 +55,7 @@ mod wrap_split;
 pub use align::*;
 pub use animated_align::RenderAnimatedAlign;
 pub use animated_inset::RenderAnimatedInset;
-pub use animated_size::{AnimatedSizeState, RenderAnimatedSize, SizeMotion, SizeMotionHandle};
+pub use animated_size::{RenderAnimatedSize, SizeMotion, SizeMotionHandle};
 pub use animated_size_factor::RenderAnimatedSizeFactor;
 pub use aspect_ratio::*;
 pub use baseline::*;
