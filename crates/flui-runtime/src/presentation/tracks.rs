@@ -34,6 +34,15 @@ pub(super) enum TracksShown {
     At(TrackTime),
 }
 
+/// When the tracks on their way in a presentation's window come to rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TracksRest {
+    /// The last of them does then.
+    At(Instant),
+    /// One of them repeats without end.
+    Never,
+}
+
 /// What the scene a presentation submitted last tells the raster side of its tracks.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct TracksStated {
@@ -96,15 +105,21 @@ impl PresentationState {
 
     /// When the last track of the scene submitted last comes to rest, while it is still on its
     /// way: until then what the window shows moves, though the tree asks for no frame.
-    pub(crate) fn tracks_rest_at(&self) -> Option<Instant> {
+    pub(crate) fn tracks_rest(&self) -> Option<TracksRest> {
         let stated = self
             .tracks_stated
             .get()
             .filter(|stated| !stated.in_frames)?;
         let clock = self.clock().source();
         let moves = TrackTime::now(clock) < stated.settles;
+        if !moves {
+            return None;
+        }
+        if stated.settles == TrackTime::REST {
+            return Some(TracksRest::Never);
+        }
         let rest = Duration::from_nanos(stated.settles.as_nanos());
-        moves.then(|| clock.epoch().checked_add(rest)).flatten()
+        clock.epoch().checked_add(rest).map(TracksRest::At)
     }
 
     /// Whether frames alone move the tracks and the one submitted last left some on their way, so

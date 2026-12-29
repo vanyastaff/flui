@@ -8,13 +8,15 @@
 //! mount; after a root replacement the next frame does. The child is a [`probe`], so its
 //! matrix into the window is the composed transform of the stages above it.
 
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+use flui_animation::__runtime::VsyncDriver;
 use flui_animation::{
-    Animation, AnimationController, MotionOverride, Stagger, StaggerOrigin, curves,
+    Animation, AnimationController, MotionClock, MotionOverride, Stagger, StaggerOrigin, curves,
 };
-use flui_foundation::geometry::{Matrix4, Offset, Size};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Size};
 use flui_objects::TranslationFraction;
 use flui_objects::{RenderAnimatedOpacity, RenderSemanticsAnnotations, ShimmerBand};
 use flui_painting::Alignment;
@@ -27,10 +29,12 @@ use flui_testing::fixture::Constrain;
 use flui_testing::frame::RenderGeometry;
 use flui_testing::scenario::{Tester, find};
 use flui_view::environment::VsyncScope;
+use flui_view::prelude::*;
 use flui_view::{BoxedView, IntoView, ViewExt};
 use flui_widgets::{Animate, AnimateExt, Effect, Effects, Shimmer, Skeleton, Transition, Trigger};
 use flui_widgets::{
-    AnimatedSwitcher, ColoredBox, Column, Row, Semantics, SizedBox, Text, TickerMode,
+    AnimatedSwitcher, ColoredBox, Column, MotionScope, RepeatingMotion, Row, Semantics, SizedBox,
+    Text, TickerMode,
 };
 
 /// The animated child's side.
@@ -749,24 +753,30 @@ pub(crate) fn reduced_motion_switches_at_once() {
 
 // ── Shimmer and Skeleton ──
 
-/// A painted rounded rectangle's colour and gradient `from`/`to` (`None`
-/// when flat).
-type Fill = (Color, Option<(Offset, Offset)>);
+/// A skeleton as the screen shows it: its colour, and where its gradient begins and ends in the
+/// window (`None` when flat).
+type Fill = (Color, Option<(Point, Point)>);
 
-/// Every rounded rectangle painted in the last frame, in paint order.
+/// Every skeleton on the screen, in paint order: a rounded rectangle in one colour or in a band the
+/// painter placed, or a band the raster side moves behind a clip of the skeleton's shape.
 fn skeleton_fills(t: &mut Tester) -> Vec<Fill> {
     t.frame()
-        .draw_list()
+        .shown_commands()
         .into_iter()
-        .filter_map(|command| match &command.op {
-            DrawOp::RRect { paint, .. } => Some((
-                paint.color,
-                match &paint.shader {
-                    Some(Shader::LinearGradient { from, to, .. }) => Some((*from, *to)),
-                    _ => None,
-                },
-            )),
-            _ => None,
+        .filter_map(|shown| {
+            let (DrawOp::RRect { paint, .. } | DrawOp::Rect { paint, .. }) = &shown.command.op
+            else {
+                return None;
+            };
+            let place = |at: Offset| {
+                let (x, y) = shown.command.transform.transform_point(at.dx, at.dy);
+                Point::new(x, y)
+            };
+            let band = match &paint.shader {
+                Some(Shader::LinearGradient { from, to, .. }) => Some((place(*from), place(*to))),
+                _ => None,
+            };
+            Some((paint.color, band))
         })
         .collect()
 }
@@ -782,9 +792,8 @@ fn two_skeletons() -> Row {
 }
 
 /// Every skeleton under one shimmer cuts its window out of one band: their
-/// gradients differ by exactly their offset from each other, frame after
-/// frame, and the band moves with the phase. Quarter periods keep every
-/// coordinate exact in `f64`.
+/// gradients lie at one place of the window, frame after frame, and the band
+/// moves with the phase.
 pub(crate) fn skeletons_share_one_band() {
     let mut t = mount(Shimmer::new(two_skeletons()));
     let mut previous = None;
@@ -794,11 +803,33 @@ pub(crate) fn skeletons_share_one_band() {
         assert_eq!(fills.len(), 2, "{fills:?}");
         let first = fills[0].1.expect("the first skeleton shimmers");
         let second = fills[1].1.expect("the second skeleton shimmers");
-        assert_eq!(first.0.dx - second.0.dx, 80.0, "{first:?} vs {second:?}");
-        assert_eq!(first.1.dx - second.1.dx, 80.0, "{first:?} vs {second:?}");
+        close(first.0.x, second.0.x, 1e-9, "one leading edge");
+        close(first.1.x, second.1.x, 1e-9, "one trailing edge");
         assert_ne!(previous, Some(first), "the band moves with the phase");
         previous = Some(first);
     }
+}
+
+/// The leading edge of the band over two skeletons, in the window.
+fn band_leads(t: &mut Tester) -> f64 {
+    skeleton_fills(t)[0].1.expect("shimmering").0.x
+}
+
+/// How far the band goes over 400 px in a sweep of 1.5 s, in the refreshes between a clock's reading
+/// and the time the window shows.
+const NEAR: f64 = SWEEP * 50.0 / 1_500.0;
+
+/// The way of the band over 400 px, its own width of 160 px with it.
+const SWEEP: f64 = 560.0;
+
+/// Moves the clock by `after` and checks that the band went on evenly by the time the window shows.
+fn sweeps_on(t: &mut Tester, after: Duration) {
+    let shown = |t: &mut Tester| t.frame().shown_at().expect("a cadence");
+    let (began, from) = (shown(t), band_leads(t));
+    t.pump_for(after);
+    let went = shown(t).saturating_duration_since(began).as_secs_f64() / 1.5 * SWEEP;
+    let lead = (from + 160.0 + went) % SWEEP - 160.0;
+    close(band_leads(t), lead, 1e-6, "on by the time that passed");
 }
 
 /// One sweep takes 1.5 s by default: half way through, the band (two fifths
@@ -806,7 +837,7 @@ pub(crate) fn skeletons_share_one_band() {
 /// period later it is back where it started.
 pub(crate) fn a_shimmer_sweeps_once_per_default_period() {
     let mut t = mount(Shimmer::new(two_skeletons()));
-    let lead = |t: &mut Tester| skeleton_fills(t)[0].1.expect("shimmering").0.dx;
+    let lead = band_leads;
     close(
         lead(&mut t),
         -160.0,
@@ -814,9 +845,237 @@ pub(crate) fn a_shimmer_sweeps_once_per_default_period() {
         "the band starts before the leading edge",
     );
     t.pump_for(ms(750));
-    close(lead(&mut t), 120.0, 1e-9, "half a period");
+    close(lead(&mut t), 120.0, NEAR, "half a period");
     t.pump_for(ms(750));
-    close(lead(&mut t), -160.0, 1e-9, "a whole period");
+    close(lead(&mut t), -160.0, NEAR, "a whole period");
+}
+
+/// The raster side sweeps the band: the tree makes no frame of it, and a round later it is where it
+/// was.
+///
+/// Red-check: leave the track out of what `Shimmer` hands its skeletons.
+pub(crate) fn a_shimmer_sweeps_with_no_frame_of_the_tree() {
+    let mut t = mount(Shimmer::new(two_skeletons()));
+    for _ in 0..5 {
+        sweeps_on(&mut t, ms(375));
+        let made = t.frame().report().pipeline;
+        assert_eq!((made.frames_produced, made.nodes_painted), (0, 0));
+    }
+    assert!(t.freeze_at(Duration::ZERO).ticking(), "named as running");
+    t.finish_unchecked("a shimmer sweeps for as long as it is mounted");
+}
+
+/// A shimmer goes from the raster side to the tree and back as the motion clock leaves its own rate
+/// and takes it again, each time from the band's place on the screen: a slowed clock moves it by
+/// its frames alone.
+///
+/// Red-check: answer `Run::sync` with no hold at the phase shown, start a track at the phase `0.0`, or
+/// leave `Vsync::listen_pace` out of `RepeatingMotion::follow`.
+pub(crate) fn a_shimmer_keeps_its_place_as_the_clock_changes_pace() {
+    let driver = VsyncDriver::new();
+    let mut clock = MotionClock::new();
+    assert!(!driver.set_real_time(true));
+    let view = VsyncScope::new(driver.vsync().clone(), Shimmer::new(two_skeletons()));
+    let mut t = mount(view);
+    t.pump_for(ms(375));
+    assert_eq!(t.frame().report().pipeline.frames_produced, 0, "a track");
+    close(band_leads(&mut t), -20.0, NEAR, "a quarter");
+
+    assert!(driver.set_real_time(false), "a frame is owed");
+    driver.tick_all(&clock.frame(Duration::ZERO));
+    t.pump();
+    let held = band_leads(&mut t);
+    close(held, -20.0, NEAR, "the tree takes it where it was");
+    t.pump_for(ms(500));
+    assert_eq!(band_leads(&mut t), held, "a clock that gives no frame");
+    driver.tick_all(&clock.frame(ms(375)));
+    t.pump();
+    close(
+        band_leads(&mut t),
+        held + 140.0,
+        1e-6,
+        "a quarter by its frames",
+    );
+
+    assert!(driver.set_real_time(true), "a frame is owed");
+    driver.tick_all(&clock.frame(ms(375)));
+    t.pump();
+    close(
+        band_leads(&mut t),
+        held + 140.0,
+        NEAR,
+        "back on the raster side",
+    );
+    sweeps_on(&mut t, ms(375));
+    assert_eq!(t.frame().report().pipeline.frames_produced, 0, "a track");
+    t.finish_unchecked("a shimmer sweeps for as long as it is mounted");
+}
+
+/// A shimmer given another period goes on from the band's place at the new pace, also where a round of
+/// that period would have begun before the clock did; one stopped and started goes on from where it
+/// stopped.
+///
+/// Red-check: leave the hold or the end of the track out of `RepeatingMotion::set_period`, start the
+/// track a part of a round ago in place of `RepeatTrack::advanced`, or drop the phase in
+/// `RepeatingMotion::run`.
+pub(crate) fn a_shimmer_keeps_its_place_over_a_new_period_and_a_stop() {
+    let view = |seconds, enabled| {
+        let period = Duration::from_secs(seconds);
+        let shimmer = Shimmer::new(two_skeletons())
+            .period(period)
+            .enabled(enabled);
+        shown(shimmer)
+    };
+    let mut t = Tester::mount(view(1, true));
+    t.pump_for(ms(500));
+    let half = band_leads(&mut t);
+    // The way the band goes in the frame that shows the change.
+    let near = SWEEP * 0.05;
+    close(half, 120.0, near, "half of a second");
+    t.replace_root(view(100, true));
+    close(band_leads(&mut t), half, near, "a longer round");
+    let from = band_leads(&mut t);
+    t.pump_for(ms(5_000));
+    close(band_leads(&mut t), from + SWEEP / 20.0, 1.0, "at its pace");
+
+    let from = band_leads(&mut t);
+    t.replace_root(view(100, false));
+    t.pump_for(ms(5_000));
+    assert_eq!(skeleton_fills(&mut t)[0].1, None, "stopped");
+    t.replace_root(view(100, true));
+    close(band_leads(&mut t), from, 1.0, "from where it stopped");
+    t.finish_unchecked("a shimmer sweeps for as long as it is mounted");
+}
+
+/// What a [`Turning`] handed out in its last build.
+#[derive(Default)]
+struct Turn {
+    on_track: Cell<bool>,
+    phase: RefCell<Option<Rc<dyn Animation<f64>>>>,
+}
+
+impl Turn {
+    fn phase(&self) -> Rc<dyn Animation<f64>> {
+        Rc::clone(self.phase.borrow().as_ref().expect("built"))
+    }
+}
+
+/// A motion of `period` a round, for `turn` to see.
+#[derive(Clone, StatefulView)]
+struct Turning {
+    period: Duration,
+    turn: Rc<Turn>,
+}
+
+struct TurningState {
+    motion: RepeatingMotion,
+}
+
+impl StatefulView for Turning {
+    type State = TurningState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> TurningState {
+        let motion = RepeatingMotion::new("Turning", self.period, ctx.rebuild_handle());
+        motion.run(true);
+        TurningState { motion }
+    }
+}
+
+impl ViewState<Turning> for TurningState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.did_change_dependencies(ctx);
+    }
+
+    fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
+        self.motion.follow(&MotionScope::of(ctx));
+    }
+
+    fn did_update_view(&mut self, _old: &Turning, new: &Turning) {
+        self.motion.set_period(new.period);
+    }
+
+    fn build(&self, view: &Turning, _ctx: &dyn BuildContext) -> impl IntoView {
+        view.turn.on_track.set(self.motion.track().is_some());
+        *view.turn.phase.borrow_mut() = Some(Rc::clone(self.motion.phase()));
+        SizedBox::shrink()
+    }
+
+    fn dispose(&mut self) {
+        self.motion.dispose();
+    }
+}
+
+/// A listener of the phase that fails while the clock changes pace, either way, reaches the frame,
+/// and the motion runs on by the one that has it now.
+///
+/// Red-check: let the hold in `Run::sync` out of its `contain`, or the call of `Run::sync` in
+/// `Run::pace_changed`.
+pub(crate) fn a_repeating_motion_outlives_a_listener_that_fails_as_it_changes_hands() {
+    let driver = VsyncDriver::new();
+    let mut clock = MotionClock::new();
+    let _ = driver.set_real_time(true);
+    let turn = Rc::new(Turn::default());
+    let view = Turning {
+        period: ms(1_000),
+        turn: Rc::clone(&turn),
+    };
+    let mut t = mount(VsyncScope::new(driver.vsync().clone(), view));
+    t.pump_for(ms(250));
+    assert!(turn.on_track.get(), "a track");
+
+    let fails = Rc::new(Cell::new(false));
+    let _listening = turn.phase().listen({
+        let fails = Rc::clone(&fails);
+        Rc::new(move || assert!(!fails.replace(false), "a listener fails"))
+    });
+    for real in [false, true] {
+        fails.set(true);
+        assert!(driver.set_real_time(real), "a frame is owed");
+        let mut frame = || driver.tick_all(&clock.frame(Duration::ZERO));
+        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut frame));
+        assert!(failure.is_err(), "the failure reaches the frame: {real}");
+        t.pump();
+        assert_eq!(turn.on_track.get(), real, "rebuilt for the one that has it");
+        let from = turn.phase().value();
+        driver.tick_all(&clock.frame(ms(100)));
+        let moved = turn.phase().value() - from;
+        close(moved, if real { 0.0 } else { 0.1 }, 1e-6, "by the tree");
+    }
+    t.finish_unchecked("the motion runs for as long as it is mounted");
+}
+
+/// A round too long for a track is the controller's, also where the motion gets it in the middle of
+/// another.
+///
+/// Red-check: leave `Run::raster_side_can_run` out of `Run::sync`.
+pub(crate) fn a_round_of_centuries_is_run_by_the_tree() {
+    let driver = VsyncDriver::new();
+    let mut clock = MotionClock::new();
+    let _ = driver.set_real_time(true);
+    let turn = Rc::new(Turn::default());
+    let view = |period| {
+        let turn = Rc::clone(&turn);
+        shown(VsyncScope::new(
+            driver.vsync().clone(),
+            Turning { period, turn },
+        ))
+    };
+    let mut t = Tester::mount(view(ms(1_000)));
+    t.pump_for(ms(250));
+    assert!(turn.on_track.get(), "a track");
+    t.replace_root(view(Duration::MAX));
+    assert!(!turn.on_track.get(), "no track holds it");
+    let asked = Rc::new(Cell::new(false));
+    driver.set_frame_requester(Some({
+        let asked = Rc::clone(&asked);
+        Rc::new(move || asked.set(true))
+    }));
+    driver.tick_all(&clock.frame(ms(100)));
+    assert!(asked.get(), "the tree runs it, frame after frame");
+    close(turn.phase().value(), 0.25, 0.05, "from where it was");
+    t.replace_root(view(ms(1_000)));
+    assert!(turn.on_track.get(), "a track again");
+    t.finish_unchecked("the motion runs for as long as it is mounted");
 }
 
 /// Pumps two frames and checks every skeleton painted flat both times.

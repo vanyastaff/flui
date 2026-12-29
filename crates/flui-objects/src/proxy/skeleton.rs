@@ -13,18 +13,22 @@
 //! # Dirty-marking rule
 //!
 //! The node subscribes to its phase in `attach`; a tick marks paint only.
-//! Paint reads the cached phase, never the animation. Without a band, or
+//! Paint reads the cached phase, never the animation. Where the sweep is stated as a motion track
+//! (ADR-0439 §2) the node paints once: the gradient over all the way it goes, moved by the track
+//! inside the box that stands still, the same colours a paint a tick would give. Without a band, or
 //! without an anchor above it, the skeleton paints its flat base colour.
 
 use flui_animation::ProxyAnimation;
 use flui_foundation::Leaf;
 use flui_foundation::geometry::{Point, RRect, Rect, Size};
+use flui_layer::{MotionTrack, RepeatTrack, TransformTrack};
 use flui_painting::paint::Paint;
 use flui_painting::styling::Color;
 use flui_rendering::{
     RenderUpdateImpact,
     constraints::BoxConstraints,
     context::{BoxDryLayoutContext, BoxLayoutContext, PaintContext},
+    delegates::InkMotion,
     parent_data::BoxParentData,
     pipeline::LocalRenderInvalidationHandle,
     traits::RenderBox,
@@ -49,6 +53,7 @@ pub struct RenderSkeleton {
     width_factor: f64,
     band: Option<ShimmerBand>,
     phase: AnimationSample<f64>,
+    sweep: Option<RepeatTrack>,
 }
 
 impl RenderSkeleton {
@@ -62,6 +67,7 @@ impl RenderSkeleton {
             width_factor: 1.0,
             band,
             phase: AnimationSample::new(phase, 0.0, |value| value.is_finite()),
+            sweep: None,
         }
     }
 
@@ -131,6 +137,35 @@ impl RenderSkeleton {
         RenderUpdateImpact::PAINT
     }
 
+    /// The motion the raster side sweeps the band by, if it does.
+    #[must_use]
+    pub fn sweep(&self) -> Option<RepeatTrack> {
+        self.sweep
+    }
+
+    /// Has the raster side sweep the band by `sweep`, which goes from `0` to `1` once a round, in
+    /// place of the phase; `None` sweeps it by the phase.
+    pub fn set_sweep(&mut self, sweep: Option<RepeatTrack>) -> RenderUpdateImpact {
+        if self.sweep == sweep {
+            return RenderUpdateImpact::NONE;
+        }
+        self.sweep = sweep;
+        RenderUpdateImpact::PAINT
+    }
+
+    /// The motion of the band over a placeholder of `shape` whose anchor is of `extent`, and the
+    /// box that covers the shape all the way.
+    fn swept(&self, band: ShimmerBand, extent: Size, shape: RRect) -> Option<(InkMotion, Rect)> {
+        let sweep = MotionTrack::from(self.sweep?);
+        let travel = band.travel(extent);
+        // A track that never rests reads no rest distance.
+        let along = |way: f64| sweep.try_scaled(way, 1.0).ok();
+        let moves = TransformTrack::translation(along(travel.dx)?, along(travel.dy)?);
+        let motion = InkMotion::new().transformed(moves).clipped(shape);
+        let start = shape.rect.translate_offset(-travel);
+        Some((motion, shape.rect.union(&start)))
+    }
+
     /// The last sampled phase.
     #[must_use]
     pub fn phase(&self) -> f64 {
@@ -173,6 +208,7 @@ impl flui_foundation::inspect::Inspect for RenderSkeleton {
         out.field("width_factor", &self.width_factor)
             .unit(flui_foundation::inspect::Unit::Fraction);
         out.field("band", &self.band.is_some()).default(&false);
+        out.field("tracked", &self.sweep.is_some()).default(&false);
     }
 }
 
@@ -202,18 +238,24 @@ impl RenderBox for RenderSkeleton {
     fn paint(&self, ctx: &mut PaintContext<'_, Leaf>) {
         let size = ctx.size();
         let rect = Rect::from_origin_size(Point::ZERO, size);
+        let shape = RRect::from_rect_circular(rect, self.radius(size));
         let mut paint = Paint::fill(self.base);
         if let Some(band) = self.band
             && let Some(anchor) = ctx.paint_anchor()
-            && let Some(shader) =
-                band.gradient(self.phase(), -anchor.offset, anchor.size, self.base)
         {
-            // The band's own colours carry the base's alpha; the paint's
-            // alpha would scale them again.
-            paint = Paint::fill(Color::WHITE).with_shader(shader);
+            let swept = self.swept(band, anchor.size, shape);
+            let phase = if swept.is_some() { 0.0 } else { self.phase() };
+            if let Some(shader) = band.gradient(phase, -anchor.offset, anchor.size, self.base) {
+                // The band's own colours carry the base's alpha; the paint's
+                // alpha would scale them again.
+                paint = Paint::fill(Color::WHITE).with_shader(shader);
+                if let Some((motion, whole)) = swept {
+                    ctx.draw_in_motion(&motion, |canvas| canvas.draw_rect(whole, &paint));
+                    return;
+                }
+            }
         }
-        ctx.canvas()
-            .draw_rrect(RRect::from_rect_circular(rect, self.radius(size)), &paint);
+        ctx.canvas().draw_rrect(shape, &paint);
     }
 
     fn attach(&mut self, handle: LocalRenderInvalidationHandle) {

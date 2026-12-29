@@ -6,7 +6,7 @@ use flui_protocol::wait::{SettleScope, UnsettledReason};
 use web_time::Instant;
 
 use super::UiRuntime;
-use crate::presentation::PresentationState;
+use crate::presentation::{PresentationState, TracksRest};
 use crate::settledness::{HostHalf, Unsettled};
 
 /// What a host's loop has to run at one instant ([`UiRuntime::turn_due`]).
@@ -49,6 +49,7 @@ impl UiRuntime {
     ///   before the sink settles a frame, and the settlement wakes the loop;
     /// - a motion track the raster side draws (ADR-0439) is a `Ticker` of its window until the
     ///   time it comes to rest: no frame serves it, and what the window shows moves until then. One
+    ///   that repeats without end waits for something outside, since no time ends it. One
     ///   that only frames move is work of the next frame, and while the sink is full a `Ticker` that
     ///   waits for the sink;
     /// - a task woken on the owner's driver is the application's own work, which the next turn
@@ -123,10 +124,16 @@ impl UiRuntime {
                     into.outside(UnsettledReason::Ticker, Some(window));
                 }
                 if presentation.is_shown()
-                    && let Some(rest) = presentation.tracks_rest_at()
+                    && let Some(rest) = presentation.tracks_rest()
                 {
-                    let window = super::agent::window_of(presentation.id());
-                    into.deadline(UnsettledReason::Ticker, Some(window), rest);
+                    let window = Some(super::agent::window_of(presentation.id()));
+                    match rest {
+                        TracksRest::At(rest) => {
+                            into.deadline(UnsettledReason::Ticker, window, rest);
+                        }
+                        // The raster side goes on by itself: no turn ends it.
+                        TracksRest::Never => into.outside(UnsettledReason::Ticker, window),
+                    }
                 }
             }
             if self.agent_frame_asked() {
