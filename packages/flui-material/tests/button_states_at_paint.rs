@@ -440,7 +440,7 @@ pub fn a_button_removed_while_pressed_resolves_nothing_as_it_goes() {
 fn label_colors(t: &mut Tester) -> Vec<Color> {
     let commands = t.frame().draw_list();
     let mut colors = Vec::new();
-    for command in commands.iter() {
+    for command in &commands {
         let DrawOp::Paragraph {
             paragraph, fill, ..
         } = &command.op
@@ -461,8 +461,8 @@ fn label_colors(t: &mut Tester) -> Vec<Color> {
 /// Red-check: fold the foreground into the label's text style, and the hover builds the button.
 /// ```diff
 /// src/button_style_button.rs
-/// -            || self.has_foreground != build.has_foreground
-/// +            || build.has_foreground
+/// -                Some(_) => text_style.with_fill(None),
+/// +                Some(color) => text_style.with_color(color),
 /// ```
 pub fn a_foreground_that_varies_with_the_state_is_read_at_paint() {
     let (attach, _) = well_painter_builds();

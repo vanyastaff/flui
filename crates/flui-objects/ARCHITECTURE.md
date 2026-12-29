@@ -687,6 +687,31 @@ are one resolution of the control that writes them: two live values would be two
 `harness_decorated_box_live_fill_and_border_repaint_without_layout` and
 `harness_decorated_box_swapped_live_value_follows_the_new_source` hold it.
 
+A page stands for its entry, a shell page for every entry of its run
+(ADR-0443 §2). `can_pop` is whether an entry lies below the topmost one the
+page stands for. A pop acts while that one is the top of the stack and takes
+it alone, on the navigator that shows it, so the shell leaves with its run's
+last entry. The top is the topmost entry whose page has not left: a navigator
+runs the scopes of a page it pops before the Router hears of the pop, and such
+a scope may pop the page below. `maybe_pop` asks the scopes of the entry's
+page first and those of the shell for the last entry. A system Back does the
+same: where the page on top of a navigator does not stand for exactly the top
+entry (a shell whose `Outlet` is hidden, an entry not placed yet), the Router
+pops in its place. A swipe over a page is admitted, at its start and at its
+release, while the page stands for one entry and the page inside its `Outlet`
+lets it leave. When a run at the bottom of the stack gains its
+second entry or loses it, the outer pages build again, since the shell's back
+button follows an entry its own navigator never hears of.
+### A paragraph reads the colour of its text at paint
+
+`RenderParagraph::set_root_color` takes a `LiveValue<Color>` for the text whose root span names no
+fill; a span that names one keeps it. The value and its subscription (`PaintSubscriptions<1>`) stand
+in one box, which most text has none of, and the paragraph keeps the handle it was attached with,
+since a mounted text can be given a source. A change repaints and lays nothing out: the glyphs and
+the lines of a decoration are kept without the paragraph's colour (`TextPainter::paint_with_root_color`).
+`harness_paragraph_live_root_color_repaints_without_layout` and
+`harness_paragraph_detached_live_root_color_marks_nothing` hold it.
+
 ### An overflow clip is one answer, written when layout commits
 
 `RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid`,

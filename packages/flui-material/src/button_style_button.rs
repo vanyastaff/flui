@@ -412,8 +412,8 @@ impl Built {
     }
 }
 
-/// The fields of a resolved style the surface reads at paint: a state
-/// change that moves only these repaints it without a build (ADR-0423 §2).
+/// The fields of a resolved style the surface and the label read at paint: a state
+/// change that moves only these repaints them without a build (ADR-0423 §2).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct PaintedFields {
     /// The surface's fill.
@@ -465,9 +465,9 @@ const SURFACE_ELEVATION: RecordField<1> = RecordField;
 /// The label's colour, read from the button's source at paint.
 const LABEL_COLOR: RecordField<2> = RecordField;
 
-/// What the button's state, its controller's listener and its surface share: the
-/// painted record the surface reads at paint ([`SURFACE_FILL`],
-/// [`SURFACE_ELEVATION`]) beside the tiers it resolves from, the default style
+/// What the button's state, its controller's listener, its surface and its label share: the
+/// painted record they read at paint ([`SURFACE_FILL`], [`SURFACE_ELEVATION`],
+/// [`LABEL_COLOR`]) beside the tiers it resolves from, the default style
 /// inline. `did_update_view` alone replaces the tiers, and it never runs inside a
 /// resolve, so a resolve reads them under a shared borrow.
 type ButtonStyleSource = StateSource<RefCell<StyleTiers>>;
@@ -1033,6 +1033,50 @@ mod tests {
                 (rebuilds, false),
                 "{field}: whether the press rebuilds"
             );
+        }
+    }
+
+    /// A press that gives a style a foreground, or takes it away, rebuilds the button, whose label
+    /// then reads its colour elsewhere; one that gives another foreground, or another colour of
+    /// the text style under a foreground, rebuilds nothing.
+    ///
+    /// Red-check: leave whether there is a foreground out of what the listener compares.
+    /// ```diff
+    /// src/button_style_button.rs
+    /// -            || self.has_foreground != build.has_foreground
+    /// ```
+    #[test]
+    fn a_foreground_builds_the_button_only_as_it_appears_or_goes() {
+        let (red, blue) = (Color::rgb(200, 0, 0), Color::rgb(0, 0, 200));
+        let appears = WidgetStateProperty::resolve_with(move |states: &WidgetStates| {
+            states.contains_state(WidgetState::Pressed).then_some(red)
+        });
+        let styled = |color| TextStyle::new().with_color(color);
+        let rows = [
+            ("appears", appears, None, true),
+            ("varies", by_press(blue, red), None, false),
+            (
+                "stands over a text style that varies",
+                all_property(red),
+                Some(by_press(styled(red), styled(blue))),
+                false,
+            ),
+        ];
+        for (foreground, color, text_style, rebuilds) in rows {
+            let source = source_for(ButtonStyle {
+                foreground_color: Some(color),
+                text_style,
+                ..ButtonStyle::default()
+            });
+            let controller = WidgetStatesController::new(WidgetStates::NONE);
+            build_now(&source, &controller);
+            controller.update(WidgetState::Pressed, true);
+            assert_eq!(
+                follow(&source, &controller),
+                (rebuilds, false),
+                "a foreground that {foreground}: whether the press rebuilds"
+            );
+            assert_eq!(source.painted().foreground, red);
         }
     }
 

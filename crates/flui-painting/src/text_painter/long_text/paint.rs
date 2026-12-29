@@ -139,22 +139,20 @@ impl LongTextPainter {
             .iter()
             .map(|shown| {
                 let layout = &shown.laid.layout;
-                let mut stretches: std::borrow::Cow<'_, [Ruled]> = shown
-                    .decor
-                    .map_or(std::borrow::Cow::Borrowed(&[]), |decor| {
-                        decor.decorated(layout, &GlyphFills::default(), &fill)
-                    });
+                let mut stretches: std::borrow::Cow<'_, [Ruled]> =
+                    shown
+                        .decor
+                        .map_or(std::borrow::Cow::Borrowed(&[]), |decor| {
+                            std::borrow::Cow::Borrowed(
+                                decor.decorated(layout, &GlyphFills::default()),
+                            )
+                        });
                 let text = shown.block.text();
                 let from = ranges.partition_point(|(range, _)| range.end <= text.start);
                 let ranges = &ranges[from..];
                 let to = ranges.partition_point(|(range, _)| range.start < text.end);
-                let ranged = Ruled::along_ranges(
-                    layout,
-                    text.start,
-                    &ranges[..to],
-                    &GlyphFills::default(),
-                    &fill,
-                );
+                let ranged =
+                    Ruled::along_ranges(layout, text.start, &ranges[..to], &GlyphFills::default());
                 if !ranged.is_empty() {
                     stretches.to_mut().extend(ranged);
                 }

@@ -32,6 +32,4 @@
   hover or a press repaints the surface, allocates nothing on the button's own path and builds
   nothing beyond `InkWell`'s attach and detach of its painter. A state that changes the padding, a
   size, the shape, the text style or `Disabled` still rebuilds the button. A button removed while
-  pressed runs none of its resolvers as it goes. The label still takes the foreground at build,
-  folded into its text style, so a style whose foreground varies by state rebuilds on that change
-  (ADR-0423 §4 is not built yet).
+  pressed runs none of its resolvers as it goes.

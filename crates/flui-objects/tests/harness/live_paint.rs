@@ -168,13 +168,14 @@ pub(super) fn harness_decorated_box_swapped_live_value_follows_the_new_source() 
         let mut impact = RenderUpdateImpact::NONE;
         update_render_object::<Mounted<RenderDecoratedBox>>(run.owner_mut(), root, |node| {
             impact = node.update(
-                &mut RenderDecoratedBox::new(BoxDecoration::with_color(Color::BLACK))
+                &mut RenderDecoratedBox::new(BoxDecoration::with_color(Color::WHITE))
                     .with_fill_and_border(value),
             );
             impact
         });
         impact
     };
+    // The decoration given here is of another colour than the mounted one, which is not painted.
     assert!(give(&mut run, live(&first)).is_none(), "the same source");
     assert_eq!(first.listeners(), 1);
     assert_eq!(give(&mut run, live(&second)), RenderUpdateImpact::PAINT);
@@ -257,4 +258,43 @@ pub(super) fn harness_paragraph_live_root_color_repaints_without_layout() {
     assert_eq!(give(&mut run, None), RenderUpdateImpact::PAINT);
     assert_eq!(source.listeners(), 0);
     assert_eq!(text_color(&run), Some(Color::BLACK));
+}
+
+/// A paragraph detached while it stays alive withdraws its subscription and keeps its source; one
+/// given another while detached subscribes that one as it is attached back.
+///
+/// Red-check: leave the subscription in place at a detach, and the source keeps its listener.
+/// ```diff
+/// src/text/paragraph.rs
+/// -            live.subscriptions.detach(&mut failure);
+/// +            let _ = (live, &mut failure);
+/// ```
+pub(super) fn harness_paragraph_detached_live_root_color_marks_nothing() {
+    let [first, second] = [Color::rgb(0, 0, 255), Color::rgb(0, 255, 0)].map(one_value);
+    let color = |source| match live(source) {
+        PaintValue::Live(color) => Some(color),
+        PaintValue::Fixed(_) => None,
+    };
+    let mut paragraph = RenderParagraph::new(TextSpan::new("label"), TextDirection::Ltr);
+    let _: RenderUpdateImpact = paragraph.set_root_color(color(&first));
+    let mut run = RenderTester::mount(box_node(paragraph))
+        .with_constraints(loose(200.0))
+        .run_frame();
+    let listeners = || [first.listeners(), second.listeners()];
+    assert_eq!(listeners(), [1, 0]);
+
+    let root = run.root();
+    let detached = run
+        .owner_mut()
+        .detach_render_subtrees(&[root])
+        .expect("the attached paragraph detaches");
+    assert_eq!(listeners(), [0, 0]);
+    update_render_object::<RenderParagraph>(run.owner_mut(), root, |node| {
+        node.set_root_color(color(&second))
+    });
+    assert_eq!(listeners(), [0, 0], "a detached paragraph listens to none");
+    run.owner_mut()
+        .attach_render_subtrees(detached)
+        .expect("the detached paragraph attaches again");
+    assert_eq!(listeners(), [0, 1]);
 }

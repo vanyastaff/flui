@@ -99,7 +99,7 @@ pub(crate) const ICON_BUTTON_ICON_SIZE: f64 = 24.0;
 /// coalesce `crate::button_style_button::resolve_property` performs inside
 /// `ButtonStyleButtonCore` — both tiers are already in hand at `build` time,
 /// so no extra plumbing is needed to get the SAME answer
-/// `ButtonStyleButtonCore` would fold into `DefaultTextStyle`, just also fed
+/// `ButtonStyleButtonCore` gives its `DefaultTextStyle` to read at paint, just also fed
 /// into the icon's `IconTheme`.
 ///
 /// The coalesce is resolved against a states set built from `disabled` and

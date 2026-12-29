@@ -19787,6 +19787,10 @@ fn family_clips_and_effects() {
                 live_paint::harness_decorated_box_live_fill_and_border_repaint_without_layout,
             ),
             (
+                "paragraph_detached_live_root_color_marks_nothing",
+                live_paint::harness_paragraph_detached_live_root_color_marks_nothing,
+            ),
+            (
                 "paragraph_live_root_color_repaints_without_layout",
                 live_paint::harness_paragraph_live_root_color_repaints_without_layout,
             ),

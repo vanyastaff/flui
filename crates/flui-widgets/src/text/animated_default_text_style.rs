@@ -102,6 +102,7 @@ impl std::fmt::Debug for AnimatedDefaultTextStyle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AnimatedDefaultTextStyle")
             .field("style", &self.style)
+            .field("live_color", &self.live_color)
             .field("motion", &self.motion)
             .finish_non_exhaustive()
     }

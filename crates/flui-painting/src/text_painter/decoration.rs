@@ -30,12 +30,14 @@ pub(super) struct Drawn {
     scale: f64,
 }
 
-/// What a line is drawn with. A gradient is named here and found in [`Fills`]: it moves with
-/// the text it is laid over, and what is drawn along stands.
+/// What a line is drawn with. A gradient, and whatever the paragraph is painted in, is named here
+/// and found in [`Fills`]: a gradient moves with the text it is laid over and a paragraph takes its
+/// colour at each paint, and what is drawn along stands.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum LineFill {
-    /// The gradient of the paragraph, or of the spans a line runs along where they have one.
-    Gradient(Option<OwnFill>),
+    /// The fill of the paragraph, or the gradient of the spans a line runs along where they have
+    /// one.
+    Glyphs(Option<OwnFill>),
     Color(Color),
 }
 
@@ -48,21 +50,12 @@ pub(super) struct Fills<'a> {
 }
 
 impl Drawn {
-    /// `decoration` drawn along the glyphs of span `span`, painted as `fills` says in a
-    /// paragraph drawn with `root`; `None` when it draws nothing (no line, or a transparent
-    /// colour).
-    pub(super) fn of(
-        decoration: TextDecoration,
-        span: usize,
-        fills: &GlyphFills,
-        root: &GlyphFill,
-    ) -> Option<Self> {
+    /// `decoration` drawn along the glyphs of span `span`, painted as `fills` says; `None` when it
+    /// draws nothing (no line, or a transparent colour of its own or its span's).
+    pub(super) fn of(decoration: TextDecoration, span: usize, fills: &GlyphFills) -> Option<Self> {
         let own = fills.own(span);
-        let color = decoration.color.or_else(|| match own {
-            Some(_) => fills.color(span),
-            None => root.color(),
-        });
-        let fill = color.map_or(LineFill::Gradient(own), LineFill::Color);
+        let color = decoration.color.or_else(|| fills.color(span));
+        let fill = color.map_or(LineFill::Glyphs(own), LineFill::Color);
         let clear = matches!(fill, LineFill::Color(color) if color.is_transparent());
         (!decoration.is_none() && !clear).then_some(Self {
             lines: decoration.lines,
@@ -152,7 +145,6 @@ impl Ruled {
         first: usize,
         ranges: &[(Range<usize>, TextDecoration)],
         fills: &GlyphFills,
-        root: &GlyphFill,
     ) -> Vec<Self> {
         debug_assert!(
             ranges.is_sorted_by(|(before, _), (after, _)| before.end <= after.start),
@@ -168,13 +160,13 @@ impl Ruled {
                 .iter()
                 .take_while(|(range, _)| range.start < text.end)
                 .find(|(range, _)| !range.is_empty())?;
-            Drawn::of(*decoration, site.span, fills, root)
+            Drawn::of(*decoration, site.span, fills)
         })
     }
 
     /// Whether it is drawn with a gradient the spans it runs along set.
     pub(super) fn takes_a_spans_gradient(&self) -> bool {
-        matches!(self.stretch.value.fill, LineFill::Gradient(Some(_)))
+        matches!(self.stretch.value.fill, LineFill::Glyphs(Some(_)))
     }
 }
 
@@ -285,18 +277,18 @@ fn is_set_close_to_the_line(c: char) -> bool {
 }
 
 impl Fills<'_> {
-    /// What a line of `fill` is painted with.
-    fn paint(&self, fill: LineFill) -> Paint {
+    /// What a line of `fill` is painted with; `None` where that is a transparent colour.
+    fn paint(&self, fill: LineFill) -> Option<Paint> {
         let fill = match fill {
             LineFill::Color(color) => GlyphFill::Color(color),
-            LineFill::Gradient(None) => self.root.clone(),
-            LineFill::Gradient(Some(own)) => self.spans.get(own).unwrap_or(self.root).clone(),
+            LineFill::Glyphs(None) => self.root.clone(),
+            LineFill::Glyphs(Some(own)) => self.spans.get(own).unwrap_or(self.root).clone(),
         };
         match fill {
-            GlyphFill::Color(color) => Paint::fill(color),
+            GlyphFill::Color(color) => (!color.is_transparent()).then(|| Paint::fill(color)),
             // Opaque: the paint's own alpha scales the shader's colours.
             GlyphFill::Gradient(placed) => {
-                Paint::fill(Color::WHITE).with_shader(placed.shader_at(self.at))
+                Some(Paint::fill(Color::WHITE).with_shader(placed.shader_at(self.at)))
             }
         }
     }
@@ -421,7 +413,9 @@ fn draw_line(
         Kind::Through => &whole,
     };
     let runs = runs.iter().map(|run| run.map(|x| x + offset.dx));
-    let fill = fills.paint(drawn.fill);
+    let Some(fill) = fills.paint(drawn.fill) else {
+        return;
+    };
     let bars = |canvas: &mut Canvas, top: f64| {
         for [from, to] in runs.clone() {
             canvas.draw_rect(Rect::from_ltrb(from, top, to, top + thickness), &fill);

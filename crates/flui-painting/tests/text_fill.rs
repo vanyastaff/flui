@@ -904,6 +904,22 @@ pub(crate) fn a_root_without_a_fill_is_painted_in_the_colour_given_at_paint() {
         .collect();
     assert_eq!(own, [None, Some(Color::BLACK), Some(Color::RED)]);
 
+    let ruled = style().with_decoration(TextDecoration::new(TextDecorationLines::UNDERLINE));
+    let ruled = laid_out(painter(TextSpan::styled("one", ruled)), &mut context, 400.0);
+    for color in [Color::BLUE, Color::GREEN, Color::TRANSPARENT] {
+        let list = record(|canvas| ruled.paint_with_root_color(canvas, Offset::ZERO, color));
+        let lines = list.iter().filter_map(|command| match &command.op {
+            DrawOp::Rect { paint, .. } => Some(paint.color),
+            _ => None,
+        });
+        let shown = usize::from(!color.is_transparent());
+        assert_eq!(
+            lines.collect::<Vec<Color>>(),
+            vec![color; shown],
+            "its underline too"
+        );
+    }
+
     let filled = laid_out(painter(named("four", Color::RED)), &mut context, 400.0);
     assert_eq!(painted_in(&filled, Color::BLUE).1, Some(Color::RED));
 }

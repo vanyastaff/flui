@@ -276,9 +276,9 @@ impl TextPainter {
         if let Some(decor) = &cache.decor {
             decor.paint_backgrounds(canvas, &cache.layout, offset);
             decor.paint_shadows(canvas, &cache.layout, offset);
-            stretches = decor.decorated(&cache.layout, &cache.fills, &fill);
+            stretches = std::borrow::Cow::Borrowed(decor.decorated(&cache.layout, &cache.fills));
         }
-        let ranged = Ruled::along_ranges(&cache.layout, 0, ranges, &cache.fills, &fill);
+        let ranged = Ruled::along_ranges(&cache.layout, 0, ranges, &cache.fills);
         if !ranged.is_empty() {
             stretches.to_mut().extend(ranged);
         }
