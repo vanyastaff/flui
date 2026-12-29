@@ -25,5 +25,5 @@ pub struct RenderIgnoreBaseline;
 impl Render for RenderIgnoreBaseline {
     type Children = Through;
 
-    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.line(Line::None);
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.line(|_, _| Line::None);
 }
