@@ -31,7 +31,7 @@
 // | 56          | 4    | mode        | `0u` = sampler, `1u` = 16-tap cubic, `2u` = mean |
 // | 60          | 4    | pad         | Explicit alignment padding                     |
 // | 64          | 16   | projective  | `[zx, zy, z0]` the map's Z row, then `w_min`   |
-import package::cubic::{mitchell_weights, clamp_premultiplied};
+import package::cubic::{mitchell_weights, unit_span, span_with, clamp_to_span};
 
 const RESAMPLE_MODE_SAMPLER: u32 = 0u;
 const RESAMPLE_MODE_CUBIC: u32 = 1u;
@@ -200,6 +200,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let wy = mitchell_weights(frac_uv.y, u.cubic_bc.x, u.cubic_bc.y);
 
         var acc = vec4<f32>(0.0);
+        var span = unit_span();
         for (var j = 0; j < 4; j = j + 1) {
             let ty = base.y + j - 1;
             var row = vec4<f32>(0.0);
@@ -207,13 +208,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                 for (var i = 0; i < 4; i = i + 1) {
                     let tx = base.x + i - 1;
                     if (tx >= 0 && tx < dims.x) {
-                        row = row + textureLoad(src_texture, vec2<i32>(tx, ty), 0) * wx[i];
+                        let texel = textureLoad(src_texture, vec2<i32>(tx, ty), 0);
+                        span = span_with(span, texel);
+                        row = row + texel * wx[i];
                     }
                 }
             }
             acc = acc + row * wy[j];
         }
-        return clamp_premultiplied(acc);
+        return clamp_to_span(acc, span);
     }
 
     let texel = textureSampleLevel(src_texture, src_sampler, source / u.source_size, 0.0);
