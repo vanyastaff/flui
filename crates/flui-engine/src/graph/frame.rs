@@ -243,12 +243,16 @@ impl FrameGraph {
     }
 
     /// Whether the panes of glass are drawn in the pass of the segment they stand under.
+    #[cfg_attr(
+        not(all(test, feature = "testing")),
+        expect(clippy::unused_self, reason = "only a test parts the two routes")
+    )]
     pub(crate) fn joins_panes(&self) -> bool {
         #[cfg(all(test, feature = "testing"))]
-        if self.keeps_panes_apart {
-            return false;
-        }
-        true
+        let keeps_apart = self.keeps_panes_apart;
+        #[cfg(not(all(test, feature = "testing")))]
+        let keeps_apart = false;
+        !keeps_apart
     }
 
     /// Clears the previous frame's graph and plans and returns the builder
@@ -565,7 +569,7 @@ impl FrameGraphBuilder<'_> {
     /// what the ones before it drew, so none of those goes past it.
     fn show_beneath(
         &mut self,
-        items: &mut [DrawItem],
+        items: &[DrawItem],
         segment: &mut SealedSegment,
         context: LowerContext,
     ) {
