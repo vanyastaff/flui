@@ -22,11 +22,11 @@ fn config() -> ProptestConfig {
 proptest! {
     #![proptest_config(config())]
 
-    /// Fails where a push, a truncation or a release of room loses, moves or invents a value, or a
+    /// Fails where a push, a pop, a swap, a truncation or a release of room loses, moves or invents a value, or a
     /// page is asked for before the one ahead of it is full.
     #[test]
     fn a_paged_vector_answers_as_a_vec(
-        steps in prop::collection::vec((0_usize..4, 0_usize..900), 1..12)
+        steps in prop::collection::vec((0_usize..6, 0_usize..900), 1..12)
     ) {
         let mut paged = PagedVec::new();
         let mut plain = Vec::new();
@@ -40,6 +40,14 @@ proptest! {
                     paged.truncate(amount);
                     plain.truncate(amount);
                 }
+                3 => for _ in 0..amount {
+                    prop_assert_eq!(paged.pop(), plain.pop());
+                },
+                4 => for at in 0..plain.len().min(amount) {
+                    let other = (at * 7 + amount) % plain.len();
+                    paged.swap(at, other);
+                    plain.swap(at, other);
+                },
                 _ => {
                     paged.shrink_to_fit();
                     prop_assert_eq!(paged.capacity(), plain.len());
@@ -47,7 +55,7 @@ proptest! {
             }
             prop_assert_eq!(paged.len(), plain.len());
             prop_assert_eq!(paged.is_empty(), plain.is_empty());
-            prop_assert!(paged.capacity() < plain.len() + PAGE);
+            prop_assert!(paged.capacity() <= plain.len() + PAGE);
             prop_assert!(paged.iter().eq(plain.iter()));
             prop_assert!(paged.iter().rev().eq(plain.iter().rev()));
             for at in [0, amount, PAGE - 1, PAGE, plain.len().saturating_sub(1), plain.len()] {
@@ -181,4 +189,21 @@ fn a_cut_beside_an_edge_keeps_the_pages_it_needs() {
             assert_eq!(paged.capacity(), len.div_ceil(PAGE) * PAGE, "cut at {len}");
         }
     }
+}
+
+/// Fails where taking a value keeps the page it emptied, or gives back the first.
+#[test]
+fn an_emptied_page_is_given_back_past_the_first() {
+    let mut paged = PagedVec::new();
+    (0..=PAGE).for_each(|value| paged.push(value));
+    assert_eq!(paged.capacity(), PAGE * 2);
+    assert_eq!(paged.pop(), Some(PAGE));
+    assert_eq!(paged.capacity(), PAGE);
+    while paged.pop().is_some() {}
+    assert!(paged.is_empty());
+    assert_eq!(paged.capacity(), PAGE);
+    paged.push(1);
+    assert_eq!((paged.len(), paged[0]), (1, 1));
+    paged.truncate(0);
+    assert_eq!(paged.capacity(), 0);
 }

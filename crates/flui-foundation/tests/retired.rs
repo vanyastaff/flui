@@ -91,3 +91,22 @@ fn a_dropped_queue_destroys_each_value_past_a_panic_which_goes_on_at_the_end() {
     assert!(dropped.is_err());
     assert_eq!(*log.borrow(), ["newest", "panics", "panics", "oldest"]);
 }
+
+/// A late group longer than a page, over several pages, takes its place as a short one does.
+#[test]
+fn a_late_group_of_many_pages_counts_as_the_oldest_of_its_pass() {
+    let mut retired = Retired::new();
+    retired.append(&mut (0..100).collect());
+    let end = retired.mark();
+    retired.end_pass(end);
+    retired.append(&mut (100..1_000).collect());
+    let late = retired.mark();
+    retired.append(&mut (1_000..1_401).collect());
+    retired.end_pass(late);
+    assert!(
+        taken(&mut retired).into_iter().eq((100..1_000)
+            .rev()
+            .chain((1_000..1_401).rev())
+            .chain((0..100).rev()))
+    );
+}
