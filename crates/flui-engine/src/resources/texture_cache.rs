@@ -688,6 +688,11 @@ impl TextureCache {
         std::mem::take(&mut self.unsampled)
     }
 
+    /// What averages the levels of the textures the cache holds.
+    pub(crate) fn mipmaps(&self) -> &GpuMipmapGenerator {
+        &self.mip_generator
+    }
+
     /// Encodes any pending mipmap downsample blit passes onto the frame's active
     /// `FrameEncoder` before textures are sampled, preserving the single-submission contract.
     pub(crate) fn encode_pending_mipmaps(
