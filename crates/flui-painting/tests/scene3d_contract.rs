@@ -922,3 +922,48 @@ pub fn a_generated_tangent_knows_a_mirrored_mapping() {
         }
     }
 }
+
+/// A frame is drawn again when nothing but the cutoff of a material changes, or how its alpha is
+/// read, and a cutoff that is no number is refused as any such factor is.
+///
+/// Red-check: the cutoff left out of what a frame is compared by
+/// ```diff
+/// src/display_list/fingerprint.rs
+/// -                self.f32(cutoff);
+/// +                _ = cutoff;
+/// ```
+///
+/// Red-check: any cutoff taken
+/// ```diff
+/// src/scene3d/scene.rs
+/// -            && !matches!(self.alpha_mode, AlphaMode::Cutout { cutoff } if !cutoff.is_finite())
+/// +            && !matches!(self.alpha_mode, AlphaMode::Cutout { cutoff } if cutoff.is_infinite())
+/// ```
+#[test]
+fn a_cutoff_is_part_of_what_a_material_is() {
+    let mesh = Mesh3d::quad(1.0, 1.0);
+    let modes = [
+        AlphaMode::Painted,
+        AlphaMode::Opaque,
+        AlphaMode::Blend,
+        AlphaMode::Cutout { cutoff: 0.5 },
+        AlphaMode::Cutout { cutoff: 0.75 },
+    ];
+    let prints = modes.map(|mode| {
+        let material = PbrMaterial::default().alpha_mode(mode);
+        let scene = Scene3d::new(Camera3d::default()).with_instance(MeshInstance3d::new(
+            mesh.clone(),
+            material,
+            Matrix4::IDENTITY,
+        ));
+        let mut canvas = Canvas::new();
+        canvas.draw_scene3d(Rect::from_xywh(0.0, 0.0, 10.0, 10.0), scene);
+        canvas.finish().fingerprint()
+    });
+    for (index, print) in prints.iter().enumerate() {
+        assert!(!prints[..index].contains(print), "{:?}", modes[index]);
+    }
+    let cutoff = |cutoff| PbrMaterial::default().alpha_mode(AlphaMode::Cutout { cutoff });
+    assert!(cutoff(0.5).is_finite());
+    assert!(!cutoff(f32::NAN).is_finite());
+}
