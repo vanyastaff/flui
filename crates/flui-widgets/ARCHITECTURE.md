@@ -3313,6 +3313,34 @@ says which do). `carousel::reduced_motion_stops_autoplay_and_moves_at_once`,
 `carousel::single_advance_moves_one_item_from_where_the_drag_began` and
 `carousel::index_changes_are_heard_once_each` pin the three.
 
+### A list wheel keeps the item it is heading for
+
+An offset of a `ListWheelScrollView` means an item only through its `WheelRun`: the item extent and the
+count (`scroll/list_wheel/run.rs`, ADR-0544 §3). The view's state owns that one value and lends it to
+the controller and to `WheelSnap`; the selected item is computed from it and the offset, and nothing
+stores it. `WheelRun::succeeded_by` replaces the run whole when the view changes and answers the
+offset that shows the same item: the one at the target of a motion in flight, else the nearest one, as
+far from the centre as it stood. Where the item kept its slot and the extent is the same, nothing
+moves and the motion goes on.
+
+The new offset goes through `ScrollOffsetWriter::restate`, which tells the viewport and the nodes that
+describe the position but no scroll listener, and brings the new range along, so that a jump made
+before the next layout is not clamped to the old one. Where the offset stands and the count alone
+changed, the range is the old one until that layout. The run and the offset are both in place before
+the end of a motion is told. While there are no items the run keeps the one asked for.
+`on_selected_item_changed` runs after the frame, with the item selected then, where it is another than
+the last one told. A controller drives the wheel given it last, and the one before when that one leaves:
+in a rebuild that moves it, the wheel it leaves may let go before or after the other takes it.
+
+Rows: `a_wheel_keeps_its_item_when_its_extent_changes` (at rest, in a notch, a turn, a fling and a
+drag), `a_motion_goes_on_where_the_change_leaves_its_item_its_place`,
+`a_wheel_whose_items_arrive_late_stands_on_its_initial_item`,
+`a_wheel_follows_its_items_key_when_the_order_changes`,
+`a_wheel_reports_its_selected_item_once_per_change`,
+`a_selected_item_the_data_loses_before_the_frame_is_not_told`,
+`a_controller_moved_to_another_mounted_wheel_drives_that_one`; in `flui-rendering`,
+`an_offset_said_anew_is_published_and_heard_only_as_an_extent`.
+
 ### `PageView` reports page changes after the frame, in order
 
 **Choice:** the controller's listener is `Send + Sync` (a foundation

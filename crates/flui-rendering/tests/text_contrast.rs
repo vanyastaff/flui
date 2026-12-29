@@ -1919,6 +1919,16 @@ fn a_shapes_reach_is_its_extent_plus_its_stroke_width_or_spread() {
 /// several, is judged against the fill under it, and one a side or a round corner reaches is not.
 ///
 /// Red-check: take a ring, or a band, for the whole of its outer box.
+/// ```diff
+/// src/audit/backdrop.rs
+/// -                        Some(rrects.inner),
+/// +                        None,
+/// ```
+/// ```diff
+/// src/audit/backdrop.rs
+/// -                    self.paint_ring(&transform, band.outer.rect, band.hole(), 0.0, &current);
+/// +                    self.paint_ring(&transform, band.outer.rect, None, 0.0, &current);
+/// ```
 #[test]
 fn a_text_inside_a_border_is_judged_and_one_under_it_is_not() {
     let colors = [Color::RED, Color::BLUE];
@@ -1965,6 +1975,11 @@ fn a_text_inside_a_border_is_judged_and_one_under_it_is_not() {
 /// of a blur is scaled with the shape.
 ///
 /// Red-check: leave the mask filter out of the audit's reach.
+/// ```diff
+/// src/audit/backdrop.rs
+/// -    stroke + blur_reach(paint)
+/// +    stroke
+/// ```
 #[test]
 fn a_blurred_or_stroked_shape_is_judged_as_far_as_it_reaches() {
     type Draw = fn(&mut CustomPaintContext<'_>, Rect<f64>);
@@ -2043,6 +2058,12 @@ fn blurred() -> Paint {
 /// silhouette.
 ///
 /// Red-check: take the reach by the scale's larger axis and each shadow touches the text 10 below.
+/// ```diff
+/// src/audit/backdrop.rs
+/// -        let extent = DamageExtent::Bounded(silhouette.expand(spread));
+/// +        let down = spread * transform.m[0] / transform.m[5];
+/// +        let extent = DamageExtent::Bounded(silhouette.inflate(spread, down));
+/// ```
 #[test]
 fn a_shadows_reach_is_scaled_with_its_silhouette() {
     type Cast = fn(&mut CustomPaintContext<'_>, f64);

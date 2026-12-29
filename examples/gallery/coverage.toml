@@ -211,6 +211,8 @@ support = [
     "LeaderParts",
     "LinkMode",
     "ListDetailStrategy",
+    "ListWheelController",
+    "ListWheelScrollViewState",
     "LocalizationsDelegate",
     "LocalizationsState",
     "Localized",

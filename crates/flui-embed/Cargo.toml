@@ -19,6 +19,9 @@ default = []
 # Test support: settling a frame as drawn with no painter (`testing::draw`), for this crate's
 # tests and an application's.
 testing = []
+# `EmbeddedPainter`, which draws the frames on a device of the application's. It is named for the major
+# of `wgpu` its types are of (ADR-0554 §1): a device of another is a compile error.
+wgpu-31 = ["dep:flui-engine", "dep:tracing"]
 
 [dependencies]
 # The runtime a turn moves, the sink a frame leaves it through and the list of what keeps it
@@ -32,6 +35,8 @@ flui-view = { workspace = true }
 flui-platform = { workspace = true }
 # The clock, identities, metrics and geometry.
 flui-foundation = { workspace = true }
+# The renderer, on a device of the application's.
+flui-engine = { workspace = true, optional = true }
 # The published scene a frame carries.
 flui-layer = { workspace = true }
 # The fonts text is shaped with.
@@ -44,10 +49,13 @@ flui-scheduler = { workspace = true }
 raw-window-handle = { workspace = true }
 smallvec = { workspace = true }
 thiserror = { workspace = true }
+tracing = { workspace = true, optional = true }
 web-time = { workspace = true }
 
 [dev-dependencies]
-flui-embed = { path = ".", features = ["testing"] }
+flui-embed = { path = ".", features = ["testing", "wgpu-31"] }
+# The no-op backend, a device that checks calls and draws nothing.
+flui-engine = { workspace = true, features = ["testing"] }
 flui-foundation = { workspace = true, features = ["testing"] }
 flui-interaction = { workspace = true, features = ["testing"] }
 # `DrawList`, what a scene draws.
@@ -56,6 +64,7 @@ flui-rendering = { workspace = true, features = ["testing"] }
 flui-objects = { workspace = true }
 # The headless host the embedded run is compared with, and the counting allocator.
 flui-testing = { path = "../flui-testing" }
+pollster = { workspace = true }
 static_assertions = { workspace = true }
 
 [[test]]
