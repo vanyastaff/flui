@@ -17,7 +17,8 @@ use crate::context::{FragmentRecorder, PaintContext};
 use crate::error::{RenderError, RenderResult};
 use crate::pipeline::{TextContextMut, TextSource, lend_text};
 
-/// What a [`CustomPainter::paint`] call draws with: the canvas, the size to fill and, on demand,
+/// What a [`CustomPainter::paint`] call draws with: the canvas, the size to fill, the device pixel
+/// ratio and, on demand,
 /// the text context.
 ///
 /// A render object that delegates its painting, as `RenderCustomPaint` does, hands its own
