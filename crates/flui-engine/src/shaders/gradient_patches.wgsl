@@ -291,8 +291,8 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     // down.
     let kept = clamp(in.inside + 0.5, vec4<f32>(0.0), vec4<f32>(1.0));
     let coverage = max(kept.x + kept.y - 1.0, 0.0) * max(kept.z + kept.w - 1.0, 0.0);
-    // `linearToSrgbVec3` with no branch. This stage is kept this short on purpose: an Intel UHD 770
-    // takes half as long again over a fragment that also finds the light (ADR-0571 §2).
+    // `linearToSrgbVec3` with no branch. The vertex stage finds the light, since a pixel is dear to an
+    // integrated GPU (ADR-0571 §2).
     let light = in.light.rgb / max(in.light.a, 1e-6);
     let far = abs(light);
     let bent = 1.055 * pow(far, vec3<f32>(1.0 / 2.4)) - 0.055;

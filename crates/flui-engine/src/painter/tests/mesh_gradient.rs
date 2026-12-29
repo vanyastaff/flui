@@ -116,17 +116,24 @@ fn a_page_of_a_mesh_is_cut_as_finely_as_its_colors_show() {
         Color::rgb(90, 180, 250),
         Color::rgb(250, 220, 120),
     ];
-    let straight = MeshGradient::try_even(4, (0..16).map(|n| colors[(n * 7 + n / 4) % 4]))
-        .expect("four rows of four colours")
-        .with_point_at(1, 1, Point::new(0.43, 0.23))
-        .with_point_at(2, 2, Point::new(0.56, 0.76));
-    let (inner, _) = steps_and_vertices(&straight, page);
-    assert!((16..=36).contains(&inner), "{inner} steps");
+    let even = MeshGradient::try_even(4, (0..16).map(|n| colors[(n * 7 + n / 4) % 4]))
+        .expect("four rows of four colours");
+    let steps = |mesh: &MeshGradient| steps_and_vertices(mesh, page).0;
+    // The places of an even grid ask for nothing.
+    let by_colors = steps(&even);
+    assert!((24..=36).contains(&by_colors), "{by_colors} steps");
 
-    let bent = straight.with_point_at(1, 0, Point::new(0.33, 0.45));
-    let (outer, _) = steps_and_vertices(&bent, page);
-    assert!(
-        outer > inner + 8,
-        "{outer} steps, {inner} of straight sides"
+    let moved = (even.with_point_at(1, 1, Point::new(0.43, 0.23))).with_point_at(
+        2,
+        2,
+        Point::new(0.56, 0.76),
     );
+    assert!(steps(&moved) <= by_colors + 4, "{} steps", steps(&moved));
+    let bent = moved.with_point_at(1, 0, Point::new(0.33, 0.45));
+    assert!(steps(&bent) > by_colors + 8, "{} steps", steps(&bent));
+
+    // The encoding is steepest beside black, so a dark mesh is cut by what it shows, not by its light.
+    let dark = [Color::BLACK, Color::rgb(48, 48, 48)];
+    let dark = MeshGradient::try_even(4, (0..16).map(|n| dark[(n + n / 4) % 2])).expect("a grid");
+    assert!((12..=24).contains(&steps(&dark)), "{} steps", steps(&dark));
 }

@@ -293,19 +293,28 @@ fn a_mesh_over_a_page_follows_its_points() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    let mesh = bent();
+    // Beside black the encoding is steepest, and each colour levels off at a point where it turns.
+    let dark = [Color::BLACK, Color::rgb(48, 48, 48)];
+    let dark = MeshGradient::try_even(3, (0..9).map(|n| dark[n % 2]))
+        .expect("a grid of 3 by 3")
+        .in_color_space(GradientColorSpace::Srgb);
+    follows_over_a_page(&renderer, &bent());
+    follows_over_a_page(&renderer, &dark);
+}
+
+fn follows_over_a_page(renderer: &HeadlessRenderer, mesh: &MeshGradient) {
     let side = 1600.0;
     let mut read = 0;
     for (left, top) in (0..9).map(|at| (150 + 550 * (at % 3), 150 + 550 * (at / 3))) {
-        let shown = shown(&renderer, |canvas| {
+        let shown = shown(renderer, |canvas| {
             let over = Rect::from_xywh(-f64::from(left), -f64::from(top), side, side);
-            canvas.draw_mesh_gradient(&mesh, over, &Paint::fill(Color::WHITE));
+            canvas.draw_mesh_gradient(mesh, over, &Paint::fill(Color::WHITE));
         });
         for (x, y) in (0..12 * 12).map(|at| (3 + 11 * (at % 12), 3 + 11 * (at / 12))) {
-            if !is_inner(&mesh, side, left + x, top + y) {
+            if !is_inner(mesh, side, left + x, top + y) {
                 continue;
             }
-            let Some(expected) = modelled(&mesh, side, left + x, top + y) else {
+            let Some(expected) = modelled(mesh, side, left + x, top + y) else {
                 continue;
             };
             let shown = pixel(&shown, x, y);
