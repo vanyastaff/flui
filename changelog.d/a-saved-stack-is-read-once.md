@@ -1,4 +1,4 @@
 ### Changed
 
-- A `Restore` reads its stack once for all the runs parked in it, so a large saved stack opens in time
-  that grows with its length and not with its square.
+- A `Restore` reads its stack once for all the runs parked in it: how often it compares
+  nest prefixes grows with the length of a saved stack, not with its square.

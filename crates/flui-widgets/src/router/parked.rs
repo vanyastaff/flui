@@ -526,7 +526,6 @@ pub(super) fn in_one_run<R: Routable>(route: &R, other: &R, depth: usize) -> boo
 /// How the entries of one level stand, as a Router that opens on them places
 /// them: without those [`of_one_branch`] takes out. Read once for all the
 /// runs parked in the level, since the read goes over every entry.
-#[derive(Debug, Clone)]
 pub(super) struct PlacedLevel {
     /// The depth at which each entry starts a run of its own.
     starts: Vec<Option<usize>>,

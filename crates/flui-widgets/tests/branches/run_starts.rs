@@ -288,3 +288,23 @@ fn a_handle_of_a_run_that_left_saves_its_last_route() {
     assert_eq!(saved.stack(), tabs.stack());
     assert_eq!(saved.stack().len(), 1);
 }
+
+/// A start that goes in after a refused run is seen by the next one: it parts the entries, so the
+/// one below shows a branch of its own.
+///
+/// Red-check: how the entries stood before the start is kept.
+/// ```diff
+/// src/router/restore.rs
+/// -        self.placed = OnceCell::new();
+/// ```
+#[test]
+fn a_start_after_a_refused_run_places_the_next() {
+    let mut restore = stack(&["/", "/search"]);
+    let refused = restore.park(parked(0, 1, &["/search"]));
+    let at_none = ParkedRunError::NoBranchedRun { at: 0, depth: 1 };
+    assert_eq!(refused, Err(at_none), "one run, opened at its top entry");
+    let parted = restore.start_run(RunStart::new(1, 1));
+    parted.expect("the two are in one run");
+    let attached = restore.park(parked(0, 1, &["/search"]));
+    attached.expect("the entry below is a run of its own");
+}
