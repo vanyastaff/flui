@@ -79,6 +79,10 @@ fn a_tap_and_a_long_press_reach_the_element_they_name() {
         (1, 1),
         "a long press, and no tap"
     );
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
+    );
     t.finish();
 }
 
@@ -108,6 +112,10 @@ fn a_secondary_tap_is_a_right_click_and_a_tap_is_not() {
     assert_eq!((clicks.get(), taps.get()), (1, 0), "a right click");
     t.tap(&find::text("Note"));
     assert_eq!((clicks.get(), taps.get()), (1, 1), "a primary tap");
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
+    );
     t.finish();
 }
 

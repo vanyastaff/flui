@@ -6,7 +6,8 @@ use flui_view::prelude::*;
 use flui_view::{Signal, StatefulView, ViewState};
 use flui_widgets::prelude::HitTestBehavior;
 use flui_widgets::{
-    Column, Listener, RawButton, RawTextField, Semantics, SizedBox, Text, TextEditingController,
+    Actions, ActivateIntent, ButtonActivateIntent, CallbackAction, Column, Focus, Listener,
+    RawButton, RawTextField, Semantics, SizedBox, Text, TextEditingController,
 };
 
 /// A widget of each kind the input scenarios act on.
@@ -53,10 +54,20 @@ impl ViewState<Controls> for ControlsState {
                 .switch(on)
                 .on_click(move |ctx| subscribed.update(ctx, |on| *on = !*on))
                 .child(
-                    Listener::new()
-                        .behavior(HitTestBehavior::Opaque)
-                        .on_pointer_up(move |ctx, _| subscribed.update(ctx, |on| *on = !*on))
-                        .child(SizedBox::new(160.0, 40.0)),
+                    Actions::new(Focus::new(
+                        Listener::new()
+                            .behavior(HitTestBehavior::Opaque)
+                            .on_pointer_up(move |ctx, _| subscribed.update(ctx, |on| *on = !*on))
+                            .child(SizedBox::new(160.0, 40.0)),
+                    ))
+                    .action(CallbackAction::new(move |ctx, _: &ActivateIntent| {
+                        let _gone = subscribed.update(ctx, |on| *on = !*on);
+                    }))
+                    .action(CallbackAction::new(
+                        move |ctx, _: &ButtonActivateIntent| {
+                            let _gone = subscribed.update(ctx, |on| *on = !*on);
+                        },
+                    )),
                 ),
             Semantics::new()
                 .label("Comment")

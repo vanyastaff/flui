@@ -24,15 +24,15 @@ use flui_sdk::geometry::Radius;
 use flui_sdk::painting::styling::{
     Border, BorderRadius, BorderSide, BorderStyle, BoxDecoration, Color, FillAndBorder,
 };
-use flui_sdk::painting::typography::TextStyle;
+use flui_sdk::painting::typography::{TextFill, TextStyle};
 use flui_sdk::painting::{PaintValue, RecordField};
 use flui_sdk::platform::Brightness;
 use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisSize};
 use flui_sdk::semantics::LiveSetting;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Column, DecoratedBox, ExcludeSemantics, IgnorePointer, MouseRegion, Padding, Semantics, Text,
-    WidgetState, WidgetStates,
+    Column, DecoratedBox, DefaultTextStyle, ExcludeSemantics, IgnorePointer, MouseRegion, Padding,
+    Semantics, Text, WidgetState, WidgetStates,
 };
 
 use crate::color_scheme::ColorScheme;
@@ -328,10 +328,10 @@ fn helper_or_error_line(decoration: &InputDecoration) -> Option<(&str, Supportin
 /// a future `TextField` wires `focused`/`is_empty` from its own `FocusNode`/
 /// `TextEditingController`; a standalone consumer passes them explicitly.
 ///
-/// The container's fill and underline are read at paint (ADR-0423 §5), so a
+/// The container's fill and underline and the colour of the label are read at paint (ADR-0423 §5), so a
 /// pointer that enters or leaves repaints them and builds nothing, unless the
-/// theme gives a text of the field another style for it: the M3 defaults do so
-/// for the label of an unfocused field in error alone.
+/// theme gives the hint or the supporting line another style for it, or the label one that differs
+/// in more than a plain colour. The M3 defaults do neither.
 ///
 /// # Supporting line
 ///
@@ -456,16 +456,21 @@ enum SupportingLine {
 
 /// The text styles of the parts a field shows, `None` for a part it does not
 /// show. The build reads them, so a state that moves one builds the field
-/// again: under the M3 defaults only a hover of an unfocused field in error does.
+/// again. The label leaves its colour out where [`LABEL_COLOR`] holds it.
 #[derive(Clone, Default, PartialEq)]
 struct FieldTextStyles {
     label: Option<TextStyle>,
+    /// Whether the label is painted in [`LABEL_COLOR`]: its style names a colour.
+    label_color_is_live: bool,
     hint: Option<TextStyle>,
     line: Option<TextStyle>,
 }
 
 /// The container's fill and underline, read from the field's source at paint.
 const CONTAINER: RecordField<0> = RecordField;
+
+/// The colour of the label, read from the field's source at paint.
+const LABEL_COLOR: RecordField<1> = RecordField;
 
 impl FieldStyle {
     fn new(view: &InputDecorator, shows_hint: bool, theme: Rc<ThemeData>) -> Self {
@@ -504,13 +509,16 @@ impl FieldStyle {
 }
 
 impl PaintedStyle for FieldStyle {
-    type Painted = (FillAndBorder,);
+    type Painted = (FillAndBorder, Color);
     type Composed = FieldTextStyles;
 
-    const UNRESOLVED: Self::Painted = (FillAndBorder {
-        fill: Color::TRANSPARENT,
-        border: None,
-    },);
+    const UNRESOLVED: Self::Painted = (
+        FillAndBorder {
+            fill: Color::TRANSPARENT,
+            border: None,
+        },
+        Color::TRANSPARENT,
+    );
 
     fn resolve(&self, hover: WidgetStates) -> (Self::Painted, FieldTextStyles) {
         let states = self.states(hover);
@@ -548,7 +556,7 @@ impl PaintedStyle for FieldStyle {
             border: Some(Border::new(None, None, Some(indicator), None)),
         };
 
-        let label = self.has_label.then(|| {
+        let label: Option<TextStyle> = self.has_label.then(|| {
             theme
                 .and_then(|theme| theme.label_style.as_ref())
                 .map_or_else(
@@ -587,7 +595,23 @@ impl PaintedStyle for FieldStyle {
             }
             .unwrap_or_default()
         });
-        ((container,), FieldTextStyles { label, hint, line })
+        let label_color = match label.as_ref().and_then(TextStyle::fill) {
+            Some(TextFill::Color(color)) => Some(*color),
+            _ => None,
+        };
+        let styles = FieldTextStyles {
+            label: match label_color {
+                Some(_) => label.map(|style| style.with_fill(None)),
+                None => label,
+            },
+            label_color_is_live: label_color.is_some(),
+            hint,
+            line,
+        };
+        (
+            (container, label_color.unwrap_or(Color::TRANSPARENT)),
+            styles,
+        )
     }
 }
 
@@ -652,12 +676,20 @@ impl ViewState<InputDecorator> for InputDecoratorState {
                     label_style = label_style.with_font_size(font_size * 0.75);
                 }
             }
+            let label = if styles.label_color_is_live {
+                let color = PaintValue::live(Rc::clone(self.control.source()), LABEL_COLOR);
+                DefaultTextStyle::merge(ctx, &label_style, Text::new(label_text))
+                    .live_color(color)
+                    .boxed()
+            } else {
+                Text::new(label_text).style(label_style).boxed()
+            };
             // A field that names itself announces the label; otherwise the
             // label stays readable here.
             rows.push(
                 ExcludeSemantics::new()
                     .excluding(view.child_names_itself)
-                    .child(Text::new(label_text).style(label_style))
+                    .child(label)
                     .boxed(),
             );
         }

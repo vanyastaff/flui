@@ -29,7 +29,7 @@ use super::{
 };
 use crate::parley_text::{Dropped, InlineBoxSpec, ParagraphLayout, ParagraphSpec};
 use crate::text_layout::{FontsKey, TextContext, TextLayoutError};
-use crate::typography::{InlineSpan, TextAlign, TextOverflow, TextSpan, TextStyle};
+use crate::typography::{InlineSpan, SharedText, TextAlign, TextOverflow, TextSpan, TextStyle};
 
 /// Lays out and paints a text of one style that may be long and is edited: what
 /// a field of many lines holds.
@@ -332,7 +332,6 @@ impl LongTextPainter {
             font_weight_adjustment: self.font_weight_adjustment,
             boxes: &boxes,
             own_boxes: Boxes::new(),
-            span: [(String::new(), None)],
             room: self.spare.take(),
         };
         let last = self.blocks.all().len() - 1;
@@ -443,7 +442,6 @@ impl LongTextPainter {
             font_weight_adjustment: self.font_weight_adjustment,
             boxes: &boxes,
             own_boxes: Boxes::new(),
-            span: [(String::new(), None)],
             room: None,
         };
         let last = self.blocks.all().len() - 1;
@@ -542,9 +540,6 @@ struct Shaper<'a> {
     boxes: &'a [InlineBoxSpec],
     /// and those in the block asked of last, each at its byte in the block.
     own_boxes: Boxes,
-    /// The one span a block is shaped from, whose room every block's text takes
-    /// in turn.
-    span: [(String, Option<TextStyle>); 1],
     /// A layout nothing reads any more, whose buffers the next block is shaped into.
     room: Option<ParagraphLayout>,
 }
@@ -601,12 +596,10 @@ impl Shaper<'_> {
         before: Option<ParagraphLayout>,
     ) -> Result<ParagraphLayout, TextLayoutError> {
         self.take_boxes_of(block);
-        let text = &mut self.span[0].0;
-        text.clear();
-        text.push_str(&self.text[block.text()]);
+        let span = [(SharedText::from(&self.text[block.text()]), None)];
         context.relayout_unshared(
             &ParagraphSpec {
-                spans: &self.span,
+                spans: &span,
                 inline_boxes: &self.own_boxes,
                 default_style: self.resolved.style.as_ref(),
                 font_size: self.resolved.font_size,

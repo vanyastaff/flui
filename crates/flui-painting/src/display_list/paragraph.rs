@@ -603,7 +603,7 @@ mod tests {
         let still = TextContext::new(&FontCollection::new())
             .shape(&ParagraphSpec {
                 font_weight_adjustment: 0,
-                spans: &[("line\n".repeat(50), None)],
+                spans: &[("line\n".repeat(50).into(), None)],
                 inline_boxes: &[],
                 default_style: None,
                 font_size: 16.0,

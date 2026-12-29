@@ -4,6 +4,7 @@ use std::num::NonZeroUsize;
 
 use parley::{Alignment, AlignmentOptions, Layout};
 
+use super::hyphen::fit_hyphens;
 use super::{ParagraphSpec, Unpainted};
 use crate::parley_text::line_ends::lines_reach;
 use crate::parley_text::shape_cache::Shaping;
@@ -55,13 +56,14 @@ pub(in crate::parley_text) fn longest_line(width: f32, above: usize) -> f32 {
     }
 }
 
-/// Breaks `layout` into lines at `width`, but for those after the first `above`, which end at hard
+/// Breaks `layout`, a layout of `text`, into lines at `width`, but for those after the first `above`, which end at hard
 /// breaks alone, and places them as `aligned` says: how, and by how wide a box.
 ///
 /// The shaped clusters are reused: this repeats line breaking, not shaping. Parley aligns the
 /// lines when the breaker finishes, so the alignment is set first.
 pub(super) fn break_above(
     layout: &mut Layout<Unpainted>,
+    text: &str,
     width: f32,
     above: usize,
     aligned: Option<(Alignment, f32)>,
@@ -87,6 +89,7 @@ pub(super) fn break_above(
         }
     }
     breaker.finish();
+    fit_hyphens(layout, text, width, above, aligned);
 }
 
 /// How wide a paragraph is whose lines reach `reach` in a box between `min_width` and
