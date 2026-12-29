@@ -133,7 +133,7 @@ grazes it, before it is compared. A directional light keeps its constant bias.
 ### Confirmation
 
 - `tests::scene3d_shadows_readback::a_shadow_falls_where_the_rays_past_the_blocker_end` (each kind
-  of light against the geometry, and no speckle on what is lit),
+  of light against the geometry), `a_ball_does_not_darken_the_side_a_lamp_lights`,
   `a_point_light_casts_through_every_face_and_across_their_edges`,
   `the_last_of_twelve_casting_lights_casts_its_shadow`,
   `a_blocker_near_a_lamp_casts_over_a_wide_ground`, `a_double_sided_mesh_casts_from_behind` and
