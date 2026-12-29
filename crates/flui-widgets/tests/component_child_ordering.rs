@@ -16,6 +16,7 @@ use crate::common::boxes_under_fixture;
 use flui_foundation::geometry::{Offset, Size};
 use flui_interaction::gesture::PanClaim;
 use flui_objects::{RenderConstrainedBox, RenderFlex};
+use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
 use flui_testing::frame::RenderGeometry;
 use flui_testing::scenario::Tester;
@@ -167,7 +168,7 @@ pub(crate) fn a_lazy_list_item_keeps_its_containers_children_in_slot_order() {
                 }),
             );
             let case = format!("{container:?} with a {first:?} first child");
-            let boxes = t.frame().render_all::<RenderConstrainedBox>();
+            let boxes = t.frame().render_all::<Mounted<RenderConstrainedBox>>();
             let first_box = sized(&boxes, Size::new(44.0, 44.0), &case);
             let second_box = sized(&boxes, Size::new(30.0, 50.0), &case);
             assert!(

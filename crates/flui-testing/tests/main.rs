@@ -413,6 +413,8 @@ mod scenario_macro;
 mod scenario_tree;
 #[path = "scenario_window.rs"]
 mod scenario_window;
+#[path = "screen_audit.rs"]
+mod screen_audit;
 #[path = "scripts.rs"]
 mod scripts;
 #[path = "self_rescheduling_local_post_frame.rs"]

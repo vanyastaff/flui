@@ -21,17 +21,17 @@ fn a_check_that_did_not_pass_says_why() {
             Some("the wait ended unsatisfied after 1 frame"),
         ),
         (
-            "audit.accessibility",
+            "audit.screen",
             json!({ "verdict": "pass", "checked": ["unnamed"] }),
             None,
         ),
         (
-            "audit.accessibility",
+            "audit.screen",
             json!({ "verdict": "fail", "checked": ["unnamed"], "truncated": 3 }),
             Some("the audit found 3 defect(s)"),
         ),
         (
-            "audit.accessibility",
+            "audit.screen",
             json!({ "verdict": "cannot_verify", "checked": [] }),
             Some("the audit could not check 0 of its rules"),
         ),

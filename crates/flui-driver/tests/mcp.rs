@@ -396,7 +396,8 @@ fn names(tools: &[Value]) -> Vec<&str> {
 }
 
 /// The most bytes the core tools' descriptions and parameters take of a model's context.
-const CORE_BYTES: usize = 24 << 10;
+/// About 2 KiB a tool.
+const CORE_BYTES: usize = 25 << 10;
 
 #[test]
 fn with_no_flag_the_core_methods_are_the_tools() {
@@ -405,6 +406,7 @@ fn with_no_flag_the_core_methods_are_the_tools() {
     assert_eq!(
         names(&tools),
         [
+            "audit_screen",
             "element_locate",
             "element_perform_action",
             "element_press_keys",
@@ -540,8 +542,6 @@ fn every_tool_is_described_by_its_method() {
         [
             // Each needs an authority no grant gives.
             "app.launch",
-            // The driver composes none of these yet.
-            "audit.screen",
             // It gives the application a path of the machine.
             "dialog.answer_path",
             // Events and recordings are streams.

@@ -1,9 +1,10 @@
 //! Per-node layout calculation cache.
 //!
-//! Three bounded inline tables allocated behind one lazy `Box`:
+//! Four bounded inline tables allocated behind one lazy `Box`:
 //! intrinsic dimensions keyed by `(dimension, extent)`, dry-layout sizes
-//! keyed by incoming constraints, and dry baselines keyed by
-//! `(baseline, constraints)`. The storage lives on the framework side
+//! keyed by incoming constraints, dry baselines keyed by
+//! `(baseline, constraints)` and sizes keyed by a [`Room`] that asks about the
+//! content. The storage lives on the framework side
 //! (`RenderState`), not on the render object: objects stay pure `compute_*`
 //! functions and the pipeline owns memoization and invalidation.
 //!
@@ -15,6 +16,7 @@
 use flui_foundation::geometry::Size;
 
 use crate::constraints::BoxConstraints;
+use crate::layout::Room;
 use crate::traits::TextBaseline;
 
 /// Slot count for cached intrinsic `(dimension, extent)` queries.
@@ -27,6 +29,9 @@ const DRY_LAYOUT_CAP: usize = 8;
 
 /// Slot count for cached dry-baseline `(baseline, constraints)` queries.
 const BASELINE_CAP: usize = 4;
+
+/// Slot count for cached sizes in rooms that ask about the content: each end of each axis once.
+const CONTENT_CAP: usize = 4;
 
 /// Which intrinsic dimension a query asks for.
 ///
@@ -159,7 +164,7 @@ impl<K: Copy + Eq, V: Copy, const CAP: usize> SmallSlotCache<K, V, CAP> {
     }
 }
 
-/// Box-protocol layout cache: three bounded inline tables lazily allocated
+/// Box-protocol layout cache: four bounded inline tables lazily allocated
 /// behind one `Box`. Most nodes are never probed for intrinsics, so a cold
 /// cache costs one pointer (8 bytes), and a warm cache performs at most one
 /// heap allocation with a hard upper bound on memory.
@@ -168,7 +173,7 @@ pub struct BoxLayoutCache {
     slots: Option<Box<InlineSlots>>,
 }
 
-/// The three bounded inline tables, allocated together on first insert.
+/// The four bounded inline tables, allocated together on first insert.
 #[derive(Debug)]
 struct InlineSlots {
     /// `(dimension, extent) -> intrinsic size`.
@@ -177,6 +182,8 @@ struct InlineSlots {
     dry_layout_sizes: SmallSlotCache<ConstraintsKey, Size, DRY_LAYOUT_CAP>,
     /// `(baseline, constraints) -> dry baseline` (`None` = computed, no baseline).
     dry_baselines: SmallSlotCache<BaselineKey, Option<f64>, BASELINE_CAP>,
+    /// `room -> size`, for a room that asks about the content.
+    content_sizes: SmallSlotCache<Room, Size, CONTENT_CAP>,
 }
 
 impl Default for InlineSlots {
@@ -190,6 +197,7 @@ impl Default for InlineSlots {
                 0.0,
             ),
             dry_layout_sizes: SmallSlotCache::new(ConstraintsKey([0; 4]), Size::ZERO),
+            content_sizes: SmallSlotCache::new(Room::tight(Size::ZERO), Size::ZERO),
             dry_baselines: SmallSlotCache::new(
                 BaselineKey {
                     baseline: TextBaseline::Alphabetic,
@@ -279,7 +287,20 @@ impl BoxLayoutCache {
         );
     }
 
-    /// Drops cached dry-layout sizes and dry baselines, leaving cached
+    /// The size kept for `room`, one that asks about the content.
+    pub(crate) fn peek_content(&self, room: Room) -> Option<Size> {
+        self.slots.as_ref()?.content_sizes.get(room)
+    }
+
+    /// Keeps the size answered in `room`, one that asks about the content.
+    pub(crate) fn insert_content(&mut self, room: Room, size: Size) {
+        self.slots
+            .get_or_insert_default()
+            .content_sizes
+            .insert(room, size);
+    }
+
+    /// Drops cached dry-layout sizes, dry baselines and content sizes, leaving cached
     /// intrinsic dimensions intact. Returns `true` if any dry entry was
     /// cleared.
     pub fn clear_dry(&mut self) -> bool {
@@ -288,7 +309,8 @@ impl BoxLayoutCache {
         };
         let cleared_layout = slots.dry_layout_sizes.clear();
         let cleared_baselines = slots.dry_baselines.clear();
-        cleared_layout || cleared_baselines
+        let cleared_content = slots.content_sizes.clear();
+        cleared_layout || cleared_baselines || cleared_content
     }
 }
 
@@ -315,13 +337,15 @@ impl ProtocolLayoutCache for BoxLayoutCache {
         };
         let had_cache = !slots.intrinsic_dimensions.is_empty()
             || !slots.dry_layout_sizes.is_empty()
-            || !slots.dry_baselines.is_empty();
+            || !slots.dry_baselines.is_empty()
+            || !slots.content_sizes.is_empty();
         if had_cache {
             // Keep the single boxed allocation so the next frame reuses it
             // with zero heap allocations.
             slots.intrinsic_dimensions.clear();
             slots.dry_layout_sizes.clear();
             slots.dry_baselines.clear();
+            slots.content_sizes.clear();
         }
         had_cache
     }

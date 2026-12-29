@@ -56,7 +56,7 @@ use flui_rendering::{
     },
     parent_data::TableCellParentData,
     pipeline::LocalRenderInvalidationHandle,
-    traits::{RenderBox, TextBaseline},
+    traits::{ContentFit, RenderBox, TextBaseline},
 };
 
 /// Lays out children in a row-major grid: `column_count` cells per row, with
@@ -811,6 +811,10 @@ impl RenderBox for RenderTable {
         self.rows_disjoint = next_rows_disjoint;
 
         Ok(constraints.constrain(Size::new(table_width, row_top)))
+    }
+
+    fn content_fit(&self, _size: Size) -> ContentFit {
+        ContentFit::HoldsChildren
     }
 
     fn compute_dry_layout(

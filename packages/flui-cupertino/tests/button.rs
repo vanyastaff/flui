@@ -19,9 +19,9 @@ use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::tree::children_of;
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find, matcher};
 
-/// The window a button fills: 100 points across, the 44-point minimum tall.
+/// A window a button fits in: 100 points across, 60 tall.
 fn button_window() -> TestWindow {
-    TestWindow::new(WindowSpec::new(100, 44))
+    TestWindow::new(WindowSpec::new(100, 60))
 }
 
 /// A press of the button labelled "Tap" held for `hold`, at its centre.
@@ -423,7 +423,7 @@ pub fn the_press_fade_follows_the_held_contact_and_a_cancelled_press_restores_it
     let taps = Rc::new(Cell::new(0));
     let counted = Rc::clone(&taps);
     let mut t = Tester::mount_in(
-        Constrain::loose(Size::new(100.0, 44.0)).child(
+        Constrain::loose(Size::new(100.0, 60.0)).child(
             CupertinoButton::new(Text::new("Tap"))
                 .on_pressed(move |_| counted.set(counted.get() + 1)),
         ),

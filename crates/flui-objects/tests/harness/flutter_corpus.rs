@@ -23,6 +23,7 @@ use flui_objects::{
 };
 use flui_painting::Alignment;
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::{FlexFit, FlexParentData, StackParentData};
 use flui_rendering::testing::{LayoutRun, RenderTester, TreeNode, box_node, inspect};
 use serde_json::{Map, Value};
@@ -151,22 +152,24 @@ fn tree(node: &Value) -> TreeNode {
         None => parent,
     };
     match text(node, "kind") {
-        "SizedBox" => with_child(box_node(RenderConstrainedBox::new(
+        "SizedBox" => with_child(box_node(Mounted::new(RenderConstrainedBox::new(
             BoxConstraints::tight_for(maybe(node, "width"), maybe(node, "height")),
-        ))),
-        "ConstrainedBox" => with_child(box_node(RenderConstrainedBox::new(BoxConstraints::new(
-            number(node, "minWidth"),
-            bound(node, "maxWidth"),
-            number(node, "minHeight"),
-            bound(node, "maxHeight"),
+        )))),
+        "ConstrainedBox" => with_child(box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::new(
+                number(node, "minWidth"),
+                bound(node, "maxWidth"),
+                number(node, "minHeight"),
+                bound(node, "maxHeight"),
+            ),
         )))),
         // `EdgeInsets::new` takes the edges clockwise from the top, as CSS does.
-        "Padding" => with_child(box_node(RenderPadding::new(EdgeInsets::new(
+        "Padding" => with_child(box_node(Mounted::new(RenderPadding::new(EdgeInsets::new(
             number(node, "top"),
             number(node, "right"),
             number(node, "bottom"),
             number(node, "left"),
-        )))),
+        ))))),
         "Align" => {
             let mut align = RenderAlign::new(alignment(node, "x", "y"));
             if let Some(factor) = maybe(node, "widthFactor") {
@@ -175,17 +178,17 @@ fn tree(node: &Value) -> TreeNode {
             if let Some(factor) = maybe(node, "heightFactor") {
                 align = align.with_height_factor(factor);
             }
-            with_child(box_node(align))
+            with_child(box_node(Mounted::new(align)))
         }
-        "AspectRatio" => with_child(box_node(RenderAspectRatio::new(
+        "AspectRatio" => with_child(box_node(Mounted::new(RenderAspectRatio::new(
             AspectRatioFactor::try_new(number(node, "ratio"))
                 .expect("a case's aspect ratio is finite and positive"),
-        ))),
-        "IntrinsicWidth" => with_child(box_node(RenderIntrinsicWidth::new(
+        )))),
+        "IntrinsicWidth" => with_child(box_node(Mounted::new(RenderIntrinsicWidth::new(
             maybe(node, "stepWidth"),
             maybe(node, "stepHeight"),
-        ))),
-        "IntrinsicHeight" => with_child(box_node(RenderIntrinsicHeight::new())),
+        )))),
+        "IntrinsicHeight" => with_child(box_node(Mounted::new(RenderIntrinsicHeight::new()))),
         "Flex" => {
             let flex = match text(node, "direction") {
                 "row" => RenderFlex::row(),

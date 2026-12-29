@@ -170,7 +170,7 @@ fn what_an_audit_says_of_a_text_is_redacted_with_it() {
         let trace = record(&mut counter(), &dir, options, |driver| {
             let window = driver.main_window()?.id();
             driver
-                .call_value("audit.accessibility", json!({ "window": window }))
+                .call_value("audit.screen", json!({ "window": window }))
                 .map(drop)
         });
         let answer = trace.steps().last().and_then(|step| step.result.cloned());

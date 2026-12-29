@@ -30,6 +30,7 @@ use flui_platform::input::pointer::{
     PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind, PointerMove,
     PointerPosition, PointerPress, PointerRelease, PointerSample, PointerSource,
 };
+use flui_protocol::audit::AuditRule;
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::replay::MouseScript;
 use flui_testing::scenario::gesture::{Gesture, Keys, Pointer};
@@ -513,6 +514,9 @@ pub(crate) fn a_press_below_a_clipped_text_finds_the_text_there() {
     let at = scene.at(0, 0.02);
     scene.clicks(at, 2);
     assert_eq!(scene.selected().as_deref(), Some("one"));
+    scene
+        .t
+        .expect_finding(AuditRule::TextCut, "the text is cut on purpose");
     scene.t.finish();
 
     // Where nothing stands below the box, the nearest line that is shown is pressed.
@@ -521,6 +525,9 @@ pub(crate) fn a_press_below_a_clipped_text_finds_the_text_there() {
     let top = scene.paragraphs()[0].rect.top();
     scene.clicks(LogicalPoint::new(5.0, top + line * 2.5), 2);
     assert_eq!(scene.selected().as_deref(), Some("one"));
+    scene
+        .t
+        .expect_finding(AuditRule::TextCut, "the text is cut on purpose");
     scene.t.finish();
 }
 
@@ -704,6 +711,9 @@ pub(crate) fn a_click_targets_the_keys_which_cross_at_the_shown_end() {
     assert_eq!(scene.selected().as_deref(), Some("Shown\n"));
     scene.key("Shift+ArrowLeft");
     assert_eq!(scene.selected().as_deref(), Some("Shown"));
+    scene
+        .t
+        .expect_finding(AuditRule::TextCut, "the text is cut on purpose");
     scene.t.finish();
 }
 

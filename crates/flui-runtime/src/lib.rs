@@ -105,7 +105,7 @@ mod table_test;
 pub use host_input::{HostInput, ShownFrame};
 pub use input_record::{
     DeadlineRow, DecisionRow, InputRecord, InputRow, PreferencesRow, RecordedMember,
-    RecordedSequence, RecordedSurface, RecordingStart, RecordingWindow,
+    RecordedSequence, RecordedSurface, RecordingStart, RecordingWindow, platform_input_time,
 };
 pub use input_tap::{
     InputTap, InputTapFactory, InputTapHandle, InputTaps, RecordingIncomplete, TapFailure,

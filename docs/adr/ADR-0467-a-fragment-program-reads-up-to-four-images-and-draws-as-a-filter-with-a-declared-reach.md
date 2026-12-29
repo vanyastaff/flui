@@ -3,6 +3,7 @@
 - **Status:** Implemented (2026-12-20)
 - **Date:** 2026-12-16
 - **Revised:** 2026-12-24: §1 gives the textures of a program and its uniform block a group each (ADR-0524).
+- **Revised:** 2026-12-29: §5 states the range of a program's answer, which the host cut to `0..=1`.
 - **Supersedes:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
   §1 for `ProgramDraws`' fields only: `ProgramDraws` and
   `ProgramPipelineKey` gain the program's uses (`Paint`, `Filter`, `Mask`)
@@ -150,6 +151,13 @@ A program refused at replay fails closed:
 a non-finite value or an offset outside the declared uniform bytes. Every caller moves in the same
 change, and the old names go.
 
+### §5. The answer
+
+A program answers a straight colour in extended sRGB, in the range of a `Color` (ADR-0470 §2): each channel
+within `±65504`, so an HDR highlight and a colour outside sRGB reach the target, and the alpha within
+`0..=1`. The host bounds both (`answeredColor`), so that no answer stores infinity in a half float, which a
+blur would spread. A target of 8 bits clips what it stores, as it does any other paint's.
+
 ### Consequences
 
 - Good, because a program samples textures and filters what lies below a widget, and a wrong reach
@@ -180,6 +188,7 @@ change, and the old names go.
   painter's pipeline-build count (`FramePainter::take_pipeline_builds`,
   `crates/flui-engine/src/painter.rs:1236`, reported through
   `crates/flui-engine/src/frame/painter_reports.rs:137`) at 0.
+- A readback test: `a_program_answers_an_extended_colour` (`crates/flui-engine/src/tests/hdr_readback.rs`).
 
 ## Pros and cons of the options
 
