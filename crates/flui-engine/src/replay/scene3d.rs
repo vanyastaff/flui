@@ -265,21 +265,25 @@ impl GpuReplay {
         drawn
     }
 
-    /// Draws each of `surfaces` into a pooled texture of its own size, which
-    /// `textures` holds under the same index.
+    /// Draws each of `surfaces` into level zero of a pooled texture of its own size and as many
+    /// levels as `levels_of` answers for that size, which
+    /// `textures` holds under the same index. The levels after it are the caller's to draw.
     pub(super) fn rasterize_live_surfaces(
         &mut self,
         surfaces: &[IsolatedSurface],
+        levels_of: impl Fn((u32, u32)) -> u32,
         textures: &mut Vec<PooledTexture>,
         ctx: &mut ReplayContext<'_>,
     ) -> Result<()> {
         textures.clear();
         for surface in surfaces {
             let dim = (surface.width.max(1), surface.height.max(1));
-            let texture =
-                ctx.resources
-                    .layer_texture_pool_mut()
-                    .acquire(dim.0, dim.1, ctx.surface_format);
+            let texture = ctx.resources.layer_texture_pool_mut().acquire_chain(
+                dim.0,
+                dim.1,
+                ctx.surface_format,
+                levels_of(dim),
+            );
             self.over_attachment(
                 crate::pixel_space::AttachmentOrigin::ROOT,
                 dim,
@@ -288,7 +292,7 @@ impl GpuReplay {
                     replay.render_items_to_offscreen(
                         &surface.items,
                         &surface.final_segment,
-                        RenderTarget::sampleable(texture.view(), texture.texture()),
+                        RenderTarget::sampleable(texture.target(), texture.texture()),
                         ctx,
                     )
                 },

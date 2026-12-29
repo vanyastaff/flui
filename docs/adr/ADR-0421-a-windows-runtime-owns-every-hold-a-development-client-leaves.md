@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-08)
 - **Date:** 2026-12-08
+- **Revised:** 2026-12-29 (§7, §9: a session starts with every authority and a front end takes away what was not granted, checked by `Driver`, there being no `Device`; an authority granted for no listed tool is refused at the start; what `session.close` does over MCP)
 - **Revised:** 2026-12-28 (§1, §3, §9: the hold `dialog` and the authority `files` of [ADR-0558](ADR-0558-a-windows-dialog-is-a-question-its-development-client-may-answer-in-the-systems-place.md))
 - **Revised:** 2026-12-23 (§4, input paths: a key a screen reader sends on is the lane's; §4, withdrawal: a client that went, and a driver whose own budget ended, withdraw too, and what a session, a command and a run do with a `cancel` is stated; §5, §7, §8 and the rows on a run: the runs of an app are no longer counted, ADR-0502; §7, the end: a call a leaving client waits for is withdrawn, so its trace is whole, and a client that does not read holds up neither; §7, the adapter: a server that keeps traces has one connection, with a trace of each; §7, a drive session: `session.close` ends it, its file names no epoch, and it takes no recording or subscription; §8, the connection's sink: it takes an event, one it loses is counted with the events dropped, and a line that cannot be read ends its conversation), 2026-12-24 (§5: `ErrorObject` is one pointer wide itself, so nothing returns it in a `Box`; §7, the adapter: a wait goes over a connection of its own and holds up no call after it; §10: a client that asks is told that a call goes on, and why no call is answered with a task), 2026-12-25 (§3: one trait whose handler is handed `Held` of its row's kind, and what of a handler the compiler does not hold; §8, a filter: a wait is refused as a subscription is, and `window.announcement_added` is emitted)
 - **Supersedes:** the sections §12 names, each for the clause it quotes there:
@@ -813,6 +814,10 @@ epoch of the run it last reached (§5).
   answer; a call that arrives while the check or the close is under way waits for it and then
   dials. A close by this rule ended a lease that held nothing, so the next result says nothing
   of it, unless another run of the app answers: that one is said to have replaced the first.
+- **`session.close`** is the adapter's own: it closes the two connections, which ends their leases and
+  their trace, and answers. The app runs on, since the adapter only attached to it. The next call dials
+  anew, and its result says nothing of a connection replaced, since the model asked for that; one that
+  finds another run of the app says so, as after the idle rule. The tool has no `keep_app`: there is no app of the adapter's to keep. A wait under way is on a connection of its own and goes on.
 - **Traces.** Under `--traces <dir>` the adapter holds one connection, the driver's unless
   `--read-only`, and makes every call over it one at a time, a wait among them, so a trace
   ([ADR-0241](ADR-0241-driver-trace-format.md)) has a model's reads and acts in the order they were
@@ -949,8 +954,8 @@ pub struct Grant {
     pub tiers: Vec<Tier>,            // --caps; `core` is always in
     pub only: Vec<String>,           // --tools
     pub except: Vec<String>,         // --exclude-tools
-    pub authorities: Vec<Authority>, // --allow os,launch,attach,files
-    pub keep_text: bool,             // --keep-text, of a recording a model asks for (§8)
+    pub authorities: Vec<Authority>, // --allow files; os, launch and attach once a tool needs one
+    pub keep_text: bool,             // --keep-text, of a recording a model asks for (§8); not built
     pub read_only: bool,             // --read-only: no driver connection
     pub idle_timeout: Option<Duration>, // --idle-timeout, 5 minutes; `never` is None
     pub traces: Option<TraceOptions>, // --traces; --keep-text is of them too, and --keep-captures
@@ -963,13 +968,17 @@ pub struct Grant {
   touches or makes a hold, whatever tier is granted, so a tool that can leave a hold comes with
   the one that says what is held. The list is a function of the grant and the table, the same
   on every connection and for the life of the process, in table order.
-- The check is where the host is reached, not in the list. `flui_driver::Device` is built with
-  the authorities it was granted: it has a lane only with `os`, starts a process only with
-  `launch`, and dials an endpoint other than its session's only with `attach`. A row whose
-  `NEEDS` is not granted is refused `not_supported`, capability `authority.<name>`, whichever
-  front end asked. The `os` path of a gesture is a parameter of a core row: with no lane it is
+- The check is where the host is reached, not in the list. A `flui_driver::Driver` starts with every
+  authority, since a person wrote the program or typed the command, and `Driver::restrict_to` leaves
+  it those that were granted: the adapter calls it on each connection as it opens, and none comes back. A row
+  whose `NEEDS` is not among them is refused `not_supported`, capability `authority.<name>`, before it
+  is sent, and is left out of what the session says it can do, whichever front end asked. Without `os` the session has no lane, one attached to it
+  included. The `os` path of a gesture is a parameter of a core row: with no lane it is
   refused `not_supported`, capability `os_input`, at the lane's seam for every row that plays
   input, and the listed schema of `via` leaves `os` out.
+- A person is offered the authorities a tool of the server needs, and no other. One granted where no
+  listed tool needs it (`--allow files` without `--caps control`) is refused as the server starts,
+  naming the tools that do.
 - With no flag the server lists the core set, connects to the session it was started for, and
   reaches nothing but that app. `app.launch` moves from the core tier to `control` and needs
   `launch`; `window.log` takes its place, so the read the shipped server already lists stays
@@ -1276,7 +1285,8 @@ names one that exists.
 | A filter that can select nothing is refused | `flui-runtime`'s `a_filter_that_can_select_nothing_is_refused`, over every name of the vocabulary; it changes ADR-0403 §5's decision: accepting such a filter let a wait end at its timeout |
 | `window.announcement_added` is emitted once for each message, and never for one said before an agent came | `flui-runtime`'s `an_announcement_reaches_a_subscription_and_a_wait`, `an_announcement_made_before_the_agent_came_is_not_told`, `an_announcement_reaches_a_subscriber_that_holds_no_window` |
 | A hello names the events a filter may name | `flui-runtime`'s `one_driver_at_a_time_and_an_observer_never_changes_the_app` |
-| With no flag nothing reaches the host, and a lane's row needs `os` | `flui-driver`'s `without_a_grant_no_row_reaches_the_host`, over the table; `the_os_path_is_refused_without_a_lane_on_every_row_that_plays_input`; the `const` assertion in the table's macro |
+| With no flag nothing reaches the host, and a lane's row needs `os` | `flui-driver`'s `a_method_whose_authority_was_not_granted_never_reaches_the_app`, called by name and by type; `a_session_without_the_os_authority_has_no_lane`; `a_path_needs_the_files_authority`, `a_grant_that_names_what_it_does_not_give_is_refused` and `every_tool_is_described_by_its_method`, over the table; the `const` assertion in the table's macro |
+| A model lets the app go, and is told of no loss it asked for | `flui-driver`'s `a_model_lets_the_app_go`, `a_loss_before_a_close_is_not_told_after_it`, `a_loss_a_cancelled_call_found_is_not_told_by_the_close` and `a_close_nobody_waits_for_does_not_hold_up_the_calls_after_it` |
 | The core set | `flui-protocol`'s `the_core_set_is_the_thirteen_tools_mcp_lists_by_default`, which exists, with `window.log` for `app.launch`: the old list let a model start a process by default |
 | Every tool writes four hints from its row | `flui-driver`'s `every_tool_is_described_by_its_method` and `the_hints_say_what_a_call_leaves` |
 | The list is one for every connection, in table order, within its budget | `Grant::listed`, a function of the grant and the table alone; `with_no_flag_the_core_methods_are_the_tools`, which holds the size of the core descriptions and parameters; the spec's token-size test of a snapshot's outline |
