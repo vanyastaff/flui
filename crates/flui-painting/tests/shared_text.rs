@@ -23,10 +23,16 @@ fn a_shared_text_is_its_text() {
         assert_eq!(String::from(text.clone()), "Paid");
         let (same, other) = ("Paid", "Sent");
         let other_owned = other.to_owned();
-        assert!(text == same && same == text && text == *same && *same == text);
-        assert!(text == owned && owned == text);
-        assert!(text != other && other != text && text != *other && *other != text);
-        assert!(text != other_owned && other_owned != text);
+        assert_eq!(
+            [text == same, same == text, text == *same, *same == text],
+            [true; 4]
+        );
+        assert_eq!([text == owned, owned == text], [true; 2]);
+        assert_eq!(
+            [text == other, other == text, text == *other, *other == text],
+            [false; 4]
+        );
+        assert_eq!([text == other_owned, other_owned == text], [false; 2]);
     }
     assert_eq!(SharedText::from('é'), "é");
 }
@@ -36,8 +42,8 @@ fn a_shared_text_is_its_text() {
 fn a_copy_shares_the_string() {
     let given = Arc::<str>::from("Paid");
     let text = SharedText::from(Arc::clone(&given));
-    assert!(Arc::ptr_eq(text.as_arc(), &given));
-    assert!(Arc::ptr_eq(text.clone().as_arc(), &given));
+    let copy = text.clone();
+    assert!(Arc::ptr_eq(text.as_arc(), &given) && Arc::ptr_eq(copy.as_arc(), &given));
     let empty = [SharedText::from(""), SharedText::from(String::new())];
     assert!(Arc::ptr_eq(empty[0].as_arc(), empty[1].as_arc()));
 }
