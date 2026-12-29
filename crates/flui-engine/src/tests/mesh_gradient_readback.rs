@@ -656,29 +656,32 @@ fn the_tip_of_a_mesh_has_the_color_of_its_point() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    let (gray, white) = (Color::rgb(110, 110, 110), Color::rgb(210, 210, 210));
+    // Red is the same all over, so it says how much of a pixel is covered, and green goes evenly from
+    // the point down.
+    let (dark, light) = (Color::rgb(200, 20, 0), Color::rgb(200, 240, 0));
     let points = [
-        (14.0, 14.0, gray),
-        (14.0, 14.0, gray),
-        (4.0, 124.0, white),
-        (124.0, 14.0, white),
+        (64.5, 4.0, dark),
+        (64.5, 4.0, dark),
+        (52.5, 124.0, light),
+        (76.5, 124.0, light),
     ];
     let points = points.map(|(x, y, color)| MeshPoint::new(Point::new(x, y), color));
     let mesh = MeshGradient::try_new(2, points)
         .expect("a grid of 2 by 2")
         .in_color_space(GradientColorSpace::Srgb);
     let shown = shown(&renderer, |canvas| {
-        canvas.draw_mesh_gradient(&mesh, box_of(1.0), &Paint::fill(Color::WHITE));
+        let black = Paint::fill(Color::rgb(0, 0, 0));
+        canvas.draw_rect(box_of(f64::from(SIDE)), &black);
+        canvas.draw_mesh_gradient(&mesh, box_of(1.0), &black);
     });
-    // From the point outwards it only gets lighter, a step a pixel.
-    let mut before = 110;
-    for step in 1..30 {
-        let [shown, ..] = pixel(&shown, 14 + step, 14 + step);
+    for y in 7..100 {
+        let [red, green, ..] = pixel(&shown, 64, y).map(f64::from);
+        assert!(red > 70.0, "row {y} is covered by {red} of 200");
+        let expected = (20.0 + 220.0 * (f64::from(y) + 0.5 - 4.0) / 120.0) / 200.0;
         assert!(
-            shown + DITHER >= before && shown <= 110 + 4 * step as u8,
-            "{step} pixels from the tip: {shown} after {before}"
+            (green / red - expected).abs() < 0.02,
+            "row {y}: {green} of green to {red} of red, not {expected}"
         );
-        before = shown;
     }
 }
 
