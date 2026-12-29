@@ -1040,8 +1040,7 @@ impl GpuReplay {
             None => self.flush_prepared_runs(&inputs, &mut root, ctx, target, initial_load),
         };
         self.finish_shader_fills(shader_fills);
-        self.made_bindings.clear();
-        self.shown_images.clear();
+        self.external_images.finish_segment();
         let masked = root.masked;
         root.bindings.clear();
         self.clips.segment_bindings = root.bindings;
