@@ -193,6 +193,7 @@ pub(crate) fn owner_bytes_decode_to_their_measured_length(bytes: &[u8]) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(target_arch = "wasm32"))]
     use flui_foundation::testing::goals::Goals;
 
     use super::*;
@@ -311,9 +312,9 @@ mod tests {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     /// Text as an owner may send it: any bytes, or well-formed UTF-8, as often
     /// as not with the NUL some owners end it with.
+    #[cfg(not(target_arch = "wasm32"))]
     fn owner_bytes() -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
         use proptest::prelude::*;
         let text = prop_oneof![
@@ -328,6 +329,7 @@ mod tests {
 
     /// What an owner sends decodes in every form to exactly the length
     /// `decoded_len` measured ([`owner_bytes_decode_to_their_measured_length`]).
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn the_measured_length_is_the_decoded_length() {
         let goals = Goals::new();
