@@ -27,7 +27,7 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// A device of the application's, and its watch.
 #[derive(Clone)]
-struct Device {
+struct Gpu {
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
     device: wgpu::Device,
@@ -35,7 +35,7 @@ struct Device {
     watch: DeviceWatch,
 }
 
-impl Device {
+impl Gpu {
     /// On no hardware: wgpu checks, refuses and loses calls on it as on any other.
     fn checked() -> Self {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -116,7 +116,7 @@ impl Device {
     }
 }
 
-/// While it lives, wgpu raises errors on the device ([`Device::faults`]).
+/// While it lives, wgpu raises errors on the device ([`Gpu::faults`]).
 struct Faults(Arc<AtomicBool>);
 
 impl Drop for Faults {
@@ -143,12 +143,12 @@ fn raise(device: wgpu::Device, queue: wgpu::Queue, on: Arc<AtomicBool>) {
 struct Drawing {
     app: Application,
     panel: Panel,
-    device: Device,
+    device: Gpu,
     painter: EmbeddedPainter,
 }
 
 impl Drawing {
-    fn on(device: Device) -> Self {
+    fn on(device: Gpu) -> Self {
         let panel = Panel::default();
         let app = Application::new(panel.clone());
         let painter = EmbeddedPainter::try_new(app.ui.link(), device.lent(), FORMAT)
@@ -215,7 +215,7 @@ impl Drawing {
 /// interface draws that part alone, into the same texture.
 #[test]
 fn a_change_draws_its_damage_alone() {
-    let mut it = Drawing::on(Device::checked());
+    let mut it = Drawing::on(Gpu::checked());
     assert!(it.texture().is_none(), "nothing is drawn yet");
     assert_eq!(it.settle(), [Drawn::New]);
     assert!(it.was_whole());
@@ -249,7 +249,7 @@ fn a_change_draws_its_damage_alone() {
 /// at once, which is drawn whole.
 #[test]
 fn a_fault_is_drawn_over_whole_and_the_texture_stays_lent() {
-    let mut it = Drawing::on(Device::checked());
+    let mut it = Drawing::on(Gpu::checked());
     it.settle();
     let first = it.texture();
     let frame = it.widens();
@@ -271,7 +271,7 @@ fn a_fault_is_drawn_over_whole_and_the_texture_stays_lent() {
 /// The texture of the size before stands until a frame of the new one is drawn without a fault.
 #[test]
 fn a_resize_that_faults_keeps_the_old_texture() {
-    let mut it = Drawing::on(Device::checked());
+    let mut it = Drawing::on(Gpu::checked());
     it.settle();
     let first = it.texture();
     it.app
@@ -296,7 +296,7 @@ fn a_resize_that_faults_keeps_the_old_texture() {
 /// A size past the device's limit is refused by name and asked for no more; the next size is drawn.
 #[test]
 fn a_size_the_device_refuses_waits_for_another() {
-    let mut it = Drawing::on(Device::checked());
+    let mut it = Drawing::on(Gpu::checked());
     it.settle();
     let first = it.texture();
     let past =
@@ -348,7 +348,7 @@ fn a_size_the_device_refuses_waits_for_another() {
 /// What a frame left out is drawn by an interface at rest, whole, with no time passed.
 #[test]
 fn what_a_frame_left_out_is_drawn_at_rest() {
-    let mut it = Drawing::on(Device::checked());
+    let mut it = Drawing::on(Gpu::checked());
     it.settle();
     let frame = it.widens();
     testing::leave_something_out(&mut it.painter);
@@ -365,10 +365,10 @@ fn what_a_frame_left_out_is_drawn_at_rest() {
 fn a_texture_is_drawn_alone_and_again_by_the_next_painter() {
     let film = Film::default();
     let mut app = Application::new(film.clone());
-    let device = Device::checked();
+    let device = Gpu::checked();
     let mut painter = EmbeddedPainter::try_new(app.ui.link(), device.lent(), FORMAT)
         .expect("a device the engine draws on");
-    let mut draws = |app: &mut Application, painter: &mut EmbeddedPainter| {
+    let draws = |app: &mut Application, painter: &mut EmbeddedPainter| {
         let mut passes = Vec::new();
         while let Some(frame) = app.turn().frame {
             if painter.draw(frame).expect("the frame is drawn") == Drawn::New {
@@ -427,7 +427,7 @@ impl ViewState<Film> for FilmState {
 /// as the application composites on.
 #[test]
 fn an_interface_at_rest_gives_back_what_the_engine_kept() {
-    let device = Device::checked();
+    let device = Gpu::checked();
     let mut app = Application::new(Panel::default());
     let clock = ManualClock::new();
     let mut painter = testing::painter_on_clock(app.ui.link(), device.lent(), FORMAT, &clock)
@@ -445,7 +445,7 @@ fn an_interface_at_rest_gives_back_what_the_engine_kept() {
 /// A painter made again holds nothing, so an interface at rest answers it with the whole picture.
 #[test]
 fn a_painter_made_again_draws_the_whole_interface() {
-    let mut it = Drawing::on(Device::checked());
+    let mut it = Drawing::on(Gpu::checked());
     it.settle();
     it.app.take_wakes();
     let link = it.app.ui.link();
@@ -461,7 +461,7 @@ fn a_painter_made_again_draws_the_whole_interface() {
 /// one whose link is; nor does a painter draw another interface's frame.
 #[test]
 fn a_painter_with_an_older_link_draws_nothing() {
-    let mut it = Drawing::on(Device::checked());
+    let mut it = Drawing::on(Gpu::checked());
     it.settle();
     let stood = it.texture();
     let (older, newer) = (it.app.ui.link(), it.app.ui.link());
@@ -487,7 +487,7 @@ fn a_painter_with_an_older_link_draws_nothing() {
 /// Of two frames alive the older, drawn last, does not take the picture back.
 #[test]
 fn a_frame_older_than_the_picture_is_let_go() {
-    let mut it = Drawing::on(Device::checked());
+    let mut it = Drawing::on(Gpu::checked());
     it.settle();
     let older = it.widens();
     let newer = it.next_frame();
@@ -501,7 +501,7 @@ fn a_frame_older_than_the_picture_is_let_go() {
 /// failed a frame whose retry waits for a time that stands still.
 #[test]
 fn a_replaced_device_redraws_an_interface_at_rest_with_its_time_stopped() {
-    let mut it = Drawing::on(Device::checked());
+    let mut it = Drawing::on(Gpu::checked());
     it.settle();
     for failed_a_frame in [false, true] {
         it.device.lose();
@@ -518,7 +518,7 @@ fn a_replaced_device_redraws_an_interface_at_rest_with_its_time_stopped() {
         let refused = it.painter.replace_device(it.device.lent());
         assert!(matches!(refused, Err(PaintError::DeviceLost)));
 
-        it.device = Device::checked();
+        it.device = Gpu::checked();
         it.painter
             .replace_device(it.device.lent())
             .expect("a device the engine draws on");
@@ -534,7 +534,7 @@ fn a_replaced_device_redraws_an_interface_at_rest_with_its_time_stopped() {
 /// A device whose error handler was replaced draws nothing, and says so.
 #[test]
 fn a_displaced_watch_is_named() {
-    let mut it = Drawing::on(Device::checked());
+    let mut it = Drawing::on(Gpu::checked());
     let frame = it.app.turn().frame.expect("the whole interface");
     it.device.device.on_uncaptured_error(Arc::new(|_| {}));
     let answer = it.painter.draw(frame);
@@ -553,7 +553,7 @@ fn a_format_the_engine_does_not_draw_in_is_refused() {
     let app = Application::new(Panel::default());
     let refused = EmbeddedPainter::try_new(
         app.ui.link(),
-        Device::checked().lent(),
+        Gpu::checked().lent(),
         wgpu::TextureFormat::R8Unorm,
     );
     assert!(matches!(
@@ -564,8 +564,12 @@ fn a_format_the_engine_does_not_draw_in_is_refused() {
 
 /// The panel lies over what the application drew, which shows wherever the interface draws nothing.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the pass is the application's, which has no engine to ask"
+)]
 fn an_interface_lies_over_what_the_application_drew() {
-    let Some(device) = Device::that_draws() else {
+    let Some(device) = Gpu::that_draws() else {
         return;
     };
     let mut it = Drawing::on(device.clone());
@@ -586,7 +590,9 @@ fn an_interface_lies_over_what_the_application_drew() {
         texture_binding_view_dimension: None,
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-    let mut encoder = device.device.create_command_encoder(&Default::default());
+    let mut encoder = device
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: &view,

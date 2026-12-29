@@ -73,8 +73,8 @@ impl ViewState<Panel> for PanelState {
                     Text::new("A cube of the application's"),
                     SizedBox::height(12.0),
                     RawButton::new(button).on_pressed(move |ctx| {
-                        turning.update(ctx, |turning| *turning = !*turning);
                         controls.turning.set(!controls.turning.get());
+                        turning.update(ctx, |turning| *turning = !*turning)
                     }),
                 ))
                 .main_axis_size(MainAxisSize::Min),
