@@ -62,8 +62,8 @@ pub(crate) struct GpuTexture {
     pub(crate) texture: wgpu::Texture,
     /// The view of every level.
     pub(crate) view: wgpu::TextureView,
-    /// The view of level zero, which a pass draws into.
-    pub(crate) target: wgpu::TextureView,
+    /// The view of level zero, which a pass draws into, where the texture has other levels.
+    level_zero: Option<Box<wgpu::TextureView>>,
     /// Descriptor used to create this texture (for matching)
     pub(crate) desc: TextureDesc,
 }
@@ -157,7 +157,8 @@ impl PooledTexture {
 
     /// The view a pass draws into: level zero.
     pub(crate) fn target(&self) -> &wgpu::TextureView {
-        &self.lent().target
+        let lent = self.lent();
+        lent.level_zero.as_deref().unwrap_or(&lent.view)
     }
 }
 
@@ -384,20 +385,18 @@ impl TexturePool {
 
         let texture = self.device.create_texture(&wgpu_desc);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let target = if desc.levels == 1 {
-            view.clone()
-        } else {
-            texture.create_view(&wgpu::TextureViewDescriptor {
+        let level_zero = (desc.levels > 1).then(|| {
+            Box::new(texture.create_view(&wgpu::TextureViewDescriptor {
                 label: Some("TexturePool Level Zero"),
                 mip_level_count: Some(1),
                 ..Default::default()
-            })
-        };
+            }))
+        });
 
         GpuTexture {
             texture,
             view,
-            target,
+            level_zero,
             desc: *desc,
         }
     }
