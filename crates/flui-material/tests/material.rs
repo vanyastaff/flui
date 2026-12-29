@@ -10,8 +10,9 @@ use std::rc::Rc;
 
 use flui_material::{
     AppBar, AppBarThemeData, ButtonStyle, Card, CardThemeData, Dialog, DialogThemeData, Drawer,
-    ElevatedButton, ElevatedButtonThemeData, Material, MaterialShape, NavigationBar,
-    NavigationBarThemeData, NavigationDestination, Theme, ThemeData,
+    ElevatedButton, ElevatedButtonThemeData, FilledButton, IconButton, Material, MaterialShape,
+    NavigationBar, NavigationBarThemeData, NavigationDestination, OutlinedButton, SliverAppBar,
+    TextButton, Theme, ThemeData,
 };
 use flui_objects::RenderPhysicalModel;
 use flui_protocol::geometry::LogicalPoint;
@@ -19,7 +20,10 @@ use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{ColoredBox, GestureDetector, SizedBox, Text, WidgetStateProperty};
+use flui_sdk::widgets::{
+    ColoredBox, CustomScrollView, GestureDetector, Icon, IconData, SizedBox, Text,
+    WidgetStateProperty,
+};
 use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
@@ -122,8 +126,17 @@ fn shadow_colors(t: &mut Tester) -> Vec<Color> {
         .collect()
 }
 
+/// A surface over the page: its name, the view of it with the shadow color it is given, and the
+/// color of the shadow it casts when given none, first by default and then by its component theme.
+type Raised = (
+    &'static str,
+    fn(Option<Color>) -> BoxedView,
+    [Option<Color>; 2],
+);
+
 /// The widget's shadow color wins over its component theme's, and that over the M3 default: the
-/// theme's `color_scheme.shadow`, or no shadow at all for a bar, a dialog and a drawer.
+/// theme's `color_scheme.shadow`, or no shadow at all for a bar, a dialog, a drawer and a button
+/// without a fill of its own.
 ///
 /// Fails against a surface whose shadow is black whatever it is given.
 pub fn an_elevated_surface_casts_its_shadow_in_the_color_it_is_given() {
@@ -160,7 +173,6 @@ pub fn an_elevated_surface_casts_its_shadow_in_the_color_it_is_given() {
         theme
     };
 
-    type Build = fn(Option<Color>) -> BoxedView;
     /// `$view` with the shadow color, where there is one.
     macro_rules! shadowed {
         ($view:expr) => {
@@ -173,73 +185,96 @@ pub fn an_elevated_surface_casts_its_shadow_in_the_color_it_is_given() {
             }
         };
     }
-    let destinations = || {
-        ["Mail", "Chat"]
-            .map(|label| NavigationDestination::new(SizedBox::new(24.0, 24.0), label))
-            .to_vec()
-    };
-    // The surface, the shadow it casts by default, and the one of its component theme.
-    let cases: [(
-        &str,
-        Box<dyn Fn(Option<Color>) -> BoxedView>,
-        Option<Color>,
-        Option<Color>,
-    ); 7] = [
+    /// `$button`, raised by its style and given the shadow color, where there is one.
+    macro_rules! raised {
+        ($button:expr) => {
+            |own: Option<Color>| {
+                let style = ButtonStyle {
+                    elevation: Some(WidgetStateProperty::all(Some(4.0))),
+                    shadow_color: own.map(|color| WidgetStateProperty::all(Some(color))),
+                    ..ButtonStyle::default()
+                };
+                $button.on_pressed(|_ctx| {}).style(style).boxed()
+            }
+        };
+    }
+    let cases: [Raised; 13] = [
         (
             "a surface",
-            Box::new(shadowed!(Material::new().elevation(4.0)) as Build),
-            Some(scheme),
-            Some(scheme),
+            shadowed!(Material::new().elevation(4.0)),
+            [Some(scheme), Some(scheme)],
         ),
         (
             "a card",
-            Box::new(shadowed!(Card::new()) as Build),
-            Some(scheme),
-            Some(themed),
+            shadowed!(Card::new()),
+            [Some(scheme), Some(themed)],
         ),
         (
             "an app bar",
-            Box::new(shadowed!(AppBar::new().elevation(4.0)) as Build),
-            None,
-            Some(themed),
+            shadowed!(AppBar::new().elevation(4.0)),
+            [None, Some(themed)],
+        ),
+        (
+            "a sliver app bar",
+            |own| {
+                let bar = SliverAppBar::new().elevation(4.0);
+                let bar = match own {
+                    Some(color) => bar.shadow_color(color),
+                    None => bar,
+                };
+                CustomScrollView::new((bar,)).boxed()
+            },
+            [None, Some(themed)],
         ),
         (
             "a dialog",
-            Box::new(shadowed!(Dialog::new().child(SizedBox::new(40.0, 40.0))) as Build),
-            None,
-            Some(themed),
+            shadowed!(Dialog::new().child(SizedBox::new(40.0, 40.0))),
+            [None, Some(themed)],
         ),
-        (
-            "a drawer",
-            Box::new(shadowed!(Drawer::new()) as Build),
-            None,
-            None,
-        ),
+        ("a drawer", shadowed!(Drawer::new()), [None, None]),
         (
             "a navigation bar",
-            Box::new(move |own| shadowed!(NavigationBar::new(destinations()))(own)),
-            None,
-            Some(themed),
+            shadowed!(NavigationBar::new(
+                ["Mail", "Chat"]
+                    .map(|label| NavigationDestination::new(SizedBox::new(24.0, 24.0), label))
+                    .to_vec()
+            )),
+            [None, Some(themed)],
         ),
         (
             "an elevated button",
-            Box::new(|own: Option<Color>| {
-                let button = ElevatedButton::new(Text::new("Send")).on_pressed(|_ctx| {});
-                match own {
-                    Some(color) => button
-                        .style(ButtonStyle {
-                            shadow_color: Some(WidgetStateProperty::all(Some(color))),
-                            ..ButtonStyle::default()
-                        })
-                        .boxed(),
-                    None => button.boxed(),
-                }
-            }),
-            Some(scheme),
-            Some(themed),
+            raised!(ElevatedButton::new(Text::new("Send"))),
+            [Some(scheme), Some(themed)],
+        ),
+        (
+            "a filled button",
+            raised!(FilledButton::new(Text::new("Send"))),
+            [Some(scheme), Some(scheme)],
+        ),
+        (
+            "a tonal button",
+            raised!(FilledButton::tonal(Text::new("Send"))),
+            [Some(scheme), Some(scheme)],
+        ),
+        (
+            "an outlined button",
+            raised!(OutlinedButton::new(Text::new("Send"))),
+            [None, None],
+        ),
+        (
+            "a text button",
+            raised!(TextButton::new(Text::new("Send"))),
+            [None, None],
+        ),
+        (
+            "an icon button",
+            raised!(IconButton::new(
+                Icon::new(IconData::new(0x41)).semantic_label("Star")
+            )),
+            [None, None],
         ),
     ];
-    for (name, build, by_default, by_theme) in cases {
+    for (name, build, [by_default, by_theme]) in cases {
         let show = |theme: &ThemeData, own| {
             let mut t = Tester::mount_in(
                 Theme::new(theme.clone(), build(own)),

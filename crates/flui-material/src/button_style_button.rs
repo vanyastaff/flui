@@ -81,11 +81,11 @@
 //! The state resolves the whole style against the controller's states in one
 //! function, into locals, in the controller's listener and in `build`, which
 //! follows every change of the view or of a dependency. The painted fields
-//! (background, elevation and foreground) are one `PaintedRecord` in the
+//! (background, elevation, shadow and foreground) are one `PaintedRecord` in the
 //! `ButtonStyleSource` the state shares with its listener: a `PaintSource`,
 //! one allocation that also holds the style tiers and the source's listener
-//! list. The `Material` surface reads both fields from that source at paint,
-//! by `SURFACE_FILL` and `SURFACE_ELEVATION`, through one subscription, so a
+//! list. The `Material` surface reads the first three from that source at paint,
+//! by `SURFACE_FILL`, `SURFACE_ELEVATION` and `SURFACE_SHADOW`, through one subscription, so a
 //! hover or a press that moves only those repaints the surface and builds
 //! nothing. The listener schedules a rebuild only when a field the build
 //! reads (padding, the three sizes, shape, the text style without its
@@ -471,8 +471,8 @@ impl PaintedFields {
         }
     }
 
-    /// The record the source holds, in the order [`SURFACE_FILL`] and
-    /// [`SURFACE_ELEVATION`] read it.
+    /// The record the source holds, in the order [`SURFACE_FILL`], [`SURFACE_ELEVATION`],
+    /// [`SURFACE_SHADOW`] and [`FOREGROUND`] read it.
     fn record(self) -> PaintedRecord {
         (
             self.background,
@@ -502,7 +502,7 @@ const FOREGROUND: RecordField<3> = RecordField;
 
 /// What the button's state, its controller's listener and its surface share: the
 /// painted record the surface reads at paint ([`SURFACE_FILL`],
-/// [`SURFACE_ELEVATION`]) beside the tiers it resolves from, the default style
+/// [`SURFACE_ELEVATION`], [`SURFACE_SHADOW`]) beside the tiers it resolves from, the default style
 /// inline. `did_update_view` alone replaces the tiers, and it never runs inside a
 /// resolve, so a resolve reads them under a shared borrow.
 type ButtonStyleSource = StateSource<RefCell<StyleTiers>>;

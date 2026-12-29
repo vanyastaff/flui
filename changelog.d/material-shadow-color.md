@@ -4,4 +4,4 @@
 
 ### Changed
 
-- The shadow of a Material surface is `ColorScheme::shadow` of the theme instead of a fixed black, and an elevated `AppBar`, `Dialog`, `NavigationBar` or `Drawer` casts none unless its `shadow_color` names one, as Material 3 has it. A `RenderPhysicalModel` or `RenderPhysicalShape` with a transparent shadow records no shadow.
+- The shadow of a Material surface is `ColorScheme::shadow` of the theme instead of a fixed black, and an elevated `AppBar`, `Dialog`, `NavigationBar`, `Drawer`, `OutlinedButton`, `TextButton` or `IconButton` casts none unless its `shadow_color` names one, as Material 3 has it. A `RenderPhysicalModel` or `RenderPhysicalShape` with a transparent shadow records no shadow.
