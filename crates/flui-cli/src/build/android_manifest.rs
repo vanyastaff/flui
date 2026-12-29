@@ -62,6 +62,8 @@ pub(crate) struct ManifestFacts<'a> {
     /// Whether the application declares its languages, and so carries the
     /// resource that lists them ([`android_locales`](super::android_locales)).
     pub(crate) names_languages: bool,
+    /// The way up the activity starts (`[app] orientation`).
+    pub(crate) orientation: Option<crate::orientation::AppOrientation>,
 }
 
 /// The application id as the manifest names it.
@@ -115,6 +117,15 @@ pub(crate) fn render(facts: &ManifestFacts<'_>, declarations: &Declarations) -> 
             } else {
                 String::new()
             },
+        )
+        .replace(
+            "{{screen_orientation}}\n",
+            &facts.orientation.map_or_else(String::new, |orientation| {
+                format!(
+                    "            android:screenOrientation=\"{}\"\n",
+                    orientation.android()
+                )
+            }),
         )
         .replace("{{app_name}}", &xml_escape(&literal(facts.label)))
         .replace("{{lib_name}}", &xml_escape(facts.lib_name))
@@ -279,6 +290,7 @@ mod tests {
         lib_name: "notes",
         application_id: ApplicationId::Written("com.example.notes"),
         names_languages: true,
+        orientation: None,
     };
 
     /// The declarations of the `flui` facade built for Android, as an
@@ -576,6 +588,34 @@ mod tests {
             failures.push(format!("the back flag's comment: {comment}"));
         }
         assert!(failures.is_empty(), "{failures:#?}\n{manifest}");
+    }
+
+    /// An application that names no orientation lets the activity turn; one
+    /// that does has its activity, and nothing else of the manifest, name it.
+    #[test]
+    fn the_activity_starts_the_way_up_the_application_names() {
+        use crate::orientation::AppOrientation;
+
+        let turning = render(&FACTS, &Declarations::default());
+        assert!(!turning.contains("screenOrientation"), "{turning}");
+        for (orientation, line) in [
+            (
+                AppOrientation::Portrait,
+                "            android:screenOrientation=\"portrait\"\n",
+            ),
+            (
+                AppOrientation::Landscape,
+                "            android:screenOrientation=\"sensorLandscape\"\n",
+            ),
+        ] {
+            let facts = ManifestFacts {
+                orientation: Some(orientation),
+                ..FACTS
+            };
+            let held = render(&facts, &Declarations::default());
+            assert_eq!(held.matches(line).count(), 1, "{held}");
+            assert_eq!(held.replace(line, ""), turning);
+        }
     }
 
     /// The file is written when missing or stale, left alone when current,

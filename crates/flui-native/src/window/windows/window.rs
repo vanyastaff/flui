@@ -1736,6 +1736,8 @@ impl PlatformWindow for WindowsWindow {
                 .ok_or(ApplyError::Closed)?
                 .map_err(ApplyError::Platform);
             }
+            // Admission passes `None` alone: no screen is turned for a window.
+            WindowCommand::HoldOrientation(None) => return Ok(()),
             WindowCommand::KeepScreenOn(on) => {
                 return super::proc::with_window_context(self.hwnd, "screen", |ctx| {
                     ctx.screen_on

@@ -118,6 +118,8 @@ pub(crate) struct AppBundle {
     pub(crate) icon: Option<crate::build::app_icon::AppIcon>,
     /// The languages `flui.toml` declares (`[app] languages`).
     pub(crate) languages: Option<crate::languages::Languages>,
+    /// The way up it starts on an iPhone (`[app] orientation`).
+    pub(crate) orientation: Option<crate::orientation::AppOrientation>,
     /// The menu sections a Linux desktop lists it under (`[linux] categories`).
     pub(crate) categories: crate::build::linux_categories::Categories,
 }
@@ -139,6 +141,7 @@ impl AppBundle {
             declared: false,
             icon: None,
             languages: None,
+            orientation: None,
             categories: crate::build::linux_categories::Categories::default(),
         }
     }
@@ -158,6 +161,7 @@ impl AppBundle {
             declared: true,
             icon: None,
             languages: app.languages.clone(),
+            orientation: app.orientation,
             categories: crate::build::linux_categories::Categories::default(),
         }
     }

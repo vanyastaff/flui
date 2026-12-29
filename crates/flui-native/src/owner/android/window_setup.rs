@@ -8,7 +8,8 @@
 //! method's inset to the views (`WindowInsets.Type.ime()` from API 30, the
 //! system window inset below it) instead of shrinking the content, so the
 //! surface keeps its size and the keyboard reaches layout as its inset
-//! (ADR-0277). `NativeActivity.onCreate` sets the mode itself, which is why
+//! (ADR-0277). From API 28 the content also lies under a camera's cutout
+//! (ADR-0567 §1). `NativeActivity.onCreate` sets the soft input mode itself, which is why
 //! a manifest attribute could not.
 //!
 //! This is the decision as data, the table of record. `FluiActivity.onCreate`
@@ -18,7 +19,7 @@
 //! those constants to what [`window_setup`] answers on each side of the
 //! boundary.
 
-use crate::version::gate::android::{AndroidApi, DecorFitsSystemWindows};
+use crate::version::gate::android::{AndroidApi, DecorFitsSystemWindows, DisplayCutout};
 
 /// `WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED`.
 pub(crate) const SOFT_INPUT_STATE_UNSPECIFIED: i32 = 0;
@@ -30,6 +31,11 @@ pub(crate) const SYSTEM_UI_FLAG_LAYOUT_STABLE: i32 = 0x100;
 pub(crate) const SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION: i32 = 0x200;
 /// `View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN`.
 pub(crate) const SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN: i32 = 0x400;
+
+/// `WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES` (API 28).
+pub(crate) const LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES: i32 = 1;
+/// `WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS` (API 30).
+pub(crate) const LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS: i32 = 3;
 
 /// How the window stops fitting the system windows on one API level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +54,10 @@ pub(crate) struct WindowSetup {
     pub(crate) soft_input: i32,
     /// How the window lays out edge to edge.
     pub(crate) edge_to_edge: EdgeToEdge,
+    /// `LayoutParams.layoutInDisplayCutoutMode`: the content lies under a
+    /// camera's cutout, which the safe area holds. `None` below API 28, where
+    /// a window has no such mode.
+    pub(crate) cutout_mode: Option<i32>,
 }
 
 /// The window's setup on API level `api`.
@@ -63,6 +73,13 @@ pub(crate) fn window_setup(api: AndroidApi) -> WindowSetup {
                     | SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN,
             )
         },
+        cutout_mode: api.since::<DisplayCutout>().map(|_| {
+            if api.since::<DecorFitsSystemWindows>().is_some() {
+                LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else {
+                LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }),
     }
 }
 
@@ -85,16 +102,18 @@ mod tests {
                 | SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                 | SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN,
         );
-        for (level, edge_to_edge) in [
-            (0, flags),
-            (23, flags),
-            (29, flags),
-            (30, EdgeToEdge::DecorDoesNotFit),
-            (36, EdgeToEdge::DecorDoesNotFit),
+        for (level, edge_to_edge, cutout_mode) in [
+            (0, flags, None),
+            (23, flags, None),
+            (28, flags, Some(1)),
+            (29, flags, Some(1)),
+            (30, EdgeToEdge::DecorDoesNotFit, Some(3)),
+            (36, EdgeToEdge::DecorDoesNotFit, Some(3)),
         ] {
             let setup = window_setup(AndroidApi::from_level(level));
             assert_eq!(setup.soft_input, SOFT_INPUT_ADJUST_RESIZE, "API {level}");
             assert_eq!(setup.edge_to_edge, edge_to_edge, "API {level}");
+            assert_eq!(setup.cutout_mode, cutout_mode, "API {level}");
         }
     }
 
@@ -202,5 +221,30 @@ mod tests {
             below.edge_to_edge,
             "below API {boundary}"
         );
+
+        // The cutout: from its own level on, with the mode of either side of
+        // the boundary.
+        let cutout =
+            u32::try_from(constant(&activity, "DISPLAY_CUTOUT_FROM_API")).expect("a level");
+        let mode = |level| window_setup(AndroidApi::from_level(level)).cutout_mode;
+        assert_eq!(mode(cutout - 1), None);
+        assert_eq!(
+            mode(cutout),
+            Some(constant(&activity, "CUTOUT_SHORT_EDGES"))
+        );
+        assert_eq!(from.cutout_mode, Some(constant(&activity, "CUTOUT_ALWAYS")));
+        assert!(on_create.contains(
+            "if (Build.VERSION.SDK_INT >= DISPLAY_CUTOUT_FROM_API) {\n            \
+             Api28.underTheCutout(getWindow());"
+        ));
+        let under = between(
+            &activity,
+            "static void underTheCutout(Window window) {",
+            "}",
+        );
+        let squeezed: String = under.split_whitespace().collect();
+        assert!(squeezed.contains(
+            "Build.VERSION.SDK_INT>=DECOR_DOES_NOT_FIT_FROM_API?CUTOUT_ALWAYS:CUTOUT_SHORT_EDGES;"
+        ));
     }
 }
