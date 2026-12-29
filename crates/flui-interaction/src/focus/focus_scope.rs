@@ -1634,7 +1634,7 @@ impl FocusNode {
 
     /// Iterate depth-first over descendants in sibling attachment order.
     pub fn descendants(&self) -> impl Iterator<Item = Rc<FocusNode>> {
-        let stack = self.children().rev().collect();
+        let stack: Vec<_> = self.children().rev().collect();
         DescendantIterator { stack }
     }
 
