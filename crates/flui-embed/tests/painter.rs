@@ -423,6 +423,7 @@ fn an_interface_lies_over_what_the_application_drew() {
         format: FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let mut encoder = device.device.create_command_encoder(&Default::default());

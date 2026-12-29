@@ -198,7 +198,7 @@ fn shared(updates: &TextureUpdates) -> TextureUpdates {
 mod tests {
     use std::sync::Arc;
 
-    use flui_painting::Image;
+    use flui_painting::paint::Image;
 
     use super::*;
 
