@@ -56,5 +56,10 @@ fn ui_tests() {
     t.compile_fail("tests/ui/depend_on_field_takes_its_own_providers_field.rs");
     t.compile_fail("tests/ui/field_of_another_model_is_refused.rs");
     t.compile_fail("tests/ui/field_mask_of_another_type_is_refused.rs");
+    // ADR-0549 §2: a read signal has no write, a tracked model no whole mutable borrow, and a
+    // model handle does not cross a thread.
+    t.compile_fail("tests/ui/read_signal_has_no_write.rs");
+    t.compile_fail("tests/ui/tracked_model_lends_no_whole_mutable_borrow.rs");
+    t.compile_fail("tests/ui/a_field_does_not_cross_a_thread.rs");
     t.compile_fail("tests/ui/scene_frame_is_unsafe.rs");
 }

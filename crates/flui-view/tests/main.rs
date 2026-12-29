@@ -521,6 +521,49 @@ fn signal_read_and_write_matrix() {
                     as fn(),
             ),
             (
+                "signal_reads::a_field_write_wakes_the_readers_of_that_field_alone",
+                signal_reads::a_field_write_wakes_the_readers_of_that_field_alone as fn(),
+            ),
+            (
+                "signal_reads::a_model_read_depends_on_the_fields_it_asked_for",
+                signal_reads::a_model_read_depends_on_the_fields_it_asked_for as fn(),
+            ),
+            (
+                "signal_reads::a_read_inside_a_read_of_one_model_succeeds_and_a_write_inside_it_is_refused",
+                signal_reads::a_read_inside_a_read_of_one_model_succeeds_and_a_write_inside_it_is_refused
+                    as fn(),
+            ),
+            (
+                "signal_reads::a_tracked_update_that_panics_marks_the_fields_it_borrowed",
+                signal_reads::a_tracked_update_that_panics_marks_the_fields_it_borrowed as fn(),
+            ),
+            (
+                "signal_reads::a_field_and_a_read_signal_compare_by_slot_and_field",
+                signal_reads::a_field_and_a_read_signal_compare_by_slot_and_field as fn(),
+            ),
+            (
+                "signal_reads::an_uncompared_field_counts_as_changed_in_every_comparison",
+                signal_reads::an_uncompared_field_counts_as_changed_in_every_comparison as fn(),
+            ),
+            (
+                "signal_reads::a_field_less_visible_than_its_struct_has_its_constant_alone",
+                signal_reads::a_field_less_visible_than_its_struct_has_its_constant_alone as fn(),
+            ),
+            (
+                "signal_reads::a_field_named_as_a_method_of_its_model_has_its_constant_alone",
+                signal_reads::a_field_named_as_a_method_of_its_model_has_its_constant_alone
+                    as fn(),
+            ),
+            (
+                "signal_reads::a_field_write_no_reader_names_asks_for_no_frame",
+                signal_reads::a_field_write_no_reader_names_asks_for_no_frame as fn(),
+            ),
+            (
+                "signal_reads::a_field_whose_last_reader_left_costs_one_frame_and_then_none",
+                signal_reads::a_field_whose_last_reader_left_costs_one_frame_and_then_none
+                    as fn(),
+            ),
+            (
                 "signal_reads::a_write_nobody_reads_asks_for_no_frame",
                 signal_reads::a_write_nobody_reads_asks_for_no_frame as fn(),
             ),

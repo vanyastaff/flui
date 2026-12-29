@@ -228,6 +228,15 @@ impl<M: Observable, T: 'static> Clone for Field<M, T> {
 }
 impl<M: Observable, T: 'static> Copy for Field<M, T> {}
 
+/// The same field of the same model: by the slot and the field's bit, never by the address of
+/// the `FieldOf`, which a `const` of reference type does not keep the same across crates.
+impl<M: Observable, T: 'static> PartialEq for Field<M, T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.model == other.model && self.field.mask() == other.field.mask()
+    }
+}
+impl<M: Observable, T: 'static> Eq for Field<M, T> {}
+
 impl<M: Observable, T: 'static> fmt::Debug for Field<M, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Field")
@@ -341,6 +350,15 @@ impl<T: 'static> Clone for ReadSignal<T> {
     }
 }
 impl<T: 'static> Copy for ReadSignal<T> {}
+
+/// The same read: by the slot and the fields the projection names, a field's bit or every field
+/// for a signal, never by the address of the projection.
+impl<T: 'static> PartialEq for ReadSignal<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.slot == other.slot && self.projection.fields == other.projection.fields
+    }
+}
+impl<T: 'static> Eq for ReadSignal<T> {}
 
 impl<T: 'static> fmt::Debug for ReadSignal<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

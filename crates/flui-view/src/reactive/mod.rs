@@ -104,6 +104,9 @@ use crate::owner::BuildAdmission;
 mod ledger;
 use ledger::{Ledger, Marked, SourceValue};
 
+mod model;
+pub use model::{FieldWriteExt, ModelWriteExt, Tracked};
+
 mod writer;
 pub use writer::{
     EventContext, EventContextError, EventError, EventOutcome, WriteTarget, Writer, WriterSource,
@@ -1165,6 +1168,19 @@ impl Reactive {
         &self,
         slot: SignalSlot,
         site: CreationSite,
+        f: impl FnMut(&mut T) -> R,
+    ) -> Result<R, SignalError> {
+        self.write_marking(slot, site, &Cell::new(FieldSet::ALL), f)
+    }
+
+    /// [`Reactive::write`] that marks the fields in `marks` once `f` returned or unwound: the
+    /// fields a model's write borrowed, so far as `f` got. Nothing is marked while `marks` is
+    /// empty.
+    fn write_marking<T: 'static, R>(
+        &self,
+        slot: SignalSlot,
+        site: CreationSite,
+        marks: &Cell<FieldSet>,
         mut f: impl FnMut(&mut T) -> R,
     ) -> Result<R, SignalError> {
         // Preparation can execute tracing subscribers while refusing a build
@@ -1205,7 +1221,10 @@ impl Reactive {
             // order, and the first of the failures is the one raised.
             first.contain(|| f(typed))
         };
-        first.contain(|| self.mark(slot, site, FieldSet::ALL));
+        let fields = marks.get();
+        if !fields.is_empty() {
+            first.contain(|| self.mark(slot, site, fields));
+        }
         drop_lent(value, &mut first);
         Ok(settle_opaque(first, outcome, f))
     }

@@ -682,6 +682,13 @@ it finds wakes (ADR-0549 §3). A provider update rebuilds only the dependents wh
 change; `depend_on` reads the whole value and records every field. There is no read path that does
 not record a dependency.
 
+A `Model<M>` of an `Observable` type is one source whose fields are its bits (ADR-0549 §2): a
+`Field` read records its bit and `Model::read` the bits its closure asked for, a field write
+marks that bit, and `ModelWriteExt::update` marks the fields its `Tracked` lent mutably, so no
+field changes unmarked. `ReadSignal<T>` reads a signal or a field through a `'static` projection
+and has no write. The three handles compare by slot and fields, never by the address of a
+`FieldOf`.
+
 **Typing.** A field is a typed constant of its model and every public read depends. There is no
 blanket `Data: PartialEq` bound: the diff comes from the opt-in derive. A lookup and a signal read
 are edges of one ledger, the reactive

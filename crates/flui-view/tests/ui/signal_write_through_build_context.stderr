@@ -17,7 +17,7 @@ help: the following other types implement trait `WriteTarget`
 ...
   | impl WriteTarget for EventContext<'_> {
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `EventContext<'_>`
-note: required by a bound in `set`
+note: required by a bound in `flui_view::SignalWriteExt::set`
  --> src/reactive/mod.rs
   |
   | pub trait SignalWriteExt<T: 'static>: Copy + sealed::Sealed {

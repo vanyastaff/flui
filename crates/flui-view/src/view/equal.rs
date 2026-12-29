@@ -245,6 +245,30 @@ impl<T: 'static> ViewValue for crate::Signal<T> {
     }
 }
 
+/// A model is the same model by its slot, as a signal is.
+impl<M: crate::Observable> ViewValue for crate::Model<M> {
+    #[inline]
+    fn same(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+/// A field is the same field by its model's slot and its bit.
+impl<M: crate::Observable, T: 'static> ViewValue for crate::Field<M, T> {
+    #[inline]
+    fn same(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+/// A read signal is the same read by its slot and the fields it names.
+impl<T: 'static> ViewValue for crate::ReadSignal<T> {
+    #[inline]
+    fn same(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
 impl<T> ViewValue for flui_foundation::ValueKey<T>
 where
     T: ViewValue + Clone + std::hash::Hash + Eq + 'static,

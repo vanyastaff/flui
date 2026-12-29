@@ -1,0 +1,15 @@
+error[E0599]: no method named `set` found for struct `ReadSignal<T>` in the current scope
+  --> tests/ui/read_signal_has_no_write.rs:12:19
+   |
+12 |     let _ = input.set(ctx, String::new());
+   |                   ^^^
+   |
+help: there is a method `get` with a similar name, but with different arguments
+  --> $WORKSPACE/crates/flui-foundation/src/read_scope/model.rs
+   |
+   |   impl<T: 'static> ReadSignal<T> {
+...
+   | /     pub fn get<S: ReadScope + ?Sized>(self, ctx: &S) -> T
+   | |     where
+   | |         T: Clone,
+   | |_________________^

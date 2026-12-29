@@ -804,6 +804,21 @@ pub trait BuildContextExt: BuildContext {
             .signal_owned_by(self.element_id(), value)
     }
 
+    /// Create a model owned by **this element** (ADR-0549 §2): one source whose
+    /// fields are its bits, released when the element unmounts. Call it from
+    /// `StatefulView::create_state` (or `init_state`) and hold the `Copy`
+    /// handle in the state; read a field in `build` with `Field::get`, or
+    /// several with `Model::read`.
+    ///
+    /// # Panics
+    ///
+    /// As [`signal`](Self::signal).
+    #[must_use]
+    fn model<M: crate::Observable>(&self, value: M) -> crate::Model<M> {
+        self.graph(sealed::CrateToken::new())
+            .model_owned_by(self.element_id(), value)
+    }
+
     /// [`depend_on`](Self::depend_on) at **field** granularity: `f` receives the
     /// one field `field` names, and the element depends on that field alone:
     /// `field` is one of the `FIELD_*` constants an [`Observable`](crate::Observable) data type
