@@ -689,6 +689,21 @@ pub fn a_hover_fades_with_no_frame_of_the_tree() {
     t.finish();
 }
 
+/// The state layer at rest, `None` while it moves.
+fn resting(t: &mut Tester) -> Option<Color> {
+    assert!(t.frame().tints().len() <= 1);
+    if !t.frame().tints().is_empty() {
+        return None;
+    }
+    t.frame()
+        .draw_list()
+        .iter()
+        .find_map(|command| match &command.op {
+            DrawOp::RRect { paint, .. } => Some(paint.color),
+            _ => None,
+        })
+}
+
 /// A state of another colour is entered in its own time at an equal strength, and left through the
 /// colours between: 45 ms to a drag, 150 ms back to the hover.
 ///
@@ -710,20 +725,6 @@ pub fn a_state_of_another_colour_is_entered_in_its_own_time() {
             }
         }),
     ));
-    // The state layer at rest, `None` while it moves.
-    let resting = |t: &mut Tester| {
-        assert!(t.frame().tints().len() <= 1);
-        if !t.frame().tints().is_empty() {
-            return None;
-        }
-        t.frame()
-            .draw_list()
-            .iter()
-            .find_map(|command| match &command.op {
-                DrawOp::RRect { paint, .. } => Some(paint.color),
-                _ => None,
-            })
-    };
     states.update(WidgetState::Hovered, true);
     t.pump_for(ms(100));
     assert_eq!(resting(&mut t), Some(hovered));
@@ -732,7 +733,7 @@ pub fn a_state_of_another_colour_is_entered_in_its_own_time() {
     assert_eq!(resting(&mut t), Some(dragged));
 
     states.update(WidgetState::Dragged, false);
-    t.pump_for(ms(30));
+    t.pump_for(ms(75));
     let [between] = t.frame().tints()[..] else {
         panic!("a moving layer");
     };
@@ -740,6 +741,33 @@ pub fn a_state_of_another_colour_is_entered_in_its_own_time() {
         between.red_f32() > 0.1 && between.blue_f32() > 0.1,
         "{between:?}"
     );
+    t.pump_for(ms(100));
+    assert_eq!(resting(&mut t), Some(hovered));
+    t.finish();
+}
+
+/// A hover is entered in its own time after a stronger state that showed nothing.
+///
+/// Red-check: remember the states whose colour is none, and the hover is on its way at 40 ms.
+pub fn a_hover_after_a_state_that_shows_nothing_is_entered_in_its_own_time() {
+    let hovered = Color::BLUE.with_opacity(0.1);
+    let states = WidgetStatesController::default();
+    let mut t = mount(well().states_controller(states.clone()).overlay_color(
+        WidgetStateProperty::resolve_with(move |states| {
+            (states.contains_state(WidgetState::Hovered)).then_some(hovered)
+        }),
+    ));
+    states.update(WidgetState::Hovered, true);
+    states.update(WidgetState::Dragged, true);
+    t.pump_for(ms(100));
+    assert_eq!(resting(&mut t), Some(hovered));
+    states.update(WidgetState::Hovered, false);
+    t.pump_for(ms(300));
+    assert_eq!(resting(&mut t), None);
+    states.update(WidgetState::Dragged, false);
+    states.update(WidgetState::Hovered, true);
+    t.pump_for(ms(40));
+    assert_eq!(resting(&mut t), Some(hovered));
     t.finish();
 }
 

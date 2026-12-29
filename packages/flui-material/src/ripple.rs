@@ -441,9 +441,7 @@ pub(crate) struct Indication {
     style: RefCell<IndicationStyle>,
     /// The state layer's colour, `None` until its first visible target.
     layer: RefCell<Option<ColorMotion>>,
-    /// Whether the layer is moving toward a colour that shows.
-    layer_wanted: Cell<bool>,
-    /// The states whose colour the layer moves toward or shows.
+    /// The states whose colour the layer moves toward or shows; none where it shows nothing.
     layer_states_shown: Cell<WidgetStates>,
     waves: RefCell<Vec<Wave>>,
     /// The layer's repaint listener, held for its drop; `None` until the layer starts.
@@ -484,7 +482,6 @@ impl Indication {
             states: RefCell::new(states),
             style: RefCell::new(style),
             layer: RefCell::new(None),
-            layer_wanted: Cell::new(false),
             layer_states_shown: Cell::new(WidgetStates::default()),
             waves: RefCell::new(Vec::new()),
             layer_listening: RefCell::new(None),
@@ -531,14 +528,14 @@ impl Indication {
     /// attaches no painter and records nothing. A run's listener may be called
     /// while the layer or the wave queue is borrowed, which reports as active.
     pub(crate) fn is_active(&self) -> bool {
-        self.layer_wanted.get()
-            || self.layer.try_borrow().map_or(true, |layer| {
-                (layer.as_ref()).is_some_and(|layer| !layer.value().is_transparent())
+        self.layer.try_borrow().map_or(true, |layer| {
+            layer.as_ref().is_some_and(|layer| {
+                !layer.target().is_transparent() || !layer.value().is_transparent()
             })
-            || self
-                .waves
-                .try_borrow()
-                .map_or(true, |waves| waves.iter().any(|wave| !wave.finished()))
+        }) || self
+            .waves
+            .try_borrow()
+            .map_or(true, |waves| waves.iter().any(|wave| !wave.finished()))
     }
 
     /// When something has become visible on a well whose last build attached
@@ -572,6 +569,7 @@ impl Indication {
     fn release_layer(&self) {
         let listening = self.layer_listening.borrow_mut().take();
         drop(listening);
+        self.layer_states_shown.set(WidgetStates::default());
         let layer = self.layer.borrow_mut().take();
         if let Some(mut layer) = layer {
             layer.dispose();
@@ -635,9 +633,8 @@ impl Indication {
         let target = (self.style.borrow().layer_color(effective))
             .filter(|color| !color.is_transparent())
             .unwrap_or(Color::TRANSPARENT);
-        self.layer_wanted.set(!target.is_transparent());
         // A layer at rest that stays invisible needs no motion yet.
-        if self.layer_wanted.get() && !self.disposed.get() && self.layer.borrow().is_none() {
+        if !target.is_transparent() && !self.disposed.get() && self.layer.borrow().is_none() {
             self.start_layer();
         }
         if let Some(layer) = self.layer.borrow_mut().as_mut()
@@ -653,7 +650,11 @@ impl Indication {
                 .duration(duration)
                 .curve(curves::LINEAR);
             if layer.retarget(target, &motion) {
-                self.layer_states_shown.set(effective);
+                self.layer_states_shown.set(if target.is_transparent() {
+                    WidgetStates::default()
+                } else {
+                    effective
+                });
             }
         }
         self.repaint.notify_listeners();

@@ -139,8 +139,8 @@ impl ColorMotion {
         self.motion.stream().listen(listener)
     }
 
-    /// The raster side drew each run that ends by `at` to its end; returns whether the colour
-    /// rests.
+    /// The raster side drew each run that ends by `at` to its end; returns whether it has none left
+    /// to draw. A run the UI thread draws is not counted: [`Self::listen`] tells of it.
     pub fn settle(&mut self, at: TrackTime) -> bool {
         self.motion.settle(at)
     }

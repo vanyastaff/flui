@@ -231,7 +231,7 @@ impl<'a> CustomPaintContext<'a> {
     ///
     /// # Panics
     ///
-    /// In a build with debug assertions, inside a save of the painter.
+    /// In a build with debug assertions, inside a save of the painter, or where `draw` leaves one.
     pub fn draw_apart(&mut self, draw: impl FnOnce(&mut Canvas)) {
         self.end_own_save();
         let canvas = match &mut self.surface {
@@ -239,7 +239,14 @@ impl<'a> CustomPaintContext<'a> {
             Surface::Canvas(canvas) => canvas,
         };
         canvas.save();
+        let count = canvas.save_count();
         draw(canvas);
+        debug_assert_eq!(
+            canvas.save_count(),
+            count,
+            "a painter must pair every canvas.save()/save_layer() with a matching restore() \
+             before it ends drawing apart",
+        );
         canvas.restore();
     }
 
