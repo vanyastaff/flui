@@ -3924,7 +3924,7 @@ fn a_frames_wait_gives_up_at_its_own_timeout() {
     );
 }
 
-/// `audit.accessibility` cannot judge target sizes against a minimum that is no size: a window whose mouse
+/// `audit.screen` cannot judge target sizes against a minimum that is no size: a window whose mouse
 /// minimum target is 0 lists `target_size` as not checked, naming the pointer.
 #[test]
 fn target_size_with_no_minimum_is_not_checked() {
@@ -3959,7 +3959,7 @@ fn target_size_with_no_minimum_is_not_checked() {
     let mut audited = host
         .lease(&window, ClientRole::Observer)
         .expect("an observer's lease")
-        .call::<method::AuditAccessibility>(params)
+        .call::<method::AuditScreen>(params)
         .expect("the inbox has room");
     let report = answered(&mut host, &mut audited, 2).0.expect("audited");
     let [entry] = report.not_checked.as_slice() else {

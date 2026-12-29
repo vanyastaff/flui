@@ -1,0 +1,13 @@
+error[E0599]: no method named `size` found for reference `&Kid<'_>` in the current scope
+ --> tests/compile_fail/a_child_has_no_size_before_its_layout.rs:8:11
+  |
+8 |     child.size().width
+  |           ^^^^ method not found in `&Kid<'_>`
+
+error[E0308]: mismatched types
+  --> tests/compile_fail/a_child_has_no_size_before_its_layout.rs:12:5
+   |
+11 | fn widest(room: Room) -> f64 {
+   |                          --- expected `f64` because of return type
+12 |     room.limit(Axis::Horizontal)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `f64`, found `Limit`

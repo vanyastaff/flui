@@ -17,8 +17,7 @@
 //! | `RenderPadding` | `harness_padding_*` | yes | yes | — | yes | queries |
 //! | `RenderCustomSingleChildLayoutBox` | `harness_custom_single_child_layout_*` | yes | yes | yes | yes | queries, baseline |
 //! | `RenderCustomMultiChildLayoutBox` | `harness_custom_multi_child_layout_*` | yes | yes | yes | yes | queries |
-//! | `RenderAlign` | `harness_align_*`, `harness_nested_extreme_alignments_*`, `harness_aligning_boxes_*` | yes | — | yes | — | dry baseline, finite semantics |
-//! | `RenderCenter` | `harness_center_*` | yes | — | — | yes | — |
+//! | `RenderAlign` | `harness_align_*`, `harness_center_*`, `harness_nested_extreme_alignments_*`, `harness_aligning_boxes_*` | yes | no | yes | no | dry baseline, finite semantics |
 //! | `RenderAspectRatio` | `harness_aspect_ratio_*` | yes | — | — | yes | — |
 //! | `RenderBaseline` | `harness_baseline_*` | yes | — | — | yes | queries |
 //! | `RenderConstrainedBox` | `harness_constrained_box_*` | yes | — | — | yes | — |
@@ -180,6 +179,8 @@ mod child_sized_header;
 mod column_content;
 #[path = "harness/configuration.rs"]
 mod configuration;
+#[path = "harness/content_sizes.rs"]
+mod content_sizes;
 #[path = "harness/editable_inline_children.rs"]
 mod editable_inline_children;
 #[path = "harness/editable_lines.rs"]
@@ -343,7 +344,6 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderPadding",
     "RenderCustomSingleChildLayoutBox",
     "RenderCustomMultiChildLayoutBox",
-    "RenderCenter",
     "RenderAspectRatio",
     "RenderBaseline",
     "RenderConstrainedBox",
@@ -1579,7 +1579,7 @@ fn harness_interactive_carries_its_pointer_and_mouse_targets_on_one_entry() {
     // The child fills a quarter of the box; an opaque control is hit over
     // all of it.
     let run = RenderTester::mount(
-        box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
+        box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT))).child(
             box_node(interactive)
                 .label("interactive")
                 .child(box_node(RenderSizedBox::new(Some(60.0), Some(30.0))).label("child")),
@@ -1706,9 +1706,9 @@ fn harness_interactive_describes_one_semantics_configuration() {
         .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0))))
     };
     let trees = [
-        box_node(RenderAlign::new(Alignment::TOP_LEFT))
+        box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT)))
             .child(box_node(Mounted::new(interactive())).child(labelled_child())),
-        box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(labelled_child()),
+        box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT))).child(labelled_child()),
     ]
     .map(|tree| {
         let run = RenderTester::mount(tree)
@@ -3185,7 +3185,7 @@ fn harness_editable_composing_underline_is_the_span_underline_of_its_bytes() {
 
 fn harness_padding_deflates_child_offset() {
     let run = RenderTester::mount(
-        box_node(RenderPadding::all(12.0))
+        box_node(Mounted::new(RenderPadding::all(12.0)))
             .child(box_node(RenderColoredBox::red(30.0, 30.0)).label("child")),
     )
     .with_constraints(loose(200.0))
@@ -3282,7 +3282,7 @@ fn harness_custom_multi_child_layout_positions_children_by_layout_id() {
 
 fn harness_center_centers_child() {
     let run = RenderTester::mount(
-        box_node(RenderCenter::new())
+        box_node(Mounted::new(RenderAlign::new(Alignment::CENTER)))
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
     )
     .with_size(Size::new(100.0, 100.0))
@@ -3291,7 +3291,7 @@ fn harness_center_centers_child() {
     assert_eq!(run.offset(run.id("child")), Offset::new(30.0, 30.0));
     assert!(
         run.render_snapshot()
-            .find_by_kind("RenderCenter")
+            .find_by_kind("RenderAlign")
             .unique()
             .is_ok()
     );
@@ -3615,8 +3615,8 @@ fn harness_aspect_ratio_enforces_ratio() {
     // Loose constraints let `_apply_aspect_ratio` honour the ratio; tight
     // constraints return `constraints.smallest()` unchanged.
     let run = RenderTester::mount(
-        box_node(RenderAspectRatio::new(AspectRatioFactor::new_unchecked(
-            2.0,
+        box_node(Mounted::new(RenderAspectRatio::new(
+            AspectRatioFactor::new_unchecked(2.0),
         )))
         .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("child")),
     )
@@ -3638,7 +3638,7 @@ fn harness_aspect_ratio_enforces_ratio() {
 fn harness_aspect_ratio_unbounded_minima_remain_finite() {
     fn check(ratio: AspectRatioFactor, constraints: BoxConstraints, expected: Size) {
         let mut run = RenderTester::mount(
-            box_node(RenderAspectRatio::new(ratio))
+            box_node(Mounted::new(RenderAspectRatio::new(ratio)))
                 .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("child")),
         )
         .with_constraints(constraints)
@@ -3726,8 +3726,12 @@ fn harness_aspect_ratio_unbounded_minima_remain_finite() {
 fn harness_aspect_ratio_infinite_minima_reject_without_panicking() {
     fn check(additional: BoxConstraints) {
         let mut run = RenderTester::mount(
-            box_node(RenderConstrainedBox::new(additional))
-                .child(box_node(RenderAspectRatio::new(AspectRatioFactor::SQUARE)).label("ratio")),
+            box_node(Mounted::new(RenderConstrainedBox::new(additional))).child(
+                box_node(Mounted::new(RenderAspectRatio::new(
+                    AspectRatioFactor::SQUARE,
+                )))
+                .label("ratio"),
+            ),
         )
         .with_constraints(BoxConstraints::UNCONSTRAINED)
         .run_layout();
@@ -3754,9 +3758,11 @@ fn harness_aspect_ratio_infinite_minima_reject_without_panicking() {
 
         // A real parent update must make the same child usable again.
         let root = run.root();
-        run.update::<RenderConstrainedBox>(root, |parent| {
+        run.update::<Mounted<RenderConstrainedBox>>(root, |parent| {
             // LayoutRun::update marks this node for layout.
-            let _ = parent.set_additional_constraints(BoxConstraints::tight(Size::new(40.0, 30.0)));
+            let _ = parent.update(&mut RenderConstrainedBox::new(BoxConstraints::tight(
+                Size::new(40.0, 30.0),
+            )));
         });
         run.relayout();
         assert_eq!(run.box_geometry(ratio), Size::new(40.0, 30.0));
@@ -3776,7 +3782,7 @@ fn harness_aspect_ratio_infinite_minima_reject_without_panicking() {
 fn harness_constrained_box_enforces_minimums() {
     let extra = BoxConstraints::new(100.0, f64::INFINITY, 100.0, f64::INFINITY);
     let run = RenderTester::mount(
-        box_node(RenderConstrainedBox::new(extra))
+        box_node(Mounted::new(RenderConstrainedBox::new(extra)))
             .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("child")),
     )
     .with_constraints(loose(200.0))
@@ -3809,8 +3815,10 @@ fn harness_constrained_box_enforces_minimums() {
 
     // `expand()` makes the stored minimum itself infinite, and the description says so.
     let run = RenderTester::mount(
-        box_node(RenderConstrainedBox::new(BoxConstraints::expand()))
-            .child(box_node(RenderColoredBox::red(10.0, 10.0))),
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::expand(),
+        )))
+        .child(box_node(RenderColoredBox::red(10.0, 10.0))),
     )
     .with_constraints(loose(200.0))
     .run_layout();
@@ -3952,13 +3960,13 @@ fn assert_container_matches_stack(spec: ContainerStackCase) {
     let mut levels = vec!["child"];
     let mut node = build_child();
     if let Some(alignment) = alignment {
-        node = box_node(RenderAlign::new(alignment))
+        node = box_node(Mounted::new(RenderAlign::new(alignment)))
             .label("align")
             .child(node);
         levels.push("align");
     }
     if let Some(padding) = padding {
-        node = box_node(RenderPadding::new(padding))
+        node = box_node(Mounted::new(RenderPadding::new(padding)))
             .label("padding")
             .child(node);
         levels.push("padding");
@@ -3978,12 +3986,12 @@ fn assert_container_matches_stack(spec: ContainerStackCase) {
         levels.push("decoration");
     }
     if let Some(extra) = extra {
-        node = box_node(RenderConstrainedBox::new(extra))
+        node = box_node(Mounted::new(RenderConstrainedBox::new(extra)))
             .label("constraints")
             .child(node);
         levels.push("constraints");
     }
-    node = box_node(RenderPadding::new(margin))
+    node = box_node(Mounted::new(RenderPadding::new(margin)))
         .label("margin")
         .child(node);
     levels.push("margin");
@@ -4176,15 +4184,15 @@ fn harness_container_matches_the_widget_stack_it_collapses() {
     // Every case above hands the Align level a BOUNDED incoming axis —
     // `extra`'s own unbounded maxes (where present) are clamped back to
     // finite by `additional.enforce(&after_margin)` before they ever reach
-    // it. `positioned_box_size`'s shrink-wrap fork
-    // (`constraints.max_width.is_infinite()`, `align.rs`) only fires on a
+    // it. The shrink-wrap arm of `Room::fill`
+    // (`crates/flui-rendering/src/layout/room.rs`) only fires on a
     // genuinely unbounded axis, which none of the above ever supplies — no
     // `extra` here, so the incoming width's own infinity survives margin and
     // padding deflation unclamped.
     //
     // What this specifically pins is REACHABILITY, not an independent check
     // of the fork's behavior: `RenderContainer::perform_layout` calls the
-    // exact same free `positioned_box_size` a real `RenderAlign` does, with
+    // same `Room::fill` a real `RenderAlign` does, with
     // the exact same derived constraints, so a bug inside that shared
     // function is wrong identically on both sides of the diff below and a
     // value mismatch would never surface it — this case was unreachable
@@ -4704,7 +4712,7 @@ fn harness_a_transform_of_no_depth_shows_and_hits_its_child() {
 fn harness_limited_box_caps_unbounded_width_in_row() {
     let run = RenderTester::mount(
         box_node(RenderFlex::row()).child(
-            box_node(RenderLimitedBox::width(60.0))
+            box_node(Mounted::new(RenderLimitedBox::width(60.0)))
                 .child(box_node(RenderColoredBox::green(200.0, 20.0)).label("child")),
         ),
     )
@@ -5351,6 +5359,133 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
     check(RenderAnimatedClipRSuperellipse::new, clip_superellipses_at);
 }
 
+/// A painter's ink follows a track until it rests, from the origin of the box whatever transform
+/// the painter left; then the painter is told and draws in the resting colour, though it states the
+/// same track. Where a painter panics as it is told, the other is told and both paint again. A
+/// bounded drawing and a canvas apart from a scene take the resting colour at once.
+///
+/// Red-check: leave the report out of a paint, and the tint stays.
+/// ```diff
+/// src/proxy/custom_paint.rs
+/// -            CustomPaintContext::paint_with(ctx, background.as_ref(), self.settled);
+/// +            CustomPaintContext::paint_with(ctx, background.as_ref(), None);
+/// ```
+/// Red-check: take the save and the restore out of `CustomPaintContext::draw_apart`, and the ink
+/// after the settled one stands at 5.
+/// Red-check: leave out the mark a panic would lose, and the painters are not painted again.
+/// ```diff
+/// src/proxy/custom_paint.rs
+///          let impact = flui_rendering::RenderUpdateImpact::PAINT;
+///          let mut failure = FirstPanic::new();
+///          for painter in [&self.painter, &self.foreground_painter]
+///              .into_iter()
+///              .flatten()
+///          {
+///              failure.contain(|| painter.motion_settled(at));
+///          }
+/// -        if failure.is_held()
+/// +        if false
+/// ```
+fn harness_custom_paint_states_the_track_of_a_painters_colour() {
+    use flui_layer::testing::inspect::tints_at;
+    use flui_layer::{ColorTrack, CubicBezier, CubicBezierTrack, TrackTime};
+
+    const INK: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0);
+
+    #[derive(Debug)]
+    struct Lamp {
+        track: ColorTrack,
+        bounded: bool,
+        told: Rc<std::cell::RefCell<Vec<TrackTime>>>,
+        fails: bool,
+    }
+    impl CustomPainter for Lamp {
+        fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
+            let ink = |canvas: &mut Canvas, color| canvas.draw_rect(INK, &Paint::fill(color));
+            if self.bounded {
+                ctx.draw_within(INK, |ctx| ctx.draw_in_moving_color(&self.track, ink));
+            } else {
+                ctx.canvas().translate(5.0, 0.0);
+                ctx.draw_in_moving_color(&self.track, |canvas, color| {
+                    ink(canvas, color);
+                    canvas.translate(5.0, 0.0);
+                });
+                // Nothing of the above is left for what the painter draws next.
+                ctx.canvas().draw_rect(INK, &Paint::fill(Color::RED));
+            }
+        }
+        fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
+            false
+        }
+        fn motion_settled(&self, at: TrackTime) {
+            self.told.borrow_mut().push(at);
+            assert!(!self.fails, "a painter fails as it is told");
+        }
+    }
+
+    let start = TrackTime::from_nanos(2_000_000_000);
+    let whole = Duration::from_millis(100);
+    let way = |from, to| {
+        CubicBezierTrack::try_new(CubicBezier::LINEAR, start, whole, from, to)
+            .expect("a track")
+            .into()
+    };
+    let dims = ColorTrack::new([way(1.0, 0.0), way(0.0, 0.0), way(0.0, 0.0), way(1.0, 1.0)]);
+    let (half, end) = (start.saturating_add(whole / 2), start.saturating_add(whole));
+    let mount = |bounded: bool, fails: bool| {
+        let told = Rc::default();
+        let lamp = |fails| {
+            Rc::new(Lamp {
+                track: dims.clone(),
+                bounded,
+                told: Rc::clone(&told),
+                fails,
+            })
+        };
+        let object =
+            RenderCustomPaint::new(Some(lamp(fails)), Some(lamp(false)), Size::new(20.0, 20.0));
+        let run = RenderTester::mount(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(box_node(object)),
+        )
+        .with_constraints(loose(200.0))
+        .run_frame();
+        (run, told)
+    };
+    let tints = |run: &FrameRun| tints_at(run.layer_tree().expect("a painted frame"), half);
+    let ink = |run: &FrameRun| {
+        (run.draw_list().iter())
+            .filter_map(|command| match &command.op {
+                DrawOp::Rect { rect, paint } => {
+                    let shown = command.transform.transform_rect(rect);
+                    Some((shown.left(), paint.color))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    for fails in [false, true] {
+        let (mut run, told) = mount(false, fails);
+        assert_eq!(tints(&run), [dims.color_at(half); 2]);
+        let beside = |ink| [(0.0, ink), (0.0, Color::RED), (0.0, ink), (0.0, Color::RED)];
+        assert_eq!(ink(&run), beside(Color::WHITE));
+        assert_eq!(run.owner_mut().settle_tracks(half), 0, "on its way");
+        let settled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run.owner_mut().settle_tracks(end)
+        }));
+        assert_eq!(settled.is_err(), fails);
+        assert_eq!(*told.borrow(), [end; 2]);
+        run.pump();
+        assert_eq!(tints(&run), [], "the colour alone");
+        assert_eq!(ink(&run), beside(Color::BLACK));
+        assert_eq!(run.owner_mut().settle_tracks(end), 0, "told once");
+    }
+
+    let (run, _) = mount(true, false);
+    assert_eq!(tints(&run), []);
+    assert_eq!(ink(&run), [(0.0, Color::BLACK); 2]);
+}
+
 /// The colour of a container follows a track in its place until it rests, through two paints, one
 /// that states it and one that takes it off; without a colour there is nothing to draw it on.
 fn harness_container_states_the_track_of_its_colour() {
@@ -5865,9 +6000,9 @@ fn exercise_opacity_completion(wake_failure: bool, sliver: bool) {
         )
         .child(box_node(RenderColoredBox::red(100.0, 40.0)));
         let opacity = if sliver {
-            box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-                100.0, 100.0,
-            ))))
+            box_node(Mounted::new(RenderConstrainedBox::new(
+                BoxConstraints::tight(Size::new(100.0, 100.0)),
+            )))
             .child(viewport(
                 sliver_node(fading(animation_from(&controller), false))
                     .child(fixed_extent_list(40.0, vec![content])),
@@ -6846,8 +6981,11 @@ fn harness_animated_align_retries_a_delivery_whose_wake_failed() {
 fn harness_nested_extreme_alignments_keep_paint_and_semantics_finite() {
     let extreme = Alignment::new(0.0, f64::MAX);
     let run = RenderTester::mount(
-        box_node(RenderAlign::new(extreme)).child(
-            box_node(RenderAlign::new(extreme).with_height_factor(2.0)).child(
+        box_node(Mounted::new(RenderAlign::new(extreme))).child(
+            box_node(Mounted::new(
+                RenderAlign::new(extreme).with_height_factor(2.0),
+            ))
+            .child(
                 annotated(
                     RenderSemanticsAnnotations::from_configuration(labelled("Deep"))
                         .with_container(true),
@@ -7342,8 +7480,16 @@ fn harness_aligning_boxes_saturate_an_overflowing_dry_baseline() {
     let tight = BoxConstraints::tight(Size::new(100.0, 100.0));
     let (owner, _driver, _clock) = animated_size_motion();
     let rows: [(&str, TreeNode, BoxConstraints); 6] = [
-        ("center", box_node(RenderCenter::new()), loose(f64::MAX)),
-        ("align", box_node(RenderAlign::new(extreme)), loose(200.0)),
+        (
+            "center",
+            box_node(Mounted::new(RenderAlign::new(Alignment::CENTER))),
+            loose(f64::MAX),
+        ),
+        (
+            "align",
+            box_node(Mounted::new(RenderAlign::new(extreme))),
+            loose(200.0),
+        ),
         (
             "animated_size",
             box_node(RenderAnimatedSize::new(owner.handle(), extreme, Clip::None)),
@@ -7536,9 +7682,9 @@ fn harness_skeleton_band_spans_its_paint_anchor() {
     let band = ShimmerBand::new(HIGHLIGHT);
     let bone = || box_node(RenderSkeleton::new(BONE, Some(band), held(0.5)));
     let sized = || {
-        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-            50.0, 20.0,
-        ))))
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::tight(Size::new(50.0, 20.0)),
+        )))
     };
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderPaintAnchor)).child(
@@ -8321,7 +8467,10 @@ fn harness_a_moved_region_painter_retires_the_handlers_it_replaces_after_the_pha
         Size::new(40.0, 40.0),
     ));
     let mut run = RenderTester::mount(
-        box_node(RenderPadding::new(EdgeInsets::new(0.0, 0.0, 0.0, 0.0))).child(
+        box_node(Mounted::new(RenderPadding::new(EdgeInsets::new(
+            0.0, 0.0, 0.0, 0.0,
+        ))))
+        .child(
             box_node(RenderTransform::new(Matrix4::IDENTITY))
                 .label("transform")
                 .child(paint),
@@ -8454,7 +8603,10 @@ fn harness_custom_paint_semantic_regions_keep_order_geometry_identity_and_action
         size: size.clone(),
     });
     let mut run = RenderTester::mount(
-        box_node(RenderPadding::new(EdgeInsets::new(5.0, 0.0, 0.0, 10.0))).child(
+        box_node(Mounted::new(RenderPadding::new(EdgeInsets::new(
+            5.0, 0.0, 0.0, 10.0,
+        ))))
+        .child(
             box_node(RenderCustomPaint::new(
                 Some(background),
                 Some(foreground),
@@ -8828,12 +8980,15 @@ fn harness_merge_semantics_collapses_descendant_boundaries() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderMergeSemantics::default()))
             .label("merge")
-            .child(annotated(RenderSemanticsAnnotations::from_configuration(
-                alpha,
-            )))
-            .child(annotated(
-                RenderSemanticsAnnotations::from_configuration(beta).with_container(true),
-            )),
+            .child(
+                box_node(RenderStack::new())
+                    .child(annotated(RenderSemanticsAnnotations::from_configuration(
+                        alpha,
+                    )))
+                    .child(annotated(
+                        RenderSemanticsAnnotations::from_configuration(beta).with_container(true),
+                    )),
+            ),
     )
     .with_constraints(loose(200.0))
     .with_semantics_enabled()
@@ -8919,8 +9074,10 @@ fn harness_fitted_box_preserves_aspect_ratio_when_sizing_box() {
 
 fn harness_fractionally_sized_box_applies_width_factor() {
     let run = RenderTester::mount(
-        box_node(RenderFractionallySizedBox::new().with_width_factor(FractionFactor::HALF))
-            .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("child")),
+        box_node(Mounted::new(
+            RenderFractionallySizedBox::new().with_width_factor(FractionFactor::HALF),
+        ))
+        .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("child")),
     )
     .with_size(Size::new(200.0, 100.0))
     .run_layout();
@@ -8936,11 +9093,11 @@ fn harness_fractionally_sized_box_applies_width_factor() {
 /// wrong one, or hands the child a point its offset did not move.
 fn harness_fractionally_sized_box_hits_its_child_where_layout_put_it() {
     let run = RenderTester::mount(
-        box_node(
+        box_node(Mounted::new(
             RenderFractionallySizedBox::new()
                 .with_width_factor(FractionFactor::HALF)
                 .with_height_factor(FractionFactor::HALF),
-        )
+        ))
         .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("child")),
     )
     .with_size(Size::new(100.0, 100.0))
@@ -9289,7 +9446,10 @@ fn harness_annotated_region_is_found_in_the_scene_over_its_box() {
 
     let value = Arc::new("toolbar");
     let run = RenderTester::mount(
-        box_node(RenderPadding::new(EdgeInsets::new(20.0, 0.0, 0.0, 10.0))).child(
+        box_node(Mounted::new(RenderPadding::new(EdgeInsets::new(
+            20.0, 0.0, 0.0, 10.0,
+        ))))
+        .child(
             box_node(Mounted::new(RenderAnnotatedRegion::new(Arc::clone(&value))))
                 .child(box_node(RenderColoredBox::red(40.0, 30.0)).label("child")),
         ),
@@ -9379,7 +9539,10 @@ fn harness_backdrop_filter_transform_follows_its_node() {
         ImageFilter::Compose(vec![ImageFilter::blur(FilterLength::new(1.0)), magnify]),
     ] {
         let run = RenderTester::mount(
-            box_node(RenderPadding::new(EdgeInsets::new(20.0, 0.0, 0.0, 10.0))).child(
+            box_node(Mounted::new(RenderPadding::new(EdgeInsets::new(
+                20.0, 0.0, 0.0, 10.0,
+            ))))
+            .child(
                 box_node(Mounted::new(RenderBackdropFilter::new(filter)))
                     .child(box_node(RenderColoredBox::red(40.0, 30.0))),
             ),
@@ -9495,7 +9658,7 @@ fn harness_follower_layer_hit_tests_at_resolved_position_across_repaint_boundari
             box_node(Mounted::new(RenderFollowerLayer::new(link)))
                 .label("follower")
                 .child(
-                    box_node(RenderAlign::new(Alignment::TOP_LEFT))
+                    box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT)))
                         .child(box_node(RenderColoredBox::red(30.0, 30.0)).label("follower_child")),
                 ),
         );
@@ -9543,7 +9706,7 @@ fn follower_overlay(follower: RenderFollowerLayer) -> TreeNode {
         )
         .child(
             box_node(Mounted::new(follower)).label("follower").child(
-                box_node(RenderAlign::new(Alignment::TOP_LEFT))
+                box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT)))
                     .child(box_node(RenderColoredBox::red(30.0, 30.0)).label("follower_child")),
             ),
         )
@@ -9564,8 +9727,10 @@ fn harness_follower_layer_hit_tests_under_a_scaled_leader() {
                 .with_height(150.0),
         )
         .child(
-            box_node(RenderPadding::new(EdgeInsets::new(30.0, 0.0, 0.0, 25.0)))
-                .child(box_node(Mounted::new(RenderLeaderLayer::new(link))).label("leader")),
+            box_node(Mounted::new(RenderPadding::new(EdgeInsets::new(
+                30.0, 0.0, 0.0, 25.0,
+            ))))
+            .child(box_node(Mounted::new(RenderLeaderLayer::new(link))).label("leader")),
         );
 
     let run = RenderTester::mount(
@@ -9612,11 +9777,14 @@ fn harness_follower_layer_hit_tests_where_its_offset_content_paints() {
                 .with_height(300.0),
         )
         .child(
-            box_node(RenderPadding::new(EdgeInsets::new(0.0, 0.0, 0.0, 10.0))).child(
-                box_node(Mounted::new(RenderFollowerLayer::new(link)))
-                    .child(box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
-                        box_node(RenderColoredBox::red(10.0, 10.0)).label("follower_child"),
-                    )),
+            box_node(Mounted::new(RenderPadding::new(EdgeInsets::new(
+                0.0, 0.0, 0.0, 10.0,
+            ))))
+            .child(
+                box_node(Mounted::new(RenderFollowerLayer::new(link))).child(
+                    box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT)))
+                        .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("follower_child")),
+                ),
             ),
         );
 
@@ -10618,7 +10786,7 @@ fn harness_flex_vertical_direction_positions_and_reports_baselines() {
         // protocol, independently of the dry query below.
         let mut run = RenderTester::mount(
             box_node(RenderBaseline::new(TextBaseline::Alphabetic, 120.0)).child(
-                box_node(RenderConstrainedBox::new(constraints))
+                box_node(Mounted::new(RenderConstrainedBox::new(constraints)))
                     .label("candidate")
                     .child(
                         box_node(flex)
@@ -10671,7 +10839,7 @@ fn harness_flex_drops_an_overflowing_child_baseline() {
                 .with_text_baseline(TextBaseline::Alphabetic),
         )
         .child(
-            box_node(RenderConstrainedBox::new(tall))
+            box_node(Mounted::new(RenderConstrainedBox::new(tall)))
                 .label("candidate")
                 .child(
                     box_node(RenderFlex::row().with_cross_axis_alignment(CrossAxisAlignment::End))
@@ -10749,9 +10917,9 @@ fn harness_stack_intrinsic_sizing_ignores_positioned_overlays() {
                         .with_stack_parent_data(parent_data.clone()),
                 );
             let root = if width {
-                box_node(RenderIntrinsicWidth::unconstrained()).child(stack)
+                box_node(Mounted::new(RenderIntrinsicWidth::unconstrained())).child(stack)
             } else {
-                box_node(RenderIntrinsicHeight::new()).child(stack)
+                box_node(Mounted::new(RenderIntrinsicHeight::new())).child(stack)
             };
             let mut run = RenderTester::mount(root)
                 .with_constraints(loose(500.0))
@@ -10920,7 +11088,7 @@ fn harness_stack_baselines_include_positioned_and_aligned_children() {
         let constraints = BoxConstraints::tight(Size::new(100.0, 80.0));
         let mut run = RenderTester::mount(
             box_node(RenderBaseline::new(TextBaseline::Alphabetic, 100.0)).child(
-                box_node(RenderConstrainedBox::new(constraints))
+                box_node(Mounted::new(RenderConstrainedBox::new(constraints)))
                     .label("candidate")
                     .child(
                         box_node(RenderStack::new().with_alignment(Alignment::BOTTOM_RIGHT))
@@ -11459,7 +11627,7 @@ fn harness_content_shape_oval_rejects_the_corners_of_its_box() {
 /// shape itself counts as inside.
 fn harness_content_shape_leaves_its_far_edge_to_the_next_box() {
     let run = RenderTester::mount(
-        box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
+        box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT))).child(
             box_node(Mounted::new(RenderContentShape::new(HitShape::Rect)))
                 .child(box_node(RenderColoredBox::green(40.0, 40.0)))
                 .label("shape"),
@@ -11614,7 +11782,7 @@ fn harness_offstage_reports_no_input_region() {
             )],
         ),
     ] {
-        let in_boxes = box_node(RenderAlign::new(Alignment::TOP_LEFT))
+        let in_boxes = box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT)))
             .child(box_node(Mounted::new(RenderOffstage::new(offstage))).child(button()));
         let in_slivers = viewport(
             sliver_node(Mounted::new(RenderOffstage::new(offstage)))
@@ -11954,7 +12122,7 @@ fn harness_input_regions_follow_a_follower_to_its_resolved_position() {
         )
         .child(
             box_node(Mounted::new(RenderFollowerLayer::new(link))).child(
-                box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
+                box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT))).child(
                     box_node(Mounted::new(RenderInputRegion::new(exclusion)))
                         .child(box_node(RenderColoredBox::red(30.0, 30.0))),
                 ),
@@ -13130,9 +13298,9 @@ fn harness_viewport_is_a_repaint_boundary() {
                 box_node(RenderFlex::column())
                     .child(box_node(RenderColoredBox::green(300.0, 10.0)).label("beside"))
                     .child(
-                        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-                            300.0, 100.0,
-                        ))))
+                        box_node(Mounted::new(RenderConstrainedBox::new(
+                            BoxConstraints::tight(Size::new(300.0, 100.0)),
+                        )))
                         .child(viewport(rows).label("scrolled")),
                     ),
             )
@@ -13634,7 +13802,7 @@ fn harness_sliver_list_poisoned_child_that_never_laid_out_keeps_its_estimate() {
 fn harness_sliver_list_measures_a_resident_laid_out_over_a_failed_descendant() {
     let layouts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let row = seeded(
-        box_node(RenderPadding::all(20.0)).child(box_node(PanicAfterNBoxLayouts {
+        box_node(Mounted::new(RenderPadding::all(20.0))).child(box_node(PanicAfterNBoxLayouts {
             size: Size::new(300.0, 100.0),
             layouts: Arc::clone(&layouts),
             healthy_layouts: 0,
@@ -13775,7 +13943,7 @@ fn harness_viewport_does_not_serve_a_cache_built_by_a_degraded_pass() {
 // BOTTOM_RIGHT alignment: free space = 60×60 → offset = (60,60).
 fn harness_align_bottom_right_places_child_at_free_space() {
     let run = RenderTester::mount(
-        box_node(RenderAlign::new(Alignment::BOTTOM_RIGHT))
+        box_node(Mounted::new(RenderAlign::new(Alignment::BOTTOM_RIGHT)))
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
     )
     .with_size(Size::new(100.0, 100.0))
@@ -13783,10 +13951,6 @@ fn harness_align_bottom_right_places_child_at_free_space() {
 
     assert_eq!(run.offset(run.id("child")), Offset::new(60.0, 60.0));
 }
-
-// ============================================================================
-// RenderCenter FIX tests (behaviors that changed in this PR)
-// ============================================================================
 
 // ============================================================================
 // Wrap
@@ -13797,37 +13961,53 @@ fn harness_single_child_layouts_preserve_live_and_dry_baselines() {
     let cases: &[(&str, Wrapper, f64)] = &[
         (
             "padding",
-            |child| box_node(RenderPadding::new(EdgeInsets::new(7.0, 0.0, 3.0, 0.0))).child(child),
+            |child| {
+                box_node(Mounted::new(RenderPadding::new(EdgeInsets::new(
+                    7.0, 0.0, 3.0, 0.0,
+                ))))
+                .child(child)
+            },
             47.0,
         ),
         (
             "constraints",
             |child| {
-                box_node(RenderConstrainedBox::new(BoxConstraints::loose(Size::new(
-                    100.0, 100.0,
-                ))))
+                box_node(Mounted::new(RenderConstrainedBox::new(
+                    BoxConstraints::loose(Size::new(100.0, 100.0)),
+                )))
                 .child(child)
             },
             40.0,
         ),
         (
             "limited",
-            |child| box_node(RenderLimitedBox::new(Some(100.0), Some(100.0))).child(child),
+            |child| {
+                box_node(Mounted::new(RenderLimitedBox::new(
+                    Some(100.0),
+                    Some(100.0),
+                )))
+                .child(child)
+            },
             40.0,
         ),
         (
             "aspect",
-            |child| box_node(RenderAspectRatio::new(AspectRatioFactor::SQUARE)).child(child),
+            |child| {
+                box_node(Mounted::new(RenderAspectRatio::new(
+                    AspectRatioFactor::SQUARE,
+                )))
+                .child(child)
+            },
             40.0,
         ),
         (
             "intrinsic_width",
-            |child| box_node(RenderIntrinsicWidth::new(None, None)).child(child),
+            |child| box_node(Mounted::new(RenderIntrinsicWidth::new(None, None))).child(child),
             40.0,
         ),
         (
             "intrinsic_height",
-            |child| box_node(RenderIntrinsicHeight::new()).child(child),
+            |child| box_node(Mounted::new(RenderIntrinsicHeight::new())).child(child),
             40.0,
         ),
         (
@@ -13843,9 +14023,9 @@ fn harness_single_child_layouts_preserve_live_and_dry_baselines() {
         (
             "overflow",
             |child| {
-                box_node(RenderConstrainedBox::new(BoxConstraints::loose(Size::new(
-                    200.0, 200.0,
-                ))))
+                box_node(Mounted::new(RenderConstrainedBox::new(
+                    BoxConstraints::loose(Size::new(200.0, 200.0)),
+                )))
                 .child(box_node(RenderConstrainedOverflowBox::centered()).child(child))
             },
             115.0,
@@ -13864,8 +14044,10 @@ fn harness_single_child_layouts_preserve_live_and_dry_baselines() {
         (
             "fractional",
             |child| {
-                box_node(RenderFractionallySizedBox::new().with_height_factor(FractionFactor::HALF))
-                    .child(child)
+                box_node(Mounted::new(
+                    RenderFractionallySizedBox::new().with_height_factor(FractionFactor::HALF),
+                ))
+                .child(child)
             },
             40.0,
         ),
@@ -13992,7 +14174,7 @@ fn harness_wrap_reports_its_highest_positioned_baseline() {
         let constraints = BoxConstraints::tight(Size::new(100.0, 80.0));
         let mut run = RenderTester::mount(
             box_node(RenderBaseline::new(TextBaseline::Alphabetic, 100.0)).child(
-                box_node(RenderConstrainedBox::new(constraints))
+                box_node(Mounted::new(RenderConstrainedBox::new(constraints)))
                     .label("candidate")
                     .child(
                         box_node(wrap)
@@ -14065,9 +14247,9 @@ fn harness_positioned_baselines_refuse_unrepresentable_sums() {
 fn harness_theater_baselines_follow_only_onstage_children() {
     let mut run = RenderTester::mount(
         box_node(RenderBaseline::new(TextBaseline::Alphabetic, 100.0)).child(
-            box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-                100.0, 80.0,
-            ))))
+            box_node(Mounted::new(RenderConstrainedBox::new(
+                BoxConstraints::tight(Size::new(100.0, 80.0)),
+            )))
             .label("candidate")
             .child(
                 box_node(RenderTheater::new())
@@ -14346,7 +14528,7 @@ fn harness_render_wrap_wraps_to_second_run() {
 /// Shrink-wrapping width.
 fn harness_intrinsic_width_shrink_wrapping_width_oracle() {
     let mut run = RenderTester::mount(
-        box_node(RenderIntrinsicWidth::unconstrained())
+        box_node(Mounted::new(RenderIntrinsicWidth::unconstrained()))
             .child(box_node(RenderTestBox::new(10.0, 100.0, 20.0, 200.0)).label("child")),
     )
     .with_constraints(BoxConstraints::new(5.0, 500.0, 8.0, 800.0))
@@ -14494,7 +14676,7 @@ fn harness_dry_layout_child_intrinsic_channel_matches_standalone_query() {
 /// Shrink-wrapping height.
 fn harness_intrinsic_height_shrink_wrapping_height_oracle() {
     let mut run = RenderTester::mount(
-        box_node(RenderIntrinsicHeight::new())
+        box_node(Mounted::new(RenderIntrinsicHeight::new()))
             .child(box_node(RenderTestBox::new(10.0, 100.0, 20.0, 200.0)).label("child")),
     )
     .with_constraints(BoxConstraints::new(5.0, 500.0, 8.0, 800.0))
@@ -15411,11 +15593,11 @@ fn harness_rotated_box_paints_through_an_exact_quarter_turn() {
 /// axis: the intrinsic width is 0, not the infinity a division by the factor answers.
 fn harness_fractionally_sized_box_with_a_zero_factor_asks_for_no_room() {
     for with_child in [true, false] {
-        let mut fraction = box_node(
+        let mut fraction = box_node(Mounted::new(
             RenderFractionallySizedBox::new()
                 .with_width_factor(FractionFactor::ZERO)
                 .with_height_factor(FractionFactor::ZERO),
-        );
+        ));
         if with_child {
             fraction = fraction.child(box_node(RenderColoredBox::red(40.0, 30.0)));
         }
@@ -17042,6 +17224,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     child_sized_header,
     column_content,
     configuration,
+    content_sizes,
     editable_inline_children,
     editable_lines,
     filters,
@@ -19588,6 +19771,10 @@ fn family_semantics() {
                 harness_animated_backdrop_blur_states_its_sample_and_its_track,
             ),
             (
+                "custom_paint_states_the_track_of_a_painters_colour",
+                harness_custom_paint_states_the_track_of_a_painters_colour,
+            ),
+            (
                 "container_states_the_track_of_its_colour",
                 harness_container_states_the_track_of_its_colour,
             ),
@@ -21599,9 +21786,9 @@ fn family_recovery() {
 fn harness_constrained_box_preserves_large_finite_bound() {
     let width = f64::MAX / 8.0;
     let run = RenderTester::mount(
-        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-            width, 10.0,
-        ))))
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::tight(Size::new(width, 10.0)),
+        )))
         .child(box_node(RenderColoredBox::red(20.0, 10.0)).label("child")),
     )
     .with_constraints(BoxConstraints::new(0.0, f64::MAX / 4.0, 0.0, 100.0))
@@ -21612,9 +21799,9 @@ fn harness_constrained_box_preserves_large_finite_bound() {
 
 fn harness_constrained_box_keeps_hundredth_quantization() {
     let run = RenderTester::mount(
-        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-            10.004, 20.006,
-        ))))
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::tight(Size::new(10.004, 20.006)),
+        )))
         .child(box_node(RenderColoredBox::red(20.0, 10.0)).label("child")),
     )
     .with_constraints(loose(100.0))
@@ -21625,8 +21812,11 @@ fn harness_constrained_box_keeps_hundredth_quantization() {
 
 fn harness_intrinsic_width_preserves_size_with_tiny_step() {
     let mut run = RenderTester::mount(
-        box_node(RenderIntrinsicWidth::new(Some(f64::MIN_POSITIVE), None))
-            .child(box_node(RenderTestBox::new(10.0, 40.0, 20.0, 80.0)).label("child")),
+        box_node(Mounted::new(RenderIntrinsicWidth::new(
+            Some(f64::MIN_POSITIVE),
+            None,
+        )))
+        .child(box_node(RenderTestBox::new(10.0, 40.0, 20.0, 80.0)).label("child")),
     )
     .with_constraints(BoxConstraints::new(0.0, 100.0, 0.0, 100.0))
     .run_layout();
@@ -21638,7 +21828,7 @@ fn harness_intrinsic_width_preserves_size_with_tiny_step() {
 
 fn harness_intrinsic_width_rounds_up_to_ordinary_step() {
     let mut run = RenderTester::mount(
-        box_node(RenderIntrinsicWidth::new(Some(30.0), None))
+        box_node(Mounted::new(RenderIntrinsicWidth::new(Some(30.0), None)))
             .child(box_node(RenderTestBox::new(10.0, 40.0, 20.0, 80.0)).label("child")),
     )
     .with_constraints(BoxConstraints::new(0.0, 100.0, 0.0, 100.0))
@@ -22078,7 +22268,7 @@ fn render_list_body_actual_baseline_matches_dry_baseline_and_layouts_allocate_ze
     ] {
         let mut run = RenderTester::mount(
             box_node(RenderBaseline::new(TextBaseline::Alphabetic, 100.0)).child(
-                box_node(RenderConstrainedBox::new(dry_constraints))
+                box_node(Mounted::new(RenderConstrainedBox::new(dry_constraints)))
                     .label("constrained")
                     .child(
                         box_node(RenderListBody::with_axis_direction(direction))

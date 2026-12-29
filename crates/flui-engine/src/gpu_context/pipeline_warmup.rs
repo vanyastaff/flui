@@ -440,6 +440,7 @@ impl Shared {
     /// builds alone needed and reports it.
     #[cfg(not(target_arch = "wasm32"))]
     fn work(&self) {
+        let _engine = self.domain.enter();
         let mut asker = Asker::default();
         loop {
             // A lost device refuses every create: what is left is the next device's.

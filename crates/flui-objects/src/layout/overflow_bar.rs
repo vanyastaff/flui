@@ -28,7 +28,7 @@ use flui_rendering::{
         BoxLayoutContext, PaintContext,
     },
     parent_data::BoxParentData,
-    traits::{RenderBox, TextBaseline},
+    traits::{ContentFit, RenderBox, TextBaseline},
 };
 
 use super::flex::MainAxisAlignment;
@@ -467,6 +467,10 @@ impl RenderBox for RenderOverflowBar {
         }
         self.reported_baselines = highest;
         Ok(measured.size)
+    }
+
+    fn content_fit(&self, _size: Size) -> ContentFit {
+        ContentFit::HoldsChildren
     }
 
     fn compute_distance_to_actual_baseline(

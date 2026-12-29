@@ -6,12 +6,16 @@ use std::sync::Arc;
 use flui_foundation::panic::contain_os_entry;
 
 use crate::{
-    device::{DeviceRequestId, DeviceWaker, domain::DeviceDomain, recipe::GpuDevice},
+    device::{
+        DeviceRequestId, DeviceWaker, HostDevice,
+        domain::DeviceDomain,
+        recipe::{DeviceRecipe, GpuDevice},
+    },
     error::{DeviceRequestRefusal, Error, Result},
     executor::SlotId,
     frame::painter_reports::PainterReports,
     gpu_context::{
-        GpuContext, offscreen_texture, pipeline_warmup::WarmUpExtent, slot_device,
+        GpuContext, extent_within, offscreen_texture, pipeline_warmup::WarmUpExtent, slot_device,
         slots::ContextSlot,
     },
 };
@@ -41,10 +45,25 @@ fn block_on<T>(request: impl std::future::Future<Output = Result<T>>) -> Result<
 /// of them, so a panic in one still leaves the loss recorded and never unwinds
 /// through wgpu's frames. A loss reported for a domain already dropped wakes
 /// nobody.
+///
+/// On a device an application lent, its watch tells the domain instead, and the
+/// device keeps the callback it has (ADR-0554 §6). In a browser the watch waits for the loss itself.
 pub(super) fn install_device_diagnostics(
     domain: &Arc<DeviceDomain>,
     loss_wake: Option<Arc<dyn Fn() + Send + Sync>>,
 ) {
+    if let Some(watch) = domain.watch() {
+        if domain.uses_error_scopes() {
+            // A browser's loss is a promise that any number wait on, so the
+            // application's callback stays beside this one.
+            let watch = watch.clone();
+            domain
+                .device()
+                .set_device_lost_callback(move |_reason, _message| watch.lost());
+        }
+        watch.tell_of_loss(domain, loss_wake);
+        return;
+    }
     let device = domain.device();
     let lost = Arc::downgrade(domain);
     device.set_device_lost_callback(move |reason, message| {
@@ -96,7 +115,7 @@ impl GpuContext {
             .iter()
             .find_map(|(_, record)| match &record.target {
                 ContextSlot::Window(window) => window.surface(),
-                ContextSlot::Offscreen(_) => None,
+                ContextSlot::Offscreen(_) | ContextSlot::Standing(_) => None,
             });
         let adapter = block_on(self.recipe.adapter(&self.instance, compatible))?;
         #[cfg(not(target_arch = "wasm32"))]
@@ -182,6 +201,43 @@ impl GpuContext {
             queue,
             recipe,
         } = probed;
+        self.warms_pipelines = true;
+        self.leave_instance(instance, recipe);
+        self.install(adapter, device, queue)
+    }
+
+    /// Draws on `host` from now on, in place of the device before it, one an application
+    /// lent or the engine's own, lost or not, and answers the slots it could not
+    /// configure there. Nothing drawn on the old device is kept: every slot's
+    /// next frame is drawn whole. The memory budget and whether pipelines are warmed up are now what
+    /// `host` says, and the application alone replaces the device from here on.
+    ///
+    /// # Errors
+    /// [`Error::DeviceLost`] and [`Error::GpuErrorHandlerReplaced`] for a device
+    /// whose watch says so, [`Error::HostDeviceLimits`] for one the engine cannot draw on,
+    /// each of which leaves the context on the one it has.
+    pub fn replace_host_device(&mut self, host: HostDevice) -> Result<Vec<(SlotId, Error)>> {
+        host.check()?;
+        let HostDevice {
+            instance,
+            adapter,
+            device,
+            queue,
+            watch,
+            memory_budget,
+            warms_pipelines,
+        } = host;
+        let domain = DeviceDomain::on_host_device(Arc::new(device), Arc::new(queue), watch);
+        let _engine = domain.enter();
+        self.warms_pipelines = warms_pipelines;
+        self.set_memory_budget(memory_budget);
+        self.leave_instance(instance, DeviceRecipe::HostDevice);
+        Ok(self.install_on(adapter, domain))
+    }
+
+    /// Lets the instance and the windows' surfaces of a device go for
+    /// `instance`, whose next device `recipe` asks for.
+    fn leave_instance(&mut self, instance: wgpu::Instance, recipe: DeviceRecipe) {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.requested = None;
@@ -194,16 +250,28 @@ impl GpuContext {
                 window.release();
             }
         }
-        self.install(adapter, device, queue)
     }
 
     /// Put the device `adapter` gave in place of the lost one and configure
-    /// every slot on it. What the old device made goes first.
+    /// every slot on it.
     pub(super) fn install(
         &mut self,
         adapter: wgpu::Adapter,
         device: wgpu::Device,
         queue: wgpu::Queue,
+    ) -> Vec<(SlotId, Error)> {
+        self.install_on(
+            adapter,
+            DeviceDomain::new(Arc::new(device), Arc::new(queue)),
+        )
+    }
+
+    /// Put the device of `domain`, which `adapter` gave, in place of the one before and configure
+    /// every slot on it. What the old device made goes first.
+    fn install_on(
+        &mut self,
+        adapter: wgpu::Adapter,
+        domain: Arc<DeviceDomain>,
     ) -> Vec<(SlotId, Error)> {
         self.rebuilding = true;
         self.painter = None;
@@ -220,7 +288,7 @@ impl GpuContext {
         self.can_mipmap_wide = crate::resources::mipmap::can_mipmap_wide_images(&adapter);
         self.warm_up_extent = WarmUpExtent::of(&adapter.get_info());
         self.adapter = adapter;
-        self.domain = DeviceDomain::new(Arc::new(device), Arc::new(queue));
+        self.domain = domain;
         install_device_diagnostics(&self.domain, self.loss_wake.clone());
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -249,6 +317,10 @@ impl GpuContext {
                     entry.texture = made.as_ref().ok().cloned();
                     entry.last_frame = None;
                     made.map(|_| true)
+                }
+                // Its next frame makes the image, where the device takes one of its size.
+                ContextSlot::Standing(entry) => {
+                    extent_within(max_dim, entry.target_format().1).map(|_| true)
                 }
                 ContextSlot::Window(window) => {
                     window.rebuild(&gpu).map(|()| window.surface().is_some())

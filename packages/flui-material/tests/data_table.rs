@@ -5,7 +5,7 @@
 //! A cell is read where the window shows it: a heading cell is its column header's node, a text
 //! cell its label's node (the cell's container holds the text), and a checkbox cell the padding
 //! around its centred checkbox (`RenderPadding`, the only padding a data table builds), the
-//! checkbox itself the `RenderCenter` in it. A label's glyphs are the paragraph under its node.
+//! checkbox itself the `RenderAlign` in it. A label's glyphs are the paragraph under its node.
 //!
 //! Flutter 3.50.1's `DataTable` gives its checkboxes no label (`_buildCheckbox`). FLUI's names
 //! them from the ambient localizations, and a test with checkboxes reads each name before its
@@ -17,8 +17,9 @@ use std::rc::Rc;
 use flui_material::{
     DataCell, DataColumn, DataRow, DataTable, DataTableThemeData, Theme, ThemeData,
 };
-use flui_objects::{RenderCenter, RenderPadding, RenderParagraph};
+use flui_objects::{RenderAlign, RenderPadding, RenderParagraph};
 use flui_protocol::wire::{Checked, Role};
+use flui_rendering::layout::Mounted;
 use flui_sdk::geometry::{Rect, Size};
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::{BoxDecoration, Color};
@@ -66,7 +67,7 @@ fn label(t: &mut Tester, text: &str) -> Rect {
 fn checkbox_cells(t: &mut Tester) -> Vec<Rect> {
     let mut cells: Vec<Rect> = t
         .frame()
-        .render_all::<RenderPadding>()
+        .render_all::<Mounted<RenderPadding>>()
         .iter()
         .map(|cell| cell.rect().expect("the cell is laid out"))
         .collect();
@@ -197,7 +198,7 @@ pub fn a_data_table_lays_out_from_the_reading_start_edge() {
         // a data table builds.
         let mut centred: Vec<Rect> = t
             .frame()
-            .render_all::<RenderCenter>()
+            .render_all::<Mounted<RenderAlign>>()
             .iter()
             .map(|center| center.rect().expect("the checkbox is laid out"))
             .collect();
@@ -589,7 +590,10 @@ pub fn a_text_wider_than_its_column_wraps() {
     let long = "a text of several words";
     let column = text_column(long).column_width(TrackSize::Fixed(120.0));
     let row = DataRow::new(vec![text_cell(long)]);
-    let mut t = mount(ThemeData::light(), DataTable::new(vec![column], vec![row]));
+    let table = DataTable::new(vec![column], vec![row])
+        .heading_row_height(80.0)
+        .data_row_max_height(80.0);
+    let mut t = mount(ThemeData::light(), table);
     let lines = t.frame().read_all::<RenderParagraph, _>(|paragraph| {
         let painter = paragraph.painter();
         let hidden = painter.hidden_text().count();

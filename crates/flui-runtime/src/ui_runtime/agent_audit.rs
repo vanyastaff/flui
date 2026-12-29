@@ -1,9 +1,11 @@
-//! The owner half of `audit.accessibility` (ADR-0238 §10, ADR-0400 §5): the accessibility rules run over
+//! The owner half of `audit.screen` (ADR-0238 §10, ADR-0400 §5): the rules of a screen run over
 //! the window's committed semantics tree and its last applied frame, at the owner's turn.
 //!
-//! The rules are not written here. `Unnamed` and `TargetSize` are `flui-semantics`'
-//! ([`SemanticsOwner::audit_unnamed`], [`SemanticsOwner::audit_target_size`]) and
-//! `TextContrast` is `flui-rendering`'s ([`PipelineOwner::audit_text_contrast`]). This module
+//! The rules are not written here. `Unnamed`, `TargetSize` and `Unreachable` are
+//! `flui-semantics`' ([`SemanticsOwner::audit_unnamed`], [`SemanticsOwner::audit_target_size`],
+//! [`SemanticsOwner::audit_unreachable`]); `TextContrast`, `ContentOverflow` and `TextCut` are
+//! `flui-rendering`'s ([`PipelineOwner::audit_text_contrast`],
+//! [`PipelineOwner::audit_content_fit`]). This module
 //! picks the rules asked for (each once, in the order first asked), gives each the facts the
 //! window holds (its placement, its platform's minimum target, its scene), and folds what they
 //! answer into one [`AuditReport`].
@@ -15,7 +17,7 @@
 //! the report from `pass` (`cannot_verify` when nothing was found): a rule this agent does not
 //! run (`focus_order`, `no_alternative`, `alternative_differs`), a semantics rule before the
 //! window's first semantics tree is committed, and `text_contrast` before the window's first
-//! frame is applied. A window whose tree is not committed yet is not an error: the audit
+//! frame is applied, as `content_overflow` and `text_cut` before it paints one. A window whose tree is not committed yet is not an error: the audit
 //! answers which rules it could not run, as for any other rule it cannot run.
 //!
 //! `text_contrast` judges every text the frame paints. When one or more of them cannot be
@@ -30,6 +32,9 @@
 //! whose element that read did not reach (it failed, or the tree is larger) is listed in
 //! `not_checked` with why, since it may be exempt, never reported as a finding.
 //!
+//! `content_overflow` and `text_cut` answer in part, in the same way, where a box the frame showed
+//! changed since and awaits its layout, or where what had no room has no element to name.
+//!
 //! The report carries at most [`AuditReport::MAX_FINDINGS`] findings and counts the rest in its
 //! `truncated`, so a screen of thousands of failing controls still answers in one bounded reply.
 //!
@@ -43,16 +48,20 @@
 //! [`SemanticsOwner::audit_unnamed`]: flui_semantics::SemanticsOwner::audit_unnamed
 //! [`SemanticsOwner::audit_target_size`]: flui_semantics::SemanticsOwner::audit_target_size
 //! [`PipelineOwner::audit_text_contrast`]: flui_rendering::PipelineOwner::audit_text_contrast
+//! [`PipelineOwner::audit_content_fit`]: flui_rendering::PipelineOwner::audit_content_fit
+//! [`SemanticsOwner::audit_unreachable`]: flui_semantics::SemanticsOwner::audit_unreachable
+
+mod fit;
 
 use flui_interaction::events::PointerKind;
 use flui_protocol::audit::{AuditFinding, AuditParams, AuditReport, AuditRule};
 use flui_protocol::method;
 use flui_protocol::tree::{ElementId, ElementRef, ReadQuery, WindowId};
 use flui_rendering::audit::{ContrastOutcome, ContrastReading, TextContrast};
-use flui_semantics::{MinimumTarget, SemanticsOwner, WireReadError};
+use flui_semantics::{MinimumTarget, Placement, SemanticsOwner, WireReadError};
 use rustc_hash::FxHashMap;
 
-use super::agent::{IssuedHandles, placement_of, read_tree};
+use super::agent::{AgentError, IssuedHandles, placement_of, read_tree};
 use super::agent_gesture::primary_pointer;
 use super::agent_lease::hold;
 use super::agent_serve::{Answer, Serve, ServeContext};
@@ -64,7 +73,7 @@ const NAMED_UNCHECKED_TEXTS: usize = 3;
 /// How many characters of a text a finding quotes.
 const QUOTED_CHARS: usize = 40;
 
-impl Serve for method::AuditAccessibility {
+impl Serve for method::AuditScreen {
     type Hold = hold::Nothing;
 
     fn record(report: &AuditReport, issued: &mut IssuedHandles) {
@@ -76,6 +85,8 @@ impl Serve for method::AuditAccessibility {
     /// Runs the rules asked for and answers what they found and what they could not check
     /// (module docs).
     fn serve(ctx: &mut ServeContext<'_, AuditReport>, params: AuditParams) -> Answer<AuditReport> {
+        // How a render object paints and how its content fits is app code.
+        ctx.if_panics.set(AgentError::InspectPanicked);
         Answer::Now(Ok(audit(
             ctx.state,
             ctx.window,
@@ -117,8 +128,17 @@ pub(super) fn audit(
     let mut checked = Vec::new();
     let mut findings = Vec::new();
     let mut not_checked = Vec::new();
+    // One walk answers both of its rules.
+    let mut content_fit: Option<Option<fit::Reading>> = None;
     for rule in asked {
-        match run(state, window, rule, inactive_read_nodes) {
+        let outcome = match rule {
+            AuditRule::ContentOverflow | AuditRule::TextCut => {
+                let reading = content_fit.get_or_insert_with(|| fit::read(state));
+                fit::run(reading.as_ref(), window, rule)
+            }
+            _ => run(state, window, rule, inactive_read_nodes),
+        };
+        match outcome {
             RuleOutcome::Checked(found) => {
                 checked.push(rule);
                 findings.extend(found);
@@ -164,6 +184,7 @@ fn run(
             )),
         },
         AuditRule::TextContrast => text_contrast(state, window, inactive_read_nodes),
+        AuditRule::Unreachable => unreachable(state, placement),
         _ => RuleOutcome::NotChecked("this app's agent does not run this rule".to_owned()),
     }
 }
@@ -175,13 +196,31 @@ fn semantics_rule(
 ) -> RuleOutcome {
     state
         .pipeline()
-        .with(|pipeline| match pipeline.semantics_owner().map(read) {
-            None | Some(Err(WireReadError::NoTree)) => RuleOutcome::NotChecked(NO_TREE.to_owned()),
-            Some(Ok(found)) => RuleOutcome::Checked(found),
-            Some(Err(_)) => {
-                RuleOutcome::NotChecked("the published semantics tree is malformed".to_owned())
-            }
-        })
+        .with(|pipeline| semantics_outcome(pipeline.semantics_owner().map(read)))
+}
+
+/// What a rule over the committed tree came to; `None` where no tree is kept.
+fn semantics_outcome(read: Option<Result<Vec<AuditFinding>, WireReadError>>) -> RuleOutcome {
+    match read {
+        None | Some(Err(WireReadError::NoTree)) => RuleOutcome::NotChecked(NO_TREE.to_owned()),
+        Some(Ok(found)) => RuleOutcome::Checked(found),
+        Some(Err(_)) => {
+            RuleOutcome::NotChecked("the published semantics tree is malformed".to_owned())
+        }
+    }
+}
+
+/// `unreachable` over `state`'s committed tree; which elements stand on a popup the render tree says.
+fn unreachable(state: &PresentationState, placement: Placement) -> RuleOutcome {
+    state.pipeline().with(|pipeline| {
+        semantics_outcome(pipeline.semantics_owner().map(|owner| {
+            owner.audit_unreachable(placement, |element| {
+                owner
+                    .render_object_of(element)
+                    .is_some_and(|id| pipeline.is_on_popup(id))
+            })
+        }))
+    })
 }
 
 /// Why a semantics rule did not run before the first committed tree.
@@ -353,7 +392,7 @@ impl Activity {
     }
 }
 
-/// The most semantics nodes `audit.accessibility` reads for the controls `text_contrast` exempts.
+/// The most semantics nodes `audit.screen` reads for the controls `text_contrast` exempts.
 const INACTIVE_READ_NODES: usize = 1 << 16;
 
 /// A finding's detail for a text below its contrast.

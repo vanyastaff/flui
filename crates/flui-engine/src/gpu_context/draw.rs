@@ -76,11 +76,26 @@ impl GpuContext {
         scene: &Scene,
         draw: SlotDraw,
     ) -> Result<PresentOutcome> {
+        let _engine = self.domain.enter();
         if let SlotDraw::Frame { .. } = draw
             && let Some(record) = self.slots.get_mut(slot)
         {
             record.poisoned.begin_frame();
         }
+        let drawn = self.draw_until_answered(slot, scene, draw);
+        // Work wgpu finds invalid may be so because the device is gone.
+        if matches!(drawn, Err(Error::Gpu { .. })) && self.domain.finds_a_loss() {
+            return Err(Error::DeviceLost);
+        }
+        drawn
+    }
+
+    fn draw_until_answered(
+        &mut self,
+        slot: SlotId,
+        scene: &Scene,
+        draw: SlotDraw,
+    ) -> Result<PresentOutcome> {
         loop {
             if let Some(outcome) = self.draw_once(slot, scene, draw)? {
                 return Ok(outcome);
@@ -202,6 +217,9 @@ impl GpuContext {
             if wrote {
                 clean &= caught.contain(|| self.flush_texture_writes()).is_some();
             }
+            if self.unwound_with_the_device(&mut caught) {
+                return Err(Error::DeviceLost);
+            }
             if clean
                 && matches!(draw, SlotDraw::Frame { .. })
                 && self.leave_out_poisoned(slot, scene.version(), &mut caught)
@@ -252,6 +270,14 @@ impl GpuContext {
             }
             (Some(ContextSlot::Offscreen(entry)), SlotDraw::Frame { .. } | SlotDraw::Capture) => {
                 Some(entry.target_format()?)
+            }
+            (Some(ContextSlot::Standing(entry)), SlotDraw::Frame { .. }) => {
+                Some(entry.target_format())
+            }
+            (Some(ContextSlot::Standing(_)), SlotDraw::Capture | SlotDraw::Lent { .. }) => {
+                return Err(Error::InvalidRenderTarget {
+                    reason: "a standing image is drawn by its frames alone",
+                });
             }
             (Some(ContextSlot::Window(_)), SlotDraw::Capture) => {
                 return Err(Error::InvalidRenderTarget {
@@ -466,7 +492,26 @@ impl GpuContext {
                 }
                 (SlotFrame::Managed, rendered)
             }
+            (ContextSlot::Standing(entry), SlotDraw::Frame { damage, frame, .. }) => {
+                let mut ring = slot_timestamps(timestamps, domain, armed, true);
+                let rendered = entry.render(
+                    domain,
+                    (&mut *painter, &mut *blit),
+                    scene,
+                    damage,
+                    FrameMeasure {
+                        timestamps: ring.as_deref_mut().map(|ring| (ring, frame.epoch)),
+                        error_scopes: scopes,
+                        clock,
+                    },
+                );
+                if let Some(ring) = ring {
+                    ring.collect();
+                }
+                (SlotFrame::Managed, rendered)
+            }
             (ContextSlot::Window(_), SlotDraw::Capture)
+            | (ContextSlot::Standing(_), SlotDraw::Capture | SlotDraw::Lent { .. })
             | (ContextSlot::Offscreen(_), SlotDraw::Lent { .. }) => {
                 unreachable!("BUG: a draw the slot does not take was refused above")
             }
@@ -506,17 +551,14 @@ impl GpuContext {
         };
         // The painter is checked out: the slots' shares go to its ledger.
         let ledger = painter.memory_mut();
-        ledger.set_window_budget(self.slots.iter().filter_map(
-            |(_, record)| match &record.target {
-                ContextSlot::Window(window) => window.budget_share(),
-                ContextSlot::Offscreen(_) => None,
-            },
-        ));
+        ledger.set_window_budget(
+            self.slots
+                .iter()
+                .filter_map(|(_, record)| record.target.budget_share()),
+        );
         ledger.hold_offscreen_targets(offscreen_bytes(&self.slots));
         for (_, record) in self.slots.iter_mut() {
-            if let Some(window) = record.target.window_mut() {
-                window.settle_memory(ledger);
-            }
+            record.target.settle_memory(ledger);
         }
         painter.defer_memory_pass(per_turn);
         painter.begin_draw_at(advance);

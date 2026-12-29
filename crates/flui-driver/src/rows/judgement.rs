@@ -46,7 +46,7 @@ fn judge(method: &str, answer: &Value) -> serde_json::Result<Option<String>> {
                 format!("the wait ended {end} after {frames} {unit}")
             })
         }
-        "audit.accessibility" | "audit.screen" => {
+        "audit.screen" => {
             let report = read::<AuditReport>(answer)?;
             let found = report.findings.len() as u64 + u64::from(report.truncated);
             match report.verdict {

@@ -20,7 +20,7 @@ use flui_protocol::input::{
 use flui_protocol::inspect::{InspectLevel, InspectParams, InspectReading};
 use flui_protocol::locator::{LocateParams, Locator, Match, STRICT_CANDIDATES, resolve_strict};
 use flui_protocol::method::{
-    AuditAccessibility, ElementActionability, ElementDoubleTap, ElementDragTo, ElementFling,
+    AuditScreen, ElementActionability, ElementDoubleTap, ElementDragTo, ElementFling,
     ElementLocate, ElementLongPress, ElementPerformAction, ElementPressKeys, ElementScrollIntoView,
     ElementScrollUntilVisible, ElementSwipe, ElementTap, ElementTypeText, InputInject,
     InspectRenderTree, InspectWidgetTree, Method, WindowMethod, WindowSnapshot,
@@ -80,7 +80,8 @@ const JOURNAL_KEPT: usize = 32;
 /// unanswered) and the thread is not unwinding, and `Drop` only when no returned error is alive
 /// (it may be on its way to the caller through `?`; a test that calls `finish` says it is
 /// done, an error it kept included): the application is
-/// settled, its frame audited, its root unmounted, its driver lease released (on an unobserved
+/// settled, its frame audited (a rule the test [says it breaks](Tester::expect_finding) has to find
+/// something, any other nothing), its root unmounted, its driver lease released (on an unobserved
 /// target, which has no agent, the end runs neither the audit nor a release), the tester's
 /// [`ledger`](Tester::ledger) read, and what keeps the application busy after that (a timer, a
 /// ticker or background work left behind) or a node the unmount left in the window's element,
@@ -94,6 +95,8 @@ pub struct Tester<C: Target = Headless> {
     window: WindowId,
     report: Report,
     journal: Journal,
+    /// The rules the last frame breaks on purpose, and why ([`Tester::expect_finding`]).
+    expected: Vec<(AuditRule, String)>,
     /// The options the next gesture takes ([`Tester::with`]).
     options: Option<GestureOptions>,
     /// Whether the end ran: [`Tester::finish`] or its twins.
@@ -249,6 +252,7 @@ impl<C: Target> Tester<C> {
             window,
             report: Report::default(),
             journal: Journal::new(),
+            expected: Vec::new(),
             options: None,
             ended: false,
             capture: CaptureSite::of_mount(),
@@ -984,8 +988,9 @@ impl<C: Connection> Tester<C> {
             .map(|()| self.returned(&step, ()))
     }
 
-    /// Audit the frame the window last presented by `rules`, the protocol's `audit.accessibility`
-    /// (ADR-0400 §5): an element with no name, a target under the minimum size, text under the
+    /// Audit the frame the window last presented by `rules`, the protocol's `audit.screen`
+    /// (ADR-0400 §5): an element with no name, out of reach or under the minimum size, content with no
+    /// room, a cut text, text under the
     /// contrast its size needs, each judged by the rule the window itself runs. The report says
     /// which rules ran. The counterparts are Flutter 3.50.1's `meetsGuideline` and XCUITest's
     /// `performAccessibilityAudit`.
@@ -994,7 +999,7 @@ impl<C: Connection> Tester<C> {
     /// with an animation running is audited at a frame that holds still, through
     /// [`Settled::audit`] after [`settle`](Self::settle) or [`freeze_at`](Self::freeze_at).
     ///
-    /// The end of every test audits its last frame for unnamed elements; this verb audits a
+    /// The end of every test audits its last frame by [`EndChecks::RULES`]; this verb audits a
     /// frame in the middle of one, and by the rules the test names.
     ///
     /// # Panics
@@ -1024,7 +1029,7 @@ impl<C: Connection> Tester<C> {
         params.rules = rules.to_vec();
         let report = self
             .connection
-            .call::<AuditAccessibility>(params)
+            .call::<AuditScreen>(params)
             .map_err(|error| self.call_error(&step, None, error))?;
         if report.verdict == Verdict::Pass {
             return Ok(self.returned(&step, report));
@@ -1386,6 +1391,15 @@ impl<C: Connection> Tester<C> {
 impl<C: Target> Tester<C> {
     // --- The end ----------------------------------------------------------
 
+    /// This test's last frame breaks `rule` on purpose, for the stated `reason`: a test of what a
+    /// cut text or a row with no room does leaves one on its screen. The end passes over what the
+    /// rule finds, fails when it finds nothing, and holds the frame to its other rules all the same
+    /// ([`EndChecks::RULES`]). A target whose end audits nothing asks nothing here either: an attached
+    /// device, and an unobserved window.
+    pub fn expect_finding(&mut self, rule: AuditRule, reason: &str) {
+        self.expected.push((rule, reason.to_owned()));
+    }
+
     /// End the test, running its end checks (see [the type's docs](Tester#the-end-of-a-test)).
     ///
     /// # Panics
@@ -1443,7 +1457,13 @@ impl<C: Target> Tester<C> {
                 skipped: Some(skipped),
             };
         }
-        let checks = self.connection.checks();
+        let mut checks = self.connection.checks();
+        // What a connection does not audit, it is not expected to find.
+        if !checks.audit.is_empty() {
+            for (rule, reason) in std::mem::take(&mut self.expected) {
+                checks = checks.expect_finding(rule, reason);
+            }
+        }
         let unpassed = self.connection.end(&checks);
         TestReport {
             unpassed,

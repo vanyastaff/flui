@@ -302,7 +302,7 @@ impl RenderBox for SolidLeaf {
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Leaf>) {
-        CustomPaintContext::paint_with(ctx, &RectanglePainter);
+        CustomPaintContext::paint_with(ctx, &RectanglePainter, None);
         self.paints.set(self.paints.get() + 1);
     }
 }

@@ -5,15 +5,9 @@
 //! offset, positions the child through the layout context, and handles
 //! hit-testing at that offset.
 //!
-//! It is intentionally **factor-free**: width/height scaling factors belong to
-//! the wrapping object (`RenderAlign`, `RenderCenter`), not here.  This keeps
-//! the base reusable for factor-less objects such as `RotatedBox`.
-//!
-//! # Composition pattern
-//!
-//! A `RenderBox` impl stores an `AligningShiftedBox`. Its `perform_layout` sizes
-//! itself with `positioned_box_size` and places the child with `align_child`;
-//! its `compute_dry_baseline` reports `dry_baseline`.
+//! It holds no width or height factor: those belong to the object that owns it, so a box without
+//! them, such as `RotatedBox`, uses it as it is. The owner sizes itself, places the child with
+//! `align_child` and reports `dry_baseline` from its `compute_dry_baseline`.
 
 use flui_foundation::Single;
 use flui_foundation::geometry::{Offset, Size};
@@ -45,6 +39,18 @@ const MAX_CHILD_OFFSET: f64 = f64::MAX / 1_048_576.0;
 fn bound_offset(offset: f64, extent: f64) -> f64 {
     let forward = ((f64::MAX - extent.max(0.0)) / 1_048_576.0).clamp(0.0, MAX_CHILD_OFFSET);
     offset.clamp(-MAX_CHILD_OFFSET, forward)
+}
+
+/// Where `alignment` places a child of the size `child` in a box of the size `parent`.
+///
+/// Each component is limited to a composable bound: a finite but extreme alignment over a large
+/// free space overflows the product, and offsets of nested boxes add.
+pub(crate) fn aligned_offset(alignment: Alignment, parent: Size, child: Size) -> Offset {
+    let offset = alignment.along_size(parent - child);
+    Offset::new(
+        bound_offset(offset.dx, child.width),
+        bound_offset(offset.dy, child.height),
+    )
 }
 
 /// Component that aligns a single child within free space.
@@ -130,11 +136,7 @@ impl AligningShiftedBox {
     /// of nested boxes add.
     #[inline]
     pub(crate) fn dry_child_offset(&self, parent_size: Size, child_size: Size) -> Offset {
-        let offset = self.alignment.along_size(parent_size - child_size);
-        Offset::new(
-            bound_offset(offset.dx, child_size.width),
-            bound_offset(offset.dy, child_size.height),
-        )
+        aligned_offset(self.alignment, parent_size, child_size)
     }
 
     /// The dry baseline of a child whose own dry baseline is `child_baseline`:

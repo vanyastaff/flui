@@ -639,7 +639,7 @@ fn a_leader_watch_reports_a_change_of_its_clip_and_transform() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root, registry) = tree::mount(
         &mut owner,
-        box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
+        box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT))).child(
             box_node(Mounted::new(RenderClipRect::of(
                 RectClip(Some(Rect::from_ltrb(0.0, 0.0, 100.0, 100.0))),
                 Clip::HardEdge,
@@ -774,9 +774,9 @@ fn a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow(
     use flui_rendering::view::ScrollPosition;
 
     fn sized(width: f64, height: f64) -> TreeNode {
-        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-            width, height,
-        ))))
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::tight(Size::new(width, height)),
+        )))
     }
 
     let leader = |link: LayerLink| {
@@ -798,13 +798,21 @@ fn a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow(
     let scenes: [(&str, Build, ClipAgreement); 6] = [
         (
             "no clip",
-            |leader| box_node(RenderPadding::new(EdgeInsets::only_left(20.0))).child(leader),
+            |leader| {
+                box_node(Mounted::new(RenderPadding::new(EdgeInsets::only_left(
+                    20.0,
+                ))))
+                .child(leader)
+            },
             ClipAgreement::Same,
         ),
         (
             "a clip cuts it",
             |leader| {
-                box_node(RenderPadding::new(EdgeInsets::only_left(20.0))).child(
+                box_node(Mounted::new(RenderPadding::new(EdgeInsets::only_left(
+                    20.0,
+                ))))
+                .child(
                     box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge)))
                         .child(sized(50.0, 30.0).child(leader)),
                 )
@@ -816,7 +824,10 @@ fn a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow(
             |leader| {
                 box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge))).child(
                     sized(70.0, 70.0).child(
-                        box_node(RenderPadding::new(EdgeInsets::only_left(30.0))).child(
+                        box_node(Mounted::new(RenderPadding::new(EdgeInsets::only_left(
+                            30.0,
+                        ))))
+                        .child(
                             box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge)))
                                 .child(sized(60.0, 40.0).child(leader)),
                         ),
@@ -891,7 +902,8 @@ fn a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow(
             let (root, registry) = tree::mount(
                 &mut owner,
                 box_node(Mounted::new(RenderRepaintBoundary)).child(
-                    box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(build(leader(link))),
+                    box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT)))
+                        .child(build(leader(link))),
                 ),
             );
             owner.set_root_id(Some(root));
@@ -999,7 +1011,7 @@ fn geometry_in(
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root, _registry) = tree::mount(
         &mut owner,
-        box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(build(
+        box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT))).child(build(
             box_node(Mounted::new(RenderLeaderLayer::new(link)))
                 .child(box_node(RenderColoredBox::red(80.0, 60.0))),
         )),
@@ -1159,7 +1171,7 @@ impl Watched {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let (root, registry) = tree::mount(
             &mut owner,
-            box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
+            box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT))).child(
                 box_node(RenderTransform::new(perspective)).child(
                     box_node(Mounted::new(RenderClipRect::of(
                         RectClip(Some(clip)),

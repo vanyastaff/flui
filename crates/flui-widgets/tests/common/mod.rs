@@ -110,7 +110,9 @@ pub fn painted_selection(
 pub fn boxes_under_fixture(
     t: &mut flui_testing::scenario::Tester,
 ) -> Vec<flui_testing::frame::RenderGeometry> {
-    let mut boxes = t.frame().render_all::<flui_objects::RenderConstrainedBox>();
+    let mut boxes = t
+        .frame()
+        .render_all::<flui_rendering::layout::Mounted<flui_objects::RenderConstrainedBox>>();
     assert!(
         !boxes.is_empty(),
         "the view is mounted under the `Constrain` fixture, whose box comes first"

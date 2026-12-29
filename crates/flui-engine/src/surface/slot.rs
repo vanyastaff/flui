@@ -1241,8 +1241,10 @@ impl WindowSlot {
             plan,
             &domain,
             crate::frame::protocol::FrameTarget {
-                view: &view,
-                texture: output.texture(),
+                output: Some(crate::frame::protocol::FrameOutput {
+                    view: &view,
+                    texture: output.texture(),
+                }),
                 size,
                 format: working_format,
             },

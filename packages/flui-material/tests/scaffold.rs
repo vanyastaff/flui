@@ -10,6 +10,7 @@ use flui_material::{AppBar, Card, ListTile, MaterialApp, Scaffold, Theme, ThemeD
 use flui_objects::{RenderCustomMultiChildLayoutBox, RenderPhysicalModel};
 use flui_painting::DrawOp;
 use flui_painting::glyphs::FontRegistry;
+use flui_protocol::audit::AuditRule;
 use flui_protocol::geometry::LogicalRect;
 use flui_sdk::foundation::geometry::Size;
 use flui_sdk::geometry::EdgeInsets;
@@ -56,6 +57,10 @@ pub fn body_is_positioned_below_the_app_bar_with_no_padding() {
         t.rect(&find::text("Body")),
         LogicalRect::new(0.0, 56.0, 10.0, 10.0),
         "the body must start exactly at the app bar's measured height, with no extra padding",
+    );
+    t.expect_finding(
+        AuditRule::ContentOverflow,
+        "the body is a 10 px box with a word in it",
     );
     t.finish();
 }

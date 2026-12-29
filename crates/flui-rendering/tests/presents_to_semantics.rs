@@ -12,7 +12,9 @@ use crate::regions_among_children::{Host, mount, read};
 
 /// `child` in a node of its own at `label`.
 fn around(label: &'static str, child: TreeNode) -> TreeNode {
-    box_node(RenderPadding::all(1.0)).label(label).child(child)
+    box_node(Mounted::new(RenderPadding::all(1.0)))
+        .label(label)
+        .child(child)
 }
 
 fn leaf(label: &'static str) -> TreeNode {

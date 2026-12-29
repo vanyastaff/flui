@@ -10,49 +10,17 @@
 use flui_foundation::geometry::Size;
 
 use crate::constraints::BoxConstraints;
+use crate::layout::Room;
 use crate::parent_data::{FlexParentData, ParentData};
 use crate::pipeline::{TextContextMut, TextSource, lend_text};
 use crate::storage::IntrinsicDimension;
 use crate::traits::TextBaseline;
 
 // ============================================================================
-// DryBaselineChildRequest / DryBaselineChildResponse
+// DryLayoutChildRequest / DryLayoutChildResponse
 // ============================================================================
 
-/// Child probe kinds issued during a dry-baseline computation.
-///
-/// `#[non_exhaustive]`: this protocol enum is demonstrably growing; future
-/// child-query kinds are additive variants rather than a breaking change.
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy)]
-pub enum DryBaselineChildRequest {
-    /// Dry baseline under `constraints`.
-    Baseline(BoxConstraints, TextBaseline),
-    /// Dry layout size under `constraints`.
-    DryLayout(BoxConstraints),
-    /// Intrinsic dimension value: `(dimension, extent)`.
-    Intrinsic(IntrinsicDimension, f64),
-}
-
-/// Answers to [`DryBaselineChildRequest`].
-///
-/// `#[non_exhaustive]`: mirrors [`DryBaselineChildRequest`] — grows together.
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy)]
-pub enum DryBaselineChildResponse {
-    /// Child dry-baseline result.
-    Baseline(Option<f64>),
-    /// Child dry-layout size.
-    DryLayout(Size),
-    /// Child intrinsic value for a given dimension + extent.
-    Intrinsic(f64),
-}
-
-// ============================================================================
-// DryLayoutChildRequest / DryLayoutChildResponse  (the dry-intrinsics channel)
-// ============================================================================
-
-/// Child probe kinds issued during a dry-layout or an intrinsic computation.
+/// What a box asks of a child while it answers a question itself.
 ///
 /// A single enum so a context can hold one `&mut`-capturing callback
 /// instead of two (which would require two simultaneous `&mut` borrows of the
@@ -75,6 +43,8 @@ pub enum DryLayoutChildRequest {
     /// tallest ascent plus the deepest descent — must ask this during dry
     /// layout, or its dry size disagrees with the size it commits.
     Baseline(BoxConstraints, TextBaseline),
+    /// The size in a room that asks about the content.
+    Content(Room),
 }
 
 /// Answers to [`DryLayoutChildRequest`].
@@ -92,8 +62,9 @@ pub enum DryLayoutChildResponse {
 }
 
 impl DryLayoutChildResponse {
-    /// The size, of an answer to [`DryLayoutChildRequest::DryLayout`].
-    fn dry_layout(self) -> crate::error::RenderResult<Size> {
+    /// The size, of an answer to [`DryLayoutChildRequest::DryLayout`] or
+    /// [`DryLayoutChildRequest::Content`].
+    pub(crate) fn dry_layout(self) -> crate::error::RenderResult<Size> {
         match self {
             Self::DryLayout(size) => Ok(size),
             Self::Intrinsic(_) | Self::Baseline(_) => Err(Self::unexpected("dry layout query")),
@@ -109,7 +80,7 @@ impl DryLayoutChildResponse {
     }
 
     /// The distance, of an answer to [`DryLayoutChildRequest::Baseline`].
-    fn baseline(self) -> crate::error::RenderResult<Option<f64>> {
+    pub(crate) fn baseline(self) -> crate::error::RenderResult<Option<f64>> {
         match self {
             Self::Baseline(distance) => Ok(distance),
             Self::DryLayout(_) | Self::Intrinsic(_) => Err(Self::unexpected("dry baseline query")),
@@ -138,8 +109,8 @@ pub struct BoxDryBaselineContext<'a> {
     child_parent_data: &'a [Option<&'a dyn ParentData>],
     query: &'a mut dyn FnMut(
         usize,
-        DryBaselineChildRequest,
-    ) -> crate::error::RenderResult<DryBaselineChildResponse>,
+        DryLayoutChildRequest,
+    ) -> crate::error::RenderResult<DryLayoutChildResponse>,
     /// The text context this computation measures with.
     text: TextSource<'a>,
 }
@@ -160,8 +131,8 @@ impl<'a> BoxDryBaselineContext<'a> {
         child_parent_data: &'a [Option<&'a dyn ParentData>],
         query: &'a mut dyn FnMut(
             usize,
-            DryBaselineChildRequest,
-        ) -> crate::error::RenderResult<DryBaselineChildResponse>,
+            DryLayoutChildRequest,
+        ) -> crate::error::RenderResult<DryLayoutChildResponse>,
         text: TextSource<'a>,
     ) -> Self {
         Self {
@@ -170,6 +141,19 @@ impl<'a> BoxDryBaselineContext<'a> {
             query,
             text,
         }
+    }
+
+    /// The walk's answers to a question of a child, whatever it asks.
+    pub(crate) fn route(
+        &mut self,
+    ) -> &mut (
+             dyn FnMut(
+        usize,
+        DryLayoutChildRequest,
+    ) -> crate::error::RenderResult<DryLayoutChildResponse>
+                 + '_
+         ) {
+        self.query
     }
 
     /// The presentation's device pixel ratio, for a width or an inset this
@@ -223,18 +207,11 @@ impl<'a> BoxDryBaselineContext<'a> {
         constraints: BoxConstraints,
         baseline: TextBaseline,
     ) -> crate::error::RenderResult<Option<f64>> {
-        match (self.query)(
+        (self.query)(
             index,
-            DryBaselineChildRequest::Baseline(constraints, baseline),
-        )? {
-            DryBaselineChildResponse::Baseline(v) => Ok(v),
-            DryBaselineChildResponse::DryLayout(_) | DryBaselineChildResponse::Intrinsic(_) => {
-                Err(crate::error::RenderError::contract_violation(
-                    "dry baseline query",
-                    "unexpected child response",
-                ))
-            }
-        }
+            DryLayoutChildRequest::Baseline(constraints, baseline),
+        )?
+        .baseline()
     }
 
     /// The size the child would take under `constraints`, without laying it out.
@@ -243,15 +220,7 @@ impl<'a> BoxDryBaselineContext<'a> {
         index: usize,
         constraints: BoxConstraints,
     ) -> crate::error::RenderResult<Size> {
-        match (self.query)(index, DryBaselineChildRequest::DryLayout(constraints))? {
-            DryBaselineChildResponse::DryLayout(size) => Ok(size),
-            DryBaselineChildResponse::Baseline(_) | DryBaselineChildResponse::Intrinsic(_) => {
-                Err(crate::error::RenderError::contract_violation(
-                    "dry layout query",
-                    "unexpected child response",
-                ))
-            }
-        }
+        (self.query)(index, DryLayoutChildRequest::DryLayout(constraints))?.dry_layout()
     }
 
     /// The child's intrinsic value for an arbitrary dimension and extent.
@@ -264,15 +233,7 @@ impl<'a> BoxDryBaselineContext<'a> {
         dimension: IntrinsicDimension,
         extent: f64,
     ) -> crate::error::RenderResult<f64> {
-        match (self.query)(index, DryBaselineChildRequest::Intrinsic(dimension, extent))? {
-            DryBaselineChildResponse::Intrinsic(v) => Ok(v),
-            DryBaselineChildResponse::Baseline(_) | DryBaselineChildResponse::DryLayout(_) => {
-                Err(crate::error::RenderError::contract_violation(
-                    "intrinsic query",
-                    "unexpected child response",
-                ))
-            }
-        }
+        (self.query)(index, DryLayoutChildRequest::Intrinsic(dimension, extent))?.intrinsic()
     }
 
     /// The child's maximum intrinsic width for the given height.
@@ -362,6 +323,19 @@ impl<'a> BoxIntrinsicsContext<'a> {
             query,
             text,
         }
+    }
+
+    /// The walk's answers to a question of a child, whatever it asks.
+    pub(crate) fn route(
+        &mut self,
+    ) -> &mut (
+             dyn FnMut(
+        usize,
+        DryLayoutChildRequest,
+    ) -> crate::error::RenderResult<DryLayoutChildResponse>
+                 + '_
+         ) {
+        self.query
     }
 
     /// The presentation's device pixel ratio, for a width or an inset this
@@ -554,6 +528,19 @@ impl<'a> BoxDryLayoutContext<'a> {
             query,
             text,
         }
+    }
+
+    /// The walk's answers to a question of a child, whatever it asks.
+    pub(crate) fn route(
+        &mut self,
+    ) -> &mut (
+             dyn FnMut(
+        usize,
+        DryLayoutChildRequest,
+    ) -> crate::error::RenderResult<DryLayoutChildResponse>
+                 + '_
+         ) {
+        self.query
     }
 
     /// The presentation's device pixel ratio, for a width or an inset this
