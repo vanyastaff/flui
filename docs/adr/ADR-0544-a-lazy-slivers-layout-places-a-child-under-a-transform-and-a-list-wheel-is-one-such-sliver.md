@@ -611,7 +611,7 @@ viewport and its paint order is not the list's.
 | The index last reported | `ListWheelScrollView`'s state | the selected index changes |
 | Where notches are heading | the scrollable's `WheelMotion` and the run it names | the run ends or is replaced |
 | The fraction of a detent carried, with its device | the scrollable, beside `WheelMotion` | §4.2 |
-| The quiet deadline | the leaf's scroll owner, on the arena's clock | a packet, a contact, the latch's end, the owner's retirement |
+| The quiet deadline, and whether the leaf owes a settle | the wheel's sequence, beside its idle deadline on the arena's clock; it names the owner that serves the leaf now, so a rebuild hands nothing over | a packet, a contact, the latch's end, the owner's retirement |
 
 ### Failure paths
 

@@ -2526,16 +2526,30 @@ then publishes the driver's actual binding state for retained callbacks.
 `viewer_focal_fling_advances_then_stops_on_new_input` covers initial detachment,
 detachment during coast, frame-work drainage and fresh motion after reattachment.
 
-### Wheel precision selects local animation policy
+### Wheel precision and the snap policy select what a packet does
 
-`Scrollable` applies `Precise` and `Unknown` wheel packets immediately, stopping
-the previous synthetic trajectory once. A `Notched` packet uses the existing
-animation controller for a 150 ms ease-out. Repeated accepted ticks add to the
-committed outstanding destination, then animate from the displayed pixels;
-restarting does not discard unfinished distance. Accepted motion identity is
-committed before activity callbacks, so reentry cannot let an older handler
-overwrite newer work. A current drag, controller replacement or unmount retires
-that owner's motion. Independent presentations use their own clock and state.
+A scrollable whose snap policy counts in targets (`SnapPolicy::step` answers) reads a packet as
+steps or as pixels, by its unit and precision (`wheel_steps`, `scroll/item_step.rs`):
+
+| Packet | Under a policy that steps | Under any other |
+|---|---|---|
+| `Detents` | that many targets, the parts of one carried (`CarriedDetents`) | pixels, by the row of its precision below |
+| `Notched`, in `Lines` or `Pixels` | one target, by the sign | eased over 150 ms |
+| anything else | at once, then the settle of a quiet stream | `Notched` eased over 150 ms, the rest at once |
+
+A step eases over the same 150 ms. An immediate packet stops the previous synthetic trajectory
+once. Repeated accepted ticks add to the committed outstanding destination, then animate from the
+displayed pixels; restarting does not discard unfinished distance. Accepted motion identity is
+committed before activity callbacks, so reentry cannot let an older handler overwrite newer work. A
+current drag, controller replacement or unmount retires that owner's motion. Independent
+presentations use their own clock and state.
+
+Every move counted in targets, a notch, an arrow key or an assistive step, starts from one base
+(`ScrollOwner::step_base`): the target of a notch's run while that run is live, else what is shown.
+What is carried of a detent is dropped by a reversal, another device or latch, and a base that
+moved. At the end of the range the packet is left to the enclosing scrollable. The policy is asked
+before a target or a sequence changes, so one that panics or answers an offset that is not finite
+moves nothing.
 
 This is an authored local default. There is no wired `SystemPreferences` or
 duration-scale producer supplying this scroll policy. Ambient vsync remains
@@ -2544,7 +2558,11 @@ required for animated progress. Public rows
 `precise_and_unknown_wheels_interrupt_synthetic_motion_once`,
 `replacing_or_unmounting_a_scrollable_retires_its_notched_motion` and
 `dragging_interrupts_notched_motion_and_windows_progress_independently` pin
-distance, interruption, retirement and independent-clock behavior.
+distance, interruption, retirement and independent-clock behavior;
+`a_wheel_packet_steps_or_scrolls_by_its_unit_and_precision`,
+`a_high_resolution_wheel_steps_once_per_whole_detent`,
+`a_step_counts_from_the_notches_target_and_else_from_the_item_shown` and
+`a_scrollable_whose_policy_has_no_step_scrolls_a_notch_as_before` pin the steps.
 
 Win32 packet distance alone does not establish a device's physical notch
 capability. Microsoft documents smaller-than-120 wheel messages for finer
@@ -2745,7 +2763,7 @@ reveal in a sequence of its own. `CollapsingHeader`, `RefreshIndicator` and `Anc
 decline. Row: `a_participant_declining_programmatic_scrolls_hears_none_of_them`.
 
 A wheel or trackpad sequence ends at its binding latch's idle deadline
-(`scroll/nested/idle_end.rs`): after handling each packet, moved or not, the leaf (the
+(`scroll/nested/sequence_deadline.rs`): after handling each packet, moved or not, the leaf (the
 `Scrollable`'s scroll claim, the viewer's plain-wheel pan) reads
 `GestureArena::dispatched_latch_end` and moves its sequence's one deadline registration
 (`GestureArena::register_deadline`) to the lapse the binding reports, or ends the sequence
@@ -2753,6 +2771,15 @@ there for a packet that ends the latch (an end phase). The poll disarms before i
 sequence, which then ends `Released` after its last run; ending any other way withdraws the
 registration. The time is the binding's (1500 ms phase-less, 3000 ms phased), so the latch and
 the sequence end together. Row: `an_idle_wheel_sequence_ends_at_its_latch_deadline`.
+
+The sequence holds a second deadline for a leaf whose snap policy counts in targets
+(`SnapPolicy::step`, ADR-0544 §4). A stream without phases does not say where it ends, so the leaf
+settles from rest 150 ms after its last packet, as a run of the sequence through the owner that
+serves the leaf then. A phased stream, and one whose latch ends first, settles when the latch does.
+Any other leaf stays where the last packet left it. Rows:
+`a_quiet_stream_settles_a_wheel_before_its_latch_ends`,
+`a_packet_after_a_quiet_settle_scrolls_from_what_is_shown`,
+`a_contact_before_a_quiet_settle_cancels_it`, `a_phased_stream_settles_when_it_ends`.
 
 A pass is one walk of a sequence through its chain: a step, a hand-off, a release, a start or an
 end (`ScrollSequence::pass`). It counts itself into every scrollable of the chain, through the
@@ -2888,7 +2915,7 @@ ends by a `SliverFractionalPadding` (below). With a
 snap policy the key handler turns whole targets instead: from where a release would rest it asks
 the policy for the next target as a 1000 px/s flick either way, so an arrow along the axis,
 PageUp/PageDown and Space/Shift+Space (either axis; reading order on a horizontal one) land on
-a page, and a key does not play the release spring. `PageSnap` and `AnchorSnap` take the next
+a page, and a key does not play the release spring. Under a policy that steps an arrow asks `SnapPolicy::step` instead, and a page key lands on the target a page on, at least one further (`ScrollOwner::step_by`). `PageSnap` and `AnchorSnap` take the next
 target in the fling's direction from a target's own offset as well, and treat half a device pixel
 off a target as on it, so a scrollable resting a hair off its page still turns a whole one.
 `AnchorSnap` holds offsets, not keys (ADR-0209 §9). `Scrollable::allowed_devices` filters the

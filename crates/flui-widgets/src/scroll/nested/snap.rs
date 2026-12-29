@@ -6,7 +6,7 @@ use crate::scroll::ScrollMetrics;
 ///
 /// One open policy shaped like [`ScrollPhysics`](crate::ScrollPhysics):
 /// stateless, owned by the owner thread, held as `Rc<dyn SnapPolicy>` and compared by
-/// [`Rc::ptr_eq`](std::rc::Rc::ptr_eq). A scrollable with a policy springs to its
+/// [`Rc::ptr_eq`](std::rc::Rc::ptr_eq). A scrollable with a policy travels to its
 /// target on every release — a drag lifting, a press on a moving scrollable
 /// lifting, an assistive scroll — instead of coasting; a target that is not
 /// finite is replaced by the nearest extent with a diagnostic, and a finite

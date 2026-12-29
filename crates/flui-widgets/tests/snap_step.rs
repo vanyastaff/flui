@@ -42,6 +42,8 @@ const ITEMS: u32 = 100;
 const DRAG: f64 = 0.135;
 /// How long a stream of pixels is quiet before it settles.
 const QUIET: Duration = Duration::from_millis(150);
+/// Long enough for some frames, and short of [`QUIET`].
+const SHORT_OF_QUIET: Duration = Duration::from_millis(115);
 
 /// Rests on whole items, as a list wheel does.
 #[derive(Debug)]
@@ -669,7 +671,7 @@ fn a_quiet_stream_settles_a_wheel_before_its_latch_ends() {
     let mut t = show(VIEW, VIEW, items(&scroll, 32.0));
     for shown in [10.0, 20.0, 30.0, 40.0] {
         t.perform(&stream(10.0));
-        t.pump_for(QUIET - FRAME * 2);
+        t.pump_for(SHORT_OF_QUIET);
         assert_eq!(
             scroll.pixels(),
             shown,
@@ -694,7 +696,7 @@ fn a_packet_after_a_quiet_settle_scrolls_from_what_is_shown() {
     assert!(shown > 0.0 && shown < 12.0, "premise: it settles: {shown}");
     t.perform(&stream(30.0));
     assert_eq!(scroll.pixels(), shown + 30.0);
-    t.pump_for(QUIET - FRAME * 2);
+    t.pump_for(SHORT_OF_QUIET);
     assert_eq!(scroll.pixels(), shown + 30.0, "the settle stopped");
     t.pump_for(Duration::from_secs(1));
     assert_eq!(scroll.pixels(), 32.0, "and the new quiet settles it");
