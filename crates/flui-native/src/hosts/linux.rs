@@ -410,7 +410,7 @@ mod x11 {
             let connection = X11Connection::connect()?;
             let driver = DriverConnection::connect(Arc::clone(&connection))?;
             let atoms = WindowAtoms::intern(&connection)?;
-            // One table of peers' windows for the windows, the drag and the
+            // One table of peers' windows for the windows, the drag, the screen's settings and the
             // loop, so the events selected on a peer's window are what every
             // feature asked of it.
             let peers = PeerWindows::new(connection);

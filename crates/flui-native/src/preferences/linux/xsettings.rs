@@ -37,13 +37,25 @@ x11rb::atom_manager! {
     }
 }
 
+/// What an event left to read again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Stale {
+    Nothing,
+    /// The settings of the manager that is heard.
+    Settings,
+    /// Who the manager is, and so its settings.
+    Manager,
+}
+
 /// The settings manager of the platform's screen and what FLUI reads of its
 /// settings, on the owner thread.
 pub(crate) struct ScreenSettings {
     peers: Rc<PeerWindows>,
     /// `None` on a server that refused the names: nothing is read.
     names: Option<(Atoms, u32)>,
-    /// The manager's window; none while no manager runs.
+    stale: Cell<Stale>,
+    /// The manager's window; none while no manager runs, or one whose changes
+    /// and end the server lets nobody hear.
     manager: Cell<Option<Window>>,
     double_click: Cell<Option<Duration>>,
 }
@@ -64,107 +76,143 @@ impl ScreenSettings {
             names: names()
                 .inspect_err(|error| tracing::debug!(%error, "the X settings are not read"))
                 .ok(),
+            stale: Cell::new(Stale::Manager),
             manager: Cell::new(None),
             double_click: Cell::new(None),
         };
-        settings.find_manager();
+        settings.settle(&|| {});
         Rc::new(settings)
     }
 
-    /// Hear the window that owns the selection now, and read what it holds.
-    fn find_manager(&self) {
-        let Some((_, selection)) = self.names else {
-            return;
-        };
+    /// Hear the window that owns the selection now, whose settings are to be
+    /// read: what another manager named is dropped.
+    fn find_manager(&self, selection: u32) -> Result<(), PeerHeard> {
         let xcb = self.peers.connection().xcb();
         let owner = xcb
             .get_selection_owner(selection)
             .map_err(ReplyError::from)
             .and_then(x11rb::cookie::Cookie::reply);
         let owner = owner.map_or(x11rb::NONE, |reply| reply.owner);
-        let manager = (owner != x11rb::NONE).then_some(owner);
-        let before = self.manager.replace(manager);
-        if let Some(before) = before.filter(|before| Some(*before) != manager) {
+        let found = (owner != x11rb::NONE).then_some(owner);
+        let before = self.manager.take();
+        self.double_click.set(None);
+        if let Some(before) = before.filter(|before| Some(*before) != found) {
             // Its window may be gone already, which is the answer's error to tell.
             let _ = self
                 .peers
                 .forget_peer(before, PeerInterest::SettingsManager);
         }
-        // Heard before the read: a change between the two is heard after it.
-        if let Some(manager) = manager {
-            let mask = EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY;
-            match self
-                .peers
-                .hear_peer(manager, PeerInterest::SettingsManager, mask)
-            {
-                PeerHeard::Heard => {}
-                PeerHeard::Gone => self.manager.set(None),
-                refused => {
-                    tracing::debug!(?refused, "the X settings' changes go unheard");
-                }
+        let Some(found) = found else {
+            return Ok(());
+        };
+        let mask = EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY;
+        match self
+            .peers
+            .hear_peer(found, PeerInterest::SettingsManager, mask)
+        {
+            PeerHeard::Heard => {
+                self.manager.set(Some(found));
+                Ok(())
             }
+            // Its successor announces itself.
+            PeerHeard::Gone => Ok(()),
+            refused => Err(refused),
         }
-        self.read();
     }
 
-    /// Read the manager's settings; without a manager there are none.
-    fn read(&self) {
-        let read = self
-            .manager
-            .get()
-            .zip(self.names)
-            .and_then(|(manager, (atoms, _))| {
-                let settings = atoms._XSETTINGS_SETTINGS;
-                let xcb = self.peers.connection().xcb();
-                xcb.get_property(
-                    false,
-                    manager,
-                    settings,
-                    AtomEnum::ANY,
-                    0,
-                    MAX_SETTINGS_UNITS,
-                )
-                .ok()?
-                .reply()
-                .inspect_err(|error| tracing::debug!(%error, "the X settings cannot be read"))
-                .ok()
-            })
-            .and_then(|reply| integer(&reply.value, DOUBLE_CLICK_TIME));
-        let interval = read.and_then(double_click_of);
-        if read.is_some() && interval.is_none() {
-            tracing::warn!(?read, "the double-click time of the X settings is refused");
+    /// The double-click interval the manager's settings name now; none where
+    /// they name none, or no manager runs.
+    fn read(&self, settings: u32) -> Result<Option<Duration>, Refused> {
+        let Some(manager) = self.manager.get() else {
+            return Ok(None);
+        };
+        let xcb = self.peers.connection().xcb();
+        let reply = xcb
+            .get_property(
+                false,
+                manager,
+                settings,
+                AtomEnum::ANY,
+                0,
+                MAX_SETTINGS_UNITS,
+            )
+            .map_err(ReplyError::from)
+            .and_then(x11rb::cookie::Cookie::reply)
+            .map_err(Refused::Unread)?;
+        // It has published nothing yet.
+        if reply.value.is_empty() {
+            return Ok(None);
         }
-        self.double_click.set(interval);
+        match integer(&reply.value, DOUBLE_CLICK_TIME)? {
+            Some(millis) => (double_click_of(millis).map(Some)).ok_or(Refused::Interval(millis)),
+            None => Ok(None),
+        }
     }
 }
 
+/// Why the settings leave the interval they named before.
+#[derive(Debug, thiserror::Error)]
+enum Refused {
+    #[error("the manager's settings cannot be read: {0}")]
+    Unread(ReplyError),
+    #[error("the manager's settings are cut short or hold a type nobody knows")]
+    Malformed,
+    #[error("no interval lasts {0} ms")]
+    Interval(i32),
+}
+
 impl LoopSettings for ScreenSettings {
-    fn event(&self, event: &Event) -> bool {
+    fn event(&self, event: &Event) {
         let Some((atoms, selection)) = self.names else {
-            return false;
+            return;
         };
-        let before = self.double_click.get();
         let manager = self.manager.get();
-        match event {
+        let stale = match event {
             Event::ClientMessage(message)
                 if message.type_ == atoms.MANAGER
                     && message.window == self.peers.connection().root()
                     && message.data.as_data32()[1] == selection =>
             {
-                self.find_manager();
+                Stale::Manager
             }
             // Another manager may have the selection by now.
-            Event::DestroyNotify(destroyed) if Some(destroyed.window) == manager => {
-                self.find_manager();
-            }
+            Event::DestroyNotify(destroyed) if Some(destroyed.window) == manager => Stale::Manager,
             Event::PropertyNotify(changed)
                 if Some(changed.window) == manager && changed.atom == atoms._XSETTINGS_SETTINGS =>
             {
-                self.read();
+                Stale::Settings
             }
-            _ => return false,
+            _ => return,
+        };
+        self.stale.set(self.stale.get().max(stale));
+    }
+
+    fn settle(&self, changed: &dyn Fn()) {
+        let stale = self.stale.replace(Stale::Nothing);
+        let Some((atoms, selection)) = self.names.filter(|_| stale != Stale::Nothing) else {
+            return;
+        };
+        let before = self.double_click.get();
+        // Heard before the read: a change between the two is heard after it.
+        let heard = if stale == Stale::Manager {
+            self.find_manager(selection)
+        } else {
+            Ok(())
+        };
+        let read = self.read(atoms._XSETTINGS_SETTINGS);
+        if let Ok(interval) = read {
+            self.double_click.set(interval);
         }
-        self.double_click.get() != before
+        if self.double_click.get() != before {
+            changed();
+        }
+        // Told last: a subscriber is the application's code.
+        if let Err(refused) = heard {
+            tracing::debug!(?refused, "the X settings go unheard, so they are not read");
+        }
+        if let Err(refused) = read {
+            tracing::warn!(%refused, "the X settings are refused");
+        }
     }
 
     fn double_click_interval(&self) -> Option<Duration> {
@@ -172,9 +220,14 @@ impl LoopSettings for ScreenSettings {
     }
 }
 
-/// The integer setting `name` of `settings`, an `_XSETTINGS_SETTINGS` value.
-/// One cut short or of a type nobody knows is read up to there.
-fn integer(settings: &[u8], name: &[u8]) -> Option<i32> {
+/// The integer setting `name` of `settings`, an `_XSETTINGS_SETTINGS` value;
+/// `None` where it is whole and has none.
+///
+/// # Errors
+///
+/// [`Refused::Malformed`] when the value is cut short before the setting, holds
+/// a type nobody knows, or has the setting as another type.
+fn integer(settings: &[u8], name: &[u8]) -> Result<Option<i32>, Refused> {
     let mut fields = Fields::of(settings)?;
     // The serial of the whole.
     fields.card32()?;
@@ -189,24 +242,26 @@ fn integer(settings: &[u8], name: &[u8]) -> Option<i32> {
             0 => {
                 let value = i32::from_ne_bytes(fields.card32()?.to_ne_bytes());
                 if is_it {
-                    return Some(value);
+                    return Ok(Some(value));
                 }
             }
+            _ if is_it => return Err(Refused::Malformed),
             1 => {
                 let length = fields.card32()?;
-                fields.padded(usize::try_from(length).ok()?)?;
+                fields.padded(usize::try_from(length).map_err(|_| Refused::Malformed)?)?;
             }
             // A colour: four 16-bit channels.
             2 => {
                 fields.take::<8>()?;
             }
-            _ => return None,
+            _ => return Err(Refused::Malformed),
         }
     }
-    None
+    Ok(None)
 }
 
-/// The fields of an `_XSETTINGS_SETTINGS` value, in the byte order it names.
+/// The fields of an `_XSETTINGS_SETTINGS` value, in the byte order it names. Each fails with
+/// [`Refused::Malformed`] past the value's end.
 struct Fields<'a> {
     rest: &'a [u8],
     big_endian: bool,
@@ -214,34 +269,34 @@ struct Fields<'a> {
 
 impl<'a> Fields<'a> {
     /// The fields after the byte order and its padding.
-    fn of(settings: &'a [u8]) -> Option<Self> {
-        let ([order, _, _, _], rest) = settings.split_first_chunk()?;
-        let big_endian = match order {
-            0 => false,
-            1 => true,
-            _ => return None,
-        };
-        Some(Self { rest, big_endian })
+    fn of(settings: &'a [u8]) -> Result<Self, Refused> {
+        match settings.split_first_chunk() {
+            Some(([order @ (0 | 1), _, _, _], rest)) => Ok(Self {
+                rest,
+                big_endian: *order == 1,
+            }),
+            _ => Err(Refused::Malformed),
+        }
     }
 
-    fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
-        let (field, rest) = self.rest.split_first_chunk()?;
+    fn take<const N: usize>(&mut self) -> Result<[u8; N], Refused> {
+        let (field, rest) = self.rest.split_first_chunk().ok_or(Refused::Malformed)?;
         self.rest = rest;
-        Some(*field)
+        Ok(*field)
     }
 
-    fn card16(&mut self) -> Option<u16> {
+    fn card16(&mut self) -> Result<u16, Refused> {
         let field = self.take()?;
-        Some(if self.big_endian {
+        Ok(if self.big_endian {
             u16::from_be_bytes(field)
         } else {
             u16::from_le_bytes(field)
         })
     }
 
-    fn card32(&mut self) -> Option<u32> {
+    fn card32(&mut self) -> Result<u32, Refused> {
         let field = self.take()?;
-        Some(if self.big_endian {
+        Ok(if self.big_endian {
             u32::from_be_bytes(field)
         } else {
             u32::from_le_bytes(field)
@@ -249,10 +304,12 @@ impl<'a> Fields<'a> {
     }
 
     /// `length` bytes, and past them what fills their last four.
-    fn padded(&mut self, length: usize) -> Option<&'a [u8]> {
-        let (field, _) = self.rest.split_at_checked(length)?;
-        self.rest = self.rest.get(length.checked_next_multiple_of(4)?..)?;
-        Some(field)
+    fn padded(&mut self, length: usize) -> Result<&'a [u8], Refused> {
+        let field = self.rest.get(..length);
+        let rest = (length.checked_next_multiple_of(4)).and_then(|end| self.rest.get(end..));
+        let (field, rest) = field.zip(rest).ok_or(Refused::Malformed)?;
+        self.rest = rest;
+        Ok(field)
     }
 }
 

@@ -65,26 +65,26 @@ fn an_integer_is_found_among_settings_of_every_type() {
     use Setting::{Colour, Integer, Text, Unknown};
     let time = "Net/DoubleClickTime";
     let cases = [
-        (vec![Integer(time, 400)], Some(400)),
+        (vec![Integer(time, 400)], Some(Some(400))),
         (
             vec![
                 Text("Net/ThemeName", "Greybird"),
                 Colour("Gtk/Accent"),
                 Integer(time, 650),
             ],
-            Some(650),
+            Some(Some(650)),
         ),
-        (vec![Integer("Net/DoubleClickDistance", 5)], None),
+        (vec![Integer("Net/DoubleClickDistance", 5)], Some(None)),
         (vec![Text(time, "400")], None),
-        (vec![Integer(time, -1)], Some(-1)),
+        (vec![Integer(time, -1)], Some(Some(-1))),
         (vec![Unknown("Net/New"), Integer(time, 400)], None),
-        (vec![], None),
+        (vec![], Some(None)),
     ];
     for big_endian in [false, true] {
         for (index, (settings, expected)) in cases.iter().enumerate() {
             let bytes = published(settings, big_endian);
             assert_eq!(
-                integer(&bytes, DOUBLE_CLICK_TIME),
+                integer(&bytes, DOUBLE_CLICK_TIME).ok(),
                 *expected,
                 "case {index}, big endian: {big_endian}"
             );
@@ -104,20 +104,16 @@ fn a_value_cut_short_holds_no_setting() {
         false,
     );
     for length in 0..whole.len() {
-        assert_eq!(
-            integer(&whole[..length], DOUBLE_CLICK_TIME),
-            None,
+        assert!(
+            integer(&whole[..length], DOUBLE_CLICK_TIME).is_err(),
             "{length} bytes"
         );
     }
-    assert_eq!(integer(&whole, DOUBLE_CLICK_TIME), Some(400));
-    assert_eq!(
-        integer(&[&[2], &whole[1..]].concat(), DOUBLE_CLICK_TIME),
-        None
-    );
+    assert_eq!(integer(&whole, DOUBLE_CLICK_TIME).ok(), Some(Some(400)));
+    assert!(integer(&[&[2], &whole[1..]].concat(), DOUBLE_CLICK_TIME).is_err());
     // A length past the end of the address space.
     let mut long = published(&[Setting::Text("a", "b")], false);
     let length = long.len() - 8;
     long[length..length + 4].fill(0xff);
-    assert_eq!(integer(&long, DOUBLE_CLICK_TIME), None);
+    assert!(integer(&long, DOUBLE_CLICK_TIME).is_err());
 }

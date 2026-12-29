@@ -364,11 +364,15 @@ pub(crate) trait X11Host: 'static {
 }
 
 /// The settings a desktop publishes on the X screen, the preference feature's
-/// (ADR-0151 §10): the loop hands it every event first, and what it names
-/// holds over the portal.
+/// (ADR-0151 §10): the loop hands it every event but a refused request's, then
+/// has it settle the turn. What the settings name holds over the portal.
 pub(crate) trait LoopSettings {
-    /// `event` was heard: whether it changed what a preference reads.
-    fn event(&self, event: &Event) -> bool;
+    /// Mark what `event` says may have changed.
+    fn event(&self, event: &Event);
+
+    /// Read what the turn's events marked, once, calling `changed` when that
+    /// changed what a preference reads.
+    fn settle(&self, changed: &dyn Fn());
 
     /// How long the desktop lets a double click take, where the screen's
     /// settings say.
@@ -847,7 +851,8 @@ pub(crate) trait LoopWindows: OpenWindows {
     fn refresh(&self);
 
     /// What the windows follow of the system's `preferences` may have changed: the colour
-    /// scheme, and whether the machine saves energy.
+    /// scheme, whether the machine saves energy, and `double_click`, how long a double click
+    /// takes: what the screen's settings name, else what `preferences` does.
     fn observe_preferences(
         &self,
         preferences: &dyn LinuxPreferences,
@@ -1210,6 +1215,12 @@ impl X11Loop {
         }
         // What the events marked and left to be read once.
         failure.contain(|| self.input.settle());
+        failure.contain(|| {
+            self.settings.settle(&|| {
+                // Refused by a loop that ends: nothing reads a preference again.
+                let _ = self.signal.wake();
+            });
+        });
         failure.resume();
     }
 
@@ -1228,12 +1239,7 @@ impl X11Loop {
             self.input.button_released(release);
         }
         let mut failure = FirstPanic::new();
-        // A wake refused is a loop that ends: nothing reads a preference again.
-        failure.contain(|| {
-            if self.settings.event(event) {
-                let _ = self.signal.wake();
-            }
-        });
+        self.settings.event(event);
         // A peer's window that is gone takes what the features heard of it,
         // and ends what the drag held of it. A window's handler that panics
         // as the drag tells it still leaves the event to the windows, whose
@@ -1791,16 +1797,15 @@ mod tests {
     }
 
     /// The double-click interval of a window's title bar and of the preferences is the
-    /// portal's, or the one the settings manager of the screen names while it runs: a
-    /// manager that takes the selection, changes its settings and goes is heard each time.
-    /// Run on the X server `DISPLAY` names; passes as untested where none answers.
+    /// portal's, or the one the settings manager of the screen names while it runs: one
+    /// that ran first, changes its settings, is replaced by another or goes is followed
+    /// each time, and a value nobody can use leaves the one before it.
+    /// Run on the X server `DISPLAY` names; passes as untested where none answers, or
+    /// where a desktop's own manager runs, which the test would unseat.
     #[test]
     fn a_settings_manager_says_how_long_a_double_click_takes() {
         use std::os::fd::AsFd as _;
         use std::sync::Arc;
-        use std::time::Duration;
-
-        use flui_platform::SystemPreferences;
 
         use x11rb::connection::Connection as _;
         use x11rb::protocol::xproto::{
@@ -1810,26 +1815,14 @@ mod tests {
         use x11rb::rust_connection::RustConnection;
         use x11rb::wrapper::ConnectionExt as _;
 
+        use crate::host;
         use crate::owner::linux::LinuxPreferences;
+        use crate::owner::linux::x11::X11Loop;
 
-        let Ok(platform) = crate::X11Platform::try_new() else {
+        let Ok((desktop, screen)) = RustConnection::connect(None) else {
             eprintln!("no X server answers: nothing to run");
             return;
         };
-        let owner = platform.owner();
-        let (window, _) = hidden_window(&platform);
-        let x11 = (&*window as &dyn std::any::Any)
-            .downcast_ref::<crate::window::linux::x11::X11Window>()
-            .expect("the X11 platform opens X11 windows");
-        let millis = Duration::from_millis;
-        assert_eq!(x11.double_click(), millis(400), "neither names one");
-        let portal: Arc<dyn LinuxPreferences> =
-            Arc::new(crate::owner::linux::testing::DoubleClickDesktop::new(700));
-        owner.portal.set(Some(&portal));
-        owner.deliver_preferences();
-        assert_eq!(x11.double_click(), millis(700), "the portal's");
-
-        let (desktop, screen) = RustConnection::connect(None).expect("the server that answered");
         let root = desktop.setup().roots[screen].root;
         let atom = |name: String| {
             let cookie = desktop.intern_atom(false, name.as_bytes()).expect("asked");
@@ -1837,23 +1830,13 @@ mod tests {
         };
         let selection = atom(format!("_XSETTINGS_S{screen}"));
         let settings = atom("_XSETTINGS_SETTINGS".to_owned());
-        let manager = desktop.generate_id().expect("an id");
-        desktop
-            .create_window(
-                0,
-                manager,
-                root,
-                0,
-                0,
-                1,
-                1,
-                0,
-                WindowClass::INPUT_ONLY,
-                0,
-                &CreateWindowAux::new(),
-            )
-            .expect("sent");
-        let publish = |interval: i32| {
+        let announced = atom("MANAGER".to_owned());
+        let owned = desktop.get_selection_owner(selection).expect("asked");
+        if owned.reply().expect("answered").owner != x11rb::NONE {
+            eprintln!("a desktop's settings manager runs: nothing to run");
+            return;
+        }
+        let publish = |manager: u32, interval: i32| {
             // Little-endian, serial 1, one setting: an integer.
             let mut bytes = vec![0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 19, 0];
             bytes.extend(b"Net/DoubleClickTime\0");
@@ -1864,25 +1847,57 @@ mod tests {
                 .expect("sent");
             cookie.check().expect("published");
         };
-        // The loop reads what the desktop did until `expected` holds.
-        let heard = |expected: Duration, what: &str| {
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            while x11.double_click() != expected {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "{what}: {expected:?} expected, {:?} held",
-                    x11.double_click()
-                );
-                let event = owner.connection.xcb().poll_for_event();
-                match event.expect("the connection holds") {
-                    Some(event) => owner.hear_all(&[event]),
-                    None => std::thread::sleep(Duration::from_millis(2)),
-                }
-                owner.deliver_preferences();
-            }
-            let read = owner.settled(SystemPreferences::default());
-            read.gestures().double_click_interval()
+        // A manager of `interval`, which takes the selection and says so.
+        let manager = |interval: i32| {
+            let window = desktop.generate_id().expect("an id");
+            let look = CreateWindowAux::new();
+            let class = WindowClass::INPUT_ONLY;
+            desktop
+                .create_window(0, window, root, 0, 0, 1, 1, 0, class, 0, &look)
+                .expect("sent");
+            publish(window, interval);
+            desktop
+                .set_selection_owner(window, selection, x11rb::CURRENT_TIME)
+                .expect("sent");
+            let message =
+                ClientMessageEvent::new(32, root, announced, [0, selection, window, 0, 0]);
+            desktop
+                .send_event(false, root, EventMask::STRUCTURE_NOTIFY, message)
+                .expect("sent")
+                .check()
+                .expect("announced");
+            window
         };
+
+        let first = manager(250);
+        let platform = crate::X11Platform::try_new().expect("the server that answered");
+        let owner = platform.owner();
+        let (window, _) = hidden_window(&platform);
+        let x11 = (&*window as &dyn std::any::Any)
+            .downcast_ref::<crate::window::linux::x11::X11Window>()
+            .expect("the X11 platform opens X11 windows");
+        let portal: Arc<dyn LinuxPreferences> =
+            Arc::new(crate::owner::linux::testing::DoubleClickDesktop::new(700));
+        owner.portal.set(Some(&portal));
+        // Every event the desktop has caused is heard in one turn; what the title bar and
+        // the preferences say then, in milliseconds. The portal's preferences name nothing.
+        let turn = || {
+            let xcb = owner.connection.xcb();
+            xcb.sync().expect("the connection holds");
+            let next = || xcb.poll_for_event().expect("the connection holds");
+            let events: Vec<_> = std::iter::from_fn(next).collect();
+            owner.hear_all(&events);
+            owner.deliver_preferences();
+            let read = <X11Loop as host::Preferences<X11Loop>>::sample(owner);
+            let read = read.expect("the portal runs");
+            (
+                x11.double_click().as_millis(),
+                read.gestures()
+                    .double_click_interval()
+                    .map(|interval| interval.as_millis()),
+            )
+        };
+        assert_eq!(turn(), (250, Some(250)), "a manager that ran first");
 
         // The application reads its preferences again on the wake.
         let rung = || {
@@ -1892,32 +1907,22 @@ mod tests {
         owner.signal.start().expect("the owner takes work");
         owner.signal.register_in(&owner.turn, Box::new(|| {}));
         while rung() {}
-        publish(250);
-        desktop
-            .set_selection_owner(manager, selection, x11rb::CURRENT_TIME)
-            .expect("sent");
-        let message = ClientMessageEvent::new(
-            32,
-            root,
-            atom("MANAGER".to_owned()),
-            [0, selection, manager, 0, 0],
-        );
-        desktop
-            .send_event(false, root, EventMask::STRUCTURE_NOTIFY, message)
-            .expect("sent")
-            .check()
-            .expect("announced");
-        assert_eq!(heard(millis(250), "a manager starts"), Some(millis(250)));
-        assert!(rung(), "the application reads its preferences again");
-        publish(900);
-        assert_eq!(heard(millis(900), "its settings change"), Some(millis(900)));
-        desktop.destroy_window(manager).expect("sent");
+        for refused in [0, i32::MAX] {
+            publish(first, refused);
+            assert_eq!(turn(), (250, Some(250)), "{refused} ms is refused");
+        }
+        assert!(!rung(), "nothing changed");
+        publish(first, 900);
+        assert_eq!(turn(), (900, Some(900)), "its settings change");
+        assert!(rung(), "the application is woken");
+
+        let second = manager(300);
+        assert_eq!(turn(), (300, Some(300)), "another takes its place");
+        publish(first, 1_000);
+        assert_eq!(turn(), (300, Some(300)), "the first one is heard no more");
+        desktop.destroy_window(second).expect("sent");
         desktop.sync().expect("gone");
-        assert_eq!(
-            heard(millis(700), "the manager goes"),
-            None,
-            "the portal's is kept"
-        );
+        assert_eq!(turn(), (700, None), "the manager goes");
     }
 
     /// A handler that applies a command while the turn's read announces the

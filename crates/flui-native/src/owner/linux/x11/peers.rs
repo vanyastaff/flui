@@ -19,7 +19,7 @@ use super::{WindowSelection, X11Connection, select_checked};
 /// are their union.
 ///
 /// One per loop, made on the owner thread and shared as an `Rc` by the
-/// features that hear peers (the windows, the drag) and by the loop, which
+/// features that hear peers (the windows, the drag, the screen's settings) and by the loop, which
 /// tells it of each window the server destroyed. Owner-local (ADR-0327 §1):
 /// the table is a `RefCell`, so no shared reference to it reaches another
 /// thread, and the `Rc` it is handed out in never leaves the thread that

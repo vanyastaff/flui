@@ -5179,7 +5179,7 @@ manager (`X11Connection::is_peers`, the rule an `INCR` requestor follows too;
 `a_check_window_that_is_no_window_managers_is_refused`). The events a client
 selects on a window are one mask, which each selection replaces: on a peer's
 window the platform selects the union of what each feature asked, kept in one
-owner-local table the windows, the drag and the loop share
+owner-local table the windows, the drag, the screen's settings and the loop share
 (`PeerWindows::hear_peer`, `forget_peer`), so the window manager's watch and
 a transfer whose requestor is the same window keep each other's events
 (`features_that_hear_one_peer_window_keep_each_others_events`). A command is
