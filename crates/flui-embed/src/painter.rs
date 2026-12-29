@@ -85,7 +85,7 @@ pub enum Drawn {
 /// ```no_run
 /// # fn draw(
 /// #     host: flui_embed::HostDevice, mut ui: flui_embed::EmbeddedUi, now: web_time::Instant,
-/// #     encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView,
+/// #     encoder: &mut flui_embed::wgpu::CommandEncoder, target: &flui_embed::wgpu::TextureView,
 /// # ) -> Result<(), flui_embed::PaintError> {
 /// use flui_embed::{EmbeddedPainter, PaintError};
 /// use flui_embed::wgpu;
