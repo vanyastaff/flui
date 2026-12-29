@@ -12,7 +12,8 @@ use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_rende
 /// sizes to its child, or fills the incoming constraints when it has none. Where no patch of the
 /// mesh reaches, what is under the box shows.
 ///
-/// [`AnimatedLerp`](crate::AnimatedLerp) moves from one mesh to another of the same grid:
+/// [`AnimatedMeshGradient`](crate::AnimatedMeshGradient) moves from one mesh to another of the same
+/// grid with no frame from the tree, and [`AnimatedLerp`](crate::AnimatedLerp) builds from each mesh on the way:
 ///
 /// ```
 /// use flui_foundation::geometry::Point;

@@ -73,6 +73,7 @@ impl LayerDispatcher<'_> {
                     self.push_color_filter(&filter);
                 }
             }
+            Layer::MeshMotion(layer) => self.push_mesh(layer.mesh_at(self.track_time())),
             Layer::Leader(layer) => {
                 if !layer.offset().is_zero() {
                     self.push_offset(layer.offset());
@@ -165,6 +166,7 @@ impl LayerDispatcher<'_> {
                     self.pop_transform();
                 }
             }
+            Layer::MeshMotion(_) => self.pop_mesh(),
             Layer::Leader(layer) => {
                 if !layer.offset().is_zero() {
                     self.pop_transform();

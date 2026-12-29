@@ -83,7 +83,8 @@ option to leave the edge hard.
 **§6 The widget.** `MeshGradientBox` fills its box, fitted to the pixels as any box is
 ([ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md) §4), behind its
 child and cuts the gradient there.
-`Lerp` for `MeshGradient` moves point by point, so `AnimatedLerp` animates it.
+`Lerp` for `MeshGradient` moves point by point, so `AnimatedLerp` animates it. Its points and colours
+follow motion tracks without a frame of the tree through a `MeshMotionLayer` (ADR-0439 §2).
 
 ### Consequences
 
