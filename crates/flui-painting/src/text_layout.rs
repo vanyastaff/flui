@@ -31,6 +31,8 @@ pub(crate) use collection::FontsKey;
 pub use collection::{FallbackOrder, FontCollection, HostFaceCache, HostFontFeed};
 pub(crate) use context::AuthoredSpans;
 pub(crate) use context::SPARE_SPAN_TEXT;
+#[cfg(test)]
+pub(crate) use context::SPARE_SPANS;
 pub use context::TextContext;
 pub use error::TextLayoutError;
 pub use host::HostFonts;

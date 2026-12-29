@@ -397,7 +397,7 @@ impl TextContext {
         paragraph: &ParagraphSpec<'_>,
     ) -> Result<(Arc<Shaping>, f32), TextLayoutError> {
         let ellipsis = self.shape(&ParagraphSpec {
-            spans: &[(ELLIPSIS.to_owned(), None)],
+            spans: &[(ELLIPSIS.into(), None)],
             inline_boxes: &[],
             max_width: None,
             min_width: 0.0,

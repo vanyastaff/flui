@@ -258,7 +258,7 @@ fn the_overlay_shapes_through_the_ui_runtime_text_context() {
     assert!(!overlay_ids.is_empty(), "the readout carries shaped labels");
 
     let ui_runtime_ids = ui_runtime.text_context_for_test().with(|text| {
-        let spans = [("GPU FPS Frame ms 0123456789.=_ ".to_owned(), None)];
+        let spans = [("GPU FPS Frame ms 0123456789.=_ ".into(), None)];
         let shaped = text
             .shape(&flui_painting::parley_text::ParagraphSpec::new(
                 &spans,
