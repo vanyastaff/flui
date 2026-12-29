@@ -189,7 +189,9 @@ impl ViewState<Shimmer> for ShimmerState {
     }
 
     fn did_update_view(&mut self, _old: &Shimmer, new: &Shimmer) {
-        self.sweep.set_period(some_time(new.period));
+        if new.sweeps() {
+            self.sweep.set_period(new.period);
+        }
         self.sweep.run(new.sweeps());
     }
 

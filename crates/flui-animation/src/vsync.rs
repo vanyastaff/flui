@@ -590,11 +590,16 @@ impl Vsync {
         if child.has_frame_demand(tick) {
             registration.request_frame(&mut retirement.scope());
         }
-        child.tell_pace(&mut retirement.scope());
+        let told = !retirement.has_failure();
+        if told {
+            child.tell_pace(&mut retirement.scope());
+        }
         if retirement.has_failure() {
             retirement.run(|| self.detach_child(&registration));
-            // The others heard of a parent that is gone again.
-            child.tell_pace(&mut retirement.scope());
+            if told {
+                // The others heard of a parent that is gone again.
+                child.tell_pace(&mut retirement.scope());
+            }
         }
         retirement.finish();
         Ok(registration)

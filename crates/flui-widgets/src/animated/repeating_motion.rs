@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use flui_animation::{Animation, AnimationController, DrivenController, RepeatMode};
 use flui_foundation::Subscription;
+use flui_foundation::panic::FirstPanic;
 use flui_layer::{RepeatTrack, TrackTime};
 use flui_view::{RebuildHandle, RebuildReason};
 
@@ -132,7 +133,7 @@ impl RepeatingMotion {
         });
         drop(run.pace.replace(pace));
         drop(run.scope.replace(scope.clone()));
-        let _ = run.sync(phase);
+        run.sync(phase, false);
     }
 
     /// Runs the motion on from the phase shown, or holds it there. The next build shows it: called
@@ -141,7 +142,7 @@ impl RepeatingMotion {
         if self.run.runs.get() != runs {
             let phase = self.run.phase();
             self.run.runs.set(runs);
-            let _ = self.run.sync(phase);
+            self.run.sync(phase, false);
         }
     }
 
@@ -160,10 +161,8 @@ impl RepeatingMotion {
         let phase = run.phase();
         run.period.set(period);
         run.controller.set_duration(period);
-        run.zero.set(None);
         // A running repeat keeps the period it started with.
-        run.hold(phase);
-        let _ = run.sync(phase);
+        run.sync(phase, true);
     }
 
     /// The motion as a track between `0.0` and `1.0`, where the raster side moves it.
@@ -210,41 +209,51 @@ impl Run {
     }
 
     fn pace_changed(run: &Weak<Self>) {
-        if let Some(run) = run.upgrade()
-            && run.sync(run.phase())
-        {
-            run.rebuild.schedule(RebuildReason::StateChange);
+        let Some(run) = run.upgrade() else { return };
+        let before = run.zero.get().is_some();
+        let mut failure = FirstPanic::new();
+        failure.contain(|| run.sync(run.phase(), false));
+        if before != run.zero.get().is_some() {
+            failure.contain(|| run.rebuild.schedule(RebuildReason::StateChange));
         }
+        failure.resume();
     }
 
     /// Has the one that can run the motion now run it from `phase`: the raster side, or the
-    /// controller. Answers whether that changed.
-    fn sync(&self, phase: f64) -> bool {
-        let start = (self.runs.get())
+    /// controller. `anew` starts over a run that goes on by what no longer holds.
+    ///
+    /// Moving the controller tells those that listen to the phase: who runs the motion is settled
+    /// before that, and one that fails keeps neither the hold nor the run from the motion.
+    fn sync(&self, phase: f64, anew: bool) {
+        let start = (self.runs.get() && self.raster_side_can_run())
             .then(|| self.scope.borrow().track_start())
             .flatten();
         let before = self.zero.get();
-        match (before, start) {
-            (Some(_), Some(_)) => {}
-            (None, Some(now)) => {
-                self.hold(phase);
-                let into = self.period.get().mul_f64(phase.clamp(0.0, 1.0));
-                self.zero.set(Some((now, into)));
-            }
-            (_, None) => {
-                self.zero.set(None);
-                if before.is_some() || !self.runs.get() {
-                    self.hold(phase);
-                }
-                if self.runs.get() && !self.controller.is_animating() {
-                    let run = self.controller.repeat(RepeatMode::Restart);
-                    if let Err(error) = run {
-                        tracing::warn!(%error, "a repeating motion could not run");
-                    }
-                }
-            }
+        if before.is_some() && start.is_some() && !anew {
+            return;
         }
-        before.is_some() != self.zero.get().is_some()
+        self.zero.set(start.map(|now| {
+            let into = self.period.get().mul_f64(phase.clamp(0.0, 1.0));
+            (now, into)
+        }));
+        let mut failure = FirstPanic::new();
+        if anew || before.is_some() || start.is_some() || !self.runs.get() {
+            failure.contain(|| self.hold(phase));
+        }
+        // Read again: a listener may have stopped the motion or handed it over.
+        if self.runs.get() && self.zero.get().is_none() && !self.controller.is_animating() {
+            failure.contain(|| {
+                if let Err(error) = self.controller.repeat(RepeatMode::Restart) {
+                    tracing::warn!(%error, "a repeating motion could not run");
+                }
+            });
+        }
+        failure.resume();
+    }
+
+    /// Whether a track can hold a round of the period: one of centuries is the controller's.
+    fn raster_side_can_run(&self) -> bool {
+        RepeatTrack::try_new(TrackTime::REST, self.period.get(), 0.0, 1.0).is_ok()
     }
 
     /// Stands the controller at `phase`.

@@ -8,6 +8,7 @@
 //! mount; after a root replacement the next frame does. The child is a [`probe`], so its
 //! matrix into the window is the composed transform of the stages above it.
 
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -28,10 +29,12 @@ use flui_testing::fixture::Constrain;
 use flui_testing::frame::RenderGeometry;
 use flui_testing::scenario::{Tester, find};
 use flui_view::environment::VsyncScope;
+use flui_view::prelude::*;
 use flui_view::{BoxedView, IntoView, ViewExt};
 use flui_widgets::{Animate, AnimateExt, Effect, Effects, Shimmer, Skeleton, Transition, Trigger};
 use flui_widgets::{
-    AnimatedSwitcher, ColoredBox, Column, Row, Semantics, SizedBox, Text, TickerMode,
+    AnimatedSwitcher, ColoredBox, Column, MotionScope, RepeatingMotion, Row, Semantics, SizedBox,
+    Text, TickerMode,
 };
 
 /// The animated child's side.
@@ -942,6 +945,137 @@ pub(crate) fn a_shimmer_keeps_its_place_over_a_new_period_and_a_stop() {
     t.replace_root(view(100, true));
     close(band_leads(&mut t), from, 1.0, "from where it stopped");
     t.finish_unchecked("a shimmer sweeps for as long as it is mounted");
+}
+
+/// What a [`Turning`] handed out in its last build.
+#[derive(Default)]
+struct Turn {
+    on_track: Cell<bool>,
+    phase: RefCell<Option<Rc<dyn Animation<f64>>>>,
+}
+
+impl Turn {
+    fn phase(&self) -> Rc<dyn Animation<f64>> {
+        Rc::clone(self.phase.borrow().as_ref().expect("built"))
+    }
+}
+
+/// A motion of `period` a round, for `turn` to see.
+#[derive(Clone, StatefulView)]
+struct Turning {
+    period: Duration,
+    turn: Rc<Turn>,
+}
+
+struct TurningState {
+    motion: RepeatingMotion,
+}
+
+impl StatefulView for Turning {
+    type State = TurningState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> TurningState {
+        let motion = RepeatingMotion::new("Turning", self.period, ctx.rebuild_handle());
+        motion.run(true);
+        TurningState { motion }
+    }
+}
+
+impl ViewState<Turning> for TurningState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.did_change_dependencies(ctx);
+    }
+
+    fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
+        self.motion.follow(&MotionScope::of(ctx));
+    }
+
+    fn did_update_view(&mut self, _old: &Turning, new: &Turning) {
+        self.motion.set_period(new.period);
+    }
+
+    fn build(&self, view: &Turning, _ctx: &dyn BuildContext) -> impl IntoView {
+        view.turn.on_track.set(self.motion.track().is_some());
+        *view.turn.phase.borrow_mut() = Some(Rc::clone(self.motion.phase()));
+        SizedBox::shrink()
+    }
+
+    fn dispose(&mut self) {
+        self.motion.dispose();
+    }
+}
+
+/// A listener of the phase that fails while the clock changes pace, either way, reaches the frame,
+/// and the motion runs on by the one that has it now.
+///
+/// Red-check: let the hold in `Run::sync` out of its `contain`, or the call of `Run::sync` in
+/// `Run::pace_changed`.
+pub(crate) fn a_repeating_motion_outlives_a_listener_that_fails_as_it_changes_hands() {
+    let driver = VsyncDriver::new();
+    let mut clock = MotionClock::new();
+    let _ = driver.set_real_time(true);
+    let turn = Rc::new(Turn::default());
+    let view = Turning {
+        period: ms(1_000),
+        turn: Rc::clone(&turn),
+    };
+    let mut t = mount(VsyncScope::new(driver.vsync().clone(), view));
+    t.pump_for(ms(250));
+    assert!(turn.on_track.get(), "a track");
+
+    let fails = Rc::new(Cell::new(false));
+    let _listening = turn.phase().listen({
+        let fails = Rc::clone(&fails);
+        Rc::new(move || assert!(!fails.replace(false), "a listener fails"))
+    });
+    for real in [false, true] {
+        fails.set(true);
+        assert!(driver.set_real_time(real), "a frame is owed");
+        let mut frame = || driver.tick_all(&clock.frame(Duration::ZERO));
+        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut frame));
+        assert!(failure.is_err(), "the failure reaches the frame: {real}");
+        t.pump();
+        assert_eq!(turn.on_track.get(), real, "rebuilt for the one that has it");
+        let from = turn.phase().value();
+        driver.tick_all(&clock.frame(ms(100)));
+        let moved = turn.phase().value() - from;
+        close(moved, if real { 0.0 } else { 0.1 }, 1e-6, "by the tree");
+    }
+    t.finish_unchecked("the motion runs for as long as it is mounted");
+}
+
+/// A round too long for a track is the controller's, also where the motion gets it in the middle of
+/// another.
+///
+/// Red-check: leave `Run::raster_side_can_run` out of `Run::sync`.
+pub(crate) fn a_round_of_centuries_is_run_by_the_tree() {
+    let driver = VsyncDriver::new();
+    let mut clock = MotionClock::new();
+    let _ = driver.set_real_time(true);
+    let turn = Rc::new(Turn::default());
+    let view = |period| {
+        let turn = Rc::clone(&turn);
+        shown(VsyncScope::new(
+            driver.vsync().clone(),
+            Turning { period, turn },
+        ))
+    };
+    let mut t = Tester::mount(view(ms(1_000)));
+    t.pump_for(ms(250));
+    assert!(turn.on_track.get(), "a track");
+    t.replace_root(view(Duration::MAX));
+    assert!(!turn.on_track.get(), "no track holds it");
+    let asked = Rc::new(Cell::new(false));
+    driver.set_frame_requester(Some({
+        let asked = Rc::clone(&asked);
+        Rc::new(move || asked.set(true))
+    }));
+    driver.tick_all(&clock.frame(ms(100)));
+    assert!(asked.get(), "the tree runs it, frame after frame");
+    close(turn.phase().value(), 0.25, 0.05, "from where it was");
+    t.replace_root(view(ms(1_000)));
+    assert!(turn.on_track.get(), "a track again");
+    t.finish_unchecked("the motion runs for as long as it is mounted");
 }
 
 /// Pumps two frames and checks every skeleton painted flat both times.
