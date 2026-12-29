@@ -1,10 +1,11 @@
 //! `SharedText`: what a copy shares, and that it reads and compares as the text it is.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use flui_painting::typography::{InlineSpan, SharedText, TextSpan};
+use rustc_hash::FxHashMap;
 
 /// Whatever a text was made of, it reads, prints and compares as that text.
 #[test]
@@ -76,7 +77,8 @@ fn a_span_keeps_its_text_through_serde() {
 /// A table keyed by texts is asked with a plain `&str`.
 #[test]
 fn a_table_of_texts_is_asked_with_a_str() {
-    let hashed = HashMap::from([(SharedText::from("Paid"), 1), (SharedText::from("Sent"), 2)]);
+    let hashed =
+        FxHashMap::from_iter([(SharedText::from("Paid"), 1), (SharedText::from("Sent"), 2)]);
     let sorted = BTreeMap::from([(SharedText::from("Paid"), 1), (SharedText::from("Sent"), 2)]);
     let asked = ["Paid", "Sent", "Late"];
     assert_eq!(
