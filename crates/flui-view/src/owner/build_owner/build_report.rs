@@ -7,10 +7,6 @@ use super::BuildOwner;
 use crate::owner::RebuildReason;
 use flui_foundation::RebuildReasons;
 
-/// How many elements a frame may build and leave its room to the next one. The first frame of a page
-/// builds all of it, and that room would be 16 bytes for each element from then on.
-const KEPT_BUILDS: usize = 1024;
-
 /// Per-cause rebuild counters for one `build_scope`, indexed by the
 /// `RebuildReason` discriminant (`#[repr(u8)]`), sized by `RebuildReason::COUNT`
 /// so a new variant grows the table with it.
@@ -20,8 +16,7 @@ pub(super) struct FrameBuildCounts {
     /// iteration order for the report.
     seen: Option<RebuildReasons>,
     counts: [usize; RebuildReason::COUNT],
-    /// The distinct elements this pass built. Counted, so that the set that tells them apart can go
-    /// before the report is read.
+    /// The distinct elements this pass built.
     elements_built: usize,
     /// Every completed build this frame, re-entries included.
     builds_run: usize,
@@ -273,46 +268,6 @@ impl BuildOwner {
     /// later in that frame may add its builds to it.
     pub(crate) fn clear_frame_build_report(&mut self) {
         self.frame_builds.clear(&self.element_counts);
-        self.built_this_frame.clear();
-        self.reentered_this_frame.clear();
-    }
-
-    /// Forgets which elements the frame built, once no build of it can follow: only a build asks,
-    /// to tell a first one from a re-entry. The report keeps their number.
-    ///
-    /// A frame that built more than [`KEPT_BUILDS`] gives its room back here and not at the next
-    /// one, which an application at rest does not reach.
-    pub(crate) fn end_frame_builds(&mut self) {
-        if self.built_this_frame.len() > KEPT_BUILDS {
-            self.built_this_frame.clear_keeping(KEPT_BUILDS);
-            self.reentered_this_frame.clear_keeping(KEPT_BUILDS);
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use flui_foundation::ElementId;
-
-    /// The set that tells a first build from a re-entry goes with the frame when it is a large one,
-    /// and the report still says how many elements the frame built.
-    #[test]
-    fn the_report_keeps_its_number_when_the_frame_forgets_its_elements() {
-        for (built, forgotten) in [(KEPT_BUILDS, false), (KEPT_BUILDS + 1, true)] {
-            let mut owner = BuildOwner::new();
-            let reasons = RebuildReasons::from_reason(RebuildReason::InitialMount);
-            for id in (1..=built).map(ElementId::new).chain([ElementId::new(1)]) {
-                let first = owner.built_this_frame.insert(id);
-                owner.frame_builds.record_build(first, reasons);
-            }
-
-            owner.end_frame_builds();
-
-            assert_eq!(owner.built_this_frame.is_empty(), forgotten, "{built}");
-            let report = owner.last_frame_build_report();
-            assert_eq!(report.elements_built, built);
-            assert_eq!(report.builds_run, built + 1);
-        }
+        self.build_pass.start_next();
     }
 }

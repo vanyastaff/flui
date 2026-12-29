@@ -5,7 +5,7 @@
 //! settled frame; its window holds the work of every frame on the way and the
 //! bytes the UI thread keeps live once it settles (`live_bytes`). An order row's
 //! share of the live heap is `(live_bytes(3000) - live_bytes(300)) / 2700`, read
-//! from the files, which `an_order_row_keeps_no_more_than_the_bar` holds.
+//! from the files; `an_order_row_keeps_no_more_than_the_bar` measures and holds it.
 //!
 //! `reclaim` delivers the system's critical memory-pressure notice to the
 //! settled dashboard: the framework gives back what it can rebuild before any
@@ -170,24 +170,29 @@ fn perf_memory_pressure_frees_the_settled_dashboards_caches_at_3000_orders() {
 }
 
 /// The bytes an order row keeps live, at most: what Iced keeps for one in the dashboard of
-/// gui-bench. Raise it for nothing: the rows are the memory of a long table.
+/// gui-bench, 22 kB of process memory. The rows are the memory of a long table, so a change that
+/// passes the bar finds the bytes and does not raise it.
 const ROW_BYTES: u64 = 22_000;
 
-/// The files hold what the scenarios count, so the share of a row is read from the two of them.
+/// Measured here and not read from the files, which a pull request does not compare with.
 #[test]
 fn an_order_row_keeps_no_more_than_the_bar() {
-    fn live_bytes(file: &str) -> u64 {
-        file.lines()
-            .find_map(|line| line.strip_prefix("live_bytes = "))
-            .and_then(|count| count.parse().ok())
-            .expect("the file of a startup holds its `live_bytes`")
+    fn live_bytes(rows: u32) -> u64 {
+        let mut t = Tester::mount_unobserved(
+            SizedBox::shrink(),
+            TestWindow::new(WindowSpec::new(WINDOW_WIDTH, WINDOW_HEIGHT)),
+        );
+        let app = DashboardApp::new(Rows::try_new(rows).expect("the row count is in range"));
+        let (heap, ()) = HeapCounts::during(|| {
+            t.replace_root(app);
+            t.settle();
+        });
+        t.finish();
+        heap.live_bytes
     }
-    let few = live_bytes(include_str!(
-        "../../perf/baseline/dashboard_startup_300.toml"
-    ));
-    let many = live_bytes(include_str!(
-        "../../perf/baseline/dashboard_startup_3000.toml"
-    ));
-    let row = (many - few) / (3_000 - 300);
-    assert!(row <= ROW_BYTES, "a row keeps {row} bytes");
+    let row = (live_bytes(3_000) - live_bytes(300)) / (3_000 - 300);
+    assert!(
+        (ROW_BYTES / 2..=ROW_BYTES).contains(&row),
+        "a row keeps {row} bytes: past the bar, or so few that no row was mounted"
+    );
 }

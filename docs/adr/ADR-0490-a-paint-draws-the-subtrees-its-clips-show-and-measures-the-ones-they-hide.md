@@ -396,10 +396,10 @@ struct Walked {
 }
 
 struct Learned {
-    child: RenderId,
+    generation: Generation, // of the child, whose slot is the place this stands at
     pass: u32,              // the pass that walked it
-    edge: f32,              // §3's edge where it was walked
-    rect: Option<[f32; 4]>, // None: no reach is kept
+    edges: [f32; 4],
+    bounded: bool,          // unset: no reach is kept
     paint_only: bool,       // no measure bounds it, or no reach of it is kept
 }
 ```
@@ -418,8 +418,8 @@ measured where it could have been painted at once, or the reverse, and the scene
 
 A single child is either all of what its parent shows or hidden with it, and the decision is
 made at the nearest ancestor with several children. The cache (`ReachCache`, in the pipeline's
-paint scratch) is a vector indexed by the render tree's slot, 40 bytes a slot (a `const` assertion
-beside the type) up to the highest slot a reach was kept for. An entry names its node's id, so the
+paint scratch) is a vector indexed by the render tree's slot, 28 bytes a slot (a `const` assertion
+beside the type) up to the highest slot a reach was kept for. An entry holds its node's generation, so the
 slot of a node that left the tree answers nothing for the node that took it; the vector is not
 pruned.
 

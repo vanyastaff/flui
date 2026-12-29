@@ -216,7 +216,7 @@ fn retake_inactive_global_key(
     {
         let node = tree.get_mut(candidate_id)?;
         node.parent = Some(new_parent);
-        node.slot = new_slot;
+        node.set_slot(new_slot);
         node.set_depth(parent_depth + 1);
     }
 
@@ -320,7 +320,7 @@ fn retake_active_global_key(
     {
         let node = tree.get_mut(candidate_id)?;
         node.parent = Some(new_parent);
-        node.slot = new_slot;
+        node.set_slot(new_slot);
         node.set_depth(parent_depth + 1);
     }
 

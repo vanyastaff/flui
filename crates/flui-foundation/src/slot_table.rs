@@ -357,16 +357,6 @@ impl<K: SlotKey> SlotSet<K> {
         }
         self.keys.clear();
     }
-
-    /// Removes every member, and gives the memory back where there were more than `kept`: a set
-    /// filled anew each frame does not hold the room of its largest one for good.
-    pub fn clear_keeping(&mut self, kept: usize) {
-        if self.len() > kept {
-            *self = Self::new();
-        } else {
-            self.clear();
-        }
-    }
 }
 
 impl<K: SlotKey> FromIterator<K> for SlotSet<K> {

@@ -19,8 +19,7 @@ use web_time::Duration;
 /// inside its own `build`, a child notifying its already-built parent, one
 /// half of an A↔B ping-pong, or a listener notified by an element built after
 /// it. The first landing of an id in a frame is free
-/// ([`BuildOwner::built_this_frame`]), and so is its first re-entry
-/// ([`BuildOwner::reentered_this_frame`]): both are bounded by the number of
+/// ([`BuildOwner::build_pass`]), and so is its first re-entry: both are bounded by the number of
 /// elements, however many of them one notification reaches. Only an id that
 /// keeps being notified after each of its own builds spends this budget, so
 /// 16 is already a pathological tree, not a realistic one.
@@ -835,7 +834,9 @@ impl BuildOwner {
         // first-time absorb, whether it comes from this element
         // rescheduling itself, a child notifying it back, or one half of
         // an A↔B ping-pong (`Self::absorb_mid_drain_inbox`).
-        let first = self.built_this_frame.insert(id);
+        let first = tree
+            .get(id)
+            .is_none_or(|node| node.last_build.record(self.build_pass));
         self.frame_builds.record_build(first, reasons);
         if let Some(time) = time
             && let Some(node) = tree.get(id)
@@ -913,13 +914,13 @@ impl BuildOwner {
     /// # The re-entry budget
     ///
     /// A RE-ENTRY is a Vacant landing for an id that already completed a
-    /// build in this `build_scope` call — [`Self::built_this_frame`] is how
+    /// build in this `build_scope` call — [`Self::build_pass`] is how
     /// that is recognized. An element rescheduling itself from inside its own
     /// build, a child notifying its already-built parent, one half of an A↔B
     /// ping-pong and a listener of something a later element changed land here
     /// identically. Every other Vacant id is a first-time absorb this frame
-    /// and is free, and so is the first re-entry of each id
-    /// ([`Self::reentered_this_frame`]): each happens once an id, so the free
+    /// and is free, and so is the first re-entry of each id of a pass: each
+    /// happens once an id, so the free
     /// cases are finite however many listeners fire. Every further re-entry
     /// spends one [`Self::mid_drain_absorbs_left`]; at zero the id
     /// is held in `capped_leftover` for the rest of this drain (the existing
@@ -984,7 +985,8 @@ impl BuildOwner {
                 absorbed += 1;
                 continue;
             }
-            if self.built_this_frame.contains(id) && !self.reentered_this_frame.insert(id) {
+            let last_build = tree.get(id).map(|node| &node.last_build);
+            if last_build.is_some_and(|last| last.charges(self.build_pass)) {
                 let Some(remaining) = self.mid_drain_absorbs_left.checked_sub(1) else {
                     newly_capped_ids.push(id);
                     capped_leftover.merge(id, reasons);

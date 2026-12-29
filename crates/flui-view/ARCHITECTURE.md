@@ -438,12 +438,12 @@ layout-builder fixpoint's own `drain_prepared_build_target` calls, and
 `service_child_requests_impl`'s lazy-sliver "second build_scope" pass —
 reaches `build_scope_impl` directly instead of `build_scope`, so none of
 them re-runs the reset. A RE-ENTRY is a `Vacant`
-absorb for an id already recorded in `BuildOwner::built_this_frame`: it
+absorb for an element that already built in this pass (`LastBuild`, a number in its node): it
 already completed a build in this `build_scope` call, so this landing is
 some element being notified again after that build, by itself, by a child,
 by the other half of an A↔B ping-pong, or by an element built later that
 changed what it listens to. The budget charges the second and every later
-re-entry of an id (`BuildOwner::reentered_this_frame`), never its first and
+re-entry of an id (a bit beside that number), never its first and
 never a first-time absorb: each of those happens at most once an id, so they
 are finite however many elements one notification reaches, and capping them
 would paint a frame in which some listeners show the new value and the rest
@@ -481,7 +481,7 @@ ones up to `MAX_MID_DRAIN_ABSORBS` a frame. Coalescing them would need
 build the current drain has not yet reconciled," which is out of scope.
 
 The re-entries are visible in `BuildOwner::last_frame_build_report`:
-`elements_built` counts distinct elements (the size of `built_this_frame`),
+`elements_built` counts distinct elements,
 so a re-entered element counts once there, while `builds_run` counts every
 completed build, so it counts once per build. The two differ exactly by the
 frame's re-entries, which is why the perf baseline records both
