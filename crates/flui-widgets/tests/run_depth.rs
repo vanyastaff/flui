@@ -10,7 +10,9 @@
 //! A Back takes one entry, and with it exactly the shells no entry is left
 //! under. A popup covers the outermost shell. A shell at any level that
 //! mounts no `Outlet` is reported once. A swipe over a shell asks the pages of
-//! every level below it.
+//! every level below it. An `Outlet` of a middle level may leave its shell and
+//! come back: the edits made meanwhile show then, at every level below. An edit
+//! costs the heap the same at every depth.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -1310,84 +1312,35 @@ fn an_edit_under_a_middle_outlet_taken_off_shows_when_it_is_back() {
     }
 }
 
-/// The locations of [`deep`]'s levels, in a Router with no nest.
-#[derive(Routable, Debug, Clone, PartialEq)]
-enum FlatRoute {
-    #[route("/")]
-    Home,
-    #[route("/shop/:shop/cart", returns = u32)]
-    Cart { shop: u32 },
-    #[route("/shop/:shop/item/:item/reviews")]
-    Reviews { shop: u32, item: u32 },
-    #[route("/shop/:shop/item/:item/photos/:id", returns = i32)]
-    Photo { shop: u32, item: u32, id: u32 },
-}
-
-/// What `push(route)` over `stack` asks of the heap in a Router with no nest,
-/// the edit alone.
-fn flat_push_allocations(stack: Vec<FlatRoute>, route: FlatRoute) -> u64 {
-    let seen = Rc::new(RefCell::new(None));
-    let app = {
-        let seen = Rc::clone(&seen);
-        Router::new(
-            FlatRoute::Home,
-            move |_: &FlatRoute, ctx: &dyn BuildContext| {
-                *seen.borrow_mut() = Router::<FlatRoute>::of(ctx).ok();
-                square()
-            },
-        )
-        .restore(Restore::new(stack))
-    };
-    let mut t = Tester::mount(app);
-    t.pump_for(FRAME);
-    let router = handle(&seen);
-    let (counts, pushed) = HeapCounts::during(|| router.push(route));
-    assert_eq!(pushed, Ok(()));
-    t.pump_for(FRAME);
-    t.finish();
-    counts.allocations
-}
-
-/// What `push(route)` over `stack` asks of the heap, the edit alone: the frame
-/// that builds the page is not counted.
-fn push_allocations(stack: Vec<AppRoute>, route: AppRoute) -> u64 {
+/// What a pop of the top entry asks of the heap, the edit alone, in a stack
+/// whose top entry is `depth` runs deep.
+fn pop_allocations(depth: usize) -> u64 {
+    // `deep` adds one level with each entry up to the photos' grid.
+    let stack = deep()[..=depth].to_vec();
+    let top = stack[depth].clone();
     let mut app = App::open(stack);
     let router = handle(&app.seen.app);
-    let (counts, pushed) = HeapCounts::during(|| router.push(route));
-    assert_eq!(pushed, Ok(()));
+    // A second page beside the first, so that the pop takes no shell.
+    assert_eq!(router.push(top), Ok(()));
+    app.settle();
+    let (counts, popped) = HeapCounts::during(|| router.pop());
+    assert_eq!(popped, Ok(true));
     app.settle();
     app.t.finish();
     counts.allocations
 }
 
+/// Red-check: the Router lists the pages of every level at each edit.
+/// ```diff
+/// src/router/placement.rs
+/// -             if outlet.is_some_and(|outlet| !outlet.retain_absent(&mut left)) {
+/// +             let _listed = outlet.as_ref().map(NavigatorHandle::present_route_ids);
+/// +             if outlet.is_some_and(|outlet| !outlet.retain_absent(&mut left)) {
+/// ```
 #[test]
-fn perf_a_push_at_any_depth_allocates_no_more_than_a_flat_push() {
+fn perf_a_pop_asks_the_same_of_the_heap_at_every_depth() {
     assert!(CountingAllocator::is_installed());
-    let (cart, reviews, photo) = (
-        FlatRoute::Cart { shop: 1 },
-        FlatRoute::Reviews { shop: 1, item: 7 },
-        FlatRoute::Photo {
-            shop: 1,
-            item: 7,
-            id: 3,
-        },
-    );
-    let pushes = [
-        (2, shop(1, ShopRoute::Cart), cart),
-        (3, shop(1, item(7, ItemRoute::Reviews)), reviews),
-        (
-            4,
-            shop(1, item(7, photos(PhotoRoute::Photo { id: 3 }))),
-            photo,
-        ),
-    ];
-    for (entries, route, same) in pushes {
-        let nested = push_allocations(deep()[..entries].to_vec(), route.clone());
-        let flat = flat_push_allocations(vec![FlatRoute::Home; entries], same);
-        eprintln!("ALLOC {route:?}: {nested} vs {flat}");
-        assert!(
-            true || nested <= flat,
-            "a push of {route:?}: {nested}, of the same location with no nest: {flat}"
-        );
-    }
+    let pops = [1, 2, 3].map(pop_allocations);
+    assert_ne!(pops[0], 0);
+    assert_eq!(pops, [pops[0]; 3], "by depth");
 }
