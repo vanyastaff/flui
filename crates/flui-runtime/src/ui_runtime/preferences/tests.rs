@@ -484,3 +484,24 @@ pub(crate) fn an_older_or_repeated_preference_revision_is_ignored() {
         );
     }
 }
+
+/// A presentation outlives the window it was made on where a host drops the window first, and is
+/// never given another: its geometry query is settled, so no retry falls due in a runtime that
+/// has nothing to do.
+///
+/// Red-check: answer the query of a window that is gone with an error, and the runtime owes a
+/// retry from 100 ms on.
+#[test]
+fn a_presentation_whose_window_is_gone_owes_no_geometry_retry() {
+    let clock = ManualClock::new();
+    let runtime = UiRuntime::for_test_on_manual_clock(&clock);
+    let presentation = runtime.presentations.primary();
+    assert!(
+        presentation.with_window(|_| ()).is_none(),
+        "the runtime alone keeps no window"
+    );
+    assert_eq!(presentation.gesture_geometry.borrow().next_wake(), None);
+
+    clock.advance(Duration::from_secs(1));
+    assert!(!runtime.has_pending_due_work());
+}

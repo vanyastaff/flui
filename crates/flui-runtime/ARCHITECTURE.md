@@ -518,8 +518,9 @@ pumps and background pumps service due obligations. One owner operation and
 its nested host gates share a typed-presentation attempt budget, so slow
 getters or host work cannot cause a second retry in the same operation.
 Standalone pumps create their own turn. Deadlines join `next_wake`; querying
-does not create redraw or synthetic-frame debt, and closing removes the
-presentation's obligation. Strong barrier identities refuse stale query or
+does not create redraw or synthetic-frame debt, and closing the presentation or
+losing its window, which is never replaced, removes the
+obligation. Strong barrier identities refuse stale query or
 diagnostic continuations without a wrapping generation counter. Containment
 preserves the first query, publication or pacing failure through recovery.
 Background preparation failure leaves ready futures unpolled and restores their

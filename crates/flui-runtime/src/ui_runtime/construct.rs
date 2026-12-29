@@ -334,8 +334,12 @@ impl UiRuntime {
         )
     }
 
+    /// [`Self::for_test_with_window`] on `clock`.
     #[cfg(any(test, feature = "testing"))]
-    fn for_test_on(window: Rc<dyn flui_platform::PlatformWindow>, clock: ClockSource) -> Self {
+    pub(crate) fn for_test_on(
+        window: Rc<dyn flui_platform::PlatformWindow>,
+        clock: ClockSource,
+    ) -> Self {
         let identity = crate::runtime_services::next_identity();
         // The no-op `wake` still must set THIS SAME `needs_redraw` flag —
         // in production the two are the same fact through AppRuntime's
