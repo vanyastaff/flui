@@ -705,6 +705,7 @@ impl SeatDrag {
                     },
                 );
                 state.hover = Some(Hover {
+                    surface: surface.clone(),
                     seat,
                     over: Over::Offer(id),
                 });
@@ -719,6 +720,7 @@ impl SeatDrag {
                 Some(id)
             } else {
                 state.hover = Some(Hover {
+                    surface: surface.clone(),
                     seat,
                     over: Over::Nothing(offer),
                 });
