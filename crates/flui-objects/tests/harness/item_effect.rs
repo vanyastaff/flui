@@ -60,8 +60,8 @@ impl ItemEffect for By {
     }
 }
 
-fn by(appearance: fn(ItemProgress) -> ItemAppearance) -> Option<Rc<dyn ItemEffect>> {
-    Some(Rc::new(By(appearance)))
+fn by(appearance: fn(ItemProgress) -> ItemAppearance) -> Rc<dyn ItemEffect> {
+    Rc::new(By(appearance))
 }
 
 fn scaled(by: f64) -> ItemAppearance {
@@ -293,7 +293,7 @@ pub(super) fn harness_item_effect_scales_an_item_at_the_viewport_edge() {
     let effect = by(halved_at_an_edge);
     for kind in KINDS {
         for axis in AXES {
-            let run = tester(kind, axis, PIXELS, effect.as_ref()).run_frame();
+            let run = tester(kind, axis, PIXELS, Some(&effect)).run_frame();
             for index in 0..COUNT {
                 let (main, _) = kind.laid_out(index);
                 let (starts, ends) = (main.0 - PIXELS, main.1 - PIXELS);
@@ -333,8 +333,7 @@ pub(super) fn harness_item_effect_reads_the_place_of_an_item_in_the_viewport() {
         let _run = RenderTester::mount(run(sliver))
             .with_size(sized(axis, MAIN, CROSS))
             .run_frame();
-        let asked = effect.0.borrow().clone();
-        asked
+        effect.0.borrow().clone()
     };
     let has = |asked: &[(f64, f64)], place: (f64, f64)| {
         asked
@@ -387,11 +386,11 @@ pub(super) fn harness_item_effect_leaves_a_stuck_header_in_place_over_its_rows()
     for kind in [Kind::Measured, Kind::Authored] {
         let sliver = if kind == Kind::Measured {
             let mut list = RenderSliverList::new(COUNT, ITEM);
-            let _impact = list.set_sticky_rows(Some(&rows)) | list.set_item_effect(effect.as_ref());
+            let _impact = list.set_sticky_rows(Some(&rows)) | list.set_item_effect(Some(&effect));
             sliver_node(list)
         } else {
             let mut list = RenderSliverVariedExtentList::new(Rc::new(Even), COUNT);
-            let _impact = list.set_sticky_rows(Some(&rows)) | list.set_item_effect(effect.as_ref());
+            let _impact = list.set_sticky_rows(Some(&rows)) | list.set_item_effect(Some(&effect));
             sliver_node(list)
         };
         let sliver = with_items(kind, axis, sliver.label("sliver"));
@@ -434,7 +433,7 @@ pub(super) fn harness_a_sliver_without_an_effect_shows_its_items_as_laid_out() {
             let mut run = tester(kind, axis, 0.0, None).run_frame();
             plain(&run);
             assert_eq!(
-                kind.set(&mut run, effect.as_ref()),
+                kind.set(&mut run, Some(&effect)),
                 RenderUpdateImpact::LAYOUT
             );
             assert_stands(&run, kind, axis, 0.0, 1, 0.5);
@@ -453,7 +452,7 @@ pub(super) fn harness_item_effect_is_hit_through_its_transform() {
         by(|_| ItemAppearance::default().with_transform(Matrix4::translation(30.0, 30.0, 0.0)));
     for kind in KINDS {
         let axis = AxisDirection::TopToBottom;
-        let run = tester(kind, axis, 0.0, aside.as_ref()).run_layout();
+        let run = tester(kind, axis, 0.0, Some(&aside)).run_layout();
         let (main, cross) = kind.laid_out(0);
         let hit =
             |x: f64, y: f64| inspect::hit_path(run.owner(), x, y).contains(&run.id(LABELS[0]));
@@ -465,7 +464,7 @@ pub(super) fn harness_item_effect_is_hit_through_its_transform() {
             !hit(cross.0 + 5.0, main.0 + 5.0),
             "{kind:?}: where it is laid out"
         );
-        let away = tester(kind, axis, 0.0, effect.as_ref()).run_layout();
+        let away = tester(kind, axis, 0.0, Some(&effect)).run_layout();
         assert!(
             !inspect::hit_path(away.owner(), cross.0 + 5.0, main.0 + 5.0)
                 .contains(&away.id(LABELS[0])),
@@ -481,12 +480,12 @@ pub(super) fn harness_item_effect_leaves_the_scroll_extent_unchanged() {
     let geometry =
         |kind: Kind, axis: AxisDirection, effect: Option<&Rc<dyn ItemEffect>>| -> SliverGeometry {
             let run = tester(kind, axis, 20.0, effect).run_frame();
-            *run.sliver_geometry(run.id("sliver"))
+            run.sliver_geometry(run.id("sliver"))
         };
     for kind in KINDS {
         for axis in AXES {
             assert_eq!(
-                geometry(kind, axis, effect.as_ref()),
+                geometry(kind, axis, Some(&effect)),
                 geometry(kind, axis, None),
                 "{kind:?} {axis:?}"
             );
@@ -506,29 +505,26 @@ pub(super) fn harness_item_effect_with_a_non_finite_transform_hides_the_item() {
     });
     let axis = AxisDirection::TopToBottom;
     for kind in KINDS {
-        let mut run = tester(kind, axis, 0.0, effect.as_ref()).run_frame();
-        for index in 0..kind.across() {
+        let mut run = tester(kind, axis, 0.0, Some(&effect)).run_frame();
+        for (index, label) in LABELS.into_iter().enumerate().take(kind.across()) {
             let (_, cross) = kind.laid_out(index);
             assert!(painted(&run, index).is_empty(), "{kind:?}: painted");
-            assert!(
-                published_as(&run, LABELS[index]).is_none(),
-                "{kind:?}: published"
-            );
+            assert!(published_as(&run, label).is_none(), "{kind:?}: published");
             let hit = run.hit(cross.0 + 5.0, 5.0);
-            assert!(!hit.contains(&run.id(LABELS[index])), "{kind:?}: hit");
+            assert!(!hit.contains(&run.id(label)), "{kind:?}: hit");
         }
         assert_stands(&run, kind, axis, 0.0, kind.across(), 1.0);
-        let _impact = kind.set(&mut run, by(|_| ItemAppearance::default()).as_ref());
+        let _impact = kind.set(&mut run, Some(&by(|_| ItemAppearance::default())));
         assert_stands(&run, kind, axis, 0.0, 0, 1.0);
     }
 }
 
-/// An opacity is held to 0 to 1 and is 1 where it is not a number. An item at 0 is not painted, and
+/// An opacity is held to 0 to 1 and is 1 where it is not a number. Nothing of an item at 0 is seen, and it
 /// is hit and published all the same. Neighbours at one opacity share a group.
 pub(super) fn harness_item_effect_fades_an_item_and_keeps_it_for_a_hit_and_a_reader() {
     let axis = AxisDirection::TopToBottom;
     let shown = |kind: Kind, effect: fn(ItemProgress) -> ItemAppearance| {
-        tester(kind, axis, 0.0, by(effect).as_ref()).run_frame()
+        tester(kind, axis, 0.0, Some(&by(effect))).run_frame()
     };
     for kind in KINDS {
         for whole in [
@@ -543,7 +539,11 @@ pub(super) fn harness_item_effect_fades_an_item_and_keeps_it_for_a_hit_and_a_rea
         let half = shown(kind, |_| ItemAppearance::default().with_opacity(0.5));
         assert_eq!(half.paint().opacities(), [0.5], "{kind:?}: one group");
         let gone = shown(kind, |_| ItemAppearance::default().with_opacity(-1.0));
-        assert!(gone.draw_list().colors().is_empty(), "{kind:?}: painted");
+        assert_eq!(
+            gone.paint().opacities(),
+            [0.0],
+            "{kind:?}: nothing of it is seen"
+        );
         assert!(
             published_as(&gone, LABELS[1]).is_some(),
             "{kind:?}: published"
@@ -563,21 +563,21 @@ pub(super) fn harness_item_effect_that_shows_the_same_lays_nothing_out() {
     let axis = AxisDirection::TopToBottom;
     for kind in KINDS {
         let first = by(halved_at_an_edge);
-        let mut run = tester(kind, axis, 0.0, first.as_ref()).run_frame();
+        let mut run = tester(kind, axis, 0.0, Some(&first)).run_frame();
         let same = by(halved_at_an_edge);
         assert_eq!(
-            kind.set(&mut run, first.as_ref()),
+            kind.set(&mut run, Some(&first)),
             RenderUpdateImpact::NONE,
             "{kind:?}"
         );
         assert_eq!(
-            kind.set(&mut run, same.as_ref()),
+            kind.set(&mut run, Some(&same)),
             RenderUpdateImpact::NONE,
             "{kind:?}"
         );
         let other = by(|_| scaled(0.5));
         assert_eq!(
-            kind.set(&mut run, other.as_ref()),
+            kind.set(&mut run, Some(&other)),
             RenderUpdateImpact::LAYOUT,
             "{kind:?}"
         );
@@ -598,7 +598,7 @@ pub(super) fn harness_item_effect_shows_a_sliding_item_where_the_slide_has_it() 
     let slots = placement_slots(2);
     let axis = AxisDirection::TopToBottom;
     let mut list = RenderSliverList::new(2, ITEM);
-    let _impact = list.set_item_effect(effect.as_ref())
+    let _impact = list.set_item_effect(Some(&effect))
         | list.set_placement(Some(&Placement::new(
             clock.clone(),
             motion.clone(),
