@@ -2,8 +2,8 @@
 # counts, not timings.
 
 [list_tile_over_text]
-allocations = 102
-bytes = 20755
+allocations = 92
+bytes = 13916
 elements = 17
-reallocations = 2
+reallocations = 1
 render_nodes = 8
