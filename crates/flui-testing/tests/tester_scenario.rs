@@ -1658,7 +1658,7 @@ fn an_audit_passes_only_a_frame_every_named_rule_ran_on_and_found_nothing_in() {
 
     let held = t
         .settle()
-        .try_audit(&[AuditRule::Unnamed, AuditRule::FocusOrder])
+        .try_audit(&[AuditRule::Unnamed, AuditRule::NoAlternative])
         .expect_err("a rule that does not run fails the settled frame's audit too");
     assert!(
         matches!(held, TestError::AuditFailed { .. }),
@@ -1686,7 +1686,7 @@ fn an_audit_passes_only_a_frame_every_named_rule_ran_on_and_found_nothing_in() {
     drop(every);
 
     let unverified = t
-        .try_audit(&[AuditRule::Unnamed, AuditRule::FocusOrder])
+        .try_audit(&[AuditRule::Unnamed, AuditRule::NoAlternative])
         .expect_err("a rule that does not run is never a pass");
     let TestError::AuditFailed { report, .. } = &unverified else {
         panic!("an audit that cannot verify fails as an audit: {unverified}");
@@ -1698,11 +1698,13 @@ fn an_audit_passes_only_a_frame_every_named_rule_ran_on_and_found_nothing_in() {
             .iter()
             .map(|skipped| skipped.rule)
             .collect::<Vec<AuditRule>>(),
-        [AuditRule::FocusOrder],
+        [AuditRule::NoAlternative],
         "{report:?}"
     );
     assert!(
-        unverified.to_string().contains("`focus_order` did not run"),
+        unverified
+            .to_string()
+            .contains("`no_alternative` did not run"),
         "the failure names the rule that did not run: {unverified}"
     );
     assert_eq!(
@@ -1795,7 +1797,7 @@ fn an_audit_failure_counts_the_findings_its_report_does_not_list() {
     let clicks = Rc::new(Cell::new(0_u32));
     let mut t = Tester::mount(small_targets(AuditReport::MAX_FINDINGS + 1, &clicks));
     let failed = t
-        .try_audit(&[AuditRule::TargetSize, AuditRule::FocusOrder])
+        .try_audit(&[AuditRule::TargetSize, AuditRule::NoAlternative])
         .expect_err("every target is under the minimum");
     let TestError::AuditFailed { report, .. } = &failed else {
         panic!("a finding fails the audit: {failed}");
@@ -1806,7 +1808,8 @@ fn an_audit_failure_counts_the_findings_its_report_does_not_list() {
         "one finding past the most a report lists"
     );
     let message = failed.to_string();
-    let headline = "256 element(s) break a rule and 1 more not listed\n`focus_order` did not run";
+    let headline =
+        "256 element(s) break a rule and 1 more not listed\n`no_alternative` did not run";
     let Some(starts) = message.find(headline) else {
         panic!(
             "the failure counts what it lists, what it does not and the rule not run: {message}"

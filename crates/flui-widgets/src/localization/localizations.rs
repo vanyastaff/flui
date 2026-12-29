@@ -29,6 +29,7 @@ use std::rc::Rc;
 use rustc_hash::FxHashMap;
 
 use flui_foundation::CreationSite;
+use flui_painting::typography::TextLanguage;
 use flui_platform::Locale;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, InheritedView, impl_inherited_view};
@@ -186,6 +187,8 @@ impl LocalizationsDelegate for DefaultWidgetsLocalizationsDelegate {
 #[derive(Clone)]
 struct LocalizationsSnapshot {
     locale: Locale,
+    /// The locale as a text names it, parsed here once for every text below.
+    language: Option<TextLanguage>,
     resources: Rc<FxHashMap<TypeId, Rc<dyn Any>>>,
 }
 
@@ -223,6 +226,10 @@ impl_inherited_view!(LocalizationsScope);
 /// and a delegate's resources with [`Localizations::of`] (typically via a
 /// resource-specific convenience wrapper, e.g.
 /// [`BoxedWidgetsLocalizations::of`]).
+///
+/// Every text and field below is drawn in the locale's language, which picks the forms of its glyphs and
+/// the faces of its Han characters (ADR-0574); a locale the text cannot be told, such as a private-use
+/// tag, picks none.
 ///
 /// See the module docs for the sync-only-v1 limits (no async loading, no
 /// `Semantics` wrapper).
@@ -302,6 +309,15 @@ impl Localizations {
         ctx.depend_on::<LocalizationsScope, _>(|scope| scope.snapshot.locale.clone())
     }
 
+    /// The language of the nearest `Localizations` as a text names it, for a render view's
+    /// configuration.
+    pub(super) fn language_of_render_object(
+        ctx: &flui_view::RenderObjectContext<'_>,
+    ) -> Option<TextLanguage> {
+        ctx.depend_on::<LocalizationsScope, _>(|scope| scope.snapshot.language)
+            .flatten()
+    }
+
     /// Retrieve the resource of type `R` produced by some delegate on the
     /// nearest ancestor [`Localizations`], registering a dependency.
     ///
@@ -377,13 +393,18 @@ impl StatelessView for Localizations {
                  BoxedWidgetsLocalizations delegate before this build ran",
             );
         let text_direction = widgets_localizations.text_direction();
+        // A private-use tag, or one with an extended language (`zh-yue`), names none.
+        let language = self.locale.to_language_tag().parse::<TextLanguage>().ok();
 
         LocalizationsScope {
             snapshot: LocalizationsSnapshot {
                 locale: self.locale.clone(),
+                language,
                 resources: Rc::new(resources),
             },
-            child: Directionality::new(text_direction, self.child.clone()).boxed(),
+            child: Directionality::new(text_direction, self.child.clone())
+                .with_language(language)
+                .boxed(),
         }
     }
 }

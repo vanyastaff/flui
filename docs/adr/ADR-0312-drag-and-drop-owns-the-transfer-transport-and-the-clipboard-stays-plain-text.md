@@ -209,6 +209,7 @@ Each host puts the answer in its source's own terms:
 | Web, concluded before the drop event returns | the event's `dropEffect` is the action | the `dropEffect` is `none` |
 | Another application's drag on Android | nothing: the system told the source as `ACTION_DROP` returned | nothing |
 | Another application's drag on macOS | nothing: AppKit told the source as `performDragOperation:` returned | nothing |
+| A drag on iOS | nothing: UIKit told the source as `performDrop:` returned | nothing |
 
 The Web's source hears the `dropEffect` the drop event returns with and nothing after. A text or a
 link is in memory by then. A file is read after it, so a drag that carries files permits no move there:
@@ -222,6 +223,9 @@ no other way to say so.
 AppKit takes its answer as `performDragOperation:` returns and reads nothing before it, so a macOS window
 permits another application's drag no move: its target may copy or link. A drag of FLUI's own ends as its
 target concludes it, a move included.
+
+UIKit takes its answer from `dropInteraction:sessionDidUpdate:` and hears nothing of the data after
+`performDrop:`, so an iOS window permits no move either.
 
 OLE takes its answer as `Drop` returns, so that call waits for the conclusion, with the thread's
 messages running and the user's input left queued, for as long as one request may take. A target

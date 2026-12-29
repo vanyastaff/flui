@@ -112,7 +112,7 @@ fn main() {
         named_types: {
             any(
                 windows,
-                target_os = "macos",
+                apple_host,
                 target_os = "android",
                 target_arch = "wasm32",
                 linux_host

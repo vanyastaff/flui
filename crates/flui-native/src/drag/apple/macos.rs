@@ -177,7 +177,7 @@ impl ViewDrops for AppKitDrops {
         };
         let at = at(view, drag);
         let performed = self.drops.borrow_mut().perform(&over, at, dropped);
-        let Some((event, _)) = performed else {
+        let Some(event) = performed else {
             return false;
         };
         let DragDropEvent::Dropped { id, action, .. } = &event.1 else {

@@ -1,7 +1,7 @@
 //! The bind groups a `Scene3d` draws with, kept across frames (ADR-0434).
 //!
 //! Every group a scene binds names only resources that outlive a frame: the
-//! frame buffer, the shadow map or its stand-in, material textures, the
+//! frame buffer, a shadow atlas or its stand-in, material textures, the
 //! samplers and the WBOIT attachments. Each group is created on the replaying
 //! thread the first time its resources meet and reused while they stay the
 //! same, so a warm frame of an unchanged scene creates none. A group is keyed
@@ -34,7 +34,7 @@ pub(super) struct MaterialBinding {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct SceneBinding {
     pub(super) buffer: wgpu::Buffer,
-    /// The shadow map or its stand-in.
+    /// The shadow atlas or its stand-in.
     pub(super) shadow: wgpu::TextureView,
     /// The environment map or its stand-in.
     pub(super) environment: wgpu::TextureView,
@@ -46,7 +46,7 @@ const MATERIAL_ANISOTROPY: u16 = 8;
 
 /// The samplers of the scenes' groups, which live as long as the painter.
 pub(super) struct SceneSamplers {
-    /// Compares against the shadow map.
+    /// Compares against a shadow atlas.
     shadow: wgpu::Sampler,
     /// Trilinear, repeating and anisotropic: a material's textures, on faces that turn from the
     /// camera.
@@ -132,7 +132,7 @@ impl BindGroupCache {
         std::mem::take(&mut self.pending_creations)
     }
 
-    /// The shadow pass's group: the first `SHADOW_UNIFORMS_SIZE` bytes of a
+    /// The shadow pass's group: a view's `SHADOW_VIEW_SIZE` bytes in a
     /// region of `buffer`, at a dynamic offset.
     pub(super) fn shadow(
         &mut self,
@@ -152,7 +152,7 @@ impl BindGroupCache {
                 layout: &layouts.pipelines.shadow.group,
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: region_binding(buffer, super::uniforms::SHADOW_UNIFORMS_SIZE),
+                    resource: region_binding(buffer, super::uniforms::SHADOW_VIEW_SIZE),
                 }],
             },
         );
@@ -328,7 +328,7 @@ impl BindGroupCache {
         end_frame_of(&mut self.materials, frame);
     }
 
-    /// Drops the scene groups, so an evicted shadow map or environment map is freed.
+    /// Drops the scene groups, so an evicted shadow atlas or environment map is freed.
     pub(super) fn forget_scene_groups(&mut self) {
         self.scene.clear();
     }

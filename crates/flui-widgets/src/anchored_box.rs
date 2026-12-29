@@ -9,7 +9,7 @@ use flui_view::{Child, ConfiguredView, RenderObjectContext, impl_render_view};
 /// id into a [`SubtreeAnchor`] while mounted.
 ///
 /// Its only job is to have a `RenderId` someone else can name: a route's page
-/// subtree, a `Hero`'s flight target, a focus node's rect provider, an
+/// subtree, a `Hero`'s flight target, a focus node's position, an
 /// editable's IME cursor area. `BuildContext` walks ancestors only, so the
 /// render node *below* a view has to be published from the render side
 /// ([`RenderSubtreeAnchor`]), which is what this view builds.

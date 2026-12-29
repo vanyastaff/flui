@@ -9,7 +9,7 @@ use flui_sdk::painting::styling::BoxDecoration;
 use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{BoxedView, View};
-use flui_sdk::widgets::{DecoratedBox, Padding, Positioned, PreferredSizeView, Stack};
+use flui_sdk::widgets::{DecoratedBox, Padding, Positioned, PreferredSizeView, Semantics, Stack};
 
 use crate::CupertinoColor;
 use crate::CupertinoTheme;
@@ -228,11 +228,16 @@ impl StatelessView for CupertinoPageScaffold {
         let mut layers: Vec<BoxedView> = vec![padded_content];
         if let Some(navigation_bar) = &self.navigation_bar {
             layers.push(
-                Positioned::new(navigation_bar.view.clone())
-                    .top(0.0)
-                    .left(0.0)
-                    .right(0.0)
-                    .boxed(),
+                // Drawn over the content, so declared after it, and read before it.
+                Positioned::new(
+                    Semantics::new()
+                        .reading_rank(-1)
+                        .child(navigation_bar.view.clone()),
+                )
+                .top(0.0)
+                .left(0.0)
+                .right(0.0)
+                .boxed(),
             );
         }
 

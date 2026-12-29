@@ -9,7 +9,7 @@ use flui_foundation::TextSizingIntent;
 
 use crate::styling::{Color, Gradient, Shadow};
 use crate::typography::{
-    FontFamilyName, FontFeature, FontVariation, SharedSlice, TextDecoration, TextFill,
+    FontFamilyName, FontFeature, FontVariation, SharedSlice, TextDecoration, TextFill, TextLanguage,
 };
 
 mod packed;
@@ -255,7 +255,7 @@ impl StrutStyle {
 ///
 /// A copy allocates nothing: a style is copied wherever it is inherited or resolved, and a
 /// page holds tens of thousands of them. A merge allocates once where the properties
-/// few styles set (a background, word spacing, fallback families, font features or variations,
+/// few styles set (a background, a language, word spacing, fallback families, font features or variations,
 /// shadows, a decoration) come out as neither of its two styles has them.
 ///
 /// ```
@@ -326,6 +326,7 @@ impl TextStyle {
         let rare_eq = || {
             let RareFields {
                 word_spacing,
+                language,
                 font_family_fallback,
                 font_features,
                 font_variations,
@@ -335,7 +336,8 @@ impl TextStyle {
                 decoration: _,
             } = rare.get();
             let other = other.rare.get();
-            *word_spacing == other.word_spacing
+            *language == other.language
+                && *word_spacing == other.word_spacing
                 && *font_family_fallback == other.font_family_fallback
                 && *font_features == other.font_features
                 && *font_variations == other.font_variations
@@ -377,6 +379,7 @@ impl TextStyle {
         } = style;
         let RareFields {
             word_spacing,
+            language,
             font_family_fallback,
             font_features,
             font_variations,
@@ -395,6 +398,7 @@ impl TextStyle {
         hasher.write_u8(font_style.map_or(u8::MAX, |style| style as u8));
         number(hasher, letter_spacing.get());
         number(hasher, word_spacing.get());
+        language.hash(hasher);
         number(hasher, height.get());
         hasher.write_usize(font_features.len());
         for feature in font_features {
@@ -529,6 +533,13 @@ impl TextStyle {
     #[must_use]
     pub fn decoration(&self) -> Option<TextDecoration> {
         self.rare.get().decoration
+    }
+
+    /// The language the span is written in; unset, the enclosing span's, then the paragraph's.
+    #[inline]
+    #[must_use]
+    pub fn language(&self) -> Option<TextLanguage> {
+        self.rare.get().language
     }
 
     /// Fills the text with one colour.
@@ -714,6 +725,16 @@ impl TextStyle {
         self
     }
 
+    /// Sets the language the text is written in, which picks the glyph forms of its font and the
+    /// faces of its Han characters (ADR-0574).
+    #[inline]
+    #[must_use]
+    pub fn with_language(mut self, language: impl Into<Option<TextLanguage>>) -> Self {
+        let language = language.into();
+        self.rare.change(|rare| rare.language = language);
+        self
+    }
+
     /// Merges this style with another, with the other taking precedence.
     #[inline]
     #[must_use]
@@ -752,6 +773,7 @@ impl fmt::Debug for TextStyle {
         let RareFields {
             background_color,
             word_spacing,
+            language,
             font_family_fallback,
             font_features,
             font_variations,
@@ -774,6 +796,7 @@ impl fmt::Debug for TextStyle {
             .field("font_variations", font_variations)
             .field("shadows", shadows)
             .field("decoration", decoration)
+            .field("language", language)
             .finish()
     }
 }
@@ -814,6 +837,7 @@ impl<'a> SpanPaint<'a> {
             shadows,
             decoration,
             word_spacing: _,
+            language: _,
             font_family_fallback: _,
             font_features: _,
             font_variations: _,

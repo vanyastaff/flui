@@ -1011,7 +1011,7 @@ surviving unit's entry, to the next recorded candidate still in the scope,
 else the scope's first candidate, or, when the scope itself went, to what the
 nearest surviving scope remembers, else its first candidate — never parked on
 a scope; `None` only when no candidate remains. Tree order stands in for reading order here because the removed
-node's geometry provider is gone by the time the removal is seen. Any committed
+node's place is gone by the time the removal is seen. Any committed
 transition clears the marker, so an explicit request replaces the successor,
 and key dispatch and traversal settle before they read the primary. The runtime calls it once
 per frame after build and layout settle, before paint, so the edge lands in the

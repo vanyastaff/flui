@@ -455,12 +455,13 @@ Bounds stay local: an instance holds its extents and an affine matrix, with its 
 - **The frame's graph** (`FrameGraph` over `RenderGraph`, [ADR-0414], [ADR-0429]) orders the passes of filters,
   shadows, offscreens and blends before replay, and lends their textures. Clip masks and a blend's copy of its
   destination come from the pool instead.
-- **A 3D scene runs a plan of up to four passes**: a shadow map, the opaque draws, the translucent ones and their
+- **A 3D scene runs a plan of up to four passes**: its shadows, the opaque draws, the translucent ones and their
   composite ([ADR-0542]). What one pass alone touches comes from the attachments the 2D passes take in turn, which
   hold no memory on a tile-based GPU; what a later pass reads the scenes keep. The passes record on the encode
   worker, identical instances are drawn together, and the image of a still scene stays in the window's cache
   ([ADR-0432], [ADR-0434], [ADR-0435], [ADR-0473]). A metal mirrors the light's environment map, a cube the
   application filtered and the engine uploads once ([ADR-0569]).
+  Every light that casts a shadow draws it into tiles of one depth atlas, a point light into six ([ADR-0573]).
 
 ### Damage and the retained image
 
@@ -719,3 +720,4 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 [ADR-0559]: ../../docs/adr/ADR-0559-a-picture-between-pixels-covers-its-sides-in-its-own-draw.md
 [ADR-0562]: ../../docs/adr/ADR-0562-a-recording-of-a-long-text-holds-the-lines-in-a-window-around-the-target.md
 [ADR-0569]: ../../docs/adr/ADR-0569-a-scene-reflects-an-environment-map-filtered-once-on-the-cpu-into-a-cube-of-one-level-for-each-roughness.md
+[ADR-0573]: ../../docs/adr/ADR-0573-every-light-of-a-3d-scene-that-casts-a-shadow-draws-it-into-its-tiles-of-one-depth-atlas.md

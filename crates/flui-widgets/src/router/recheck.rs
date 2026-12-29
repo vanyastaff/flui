@@ -143,7 +143,7 @@ impl<R: Routable> RouterShared<R> {
                 }
                 parked.retain(|it| !it.entries.is_empty());
                 drop(parked);
-                self.prune()
+                self.prune(&[])
             };
             // The `Outlet`s that `Branches` keeps mounted follow, also when a
             // later question panics.

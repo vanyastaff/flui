@@ -7,7 +7,7 @@ use flui_foundation::TextSizingIntent;
 use super::{FontStyle, FontWeight, Rare, RareFields, TextStyle};
 use crate::styling::{Color, Shadow};
 use crate::typography::{
-    FontFamilyName, FontFeature, FontVariation, SharedSlice, TextDecoration, TextFill,
+    FontFamilyName, FontFeature, FontVariation, SharedSlice, TextDecoration, TextFill, TextLanguage,
 };
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -30,6 +30,8 @@ pub(super) struct TextStyleFields {
     shadows: Option<Arc<[Shadow]>>,
     #[serde(default)]
     decoration: Option<TextDecoration>,
+    #[serde(default)]
+    language: Option<TextLanguage>,
 }
 
 impl From<TextStyle> for TextStyleFields {
@@ -53,6 +55,7 @@ impl From<TextStyle> for TextStyleFields {
             font_variations,
             shadows,
             decoration,
+            language,
         } = rare.get().clone();
         Self {
             fill,
@@ -70,6 +73,7 @@ impl From<TextStyle> for TextStyleFields {
             font_variations,
             shadows,
             decoration,
+            language,
         }
     }
 }
@@ -93,6 +97,7 @@ impl From<TextStyleFields> for TextStyle {
                 font_variations: fields.font_variations,
                 shadows: fields.shadows,
                 decoration: fields.decoration,
+                language: fields.language,
             }),
         }
     }

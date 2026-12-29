@@ -120,7 +120,7 @@ the barrier is built: "Dismiss" (`modal_barrier_dismiss_label`), and "Dismiss me
 action is a click, the detector's tap merged into the node: FLUI's `SemanticsAction` follows
 `accesskit::Action` (ADR-0203), which has no dismiss action, so VoiceOver's escape and TalkBack's
 `ACTION_DISMISS` reach no node (`docs/gaps.md`, "Accessibility bridge fidelity"). The page of such
-a route carries the sort key `MODAL_SCOPE_ORDER` and the barrier none, so the page is read first,
+a route carries the reading rank `MODAL_SCOPE_RANK` and the barrier none, so the page is read first,
 as Flutter's `OrdinalSortKey(0.0)` scope and `OrdinalSortKey(1.0)` barrier order them. Under the
 other conventions, Escape (`DismissIntent`) is the screen reader's way out and the barrier
 publishes nothing; neither does one that is not dismissible, nor one an opaque page covers.

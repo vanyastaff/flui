@@ -2917,6 +2917,40 @@ fn harness_paragraph_in_another_size_changes_its_semantics_too() {
     );
 }
 
+/// A weight adjustment past what a text keeps is the largest it keeps, and the same one again
+/// changes nothing.
+fn harness_a_weight_adjustment_past_the_largest_is_set_once() {
+    use flui_painting::typography::TextStyle;
+    use flui_rendering::RenderUpdateImpact;
+
+    let mut paragraph = RenderParagraph::new(TextSpan::new("words"), TextDirection::Ltr);
+    let mut field = RenderEditable::new("words", TextStyle::default(), TextDirection::Ltr);
+    for adjustment in [i32::MAX, i32::MIN] {
+        for (name, set) in [
+            (
+                "a paragraph",
+                paragraph.set_font_weight_adjustment(adjustment),
+            ),
+            ("a field", field.set_font_weight_adjustment(adjustment)),
+        ] {
+            assert_ne!(set, RenderUpdateImpact::NONE, "{name}: {adjustment}");
+        }
+        for (name, again) in [
+            (
+                "a paragraph",
+                paragraph.set_font_weight_adjustment(adjustment),
+            ),
+            ("a field", field.set_font_weight_adjustment(adjustment)),
+        ] {
+            assert_eq!(
+                again,
+                RenderUpdateImpact::NONE,
+                "{name}: {adjustment} again"
+            );
+        }
+    }
+}
+
 /// A paragraph's selection paints one box per selected line, behind the
 /// glyphs, and nothing for no range, an empty range, a range past the text
 /// or a transparent colour.
@@ -20078,6 +20112,10 @@ fn family_text_and_image() {
                 harness_paragraph_in_another_size_changes_its_semantics_too,
             ),
             (
+                "a_weight_adjustment_past_the_largest_is_set_once",
+                harness_a_weight_adjustment_past_the_largest_is_set_once,
+            ),
+            (
                 "paragraph_paints_its_selection_behind_the_glyphs",
                 harness_paragraph_paints_its_selection_behind_the_glyphs,
             ),
@@ -22196,6 +22234,10 @@ fn family_paragraph_overflow() {
             (
                 "paragraph_clips_the_blanks_that_show",
                 paragraph_overflow::harness_paragraph_clips_the_blanks_that_show,
+            ),
+            (
+                "paragraph_places_a_cut_link_by_what_is_shown",
+                paragraph_overflow::harness_paragraph_places_a_cut_link_by_what_is_shown,
             ),
             (
                 "paragraph_opens_a_link_by_its_glyphs_alone",
