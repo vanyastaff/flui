@@ -12,7 +12,7 @@
 use std::hash::Hasher as _;
 
 use flui_foundation::RenderId;
-use flui_foundation::inspect::{Link, SnapshotNode, SnapshotQuery, snapshot};
+use flui_foundation::inspect::{Link, Shared, SnapshotNode, SnapshotQuery, snapshot};
 use flui_foundation::testing::seam::{Kept, Names, Record};
 use flui_layer::{BoundaryContent, Entry, SceneNodeId};
 use flui_painting::paint::{Image, ImageContent};
@@ -313,6 +313,16 @@ pub fn write_command(record: &mut Record<'_>, depth: usize, command: DrawCommand
                     placement.src,
                     placement.filter_quality,
                     placement.opacity,
+                ),
+            );
+        }
+        DrawOp::NativeView { view, dst } => {
+            let view = record.number(Shared::minted("NativeView", view.get()));
+            record.line(
+                depth,
+                format_args!(
+                    "DrawCommand {{ transform: {transform:?}, op: NativeView {{ view: \
+                     NativeView#{view}, dst: {dst:?} }} }}"
                 ),
             );
         }

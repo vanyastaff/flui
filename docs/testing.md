@@ -1533,6 +1533,11 @@ reproduces it: the same seed takes the same steps only while the application sta
 `flui drive explore` does the same to the application of a project from the command line, with no test written
 ([Finding what nobody tried](../crates/flui-cli/README.md#finding-what-nobody-tried)).
 
+`Explore::see_each_step` shows a caller the app as each run opens it and after every step the run goes
+on from, with the step's number, its window and whether the app was waited for, for what it measures
+or audits there: `flui check` asks the app after each such step what it cost and what is wrong with
+the screen ([Checking an app in one run](../crates/flui-cli/README.md#checking-an-app-in-one-run)).
+
 ### The order threads meet in
 
 `flui_foundation::testing::schedules::Schedules` runs a scenario of several threads many times, and

@@ -59,7 +59,7 @@ impl ScenePlugin {
             config
                 .dev_scene
                 .as_ref()
-                .map(|factory| Rc::new(HookSlot::build(|| (factory.0)()))),
+                .map(|factory| Rc::new(HookSlot::build(|| Some((factory.0)())))),
         )
     }
 

@@ -352,7 +352,7 @@ impl SceneVersion {
         self.0.id.lineage()
     }
 
-    fn address(&self, address: Address) -> EntryAddress {
+    pub(super) fn address(&self, address: Address) -> EntryAddress {
         EntryAddress {
             node: SceneNodeId::new(self.lineage(), address.node),
             entry: address.entry,

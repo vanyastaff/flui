@@ -16,7 +16,9 @@ use flui_objects::{
 };
 use flui_painting::DrawOp;
 use flui_painting::styling::Color;
-use flui_painting::typography::{Hyphens, TextOverflow, TextPosition, TextSpan, TextStyle};
+use flui_painting::typography::{
+    Hyphens, TextOverflow, TextPosition, TextSpan, TextStyle, TextWrap,
+};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::audit::MisfitContent;
 use flui_rendering::constraints::BoxConstraints;
@@ -40,7 +42,7 @@ const EVERY: [TextOverflow; 5] = [
 /// `text` on the lines its hard breaks give it.
 fn unwrapped(text: impl Into<TextSpan>, overflow: TextOverflow) -> RenderParagraph {
     RenderParagraph::new(text.into(), TextDirection::Ltr)
-        .with_wrap(false)
+        .with_wrap(TextWrap::NoWrap)
         .with_overflow(overflow)
 }
 
@@ -169,7 +171,7 @@ pub(super) fn harness_paragraph_clips_only_what_leaves_its_box() {
     let whole = natural(&TextSpan::new(hebrew));
     let run = shown(
         RenderParagraph::new(TextSpan::new(hebrew), TextDirection::Rtl)
-            .with_wrap(false)
+            .with_wrap(TextWrap::NoWrap)
             .with_overflow(TextOverflow::Clip),
         Size::new(whole.width / 2.0, whole.height),
     );
@@ -625,7 +627,7 @@ pub(super) fn harness_paragraph_shows_a_caret_at_the_side_that_cuts_its_characte
     let line = natural(&TextSpan::new("alpha")).height;
     let caret = |text: &str, direction, overflow, most: Size, position| {
         let paragraph = RenderParagraph::new(TextSpan::new(text), direction)
-            .with_wrap(false)
+            .with_wrap(TextWrap::NoWrap)
             .with_overflow(overflow);
         let run = shown(paragraph, most);
         let size = run.box_geometry(run.id("text"));
@@ -702,7 +704,7 @@ pub(super) fn harness_paragraph_predicts_its_layout_in_a_low_box() {
     let line = natural(&text).height;
     let narrow = natural(&TextSpan::new("several words")).width;
     for overflow in EVERY {
-        for wrap in [true, false] {
+        for wrap in [TextWrap::Wrap, TextWrap::NoWrap] {
             for lines in [0.5, 1.0, 2.0, 2.5, 100.0] {
                 let most = BoxConstraints::new(0.0, narrow, 0.0, line * lines);
                 let paragraph = unwrapped(text.clone(), overflow).with_wrap(wrap);
@@ -712,10 +714,10 @@ pub(super) fn harness_paragraph_predicts_its_layout_in_a_low_box() {
                 let checked = run.check_predictions();
                 assert!(
                     checked.is_ok(),
-                    "{overflow:?}, wrap {wrap}, {lines} lines high: {checked:?}"
+                    "{overflow:?}, {wrap:?}, {lines} lines high: {checked:?}"
                 );
                 let kept = of_paragraph(&run, |paragraph| paragraph.painter().height());
-                if overflow.is_ellipsis() && wrap {
+                if overflow.is_ellipsis() && wrap.wraps() {
                     assert!(
                         kept <= (line * lines).max(line) + 0.01,
                         "{overflow:?} keeps the lines a box {lines} lines high holds: {kept}"

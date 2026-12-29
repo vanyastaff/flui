@@ -11,7 +11,7 @@ use flui_engine::{
 };
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{FrameEpoch, FrameStamp, PresentationAddress};
-use flui_layer::{DamageRegion, RasterBase, ScenePublication, SceneSnapshot, SurfaceKey};
+use flui_layer::{RasterBase, ScenePublication, SceneSnapshot, SurfaceKey};
 use flui_runtime::sink::SubmitVerdict;
 
 impl RasterHost {
@@ -77,19 +77,12 @@ impl RasterHost {
         if let Some(textures) = &slot.textures {
             textures.take_updates_into(&mut updates);
         }
-        let mut damage = slot.base.damage_for(&publication, key);
-        // A new image or a retirement changes the pixels of the texture's
-        // users and of nothing else, whatever the patch damaged (ADR-0304 §9).
-        // Damage already full has nothing to add; the union is held to the
-        // threshold the patch's damage was.
-        if !matches!(damage, DamageRegion::Full(_)) && !updates.is_empty() {
-            let users = publication.scene.texture_damage(
-                updates.changed(),
-                key.size,
-                &mut placed.texture_damage,
-            );
-            damage = slot.base.thresholded(damage.union(users), key.size);
-        }
+        let damage = slot.base.damage_for(
+            &publication,
+            key,
+            updates.changed(),
+            &mut placed.texture_damage,
+        );
         if !updates.is_empty() {
             Self::renew_popups(&mut placed.popups, address, &publication.scene, &updates);
         }

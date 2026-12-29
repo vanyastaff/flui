@@ -113,11 +113,12 @@ pub(super) struct Kept {
 }
 
 impl Kept {
-    /// The lines `paragraph` keeps of `shaped`, broken at `width`, as it is at `stable_widths`.
+    /// The lines `paragraph` keeps of `shaped` in a box `width` wide: broken `at` that width or, for
+    /// balanced ones, at a narrower one, as they are in a box of any of `stable_widths`.
     pub(super) fn of(
         paragraph: &ParagraphSpec<'_>,
         shaped: &Shaping,
-        width: f32,
+        (width, at): (f32, f32),
         stable_widths: StableWidths,
         justified: bool,
     ) -> Self {
@@ -125,7 +126,7 @@ impl Kept {
         let whole = layout.len();
         let count = line_limit(paragraph.max_lines).map_or(whole, |limit| limit.get().min(whole));
         let last = count.checked_sub(1).and_then(|last| layout.get(last));
-        let reach = lines_reach(layout, shaped.hyphenated(), count, width, justified);
+        let reach = lines_reach(layout, shaped.hyphenated(), count, at, justified);
         Self {
             count,
             dropped: count < whole,

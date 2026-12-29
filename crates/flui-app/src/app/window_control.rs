@@ -151,16 +151,17 @@ impl WindowQueue {
 }
 
 /// Apply `admitted` to `window`. A command the window answers
-/// [`Superseded`](ApplyError::Superseded) — its capabilities changed after the
-/// command was admitted — is given back, admitted again against the window's
-/// snapshot now (the queue is its caller) and applied in its place; one the
-/// window no longer honours is refused then.
+/// [`Superseded`](ApplyError::Superseded), as its capabilities changed after the
+/// command was admitted, is admitted again against the window's snapshot now
+/// (the queue is its caller) and applied in its place; one the window no
+/// longer honours is refused then.
 fn apply_admitted(
     window: &dyn PlatformWindow,
     admitted: AdmittedCommand,
 ) -> Result<(), CommandRefusal> {
+    let command = admitted.command().clone();
     match window.apply(admitted) {
-        Err(ApplyError::Superseded { command }) => command.admit_and_apply(window),
+        Err(ApplyError::Superseded) => command.admit_and_apply(window),
         outcome => Ok(outcome?),
     }
 }

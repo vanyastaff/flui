@@ -12,11 +12,11 @@ use flui_layer::Effect;
 use flui_layer::{
     BackdropFilterLayer, BackdropGroupKey, BoundaryContent, Chunk, ClipRectLayer, Closures,
     ColorFilterLayer, ContentToken, ContentVersion, DamageMode, DamageRect, DamageRegion, Entry,
-    EntryAddress, FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerDiffer, LayerLink,
-    LayerNode, LeaderClip, LeaderLayer, LeaderPart, LeaderParts, OffsetLayer, OpacityLayer,
-    PictureLayer, Placement, Region, SceneNodeId, SceneOp, SceneOwner, SceneVersion,
-    ShaderMaskLayer, StampedNode, StampedTree, SurfaceKey, TransformLayer, close_over,
-    resolve_follower_transform,
+    EntryAddress, FollowerLayer, FullReason, GroupComposite, ImageFilterLayer, Layer, LayerDiffer,
+    LayerLink, LayerNode, LeaderClip, LeaderLayer, LeaderPart, LeaderParts, OffsetLayer,
+    OpacityLayer, PictureLayer, Placement, RasterBase, Region, SceneNodeId, SceneOp, SceneOwner,
+    SceneVersion, ShaderMaskLayer, StampedNode, StampedTree, SurfaceKey, TransformLayer,
+    close_over, resolve_follower_transform,
 };
 use flui_painting::paint::{
     BlendMode, BlurStyle, Clip, ColorFilter, ColorMatrix, FilterLength, ImageFilter, ImageSampling,
@@ -1721,6 +1721,104 @@ pub(crate) fn a_texture_frame_damages_the_footprint_of_its_users() {
         version.texture_damage([], SURFACE.size, &mut scratch),
         DamageRegion::Unchanged
     );
+}
+
+/// [`RasterBase::damage_for`] answers a frame's whole damage: what its patch damaged, the users of
+/// the textures with a new image, and the threshold over both. Every host asks it alone
+/// (ADR-0304 §9).
+pub(crate) fn a_frame_s_damage_is_composed_in_one_place() {
+    let (texture, unused) = (
+        flui_painting::paint::TextureId::new(7),
+        flui_painting::paint::TextureId::new(8),
+    );
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let (user, plain) = (writer.mint_node(), writer.mint_node());
+    let version = writer.next_content_version().expect("a version");
+    let mut canvas = Canvas::new();
+    canvas.draw_texture(
+        texture,
+        Rect::from_xywh(0.0, 0.0, 400.0, 300.0),
+        None,
+        flui_painting::paint::FilterQuality::Low,
+        1.0,
+    );
+    let mut drawing = BoundaryContent::builder();
+    drawing.chunk(Arc::new(Chunk::new(
+        RenderId::new(2),
+        0,
+        version,
+        canvas.finish(),
+    )));
+    writer.push(publish(user, drawing.finish()));
+    let version = writer.next_content_version().expect("a version");
+    let mut leaf = BoundaryContent::builder();
+    leaf.chunk(chunk(3, version, Rect::from_xywh(0.0, 0.0, 200.0, 200.0)));
+    writer.push(publish(plain, leaf.finish()));
+    let mut top = BoundaryContent::builder();
+    top.slot(user);
+    top.slot(plain);
+    writer.push(publish(root, top.finish()));
+    writer.push(place(user, 0.0, 0.0));
+    writer.push(place(plain, 500.0, 300.0));
+    owner.apply(SURFACE).expect("a texture's user and a box");
+
+    // The user is a quarter of the surface, the box it repaints beside it a twelfth.
+    let mut raster = RasterBase::new(DamageMode::On { full_above: 0.3 });
+    let mut scratch = flui_layer::RedrawScratch::default();
+    let first = owner.publication();
+    assert_eq!(
+        raster.damage_for(&first, SURFACE, [texture], &mut scratch),
+        DamageRegion::Full(FullReason::FirstFrame),
+        "damage already full keeps its reason"
+    );
+    assert_eq!(
+        format!("{scratch:?}"),
+        format!("{:?}", flui_layer::RedrawScratch::default()),
+        "and reads no texture's users"
+    );
+    let shown = first.scene.id();
+    raster.shown(shown, SURFACE);
+    drop(owner.completed(Some(shown)));
+
+    owner.apply(SURFACE).expect("an empty patch");
+    let still = owner.publication();
+    assert_eq!(
+        raster.damage_for(&still, SURFACE, [unused], &mut scratch),
+        DamageRegion::Unchanged,
+        "a texture nothing draws damages nothing"
+    );
+    let user_alone = covering(0.0, 0.0, 400.0, 300.0);
+    assert_eq!(
+        rects(raster.damage_for(&still, SURFACE, [texture], &mut scratch)),
+        [user_alone],
+        "a patch of nothing, and the texture's user"
+    );
+
+    let mut writer = owner.writer();
+    let version = writer.next_content_version().expect("a version");
+    let mut leaf = BoundaryContent::builder();
+    leaf.chunk(chunk(3, version, Rect::from_xywh(0.0, 0.0, 200.0, 200.0)));
+    writer.push(publish(plain, leaf.finish()));
+    owner.apply(SURFACE).expect("the box repaints");
+    let repainted = owner.publication();
+    let boxed = covering(500.0, 300.0, 700.0, 500.0);
+    assert_eq!(
+        rects(raster.damage_for(&repainted, SURFACE, [], &mut scratch)),
+        [boxed],
+        "a patch, and no texture"
+    );
+    assert_eq!(
+        raster.damage_for(&repainted, SURFACE, [texture], &mut scratch),
+        DamageRegion::Full(FullReason::AboveThreshold),
+        "each is under the threshold, and the two together are not"
+    );
+    let mut wider = raster;
+    wider.set_mode(DamageMode::On { full_above: 0.5 });
+    let mut both = rects(wider.damage_for(&repainted, SURFACE, [texture], &mut scratch));
+    both.sort_by_key(|rect| rect.left());
+    assert_eq!(both, [user_alone, boxed], "both, under a wider threshold");
 }
 
 /// A version draws a texture when an attached entry draws it: a loose

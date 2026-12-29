@@ -7,7 +7,7 @@ use flui_foundation::inspect::Shared;
 use flui_painting::paint::{BlendMode, GlassLens, ImageFilter};
 
 use super::LayerFilter;
-use crate::track::{BlurTrack, TrackTime};
+use crate::track::{BlurTrack, LensTrack, TrackTime};
 
 #[derive(Debug)]
 struct BackdropGroupMarker;
@@ -114,7 +114,7 @@ pub struct BackdropFilterLayer {
     group: Option<BackdropGroupKey>,
 
     /// How the box bends what it shows, if it is a pane of glass.
-    lens: Option<GlassLens>,
+    lens: Option<LensTrack>,
 }
 
 impl BackdropFilterLayer {
@@ -139,16 +139,24 @@ impl BackdropFilterLayer {
     }
 
     /// Shows the filtered backdrop through a pane of glass as large as the bounds, and only inside
-    /// its corners, instead of all over them. It is drawn over what is there, whatever the blend mode.
+    /// its corners, instead of all over them. It is drawn over what is there, whatever the blend mode. A lens that
+    /// moves is a [`LensTrack`].
     #[must_use]
-    pub fn with_lens(mut self, lens: Option<GlassLens>) -> Self {
-        self.lens = lens;
+    pub fn with_lens(mut self, lens: Option<impl Into<LensTrack>>) -> Self {
+        self.lens = lens.map(Into::into);
         self
     }
 
-    /// The pane the filtered backdrop is seen through, if any.
+    /// The pane the filtered backdrop is seen through at `at`, if any, with every number stated.
     #[must_use]
-    pub const fn lens(&self) -> Option<&GlassLens> {
+    pub fn lens_at(&self, at: TrackTime) -> Option<GlassLens> {
+        Some(self.lens.as_ref()?.mix_at(at).over(self.bounds))
+    }
+
+    /// The motion of the pane the filtered backdrop is seen through, a still one for a lens that does
+    /// not move.
+    #[must_use]
+    pub const fn lens(&self) -> Option<&LensTrack> {
         self.lens.as_ref()
     }
 
@@ -175,6 +183,21 @@ impl BackdropFilterLayer {
     #[must_use]
     pub const fn track(&self) -> Option<&BlurTrack> {
         self.filter.track()
+    }
+
+    /// The first time from which the filter and the lens rest, `None` where neither moves.
+    #[must_use]
+    pub fn settles_at(&self) -> Option<TrackTime> {
+        let lens = self.lens.as_ref().filter(|lens| !lens.is_still());
+        let lens = lens.map(LensTrack::settles_at);
+        lens.max(self.track().map(BlurTrack::settles_at))
+    }
+
+    /// Whether it shows otherwise at `to` than at `from`.
+    #[must_use]
+    pub fn moves_between(&self, from: TrackTime, to: TrackTime) -> bool {
+        (self.lens.as_ref()).is_some_and(|lens| lens.moves_between(from, to))
+            || self.filter_at(from) != self.filter_at(to)
     }
 
     /// How the filtered backdrop composites.

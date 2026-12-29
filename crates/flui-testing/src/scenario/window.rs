@@ -224,6 +224,8 @@ pub struct TestWindow {
     popups: Option<PopupArea>,
     /// The system has a menu bar ([`TestWindow::system_menu_bar`]).
     has_menu_bar: bool,
+    /// The system shows views of its own in the window ([`TestWindow::native_views`]).
+    has_native_views: bool,
 }
 
 impl std::fmt::Debug for TestWindow {
@@ -241,6 +243,7 @@ impl std::fmt::Debug for TestWindow {
             .field("launch_url", &self.launch_url)
             .field("popups", &self.popups)
             .field("has_menu_bar", &self.has_menu_bar)
+            .field("has_native_views", &self.has_native_views)
             .finish()
     }
 }
@@ -272,6 +275,7 @@ impl TestWindow {
             launch_url: None,
             popups: None,
             has_menu_bar: false,
+            has_native_views: false,
         }
     }
 
@@ -298,6 +302,9 @@ impl TestWindow {
         }
         if self.has_menu_bar {
             headless = headless.with_menu_bar();
+        }
+        if self.has_native_views {
+            headless = headless.with_native_views();
         }
         headless
     }
@@ -354,6 +361,16 @@ impl TestWindow {
     #[must_use]
     pub fn system_menu_bar(mut self) -> Self {
         self.has_menu_bar = true;
+        self
+    }
+
+    /// Open the window where the system shows views of its own inside it, as a browser shows a
+    /// page in a page (ADR-0577).
+    /// [`TestPlatform::native_views`](super::TestPlatform::native_views) is what it shows. Without
+    /// this a `NativeView` keeps its placeholder.
+    #[must_use]
+    pub fn native_views(mut self) -> Self {
+        self.has_native_views = true;
         self
     }
 

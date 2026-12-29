@@ -110,7 +110,10 @@ fn note(lives: &Arc<Lives>) -> Note {
 fn development(hook: &ScriptedReload) -> AppConfig {
     AppConfig::new()
         .exit_policy(ExitPolicy::ExplicitQuit)
-        .dev_reload(hook.clone())
+        .dev_reload({
+            let hook = hook.clone();
+            move || hook.clone()
+        })
 }
 
 /// `application` running `first` with `hook` installed, its main window

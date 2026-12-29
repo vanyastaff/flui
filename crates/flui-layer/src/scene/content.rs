@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use flui_foundation::geometry::Rect;
-use flui_foundation::{PopupId, RenderId};
+use flui_foundation::geometry::{Matrix4, Rect};
+use flui_foundation::{NativeViewId, PopupId, RenderId};
 use flui_painting::paint::Paint;
 use flui_painting::paint::TextureId;
 use flui_painting::{DisplayList, DrawOp};
@@ -71,7 +71,18 @@ pub struct Chunk {
     commands: DisplayList,
     bounds: Bounds,
     textures: SmallVec<[TextureId; 1]>,
+    native_views: Vec<DrawnNativeView>,
     reads_destination: bool,
+}
+
+/// One drawing of a native view in a chunk (`DrawOp::NativeView`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct DrawnNativeView {
+    pub(crate) view: NativeViewId,
+    /// Its box in the space the command was recorded in.
+    pub(crate) dst: Rect<f64>,
+    /// From that space to the boundary's.
+    pub(crate) transform: Matrix4,
 }
 
 impl Chunk {
@@ -92,6 +103,7 @@ impl Chunk {
             commands,
             bounds: Bounds::Finite(Rect::ZERO),
             textures: SmallVec::new(),
+            native_views: Vec::new(),
             reads_destination: false,
         };
         chunk.measure();
@@ -123,6 +135,7 @@ impl Chunk {
         self.bounds = Bounds::Finite(Rect::ZERO);
         self.reads_destination = false;
         self.textures.clear();
+        self.native_views.clear();
         self.commands.clear();
     }
 
@@ -144,10 +157,18 @@ impl Chunk {
             },
         };
         self.textures.clear();
+        self.native_views.clear();
         let mut visited_lists = rustc_hash::FxHashSet::default();
         let mut destination = false;
         for command in &self.commands {
             collect_command_textures(&command, &mut self.textures, &mut visited_lists);
+            if let DrawOp::NativeView { view, dst } = *command.op {
+                self.native_views.push(DrawnNativeView {
+                    view,
+                    dst,
+                    transform: *command.transform,
+                });
+            }
             destination |= reads_destination(command);
         }
         self.reads_destination = destination;
@@ -193,6 +214,19 @@ impl Chunk {
     /// What replaying it draws, in the boundary's space.
     pub(crate) fn scope(&self) -> Scope {
         Scope::drawn(Reach::of(self.bounds))
+    }
+
+    /// The native views it draws, in paint order. One inside a picture on a mesh is not among
+    /// them: no view of a system lies on a mesh.
+    pub(crate) fn native_views(&self) -> &[DrawnNativeView] {
+        &self.native_views
+    }
+
+    /// Whether it draws a native view: a recording of it then holds for one frame, since the
+    /// surface may cease to show the view.
+    #[must_use]
+    pub fn draws_a_native_view(&self) -> bool {
+        !self.native_views.is_empty()
     }
 
     /// The external textures it draws, each once.
@@ -455,6 +489,8 @@ struct Stream {
     chunk_textures: Vec<(TextureId, EntryIndex)>,
     /// Each chunk that reads the destination, in paint order.
     chunk_closures: Vec<EntryIndex>,
+    /// Each chunk that draws a native view, in paint order.
+    chunk_native_views: Vec<EntryIndex>,
     /// The parents with children enough to skip in blocks.
     families: Families,
     /// The blocks of each family no effect is a child in.
@@ -488,6 +524,7 @@ impl Stream {
             slot_entries: Vec::new(),
             chunk_textures: Vec::new(),
             chunk_closures: Vec::new(),
+            chunk_native_views: Vec::new(),
             families: Families::default(),
             blocks: Blocks::default(),
         }
@@ -502,6 +539,7 @@ impl Stream {
         self.slot_entries.clear();
         self.chunk_textures.clear();
         self.chunk_closures.clear();
+        self.chunk_native_views.clear();
         self.top = Level::EMPTY;
         self.families.clear();
         self.blocks.clear();
@@ -516,6 +554,7 @@ impl Stream {
             + self.slot_entries.capacity()
             + self.chunk_textures.capacity()
             + self.chunk_closures.capacity()
+            + self.chunk_native_views.capacity()
             + self.families.room()
             + self.blocks.room()
     }
@@ -531,6 +570,7 @@ impl Stream {
             slot_entries,
             chunk_textures,
             chunk_closures,
+            chunk_native_views,
             families,
             blocks,
         } = self;
@@ -541,6 +581,7 @@ impl Stream {
                 && slot_entries.is_empty()
                 && chunk_textures.is_empty()
                 && chunk_closures.is_empty()
+                && chunk_native_views.is_empty()
                 && families.is_empty()
                 && blocks.is_empty(),
             "BUG: a stream is reindexed only once cleared"
@@ -595,6 +636,9 @@ impl Stream {
                     chunk_textures.extend(chunk.textures().iter().map(|texture| (*texture, index)));
                     if chunk.reads_destination() {
                         chunk_closures.push(index);
+                    }
+                    if !chunk.native_views().is_empty() {
+                        chunk_native_views.push(index);
                     }
                 }
                 Entry::Slot { node, .. } => {
@@ -890,6 +934,17 @@ impl BoundaryContent {
         self.stream.chunk_textures.iter().copied()
     }
 
+    /// Each drawing of a native view, with the chunk that holds it, in paint order.
+    pub(crate) fn native_views(&self) -> impl Iterator<Item = (EntryIndex, &DrawnNativeView)> + '_ {
+        (self.stream.chunk_native_views.iter()).flat_map(|&at| {
+            let drawn = match &self.stream.entries[at.get()] {
+                Entry::Chunk { chunk, .. } => chunk.native_views(),
+                Entry::Effect { .. } | Entry::Slot { .. } => &[],
+            };
+            drawn.iter().map(move |drawn| (at, drawn))
+        })
+    }
+
     /// The slot that names `child`, if one does.
     pub(crate) fn slot_entry(&self, child: NodeKey) -> Option<EntryIndex> {
         let slots = &self.stream.slot_entries;
@@ -952,6 +1007,7 @@ impl BoundaryContent {
             Feature::Track => self.tracks_settle_at().is_some(),
             Feature::Follower => self.followers().next().is_some(),
             Feature::Annotation => !self.lists().annotated.is_empty(),
+            Feature::NativeView => !self.stream.chunk_native_views.is_empty(),
         }
     }
 
@@ -1453,6 +1509,7 @@ fn reads_destination(command: flui_painting::DrawCommand<'_>) -> bool {
         | DrawOp::Paragraph { .. }
         | DrawOp::ParagraphShadow { .. }
         | DrawOp::Texture { .. }
+        | DrawOp::NativeView { .. }
         | DrawOp::Spatial { .. }
         | DrawOp::Shadow { .. }
         | DrawOp::BoxShadow { .. }

@@ -31,6 +31,7 @@ use crate::attributes::{RareAttributes, SemanticsAttributes};
 use crate::collection::{Collection, SetSize, SortDirection};
 use crate::configuration::SemanticsConfiguration;
 use crate::identity::AccessibilityNodeId;
+use crate::native_view::native_view_tree;
 use crate::node::SemanticsNode;
 use crate::owner::TreeDefect;
 use crate::relation::{SemanticsAnchor, SemanticsRelation};
@@ -737,6 +738,7 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
         keyboard_shortcut: _,
         language: _,
         url: _,
+        native_view: _,
         role_description: _,
         scroll_position: _,
         scroll_axis_direction: _,
@@ -828,6 +830,12 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
     }
     if let Some(url) = &data.attrs.rare().url {
         node.set_url(url.as_str());
+    }
+    // A node with children of its own grafts none: AccessKit refuses the tree.
+    if let Some(view) = data.attrs.rare().native_view
+        && data.children.is_empty()
+    {
+        node.set_tree_id(native_view_tree(view));
     }
     if let Some(description) = &data.attrs.rare().role_description {
         node.set_role_description(description.as_str());

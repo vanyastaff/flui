@@ -2634,10 +2634,7 @@ mod cases {
         assert_eq!(handler.count(&HandlerCall::CloseRequested), 1);
         let maximized = maximized.borrow_mut().take();
         assert!(
-            matches!(
-                maximized,
-                Some(Err(flui_platform::ApplyError::Superseded { .. }))
-            ),
+            matches!(maximized, Some(Err(flui_platform::ApplyError::Superseded))),
             "a maximize admitted under the window manager is superseded once it went: {maximized:?}"
         );
         assert_eq!(
