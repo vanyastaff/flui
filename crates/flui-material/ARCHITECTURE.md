@@ -417,7 +417,7 @@ plus its radio is a *forced* merge: wrapping the `ListTile` in `MergeSemantics`
 folds the radio into the tile's node, and `more_specific_role` keeps
 `RadioButton` over `Button`. That composition is pinned in `tests/list_tile.rs`;
 the precedence itself is flui-semantics' decision, recorded in
-[`crates/flui-semantics/ARCHITECTURE.md`](../../crates/flui-semantics/ARCHITECTURE.md).
+[`crates/flui-semantics/ARCHITECTURE.md`](../flui-semantics/ARCHITECTURE.md).
 
 **What is still not wired, named rather than implied.** Platform-conditional
 `selected` and `hint` fields are not published: FLUI's semantics surface has no
@@ -455,7 +455,7 @@ owner-thread field state; the controller is read before the field validates or
 saves (`flui_sdk::widgets::__private::TextFormFieldCore`, shared with
 `RawTextFormField`; this type supplies only the Material input), so a caller's own controller edit is still validated and
 saved but does not count as the user's interaction — see `flui-widgets`'s
-[`ARCHITECTURE.md`](../../crates/flui-widgets/ARCHITECTURE.md#editabletexton_changed-reports-only-the-users-edits-and-a-text-form-field-reads-its-controller). `initialValue` and `controller` are two constructors
+[`ARCHITECTURE.md`](../flui-widgets/ARCHITECTURE.md#editabletexton_changed-reports-only-the-users-edits-and-a-text-form-field-reads-its-controller). `initialValue` and `controller` are two constructors
 (`new`, `with_initial_value`) rather than an assert.
 
 **Tests** (`tests/text_form_field.rs`):

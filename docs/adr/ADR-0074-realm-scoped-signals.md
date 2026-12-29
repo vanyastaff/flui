@@ -289,7 +289,7 @@ lookup of the provider for an edge that begins or ends.
   `a_build_that_unwinds_keeps_its_previous_read_set`).
 
 #1090's acceptance tests (`crates/flui-widgets/tests/media_query_fields.rs`,
-`packages/flui-material/tests/theme_fields.rs`) pin: a size-only change rebuilds size readers and
+`crates/flui-material/tests/theme_fields.rs`) pin: a size-only change rebuilds size readers and
 whole-`of` readers, not text-scale readers, and the reverse; an equal provider swap rebuilds
 nobody; a field reader still rebuilds on its own field after an unrelated change.
 

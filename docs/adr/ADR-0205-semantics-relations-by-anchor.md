@@ -57,4 +57,4 @@ None reads `described_by`, `error_message` or `active_descendant`.
 `crates/flui-semantics/tests/incremental_flush.rs` covers the full path, an unresolved anchor, a
 target remounted under a clean source, and a withdrawn anchor;
 `a_shown_dialog_hides_the_page_beneath_from_assistive_technology` in
-`packages/flui-material/tests/show_dialog.rs` checks an `AlertDialog` named by its title.
+`crates/flui-material/tests/show_dialog.rs` checks an `AlertDialog` named by its title.

@@ -367,7 +367,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          twins='crates/flui-native/src/window/apple/macos/ext.rs packages/flui-hot-reload/src/host.rs'
+          twins='crates/flui-native/src/window/apple/macos/ext.rs crates/flui-hot-reload/src/host.rs'
           fence=$(printf '\x60\x60\x60compile_fail')
           found=$(git grep -n -E "^\s*//[/!]\s*${fence}|doc = \"${fence}" -- '*.rs' ':!**/tests/**' \
             | grep -v -E "cfg_attr\(not\(feature = \"[^\"]+\"\), doc = \"${fence}" \
@@ -554,7 +554,7 @@ jobs:
               case "$file" in
                 docs/gaps.md | docs/platform-parity.md | docs/version-map.md) lane=wide ;;
                 docs/* | changelog.d/* | .github/ISSUE_TEMPLATE/* | .github/CODEOWNERS) ;;
-                crates/*/* | packages/*/*)
+                crates/*/*)
                   # a crate's own architecture notes, changelog and licence texts
                   case "${file#*/*/}" in
                     ARCHITECTURE.md | docs/ARCHITECTURE.md | CHANGELOG.md) ;;

@@ -18,7 +18,7 @@
 ADR-0322 §3 makes a control's interaction states one `WidgetStatesController`, a `Listenable`
 whose value a render object can read at paint. Only `InkWell`'s state layer does, through its
 `Indication`, which resolves its colours when the states change and keeps them for its painter
-(`packages/flui-material/src/ripple.rs`, `Indication::sync`). Every other catalog control
+(`crates/flui-material/src/ripple.rs`, `Indication::sync`). Every other catalog control
 listens to its controller and rebuilds on each change, then resolves its style at build:
 
 | Control | Rebuilt on a state change | Resolved at build |

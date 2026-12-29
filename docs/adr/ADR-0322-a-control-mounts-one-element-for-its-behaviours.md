@@ -48,7 +48,7 @@ semantics off):
 
 The fifteen elements the button adds describe one thing: assistive technology already sees one
 node, because the outer annotation is a container the inner ones join. `InkWell`
-(`packages/flui-material/src/ink_well.rs`) adds a `MouseRegion` and a `CustomPaint` to the same
+(`crates/flui-material/src/ink_well.rs`) adds a `MouseRegion` and a `CustomPaint` to the same
 five and schedules a rebuild of its element on every hover, press and focus change. Every Material
 and Cupertino control repeats the shape, so the cost is per control on every screen, and the
 states a style needs arrive by rebuilding.
@@ -440,8 +440,8 @@ render object or already owns the element the value comes from.
   `nested_raw_button_contests_like_gesture_detector`: a table of contacts (tap, drag past slop,
   long press, cancel) gives the same winner, the same callbacks and the same order as the
   wrappers.
-- `packages/flui-material/tests/perf.rs`, `perf_ink_well_over_text`: what an `InkWell` adds to its
-  `Text`, held by `packages/flui-material/perf/baseline/ink_well_over_text.toml`.
+- `crates/flui-material/tests/perf.rs`, `perf_ink_well_over_text`: what an `InkWell` adds to its
+  `Text`, held by `crates/flui-material/perf/baseline/ink_well_over_text.toml`.
 - `ink_well_a11y_tree_matches_wrappers` and `ink_well_contests_like_gesture_detector`: an
   `InkWell` on the node publishes the tree of the same well composed from the wrappers (node ids
   compared by the order they first appear in, since an id is the arena slot the assembly order

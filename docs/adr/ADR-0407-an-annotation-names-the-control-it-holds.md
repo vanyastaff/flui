@@ -207,7 +207,7 @@ the subtree disabled.
 - `flui-rendering`'s `an_annotation_around_a_control_alone_names_the_controls_node`: a label
   around a button node names that node, its label first, and a label over a button and text stays
   above them; it fails with the fold removed and with the label read after the button's.
-- `packages/flui-material/tests/named_by_semantics.rs`:
+- `crates/flui-material/tests/named_by_semantics.rs`:
   `a_label_around_a_control_names_the_controls_own_node` finds one node by the label around a
   `Switch` (enabled and disabled), a `Checkbox`, a `Radio`, an enabled `ListTile`, an
   `ElevatedButton`, the FAB and a `FilterChip`, of the control's role and enablement, named by the

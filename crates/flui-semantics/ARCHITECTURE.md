@@ -278,8 +278,8 @@ and `a_forced_merge_keeps_custom_actions_with_their_handler` in `configuration.r
 `a_forced_merge_plans_each_action_by_its_owner`, `an_ordinary_merge_keeps_its_actions` and
 `every_action_names_its_subject` in `flui-semantics`;
 `merge_semantics_over_a_tile_and_radio_announces_as_one_radio_button` in
-`packages/flui-material/tests/list_tile.rs`; `a_mounted_radio_announces_as_a_radio_button` in
-`packages/flui-material/tests/radio.rs`; `compatibility_rules_for_modeled_fields` for the
+`crates/flui-material/tests/list_tile.rs`; `a_mounted_radio_announces_as_a_radio_button` in
+`crates/flui-material/tests/radio.rs`; `compatibility_rules_for_modeled_fields` for the
 conflict rows; `nested_merge_semantics_keeps_its_own_node` in
 `crates/flui-rendering/tests/semantics_assembly.rs`.
 
@@ -358,7 +358,7 @@ painted siblings". A modal route's overlay entry tells `RenderTheater` how many 
 to skip for semantics (`flui-widgets` overlay, "Modal entries"), and the dialog's own node carries
 the `modal` state, published as AccessKit's `modal`. Test:
 `a_shown_dialog_hides_the_page_beneath_from_assistive_technology` in
-`packages/flui-material/tests/show_dialog.rs`;
+`crates/flui-material/tests/show_dialog.rs`;
 `harness_theater_semantics_blocked_entries_stay_laid_out_but_unannounced` in `flui-objects`.
 
 **Not implemented.** Sibling merge groups beyond configuration-conflict marking.
@@ -527,7 +527,7 @@ out: an absent setting inherits an enclosing region's politeness and announces e
 
 **Test.** `live_regions_announce_at_their_politeness` in `accesskit_translation.rs`;
 `a_shown_snack_bar_is_announced_as_a_polite_status` in
-`packages/flui-material/tests/snack_bar.rs`.
+`crates/flui-material/tests/snack_bar.rs`.
 
 ### Announcements are a change of an announcer node's value
 
@@ -659,7 +659,7 @@ documented zero-based level rather than compensating for one adapter; a client r
 `AriaProperties` sees the level one lower until the adapter is fixed.
 
 **Test.** `a_header_publishes_a_heading_at_its_level` in `accesskit_translation.rs`;
-`the_title_announces_as_a_level_one_heading` in `packages/flui-material/tests/app_bar.rs` for
+`the_title_announces_as_a_level_one_heading` in `crates/flui-material/tests/app_bar.rs` for
 the mounted path; `every_interactive_role_reads_as_the_role_uia_reports` for the wire fold.
 
 ### Where a node sits in a set, a tree and a table
@@ -900,7 +900,7 @@ and `a_range_is_supported_on_a_separator_only_when_focusable` in `src/applicabil
 `crates/flui-rendering/tests/semantics_assembly.rs`;
 `a_diagnostic_is_reported_outside_the_pipeline_checkout` in
 `crates/flui-widgets/tests/semantics.rs`; `a_selectable_tile_is_an_option_whether_or_not_selected`
-and `a_filter_chip_announces_its_selection_as_pressed` in `packages/flui-material/tests/`;
+and `a_filter_chip_announces_its_selection_as_pressed` in `crates/flui-material/tests/`;
 `a_frame_reports_its_semantics_diagnostics` and `a_panicking_semantics_report_schedules_its_retry` in
 `crates/flui-runtime/src/ui_runtime/tests/frame_failure_containment.rs`;
 `a_headless_frame_fails_on_an_attribute_its_role_does_not_support` in
