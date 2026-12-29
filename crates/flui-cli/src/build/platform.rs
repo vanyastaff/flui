@@ -361,6 +361,8 @@ pub(crate) struct BuiltPackage {
     /// Whether the target built links the member's dev-dependencies as
     /// well, as an example does and a binary does not.
     pub(crate) links_dev_dependencies: bool,
+    /// The features the target is not built without (`required-features`), which the build turned on.
+    pub(crate) required_features: Vec<String>,
 }
 
 /// Delivered file or bundle directory after a platform-specific build.

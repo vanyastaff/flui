@@ -646,6 +646,8 @@ flui check                       # 200 steps or 45 seconds of steps, whichever e
 flui check --for 2m --seed 7     # longer, by other steps
 flui check --example gallery     # an example, with the features it requires
 flui check --min-score 80        # exits 1 under 80, for a script
+flui check --save base.json      # keeps the report
+flui check --against base.json   # what is new since, and exits 1 for that alone
 flui --json check                # the whole report as one `check.report` event
 ```
 
@@ -696,6 +698,30 @@ Under the score each finding has the step that shows it and the place it points 
 The last line is the command that takes the same steps again. The same seed takes the same steps
 only while the application stays as it is. `--for` bounds the steps; a failure found is then
 shortened for as long again at most, each failure for itself.
+
+`--save FILE` keeps the report, and `--against FILE` holds a later check of the same application
+against it: before a change and after it, or on every run of a branch against the one of `main`.
+
+```text
+SINCE THE EARLIER CHECK, WHICH SCORED 95
+  frames ran 0.2 ms late a second, 0.0 ms then
+  new failure: callback_panic: injected fault: pressing Save note panics
+  defect not seen this time: target_size: this button's hit region is 62.92 × 16.8 logical px, …
+```
+
+Such a check exits 1 for a failure or a kind of defect the earlier one had not, and not for those it
+had; `--min-score` holds beside it. A failure is told as `flui drive explore` tells one from another.
+A kind of defect is a rule and its wording without the place, the size and the colours of the
+control, so a button that moved is not a new one. Where the wording names the control by its role
+alone, as `unnamed` does, one more button of the kind is no new kind: it is shown as "on more
+elements" when one screen holds more of them than before, and fails nothing. A text a rule quotes is
+part of the kind, so one the application takes from changing data reads as new.
+
+A change that leads the steps to a screen the earlier check never reached shows that screen's old
+defects as new, and what was "not seen this time" need not be mended. The rules a check never ran are
+named and not compared. The frame times are shown and fail nothing: they are the machine's as much as
+the application's. A check that ended early exits 1 and keeps no report, and `--save` does not take the file
+`--against` reads: keep a new one with a run of its own once what is new is accepted.
 
 The times are those of the build `flui run` makes, a development build, and each build of a view is
 timed while the check runs, so a frame costs more here than in a release: a time is not to be
