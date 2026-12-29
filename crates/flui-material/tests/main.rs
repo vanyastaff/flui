@@ -821,6 +821,10 @@ fn text_input_contracts() {
             input_decorator::a_labelled_field_keeps_its_height_as_its_label_floats,
         ),
         (
+            "input_decorator::a hint and a label stand on the reading side",
+            input_decorator::a_hint_and_a_label_stand_on_the_reading_side,
+        ),
+        (
             "selection_handles::a selection shows material drops pointing at its ends",
             selection_handles::a_selection_shows_material_drops_pointing_at_its_ends,
         ),
@@ -901,6 +905,10 @@ fn overlay_contracts() {
         ("snack_bar::a_resting_snack_bar_schedules_no_frame_until_its_timeout", snack_bar::a_resting_snack_bar_schedules_no_frame_until_its_timeout),
         ("snack_bar::a_nested_scaffold_leaves_the_snack_bar_to_the_outer_one", snack_bar::a_nested_scaffold_leaves_the_snack_bar_to_the_outer_one),
         ("drawer::an_open_drawer_has_the_focus_until_it_closes", drawer::an_open_drawer_has_the_focus_until_it_closes),
+        (
+            "drawer::a drawer swiped out focuses its field and then the page",
+            drawer::a_drawer_swiped_out_focuses_its_field_and_then_the_page,
+        ),
         ("drawer::drawer_settling_uses_the_captured_fling_profile", drawer::drawer_settling_uses_the_captured_fling_profile),
         ("drawer::open_drawer_settling_uses_the_captured_fling_profile", drawer::open_drawer_settling_uses_the_captured_fling_profile),
         ("drawer::a_drawer_release_keeps_finger_speed", drawer::a_drawer_release_keeps_finger_speed),

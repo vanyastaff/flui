@@ -24,6 +24,7 @@
 //! carries no `Send` (ADR-0323).
 
 use std::cell::{Cell, RefCell};
+use std::mem::DropGuard;
 use std::rc::Rc;
 
 use std::time::Duration;
@@ -174,7 +175,8 @@ fn end_rounded_shape(side: HorizontalSide) -> MaterialShape {
 /// ## The keyboard
 ///
 /// An open drawer has the focus: Tab goes round its controls and not to the page it covers, and
-/// Escape closes it where a tap on the scrim does. As it closes, the focus goes back to what had it.
+/// Escape, from other than a text field, closes it where a tap on the scrim does. As it closes, the
+/// focus goes back to what had it.
 ///
 /// ## Start and end are reading edges
 ///
@@ -193,8 +195,7 @@ fn end_rounded_shape(side: HorizontalSide) -> MaterialShape {
 /// `theme_data.rs`'s scope note), the `AppBar` auto-hamburger, the
 /// semantics of an open drawer (the panel is not wrapped in a
 /// [`flui_sdk::widgets::BlockSemantics`], so the page under it stays
-/// published, and the scrim has no label),
-/// and local-history back-dismissal (`LocalHistoryEntry` — this
+/// published, and the scrim has no label), and local-history back-dismissal (`LocalHistoryEntry`: this
 /// support has no `ModalRoute`-integrated history-entry mechanism to hang
 /// it on). `RepaintBoundary` is also skipped — a paint-layer optimization
 /// hint with no observable behavior difference for this crate's tests.
@@ -655,9 +656,9 @@ impl DrawerControllerCore {
     /// Rebuild the drawer to drop the panel it still shows over a closed
     /// position, which has no focus to hold.
     fn rebuild_closed(&self) {
-        self.focus.follow(false);
         self.rebuild
             .schedule(flui_sdk::view::RebuildReason::AnimationTick);
+        self.focus.follow(false);
     }
 
     fn replace_callback(&self, callback: Option<BoundDrawerCallback>) {
@@ -741,10 +742,12 @@ impl DrawerControllerCore {
         }
     }
 
-    /// Reports the end the drawer now goes to, after the focus went there. A drag that only
+    /// Reports the end the drawer now goes to and moves the focus there. A drag that only
     /// crosses the middle reports and leaves the focus: it may cross it again.
     fn settled(&self, opened: bool) {
-        self.focus.follow(opened);
+        self.reported_open.set(opened);
+        // After the application heard, and also if it panics.
+        let _focus = DropGuard::new((), |()| self.focus.follow(self.reported_open.get()));
         self.notify_open_changed(opened);
     }
 

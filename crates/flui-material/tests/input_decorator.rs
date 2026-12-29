@@ -8,14 +8,15 @@ use flui_material::{
 use flui_objects::RenderParagraph;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::tree::outline;
+use flui_sdk::foundation::TextDirection;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::{BorderSide, BorderStyle, Color};
 use flui_sdk::painting::typography::TextStyle;
 use flui_sdk::rendering::objects::CrossAxisAlignment;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Column, DefaultTextStyle, SizedBox, Text, TextEditingController, WidgetState,
-    WidgetStateProperty, WidgetStates,
+    Center, Column, DefaultTextStyle, Directionality, IntrinsicWidth, SizedBox, Text,
+    TextEditingController, WidgetState, WidgetStateProperty, WidgetStates,
 };
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
 
@@ -431,7 +432,7 @@ pub fn a_labelled_field_keeps_its_height_as_its_label_floats() {
     let field = |labelled: bool, hinted: bool, focused: bool, is_empty: bool| {
         let decoration = InputDecoration {
             label_text: labelled.then(|| "Email".to_string()),
-            hint_text: hinted.then(|| "name@example.com".to_string()),
+            hint_text: hinted.then(|| "name@example.com, or any name you like. ".repeat(3)),
             filled: true,
             ..InputDecoration::default()
         };
@@ -484,5 +485,56 @@ pub fn a_labelled_field_keeps_its_height_as_its_label_floats() {
         (40.0, 8.0, None),
         "no label"
     );
+    t.finish();
+}
+
+/// In right-to-left text the hint, the floating label and the label at rest begin at the right
+/// padding, and a label at rest counts for the width a field asks for.
+pub fn a_hint_and_a_label_stand_on_the_reading_side() {
+    let field = |focused| {
+        let decoration = InputDecoration {
+            label_text: Some("Email".to_string()),
+            hint_text: Some("name".to_string()),
+            ..InputDecoration::default()
+        };
+        let decorator = InputDecorator::new(decoration)
+            .focused(focused)
+            .is_empty(true)
+            .child(SizedBox::new(4.0, 24.0));
+        Theme::new(
+            ThemeData::light(),
+            Directionality::new(
+                TextDirection::Rtl,
+                Column::new((decorator,)).cross_axis_alignment(CrossAxisAlignment::Stretch),
+            ),
+        )
+    };
+    let mut t = Tester::mount_in(field(false), decorator_window());
+    let right = |t: &mut Tester, text: &str| {
+        let rect = t.rect(&find::text(text));
+        rect.x + rect.width
+    };
+    assert_eq!(right(&mut t, "Email"), 288.0, "at rest");
+    t.replace_root(field(true));
+    t.pump();
+    assert_eq!(right(&mut t, "Email"), 288.0, "floating");
+    assert_eq!(right(&mut t, "name"), 288.0);
+    t.finish();
+
+    let decoration = InputDecoration {
+        label_text: Some("Email".to_string()),
+        ..InputDecoration::default()
+    };
+    let decorator = InputDecorator::new(decoration)
+        .is_empty(true)
+        .child(SizedBox::new(4.0, 24.0));
+    let mut t = Tester::mount_in(
+        Theme::new(
+            ThemeData::light(),
+            Center::new().child(IntrinsicWidth::new().child(decorator)),
+        ),
+        decorator_window(),
+    );
+    assert!(t.rect(&find::text("Email")).width > 20.0, "the whole label");
     t.finish();
 }

@@ -21,9 +21,14 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use common::{lay_out_animated, tight};
-use flui_material::{Drawer, DrawerHandle, Scaffold, ScaffoldScope, TextButton, Theme, ThemeData};
+use flui_material::{
+    Drawer, DrawerHandle, InputDecoration, Scaffold, ScaffoldScope, TextButton, TextField, Theme,
+    ThemeData,
+};
 use flui_objects::{RenderDecoratedBox, RenderPhysicalModel};
 use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::locator::Locator;
+use flui_protocol::wire;
 use flui_rendering::layout::Mounted;
 use flui_sdk::animation::Vsync;
 use flui_sdk::painting::DrawOp;
@@ -32,10 +37,14 @@ use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisSize};
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{Column, GestureDetector, SizedBox, Text, WidgetsApp};
+use flui_sdk::widgets::{
+    Column, GestureDetector, SizedBox, Text, TextEditingController, WidgetsApp,
+};
 use flui_testing::frame::RenderGeometry;
 use flui_testing::scenario::gesture::{Pointer, tap_at};
-use flui_testing::scenario::{FRAME, HeldPointer, TestWindow, Tester, WindowSpec, find, matcher};
+use flui_testing::scenario::{
+    FRAME, Find, HeldPointer, TestWindow, Tester, WindowSpec, find, matcher,
+};
 
 #[derive(Clone, StatelessView)]
 struct DrawerFlingProfile {
@@ -1568,17 +1577,63 @@ pub fn an_open_drawer_has_the_focus_until_it_closes() {
     t.replace_root(WidgetsApp::new(light(
         Scaffold::new()
             .drawer(panel())
-            .body(TextButton::new(Text::new("Blink")).on_pressed({
-                let handle = handle.clone();
-                move |_ctx| {
-                    handle.open_drawer();
-                    handle.close_drawer();
-                }
+            .body(TextButton::new(Text::new("Blink")).on_pressed(move |_ctx| {
+                handle.open_drawer();
+                handle.close_drawer();
             })),
     )));
     t.settle();
     t.press_keys(&["Tab", "Enter"]);
     t.settle();
     has_focus(&mut t, "Blink");
+    t.finish();
+}
+
+/// A panel a finger brought out gives the focus to the field that asks for it, once it is let go.
+/// A drawer whose opener is gone gives the focus to the page as it closes.
+pub fn a_drawer_swiped_out_focuses_its_field_and_then_the_page() {
+    let field = InputDecoration {
+        label_text: Some("Search".to_string()),
+        ..InputDecoration::default()
+    };
+    let page = |action: &'static str, archived: bool| {
+        let find_mail = TextField::new(TextEditingController::new())
+            .decoration(field.clone())
+            .autofocus(true);
+        let header = TextButton::new(Text::new("Account")).on_pressed(|_ctx| {});
+        let action = TextButton::new(Text::new(action)).on_pressed(|_ctx| {});
+        // Under another parent the page's button is another element.
+        let action = if archived {
+            action.boxed()
+        } else {
+            SizedBox::height(60.0).child(action).boxed()
+        };
+        WidgetsApp::new(light(
+            Scaffold::new()
+                .drawer(Drawer::new().child(Column::new((header, find_mail))))
+                .drawer_edge_drag_width(400.0)
+                .body(action),
+        ))
+    };
+    let mut t = mount(page("Archive", false), 400, 800);
+    t.press_keys(&["Tab"]);
+    t.expect(&find::button("Archive"), matcher::focused());
+
+    let finger = finger();
+    finger.press(&mut t, LogicalPoint::new(5.0, 400.0));
+    for x in [30.0, 200.0, 395.0] {
+        finger.move_to(&mut t, LogicalPoint::new(x, 400.0));
+    }
+    t.expect(&find::button("Archive"), matcher::focused());
+    finger.release(&mut t);
+    t.settle();
+    let search = Find::from_locator(Locator::role(wire::Role::TextInput).name("Search"));
+    t.expect(&search, matcher::focused());
+
+    t.replace_root(page("Delete", true));
+    // A field keeps Escape to itself.
+    t.press_keys(&["Tab", "Escape"]);
+    t.settle();
+    t.expect(&find::button("Delete"), matcher::focused());
     t.finish();
 }

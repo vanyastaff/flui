@@ -646,7 +646,8 @@ updates before invoking the action.
 
 `DrawerFocus` holds the scope of the panel. It takes the focus as the drawer starts to open and gives
 it back as it starts to close, so a panel that slides out is no stop of Tab. A drag that crosses the
-middle reports the open state and leaves the focus, which moves with the release: a move builds
+middle reports the open state and leaves the focus, which moves with the release, or with an
+application that closes the drawer the drag brought to its edge: a move builds
 nothing (`drawer_slides_without_rebuilding_per_frame`,
 `an_open_drawer_has_the_focus_until_it_closes`).
 

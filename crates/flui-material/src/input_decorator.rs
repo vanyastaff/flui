@@ -31,8 +31,8 @@ use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisSize};
 use flui_sdk::semantics::LiveSetting;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Align, Column, DecoratedBox, DefaultTextStyle, ExcludeSemantics, IgnorePointer, MouseRegion,
-    Padding, Positioned, Semantics, Stack, Text, WidgetState, WidgetStates,
+    Column, DecoratedBox, DefaultTextStyle, ExcludeSemantics, IgnorePointer, MouseRegion, Padding,
+    Semantics, Stack, Text, WidgetState, WidgetStates,
 };
 
 use crate::color_scheme::ColorScheme;
@@ -391,6 +391,8 @@ pub struct InputDecorator {
     /// Whether the child publishes the label and hint as its own name and
     /// placeholder, so the decorator keeps their text out of the tree.
     child_names_itself: bool,
+    /// Whether a long hint takes more lines, as the text of a field of many lines does.
+    hint_wraps: bool,
     #[view(site)]
     site: CreationSite,
 }
@@ -407,6 +409,7 @@ impl InputDecorator {
             is_empty: false,
             child: Child::empty(),
             child_names_itself: false,
+            hint_wraps: false,
             site: CreationSite::here(),
         }
     }
@@ -439,6 +442,14 @@ impl InputDecorator {
     #[must_use]
     pub(crate) fn child_names_itself(mut self) -> Self {
         self.child_names_itself = true;
+        self
+    }
+
+    /// Let a long hint take more lines, for a field of many; otherwise it is one line with an
+    /// ellipsis, as the text it stands for is one line.
+    #[must_use]
+    pub(crate) fn hint_wraps(mut self, wraps: bool) -> Self {
+        self.hint_wraps = wraps;
         self
     }
 }
@@ -678,13 +689,14 @@ impl ViewState<InputDecorator> for InputDecoratorState {
         let box_decoration =
             BoxDecoration::new().set_border_radius(Some(BorderRadius::top(Radius::circular(4.0))));
 
-        // The input's line, with the hint laid over it. The child is the first of the stack
-        // whatever the field shows, so it keeps its state.
+        // The input's line, over the hint. The child is the last of the stack whatever the field
+        // shows, so it keeps its state, and the hint is read before it.
         let mut line: Vec<BoxedView> = Vec::new();
-        if let Some(child) = view.child.clone().into_inner() {
-            line.push(child);
-        }
         if let (Some(hint_text), Some(hint_style)) = (hint_text, styles.hint) {
+            let mut hint = Text::new(hint_text).style(hint_style);
+            if !view.hint_wraps {
+                hint = hint.max_lines(1).overflow(TextOverflow::Ellipsis);
+            }
             // A field that names itself announces the hint as its
             // placeholder; otherwise the hint stays readable here.
             line.push(
@@ -692,10 +704,13 @@ impl ViewState<InputDecorator> for InputDecoratorState {
                     .child(
                         ExcludeSemantics::new()
                             .excluding(view.child_names_itself)
-                            .child(Text::new(hint_text).style(hint_style)),
+                            .child(hint),
                     )
                     .boxed(),
             );
+        }
+        if let Some(child) = view.child.clone().into_inner() {
+            line.push(child);
         }
 
         let mut rows: Vec<BoxedView> = Vec::new();
@@ -732,25 +747,27 @@ impl ViewState<InputDecorator> for InputDecoratorState {
                         .boxed(),
                 );
                 resting_label = Some(
-                    Positioned::fill(
-                        IgnorePointer::new().child(
-                            Align::new(AlignmentDirectional::CENTER_START)
-                                .child(label_of(label_text, &label_style)),
-                        ),
-                    )
-                    .boxed(),
+                    IgnorePointer::new()
+                        .child(label_of(label_text, &label_style))
+                        .boxed(),
                 );
             }
         }
-        rows.push(Stack::new(line).boxed());
+        rows.push(
+            Stack::new(line)
+                .alignment(AlignmentDirectional::TOP_START)
+                .boxed(),
+        );
 
-        let mut layers = vec![
+        // The resting label is in the middle of the field and counts for its width.
+        let mut layers: Vec<BoxedView> = Vec::from_iter(resting_label);
+        layers.push(
             Column::new(rows)
                 .cross_axis_alignment(CrossAxisAlignment::Start)
                 .boxed(),
-        ];
-        layers.extend(resting_label);
-        let content = Padding::new(content_padding).child(Stack::new(layers));
+        );
+        let content = Padding::new(content_padding)
+            .child(Stack::new(layers).alignment(AlignmentDirectional::CENTER_START));
 
         let hover_on_enter = self.control.states().clone();
         let hover_on_exit = self.control.states().clone();

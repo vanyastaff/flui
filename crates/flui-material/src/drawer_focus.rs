@@ -2,9 +2,10 @@
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
+use std::mem::DropGuard;
 use std::rc::{Rc, Weak};
 
-use flui_sdk::interaction::{FocusNode, FocusScopeNode};
+use flui_sdk::interaction::{FocusNode, FocusRequestOutcome, FocusScopeNode};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{ActionOutcome, Actions, CallbackAction, DismissIntent, FocusScope};
 
@@ -15,7 +16,7 @@ pub(crate) struct DrawerFocus {
     /// What has the focus in the window.
     primary: Box<dyn Fn() -> Option<Rc<FocusNode>>>,
     is_open: Cell<bool>,
-    /// What had the focus as the drawer opened.
+    /// What had the focus as the drawer opened: `None` where nothing did.
     before: RefCell<Option<Weak<FocusNode>>>,
 }
 
@@ -46,14 +47,31 @@ impl DrawerFocus {
             self.scope.set_provisional_first_focus();
             return;
         }
-        let before = self.before.take().and_then(|before| before.upgrade());
+        let before = self.before.take();
+        // Also after a listener that panics. One that opened the drawer again keeps it.
+        let close = || {
+            if !self.is_open.get() {
+                node.set_can_request_focus(false);
+            }
+        };
+        let closed = DropGuard::new((), |()| close());
         // A focus the application moved out of the drawer stays where it is.
         if node.has_focus()
             && let Some(before) = before
         {
-            let _ = before.request_focus();
+            let given_back = before.upgrade().is_some_and(|before| {
+                before.is_attached() && before.request_focus() == FocusRequestOutcome::Focused
+            });
+            if !given_back {
+                close();
+                if !self.is_open.get()
+                    && let Some(page) = node.enclosing_scope()
+                {
+                    page.set_first_focus();
+                }
+            }
         }
-        node.set_can_request_focus(false);
+        drop(closed);
     }
 
     /// `panel` with the focus of the drawer inside it. Escape runs `dismiss`, if there is one.
