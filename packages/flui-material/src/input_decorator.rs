@@ -74,7 +74,7 @@ pub struct InputDecoration {
     /// `Colors.transparent` when `filled != true`).
     pub filled: bool,
     /// Overrides the container's content padding. `None` falls through to
-    /// the ambient [`InputDecorationThemeData::content_padding`], then the
+    /// the ambient [`InputDecorationThemeData::content_padding`](crate::InputDecorationThemeData::content_padding), then the
     /// M3 default.
     pub content_padding: Option<EdgeInsets>,
     /// Whether the field accepts interaction. `true` by default. Disabled
@@ -157,7 +157,7 @@ fn default_hint_style(colors: &ColorScheme, states: &WidgetStates) -> TextStyle 
 /// (`flutter/flutter@3.50.1 packages/flutter/lib/src/material/input_decorator.dart:6037-6058`). `floatingLabelStyle`
 /// (`flutter/flutter@3.50.1 packages/flutter/lib/src/material/input_decorator.dart:6061-6082`) is byte-identical to this table in Flutter, so this
 /// one slot serves both the floating and inline positions — see the
-/// module doc's `String`-only-slots note and [`InputDecorationThemeData::label_style`].
+/// module doc's `String`-only-slots note and [`InputDecorationThemeData::label_style`](crate::InputDecorationThemeData::label_style).
 /// `base` is the ambient `TextTheme.bodyLarge` role.
 fn default_label_style(colors: &ColorScheme, base: TextStyle, states: &WidgetStates) -> TextStyle {
     if states.contains_state(WidgetState::Disabled) {
@@ -288,8 +288,8 @@ fn should_show_hint(is_empty: bool, has_label: bool, float: bool) -> bool {
 
 /// The helper-or-error line to render: error replaces helper when both are
 /// set (the line shows one or the other, never both). Returns the
-/// text and whether it is the error line (vs. the helper line), so the
-/// caller can pick [`default_error_style`] vs [`default_helper_style`].
+/// text and which line it is, so that [`FieldStyle`] resolves
+/// [`default_error_style`] or [`default_helper_style`] for it.
 #[must_use]
 fn helper_or_error_line(decoration: &InputDecoration) -> Option<(&str, SupportingLine)> {
     if let Some(error) = decoration.error_text.as_deref() {
@@ -327,6 +327,11 @@ fn helper_or_error_line(decoration: &InputDecoration) -> Option<(&str, Supportin
 /// `flui_sdk::widgets::MouseRegion`, not `InkWell`'s press/ripple machinery) —
 /// a future `TextField` wires `focused`/`is_empty` from its own `FocusNode`/
 /// `TextEditingController`; a standalone consumer passes them explicitly.
+///
+/// The container's fill and underline are read at paint (ADR-0423 §5), so a
+/// pointer that enters or leaves repaints them and builds nothing, unless the
+/// theme gives a text of the field another style for it: the M3 defaults do so
+/// for the label of a field in error alone.
 ///
 /// # Supporting line
 ///

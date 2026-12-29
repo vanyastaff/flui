@@ -383,6 +383,10 @@ fn action_component_contracts() {
             floating_action_button::hovering_and_pressing_a_fab_repaints_without_building,
         ),
         (
+            "floating_action_button::a fab with an elevation that shows none is not repainted by a build",
+            floating_action_button::a_fab_with_an_elevation_that_shows_none_is_not_repainted_by_a_build,
+        ),
+        (
             "floating_action_button::fab theme slot reaches the mounted materials color and elevation",
             floating_action_button::fab_theme_slot_reaches_the_mounted_materials_color_and_elevation,
         ),

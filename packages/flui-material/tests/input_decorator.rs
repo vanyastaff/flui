@@ -154,8 +154,18 @@ fn under_the_pointer(fill: Color) -> Color {
 /// A pointer over a field repaints its fill and its underline and builds nothing, and so does the
 /// pointer that leaves.
 ///
-/// Red-check: fix the container's fill and border at the build, and the hover is not drawn; hold
-/// the text styles unequal to themselves, and it builds.
+/// Red-check: leave the hover out of what the listener resolves, and it is not drawn.
+/// ```diff
+/// src/input_decorator.rs
+/// -            self.given.with_state(WidgetState::Hovered)
+/// +            self.given
+/// ```
+/// Red-check: hold a build to be out of date at each change of the states, and the hover builds.
+/// ```diff
+/// src/painted_control.rs
+/// -        built != build
+/// +        true || built != build
+/// ```
 pub fn hovering_a_field_repaints_without_building() {
     let mut t = Tester::mount_in(field(underlined(), filled()), decorator_window());
     assert_eq!(container(&mut t), (FILL, IDLE));
@@ -172,8 +182,13 @@ pub fn hovering_a_field_repaints_without_building() {
 /// (`flutter/flutter@3.50.1 packages/flutter/lib/src/material/input_decorator.dart:6037-6058`),
 /// which its text is built with, so that hover builds the field.
 ///
-/// Red-check: leave the label's style out of what the build composed with, and the label keeps
-/// the colour of the field at rest.
+/// Red-check: hold a build to be up to date whatever it composed with, and the label keeps the
+/// colour of the field at rest.
+/// ```diff
+/// src/painted_control.rs
+/// -        built != build
+/// +        false && built != build
+/// ```
 pub fn hovering_a_field_in_error_recolours_its_label() {
     let theme = ThemeData::light();
     let colors = theme.color_scheme;
@@ -214,8 +229,12 @@ pub fn hovering_a_field_in_error_recolours_its_label() {
 /// A field disabled under the pointer shows no hover, and one enabled again shows it at once: the
 /// pointer never left.
 ///
-/// Red-check: resolve a disabled field with the controller's hover, or forget the hover when the
-/// view changes.
+/// Red-check: resolve a disabled field with the controller's hover.
+/// ```diff
+/// src/input_decorator.rs
+/// -            && !self.given.contains_state(WidgetState::Disabled)
+/// +            && true
+/// ```
 pub fn a_field_disabled_under_the_pointer_shows_no_hover() {
     let mut t = Tester::mount_in(field(underlined(), filled()), decorator_window());
     let mouse = HeldPointer::mouse();

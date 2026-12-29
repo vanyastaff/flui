@@ -112,7 +112,13 @@ fn drawn(run: &FrameRun, fill: Color, side: Color) -> (usize, usize) {
 /// A decorated box paints the fill and the border its source holds in place of its decoration's,
 /// repaints at each change with one subscription, and lays nothing out for it.
 ///
-/// Red-check: mark no paint for the field (`#[affects()]`), and the change is not drawn.
+/// Red-check: leave the live value out of the decoration that is painted, and the source is not
+/// drawn.
+/// ```diff
+/// src/proxy/decorated_box.rs
+/// -        let Some(live) = &self.fill_and_border else {
+/// +        let Some(live) = &self.fill_and_border.as_ref().filter(|_| false) else {
+/// ```
 pub(super) fn harness_decorated_box_live_fill_and_border_repaint_without_layout() {
     let (white, grey) = (Color::WHITE, Color::rgb(90, 90, 90));
     let (blue, green) = (Color::rgb(0, 0, 255), Color::rgb(0, 255, 0));
