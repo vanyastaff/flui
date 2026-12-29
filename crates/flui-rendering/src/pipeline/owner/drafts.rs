@@ -117,7 +117,7 @@ impl PipelineOwner {
             }
             (id, node) = (parent_id, parent);
         }
-        self.root_id == Some(id)
+        self.root_id.map(crate::storage::Held::id) == Some(id)
     }
 
     fn take_draft(&mut self, id: RenderId, epoch: AttachmentEpoch) -> Option<DueDraft> {

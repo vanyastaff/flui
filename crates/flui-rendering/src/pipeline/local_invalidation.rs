@@ -363,7 +363,7 @@ impl LocalDirtyInbox {
     fn attached(&self, id: RenderId) -> Option<AttachmentEpoch> {
         let attachments = self.attachments.borrow();
         let attachment = attachments.get(slot_index(id))?.as_ref()?;
-        (attachment.active && attachment.generation == id.generation()).then_some(attachment.epoch)
+        (attachment.names(id) && attachment.is_active()).then_some(attachment.epoch)
     }
 
     /// Withdraws `epoch` of `id`: its marks are dropped and its handles
