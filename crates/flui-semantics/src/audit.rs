@@ -8,9 +8,8 @@
 //!
 //! - [`SemanticsOwner::audit_unnamed`]: an interactive element with no
 //!   accessible name.
-//! - [`SemanticsOwner::audit_target_size`]: an interactive element whose hit
-//!   region inside the clips that do not scroll is smaller than the minimum
-//!   target.
+//! - [`SemanticsOwner::audit_target_size`]: an interactive element of which a pointer
+//!   reaches less than the minimum target once it is scrolled into view.
 //! - [`SemanticsOwner::audit_unreachable`]: an interactive element with no size, or outside the
 //!   window with nothing to scroll it in.
 //!
@@ -26,28 +25,20 @@
 //! count an authored long press; an element operated by a long press alone is
 //! not judged here.
 //!
-//! The hit region is read from the published tree, never from pixels: the
-//! element's bounds inside the window and every clip that does not scroll
-//! (ADR-0400 §5). A clip that never moves (a clip rect, the window's edge)
-//! keeps what it cuts, so a target it cuts to a sliver is judged by the sliver.
-//! The clip of a scrollable ancestor does not shrink a target along the axis it
-//! scrolls, because scrolling reveals the rest: along that axis the target is
-//! judged by the extent it has once revealed, its bounds' up to what the
-//! scrollable itself shows. Across that axis the scrollable's clip does not
-//! move, so a row a vertical list cuts at its side is judged by the width the
-//! list leaves. Judging the part a scrollable shows is the defect Flutter's
-//! tracker records for its `MinimumTapTargetGuideline`, which fails a row
-//! partly scrolled under a pinned app bar (flutter/flutter#144121).
+//! The size of a target is what a pointer reaches of it once every scrollable
+//! above it has revealed as much of it as it can, never what the window shows
+//! of it now (ADR-0400 §5). Which edge moves with a scroll position and which
+//! stays is known where the clips are, so the caller answers it
+//! (`PipelineOwner::revealed_size` in `flui-rendering`); the published bounds
+//! are already narrowed to what shows. Judging the part a scrollable shows is
+//! the defect Flutter's tracker records for its `MinimumTapTargetGuideline`,
+//! which fails a row partly scrolled under a pinned app bar
+//! (flutter/flutter#144121). An element the window does not show at all is not
+//! judged.
 //!
-//! A scrollable is a clipping node (AccessKit's `clips_children`) that
-//! publishes a scroll position or extent along an axis (`scroll_x`, `scroll_y`
-//! and their minimum and maximum), as the semantics assembly publishes it: the
-//! assembly folds every clip that does not scroll into the bounds of the nodes
-//! under it, and under a scrollable keeps a node's whole bounds so a reader can
-//! reveal it. This is not the region the actionability `visible` check reads
-//! (`shown_bounds`): a pointer cannot reach what a viewport hides now, while a
-//! target's size is what it offers once shown. An element the window does not
-//! show at all is not judged.
+//! The slider that stands for a scroll view's position is no target: it covers
+//! the whole view, assistive technology sets its value, and a pointer in it
+//! reaches the content. It is neither judged nor what a missed target lands on.
 //!
 //! Two kinds of target are not judged, from what the tree publishes:
 //!
@@ -69,9 +60,11 @@
 
 use accesskit::{NodeId, TreeId};
 use accesskit_consumer::{FilterResult, NodeRef, TreeState};
+use flui_foundation::RenderId;
+use flui_foundation::geometry::{Rect, Size};
 use flui_protocol::{
-    audit::AuditFinding, audit::AuditRule, tree::ElementId, tree::ElementRef, wire::ActionName,
-    wire::Role,
+    audit::AuditFinding, audit::AuditRule, tree::ElementId, tree::ElementRef, tree::Node,
+    wire::ActionName, wire::Role,
 };
 
 use crate::agent::{
@@ -105,7 +98,7 @@ impl MinimumTarget {
 
     /// Whether a region `width` × `height` logical pixels meets the minimum on
     /// both axes, to within half a hundredth of a logical pixel, which absorbs
-    /// the round-off of the logical-to-device round trip a published extent
+    /// the round-off of summed edges and of the round trip to device pixels a published extent
     /// takes. A non-finite extent, infinite or NaN, does not.
     #[must_use]
     pub fn admits(self, width: f64, height: f64) -> bool {
@@ -117,7 +110,8 @@ impl MinimumTarget {
 /// How far, in logical pixels, an extent may fall short of a
 /// [`MinimumTarget`] and still meet it.
 ///
-/// A published extent is a logical rect scaled to device pixels and back, and
+/// `target_size` measures logical rects, whose edges are sums down the tree. The testing kit's
+/// gesture-alternatives check reads a published extent, scaled to device pixels and back, and
 /// at a ratio that is not a power of two the round trip leaves an extent laid
 /// out at exactly the minimum a few ulps under it (a 44 px target from 7 px to
 /// 51 px: `51 × 1.3 / 1.3 - 7 × 1.3 / 1.3` is `43.999999999999993` in `f64`).
@@ -168,9 +162,13 @@ impl SemanticsOwner {
         })
     }
 
-    /// Every interactive element the window shows whose hit region, inside the
-    /// window and the clips that do not scroll, is smaller than `minimum` on
-    /// either axis, in tree order (module docs).
+    /// Every interactive element the window shows of which a pointer reaches
+    /// less than `minimum` on either axis, in tree order (module docs).
+    ///
+    /// `revealed` answers how much of a rect in the window's coordinates, which
+    /// this render object or a region of it takes up, a pointer reaches once it
+    /// is scrolled into view: `PipelineOwner::revealed_size` in
+    /// `flui-rendering`. What it answers `None` for is not judged.
     ///
     /// # Errors
     ///
@@ -179,9 +177,19 @@ impl SemanticsOwner {
         &self,
         minimum: MinimumTarget,
         placement: Placement,
+        revealed: impl Fn(RenderId, Rect<f64>) -> Option<Size>,
     ) -> Result<Vec<AuditFinding>, WireReadError> {
         let filter = AgentFilter::of(self);
         let published_ratio = self.device_pixel_ratio();
+        // The size `element` was laid out with, and what a pointer reaches of it.
+        let reached = |element: ElementId| {
+            let bounds = self.tree().window_reveal_rect(self.node_of(element)?)?;
+            let reached = revealed(self.render_object_of(element)?, bounds)?;
+            Some((bounds.size(), reached))
+        };
+        let admitted = |element: ElementId| {
+            reached(element).is_some_and(|(_, size)| minimum.admits(size.width, size.height))
+        };
         self.audit(|state, _| {
             let mut findings = Vec::new();
             for node in agent_nodes(state, filter) {
@@ -189,34 +197,33 @@ impl SemanticsOwner {
                     continue;
                 };
                 let wire = wire_node(&node, id, false);
-                if !is_interactive(&wire.actions) {
+                if !is_target(&node, &wire) {
                     continue;
                 }
-                // The window shows none of it: nothing can point at it, and it is not judged.
+                // The window shows none of it, and it is not judged; one on a popup out there is
+                // passed over too (https://github.com/vanyastaff/flui/issues/4939).
                 if shown_bounds(state, &node, published_ratio).is_none() {
                     continue;
                 }
-                let Some((width, height)) = target_extent(state, &node, published_ratio) else {
+                let Some((bounds, Size { width, height })) = reached(id) else {
                     continue;
                 };
                 if minimum.admits(width, height)
                     || is_inline_link(&node, wire.role, filter)
-                    || has_admitted_interactive_ancestor(state, &node, minimum, published_ratio)
+                    || is_in_a_larger_target(&node, admitted)
                 {
                     continue;
                 }
-                let bounds = crate::agent::logical_bounds(&node, published_ratio);
-                let clipped = bounds.is_some_and(|bounds| {
-                    (bounds.width() - width).abs() > CLIP_EPSILON
-                        || (bounds.height() - height).abs() > CLIP_EPSILON
-                });
-                let drawn = match bounds.filter(|_| clipped) {
-                    Some(bounds) => format!(
+                let is_cut = (bounds.width - width).abs() > CLIP_EPSILON
+                    || (bounds.height - height).abs() > CLIP_EPSILON;
+                let drawn = if is_cut {
+                    format!(
                         ", clipped from its {} × {} bounds",
-                        px(bounds.width()),
-                        px(bounds.height())
-                    ),
-                    None => String::new(),
+                        px(bounds.width),
+                        px(bounds.height)
+                    )
+                } else {
+                    String::new()
                 };
                 findings.push(AuditFinding::new(
                     AuditRule::TargetSize,
@@ -331,87 +338,6 @@ impl SemanticsOwner {
 /// close to its bounds is not reported as clipped.
 const CLIP_EPSILON: f64 = 1e-3;
 
-/// The width and height, in logical pixels, of the hit region `node` has once
-/// every scrollable above it has revealed as much of it as it can (module
-/// docs): `None` when it has no bounds.
-///
-/// Each axis is followed from the node up. A clip that does not scroll along
-/// the axis, and the window at the end, cut what is followed. A clipping
-/// ancestor that scrolls along the axis does not cut it: it caps the extent at
-/// what has been followed so far, and from there its own extent is followed,
-/// since the node shows at most as much as its scrollable does.
-fn target_extent(
-    state: &TreeState,
-    node: &NodeRef<'_>,
-    published_ratio: f64,
-) -> Option<(f64, f64)> {
-    let rect = crate::agent::logical_bounds(node, published_ratio)?;
-    let mut across = AxisExtent::new(rect.left(), rect.right());
-    let mut down = AxisExtent::new(rect.top(), rect.bottom());
-    let clips =
-        std::iter::successors(node.parent(), NodeRef::parent).filter(NodeRef::clips_children);
-    for clip in clips {
-        let Some(bounds) = crate::agent::logical_bounds(&clip, published_ratio) else {
-            continue;
-        };
-        let data = clip.data();
-        let scrolls_across = data.scroll_x().is_some()
-            || data.scroll_x_min().is_some()
-            || data.scroll_x_max().is_some();
-        let scrolls_down = data.scroll_y().is_some()
-            || data.scroll_y_min().is_some()
-            || data.scroll_y_max().is_some();
-        across.pass(bounds.left(), bounds.right(), scrolls_across);
-        down.pass(bounds.top(), bounds.bottom(), scrolls_down);
-    }
-    if let Some(window) = crate::agent::logical_bounds(&state.root(), published_ratio) {
-        across.pass(window.left(), window.right(), false);
-        down.pass(window.top(), window.bottom(), false);
-    }
-    Some((across.extent(), down.extent()))
-}
-
-/// One axis of [`target_extent`]'s walk.
-struct AxisExtent {
-    /// The most the target can show along the axis, set by the scrollables
-    /// passed so far; infinite before the first.
-    cap: f64,
-    /// The span followed now, the target's or a scrollable's, as the clips
-    /// passed since leave it.
-    start: f64,
-    end: f64,
-}
-
-impl AxisExtent {
-    fn new(start: f64, end: f64) -> Self {
-        Self {
-            cap: f64::INFINITY,
-            start,
-            end,
-        }
-    }
-
-    /// Passes a clip spanning `start..end` along the axis, which scrolls
-    /// along it or does not.
-    fn pass(&mut self, start: f64, end: f64, scrolls: bool) {
-        if scrolls {
-            self.cap = self.cap.min(self.length());
-            (self.start, self.end) = (start, end);
-        } else {
-            (self.start, self.end) = (self.start.max(start), self.end.min(end));
-        }
-    }
-
-    fn length(&self) -> f64 {
-        (self.end - self.start).max(0.0)
-    }
-
-    /// The extent the target shows along the axis.
-    fn extent(&self) -> f64 {
-        self.cap.min(self.length())
-    }
-}
-
 /// Whether `node` scrolls its children: it publishes a scroll position or extent.
 fn scrolls(node: &NodeRef<'_>) -> bool {
     let data = node.data();
@@ -447,21 +373,18 @@ fn is_inline_link(node: &NodeRef<'_>, role: Role, filter: AgentFilter) -> bool {
         })
 }
 
-/// Whether an ancestor of `node` operates a control and its own hit region
-/// meets `minimum` (module docs).
-fn has_admitted_interactive_ancestor(
-    state: &TreeState,
-    node: &NodeRef<'_>,
-    minimum: MinimumTarget,
-    published_ratio: f64,
-) -> bool {
-    std::iter::successors(node.parent(), NodeRef::parent).any(|ancestor| {
-        let interactive = element_id(&ancestor)
-            .is_some_and(|id| is_interactive(&wire_node(&ancestor, id, false).actions));
-        interactive
-            && target_extent(state, &ancestor, published_ratio)
-                .is_some_and(|(width, height)| minimum.admits(width, height))
+/// Whether `node` is inside a target that is `admitted` (module docs).
+fn is_in_a_larger_target(node: &NodeRef<'_>, admitted: impl Fn(ElementId) -> bool) -> bool {
+    std::iter::successors(node.parent(), NodeRef::parent).any(|above| {
+        element_id(&above)
+            .is_some_and(|id| is_target(&above, &wire_node(&above, id, false)) && admitted(id))
     })
+}
+
+/// Whether a pointer operates `node`, which reads as `wire`: an interactive element but the slider
+/// that stands for a scroll view's position (module docs).
+fn is_target(node: &NodeRef<'_>, wire: &Node) -> bool {
+    is_interactive(&wire.actions) && !(wire.role == Role::Slider && scrolls(node))
 }
 
 /// Whether `actions` include one that operates the control (module docs).

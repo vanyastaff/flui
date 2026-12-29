@@ -910,7 +910,7 @@ What is still unknown, and what would settle each. Nothing below is built on unr
   its approximate paint clip leaves out the header's overlap. The watch reports the paint clip,
   so a row the header paints over is not clipped away, as W19 counts no sibling painted over
   the child. The cost of the leaders was measured by
-  `perf_observers_under_a_spinner_report_nothing_while_nothing_moves`: a few hundred leaders
+  `perf_scaling_observers_under_a_spinner_report_nothing_while_nothing_moves`: a few hundred leaders
   leave a frame's scene work as it is over plain rows, and only the watches under what an
   applied scene changed are read after it.
 - **Layout after build for a roster edit (W9).** The tree's snapshot is replaced in

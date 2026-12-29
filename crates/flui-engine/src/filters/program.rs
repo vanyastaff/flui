@@ -11,8 +11,9 @@ use crate::{
     graph::PassTarget,
     pipelines::fragment_program::{
         FillOutput, FragmentProgramHostUniforms, FragmentProgramPipelines, FragmentProgramSlot,
-        ProgramGeometry, ProgramUse, tile_code,
+        ProgramGeometry, ProgramUse, TiledRead,
     },
+    pipelines::samplers::Tiling,
     record::command_ir::{FilterFrame, ProgramFilterPass},
     resources::{
         GpuResources, generation::Generation, texture_cache::TextureKey, uniform_pool::RingBlock,
@@ -23,8 +24,8 @@ use crate::{
 pub(crate) struct ProgramImage {
     uniforms: FragmentProgramSlot,
     view: wgpu::TextureView,
-    /// Whether the nearest sampler reads it.
-    nearest: bool,
+    /// The sampler that reads it.
+    tiling: Tiling,
     key: TextureKey,
     generation: Generation,
 }
@@ -35,8 +36,8 @@ pub(crate) struct ProgramImage {
 pub(crate) struct ProgramImages([Option<ProgramImage>; 4]);
 
 /// What tells the textures of one draw of a program from another's: for each slot
-/// its image, the placement of its texels, and whether it is read by the nearest one.
-pub(crate) type ProgramTexturesKey = [Option<(TextureKey, Generation, bool)>; 4];
+/// its image, the placement of its texels, and the sampler that reads them.
+pub(crate) type ProgramTexturesKey = [Option<(TextureKey, Generation, Tiling)>; 4];
 
 impl ProgramImages {
     /// The slots as the host's uniform block holds them.
@@ -50,7 +51,7 @@ impl ProgramImages {
     pub(crate) fn key(&self) -> ProgramTexturesKey {
         self.0.each_ref().map(|slot| {
             let image = slot.as_ref()?;
-            Some((image.key.clone(), image.generation, image.nearest))
+            Some((image.key.clone(), image.generation, image.tiling))
         })
     }
 }
@@ -80,9 +81,12 @@ pub(crate) fn resolve_program_slots(
             );
             return None;
         };
-        // `flui_image` (`sampleTiledTextureLevel`) always samples mip level 0,
-        // so requesting mipmaps would allocate unused pyramids in the cache.
-        let key = TextureKey::as_given(image, false);
+        // The nearest texel is answered as the image gives it: a table's alpha is a channel.
+        let key = if image_shader.filter_quality == Some(FilterQuality::None) {
+            TextureKey::as_given(image, false)
+        } else {
+            TextureKey::standalone(image, TiledRead::reads_levels(image_shader))
+        };
         let (cache, ledger) = resources.texture_cache_and_memory_mut();
         let entry = match cache.load_admitted(key.clone(), ledger) {
             Ok(entry) => entry,
@@ -97,30 +101,10 @@ pub(crate) fn resolve_program_slots(
                 return None;
             }
         };
-        let nearest = image_shader.filter_quality == Some(FilterQuality::None);
-        let mut flags = FragmentProgramSlot::FLAG_BOUND;
-        if image_shader.filter_quality == Some(FilterQuality::High) {
-            flags |= FragmentProgramSlot::FLAG_BICUBIC;
-        }
-        if nearest {
-            flags |= FragmentProgramSlot::FLAG_NEAREST;
-        }
-        let (inv_row0, inv_row1) =
-            crate::record::stage_geometry::invert_3x3_affine(image_shader.transform);
         *held = Some(ProgramImage {
-            uniforms: FragmentProgramSlot {
-                atlas_uv: entry.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
-                inv_row0,
-                inv_row1,
-                meta: [
-                    tile_code(image_shader.tile_mode_x),
-                    tile_code(image_shader.tile_mode_y),
-                    flags,
-                    0,
-                ],
-            },
+            uniforms: FragmentProgramSlot::of(image_shader, entry),
             view: entry.view.clone(),
-            nearest,
+            tiling: Tiling::of(image_shader),
             key,
             generation: entry.generation,
         });
@@ -132,16 +116,20 @@ pub(crate) fn resolve_program_slots(
 /// `input` of a filter.
 pub(crate) fn program_textures(
     device: &wgpu::Device,
-    pipelines: &FragmentProgramPipelines,
+    pipelines: &mut FragmentProgramPipelines,
     images: &ProgramImages,
     input: Option<&wgpu::TextureView>,
 ) -> wgpu::BindGroup {
-    let input = input.unwrap_or(&pipelines.transparent_1x1_view);
-    let [first, second, third, fourth] = images.0.each_ref().map(|slot| match slot {
-        Some(image) if image.nearest => (&image.view, &pipelines.nearest_sampler),
-        Some(image) => (&image.view, &pipelines.linear_sampler),
-        None => (&pipelines.transparent_1x1_view, &pipelines.nearest_sampler),
+    let samplers = images.0.each_ref().map(|slot| match slot {
+        Some(image) => pipelines.tiling_sampler(device, image.tiling).clone(),
+        None => pipelines.nearest_sampler.clone(),
     });
+    let views = images.0.each_ref().map(|slot| {
+        slot.as_ref()
+            .map_or(&pipelines.transparent_1x1_view, |image| &image.view)
+    });
+    let input = input.unwrap_or(&pipelines.transparent_1x1_view);
+    let [first, second, third, fourth] = std::array::from_fn(|slot| (views[slot], &samplers[slot]));
     let input = (input, &pipelines.linear_sampler);
     let bound = [first, second, third, fourth, input];
     let entries: [wgpu::BindGroupEntry<'_>; 10] = std::array::from_fn(|place| {
@@ -187,6 +175,10 @@ pub(crate) fn apply_program_filter(
     let Some(slots) = resolve_program_slots(&pass.shader, resources) else {
         return false;
     };
+    // A slot may ask for the levels of an image the frame is the first to read.
+    resources
+        .texture_cache_mut()
+        .encode_pending_mipmaps(encoder);
     let d2n = pass.device_to_node.to_cols_array();
     let support_min_x = (support.left() - input.origin.x as f64) as f32;
     let support_min_y = (support.top() - input.origin.y as f64) as f32;

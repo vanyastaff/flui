@@ -49,7 +49,7 @@ use flui_rendering::{
     constraints::BoxConstraints,
     context::{BoxDryLayoutContext, BoxHitTestContext, BoxIntrinsicsContext, BoxLayoutContext},
     parent_data::BoxParentData,
-    traits::RenderBox,
+    traits::{RenderBox, TextBaseline},
 };
 
 use super::layout_constraints_cell::LayoutConstraintsCell;
@@ -147,7 +147,7 @@ impl RenderBox for RenderLayoutBuilder {
         out.field("needs_build", &self.cell.needs_build());
     }
 
-    fn forwards_baseline_to_only_child(&self) -> bool {
+    fn forwards_baseline_to_only_child(&self, _: TextBaseline) -> bool {
         true
     }
 

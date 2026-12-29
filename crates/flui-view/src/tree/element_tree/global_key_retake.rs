@@ -350,7 +350,7 @@ fn put_under(
     let node = tree.get_mut(id)?;
     owner.dirty_elements.note_subtree_moved();
     node.parent = Some(parent);
-    node.slot = slot;
+    node.set_slot(slot);
     node.set_depth(depth);
     Some(())
 }

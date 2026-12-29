@@ -3,7 +3,7 @@
 //!
 //! A `Vec` that doubles holds, just past a doubling, as much empty room as it holds values, and
 //! while it doubles it holds both copies: a tree of seventy thousand elements stood in room for
-//! 131 072. Pages keep the empty room below one page and copy nothing past the first; an index
+//! 131 072. Pages keep the empty room within one page and copy nothing past the first; an index
 //! costs one load more.
 
 #![expect(
@@ -30,8 +30,9 @@ const fn split(index: usize) -> (usize, usize) {
 /// The first page grows as a `Vec` does, so a small one pays for what it holds; each later page is
 /// asked for whole.
 pub struct PagedVec<T> {
-    /// Every page but the last is full, none is empty, and together they hold `len` values: an
-    /// index below `len` names a page and a place in it. A `Drop` that panics leaves that so.
+    /// Every page but the last is full, none but the first is empty, and together they hold `len`
+    /// values: an index below `len` names a page and a place in it. A `Drop` that panics leaves
+    /// that so.
     pages: Vec<Vec<T>>,
     /// The values of all pages together.
     len: usize,
@@ -110,6 +111,32 @@ impl<T> PagedVec<T> {
     /// The values in order.
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &T> {
         self.pages.iter().flatten()
+    }
+
+    /// Takes the last value out. The page it empties is given back, except the first, whose room
+    /// stays for the next values.
+    pub fn pop(&mut self) -> Option<T> {
+        let value = self.pages.last_mut()?.pop()?;
+        self.len -= 1;
+        if self.pages.len() > 1 && self.pages.last().is_some_and(Vec::is_empty) {
+            self.pages.pop();
+        }
+        Some(value)
+    }
+
+    /// Exchanges the values at `a` and `b`.
+    ///
+    /// # Panics
+    ///
+    /// If either is past the end.
+    pub fn swap(&mut self, a: usize, b: usize) {
+        let ((low, low_place), (high, high_place)) = (split(a.min(b)), split(a.max(b)));
+        if low == high {
+            self.pages[low].swap(low_place, high_place);
+        } else {
+            let (before, from) = self.pages.split_at_mut(high);
+            std::mem::swap(&mut before[low][low_place], &mut from[0][high_place]);
+        }
     }
 
     /// Drops the values from `len` on, and gives back the pages that leaves empty.
@@ -215,7 +242,7 @@ impl<T> PagedSlab<T> {
     ///
     /// # Panics
     ///
-    /// Past `u32::MAX` slots.
+    /// Past the slot `u32::MAX`, the last a link names.
     pub fn insert(&mut self, value: T) -> usize {
         let slot = if let Some(vacant) = self.vacant {
             let slot = &mut self.slots[vacant as usize];
@@ -229,7 +256,7 @@ impl<T> PagedSlab<T> {
             let slot = self.slots.len();
             assert!(
                 u32::try_from(slot).is_ok(),
-                "BUG: a slab holds at most u32::MAX slots"
+                "BUG: a slab has no slot past u32::MAX"
             );
             self.slots.push(Slot::Occupied(value));
             slot

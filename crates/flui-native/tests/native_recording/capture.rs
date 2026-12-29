@@ -432,6 +432,43 @@ pub fn a_scroll_is_recorded_with_the_place_its_event_names() {
     }
 }
 
+/// A key pressed between two clicks is no row of a registry's recording, and the replay names the
+/// second click as the window did.
+///
+/// Red-check: mint the press of a key from `ContactRegistry::presses`, and the second click of the
+/// replay is named by the id the key took.
+pub fn a_key_between_two_clicks_leaves_the_replay_their_names() {
+    let presses = |events: &[PlatformInput]| -> Vec<_> {
+        let pointers = events.iter().filter_map(PlatformInput::as_pointer);
+        pointers
+            .filter_map(|event| match event {
+                PointerEvent::Down(down) => down.press(),
+                _ => None,
+            })
+            .collect()
+    };
+    let (delivered, captured) = record(Backend::Win32, || {
+        let mut registry = ContactRegistry::new(NativeClock::epoch_only());
+        let mut events = decode(&mut registry, &touch(PRESS, 1)).expect("valid");
+        events.extend(
+            decode(
+                &mut registry,
+                &touch(ReadingAction::Release(PointerButton::PRIMARY), 2),
+            )
+            .expect("valid"),
+        );
+        let key = registry.key_pressed().expect("a fresh registry");
+        events.extend(decode(&mut registry, &touch(PRESS, 3)).expect("valid"));
+        assert!(!presses(&events).contains(&key), "a key is named apart");
+        events
+    });
+    let replayed = captured[0]
+        .replay()
+        .expect("a registry's recording replays");
+    assert_eq!(presses(&delivered).len(), 2);
+    assert_eq!(presses(&replayed), presses(&delivered));
+}
+
 /// The click thresholds an OS gives again unchanged, as Windows does on every settings
 /// message, are journaled once; ones that differ are a row.
 pub fn click_thresholds_read_again_unchanged_are_journaled_once() {
@@ -643,7 +680,7 @@ pub fn a_line_capture_sends_each_stream_s_header_then_its_rows_in_the_forms_aske
     }
 }
 
-pub const CASES: [(&str, fn()); 7] = [
+pub const CASES: [(&str, fn()); 8] = [
     (
         "a_line_capture_sends_each_stream_s_header_then_its_rows_in_the_forms_asked",
         a_line_capture_sends_each_stream_s_header_then_its_rows_in_the_forms_asked,
@@ -655,6 +692,10 @@ pub const CASES: [(&str, fn()); 7] = [
     (
         "a_scroll_is_recorded_with_the_place_its_event_names",
         a_scroll_is_recorded_with_the_place_its_event_names,
+    ),
+    (
+        "a_key_between_two_clicks_leaves_the_replay_their_names",
+        a_key_between_two_clicks_leaves_the_replay_their_names,
     ),
     (
         "click_thresholds_read_again_unchanged_are_journaled_once",

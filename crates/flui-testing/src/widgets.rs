@@ -57,7 +57,7 @@ use flui_platform::EventTime;
 use flui_rendering::constraints::{BoxConstraints, SliverGeometry};
 use flui_rendering::layout::Mounted;
 use flui_rendering::pipeline::PipelineCell;
-use flui_rendering::storage::IntrinsicDimension;
+use flui_rendering::storage::{IntrinsicDimension, RenderNode};
 use flui_rendering::testing::inspect;
 use flui_view::BoxedView;
 use flui_view::InheritedView;
@@ -1274,8 +1274,8 @@ impl LaidOut {
             if let Some(render) = node.downcast_render_object::<Mounted<RenderClipPath>>() {
                 return render.configuration().clip_behavior();
             }
-            if let Some(render) = node.downcast_render_object::<RenderFittedBox>() {
-                return render.clip_behavior();
+            if let Some(render) = node.downcast_render_object::<Mounted<RenderFittedBox>>() {
+                return render.configuration().clip_behavior();
             }
             if let Some(render) = node.downcast_render_object::<RenderPhysicalModel>() {
                 return render.clip_behavior();
@@ -1283,8 +1283,10 @@ impl LaidOut {
             if let Some(render) = node.downcast_render_object::<RenderPhysicalShape>() {
                 return render.clip_behavior();
             }
-            if let Some(render) = node.downcast_render_object::<RenderConstraintsTransformBox>() {
-                return render.clip_behavior();
+            if let Some(render) =
+                node.downcast_render_object::<Mounted<RenderConstraintsTransformBox>>()
+            {
+                return render.configuration().clip_behavior();
             }
             panic!(
                 "render node should be a clip-family render object (Rect/RRect/Oval/Path), a \
@@ -1301,7 +1303,8 @@ impl LaidOut {
     /// `RenderAnimatedInset`). It is `true` when a child of the last layout
     /// that committed an answer lies outside the box, and before the first
     /// layout and after a layout that failed, that a descendant degraded or
-    /// whose size the walk refused. Panics if `id` is none of them.
+    /// whose size the walk refused. `RenderFittedBox` and `RenderConstraintsTransformBox` answer
+    /// by the clip they report, so `false` under `Clip::None`. Panics if `id` is none of them.
     pub fn has_visual_overflow(&self, id: RenderId) -> bool {
         self.pipeline_owner.with(|owner| {
             let node = owner
@@ -1320,14 +1323,20 @@ impl LaidOut {
             if let Some(render) = node.downcast_render_object::<RenderGrid>() {
                 return render.has_visual_overflow();
             }
-            if let Some(render) = node.downcast_render_object::<RenderFittedBox>() {
-                return render.has_visual_overflow();
+            if node
+                .downcast_render_object::<Mounted<RenderFittedBox>>()
+                .is_some()
+            {
+                return clips_a_child(node);
             }
             if let Some(render) = node.downcast_render_object::<RenderAnimatedSize>() {
                 return render.has_visual_overflow();
             }
-            if let Some(render) = node.downcast_render_object::<RenderConstraintsTransformBox>() {
-                return render.has_visual_overflow();
+            if node
+                .downcast_render_object::<Mounted<RenderConstraintsTransformBox>>()
+                .is_some()
+            {
+                return clips_a_child(node);
             }
             if let Some(render) = node.downcast_render_object::<RenderAnimatedInset>() {
                 return render.has_visual_overflow();
@@ -1378,18 +1387,6 @@ impl LaidOut {
         self.pipeline_owner
             .with_mut(|owner| owner.box_intrinsic_dimension(id, dimension, extent))
             .expect("box_intrinsic_dimension should succeed for a live box-protocol node")
-    }
-
-    /// The composed translate-then-scale transform of a [`RenderFittedBox`]
-    /// node — the same matrix `paint` pushes and `hit_test` inverts. Panics
-    /// if `id` is not a `RenderFittedBox`.
-    pub fn fitted_box_transform(&self, id: RenderId) -> Matrix4 {
-        self.pipeline_owner.with(|owner| {
-            owner
-                .render_object::<RenderFittedBox>(id)
-                .map(RenderFittedBox::effective_transform)
-                .expect("render node should be a RenderFittedBox")
-        })
     }
 
     /// Whether a [`RenderImage`] node currently holds a decoded image (as
@@ -2117,6 +2114,18 @@ impl LaidOut {
         dispatch_synthetic_pointer(&self.host, event);
         self.contacts.end();
     }
+}
+
+/// Whether a laid out box reports a clip for its first child.
+fn clips_a_child(node: &RenderNode) -> bool {
+    node.as_box().is_some_and(|entry| {
+        entry.state().geometry().is_some_and(|size| {
+            entry
+                .render_object()
+                .describe_approximate_paint_clip(0, size)
+                .is_some()
+        })
+    })
 }
 
 /// Drives a lazy sliver adaptor's (`SliverList`/`SliverGrid`) request ->

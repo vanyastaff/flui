@@ -1410,6 +1410,10 @@ impl View for ReadsNumbers {
 ///
 /// Red-check: keep the reads of an element's earlier build when it builds again (the second row
 /// is woken by the number it no longer reads).
+/// ```diff
+/// src/owner/inherited_dependencies.rs
+/// -            edge.build = FieldSet::NONE;
+/// ```
 #[test]
 fn an_element_is_woken_by_what_its_last_build_read() {
     let builds = Rc::new(Cell::new(0));
@@ -1495,6 +1499,11 @@ impl View for ReadsWhenMounted {
 /// that read (ADR-0074 §5.5).
 ///
 /// Red-check: forget the reads of a lifecycle hook with those of a build.
+/// ```diff
+/// src/owner/inherited_dependencies.rs
+///  edge.build = FieldSet::NONE;
+/// +            edge.lifecycle = FieldSet::NONE;
+/// ```
 #[test]
 fn what_a_state_read_when_created_wakes_its_element_after_later_builds() {
     let builds = Rc::new(Cell::new(0));

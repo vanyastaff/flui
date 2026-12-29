@@ -349,10 +349,11 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderSingleChildViewport<O> {
     /// assistive technology reaches past the edge is the same in every scroll
     /// view.
     fn describe_semantics_clip(&self, _child_slot: usize, size: Size) -> Option<SemanticsClip> {
-        Some(SemanticsClip::ScrollCache(grow_along_axis(
-            Rect::from_origin_size(Point::ZERO, size),
-            self.axis_direction.axis(),
-            DEFAULT_CACHE_EXTENT,
-        )))
+        let along = self.axis_direction.axis();
+        let bounds = Rect::from_origin_size(Point::ZERO, size);
+        Some(SemanticsClip::ScrollCache {
+            bounds: grow_along_axis(bounds, along, DEFAULT_CACHE_EXTENT),
+            along,
+        })
     }
 }

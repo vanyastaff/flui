@@ -434,8 +434,8 @@ pub(crate) fn shifted_boxes_resolve_a_directional_alignment_against_the_ambient_
                     .boxed()
             },
             |laid| {
-                configured(laid, "RenderFittedBox", |r: &RenderFittedBox| {
-                    Some(r.alignment())
+                configured(laid, "RenderFittedBox", |r: &Mounted<RenderFittedBox>| {
+                    Some(r.configuration().alignment())
                 })
             },
             (Some((-1.0, -1.0)), Some((1.0, -1.0)), Some((0.0, 0.0))),

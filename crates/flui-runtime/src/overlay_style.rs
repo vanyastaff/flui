@@ -21,8 +21,8 @@ use flui_platform::{PlatformWindow, SystemUiOverlayStyle};
 pub(crate) struct OverlayStyleCoalescer {
     staged: Cell<Option<SystemUiOverlayStyle>>,
     delivered: Cell<Option<SystemUiOverlayStyle>>,
-    /// The probe's working vector, kept between frames so a probe asks the
-    /// heap for nothing once it holds room for the scene's effects.
+    /// The probe's working vectors, kept between frames so a probe asks the
+    /// heap for nothing once they hold room for the depth of the scene.
     scratch: RefCell<AnnotationScratch>,
 }
 

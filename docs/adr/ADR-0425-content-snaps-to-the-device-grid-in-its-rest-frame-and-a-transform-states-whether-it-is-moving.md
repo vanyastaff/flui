@@ -356,8 +356,8 @@ impl Container { pub fn transform_motion(self, motion: Motion) -> Self; }
 
 `RenderTransform`'s `paint`, `paint_effects` and `owns_effect_layer` (`transform.rs:441-443`,
 `:465-470`, `:186`), `RenderContainer`'s `owns_effect_layer`, `paint_translation` and
-`paint_effects` (`container.rs:287-289`, `:435-439`, `:706-712`) and `RenderFittedBox`'s paint
-(`fitted_box.rs:543`, always at rest) call it where each tests `as_translation` itself today.
+`paint_effects` (`container.rs:287-289`, `:435-439`, `:706-712`) call it where each tests
+`as_translation` itself today; what `RenderFittedBox` shows is always at rest.
 Each setter of the matrix or the motion compares its answer before and after: a layer on both
 sides is a composited-layer update, a crossing is a paint. A moving translation therefore
 reaches the engine as a `moving` layer, and a rebuilt `Transform` or `Container` that says it

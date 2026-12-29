@@ -58,7 +58,7 @@ Targets:
 | Times one question is shown by the system | at most once | `a_question_is_put_to_the_system_once` |
 | What a lease's end leaves | the unanswered question on the system's screen, in the same owner turn; behind a reply sent before, once that is refused or its look at a path begins | `a_lease_that_ends_hands_its_question_to_the_system`, `a_question_whose_last_reply_is_refused_is_the_systems`, `a_question_does_not_wait_for_a_look_whose_client_went` |
 | Answers a caller hears | one: the first resolved, a provider's or the client's | `the_first_answer_of_two_is_the_callers` |
-| Bytes one answer carries | 512 KiB in all; the request's own `max_bytes` where that is less | `an_answer_past_its_bytes_is_refused_and_the_question_stays` |
+| Bytes one answer carries | 512 KiB in all; the request's own `max_bytes` where that is less | `an_answer_past_its_bytes_is_refused_and_the_question_stays`, `a_reply_the_question_cannot_have_leaves_it_open` |
 
 ## Considered options
 
@@ -147,8 +147,8 @@ of the tier `control`; the refusal of §3 names `window.dialog`, so a model that
   question of the next. A replay of a trace pairs it as it pairs a window.
 - `Hold` gains `dialog`, a field of `DriverHolds`: an observer cannot hold it, and `Client::answers` reads the
   lease table, so there is no flag beside it. `set_answerer` is `Sets`.
-- `Authority` gains `files`. A column of the row holds it, as it holds `launch` and `attach`: a front end that was
-  not granted it does not list the row, and one that has no grant of authorities yet lists none that needs one.
+- `Authority` gains `files`. A column of the row holds it, as it holds `launch` and `attach`: `flui mcp` lists the row
+  only under `--allow files`, and a session it was not granted to refuses the call before it is sent (ADR-0421 §9).
   `flui drive` holds it, since a person typed the path.
 - The events `window.dialog_opened` and `window.dialog_closed` carry the handle, the second while the window that closes still has readers. A wait has a condition on the
   state, `{"dialog": true}` or `false`, read as the wait arrives, so a question asked before it is not missed. A

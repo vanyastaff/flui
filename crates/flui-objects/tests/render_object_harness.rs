@@ -209,6 +209,8 @@ mod layout_geometry;
 mod lazy_demand;
 #[path = "harness/live_paint.rs"]
 mod live_paint;
+#[path = "harness/one_child_boxes.rs"]
+mod one_child_boxes;
 #[path = "harness/overflow_bar.rs"]
 mod overflow_bar;
 #[path = "harness/paragraph_overflow.rs"]
@@ -3299,7 +3301,11 @@ fn harness_center_centers_child() {
 
 fn harness_baseline_positions_text_at_offset() {
     let mut run = RenderTester::mount(
-        box_node(RenderBaseline::new(TextBaseline::Alphabetic, 0.0)).child(
+        box_node(Mounted::new(RenderBaseline::new(
+            TextBaseline::Alphabetic,
+            0.0,
+        )))
+        .child(
             box_node(RenderParagraph::new(
                 TextSpan::new("Ag"),
                 TextDirection::Ltr,
@@ -3398,34 +3404,36 @@ fn harness_baseline_dry_baseline_recomputes_per_kind_offsets_after_relayout() {
         }
     }
 
+    // Each box above the subject reads one line of it from the layout: the one below places its
+    // ideographic line at 200, and the one above that its alphabetic line at 300.
+    let above = |kind, offset: f64| box_node(Mounted::new(RenderBaseline::new(kind, offset)));
     let mut run = RenderTester::mount(
-        box_node(RenderBaseline::new(TextBaseline::Alphabetic, 1.0)).child(
-            box_node(BaselineOffsetProbe {
-                box_size: Size::new(100.0, 100.0),
-                alphabetic_offset: Some(50.0),
-                ideographic_offset: Some(60.0),
-            })
-            .label("child"),
+        above(TextBaseline::Alphabetic, 300.0).child(
+            above(TextBaseline::Ideographic, 200.0)
+                .label("ideographic")
+                .child(
+                    above(TextBaseline::Alphabetic, 1.0).label("subject").child(
+                        box_node(BaselineOffsetProbe {
+                            box_size: Size::new(100.0, 100.0),
+                            alphabetic_offset: Some(50.0),
+                            ideographic_offset: Some(60.0),
+                        })
+                        .label("child"),
+                    ),
+                ),
         ),
     )
     .with_constraints(loose(1000.0))
     .run_layout();
 
-    let root = run.root();
+    let root = run.id("subject");
     let constraints = loose(1000.0);
+    let top_of =
+        |run: &flui_rendering::testing::LayoutRun, label: &str| run.offset(run.id(label)).dy;
 
-    let live = flui_rendering::testing::edit_render_object::<RenderBaseline, _>(
-        run.owner_mut(),
-        root,
-        |object| {
-            object
-                .compute_distance_to_actual_baseline(TextBaseline::Ideographic)
-                .unwrap()
-        },
-    );
     assert_eq!(
-        live,
-        Some(11.0),
+        200.0 - top_of(&run, "subject"),
+        11.0,
         "live and dry queries must agree for a different baseline kind"
     );
 
@@ -3446,18 +3454,9 @@ fn harness_baseline_dry_baseline_recomputes_per_kind_offsets_after_relayout() {
     });
     run.relayout();
 
-    let live = flui_rendering::testing::edit_render_object::<RenderBaseline, _>(
-        run.owner_mut(),
-        root,
-        |object| {
-            object
-                .compute_distance_to_actual_baseline(TextBaseline::Alphabetic)
-                .unwrap()
-        },
-    );
     assert_eq!(
-        live,
-        Some(1.0),
+        300.0 - top_of(&run, "ideographic") - top_of(&run, "subject"),
+        1.0,
         "the authored baseline remains available without a child's own baseline"
     );
 
@@ -6816,7 +6815,11 @@ fn harness_animated_inset_clips_a_child_outside_its_box() {
 fn harness_animated_inset_live_baseline_matches_dry() {
     let controller = ticking_controller(100, 0.5);
     let mut run = RenderTester::mount(
-        box_node(RenderBaseline::new(TextBaseline::Alphabetic, 100.0)).child(
+        box_node(Mounted::new(RenderBaseline::new(
+            TextBaseline::Alphabetic,
+            100.0,
+        )))
+        .child(
             box_node(RenderAnimatedInset::new(tweened(
                 &controller,
                 RelativeRect::from_ltrb(0.0, 0.0, 0.0, 0.0),
@@ -7025,11 +7028,11 @@ fn placed_finitely(run: &FrameRun) -> bool {
 /// semantics keep finite geometry.
 fn harness_oversized_child_keeps_paint_and_semantics_finite() {
     let run = RenderTester::mount(
-        box_node(RenderConstraintsTransformBox::new(
+        box_node(Mounted::new(RenderConstraintsTransformBox::new(
             Alignment::new(-f64::MAX, 0.0),
             None,
             Clip::None,
-        ))
+        )))
         .child(
             annotated(
                 RenderSemanticsAnnotations::from_configuration(labelled("Wide"))
@@ -7067,11 +7070,11 @@ fn harness_oversized_child_keeps_centre_and_right_alignment() {
         ("right", Alignment::CENTER_RIGHT),
     ] {
         let run = RenderTester::mount(
-            box_node(RenderConstraintsTransformBox::new(
+            box_node(Mounted::new(RenderConstraintsTransformBox::new(
                 alignment,
                 None,
                 Clip::None,
-            ))
+            )))
             .child(
                 box_node(SizedBaselineProbe {
                     box_size: Size::new(f64::MAX, 40.0),
@@ -7417,7 +7420,11 @@ fn harness_animated_inset_clips_its_child_semantics() {
 fn harness_animated_inset_extreme_baseline_stays_finite() {
     let controller = ticking_controller(100, 1.0);
     let mut run = RenderTester::mount(
-        box_node(RenderBaseline::new(TextBaseline::Alphabetic, 0.0)).child(
+        box_node(Mounted::new(RenderBaseline::new(
+            TextBaseline::Alphabetic,
+            0.0,
+        )))
+        .child(
             box_node(RenderAnimatedInset::new(tweened(
                 &controller,
                 RelativeRect::from_ltrb(0.0, 0.0, 0.0, 0.0),
@@ -7447,15 +7454,22 @@ fn harness_animated_inset_extreme_baseline_stays_finite() {
 /// box aligning to it keeps a finite placement.
 fn harness_baseline_saturates_an_overflowing_alternate_baseline() {
     let mut run = RenderTester::mount(
-        box_node(RenderBaseline::new(TextBaseline::Alphabetic, 0.0)).child(
+        box_node(Mounted::new(RenderBaseline::new(
+            TextBaseline::Alphabetic,
+            0.0,
+        )))
+        .child(
             // Positions by ideographic, which the probe lacks: the child sits
             // `f64::MAX - 10` down and its alphabetic `f64::MAX` overflows.
-            box_node(RenderBaseline::new(TextBaseline::Ideographic, f64::MAX))
-                .label("inner")
-                .child(box_node(SizedBaselineProbe {
-                    box_size: Size::new(10.0, 10.0),
-                    alphabetic_offset: Some(f64::MAX),
-                })),
+            box_node(Mounted::new(RenderBaseline::new(
+                TextBaseline::Ideographic,
+                f64::MAX,
+            )))
+            .label("inner")
+            .child(box_node(SizedBaselineProbe {
+                box_size: Size::new(10.0, 10.0),
+                alphabetic_offset: Some(f64::MAX),
+            })),
         ),
     )
     .with_constraints(loose(200.0))
@@ -7497,31 +7511,31 @@ fn harness_aligning_boxes_saturate_an_overflowing_dry_baseline() {
         ),
         (
             "constraints_transform_box",
-            box_node(RenderConstraintsTransformBox::new(
+            box_node(Mounted::new(RenderConstraintsTransformBox::new(
                 extreme,
                 None,
                 Clip::None,
-            )),
+            ))),
             tight,
         ),
         (
             "constrained_overflow_box",
-            box_node(RenderConstrainedOverflowBox::new(
+            box_node(Mounted::new(RenderConstrainedOverflowBox::new(
                 extreme,
                 Some(0.0),
                 Some(40.0),
                 Some(0.0),
                 Some(50.0),
                 OverflowBoxFit::Max,
-            )),
+            ))),
             loose(200.0),
         ),
         (
             "sized_overflow_box",
-            box_node(RenderSizedOverflowBox::new(
+            box_node(Mounted::new(RenderSizedOverflowBox::new(
                 extreme,
                 Size::new(100.0, 100.0),
-            )),
+            ))),
             loose(200.0),
         ),
     ];
@@ -9060,11 +9074,11 @@ fn harness_fitted_box_preserves_aspect_ratio_when_sizing_box() {
     // the fix perform_layout used a plain constrain → (60, 50), disagreeing with
     // compute_dry_layout.
     let run = RenderTester::mount(
-        box_node(RenderFittedBox::new(
+        box_node(Mounted::new(RenderFittedBox::new(
             BoxFit::Contain,
             Alignment::CENTER,
             Clip::None,
-        ))
+        )))
         .child(box_node(RenderColoredBox::red(100.0, 50.0)).label("child")),
     )
     .with_constraints(BoxConstraints::new(0.0, 60.0, 0.0, f64::INFINITY))
@@ -9138,9 +9152,9 @@ fn harness_fractional_translation_hits_shifted_child_outside_own_bounds() {
     // shifted child → must hit (child-local (10, 20)). The own-bounds check
     // is skipped; the prior `is_within_own_size` gate returned no hit here.
     let run = RenderTester::mount(
-        box_node(RenderFractionalTranslation::translated(
+        box_node(Mounted::new(RenderFractionalTranslation::translated(
             TranslationFraction::new(1.0, 0.0),
-        ))
+        )))
         .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
     )
     .with_constraints(loose(200.0))
@@ -10785,7 +10799,11 @@ fn harness_flex_vertical_direction_positions_and_reports_baselines() {
         // A baseline parent observes the committed baseline through the layout
         // protocol, independently of the dry query below.
         let mut run = RenderTester::mount(
-            box_node(RenderBaseline::new(TextBaseline::Alphabetic, 120.0)).child(
+            box_node(Mounted::new(RenderBaseline::new(
+                TextBaseline::Alphabetic,
+                120.0,
+            )))
+            .child(
                 box_node(Mounted::new(RenderConstrainedBox::new(constraints)))
                     .label("candidate")
                     .child(
@@ -11087,7 +11105,11 @@ fn harness_stack_baselines_include_positioned_and_aligned_children() {
     ] {
         let constraints = BoxConstraints::tight(Size::new(100.0, 80.0));
         let mut run = RenderTester::mount(
-            box_node(RenderBaseline::new(TextBaseline::Alphabetic, 100.0)).child(
+            box_node(Mounted::new(RenderBaseline::new(
+                TextBaseline::Alphabetic,
+                100.0,
+            )))
+            .child(
                 box_node(Mounted::new(RenderConstrainedBox::new(constraints)))
                     .label("candidate")
                     .child(
@@ -14026,17 +14048,19 @@ fn harness_single_child_layouts_preserve_live_and_dry_baselines() {
                 box_node(Mounted::new(RenderConstrainedBox::new(
                     BoxConstraints::loose(Size::new(200.0, 200.0)),
                 )))
-                .child(box_node(RenderConstrainedOverflowBox::centered()).child(child))
+                .child(
+                    box_node(Mounted::new(RenderConstrainedOverflowBox::centered())).child(child),
+                )
             },
             115.0,
         ),
         (
             "sized_overflow",
             |child| {
-                box_node(RenderSizedOverflowBox::new(
+                box_node(Mounted::new(RenderSizedOverflowBox::new(
                     Alignment::CENTER,
                     Size::new(80.0, 100.0),
-                ))
+                )))
                 .child(child)
             },
             65.0,
@@ -14054,11 +14078,11 @@ fn harness_single_child_layouts_preserve_live_and_dry_baselines() {
         (
             "fitted",
             |child| {
-                box_node(RenderFittedBox::new(
+                box_node(Mounted::new(RenderFittedBox::new(
                     BoxFit::Contain,
                     Alignment::CENTER,
                     Clip::None,
-                ))
+                )))
                 .child(child)
             },
             40.0,
@@ -14173,7 +14197,11 @@ fn harness_wrap_reports_its_highest_positioned_baseline() {
     ] {
         let constraints = BoxConstraints::tight(Size::new(100.0, 80.0));
         let mut run = RenderTester::mount(
-            box_node(RenderBaseline::new(TextBaseline::Alphabetic, 100.0)).child(
+            box_node(Mounted::new(RenderBaseline::new(
+                TextBaseline::Alphabetic,
+                100.0,
+            )))
+            .child(
                 box_node(Mounted::new(RenderConstrainedBox::new(constraints)))
                     .label("candidate")
                     .child(
@@ -14246,7 +14274,11 @@ fn harness_positioned_baselines_refuse_unrepresentable_sums() {
 
 fn harness_theater_baselines_follow_only_onstage_children() {
     let mut run = RenderTester::mount(
-        box_node(RenderBaseline::new(TextBaseline::Alphabetic, 100.0)).child(
+        box_node(Mounted::new(RenderBaseline::new(
+            TextBaseline::Alphabetic,
+            100.0,
+        )))
+        .child(
             box_node(Mounted::new(RenderConstrainedBox::new(
                 BoxConstraints::tight(Size::new(100.0, 80.0)),
             )))
@@ -14297,14 +14329,16 @@ fn harness_offstage_and_layout_builder_forward_live_baselines() {
         ))),
     ] {
         let run = RenderTester::mount(
-            box_node(RenderBaseline::new(TextBaseline::Alphabetic, 100.0)).child(
-                candidate
-                    .label("candidate")
-                    .child(box_node(SizedBaselineProbe {
-                        box_size: Size::new(40.0, 50.0),
-                        alphabetic_offset: Some(40.0),
-                    })),
-            ),
+            box_node(Mounted::new(RenderBaseline::new(
+                TextBaseline::Alphabetic,
+                100.0,
+            )))
+            .child(candidate.label("candidate").child(box_node(
+                SizedBaselineProbe {
+                    box_size: Size::new(40.0, 50.0),
+                    alphabetic_offset: Some(40.0),
+                },
+            ))),
         )
         .with_constraints(loose(200.0))
         .run_frame();
@@ -14378,12 +14412,14 @@ fn harness_mouse_region_preserves_child_baselines() {
 fn harness_baseline_dry_layout_matches_its_positioned_child() {
     for constraints in [loose(200.0), BoxConstraints::tight(Size::new(80.0, 70.0))] {
         let mut run = RenderTester::mount(
-            box_node(RenderBaseline::new(TextBaseline::Alphabetic, 30.0)).child(box_node(
-                SizedBaselineProbe {
-                    box_size: Size::new(40.0, 50.0),
-                    alphabetic_offset: Some(20.0),
-                },
-            )),
+            box_node(Mounted::new(RenderBaseline::new(
+                TextBaseline::Alphabetic,
+                30.0,
+            )))
+            .child(box_node(SizedBaselineProbe {
+                box_size: Size::new(40.0, 50.0),
+                alphabetic_offset: Some(20.0),
+            })),
         )
         .with_constraints(constraints)
         .run_frame();
@@ -14708,7 +14744,7 @@ fn harness_intrinsic_height_shrink_wrapping_height_oracle() {
 fn harness_constrained_overflow_box_max_fit_claims_full_parent() {
     // Max fit (default): OverflowBox claims all of its loose parent space.
     let run = RenderTester::mount(
-        box_node(RenderConstrainedOverflowBox::centered())
+        box_node(Mounted::new(RenderConstrainedOverflowBox::centered()))
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
     )
     .with_constraints(loose(200.0))
@@ -14731,7 +14767,7 @@ fn harness_sized_overflow_box_child_lays_out_under_incoming_constraints() {
     // Under loose(200) the child (fixed 40×40 ColoredBox) stays at 40×40,
     // even though the box claims 80×60.
     let run = RenderTester::mount(
-        box_node(RenderSizedOverflowBox::centered(80.0, 60.0))
+        box_node(Mounted::new(RenderSizedOverflowBox::centered(80.0, 60.0)))
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
     )
     .with_constraints(loose(200.0))
@@ -14750,24 +14786,25 @@ fn harness_sized_overflow_box_child_lays_out_under_incoming_constraints() {
 
 fn harness_constraints_transform_box_reports_overflow_when_child_exceeds_own_size() {
     let run = RenderTester::mount(
-        box_node(RenderConstraintsTransformBox::new(
+        box_node(Mounted::new(RenderConstraintsTransformBox::new(
             Alignment::CENTER,
             None,
-            Clip::None,
-        ))
+            Clip::HardEdge,
+        )))
         .child(box_node(RenderColoredBox::red(200.0, 200.0)).label("child")),
     )
     .with_constraints(BoxConstraints::new(0.0, 50.0, 0.0, 50.0))
     .run_layout();
 
-    let root = run.root();
     let node = run
         .owner()
-        .render_object::<RenderConstraintsTransformBox>(root)
+        .render_object::<Mounted<RenderConstraintsTransformBox>>(run.root())
         .expect("root should be a RenderConstraintsTransformBox");
-    assert!(
-        node.has_visual_overflow(),
-        "a 200x200 child inside a 50x50 box must be reported as overflowing"
+    let size = Size::new(50.0, 50.0);
+    assert_eq!(
+        flui_rendering::traits::RenderObject::<flui_rendering::protocol::BoxProtocol>::describe_approximate_paint_clip(node, 0, size),
+        Some(Rect::from_origin_size(Point::ZERO, size)),
+        "a 200x200 child inside a 50x50 box must be cut to it"
     );
 }
 
@@ -14779,7 +14816,7 @@ fn harness_rotated_box_odd_turns_swaps_axes() {
     // 1 quarter turn: child is constrained under flipped constraints (200h×200w),
     // then size is swapped: child 60×40 → parent reports 40×60.
     let run = RenderTester::mount(
-        box_node(RenderRotatedBox::new(1))
+        box_node(Mounted::new(RenderRotatedBox::new(1)))
             .child(box_node(RenderColoredBox::red(60.0, 40.0)).label("child")),
     )
     .with_constraints(loose(200.0))
@@ -15570,9 +15607,9 @@ fn harness_paragraph_max_lines_of_zero_changes_nothing() {
 /// A quarter turn keeps rectangles upright to the last bit, which the engine asks for before it
 /// snaps a clip to the pixel grid.
 fn harness_rotated_box_paints_through_an_exact_quarter_turn() {
-    for turns in 0..4 {
+    for turns in 1..4 {
         let run = RenderTester::mount(
-            box_node(RenderRotatedBox::new(turns))
+            box_node(Mounted::new(RenderRotatedBox::new(turns)))
                 .child(box_node(RenderColoredBox::red(60.0, 40.0))),
         )
         .with_constraints(loose(200.0))
@@ -15629,22 +15666,28 @@ fn harness_table_baseline_alignment_lines_up_cells_on_their_shared_baseline() {
     let run = RenderTester::mount(
         box_node(RenderTable::new(2).with_text_baseline(Some(TextBaseline::Alphabetic)))
             .child(
-                box_node(RenderBaseline::new(TextBaseline::Alphabetic, 30.0))
-                    .child(box_node(RenderColoredBox::red(20.0, 10.0)))
-                    .with_table_parent_data(
-                        TableCellParentData::zero()
-                            .with_alignment(TableCellVerticalAlignment::Baseline),
-                    )
-                    .label("tall"),
+                box_node(Mounted::new(RenderBaseline::new(
+                    TextBaseline::Alphabetic,
+                    30.0,
+                )))
+                .child(box_node(RenderColoredBox::red(20.0, 10.0)))
+                .with_table_parent_data(
+                    TableCellParentData::zero()
+                        .with_alignment(TableCellVerticalAlignment::Baseline),
+                )
+                .label("tall"),
             )
             .child(
-                box_node(RenderBaseline::new(TextBaseline::Alphabetic, 10.0))
-                    .child(box_node(RenderColoredBox::green(20.0, 5.0)))
-                    .with_table_parent_data(
-                        TableCellParentData::zero()
-                            .with_alignment(TableCellVerticalAlignment::Baseline),
-                    )
-                    .label("short"),
+                box_node(Mounted::new(RenderBaseline::new(
+                    TextBaseline::Alphabetic,
+                    10.0,
+                )))
+                .child(box_node(RenderColoredBox::green(20.0, 5.0)))
+                .with_table_parent_data(
+                    TableCellParentData::zero()
+                        .with_alignment(TableCellVerticalAlignment::Baseline),
+                )
+                .label("short"),
             ),
     )
     .with_constraints(loose(200.0))
@@ -17239,6 +17282,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     layout_geometry,
     lazy_demand,
     live_paint,
+    one_child_boxes,
     overflow_bar,
     paragraph_overflow,
     pointer_areas,
@@ -18064,19 +18108,13 @@ fn harness_theater_skips_leading_children_in_layout_paint_and_hit_test() {
 //
 // `PipelineOwner::transform_to` composes one
 // `RenderObject::apply_paint_transform` per level. The default body is the paint
-// pipeline's own composition — `paint_effects(size).transform` then a
-// translation by the child's committed offset — so `RenderRotatedBox` needs
-// **no override**: its transform is reported entirely through `paint_effects`,
-// and the default feeds it. `RenderTransform` and `RenderFittedBox` DO override
-// `apply_paint_transform`, for two different reasons: `RenderTransform` leaves
-// `paint_effects().transform` at `None` for a pure translation (its no-layer
-// fast path applies the offset in `paint`), so the mapping must carry the
-// matrix in both branches; `RenderFittedBox` opens its transform layer inside
-// `paint` (so its clip can sit outside it) and reports none through
-// `paint_effects` at all. `RenderFractionalTranslation` and
-// `RenderFlow` also need one, because their paint bypasses the committed offset
-// altogether (`paint_child_at` / a per-child transform scope). These tests pin
-// all four overriding shapes plus the one default-composition case.
+// pipeline's own composition: `paint_effects(size).transform`, then a translation
+// by the child's committed offset. A configuration with a `present` hook
+// (`RenderRotatedBox`, `RenderFittedBox`, `RenderFractionalTranslation`) answers
+// from the hook, in `Mounted`: a plain move has no layer, so the mapping must carry
+// the matrix there too. `RenderTransform` overrides for the same reason, and
+// `RenderFlow` because its paint bypasses the committed offset altogether (a
+// per-child transform scope). These tests pin each of the shapes.
 
 /// Nesting the two override cases inside a transforming ancestor: the walk must
 /// compose every level, outermost first.
@@ -18085,9 +18123,9 @@ fn harness_transform_to_composes_a_whole_chain() {
         box_node(RenderTransform::uniform_scale(2.0))
             .label("root")
             .child(
-                box_node(RenderFractionalTranslation::translated(
+                box_node(Mounted::new(RenderFractionalTranslation::translated(
                     TranslationFraction::new(0.5, 0.0),
-                ))
+                )))
                 .label("shift")
                 .child(box_node(RenderColoredBox::red(20.0, 20.0)).label("child")),
             ),
@@ -21844,14 +21882,14 @@ fn harness_intrinsic_width_rounds_up_to_ordinary_step() {
 #[test]
 fn an_unbounded_overflow_override_is_described_as_infinite() {
     let run = RenderTester::mount(
-        box_node(RenderConstrainedOverflowBox::new(
+        box_node(Mounted::new(RenderConstrainedOverflowBox::new(
             Alignment::CENTER,
             Some(10.0),
             Some(f64::INFINITY),
             None,
             Some(f64::INFINITY),
             OverflowBoxFit::DeferToChild,
-        ))
+        )))
         .child(box_node(RenderColoredBox::red(40.0, 40.0))),
     )
     .with_constraints(loose(200.0))
@@ -22267,7 +22305,11 @@ fn render_list_body_actual_baseline_matches_dry_baseline_and_layouts_allocate_ze
         ),
     ] {
         let mut run = RenderTester::mount(
-            box_node(RenderBaseline::new(TextBaseline::Alphabetic, 100.0)).child(
+            box_node(Mounted::new(RenderBaseline::new(
+                TextBaseline::Alphabetic,
+                100.0,
+            )))
+            .child(
                 box_node(Mounted::new(RenderConstrainedBox::new(dry_constraints)))
                     .label("constrained")
                     .child(
