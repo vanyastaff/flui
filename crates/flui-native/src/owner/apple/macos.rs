@@ -1,5 +1,5 @@
 //! The macOS owner thread: the AppKit `NSApplication` loop and its delegate,
-//! the owner lane every thread-affine AppKit call travels through, and the wake
+//! the owner lane work reaches it by from elsewhere or on a later turn, and the wake
 //! pump that actuates the registered wake deadline.
 //!
 //! [`MacOSLoop`] is the loop of the macOS host's table. It tracks the open

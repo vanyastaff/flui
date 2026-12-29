@@ -272,7 +272,7 @@ impl ViewText for TextView {
 /// One macOS window's text position: its content view's [`TextClient`],
 /// handed to the presentation as the window's store host.
 pub struct MacOSTextInput {
-    /// The window's content view, with its owner lane and whether it has
+    /// The window's content view, and whether it has
     /// closed.
     ///
     /// The view is not retained: the position borrows the window it was made

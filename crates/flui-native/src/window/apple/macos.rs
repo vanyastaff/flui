@@ -388,9 +388,7 @@ impl MacOSWindowState {
 impl std::fmt::Debug for MacOSWindow {
     // Hand-written: `ns_window` is shown by its address (its `Debug` would
     // message the object), and `WindowDelivery` is a callback payload; neither
-    // has a useful Debug form. `owner` (the dispatch lane) has no useful Debug
-    // representation either, so it is skipped along with them by
-    // `finish_non_exhaustive`.
+    // has a useful Debug form, so `finish_non_exhaustive` skips them.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MacOSWindow")
             .field("ns_window", &self.native_key())
