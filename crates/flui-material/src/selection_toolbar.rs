@@ -12,6 +12,8 @@
 //! theme's `on_surface` once a theme sets its own. The overflow button is
 //! the `more_vert` icon, `arrow_back` once the toolbar expands into a column,
 //! in the scheme's `on_surface_variant`.
+//! A button shows a press and a hover in the colour of its label or icon, as `TextButton` and
+//! `IconButton` do.
 //!
 //! Flutter shows this toolbar on Android only
 //! (`AdaptiveTextSelectionToolbar.build`,
@@ -30,7 +32,7 @@ use flui_sdk::painting::paint::Clip;
 use flui_sdk::painting::styling::{BorderRadius, Color};
 use flui_sdk::painting::typography::{FontWeight, TextStyle};
 use flui_sdk::platform::TargetPlatform;
-use flui_sdk::rendering::{BoxConstraints, HitTestBehavior};
+use flui_sdk::rendering::BoxConstraints;
 use flui_sdk::semantics::SemanticsRole;
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::EventContext;
@@ -38,11 +40,13 @@ use flui_sdk::view::environment::PlatformConvention;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
     Align, BoxedWidgetsLocalizations, ConstrainedBox, DefaultTextStyle, Directionality,
-    ExcludeSemantics, GestureDetector, Icon, IconData, MenuItem, Padding, PlainSelectionMenu,
-    SelectionMenu, SelectionPopup, Semantics, Text, ToolbarItems, ToolbarPlacementWatch,
+    ExcludeSemantics, Icon, IconData, MenuItem, Padding, PlainSelectionMenu, SelectionMenu,
+    SelectionPopup, Semantics, Text, ToolbarItems, ToolbarPlacementWatch, WidgetStateProperty,
 };
 
 use crate::color_scheme::ColorScheme;
+use crate::elevated_button::pressed_hovered_overlay;
+use crate::ink_well::InkWell;
 use crate::material::Material;
 use crate::shape::MaterialShape;
 use crate::theme::Theme;
@@ -50,9 +54,8 @@ use crate::theme::Theme;
 /// The toolbar's height, Flutter's `_kToolbarHeight`.
 const TOOLBAR_HEIGHT: f64 = 44.0;
 
-/// A button's least width, Flutter's `kMinInteractiveDimension`. Its height
-/// is the toolbar's, which caps Flutter's 48 px minimum in the row; the open
-/// column keeps 44 px rows where Flutter's are 48 px tall.
+/// A button's least width and height, Flutter's `kMinInteractiveDimension`. The row caps the
+/// height at the toolbar's; a row of the open column has all of it.
 const MIN_TARGET: f64 = 48.0;
 
 /// A button's padding at an end of the row, Flutter's `_kEndPadding`.
@@ -115,8 +118,8 @@ fn button_padding(index: usize, count: usize) -> (f64, f64) {
 }
 
 /// One button of the toolbar: `child` shown at `align` in the room its
-/// padding leaves, `label` heard, `tap` run on a
-/// tap. It never takes the focus, so the field keeps it and its input
+/// padding leaves, `label` heard, `tap` run on a tap, a press and a hover shown in `ink`. It never
+/// takes the focus, so the field keeps it and its input
 /// session.
 #[track_caller]
 fn toolbar_button(
@@ -125,6 +128,7 @@ fn toolbar_button(
     padding: (f64, f64),
     direction: TextDirection,
     align: Alignment,
+    ink: Color,
     tap: impl Fn(&mut EventContext<'_>) + 'static,
 ) -> BoxedView {
     let (left, right) = match direction {
@@ -136,14 +140,16 @@ fn toolbar_button(
         .role(SemanticsRole::Button)
         .label(label)
         .child(
-            GestureDetector::new()
-                .behavior(HitTestBehavior::Opaque)
+            InkWell::new()
                 .on_tap(move |ctx| tap(ctx))
+                .overlay_color(WidgetStateProperty::resolve_with(move |states| {
+                    pressed_hovered_overlay(states, ink)
+                }))
                 .child(
                     ConstrainedBox::new(BoxConstraints::new(
                         MIN_TARGET,
                         f64::INFINITY,
-                        TOOLBAR_HEIGHT,
+                        MIN_TARGET,
                         f64::INFINITY,
                     ))
                     .child(
@@ -204,38 +210,42 @@ impl SelectionMenu for MaterialSelectionMenu {
                     button_padding(index, count),
                     direction,
                     start,
+                    label_color,
                     move |ctx| {
                         let _ = chosen.perform(ctx);
                     },
                 )
             })
             .collect();
-        let row = ToolbarItems::new(buttons).overflow_button(move |controller, ctx| {
-            let strings = BoxedWidgetsLocalizations::of(ctx);
-            let (glyph, label) = if controller.is_expanded() {
-                (
-                    IconData {
-                        match_text_direction: true,
-                        ..IconData::new(ARROW_BACK).with_font_family("Material Icons")
-                    },
-                    strings.back_button_label(),
+        let row = ToolbarItems::new(buttons)
+            .row_height(TOOLBAR_HEIGHT)
+            .overflow_button(move |controller, ctx| {
+                let strings = BoxedWidgetsLocalizations::of(ctx);
+                let (glyph, label) = if controller.is_expanded() {
+                    (
+                        IconData {
+                            match_text_direction: true,
+                            ..IconData::new(ARROW_BACK).with_font_family("Material Icons")
+                        },
+                        strings.back_button_label(),
+                    )
+                } else {
+                    (
+                        IconData::new(MORE_VERT).with_font_family("Material Icons"),
+                        strings.more_button_label(),
+                    )
+                };
+                let controller = controller.clone();
+                toolbar_button(
+                    Icon::new(glyph).color(icon_color).boxed(),
+                    label.to_owned(),
+                    (0.0, 0.0),
+                    direction,
+                    Alignment::CENTER,
+                    icon_color,
+                    move |_ctx| controller.toggle(),
                 )
-            } else {
-                (
-                    IconData::new(MORE_VERT).with_font_family("Material Icons"),
-                    strings.more_button_label(),
-                )
-            };
-            let controller = controller.clone();
-            toolbar_button(
-                Icon::new(glyph).color(icon_color).boxed(),
-                label.to_owned(),
-                (0.0, 0.0),
-                direction,
-                Alignment::CENTER,
-                move |_ctx| controller.toggle(),
-            )
-        });
+            });
         Semantics::new()
             .container(true)
             .role(SemanticsRole::Toolbar)

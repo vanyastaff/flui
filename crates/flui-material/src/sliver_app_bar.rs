@@ -141,6 +141,13 @@ impl SliverAppBar {
         self
     }
 
+    /// Sets the shadow color. See [`AppBar::shadow_color`].
+    #[must_use]
+    pub fn shadow_color(mut self, color: Color) -> Self {
+        self.app_bar = self.app_bar.shadow_color(color);
+        self
+    }
+
     /// Sets the elevation. See [`AppBar::elevation`].
     #[must_use]
     pub fn elevation(mut self, elevation: f64) -> Self {

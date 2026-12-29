@@ -66,8 +66,9 @@ child of rank -1 is read first, wherever it is shown.
 fn child_reading_rank(&self, child_slot: usize) -> i32 { 0 }
 ```
 
-It is total: it answers for any slot in any state, 0 where it knows nothing, and equal ranks fall back to the
-declaration. It borrows nothing a layout holds and runs no user code.
+It is total: it answers for any slot in any state, 0 where it gives no order, and equal ranks fall back to the
+declaration. A slot its last layout did not place, one inserted since included, is answered as a child that layout
+leaves out. It borrows nothing a layout holds and runs no user code.
 
 An answer that comes out of a layout is *the order the last accepted layout showed*, the direction included. Only
 `perform_layout` writes it, and only once nothing can refuse the layout any more. An update of the configuration does
@@ -83,13 +84,18 @@ starts at:
 - `RenderFlex`, vertical with `Up`: last to first. A horizontal one answers 0: there `Up` moves children across the
   row and reorders none.
 - `RenderListBody`: last to first when it is reversed. A physical `AxisDirection` cannot tell a reversed body in
-  left-to-right text from a plain one in right-to-left text, so the render object is told which it is. Going from one
-  to the other moves no child and reports `SEMANTICS`.
+  left-to-right text from a plain one in right-to-left text, so the render object is told how text reads:
+  `with_text_direction(TextDirection)` and `set_text_direction(TextDirection)`, `Ltr` until it is told. It is reversed
+  when it runs `BottomToTop`, or against the text: `RightToLeft` in `Ltr`, `LeftToRight` in `Rtl`. That is derived and
+  not a `reversed` flag beside the direction, which could contradict it, and a `BottomToTop` body made without the
+  widget is right with no further call. A turn of the text alone that changes the answer moves no child and reports
+  `SEMANTICS`.
 - `RenderOverflowBar` with `Up`: last to first while its last layout is a column, 0 while it is a row.
 - `RenderWrap` with `Up`: by the runs of its last layout. A horizontal wrap is read from the last run to the first
   and each run as declared; a vertical one from the first run to the last and each run from its last child. The
   indicator of a wrap with `max_runs` belongs to the run it ends. The children the wrap leaves out come after all it
-  shows, as declared.
+  shows, as declared: its answer for them is `i32::MAX`, above every rank it gives a child it shows, and a child
+  inserted since the last layout is one of them.
 - `RenderToolbarItems`: the button before the items while its last layout is expanded and has some left over.
 
 `flui_foundation::last_to_first(slot)` is the rank of a slot in a list read backwards. It saturates, so no slot

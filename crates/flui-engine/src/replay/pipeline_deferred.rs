@@ -40,6 +40,8 @@ pub(crate) enum DeferredPipeline {
     ExternalYuv(Samples, DepthUse),
     /// A pane of glass that bends its backdrop, in a pass of these samples and stroke depth.
     Lens(Samples, DepthUse),
+    /// A quad mixed with a copy of what is under it, in a pass of these samples and stroke depth.
+    Reading(Samples, DepthUse),
     /// An image shader over this geometry, in a pass of this stroke depth.
     ImageShader {
         /// What the draw leaves of a pixel.
@@ -242,6 +244,7 @@ impl DeferredPipeline {
             Self::TextureComposite(key) => Self::composite(OVER, key.route, PASSES[0]),
             Self::ExternalYuv(..) => Self::ExternalYuv(Samples::One, DepthUse::Absent),
             Self::Lens(..) => Self::Lens(Samples::One, DepthUse::Absent),
+            Self::Reading(..) => Self::Reading(Samples::One, DepthUse::Absent),
             Self::ImageShader { .. } => Self::ImageShader {
                 output: FillOutput::Folded(BlendMode::SrcOver),
                 geometry: ShaderGeometryKind::Quad,
@@ -451,6 +454,7 @@ impl DeferredPipeline {
         }
         list.extend([Self::MeshGradient, Self::GradientPatches]);
         list.extend(PASSES.map(|(samples, depth_use)| Self::Lens(samples, depth_use)));
+        list.extend(PASSES.map(|(samples, depth_use)| Self::Reading(samples, depth_use)));
         list.extend(PASSES.map(|(samples, depth_use)| Self::ExternalYuv(samples, depth_use)));
         list.extend([Self::Scene3d, Self::Scene3dCutouts]);
         if can_isolate && can_filter_image {
@@ -606,6 +610,9 @@ impl PipelineSet {
             }
             DeferredPipeline::Lens(samples, depth_use) => {
                 _ = self.lens(device, samples, depth_use);
+            }
+            DeferredPipeline::Reading(samples, depth_use) => {
+                _ = self.reading(device, samples, depth_use);
             }
             DeferredPipeline::ImageShader {
                 output,
@@ -826,8 +833,8 @@ mod tests {
     /// source factor sharing one. Its only one more is the shape's four-sample `SingleCoverage`
     /// pipeline of `Clear` and `Src`, which a device with one source isolates.
     /// `SrcOver` of an image and of a gradient is there twice, under a clip and under none.
-    const UNLIKELY_ENTRIES: usize = 653;
-    const UNLIKELY_PIPELINES: u32 = 682;
+    const UNLIKELY_ENTRIES: usize = 656;
+    const UNLIKELY_PIPELINES: u32 = 685;
 
     /// Every entry names a pipeline no other entry names, and the likeliest to be drawn come
     /// first: a frame that draws a path opens a four-sample pass (ADR-0454 §1), every partial

@@ -170,7 +170,7 @@ layer, which §2 draws.
   apart, and text on a tilted card is a resampled mask or field, not a projected glyph.
 - Bad, because nested transforms with depth terms flatten at each layer, as CSS's flat style does;
   a subtree that relies on two such layers composing as one 4x4 matrix (`preserve-3d`) draws
-  flattened.
+  flattened. Widgets that share one space are the planes of a `Space3d`, one layer each (ADR-0591).
 - Neutral, because content of the plane more than `W_MAX` deep or farther than half the texture
   limit from the layer's origin, in input pixels, is not read: it would cover less than one output
   pixel per 256 of its own, or lie past what one texture holds.

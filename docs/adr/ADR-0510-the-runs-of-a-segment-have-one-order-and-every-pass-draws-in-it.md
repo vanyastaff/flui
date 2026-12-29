@@ -79,6 +79,8 @@ does, and that last run meets nothing drawn after itself, the last run goes on t
 that is painted over another draws after it, once. The boxes of the two stay apart, so a draw that
 lies between the title of a page and the first title below it still joins; a run that goes on a
 second time is one box around all it held. WebRender's `AlphaBatchList` looks back only.
+Where quads read what is under them the draws are first put in the order that takes the fewest copies
+(`run_order::copy_levels`, ADR-0429 §4).
 
 ### §2 A joined run holds draws under different clips
 

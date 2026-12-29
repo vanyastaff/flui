@@ -23,6 +23,7 @@ use crate::{
     record::image_source::ImageSourceFilter,
     replay::pipeline_set::PipelineSet,
     resources::texture_cache::{TexelRoute, TextureKey},
+    resources::texture_pool::PooledTexture,
     resources::{
         GpuResources,
         generation::{Generation, PageGeneration},
@@ -230,6 +231,8 @@ impl ImageBindGroupCache {
 pub(super) struct PreparedImages {
     pub(super) instance_buffer: wgpu::Buffer,
     filters: ImageFilters,
+    /// What the quads that read what is under them are mixed with.
+    beneath: Option<PooledTexture>,
 }
 
 /// The colour filters of a segment's images, each with the first image it is of: the filtered images
@@ -448,6 +451,7 @@ impl GpuReplay {
         Ok(Some(PreparedImages {
             instance_buffer,
             filters,
+            beneath: None,
         }))
     }
 
@@ -667,6 +671,7 @@ impl GpuReplay {
 }
 
 mod batch_clips;
+mod beneath;
 mod clip_stretch;
 mod coverage;
 pub(super) mod early_z;

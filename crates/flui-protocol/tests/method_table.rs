@@ -514,6 +514,7 @@ fn every_gesture_is_a_window_method_held_for_its_act_timeout_and_its_play() {
             "session.attach",
             "session.capabilities",
             "session.close",
+            "window.layout_shifts",
         ],
         "what only the driver composes: the `os` path of a gesture is `input.perform_actions`'s"
     );

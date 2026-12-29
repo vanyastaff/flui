@@ -218,7 +218,7 @@ impl Text {
     ///
     /// ```rust
     /// # use flui_widgets::prelude::*;
-    /// use flui_painting::typography::TextOverflow;
+    /// use flui_painting::typography::{TextOverflow, TextWrap};
     ///
     /// // A path in a table keeps its folder and its file.
     /// let _ = Text::new("/home/user/projects/flui/README.md")
