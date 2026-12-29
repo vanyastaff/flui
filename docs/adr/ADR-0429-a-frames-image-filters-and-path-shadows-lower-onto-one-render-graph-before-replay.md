@@ -192,7 +192,7 @@ before it. Tiles past the device's largest texture take another sheet.
 
 A page of 24 cards that fade in is two passes, with the ground under them and the labels between, in
 place of 49. One of 24 bubbles with a path shadow each is four, in place of 121, and one of 24 blurred cards
-73, in place of 145.
+121, in place of 145: each keeps the five its own blur takes.
 
 Rejected: preparing each content by itself and drawing them all in one pass, which uploads and binds
 the arenas of every segment, where one segment has its runs joined
