@@ -215,7 +215,7 @@ const LENSES = [
   or the book: does the code at the reviewed head do it? Check behaviour, counts and numbers, and
   every citation (the cited section, test, line or upstream source says what is claimed).
 - The replaced form: name what the diff replaces or reverses, then search the head for the old
-  name and the old rule across crates/, packages/, docs/, each ARCHITECTURE.md and AGENTS.md. A
+  name and the old rule across crates/, docs/, each ARCHITECTURE.md and AGENTS.md. A
   caller or a document that still uses or teaches it is a finding.
 - A consumer-visible change with no changelog.d fragment, or a fragment that files a change
   under the wrong heading or reports a fix for behaviour that already held.

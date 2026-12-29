@@ -712,6 +712,12 @@ fn sweep(period: Duration, from: f64, to: f64) -> RepeatTrack {
 ///
 /// Red-check: take the place in the round from seconds since the start as `f64`, and the year
 /// moves it.
+/// ```diff
+/// src/track/repeat.rs
+/// -        let passed = u64::try_from(passed).expect("BUG: a remainder is less than its period");
+/// +        let since = Duration::from_nanos(ran + self.into).as_secs_f64();
+/// +        let passed = (since % self.period().as_secs_f64() * 1e9) as u64;
+/// ```
 pub(crate) fn a_repeating_track_is_even_however_long_it_runs() {
     let period = Duration::from_nanos(1_500_000_007);
     let track = sweep(period, 20.0, -40.0);

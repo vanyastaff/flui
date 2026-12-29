@@ -1,6 +1,6 @@
 # Rust in the crates
 
-For production code under `crates/`, `packages/` and `src/`. The two headings are the lists
+For production code under `crates/` and `src/`. The two headings are the lists
 [`AGENTS.md`](../../AGENTS.md) describes; tests, views, rendering and hosts have files of their own
 beside this one.
 

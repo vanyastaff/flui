@@ -494,7 +494,24 @@ pub(crate) fn a_clip_projected_onto_a_line_covers_nothing() {
 /// A leader on a popup's page has the place its chain gives it, and its page for a clip, cut by
 /// the clips below the popup and by none above.
 ///
-/// Red-check: give the popup's step of the chain no place, or keep the clip above it.
+/// Red-check: give the popup's step of the chain no place.
+/// ```diff
+/// src/scene/geometry/followers.rs
+/// -                    ctm = at_its_corner(&ctm).ok()?;
+/// -                    clip = Some(clip_on_surface(&ctm, rect)?);
+/// ```
+///
+/// Red-check: keep the clip above the popup.
+/// ```diff
+/// src/scene/geometry/followers.rs
+/// -                Link::Clip(_) if page.is_some_and(|page| index < page) => {}
+/// @@
+/// -                    clip = Some(clip_on_surface(&ctm, rect)?);
+/// +                    let on_page = clip_on_surface(&ctm, rect)?;
+/// +                    clip = Some(clip.map_or(on_page, |outer| {
+/// +                        outer.intersect(&on_page).unwrap_or(Rect::ZERO)
+/// +                    }));
+/// ```
 pub(crate) fn a_popup_gives_its_page_past_the_clips_above() {
     let link = LayerLink::new();
     let popup = flui_foundation::IdMint::new().next().expect("an id");

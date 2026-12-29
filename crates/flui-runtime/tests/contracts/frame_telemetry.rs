@@ -163,8 +163,18 @@ impl FrameSink for TimedSink {
 /// for a frame the runtime never made traces nothing, and a time that comes
 /// before its frame is recorded is traced with that frame (ADR-0388).
 ///
-/// Red-check: skip `record_gpu_times` after a submit and no event is traced;
-/// skip the GPU event in `record_submit_telemetry` and the early time is lost.
+/// Red-check: skip `record_gpu_times` after a submit and no event is traced.
+/// ```diff
+/// src/ui_runtime/frame.rs
+/// -            hover_panic.absorb(self.record_gpu_times(producer, sink));
+/// ```
+/// Red-check: skip the GPU event in `record_submit_telemetry` and the early time is lost.
+/// ```diff
+/// src/ui_runtime/frame.rs
+/// -            caught.contain(|| Self::emit_frame_telemetry(presentation, &snapshot));
+/// -            caught.contain(|| Self::emit_frame_gpu_time(&snapshot));
+/// +            caught.contain(|| Self::emit_frame_telemetry(presentation, &snapshot));
+/// ```
 #[test]
 fn a_frames_gpu_time_is_traced_once_it_arrives() {
     let mut clock = ManualClock::new();
@@ -264,8 +274,12 @@ impl FrameSink for PanickingTimesSink {
 /// run: the retry its refusal asked for still comes, and the panic resumes
 /// after the tail (ADR-0388).
 ///
-/// Red-check: call `take_gpu_times` outside `contain` and the retry never
-/// comes.
+/// Red-check: call `take_gpu_times` outside `contain` and the retry never comes.
+/// ```diff
+/// src/ui_runtime/frame.rs
+/// -        caught.contain(|| sink.take_gpu_times(&mut times));
+/// +        sink.take_gpu_times(&mut times);
+/// ```
 #[test]
 fn a_sink_that_panics_handing_out_gpu_times_still_gets_its_retry() {
     let mut runtime = crate::owner_publication::runtime_with_wake(std::sync::Arc::new(|| {}));

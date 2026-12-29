@@ -28,8 +28,21 @@ fn painted(rect: Rect<f64>, decoration: &BoxDecoration) -> usize {
 /// paint or hit test alone: the next one of the same decoration works, and
 /// the warning is not said again.
 ///
-/// Red-check: raise the warning inside a `std::sync::Once` and every later
-/// call panics on the poisoned gate.
+/// Red-check: raise the warning inside a `std::sync::Once` and every later call panics on the
+/// poisoned gate.
+/// ```diff
+/// src/styling/box_decoration_paint.rs
+/// -        if decoration.border_radius.is_some() && first_to_warn(&WARNED_CIRCLE_BORDER_RADIUS) {
+/// -            tracing::warn!(
+/// +        static GIVEN: std::sync::Once = std::sync::Once::new();
+/// +        if decoration.border_radius.is_some() {
+/// +            GIVEN.call_once(|| tracing::warn!(
+/// @@
+/// -                 per process)"
+/// -            );
+/// +                 per process)"
+/// +            ));
+/// ```
 #[test]
 fn a_panicking_subscriber_does_not_end_a_decoration() {
     struct PanicsOnWarnings;

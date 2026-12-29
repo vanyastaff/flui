@@ -57,7 +57,18 @@ fn the_identity_survives_the_offer() {
 
 /// The terms of an OS session hold their rules as they are built: an action
 /// to advertise, every representation addressable, and the identity last and
-/// only there. Red-check: build the terms from the parts unchecked.
+/// only there.
+///
+/// Red-check: build the terms from the parts unchecked.
+/// ```diff
+/// src/transfer/drag.rs
+/// +        if true {
+/// +            serialized.push(key.representation());
+/// +            return Ok(Self { key, representations: serialized, allowed });
+/// +        }
+///          if allowed.is_empty() {
+///              return Err(DragRequestError::NoActions);
+/// ```
 #[test]
 fn os_drag_terms_refuse_what_no_os_session_may_offer() {
     let text = || RepresentationDescriptor {

@@ -391,6 +391,16 @@ mod tests {
     /// camera of either projection.
     ///
     /// Red-check: answer `false` from `is_behind`, or leave `beyond` false.
+    /// ```diff
+    /// src/scene3d/placement.rs
+    /// -    dot(cross(ab, ac), a) < TURNED_AWAY * lengths
+    /// +    false
+    /// ```
+    /// ```diff
+    /// src/scene3d/placement.rs
+    /// -                    *beyond &= is_beyond;
+    /// +                    *beyond = false;
+    /// ```
     #[test]
     fn a_face_turned_away_or_beside_the_view_is_not_seen() {
         let plain = || PbrMaterial::from_color(Color::WHITE, 0.5);
@@ -476,6 +486,16 @@ mod tests {
     /// of either projection.
     ///
     /// Red-check: leave the flip of `y` out of `from_clip`, or the origin out of `plane_of`.
+    /// ```diff
+    /// src/scene3d/placement.rs
+    /// -    ) * Matrix4::scaling(half_width, -half_height, 1.0)
+    /// +    ) * Matrix4::scaling(half_width, half_height, 1.0)
+    /// ```
+    /// ```diff
+    /// src/scene3d/placement.rs
+    /// -        plane.m[12 + axis] = a.1[axis] - along_u[axis] * a.0[0] - along_v[axis] * a.0[1];
+    /// +        plane.m[12 + axis] = a.1[axis];
+    /// ```
     #[test]
     fn a_flat_surface_lands_where_the_raycast_meets_it() {
         for camera in [
@@ -503,6 +523,11 @@ mod tests {
     /// the triangle.
     ///
     /// Red-check: take the first triangle in place of the one hit.
+    /// ```diff
+    /// src/scene3d/placement.rs
+    /// -        let plane = plane_of(mesh, hit.triangle_index as usize, size)?;
+    /// +        let plane = plane_of(mesh, 0, size)?;
+    /// ```
     #[test]
     fn the_plane_of_a_hit_holds_its_point() {
         let camera = || Camera3d::perspective([0.0, 0.0, 3.0], [0.0; 3], 0.8);
@@ -558,6 +583,11 @@ mod tests {
     /// the view, as a curved one does.
     ///
     /// Red-check: answer `true` from `is_before_the_camera`.
+    /// ```diff
+    /// src/scene3d/placement.rs
+    /// -            .filter(|placed| is_before_the_camera(placed, size));
+    /// +            .filter(|_| true);
+    /// ```
     #[test]
     fn a_flat_surface_that_reaches_behind_the_camera_takes_the_view() {
         let size = Size::new(120.0, 60.0);
@@ -580,6 +610,11 @@ mod tests {
     /// A quad whose first triangle has no area on the surface is placed by its second.
     ///
     /// Red-check: take the first triangle alone in `surface_transform`.
+    /// ```diff
+    /// src/scene3d/placement.rs
+    /// -        let on_plane = (0..mesh.indices().len() / 3)
+    /// +        let on_plane = (0..1)
+    /// ```
     #[test]
     fn a_triangle_of_no_area_does_not_decide_the_plane() {
         let quad = Mesh3d::quad(1.6, 0.8);
@@ -597,6 +632,17 @@ mod tests {
     /// point of the whole view, and is never smaller than it is laid out.
     ///
     /// Red-check: leave the bound out, or cut a triangle to the surface.
+    /// ```diff
+    /// src/scene3d/placement.rs
+    /// -        if across * down <= allowed {
+    /// +        if true {
+    /// ```
+    /// ```diff
+    /// src/scene3d/placement.rs
+    /// -            let [us, vs] = [0, 1].map(|axis| corners.map(|vertex| f64::from(vertex.uv[axis])));
+    /// +            let [us, vs] =
+    /// +                [0, 1].map(|axis| corners.map(|at| f64::from(at.uv[axis]).clamp(0.0, 1.0)));
+    /// ```
     #[test]
     fn a_surface_is_as_large_as_it_is_shown() {
         let size = Size::new(100.0, 50.0);

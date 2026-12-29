@@ -3,7 +3,10 @@ paths:
   - "crates/flui-view/**"
   - "crates/flui-widgets/**"
   - "crates/flui-interaction/**"
-  - "packages/**"
+  - "crates/flui-material/**"
+  - "crates/flui-cupertino/**"
+  - "crates/flui-devtools/**"
+  - "crates/flui-hot-reload/**"
   - "examples/**"
 ---
 
