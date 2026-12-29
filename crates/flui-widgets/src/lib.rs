@@ -170,11 +170,11 @@ pub use animated::{
     Animated, AnimatedAlign, AnimatedAlignState, AnimatedBackdropBlur, AnimatedBackdropBlurState,
     AnimatedBlur, AnimatedBlurState, AnimatedClip, AnimatedClipRRect, AnimatedClipRSuperellipse,
     AnimatedClipState, AnimatedContainer, AnimatedContainerState, AnimatedLerp, AnimatedLerpState,
-    AnimatedOpacity, AnimatedOpacityState, AnimatedPadding, AnimatedPaddingState,
-    AnimatedPositioned, AnimatedPositionedState, AnimatedRotation, AnimatedRotationState,
-    AnimatedScale, AnimatedScaleState, AnimatedSize, AnimatedSizeState, AnimatedSlide,
-    AnimatedSlideState, AnimatedState, ColorMotion, MotionBuilder, MotionScope, RepeatingMotion,
-    RotationPath, TickerMode, TickerModeState,
+    AnimatedMeshGradient, AnimatedMeshGradientState, AnimatedOpacity, AnimatedOpacityState,
+    AnimatedPadding, AnimatedPaddingState, AnimatedPositioned, AnimatedPositionedState,
+    AnimatedRotation, AnimatedRotationState, AnimatedScale, AnimatedScaleState, AnimatedSize,
+    AnimatedSizeState, AnimatedSlide, AnimatedSlideState, AnimatedState, ColorMotion,
+    MotionBuilder, MotionScope, RepeatingMotion, RotationPath, TickerMode, TickerModeState,
 };
 // `FutureBuilder`/`StreamBuilder` and their snapshot vocabulary are defined in
 // `flui-view` beside their element state; the catalog is their path.

@@ -17,6 +17,7 @@ mod animated_blur;
 mod animated_clip;
 mod animated_container;
 mod animated_lerp;
+mod animated_mesh_gradient;
 mod animated_opacity;
 mod animated_padding;
 mod animated_positioned;
@@ -41,6 +42,7 @@ pub use animated_clip::{
 };
 pub use animated_container::{AnimatedContainer, AnimatedContainerState};
 pub use animated_lerp::{AnimatedLerp, AnimatedLerpState};
+pub use animated_mesh_gradient::{AnimatedMeshGradient, AnimatedMeshGradientState};
 pub use animated_opacity::{AnimatedOpacity, AnimatedOpacityState};
 pub use animated_padding::{AnimatedPadding, AnimatedPaddingState};
 pub use animated_positioned::{AnimatedPositioned, AnimatedPositionedState};

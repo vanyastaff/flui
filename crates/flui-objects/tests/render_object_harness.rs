@@ -32,6 +32,7 @@
 //! | `RenderAnimatedBlur` | `harness_animated_blur_*` | yes | yes | yes | yes | tick dirty-marking, track |
 //! | `RenderAnimatedClipRRect` | `harness_animated_clip_*` | yes | yes | yes | yes | tick dirty-marking, track |
 //! | `RenderAnimatedClipRSuperellipse` | `harness_animated_clip_*` | yes | yes | yes | yes | tick dirty-marking, track |
+//! | `RenderAnimatedMeshGradient` | `harness_animated_mesh_gradient_*` | yes | yes | yes | yes | track, cut at its box |
 //! | `RenderAnimatedTransform` | `harness_animated_transform_*` | yes | yes | yes | yes | tick dirty-marking, cached sample |
 //! | `RenderAnimatedAlign` | `harness_animated_align_*` | yes | yes | no | yes | tick relayout, refused value |
 //! | `RenderAnimatedSizeFactor` | `harness_animated_size_factor_*` | yes | yes | no | yes | tick relayout, queries, overshoot |
@@ -367,6 +368,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderAnimatedBlur",
     "RenderAnimatedClipRRect",
     "RenderAnimatedClipRSuperellipse",
+    "RenderAnimatedMeshGradient",
     "RenderAnimatedTransform",
     "RenderAnimatedAlign",
     "RenderAnimatedSizeFactor",
@@ -23465,6 +23467,10 @@ fn family_mesh_gradient() {
             (
                 "mesh_gradient_paints_again_for_another_mesh",
                 mesh_gradient::harness_mesh_gradient_paints_again_for_another_mesh,
+            ),
+            (
+                "animated_mesh_gradient_states_its_mesh_and_its_track",
+                mesh_gradient::harness_animated_mesh_gradient_states_its_mesh_and_its_track,
             ),
         ],
     );
