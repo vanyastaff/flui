@@ -2780,7 +2780,6 @@ dependencies = [
  "serde",
  "serde_json",
  "serial_test",
- "slab",
  "smallvec",
  "static_assertions",
  "thiserror 2.0.21",
