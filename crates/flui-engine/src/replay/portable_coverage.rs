@@ -216,7 +216,7 @@ impl<'t> PreparedCoverage<'t> {
         mode: BlendMode,
         scissor: TexelRect,
     ) -> Result<()> {
-        if !crate::pipelines::variants::coverage_must_not_fold(mode) {
+        if !crate::shaders::keys::coverage_must_not_fold(mode) {
             return Err(Error::UnsupportedCoverageBlend { mode });
         }
         let mode = crate::shaders::blend_mode_number(mode);
@@ -325,7 +325,7 @@ mod tests {
         let region = TexelRect::try_new(0, 0, 4, 4).expect("a 4 by 4 region");
         let folding = crate::shaders::ALL_BLEND_MODES
             .into_iter()
-            .filter(|mode| !crate::pipelines::variants::coverage_must_not_fold(*mode));
+            .filter(|mode| !crate::shaders::keys::coverage_must_not_fold(*mode));
         let mut refused = 0;
         for mode in folding {
             let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);

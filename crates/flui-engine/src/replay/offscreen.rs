@@ -212,6 +212,10 @@ impl GpuReplay {
             f64::from(vp_h),
         );
         for quad in layer.quads() {
+            debug_assert!(
+                quad.coloring.is_none(),
+                "BUG: a quad that applies a filter is drawn by a segment"
+            );
             // A layer that shares the target may miss the attachment that another meets.
             let Some(bounds) = quad.bounds.intersect(&att_rect) else {
                 continue;
@@ -231,7 +235,7 @@ impl GpuReplay {
                     foreground_sampling: wgpu::FilterMode::Nearest,
                     opacity: quad.opacity,
                     tint: [1.0; 3],
-                    mode: layer.blend,
+                    mode: quad.blend,
                     clip: quad.clip,
                     scissor: None,
                     foreground_is_coverage: false,

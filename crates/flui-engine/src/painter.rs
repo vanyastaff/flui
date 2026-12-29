@@ -18,7 +18,7 @@ use crate::{
         DrawBatcher, FillRoute, GlyphDraw, GlyphInk, ParagraphDrawn, RecordTarget, SegmentPool,
         for_each_lasting_tiles,
     },
-    record::command_ir::{DrawItem, DrawSegment, ScissorRect},
+    record::command_ir::{DrawItem, DrawSegment, Onto, ScissorRect},
     record::compositor::LayerCompositor,
     record::frame_text::{FramePart, StripedText},
     record::gpu_pages::PageUploads,
@@ -944,10 +944,14 @@ impl FramePainter {
         }
         if self.replay_resources.frame_graph().joins_composites() {
             if partial_rects.is_empty() {
-                share_all(items, PixelBox::of_size(self.size), &mut self.segment_pool);
+                let on = Onto {
+                    pixels: PixelBox::of_size(self.size),
+                    sources: self.blends,
+                };
+                share_all(items, on, &mut self.segment_pool);
             } else {
                 let rects = partial_rects.iter_mut().map(PartialRectRun::shared_part);
-                share_targets(items, rects, &mut self.segment_pool);
+                share_targets(items, rects, self.blends, &mut self.segment_pool);
             }
         }
         self.segment_pool.join_runs(items);
