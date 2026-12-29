@@ -16,6 +16,7 @@ use flui_painting::paint::Clip;
 use flui_painting::typography::TextBaseline;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::delegates::{FlowDelegate, FlowPaintingContext, SingleChildLayoutDelegate};
+use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::Tester;
 use flui_view::ViewExt;
@@ -314,7 +315,9 @@ pub(crate) fn baseline_options_reach_the_render_baseline() {
         let mut t = Tester::mount(loose(Baseline::new(50.0, kind).child(leaf())));
         let read: Vec<TextBaseline> = t
             .frame()
-            .read_all::<RenderBaseline, TextBaseline>(RenderBaseline::baseline)
+            .read_all::<Mounted<RenderBaseline>, TextBaseline>(|shown| {
+                shown.configuration().baseline()
+            })
             .into_iter()
             .map(|(_, kind)| kind)
             .collect();

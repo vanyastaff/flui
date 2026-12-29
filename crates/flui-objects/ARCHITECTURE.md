@@ -678,8 +678,8 @@ slot a panicking `listen` left empty.
 
 ### An overflow clip is one answer, written when layout commits
 
-`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid`, `RenderFittedBox`,
-`RenderAnimatedSize`, `RenderConstraintsTransformBox`, `RenderAnimatedInset` and
+`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid`,
+`RenderAnimatedSize`, `RenderAnimatedInset` and
 `RenderSingleChildViewport` keep whether they must clip to their size in one `OverflowClip`
 (`src/shown.rs`), and nothing else writes it. `perform_layout` begins with
 `begin`, runs the object's own `lay_out`, which returns its size with the
@@ -705,6 +705,10 @@ is `true` before the first layout and after a pass that commits no answer, and
 `RenderIndexedStack` answers for the displayed child only. The record is a bool,
 not a rectangle: the hook builds the rectangle from the size the walk hands it
 (ADR-0224).
+
+`RenderFittedBox` and `RenderConstraintsTransformBox` keep no such record: their node keeps where the
+child lies and whether that is known (`One<BoxProtocol, Kept>`, ADR-0521 §3), and their `clip` hook
+answers from it, with the same rule for a pass that fails, is degraded or is refused.
 
 A descendant whose own layout fails hands the box a stand-in size, one this pass
 did not compute: zero in the pass where its layout fails, its last committed size
@@ -778,12 +782,13 @@ crate's tests for a type that keeps a record without running the shared row.
 **Rule:** a transform states its motion with its matrix (ADR-0425 §2): `Moving`
 while a run or a gesture holds it, `AtRest` otherwise. `transform_owns_layer`
 (`layout/transform.rs`) is the one owner of the fork between a layer and a
-plain child offset, and `RenderTransform`, `RenderContainer` and
-`RenderFittedBox` answer through it. A translation at rest is a child offset,
+plain child offset, and `RenderTransform` and `RenderContainer`
+answer through it. A child shown by a `present` hook (ADR-0521 §6) is at rest and follows the
+same rule. A translation at rest is a child offset,
 with no layer, so a static `Transform.translate` costs nothing. A moving
 translation keeps a layer, because without one each frame repaints the moved
 subtree. Neither a collapsed matrix nor the identity is ever a layer.
-`RenderFittedBox` states `AtRest` always. A setter
+A setter
 of the matrix or of the motion compares the answer before and after: a layer on
 both sides is a composited-layer update, a crossing marks paint, and no layer on
 either side marks nothing. The engine reads the matrix alone until the grid
