@@ -157,6 +157,9 @@ pub mod golden {
         }
     }
 
+    /// A renderer of a window, opened or refused.
+    type Opened = Result<Box<dyn Present>, RasterizeError>;
+
     /// What [`TestWindow::drawn_by`](super::scenario::TestWindow::drawn_by) takes to draw a
     /// test's window by the engine: each call opens a renderer that has kept nothing, on one
     /// device, the machine's software adapter where it has one (ADR-0406 §5).
@@ -179,20 +182,14 @@ pub mod golden {
     /// # Errors
     ///
     /// When the machine has no usable GPU adapter, a software one included.
-    pub fn window_renderer() -> flui_engine::Result<
-        impl Fn((u32, u32)) -> Result<Box<dyn Present>, RasterizeError> + 'static,
-    > {
+    pub fn window_renderer() -> flui_engine::Result<impl Fn((u32, u32)) -> Opened + 'static> {
         let renderers = pollster::block_on(async {
             match WindowRenderers::try_new_in_software().await {
                 Ok(renderers) => Ok(renderers),
                 Err(_) => WindowRenderers::try_new().await,
             }
         })?;
-        Ok(
-            move |size: (u32, u32)| -> Result<Box<dyn Present>, RasterizeError> {
-                Ok(Box::new(renderers.open(size)?))
-            },
-        )
+        Ok(move |size: (u32, u32)| -> Opened { Ok(Box::new(renderers.open(size)?)) })
     }
 
     /// The renderer on the adapter of the machine that is `named`, else on its software one,
