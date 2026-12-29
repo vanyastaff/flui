@@ -15,6 +15,9 @@ use crate::record::{
     ink::PixelBox,
 };
 
+/// The most pieces a run is cut into: past them it is one piece of the highest level its draws have.
+const MAX_PIECES: usize = 8;
+
 /// The draws that wait for a copy, by the pixels each may change.
 #[derive(Debug, Default)]
 struct Raised {
@@ -82,6 +85,8 @@ struct Piece {
 #[derive(Debug, Default)]
 pub(super) struct CopyLevels {
     raised: Raised,
+    /// The highest level of what is ordered so far.
+    top: usize,
     /// The boxes of one run's draws.
     drawn: Vec<PixelBox>,
     pieces: Vec<Piece>,
@@ -97,6 +102,7 @@ impl CopyLevels {
             return;
         };
         self.raised.clear();
+        self.top = 0;
         self.pieces.clear();
         for at in first..segment.runs.len() {
             let run = segment.runs[at].clone();
@@ -127,6 +133,13 @@ impl CopyLevels {
         let range = run.kind.range();
         let reads = reads(&run.kind);
         let whole = run.ink.unwrap_or_else(|| segment.ink_of(&run.kind));
+        // Shapes that share an edge leave no seam where one pass smooths both by its samples, and the image a
+        // copy is taken of holds none: such draws stay on the side of each copy they were recorded on.
+        if segment.run_draws_tessellated_edges(&run.kind) {
+            run.ink = Some(whole);
+            self.push(run, self.top);
+            return;
+        }
         // The steps by which the draws of a run keep their coverage apart are counted together.
         let is_one = range.len() < 2 || run.single_coverage_steps > 0;
         if !reads && (is_one || self.raised.level_under(whole) == self.raised.floor) {
@@ -134,6 +147,7 @@ impl CopyLevels {
             self.push(run, self.raised.level_under(whole));
             return;
         }
+        let before = self.pieces.len();
         let mut drawn = std::mem::take(&mut self.drawn);
         segment.ink_of_each(&run.kind, &mut drawn);
         if drawn.len() != range.len() {
@@ -170,11 +184,17 @@ impl CopyLevels {
             );
         }
         self.drawn = drawn;
+        if !reads && self.pieces.len() - before > MAX_PIECES {
+            self.pieces.truncate(before);
+            run.ink = Some(whole);
+            self.push(run, self.raised.level_under(whole));
+        }
     }
 
     fn push(&mut self, run: RecordedRun, level: usize) {
         self.raised
             .add(run.ink.unwrap_or(PixelBox::EVERYWHERE), level);
+        self.top = self.top.max(level);
         let place = (level, !reads(&run.kind), self.pieces.len());
         self.pieces.push(Piece { place, run });
     }

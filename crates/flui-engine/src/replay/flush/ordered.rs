@@ -987,7 +987,7 @@ impl GpuReplay {
         let occluded = occluder_depth.map(|depth| {
             self.prepare_occluder_pass(segment, hidden.clone(), depth, base_stop, ctx)
         });
-        let by_occluders = occluded.as_ref().map(|_| hidden.clone());
+        let by_occluders = occluded.as_ref().map(|_| &hidden);
         let buffers = self.upload_arenas(segment, base_stop, by_occluders, ctx);
         let tess = self.prepare_tessellated_geometry(segment, ctx)?;
         let resident_meshes =
@@ -1130,7 +1130,7 @@ impl GpuReplay {
         &mut self,
         segment: &DrawSegment,
         base_stop: u32,
-        by_occluders: Option<Range<usize>>,
+        by_occluders: Option<&Range<usize>>,
         ctx: &mut ReplayContext<'_>,
     ) -> [Option<wgpu::Buffer>; 9] {
         let [linear_bytes, radial_bytes, sweep_bytes, glyph_bytes] =
@@ -1149,7 +1149,7 @@ impl GpuReplay {
         std::array::from_fn(|slot| {
             let bytes = arenas[slot];
             let is_of = |run: &DrawRun| arena_slot(run) == Some(slot);
-            let is_drawn = by_occluders.as_ref().is_none_or(|hidden| {
+            let is_drawn = by_occluders.is_none_or(|hidden| {
                 self.early_z.draws_from_arena(segment, is_of)
                     || (segment.runs[hidden.end..].iter()).any(|run| is_of(&run.kind))
             });

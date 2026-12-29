@@ -3,7 +3,7 @@
 use super::{
     clip_frames::Stage,
     frame_graph::lowered_onto,
-    held_draws::{Contents, KINDS, SIZE, draw, farthest},
+    held_draws::{Contents, KINDS, READING_LAYER, SIZE, draw, farthest},
     *,
 };
 use crate::{
@@ -48,6 +48,7 @@ fn layers_in_one_target_look_as_in_their_own() {
     let contents = Contents::new(&mut stage);
     let (mut own_passes, mut shared_passes) = (0, 0);
     for seed in 1..=60 {
+        let mut reads = false;
         let mut frame = |apart: bool| {
             let mut random = Numbers::new(seed);
             let group = BackdropGroupKey::new();
@@ -101,6 +102,7 @@ fn layers_in_one_target_look_as_in_their_own() {
                                 2 => BlendMode::Luminosity,
                                 _ => BlendMode::SrcOver,
                             };
+                            reads |= mode != BlendMode::SrcOver;
                             let paint = Paint::fill(Color::BLACK)
                                 .with_opacity(opacity)
                                 .with_blend_mode(mode);
@@ -111,7 +113,9 @@ fn layers_in_one_target_look_as_in_their_own() {
                             let byte = random.below(256) as u8;
                             let alpha = [255, 140][random.below(2) as usize];
                             let color = Color::rgba(byte, 90, 20, alpha);
-                            draw(painter, random.below(KINDS), within, color, &contents);
+                            let kind = random.below(KINDS);
+                            reads |= kind == READING_LAYER;
+                            draw(painter, kind, within, color, &contents);
                         }
                         if layered {
                             painter.restore_layer();
@@ -126,7 +130,8 @@ fn layers_in_one_target_look_as_in_their_own() {
         // A gradient is dithered by its place in the target, so two on each other may be two levels off.
         // A layer that reads what is under it is cut by a mask where it is composited apart, which
         // tells its coverage in steps of 1/64.
-        assert!(worst.0 <= 4, "seed {seed}: {worst:?} levels off, x, y");
+        let most = if reads { 4 } else { 2 };
+        assert!(worst.0 <= most, "seed {seed}: {worst:?} levels off, x, y");
         assert!(
             shared.work.render_passes <= own.work.render_passes,
             "seed {seed}"
@@ -659,8 +664,24 @@ fn a_layer_composited_apart_takes_no_neighbour_along() {
     };
     let added = |painter: &mut FramePainter| {
         painter.save();
-        let round = RRect::from_rect_circular(other.inflate(-2.5, -2.5), 11.0);
-        painter.clip_rrect(round, Clip::AntiAlias);
+        // Its corners are cut off, by a path: that takes a mask.
+        let mut cut = Path::new();
+        for (x, y) in [
+            (48.5, 21.5),
+            (59.5, 10.5),
+            (79.5, 10.5),
+            (79.5, 45.5),
+            (48.5, 45.5),
+        ] {
+            let corner = Point::new(x, y);
+            if cut.is_empty() {
+                cut.move_to(corner);
+            } else {
+                cut.line_to(corner);
+            }
+        }
+        cut.close();
+        painter.clip_path(&cut);
         let paint = Paint::fill(Color::BLACK).with_blend_mode(BlendMode::Plus);
         painter.save_layer(Some(other), &paint);
         // Within the pixels the clip leaves the layer, so that it could share.

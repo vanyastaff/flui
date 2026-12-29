@@ -4,7 +4,7 @@
 use super::{
     clip_frames::Stage,
     frame_graph::{lower_onto, lowered_onto},
-    held_draws::{Contents, KINDS, SIZE, draw, farthest},
+    held_draws::{Contents, KINDS, READING_LAYER, SIZE, draw, farthest},
     *,
 };
 use crate::{
@@ -52,6 +52,7 @@ fn panes_in_the_pass_of_a_segment_look_as_in_their_own() {
     let groups = [BackdropGroupKey::new(), BackdropGroupKey::new()];
     let (mut own_passes, mut shared_passes) = (0, 0);
     for seed in 1..=30 {
+        let mut reads = false;
         let mut frame = |apart: bool| {
             let mut random = Numbers::new(seed);
             stage
@@ -101,7 +102,9 @@ fn panes_in_the_pass_of_a_segment_look_as_in_their_own() {
                                 let alpha = [255, 140][random.below(2) as usize];
                                 let color = Color::rgba(random.below(256) as u8, 90, 20, alpha);
                                 let within = area.inflate(grown, grown);
-                                draw(painter, random.below(KINDS), within, color, &contents);
+                                let kind = random.below(KINDS);
+                                reads |= kind == READING_LAYER;
+                                draw(painter, kind, within, color, &contents);
                             }
                             painter.restore();
                         }
@@ -114,9 +117,10 @@ fn panes_in_the_pass_of_a_segment_look_as_in_their_own() {
         };
         let (own, shared) = (frame(true), frame(false));
         let worst = farthest(&own.pixels, &shared.pixels);
-        // In a pass of its own a multiplied pane under a round clip is cut by a mask, which tells the share
-        // of a cut pixel in steps of 1/64.
-        assert!(worst.0 <= 4, "seed {seed}: {worst:?} levels off, x, y");
+        // A layer that reads what is under it is cut by a mask where it is composited apart, which tells
+        // the share of a cut pixel in steps of 1/64.
+        let most = if reads { 4 } else { 1 };
+        assert!(worst.0 <= most, "seed {seed}: {worst:?} levels off, x, y");
         assert!(
             shared.work.render_passes <= own.work.render_passes,
             "seed {seed}"

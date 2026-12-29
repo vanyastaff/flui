@@ -72,8 +72,13 @@ impl GpuReplay {
     ) -> Result<()> {
         let destination = (target.texture).ok_or(Error::CompositeBackdropUnavailable)?;
         let size = ctx.viewport_size;
+        // While a window is resized its texture may be smaller than what is drawn into it.
+        let held = (
+            size.0.min(destination.width()),
+            size.1.min(destination.height()),
+        );
         let around = self.box_around(quads, size);
-        let Some(whole) = self.texels_of(around, size) else {
+        let Some(whole) = self.texels_of(around, held) else {
             return Ok(());
         };
         let mut take = |texels: TexelRect| {
@@ -106,7 +111,7 @@ impl GpuReplay {
         } else {
             let parts = quads.iter().map(ExternalImage::pixels);
             parts
-                .filter_map(|part| self.texels_of(part, size))
+                .filter_map(|part| self.texels_of(part, held))
                 .for_each(take);
         }
         Ok(())

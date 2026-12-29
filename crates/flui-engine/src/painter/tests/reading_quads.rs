@@ -193,6 +193,68 @@ fn filters_nested_layers_and_shadows_read_what_is_under_them() {
     assert!(shared.work.render_passes < apart.work.render_passes);
 }
 
+/// Two shapes that share an edge between pixels leave no seam where a layer that reads what is under
+/// it lies under one of them alone: one pass smooths both.
+///
+/// Red-check: order the draws whose edges four samples smooth by what is under them, as the others.
+#[test]
+fn shapes_that_share_an_edge_stay_in_one_pass() {
+    let mut stage = Stage::new(SIZE);
+    let page = |painter: &mut FramePainter| {
+        painter.draw_rect(PAGE, &Paint::fill(Color::rgb(20, 30, 40)));
+        let shape = |painter: &mut FramePainter, corners: [(f64, f64); 4]| {
+            let path = Path::polygon(&corners.map(|(x, y)| Point::new(x, y)));
+            let paint = Paint::fill(Color::rgb(250, 240, 230)).with_shared_edges(true);
+            painter.draw_path(&path, &paint);
+        };
+        shape(
+            painter,
+            [(150.0, 5.0), (190.0, 8.0), (188.0, 30.0), (152.0, 28.0)],
+        );
+        layer(
+            painter,
+            Rect::from_xywh(104.0, 20.0, 60.0, 60.0),
+            BlendMode::Overlay,
+        );
+        shape(
+            painter,
+            [(20.0, 30.0), (100.4, 30.0), (102.7, 100.0), (20.0, 100.0)],
+        );
+        shape(
+            painter,
+            [(100.4, 30.0), (180.0, 30.0), (180.0, 100.0), (102.7, 100.0)],
+        );
+    };
+    let [apart, shared] = both(&mut stage, page);
+    let worst = farthest(&apart.pixels, &shared.pixels);
+    assert!(worst.0 <= 1, "{worst:?} levels off, x, y");
+}
+
+/// Draws of one run that lie by turns on such a layer and beside it are not drawn one by one.
+///
+/// Red-check: raise `MAX_PIECES` of `copy_levels` past 40.
+#[test]
+fn a_run_is_cut_into_few_pieces() {
+    let mut stage = Stage::new(SIZE);
+    let page = |painter: &mut FramePainter| {
+        painter.draw_rect(PAGE, &Paint::fill(Color::rgb(60, 130, 90)));
+        layer(
+            painter,
+            Rect::from_xywh(4.0, 4.0, 80.0, 120.0),
+            BlendMode::Overlay,
+        );
+        for at in 0..40 {
+            let (column, row) = (f64::from(at % 2), f64::from(at / 2));
+            let dot = Rect::from_xywh(20.0 + column * 100.0, 10.0 + row * 5.0, 30.0, 3.0);
+            painter.draw_rect(dot, &Paint::fill(Color::rgba(250, 250, 250, 180)));
+        }
+    };
+    let [apart, shared] = both(&mut stage, page);
+    let worst = farthest(&apart.pixels, &shared.pixels);
+    assert!(worst.0 <= 1, "{worst:?} levels off, x, y");
+    assert_eq!(shared.work.draws, apart.work.draws, "{:?}", shared.work);
+}
+
 /// Opaque boxes go on hiding what lies under them on a page with such a layer.
 ///
 /// Red-check: ask `is_drawn_among_occluders` of every run of the segment.
