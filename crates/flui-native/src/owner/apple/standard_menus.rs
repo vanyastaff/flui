@@ -4,6 +4,7 @@
 //! tested without a Mac.
 
 use flui_platform::input::keyboard::Code;
+use flui_platform::menu::BarPlace;
 use flui_platform::text::store::EditCommand;
 
 use super::key_route::Chord;
@@ -119,6 +120,9 @@ pub(crate) enum Row {
 #[derive(Clone, Debug)]
 pub(crate) struct Column {
     pub(crate) title: &'static str,
+    /// Where an application's entries of this menu go; `None` for the menu of
+    /// the application itself.
+    pub(crate) place: Option<BarPlace>,
     pub(crate) named: Option<Named>,
     pub(crate) rows: Vec<Row>,
 }
@@ -576,6 +580,7 @@ pub(crate) fn columns(tag: &str) -> [Column; 6] {
         Column {
             // AppKit writes the application's name over it.
             title: "",
+            place: None,
             named: None,
             rows: vec![
                 entry(labels.about, "orderFrontStandardAboutPanel:", None),
@@ -595,11 +600,13 @@ pub(crate) fn columns(tag: &str) -> [Column; 6] {
         },
         Column {
             title: labels.file,
+            place: Some(BarPlace::File),
             named: None,
             rows: vec![entry(labels.close, "performClose:", plain("w"))],
         },
         Column {
             title: labels.edit,
+            place: Some(BarPlace::Edit),
             named: None,
             rows: vec![
                 edit(labels.undo, EditEntry::Undo),
@@ -613,6 +620,7 @@ pub(crate) fn columns(tag: &str) -> [Column; 6] {
         },
         Column {
             title: labels.view,
+            place: Some(BarPlace::View),
             named: None,
             rows: vec![entry(
                 labels.enter_full_screen,
@@ -622,6 +630,7 @@ pub(crate) fn columns(tag: &str) -> [Column; 6] {
         },
         Column {
             title: labels.window,
+            place: Some(BarPlace::Window),
             named: Some(Named::Windows),
             rows: vec![
                 entry(labels.minimize, "performMiniaturize:", plain("m")),
@@ -632,6 +641,7 @@ pub(crate) fn columns(tag: &str) -> [Column; 6] {
         },
         Column {
             title: labels.help,
+            place: Some(BarPlace::Help),
             named: Some(Named::Help),
             rows: Vec::new(),
         },

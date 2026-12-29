@@ -665,6 +665,93 @@ pub(crate) fn a_relocated_subtree_takes_its_new_depth() {
     assert_eq!(depths, [Some(2), Some(3), Some(4)]);
 }
 
+/// A subtree inside a detached batch goes to another parent, and the batch comes back without it:
+/// the parent it left was not marked while it was detached, and lays out anew.
+#[test]
+fn a_split_batch_attaches_its_parts_in_either_order() {
+    use flui_rendering::pipeline::DetachRenderSubtreesError;
+
+    for rest_first in [false, true] {
+        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        let row = || Box::new(flui_objects::RenderFlex::row()) as BoxedRenderObject;
+        let insert = |owner: &mut PipelineOwner, parent, object| {
+            owner
+                .insert_child_render_object(parent, object)
+                .expect("live parent")
+        };
+        let root = owner.set_root_render_object(row());
+        let waits = insert(&mut owner, root, row());
+        let moves = insert(&mut owner, waits, row());
+        let under = insert(&mut owner, moves, probe(LifecycleLog::default()));
+        let stays = insert(&mut owner, waits, probe(LifecycleLog::default()));
+        let mut owner = crate::common::laid_out_tight_300x100(owner, root);
+        let width = |owner: &PipelineOwner, id| {
+            flui_rendering::testing::inspect::box_geometry(owner, id)
+                .expect("a box laid out")
+                .width
+        };
+        assert_eq!(width(&owner, waits), 80.0);
+
+        let mut rest = owner
+            .detach_render_subtrees(&[waits])
+            .expect("attached subtree");
+        let outside = owner.split_detached_render_subtrees(&mut rest, &[root]);
+        assert!(
+            matches!(
+                outside,
+                Err(DetachRenderSubtreesError::AlreadyDetached { render_id }) if render_id == root
+            ),
+            "the batch gives no right to what it does not hold: {outside:?}"
+        );
+        assert_eq!(rest.node_count(), 4, "a refusal takes nothing");
+        let split = owner
+            .split_detached_render_subtrees(&mut rest, &[moves])
+            .expect("the batch holds it");
+        assert_eq!((split.node_count(), rest.node_count()), (2, 2));
+
+        let parts = if rest_first {
+            [(waits, rest), (moves, split)]
+        } else {
+            [(moves, split), (waits, rest)]
+        };
+        for (id, token) in parts {
+            flui_rendering::testing::append_child(&mut owner, root, id);
+            owner
+                .attach_render_subtrees(token)
+                .expect("each part is attached by its own token");
+        }
+        owner.layout_pass().run_layout().expect("layout succeeds");
+
+        assert_eq!(owner.render_tree().children(waits), [stays]);
+        assert_eq!(owner.render_tree().children(moves), [under]);
+        assert_eq!((width(&owner, waits), width(&owner, moves)), (40.0, 40.0));
+    }
+}
+
+/// The root of the owner that leaves the batch it was detached with is the root again once its
+/// part is attached, as after a detachment of its own.
+#[test]
+fn a_split_root_is_the_root_again_when_it_is_attached() {
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let root = owner.set_root_render_object(probe(LifecycleLog::default()));
+    let mut rest = owner
+        .detach_render_subtrees(&[root])
+        .expect("attached subtree");
+    assert_eq!(owner.root_id(), None);
+
+    let split = owner
+        .split_detached_render_subtrees(&mut rest, &[root])
+        .expect("the batch holds it");
+    owner
+        .attach_render_subtrees(split)
+        .expect("the part is attached by its own token");
+    owner
+        .attach_render_subtrees(rest)
+        .expect("nothing is left in the batch");
+
+    assert_eq!(owner.root_id(), Some(root));
+}
+
 /// A child moved under a parent that lays it out and does not position it stands at the origin:
 /// the offset it kept was decided by the parent it left, in that parent's coordinates. A child
 /// that stays under such a parent keeps its place.

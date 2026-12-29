@@ -2,7 +2,7 @@
 //! states (ADR-0439 §3), and the report that a scene came to rest, handed to the render objects
 //! whose tracks it settled (ADR-0439 §6).
 
-use flui_foundation::{MonotonicClock, PresentationAddress};
+use flui_foundation::{FrameEpoch, MonotonicClock, PresentationAddress};
 use flui_layer::{SceneVersion, TrackCadence, TrackTime};
 
 use super::{UiRuntime, display::track_interval_of};
@@ -17,16 +17,19 @@ impl UiRuntime {
         presentation: &PresentationState,
         scene: &SceneVersion,
         frame_time: web_time::Instant,
+        epoch: FrameEpoch,
     ) -> Option<TrackCadence> {
         presentation.state_track_cadence(
             scene,
             self.track_time(frame_time),
             track_interval_of(presentation),
+            self.tracks_in_frames,
+            epoch,
         )
     }
 
     /// `frame_time` as tracks read it.
-    fn track_time(&self, frame_time: web_time::Instant) -> TrackTime {
+    pub(super) fn track_time(&self, frame_time: web_time::Instant) -> TrackTime {
         let epoch = MonotonicClock::epoch(&self.clock);
         TrackTime::since_epoch(frame_time.saturating_duration_since(epoch))
     }
@@ -51,6 +54,30 @@ impl UiRuntime {
         }
     }
 
+    /// A frame of `frame_time` was drawn: where frames alone move the tracks, those of
+    /// `presentation` stand at that time from now on, and the render objects of those that rest there
+    /// are told, as [`settle_tracks`](Self::settle_tracks) tells them for a raster side with a
+    /// clock of its own.
+    pub(super) fn tracks_drawn_with(
+        &self,
+        presentation: &PresentationState,
+        frame_time: web_time::Instant,
+    ) {
+        let at = self.track_time(frame_time);
+        if self.tracks_in_frames && presentation.tracks_drawn_at(at) {
+            Self::tell_settled(presentation, at);
+        }
+    }
+
+    /// Tells the render objects of `presentation` whose tracks rest at `at`.
+    fn tell_settled(presentation: &PresentationState, at: TrackTime) {
+        let told = presentation
+            .renderer()
+            .root_pipeline_owner()
+            .with_mut(|owner| owner.settle_tracks(at));
+        tracing::trace!(target: "flui.frame", told, "tracks settled");
+    }
+
     /// The raster side drew presentation `address`'s scene with every track settled at `at`
     /// (the `at` of the engine's `TrackSettled` report, or the tick a headless sink reached):
     /// each render object whose layer carries a track settled by then is told, drops what it
@@ -69,11 +96,7 @@ impl UiRuntime {
             let Some(presentation) = ui_runtime.presentations.get(address.presentation_id) else {
                 return Settled::Stale;
             };
-            let told = presentation
-                .renderer()
-                .root_pipeline_owner()
-                .with_mut(|owner| owner.settle_tracks(at));
-            tracing::trace!(target: "flui.frame", told, "tracks settled");
+            Self::tell_settled(presentation, at);
             Settled::Applied
         })
     }

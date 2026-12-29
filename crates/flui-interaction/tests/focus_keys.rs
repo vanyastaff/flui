@@ -1853,4 +1853,40 @@ fn a_tap_is_a_press_nothing_went_with() {
     let with_control = alt().with_modifiers(Modifiers::ALT | Modifiers::CONTROL);
     let _ = manager.dispatch_key_event(&with_control);
     assert!(!manager.is_tap(&release()), "Control was held");
+    let _ = manager.dispatch_key_event(&release());
+
+    let letter = |state| key(state, Key::character("a"), Code::KeyA);
+    let _ = manager.dispatch_key_event(&letter(KeyState::Down(KeyPress::First)));
+    assert!(!taps(&|| {}), "a letter was held");
+    let _ = manager.dispatch_key_event(&letter(KeyState::Up));
+    let _ = manager.dispatch_key_event(&release());
+    let repeat = letter(KeyState::Down(KeyPress::AutoRepeat));
+    assert!(
+        !taps(&|| {
+            let _ = manager.dispatch_key_event(&repeat);
+        }),
+        "a letter pressed in another window is held"
+    );
+    let right = down(NamedKey::Alt, Code::AltRight).with_modifiers(Modifiers::ALT);
+    assert!(!taps(&|| {
+        let _ = manager.dispatch_key_event(&right);
+        assert!(!manager.is_tap(&up(NamedKey::Alt, Code::AltRight)));
+        let _ = manager.dispatch_key_event(&up(NamedKey::Alt, Code::AltRight));
+    }));
+}
+
+/// A tap ends with its release though a handler of that panics.
+#[test]
+fn a_tap_ends_as_a_handler_of_its_release_panics() {
+    let alt = |state| key(state, Key::Named(NamedKey::Alt), Code::AltLeft);
+    let manager = FocusManager::new();
+    manager.add_global_key_handler(Rc::new(|event: &KeyEvent| {
+        assert_ne!(event.state, KeyState::Up, "the handler's own failure");
+        KeyEventResult::Ignored
+    }));
+    let _ = manager.dispatch_key_event(&alt(KeyState::Down(KeyPress::First)));
+    assert!(manager.is_tap(&alt(KeyState::Up)));
+    let release = std::panic::AssertUnwindSafe(|| manager.dispatch_key_event(&alt(KeyState::Up)));
+    assert!(std::panic::catch_unwind(release).is_err());
+    assert!(!manager.is_tap(&alt(KeyState::Up)));
 }
