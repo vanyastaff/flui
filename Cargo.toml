@@ -61,6 +61,7 @@ members = [
     "tools/desktop-mcp",                     # MCP server that drives desktop apps
     "tools/flui-inspector",                  # The window that looks into a running app: trees, picture, properties
     "tools/test-desktop",                    # nextest's wrapper that starts each Windows test on its own desktop
+    "tools/red-checks",                      # Breaks the code as the tests say, and tells which do not notice
 ]
 
 # No `default-members`: a bare `cargo build` at the root builds the `flui`

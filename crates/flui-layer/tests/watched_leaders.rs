@@ -226,7 +226,7 @@ type Reading = (
 
 fn reading(version: &SceneVersion, link: LayerLink) -> Reading {
     (
-        version.leader_size(link),
+        version.leader(link).map(flui_layer::LeaderLayer::size),
         version.leader_origin(link),
         version.leader_placement(link),
     )

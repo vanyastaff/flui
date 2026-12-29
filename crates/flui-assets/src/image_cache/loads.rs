@@ -2076,6 +2076,11 @@ mod tests {
     /// (the decode error and the decoder's panic are read again per late
     /// arrival), or answer it the requests' panics (it fails for a panic it
     /// had no part in).
+    /// ```diff
+    /// src/image_cache/loads.rs
+    /// -                    Some(Err(_)) => sizing == Sizing::EveryRequestPanicked,
+    /// +                    Some(Err(_)) => true,
+    /// ```
     #[test]
     fn a_late_waiter_answers_the_sources_failure_and_not_the_requests_panics() {
         let decode =

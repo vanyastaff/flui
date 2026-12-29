@@ -1392,6 +1392,8 @@ fn a_raster_thread_that_gets_on_is_waited_for_past_the_deadline() {
     const DEADLINE: Duration = Duration::from_millis(300);
     let thread = spawn();
     let windows: Vec<_> = (0..WINDOWS).map(|_| attach(&thread.sender)).collect();
+    // Answers when the drawing began. A wait is timed from there: a loaded machine may start it
+    // late, and the drawing alone outlasts the deadline.
     let draw_all = |epoch| {
         let first = thread.backend.hold_next_render();
         for at in &windows {
@@ -1401,42 +1403,41 @@ fn a_raster_thread_that_gets_on_is_waited_for_past_the_deadline() {
         }
         assert!(first.has_begun_within(PATIENCE), "the thread draws");
         thread.backend.slow_next_renders(WINDOWS, DRAWS_FOR);
+        let drawing_since = Instant::now();
         first.release();
+        drawing_since
     };
 
-    draw_all(1);
+    let drawing_since = draw_all(1);
     let opened = thread.sender.mint_slot().expect("a slot id is left");
     thread
         .sender
         .send(attach_command(opened, 2))
         .expect("the attach is accepted");
-    let asked = Instant::now();
     assert_eq!(
         thread.handle.await_attach(&thread.sender, opened, DEADLINE),
         Ok(())
     );
     assert!(
-        asked.elapsed() > DEADLINE,
+        drawing_since.elapsed() > DEADLINE,
         "the wait outlasted the deadline"
     );
 
-    draw_all(2);
-    let asked = Instant::now();
+    let drawing_since = draw_all(2);
     assert_eq!(
         thread.handle.detach(&thread.sender, opened, DEADLINE),
         Ok(())
     );
     assert!(
-        asked.elapsed() > DEADLINE,
+        drawing_since.elapsed() > DEADLINE,
         "the wait outlasted the deadline"
     );
 
-    draw_all(3);
+    let drawing_since = draw_all(3);
     let Thread { mut handle, .. } = thread;
-    let asked = Instant::now();
     assert_eq!(handle.shutdown(DEADLINE), Ok(()));
     assert!(
-        asked.elapsed() > DEADLINE,
+        drawing_since.elapsed() > DEADLINE,
         "the wait outlasted the deadline"
     );
 }

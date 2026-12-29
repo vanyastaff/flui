@@ -24,7 +24,7 @@ fn vs_tiles(@location(0) position: vec2<f32>, @location(4) pieces: vec2<u32>) ->
     let size = max(flui_host.bounds.zw, vec2<f32>(1e-6));
     var out = buildHostVertexOutput(local_pos, local_pos / size);
     out.in_reach = pathCornerInReach(pieces);
-    out.half_box = pathHalfBox(flui_host.transform * placed.x);
+    out.half_box = pathHalfBox(flui_host.transform * placed.x, pieces);
     out.pieces = pieces;
     return out;
 }

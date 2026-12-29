@@ -35,6 +35,8 @@ pub use sliver_protocol::{
     BoxChildLayoutCallback, BoxChildSize, ChildLayout, ErasedSliverLayoutContext, MainAxisPosition,
     SliverProtocol,
 };
-pub(crate) use sliver_protocol::{DriverSliverLayoutContext, ErasedSliverChildState};
+pub(crate) use sliver_protocol::{
+    DriverSliverLayoutContext, ErasedSliverChildState, StagedTransform,
+};
 
 pub use crate::traits::RenderObject;

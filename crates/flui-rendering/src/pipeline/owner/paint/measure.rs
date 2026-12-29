@@ -98,6 +98,7 @@ impl PipelineOwner {
     ) -> Walked {
         let PaintSite {
             origin,
+            space,
             anchor,
             cull,
             ..
@@ -192,12 +193,14 @@ impl PipelineOwner {
                     else {
                         continue;
                     };
-                    if child.is_repaint_boundary() {
+                    // What is drawn under a transform is bounded by no measure.
+                    if child.is_repaint_boundary() || child.is_placed_under_transform() {
                         break 'fragment true;
                     }
                     let cull = reach.cull();
                     let site = PaintSite {
                         origin: origin + offset_override.unwrap_or_else(|| child.offset()),
+                        space,
                         anchor,
                         placed_as_before: false,
                         cull,
