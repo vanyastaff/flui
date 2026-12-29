@@ -213,7 +213,8 @@ dialog that must be answered plays the alert. A backend says which sounds its sy
 other in the place of one it has not. Each call starts the system's own sound and returns, so all run on the owner
 thread; how loud it is, and whether it is heard, stays the user's to settle. A Linux desktop beeps through its
 window server, whose connection the core host holds, so Linux refuses with `NotYetOnThisHost`.
-**Test:** `ios_has_a_click_and_a_tick_of_its_own_and_no_alert`.
+**Tests:** `a_sound_reaches_its_system`,
+`the_system_plugin_provides_the_shell_on_windows_the_portal_on_linux_and_refuses_elsewhere`.
 
 ## Status icons (`status_icon`)
 

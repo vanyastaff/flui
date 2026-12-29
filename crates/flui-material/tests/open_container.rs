@@ -898,3 +898,37 @@ pub fn open_container_morph_by_scenario() {
         ("spiking curve", a_spiking_curve_keeps_the_geometry_finite),
     ]);
 }
+
+/// The open page is a popup under the hood, but asks nothing: a tap that falls
+/// through an empty part of it is not refused with the system's alert.
+#[test]
+fn a_tap_on_an_empty_part_of_the_open_page_is_silent() {
+    use flui_platform::Unsupported;
+    use flui_platform::capability::ProviderContext;
+    use flui_platform::sound::{SoundCapability, SystemSounds};
+    use flui_platform::testing::RecordedSounds;
+    use flui_protocol::geometry::LogicalPoint;
+    use flui_sdk::widgets::{Center, Text};
+    use flui_testing::scenario::gesture::tap_at;
+    use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find, matcher};
+
+    let container = OpenContainer::<i32>::new(
+        |_ctx, _open| Text::new("Closed"),
+        |_ctx, _close| Center::new().child(Text::new("Details")),
+    );
+    let sounds = RecordedSounds::default();
+    let system = sounds.clone();
+    let mut t = Tester::mount_in(
+        MaterialApp::new(Center::new().child(container)),
+        TestWindow::new(WindowSpec::new(400, 400)).capability::<SoundCapability>(
+            move |_: &ProviderContext<'_>| Ok::<_, Unsupported>(SystemSounds::new(system.clone())),
+        ),
+    );
+    t.tap(&find::text("Closed"));
+    t.wait_settled();
+    t.expect(&find::text("Details"), matcher::exists());
+    t.perform(&tap_at(LogicalPoint::new(10.0, 390.0)));
+    t.expect(&find::text("Details"), matcher::exists());
+    assert_eq!(sounds.take_played(), []);
+    t.finish();
+}

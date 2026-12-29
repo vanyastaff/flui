@@ -3904,8 +3904,8 @@ holds which string to read and no string. The barrier's tap pops its own route t
 a covered barrier nor a leaving one pops another route. From its pop on, a dismissible barrier
 publishes no node (`TransitionHandle::is_active`, the edge Flutter's barrier reads as
 `isForwardOrCompleted`), where Flutter 3.50.1 keeps the node with its label and drops only its
-pointer actions; unlike Flutter's, it keeps absorbing pointers until the route is removed. A tap on a barrier that is not dismissible plays the system's alert (`SoundCapability`) until the route pops, unless an opaque page covers it. Elsewhere Escape is the screen reader's way
-out and the barrier publishes nothing. The route keys sit around the route's scope, not inside it, so they answer with the focus on
+pointer actions; unlike Flutter's, it keeps absorbing pointers until the route is removed. Elsewhere Escape is the screen reader's way
+out and the barrier publishes nothing. A tap on a barrier that is not dismissible plays the system's alert (`SoundCapability`) until the route pops, unless an opaque page covers it. The route keys sit around the route's scope, not inside it, so they answer with the focus on
 the scope itself, as it is on a page with nothing focusable (an `ErrorView` in place of a page
 whose build failed). `SimpleRoute` is the instant, scope-less bootstrap route: it has no scope to
 disable or restore, so none of this applies to it, and an app that wants keyboard

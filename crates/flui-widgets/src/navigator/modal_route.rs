@@ -187,10 +187,10 @@ fn platform_dismisses_through_barrier(platform: TargetPlatform) -> bool {
     )
 }
 
-/// Whether a barrier still answers for its route, with a semantics node or an
-/// alert: the route has not popped ([`TransitionHandle::is_active`]). A tap that
-/// dismisses needs no such check: it pops through the route's own
-/// [`PageHandle`], which refuses a route that has popped.
+/// Whether a dismissible barrier publishes its semantics node: its route has
+/// not popped ([`TransitionHandle::is_active`]). Its tap needs no such check:
+/// it pops through the route's own [`PageHandle`], which refuses a route that
+/// has popped.
 fn barrier_is_live(transition: Option<&TransitionHandle>) -> bool {
     transition.is_some_and(TransitionHandle::is_active)
 }
@@ -423,14 +423,15 @@ impl ModalInner {
 
         if !dismissible {
             let barrier = barrier.boxed();
-            if !self.barrier_answers_a_tap() {
-                return barrier;
-            }
-            return RefusedTap {
-                is_live: barrier_is_live(self.transition.get()),
-                barrier,
-            }
-            .boxed();
+            return match self.transition.get() {
+                // A page that covers its barrier leaves nothing to refuse.
+                Some(route) if !route.is_opaque() => RefusedTap {
+                    route: route.clone(),
+                    barrier,
+                }
+                .boxed(),
+                _ => barrier,
+            };
         }
 
         // The tap pops this route through its own `PageHandle`, which refuses while another
@@ -451,17 +452,6 @@ impl ModalInner {
             })
             .child(barrier);
         self.barrier_semantics(ctx, live).child(detector).boxed()
-    }
-
-    /// Whether a tap reaches this route's barrier and does something: it
-    /// dismisses the route, or is refused with the system's alert. An opaque
-    /// page covers a barrier that only refuses.
-    fn barrier_answers_a_tap(&self) -> bool {
-        self.barrier_dismissible.get()
-            || !self
-                .transition
-                .get()
-                .is_some_and(TransitionHandle::is_opaque)
     }
 
     /// Whether this route's barrier can publish a semantics node: it is
@@ -1634,7 +1624,7 @@ impl<T: 'static> Route for ModalRoute<T> {
         }
         let popped = self.transition.did_pop();
         if popped
-            && self.inner.barrier_answers_a_tap()
+            && self.inner.barrier_dismissible.get()
             && let Some(binding) = self.binding()
         {
             binding.mark_entry_needs_build();

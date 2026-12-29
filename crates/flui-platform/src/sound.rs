@@ -71,12 +71,11 @@ impl SystemSounds {
         }
     }
 
-    /// Whether the system has a sound of its own for `sound`: a desktop has
-    /// an alert, a phone has a click, and iOS a tick too.
+    /// Whether the system has a sound of its own for `sound`: Windows and macOS
+    /// have an alert, Android a click, and iOS a click and a tick.
     ///
-    /// It does not say whether the user hears it: they may have silenced the
-    /// device or switched its sounds off, which no system tells an
-    /// application.
+    /// It does not say whether the user hears it: the device may be silenced,
+    /// or its sounds switched off.
     #[must_use]
     pub fn has(&self, sound: SystemSound) -> bool {
         self.backend.has(sound)

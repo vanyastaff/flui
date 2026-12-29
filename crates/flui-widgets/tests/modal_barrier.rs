@@ -741,21 +741,36 @@ fn a_leaving_barrier_refuses_in_silence() {
     t.finish();
 }
 
-/// A phone has no alert of its own, so the tap a barrier refuses is silent
-/// there, and so it is where nothing provides the sounds.
+/// Where no alert can be played, on a phone or in an application without the
+/// system's sounds, a barrier hears no tap itself: a tap recognizer around the
+/// navigator gets it, as it does the tap on a page.
 #[test]
-fn a_refused_tap_is_silent_on_a_system_with_no_alert() {
-    let sounds = RecordedSounds::only(&[SystemSound::Click]);
-    let (mut t, page) = mounted_with_sounds(&sounds);
-    let _result = show(&mut t, &page, popup());
-    tap_the_corner(&mut t);
-    assert_eq!(sounds.take_played(), []);
-    t.expect(&find::text("Popup body"), matcher::exists());
-    t.finish();
-
-    let (mut t, page) = mounted(TargetPlatform::Android);
-    let _result = show(&mut t, &page, popup());
-    tap_the_corner(&mut t);
-    t.expect(&find::text("Popup body"), matcher::exists());
-    t.finish();
+fn a_barrier_with_no_alert_to_play_leaves_the_tap_to_what_is_around_it() {
+    let phone = RecordedSounds::only(&[SystemSound::Click]);
+    for sounds in [Some(phone.clone()), None] {
+        let slot = PageSlot::default();
+        let heard = Rc::new(std::cell::Cell::new(0));
+        let count = Rc::clone(&heard);
+        let around = flui_widgets::GestureDetector::new()
+            .on_tap(move |_ctx| count.set(count.get() + 1))
+            .child(app(&slot));
+        let window = TestWindow::new(WindowSpec::new(800, 600));
+        let window = match sounds {
+            Some(sounds) => window.capability::<SoundCapability>(move |_: &ProviderContext<'_>| {
+                Ok::<_, Unsupported>(SystemSounds::new(sounds.clone()))
+            }),
+            None => window,
+        };
+        let mut t = Tester::mount_in(around, window);
+        let page = slot
+            .borrow()
+            .clone()
+            .expect("the home page built on its route");
+        let _result = show(&mut t, &page, popup());
+        tap_the_corner(&mut t);
+        assert_eq!(heard.get(), 1);
+        t.expect(&find::text("Popup body"), matcher::exists());
+        t.finish();
+    }
+    assert_eq!(phone.take_played(), []);
 }

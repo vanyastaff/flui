@@ -7,9 +7,7 @@
 //! the tick of its picker, which the silent switch mutes. A call starts the
 //! sound and returns, so it runs on the owner thread.
 
-#[cfg(any(windows, target_os = "macos", target_os = "ios", test))]
 use flui_platform::sound::SystemSound;
-#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
 use flui_platform::{
     Unsupported,
     capability::ProviderContext,
@@ -17,7 +15,6 @@ use flui_platform::{
 };
 
 /// The provider's answer.
-#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
 #[expect(
     clippy::unnecessary_wraps,
     reason = "the signature of a capability's provider"
@@ -27,7 +24,6 @@ pub(crate) fn provide(_: &ProviderContext<'_>) -> Result<SystemSounds, Unsupport
 }
 
 /// [`SoundBackend`] over the system's own call.
-#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
 struct SystemPlayer;
 
 /// A desktop's one sound of its own is its alert.
@@ -60,7 +56,7 @@ fn beep() {
 
 /// iOS's own recording for `sound`, by its number: the two Flutter 3.50.4
 /// plays (`FlutterPlatformPlugin.mm`, lines 27 and 28).
-#[cfg(any(target_os = "ios", test))]
+#[cfg(target_os = "ios")]
 fn recording(sound: SystemSound) -> Option<u32> {
     match sound {
         // The keyboard's click.
@@ -89,17 +85,5 @@ impl SoundBackend for SystemPlayer {
         if let Some(recording) = recording(sound) {
             AudioServicesPlaySystemSound(recording);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ios_has_a_click_and_a_tick_of_its_own_and_no_alert() {
-        assert_eq!(recording(SystemSound::Click), Some(1306));
-        assert_eq!(recording(SystemSound::Tick), Some(1157));
-        assert_eq!(recording(SystemSound::Alert), None);
     }
 }
