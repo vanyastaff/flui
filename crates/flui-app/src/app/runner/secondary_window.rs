@@ -448,7 +448,7 @@ fn open_content_window(
             // first leaves nothing to install.
             let root = root.borrow_mut().take().ok_or(AppWindowError::Cancelled)?;
             super::desktop::install_desktop_window(
-                &|runtime| runtime.attach_root_widget(&flui_widgets::app_root(root.clone())),
+                root,
                 &config,
                 reload,
                 Rc::clone(&window),

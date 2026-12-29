@@ -448,31 +448,17 @@ impl PlacementTrack {
             return;
         }
         for child in children {
-            let (main, cross) = shown_at(placement, child, remaining);
-            if (main, cross) != (child.main, child.cross) {
-                position(child, main, cross);
+            let Some(slot) = placement.slots.get(child.logical) else {
+                continue;
+            };
+            let displacement = slot.from.get().scaled(remaining).or_zero();
+            if displacement != Axes::ZERO {
+                position(
+                    child,
+                    child.main + displacement.main,
+                    child.cross + displacement.cross,
+                );
             }
         }
     }
-
-    /// The content position `child` is shown at, `(main, cross)`: where it is laid out, away by
-    /// what is left of its slide.
-    pub(crate) fn shown_at(&self, child: &Placed) -> (f64, f64) {
-        self.placement
-            .as_ref()
-            .map_or((child.main, child.cross), |placement| {
-                shown_at(placement, child, placement.remaining())
-            })
-    }
-}
-
-/// The content position `child` is shown at with `remaining` of the slide of `placement` ahead.
-fn shown_at(placement: &Placement, child: &Placed, remaining: f64) -> (f64, f64) {
-    let away = placement
-        .slots
-        .get(child.logical)
-        .map_or(Axes::ZERO, |slot| {
-            slot.from.get().scaled(remaining.max(0.0)).or_zero()
-        });
-    (child.main + away.main, child.cross + away.cross)
 }

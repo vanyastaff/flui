@@ -3,6 +3,8 @@ use flui_foundation::panic::{FirstPanic, catch};
 use flui_native::HostWindow;
 use flui_platform::PlatformWindow;
 use flui_scheduler::AppLifecycleState;
+use flui_view::View;
+use flui_widgets::app_root;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -129,23 +131,20 @@ pub(super) enum InstalledWindow {
     Opened(Rc<super::window_host::FirstMount>),
 }
 
-/// Mounts the application's root in the runtime of its window, wrapped as
-/// [`app_root`](flui_widgets::app_root) does.
-pub(super) type AttachRoot<'a> =
-    &'a dyn Fn(&crate::app::ui_runtime::UiRuntime) -> Result<(), flui_view::__runtime::AttachError>;
-
-/// Install a tree in `host_window`, the window `opening` opened, as the
-/// `installed` window. `attach_root` mounts the tree in the runtime of the window; the installation
-/// does not name the type of the root, so that it is compiled once and not for each application.
-pub(super) fn install_desktop_window(
-    attach_root: AttachRoot<'_>,
+/// Install `root` in `host_window`, the window `opening` opened, as the
+/// `installed` window.
+pub(super) fn install_desktop_window<V>(
+    root: V,
     config: &AppConfig,
     code_reload: CodeReload,
     host_window: Rc<dyn HostWindow>,
     host_lifecycle: AppLifecycleState,
     opening: OpeningWindow,
     installed: InstalledWindow,
-) -> Result<RenderedMain, crate::app::AppWindowError> {
+) -> Result<RenderedMain, crate::app::AppWindowError>
+where
+    V: View + Clone + 'static,
+{
     let presentation_window =
         super::configured_presentation_window(Rc::clone(&host_window), config);
     let (is_main_window, first_mount) = match installed {
@@ -226,7 +225,8 @@ pub(super) fn install_desktop_window(
     config.install_error_view_builder(&ui_runtime);
 
     ui_runtime.enter(|ui_runtime| ui_runtime.update_host_lifecycle(host_lifecycle));
-    let attach = ui_runtime.enter(|ui_runtime| attach_root(ui_runtime));
+    let attach =
+        ui_runtime.enter(|ui_runtime| ui_runtime.attach_root_widget(&app_root(root.clone())));
     if let Err(e) = attach {
         tracing::error!("Root widget attach failed: {:?}", e);
         return Err(crate::app::AppWindowError::Mount {

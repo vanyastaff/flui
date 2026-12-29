@@ -23,7 +23,6 @@ mod external_texture;
 mod far_content;
 mod fonts;
 mod frame_graph;
-mod glass_order;
 mod glyph_coverage;
 mod glyph_page_growth;
 mod glyph_route;

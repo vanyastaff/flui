@@ -31,13 +31,13 @@ pub(super) fn families_of<'a, 'c>(
 ///
 /// A family that adds no face is left out: a name given twice, or a generic bound to families
 /// the list has.
-pub(super) fn family<'a>(
+pub(super) fn family(
     collection: &mut Collection,
-    style: Option<&'a TextStyle>,
-) -> StyleProperty<'a, Unpainted> {
-    let families: SmallVec<[Family<'a>; 4]> = families_of(collection, style).collect();
+    style: Option<&TextStyle>,
+) -> StyleProperty<'static, Unpainted> {
+    let families: SmallVec<[Family<'_>; 4]> = families_of(collection, style).collect();
     let mut faces: SmallVec<[FamilyId; 4]> = SmallVec::new();
-    let mut names: SmallVec<[FontFamilyName<'a>; 1]> = SmallVec::new();
+    let mut names: SmallVec<[FontFamilyName<'static>; 1]> = SmallVec::new();
     for family in families {
         let held = faces.len();
         let name = match family {
@@ -47,7 +47,7 @@ pub(super) fn family<'a>(
                 {
                     faces.push(id);
                 }
-                FontFamilyName::Named(Cow::Borrowed(name.as_str()))
+                FontFamilyName::Named(Cow::Owned(name.as_str().to_owned()))
             }
             generic => {
                 let generic = match generic {

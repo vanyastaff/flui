@@ -590,7 +590,6 @@ mod tests {
             blend: flui_painting::paint::BlendMode::SrcOver,
             group: None,
             region_pass: 0,
-            ends_a_rect: false,
             stage: None,
         };
         let attachment = Attachment {

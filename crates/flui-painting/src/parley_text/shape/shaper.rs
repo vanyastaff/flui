@@ -486,7 +486,7 @@ impl TextContext {
         // borrows it (`resolve_families`).
         // The properties go into the context's scratch, so a shaping allocates
         // for them only past what an earlier one grew it to.
-        let mut style_scratch = emptied(std::mem::take(&mut self.style_scratch));
+        let mut style_scratch = std::mem::take(&mut self.style_scratch);
         let mut span_scratch = std::mem::take(&mut self.span_scratch);
         for style in paragraph
             .default_style
@@ -592,7 +592,7 @@ impl TextContext {
         let mut properties = style_scratch.drain(..);
         {
             let mut push_root =
-                |property: StyleProperty<'_, Unpainted>| match strut.takes(&property) {
+                |property: StyleProperty<'static, Unpainted>| match strut.takes(&property) {
                     true if !tail.is_empty() => builder.push(property, tail.clone()),
                     true => {}
                     false => builder.push_default(property),
@@ -651,7 +651,7 @@ impl TextContext {
             }
         }
         drop(properties);
-        self.style_scratch = emptied(style_scratch);
+        self.style_scratch = style_scratch;
         self.span_scratch = span_scratch;
         inline_box::push(&mut builder, paragraph.inline_boxes, &text);
         // It clears what the layout held, and allocates only past its capacity.
@@ -669,16 +669,6 @@ impl TextContext {
         into.one_line_box = set_one_line_box(paragraph);
         Ok(())
     }
-}
-
-/// The allocation of `properties`, empty, for properties that borrow of another paragraph.
-///
-/// A property is invariant over what it borrows, so the vector is collected again; the standard
-/// library collects a vector into one of the same layout in place.
-fn emptied<'to>(
-    properties: Vec<StyleProperty<'_, Unpainted>>,
-) -> Vec<StyleProperty<'to, Unpainted>> {
-    properties.into_iter().map_while(|_| None).collect()
 }
 
 /// `text` as Parley is handed it: a CR directly before an LF becomes a

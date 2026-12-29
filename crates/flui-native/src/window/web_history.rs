@@ -101,17 +101,14 @@ impl SingleEntryHistory {
         Self::default()
     }
 
-    /// A tracker of a page that loaded on a sentinel an earlier load of it left, with that load's entry
-    /// below.
-    const fn on_sentinel() -> Self {
+    /// A tracker of a page that was reloaded on its sentinel: the base is the
+    /// entry below, and the sentinel is used or left as one of its own.
+    #[must_use]
+    fn on_sentinel() -> Self {
         Self {
-            wanted_handles_back: false,
-            current_location: None,
             base_tagged: true,
             armed: true,
-            retreating: false,
-            awaiting_answer: false,
-            retired: false,
+            ..Self::default()
         }
     }
 
@@ -337,8 +334,9 @@ impl MultiEntryHistory {
 
     /// Create a multi-entry history tracker reading the browser's pre-existing
     /// `history.state` entry so reloading a multi-entry page adopts its
-    /// existing session and slot, and a page reloaded on a sentinel goes on from it, instead of
-    /// pushing duplicate root entries.
+    /// existing session and slot instead of pushing duplicate root entries. A
+    /// page reloaded on its sentinel uses that one again, or goes back to the
+    /// entry below it before it writes a stack.
     #[must_use]
     pub(crate) fn with_initial_entry(
         strategy: WebUrlStrategy,
@@ -346,8 +344,6 @@ impl MultiEntryHistory {
         initial_entry: HistoryEntryKind,
     ) -> Self {
         let initial = sanitize_session_id(session_id);
-        // The entry below is this app's too, so the history goes on from the sentinel, and a stack
-        // retreats from it before it seeds: a reload adds no entry.
         let single = if initial_entry == HistoryEntryKind::Sentinel {
             SingleEntryHistory::on_sentinel()
         } else {
@@ -1191,6 +1187,7 @@ impl MultiEntryHistory {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
     use std::num::NonZeroU64;
 
     use flui_platform::MAX_OPENED_URL_LEN;
@@ -2283,111 +2280,113 @@ mod tests {
         );
     }
 
-    /// What a browser holds after `cmds`: its entries, and the one shown.
-    fn apply_to_model(
-        cmds: &[HistoryCommand],
-        entries: &mut Vec<HistoryEntryKind>,
-        idx: &mut usize,
-    ) {
-        for cmd in cmds {
-            match cmd {
-                HistoryCommand::ReplaceBase { .. } => entries[*idx] = HistoryEntryKind::Base,
-                HistoryCommand::ReplaceSentinel { .. } => {
-                    entries[*idx] = HistoryEntryKind::Sentinel;
-                }
-                HistoryCommand::PushSentinel { .. } => {
-                    entries.truncate(*idx + 1);
-                    entries.push(HistoryEntryKind::Sentinel);
-                    *idx += 1;
-                }
-                HistoryCommand::ReplaceMulti {
+    /// A tab whose page can be reloaded: what it holds, and where it stands.
+    struct Tab {
+        entries: Vec<HistoryEntryKind>,
+        at: usize,
+    }
+
+    impl Tab {
+        /// Do as `page` asks, and tell it of each entry it goes back to.
+        fn apply(&mut self, page: &mut MultiEntryHistory, commands: Vec<HistoryCommand>) {
+            let mut commands = VecDeque::from(commands);
+            while let Some(command) = commands.pop_front() {
+                let multi = |session, index, path| HistoryEntryKind::Multi {
                     session,
                     index,
                     path,
-                    ..
-                } => {
-                    entries[*idx] = HistoryEntryKind::Multi {
-                        session: *session,
-                        index: *index,
-                        path: path.clone(),
-                    };
-                }
-                HistoryCommand::PushMulti {
-                    session,
-                    index,
-                    path,
-                    ..
-                } => {
-                    entries.truncate(*idx + 1);
-                    entries.push(HistoryEntryKind::Multi {
-                        session: *session,
-                        index: *index,
-                        path: path.clone(),
-                    });
-                    *idx += 1;
-                }
-                HistoryCommand::Back => {
-                    *idx = idx.checked_sub(1).expect("browser underflow on Back");
-                }
-                HistoryCommand::Go(delta) => {
-                    let next = (*idx as isize) + (*delta as isize);
-                    assert!(
-                        next >= 0 && (next as usize) < entries.len(),
-                        "browser history out-of-bounds Go({delta}) from {idx} (len {})",
-                        entries.len()
-                    );
-                    *idx = next as usize;
+                };
+                let (entry, is_new) = match command {
+                    HistoryCommand::ReplaceBase { .. } => (HistoryEntryKind::Base, false),
+                    HistoryCommand::ReplaceSentinel { .. } => (HistoryEntryKind::Sentinel, false),
+                    HistoryCommand::PushSentinel { .. } => (HistoryEntryKind::Sentinel, true),
+                    HistoryCommand::ReplaceMulti {
+                        session,
+                        index,
+                        path,
+                        ..
+                    } => (multi(session, index, path), false),
+                    HistoryCommand::PushMulti {
+                        session,
+                        index,
+                        path,
+                        ..
+                    } => (multi(session, index, path), true),
+                    HistoryCommand::Back | HistoryCommand::Go(-1) => {
+                        let PopStateOutcome::Commands(more) = self.back(page) else {
+                            panic!("the page is asked about its own step back");
+                        };
+                        commands.extend(more);
+                        continue;
+                    }
+                    HistoryCommand::Go(delta) => panic!("no page here goes {delta}"),
+                };
+                if is_new {
+                    self.at += 1;
+                    self.entries.truncate(self.at);
+                    self.entries.push(entry);
+                } else {
+                    self.entries[self.at] = entry;
                 }
             }
         }
+
+        fn back(&mut self, page: &mut MultiEntryHistory) -> PopStateOutcome {
+            self.at = self.at.checked_sub(1).expect("the site was left");
+            page.on_popstate(self.entries[self.at].clone())
+        }
     }
 
-    /// A page that handles Back keeps two entries over any number of reloads, with a `Router` and
-    /// without one, and one the reload opens with nothing to handle keeps no sentinel shown.
-    ///
-    /// Red-check: start on a sentinel as on a page of another site.
+    /// A page that handles Back at its root stands on the sentinel, with a
+    /// `Router` and without one. Reloaded there it keeps to its two entries, and
+    /// one Back is still asked of it.
     #[test]
-    fn a_reload_on_a_sentinel_adds_no_entry() {
-        for stack in [s(&["/"]), s(&[])] {
-            let mut entries = vec![HistoryEntryKind::External];
-            let mut at = 0;
-            // One load of the page: its first state, then what the browser answers.
-            let mut load = |session, handles_back| {
-                let kind = entries[at].clone();
-                let mut history =
-                    MultiEntryHistory::with_initial_entry(WebUrlStrategy::default(), session, kind);
-                let mut commands = history.set_state(handles_back, Some("/"), &stack);
-                while !commands.is_empty() {
-                    let before = at;
-                    apply_to_model(&commands, &mut entries, &mut at);
-                    if at >= before {
-                        break;
-                    }
-                    let outcome = history.on_popstate(entries[at].clone());
-                    let PopStateOutcome::Commands(next) = outcome else {
-                        panic!("the page went back, not the user: {outcome:?}");
-                    };
-                    commands = next;
-                }
-                (entries.len(), at, history)
+    fn a_page_reloaded_on_its_sentinel_adds_no_entry() {
+        let routed = s(&["/"]);
+        let grown = s(&["/", "/note"]);
+        for stack in [&[], routed.as_slice()] {
+            let mut tab = Tab {
+                entries: vec![HistoryEntryKind::External],
+                at: 0,
             };
-            for session in 1..=4 {
-                let (len, at, _) = load(session, true);
-                assert_eq!((len, at), (2, 1), "load {session} of {stack:?}");
+            let open = |tab: &mut Tab, handles_back, stack: &[String]| {
+                let here = tab.entries[tab.at].clone();
+                let mut page =
+                    MultiEntryHistory::with_initial_entry(WebUrlStrategy::default(), 11, here);
+                let commands = page.set_state(handles_back, Some("/"), stack);
+                tab.apply(&mut page, commands);
+                page
+            };
+            for load in 0..4 {
+                let mut page = open(&mut tab, true, stack);
+                assert_eq!(
+                    (tab.entries.len(), tab.at),
+                    (2, 1),
+                    "{stack:?}, load {load}"
+                );
+                assert_eq!(tab.entries[1], HistoryEntryKind::Sentinel);
+                if load == 3 {
+                    assert_eq!(tab.back(&mut page), PopStateOutcome::RequestBack);
+                    let commands = page.set_state(true, Some("/"), stack);
+                    tab.apply(&mut page, commands);
+                    assert_eq!((tab.entries.len(), tab.at), (2, 1), "Back was handled");
+                }
             }
-            let (_, _, mut history) = load(5, true);
-            let below = if stack.is_empty() {
-                HistoryEntryKind::Base
-            } else {
-                HistoryEntryKind::Multi {
-                    session: history.session_id(),
-                    index: 0,
-                    path: "/".to_owned(),
-                }
-            };
-            assert_eq!(history.on_popstate(below), PopStateOutcome::RequestBack);
-            let (_, at, _) = load(6, false);
-            assert_eq!(at, 0, "off the sentinel: {stack:?}");
+            let _page = open(&mut tab, false, stack);
+            assert_eq!(tab.at, 0, "{stack:?}: Back is no longer handled");
+
+            let _page = open(&mut tab, true, stack);
+            let _page = open(&mut tab, false, &grown);
+            assert_eq!(
+                (tab.entries.len(), tab.at),
+                (2, 1),
+                "{stack:?}, then a note"
+            );
+            let below = &tab.entries[0];
+            assert!(
+                matches!(below, HistoryEntryKind::Multi { index: 0, path, .. } if path == "/"),
+                "{below:?}"
+            );
         }
     }
 
@@ -2408,6 +2407,61 @@ mod tests {
         // (`index: 1, path: "/note"`) without pushing duplicate `"/"` entries across reloads.
         let mut browser_entries: Vec<HistoryEntryKind> = vec![HistoryEntryKind::External];
         let mut browser_idx: usize = 0;
+        let apply_to_model = |cmds: &[HistoryCommand],
+                              entries: &mut Vec<HistoryEntryKind>,
+                              idx: &mut usize| {
+            for cmd in cmds {
+                match cmd {
+                    HistoryCommand::ReplaceBase { .. } => entries[*idx] = HistoryEntryKind::Base,
+                    HistoryCommand::ReplaceSentinel { .. } => {
+                        entries[*idx] = HistoryEntryKind::Sentinel;
+                    }
+                    HistoryCommand::PushSentinel { .. } => {
+                        entries.truncate(*idx + 1);
+                        entries.push(HistoryEntryKind::Sentinel);
+                        *idx += 1;
+                    }
+                    HistoryCommand::ReplaceMulti {
+                        session,
+                        index,
+                        path,
+                        ..
+                    } => {
+                        entries[*idx] = HistoryEntryKind::Multi {
+                            session: *session,
+                            index: *index,
+                            path: path.clone(),
+                        };
+                    }
+                    HistoryCommand::PushMulti {
+                        session,
+                        index,
+                        path,
+                        ..
+                    } => {
+                        entries.truncate(*idx + 1);
+                        entries.push(HistoryEntryKind::Multi {
+                            session: *session,
+                            index: *index,
+                            path: path.clone(),
+                        });
+                        *idx += 1;
+                    }
+                    HistoryCommand::Back => {
+                        *idx = idx.checked_sub(1).expect("browser underflow on Back");
+                    }
+                    HistoryCommand::Go(delta) => {
+                        let next = (*idx as isize) + (*delta as isize);
+                        assert!(
+                            next >= 0 && (next as usize) < entries.len(),
+                            "browser history out-of-bounds Go({delta}) from {idx} (len {})",
+                            entries.len()
+                        );
+                        *idx = next as usize;
+                    }
+                }
+            }
+        };
 
         let mut initial = MultiEntryHistory::with_session_id(WebUrlStrategy::default(), 42);
         let seed_cmds = initial.set_state(false, Some("/note"), &s(&["/", "/note"]));

@@ -395,15 +395,9 @@ impl<T> BudgetVec<T> {
         }
     }
 
-    /// Unbudgeted push, for the scratch of replay and for the panes a lowering adds, whose operations
-    /// recording charged.
+    /// Unbudgeted push for replay-side scratch buffers (`GpuReplay::texture_batch`).
     pub(crate) fn push_unbounded(&mut self, value: T) {
         self.values.push(value);
-    }
-
-    /// Takes back what [`Self::push_unbounded`] added past `len`.
-    pub(crate) fn truncate_unbounded(&mut self, len: usize) {
-        self.values.truncate(len);
     }
 
     pub(crate) fn extend_from_slice(&mut self, budget: &mut RecordingBudget, values: &[T])

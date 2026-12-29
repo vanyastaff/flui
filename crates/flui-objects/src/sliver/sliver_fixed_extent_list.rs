@@ -52,7 +52,6 @@
 //!   [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §Mapping decisions.
 
 use std::ops::Range;
-use std::rc::Rc;
 
 use flui_foundation::Variable;
 use flui_foundation::geometry::{Rect, Size};
@@ -68,10 +67,8 @@ use flui_rendering::{
 };
 
 use super::announced_set::AnnouncedSet;
-use super::item_effect::{ItemEffect, ItemEffects, ItemsLaidOut};
 use super::key_slots::KeySlots;
 use super::pinned::{PinnedChildren, PinnedPlace};
-use super::placement::Placed;
 use super::sliver_grid::{MAX_UNBOUNDED_WINDOW_CHILDREN, UNBOUNDED_SENTINEL_WINDOW};
 use crate::shown::{PartsBuilder, SliverParts};
 
@@ -106,8 +103,6 @@ pub struct RenderSliverFixedExtentList {
     pinned: PinnedChildren<usize>,
     /// The items the last layout keeps built, and the absent ones it wants.
     demand: LazyDemand<usize>,
-    /// How an item is shown by its place in the viewport (`set_item_effect`).
-    effects: ItemEffects,
 }
 
 impl Clone for RenderSliverFixedExtentList {
@@ -121,7 +116,6 @@ impl Clone for RenderSliverFixedExtentList {
             warned_truncation_for: self.warned_truncation_for,
             pinned: self.pinned.clone(),
             demand: LazyDemand::new(), // transient: stated by each pass
-            effects: self.effects.clone(),
         }
     }
 }
@@ -133,15 +127,6 @@ impl RenderSliverFixedExtentList {
     /// testing do not reach it.
     pub fn set_pinned(&mut self, indices: &[usize]) -> flui_rendering::RenderUpdateImpact {
         self.pinned.set(indices)
-    }
-
-    /// Shows each item through `effect`, or as it is laid out with `None` ([`ItemEffect`]). The
-    /// pinned residents outside the window are shown without it.
-    pub fn set_item_effect(
-        &mut self,
-        effect: Option<&Rc<dyn ItemEffect>>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        self.effects.set(effect)
     }
 
     /// What the last layout asked of the host that builds this sliver's children. It is the
@@ -197,7 +182,6 @@ impl RenderSliverFixedExtentList {
             warned_truncation_for: None,
             pinned: PinnedChildren::default(),
             demand: LazyDemand::new(),
-            effects: ItemEffects::default(),
         }
     }
 
@@ -581,27 +565,16 @@ impl RenderSliverFixedExtentList {
             .with_cache_extent(cache_extent)
             .with_visual_overflow(overflows_paint_window || constraints.scroll_offset > 0.0);
 
-        let items = ItemsLaidOut {
-            constraints: &constraints,
-            geometry: &geometry,
-            item_cross_extent: constraints.cross_axis_extent,
-            placement: None,
-        };
         for logical_index in first..=last {
             if let Some(slot) = self.slots.get(logical_index) {
-                let main = self.index_to_layout_offset(logical_index);
-                ctx.position_child(
-                    slot,
-                    child_paint_offset(&constraints, &geometry, main, item_extent),
+                let paint_offset = child_paint_offset(
+                    &constraints,
+                    &geometry,
+                    self.index_to_layout_offset(logical_index),
+                    self.item_extent,
                 );
-                let item = Placed {
-                    slot,
-                    logical: logical_index,
-                    main,
-                    cross: 0.0,
-                    extent: item_extent,
-                };
-                self.effects.show(&item, &items, ctx, &mut pass);
+                ctx.position_child(slot, paint_offset);
+                pass.show(slot, None);
             }
         }
         pass.order_by_slot();
@@ -638,9 +611,7 @@ impl RenderSliver for RenderSliverFixedExtentList {
         let constraints = *ctx.constraints();
         let pass = self.shown.begin(&constraints);
         let laid_out = self.lay_out(ctx, pass);
-        self.shown
-            .commit(laid_out)
-            .map(|geometry| self.effects.over(geometry))
+        self.shown.commit(laid_out)
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {

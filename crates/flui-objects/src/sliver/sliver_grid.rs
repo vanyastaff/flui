@@ -66,7 +66,6 @@ use flui_rendering::{
 };
 
 use super::announced_set::AnnouncedSet;
-use super::item_effect::{ItemEffect, ItemEffects, ItemsLaidOut};
 use super::key_slots::KeySlots;
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::{Placed, Placement, PlacementTrack};
@@ -245,8 +244,6 @@ pub struct RenderSliverGrid {
     pinned: PinnedChildren<usize>,
     /// The items the last layout keeps built, and the absent ones it wants.
     demand: LazyDemand<usize>,
-    /// How an item is shown by its place in the viewport (`set_item_effect`).
-    effects: ItemEffects,
 }
 
 impl RenderSliverGrid {
@@ -256,15 +253,6 @@ impl RenderSliverGrid {
     /// testing do not reach it.
     pub fn set_pinned(&mut self, indices: &[usize]) -> flui_rendering::RenderUpdateImpact {
         self.pinned.set(indices)
-    }
-
-    /// Shows each item through `effect`, or as it is laid out with `None` ([`ItemEffect`]). The
-    /// pinned residents outside the window are shown without it.
-    pub fn set_item_effect(
-        &mut self,
-        effect: Option<&Rc<dyn ItemEffect>>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        self.effects.set(effect)
     }
 
     /// What the last layout asked of the host that builds this sliver's children. It is the
@@ -324,7 +312,6 @@ impl RenderSliverGrid {
             placed: Vec::new(),
             pinned: PinnedChildren::default(),
             demand: LazyDemand::new(),
-            effects: ItemEffects::default(),
         }
     }
 
@@ -402,7 +389,6 @@ impl Clone for RenderSliverGrid {
             placed: Vec::new(),
             pinned: self.pinned.clone(),
             demand: LazyDemand::new(), // transient: stated by each pass
-            effects: self.effects.clone(),
         }
     }
 }
@@ -625,7 +611,7 @@ impl RenderSliverGrid {
                     || constraints.overlap != 0.0,
             );
 
-        // ── 9. Position the resident tiles, then show them ───────────────────
+        // ── 9. Position and show resident tiles ──────────────────────────────
         // Use the `slots` map from step 4; no new arena children are
         // added during a layout pass (the element tree inserts
         // them between passes).
@@ -656,8 +642,10 @@ impl RenderSliverGrid {
                 if let Some(pd) = ctx.child_parent_data_mut(slot) {
                     pd.layout_offset = tile_scroll_offset;
                 }
+                pass.show(slot, None);
             }
         }
+        pass.order_by_slot();
 
         if self.placement.is_active() {
             self.placement.place(
@@ -672,17 +660,6 @@ impl RenderSliverGrid {
                 },
             );
         }
-
-        let items = ItemsLaidOut {
-            constraints: &constraints,
-            geometry: &geometry,
-            item_cross_extent: tile_layout.child_cross_axis_extent,
-            placement: Some(&self.placement),
-        };
-        for tile in &self.placed {
-            self.effects.show(tile, &items, ctx, &mut pass);
-        }
-        pass.order_by_slot();
 
         // Pinned tiles go to their own cell, row and column, after the window.
         self.pinned.lay_out(
@@ -722,9 +699,7 @@ impl RenderSliver for RenderSliverGrid {
         let constraints = *ctx.constraints();
         let pass = self.shown.begin(&constraints);
         let laid_out = self.lay_out(ctx, pass);
-        self.shown
-            .commit(laid_out)
-            .map(|geometry| self.effects.over(geometry))
+        self.shown.commit(laid_out)
     }
 
     fn attach(&mut self, handle: LocalRenderInvalidationHandle) {

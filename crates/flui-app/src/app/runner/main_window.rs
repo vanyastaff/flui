@@ -1428,7 +1428,7 @@ where
             return Err(AppWindowError::Cancelled);
         }
         install_desktop_window(
-            &|runtime| runtime.attach_root_widget(&flui_widgets::app_root(root.clone())),
+            root,
             &installer_config,
             reload.clone(),
             window,

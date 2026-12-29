@@ -48,7 +48,6 @@ use flui_rendering::{
 use super::announced_set::AnnouncedSet;
 use super::answer_settlement::{AnswerSettlement, Settled};
 use super::band_parts::{BandParts, add_correction};
-use super::item_effect::{ItemEffect, ItemEffects, ItemsLaidOut};
 use super::key_slots::KeySlots;
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::{Placed, Placement, PlacementTrack};
@@ -130,8 +129,6 @@ pub struct RenderSliverList {
     demand: LazyDemand<usize>,
     /// The headers of the list's sections, when its rows stick (`set_sticky_rows`).
     sticky: Option<Rc<StickyRows>>,
-    /// How an item is shown by its place in the viewport (`set_item_effect`).
-    effects: ItemEffects,
 }
 
 impl RenderSliverList {
@@ -164,7 +161,6 @@ impl RenderSliverList {
             pinned: PinnedChildren::default(),
             demand: LazyDemand::new(),
             sticky: None,
-            effects: ItemEffects::default(),
         }
     }
 
@@ -271,15 +267,6 @@ impl RenderSliverList {
         replace_sticky_rows(&mut self.sticky, sticky)
     }
 
-    /// Shows each item through `effect`, or as it is laid out with `None` ([`ItemEffect`]). The
-    /// stuck header and the pinned residents outside the band are shown without it.
-    pub fn set_item_effect(
-        &mut self,
-        effect: Option<&Rc<dyn ItemEffect>>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        self.effects.set(effect)
-    }
-
     /// The scroll offset, in logical pixels from the list's start, where item `index` begins,
     /// using measured extents where known and the default estimate elsewhere; `None` when
     /// `index` is out of bounds.
@@ -342,7 +329,6 @@ impl Clone for RenderSliverList {
             pinned: self.pinned.clone(),
             demand: LazyDemand::new(), // transient: stated by each pass
             sticky: self.sticky.clone(),
-            effects: self.effects.clone(),
         }
     }
 }
@@ -431,13 +417,8 @@ impl RenderSliverList {
         let pinned_constraints = constraints.as_box_constraints(0.0, f64::INFINITY, None);
         let mut sticky_moves = 0.0;
         let stuck = BandParts {
-            items: ItemsLaidOut {
-                constraints: &constraints,
-                geometry: &geometry,
-                item_cross_extent: constraints.cross_axis_extent,
-                placement: Some(&self.placement),
-            },
-            effects: &self.effects,
+            constraints: &constraints,
+            geometry: &geometry,
             band: band.clone(),
             placed: &self.placed,
             sticky,
@@ -528,9 +509,7 @@ impl RenderSliver for RenderSliverList {
         let constraints = *ctx.constraints();
         let pass = self.shown.begin(&constraints);
         let laid_out = self.lay_out(ctx, pass);
-        self.shown
-            .commit(laid_out)
-            .map(|geometry| self.effects.over(geometry))
+        self.shown.commit(laid_out)
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {

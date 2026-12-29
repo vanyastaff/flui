@@ -20,10 +20,7 @@ use crate::{
     pipelines::textures::{TextureCompositeKey, texture_bind_group},
     pipelines::variants::BlendKey,
     pixel_space::{AttachmentOrigin, TexelRect},
-    record::blur_plan::Texels,
-    record::command_ir::{
-        CachedImageDraw, DrawRun, DrawSegment, ExternalImage, ExternalSource, ScissorRect,
-    },
+    record::command_ir::{CachedImageDraw, DrawRun, DrawSegment, ScissorRect},
     replay::pipeline_set::PipelineSet,
     resources::texture_cache::{TexelRoute, TextureKey},
     resources::{
@@ -35,15 +32,6 @@ use crate::{
     shaders::keys::BlendSources,
 };
 use flui_painting::paint::BlendMode;
-
-/// A run of a backdrop chain as the panes of the segment being flushed read it.
-pub(super) struct PaneBinding {
-    /// The run, among the frame's.
-    run: u32,
-    /// The texels its last texture holds.
-    holds: Texels,
-    binding: wgpu::BindGroup,
-}
 
 /// An open pass, and what the runs drawn in it read beside it.
 struct OpenPass<'e, 'g> {
@@ -637,7 +625,6 @@ impl GpuReplay {
             pipelines,
             resources,
             encoder,
-            replay_resources,
             ..
         } = ctx.reborrow();
         let draws = &segment.external_images;
@@ -651,40 +638,7 @@ impl GpuReplay {
         // Pass 1: enroll every external image in the current submission epoch
         // before mutating `self.texture_batch`, so any early `?` error never
         // leaves stale instances in the shared batch.
-        self.pane_bindings.clear();
-        for image in draws {
-            let (lease, sampling) = match &image.texture {
-                ExternalSource::Application(lease, sampling) => (lease, sampling),
-                ExternalSource::Backdrop(shown) => {
-                    if self.pane_binding(shown.run).is_some() {
-                        continue;
-                    }
-                    let graph = replay_resources.frame_graph();
-                    let Some((filtered, holds)) = graph.filtered_backdrop(shown.run) else {
-                        continue;
-                    };
-                    // A blur that ends the chain leaves its last doubling to this read.
-                    let sampler = if holds.is_reduced() {
-                        &self.linear_sampler
-                    } else {
-                        &self.nearest_sampler
-                    };
-                    resources.reserve_prepared(PreparedCost::objects(1))?;
-                    encoder.count_bind_group_creations(1);
-                    self.pane_bindings.push(PaneBinding {
-                        run: shown.run,
-                        holds,
-                        binding: texture_bind_group(
-                            device,
-                            &pipelines.texture_bind_group_layout,
-                            "Filtered Backdrop Binding",
-                            (sampler, &filtered.view),
-                            resources.texture_cache().sdr_range(),
-                        ),
-                    });
-                    continue;
-                }
-            };
+        for (lease, _, _, sampling) in draws {
             let epoch = resources.prepared_epoch();
             let key = (lease.allocation_key(), *sampling);
             let needs_insert = !self
@@ -780,14 +734,8 @@ impl GpuReplay {
 
         // Pass 2: all enrollments succeeded; pack instances into one vertex buffer.
         self.texture_batch.clear();
-        for image in draws {
-            let mut instance = image.instance;
-            if let ExternalSource::Backdrop(shown) = &image.texture
-                && let Some(pane) = self.pane_binding(shown.run)
-            {
-                instance.src_uv = pane.holds.uv(shown.output);
-            }
-            let _ = self.texture_batch.add(instance);
+        for (_, instance, _, _) in draws {
+            let _ = self.texture_batch.add(*instance);
         }
 
         let instance_bytes = self.texture_batch.as_bytes();
@@ -808,12 +756,6 @@ impl GpuReplay {
         Ok(Some(instance_buffer))
     }
 
-    /// The binding of the frame's run `run` of a backdrop chain, `None` where the chain failed
-    /// closed: its panes show nothing.
-    fn pane_binding(&self, run: u32) -> Option<&PaneBinding> {
-        self.pane_bindings.iter().rev().find(|pane| pane.run == run)
-    }
-
     fn replay_external_images_in_pass(
         &self,
         segment: &DrawSegment,
@@ -827,36 +769,29 @@ impl GpuReplay {
             pipelines,
             ..
         } = open;
-        // How the texels are read (`None` for the two planes of a Y'CbCr image), and through what.
-        let read_through = |texture: &ExternalSource| match texture {
-            ExternalSource::Application(lease, sampling) => {
-                let key = (lease.allocation_key(), *sampling);
-                let captured = self.external_bindings.get(&key);
-                let captured = captured.expect("BUG: external binding was inserted");
-                let is_whole = lease.chroma().is_none();
-                let route = is_whole.then(|| lease.descriptor().alpha.route());
-                Some((route, &captured.binding))
-            }
-            ExternalSource::Backdrop(shown) => self
-                .pane_binding(shown.run)
-                .map(|pane| (Some(TexelRoute::Sampled), &pane.binding)),
+        // How a lease's texels are read: `None` for the two planes of a Y'CbCr image.
+        let route_of = |lease: &crate::resources::external_textures::ExternalAllocationLease| {
+            lease
+                .chroma()
+                .is_none()
+                .then(|| lease.descriptor().alpha.route())
         };
         let (vp_w, vp_h) = *size;
         let mut active_route: Option<Option<TexelRoute>> = None;
-        let mut active_binding: Option<&wgpu::BindGroup> = None;
+        let mut active_key: Option<(usize, crate::resources::external_textures::ExternalSampling)> =
+            None;
         let mut active_scissor: Option<TexelRect> = None;
 
         let mut idx = range.start;
         while idx < range.end {
-            let ExternalImage {
-                texture, scissor, ..
-            } = &segment.external_images[idx];
-            let read = read_through(texture);
+            let (lease, _, scissor, sampling) = &segment.external_images[idx];
+            let key = (lease.allocation_key(), *sampling);
 
             let mut end = idx + 1;
             while end < range.end {
-                let next = &segment.external_images[end];
-                if read_through(&next.texture) == read && next.scissor == *scissor {
+                let (next_lease, _, next_scissor, next_sampling) = &segment.external_images[end];
+                let next_key = (next_lease.allocation_key(), *next_sampling);
+                if next_key == key && next_scissor == scissor {
                     end += 1;
                 } else {
                     break;
@@ -864,7 +799,8 @@ impl GpuReplay {
             }
 
             let clamped = scissor_texels(*scissor, (vp_w, vp_h), self.attachment_origin);
-            if let (Some(rect), Some((route, binding))) = (clamped, read) {
+            if let Some(rect) = clamped {
+                let route = route_of(lease);
                 if active_route != Some(route) {
                     let (samples, depth_use) = (render_pass.samples(), render_pass.depth_use());
                     render_pass.set_pipeline(match route {
@@ -881,9 +817,14 @@ impl GpuReplay {
                     });
                     active_route = Some(route);
                 }
-                if active_binding != Some(binding) {
+                if active_key != Some(key) {
+                    let binding = &self
+                        .external_bindings
+                        .get(&key)
+                        .expect("BUG: external binding was inserted")
+                        .binding;
                     render_pass.set_bind_group(1, binding, &[]);
-                    active_binding = Some(binding);
+                    active_key = Some(key);
                 }
                 if active_scissor != Some(rect) {
                     render_pass.set_scissor(rect);

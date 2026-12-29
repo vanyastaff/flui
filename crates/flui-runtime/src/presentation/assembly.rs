@@ -113,7 +113,7 @@ impl PresentationState {
     pub(crate) fn new(
         id: PresentationId,
         device_pixel_ratio: Option<flui_foundation::geometry::DevicePixelRatio>,
-        window: PresentationWindow,
+        window: impl Into<PresentationWindow>,
         capabilities: RuntimeCapabilities<'_>,
     ) -> Self {
         let PresentationWindow {
@@ -125,7 +125,7 @@ impl PresentationState {
             platform,
             occluded_surface,
             background: opening_background,
-        } = window;
+        } = window.into();
         let pipeline = PipelineCell::new(PipelineOwner::new(capabilities.text));
         pipeline.withdraw_layout();
         let device_pixel_ratio =

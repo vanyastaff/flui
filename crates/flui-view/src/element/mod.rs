@@ -66,7 +66,7 @@ pub use kind::{
     RenderElementBase, RootElementBase, StatefulElementBase, StatelessElementBase,
 };
 pub use layout_builder::LayoutBuilder;
-pub use lazy_render::{FindKey, ItemBuilder, LazyMultiBoxRender, LazyRender, ShowsItemEffect};
+pub use lazy_render::{FindKey, ItemBuilder, LazyMultiBoxRender, LazyRender};
 pub use lifecycle::Lifecycle;
 // The notifications are named at the crate root; the notifiable-element
 // trait is the element side of their dispatch.

@@ -25,12 +25,12 @@ use flui_painting::{
     typography::{TextSpan, TextStyle},
 };
 
-pub(super) const SIZE: (u32, u32) = (160, 120);
+const SIZE: (u32, u32) = (160, 120);
 
 const TEXTURE: TextureId = TextureId::new(7);
 
 /// The most a channel of one frame is away from the other's, and the `x` and `y` of its pixel.
-pub(super) fn farthest(one: &[u8], other: &[u8]) -> (u8, usize, usize) {
+fn farthest(one: &[u8], other: &[u8]) -> (u8, usize, usize) {
     let width = SIZE.0 as usize;
     let away = one.iter().zip(other).enumerate();
     away.map(|(at, (a, b))| (a.abs_diff(*b), at / 4 % width, at / 4 / width))
@@ -46,7 +46,7 @@ fn pixels_apart(one: &[u8], other: &[u8], levels: u8) -> usize {
 }
 
 /// What the draws of an image, of a program and of a text show.
-pub(super) struct Contents {
+struct Contents {
     image: Image,
     program: FragmentProgram,
     line: Arc<ShapedParagraph>,
@@ -55,7 +55,7 @@ pub(super) struct Contents {
 
 impl Contents {
     /// What is shown on `stage`, whose painter knows [`TEXTURE`] from here on.
-    pub(super) fn new(stage: &mut Stage) -> Self {
+    fn new(stage: &mut Stage) -> Self {
         let (device, queue) = test_device_and_queue();
         let texels = [200, 90, 10, 255, 10, 60, 220, 255];
         let texture = external_pixels(&device, &queue, 2, &texels);
@@ -85,7 +85,7 @@ impl Contents {
 }
 
 /// How many kinds of draws are drawn at random.
-pub(super) const KINDS: u32 = 21;
+const KINDS: u32 = 21;
 /// The kind whose coverage is kept apart from its colour, at four samples a pixel.
 const KEPT_APART: u32 = KINDS;
 
@@ -104,13 +104,7 @@ fn draw_any(painter: &mut FramePainter, random: &mut Numbers, kinds: u32, conten
 }
 
 /// The draw number `kind` over `area`: a shape, a shader, a shadow, an image, a text or a layer.
-pub(super) fn draw(
-    painter: &mut FramePainter,
-    kind: u32,
-    area: Rect<f64>,
-    color: Color,
-    contents: &Contents,
-) {
+fn draw(painter: &mut FramePainter, kind: u32, area: Rect<f64>, color: Color, contents: &Contents) {
     let fill = Paint::fill(color);
     let centre = Offset::new(area.center().x, area.center().y);
     let shaded = |shader: Shader| Paint::fill(color).with_shader(shader);

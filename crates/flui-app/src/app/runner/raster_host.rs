@@ -192,11 +192,10 @@ struct Placed {
     owner_turn_owed: bool,
 }
 
-/// The executor as the owner holds it in each placement (ADR-0305 §10). Both are over one backend
-/// type, so that the executor is compiled once.
+/// The executor as the owner holds it in each placement (ADR-0305 §10).
 enum Executor {
     /// Turned by the owner, within the call that sent it work.
-    Inline(RasterExecutor<Box<dyn RasterBackend + Send>>),
+    Inline(RasterExecutor<Box<dyn RasterBackend>>),
     /// Turned by its own raster thread, which the handle stops. Shared so
     /// a window's detach waits for the thread with no borrow of the host
     /// held.
@@ -223,7 +222,7 @@ impl Executor {
             reason = "the web turns inline only; every other target may hold a raster thread"
         )
     )]
-    fn inline(&self) -> Option<&RasterExecutor<Box<dyn RasterBackend + Send>>> {
+    fn inline(&self) -> Option<&RasterExecutor<Box<dyn RasterBackend>>> {
         match self {
             Self::Inline(executor) => Some(executor),
             #[cfg(not(target_arch = "wasm32"))]
@@ -238,7 +237,7 @@ impl Executor {
             reason = "the web turns inline only; every other target may hold a raster thread"
         )
     )]
-    fn inline_mut(&mut self) -> Option<&mut RasterExecutor<Box<dyn RasterBackend + Send>>> {
+    fn inline_mut(&mut self) -> Option<&mut RasterExecutor<Box<dyn RasterBackend>>> {
         match self {
             Self::Inline(executor) => Some(executor),
             #[cfg(not(target_arch = "wasm32"))]

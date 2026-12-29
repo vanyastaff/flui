@@ -130,25 +130,16 @@ pub(crate) fn held_pixels(
         return None;
     }
     let bounds = affine.map_bounds(rect).ok()??;
-    let whole = |corner: &DVec2| corner.as_vec2().fract() == Vec2::ZERO;
-    if !hard && !corners_of(bounds).iter().all(whole) {
-        return None;
-    }
-    Some(pixels_centred_in(bounds))
-}
-
-/// The left top and right bottom corners of `bounds` on a mask's grid.
-fn corners_of(bounds: Rect<f64>) -> [DVec2; 2] {
-    [
+    let corners = [
         on_grid(dvec2(bounds.left(), bounds.top())),
         on_grid(dvec2(bounds.right(), bounds.bottom())),
-    ]
-}
-
-/// The pixels whose centres `bounds` holds, as [`held_pixels`] tells them.
-pub(crate) fn pixels_centred_in(bounds: Rect<f64>) -> Rect<f64> {
-    let [first, last] = corners_of(bounds).map(|corner| (corner - 0.5).ceil());
-    Rect::from_ltrb(first.x, first.y, last.x, last.y)
+    ];
+    let whole = |corner: &DVec2| corner.as_vec2().fract() == Vec2::ZERO;
+    if !hard && !corners.iter().all(whole) {
+        return None;
+    }
+    let [first, last] = corners.map(|corner| (corner - 0.5).ceil());
+    Some(Rect::from_ltrb(first.x, first.y, last.x, last.y))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -472,22 +463,6 @@ impl ClipChain {
             }
         }
         (shapes.len() < 2 || !moves).then_some(shapes)
-    }
-
-    /// What cuts a quad over `bounds`, and the shape that does where one alone has a slot. A shape
-    /// that holds the quad whole cuts none of its pixels.
-    pub(crate) fn cut_over(&self, bounds: Rect<f64>) -> (ClipForm, Option<ClipSlot>) {
-        match (self.form(), self.shapes()) {
-            (ClipForm::Slot | ClipForm::Mask, Some(shapes)) => {
-                match what_cuts(&shapes, PixelBox::of(bounds).rounded_out()) {
-                    Cut::By(None) => (ClipForm::Scissor, None),
-                    Cut::By(Some(at)) => (ClipForm::Slot, Some(shapes[at])),
-                    Cut::BySeveral => (ClipForm::Mask, None),
-                }
-            }
-            (ClipForm::Slot, None) => (ClipForm::Mask, None),
-            (form, _) => (form, None),
-        }
     }
 
     /// The whole root pixels the chain can leave a part of, `None` where no

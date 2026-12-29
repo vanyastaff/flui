@@ -809,8 +809,8 @@ pub enum CancelReason {
     FocusLost,
     /// The device was disconnected.
     DeviceRemoved,
-    /// The release could not be used, so where the sequence ended is unknown: the platform's
-    /// position was not finite, or a target drawn in perspective has no point there.
+    /// The platform's release could not be used (its position was not finite), so where the
+    /// sequence ended is unknown.
     InvalidInput,
     /// The gesture arena gave the continuing contact to a recognizer another route target
     /// feeds (ADR-0208 rule 5), as a browser's `pointercancel` does when it takes over. Only

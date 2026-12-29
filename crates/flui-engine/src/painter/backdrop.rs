@@ -15,7 +15,6 @@ use crate::{
     record::clip_geometry::{ValidatedAffine, ValidatedClip},
     record::command_ir::{BackdropOp, DrawItem, ImageFilterPass, RecordError},
     record::filter_chain::{self, DrawnKernels},
-    record::ink::PixelBox,
 };
 
 impl FramePainter {
@@ -141,35 +140,10 @@ impl FramePainter {
             blend,
             group: group.cloned(),
             region_pass: self.region_pass,
-            ends_a_rect: false,
             stage: None,
         };
-        if !self.may_stand_under_the_open_segment(&op, domain) {
-            self.finish_current_segment();
-        }
+        self.finish_current_segment();
         self.draw_order.push(DrawItem::Backdrop(op));
         Ok(Some(kernels))
-    }
-
-    /// Whether `op`, of which `domain` can show, may be drawn before the open segment, which then goes
-    /// on past it: `op` reads what stood under an earlier pane of its group and writes no pixel the
-    /// segment draws. A pane whose clips leave it no pixel captures nothing, so it is no earlier one.
-    fn may_stand_under_the_open_segment(&mut self, op: &BackdropOp, domain: Rect<f64>) -> bool {
-        let captures = |earlier: &BackdropOp| {
-            op.is_in_the_group_of(earlier)
-                && (earlier.written().and_then(|shown| shown.intersect(&domain)))
-                    .is_some_and(|shown| !shown.is_empty())
-        };
-        let is_led = self.replay_resources.frame_graph().joins_panes()
-            && op.group.is_some()
-            && (self.draw_order.iter().rev())
-                .any(|item| matches!(item, DrawItem::Backdrop(earlier) if captures(earlier)));
-        if !is_led || self.current_segment.is_empty() {
-            return false;
-        }
-        op.written().is_none_or(|written| {
-            let pane = PixelBox::of(written).rounded_out();
-            self.current_segment.is_apart_from(pane)
-        })
     }
 }

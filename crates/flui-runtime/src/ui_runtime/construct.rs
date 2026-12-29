@@ -89,7 +89,7 @@ impl UiRuntime {
         Self::construct(
             capacity,
             identity,
-            window.into(),
+            window,
             Some(device_pixel_ratio),
             RuntimeServices::construct(host),
         )
@@ -118,7 +118,7 @@ impl UiRuntime {
     pub(super) fn construct(
         capacity: usize,
         (ui_runtime_id, presentation_id): (UiRuntimeId, PresentationId),
-        window: PresentationWindow,
+        window: impl Into<PresentationWindow>,
         device_pixel_ratio: Option<flui_foundation::geometry::DevicePixelRatio>,
         services: RuntimeServices,
     ) -> Result<Self, UiRuntimeError> {
@@ -351,7 +351,7 @@ impl UiRuntime {
         Self::construct(
             DEFAULT_COMMAND_CAPACITY,
             identity,
-            window.into(),
+            window,
             None,
             RuntimeServices::construct(RuntimeHostServices::new(
                 wake,

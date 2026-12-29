@@ -170,8 +170,7 @@ pub struct PbrMaterial {
     /// opaque geometry through weighted blended order-independent
     /// transparency, so their order in the scene does not change the frame.
     pub alpha_blend: bool,
-    /// Whether back-facing triangles are rendered (`true`) or culled (`false`). Those of a
-    /// translucent material ([`Self::is_translucent`]) are always rendered.
+    /// Whether back-facing triangles are rendered (`true`) or culled (`false`).
     pub double_sided: bool,
 }
 
@@ -273,19 +272,6 @@ impl PbrMaterial {
     pub const fn double_sided(mut self, double_sided: bool) -> Self {
         self.double_sided = double_sided;
         self
-    }
-
-    /// Whether an instance of the material is blended over the opaque geometry: by
-    /// [`Self::alpha_blend`], or because its base color is not opaque.
-    #[must_use]
-    pub const fn is_translucent(&self) -> bool {
-        self.alpha_blend || self.base_color[3] < 0.999
-    }
-
-    /// Whether the back of a triangle is neither drawn nor hit. A translucent one is drawn from
-    /// both sides.
-    pub(super) const fn culls_backs(&self) -> bool {
-        !self.double_sided && !self.is_translucent()
     }
 
     /// Whether all numeric material factors and nested display lists are finite.
@@ -732,7 +718,7 @@ impl MeshInstance3d {
         let local_origin = inv_model.transform_point3(world_ray.origin);
         let local_tip = inv_model.transform_point3(world_ray.at(1.0));
         let local_ray = super::bvh::Ray3d::from_segment(local_origin, local_tip)?;
-        let cull_backfaces = self.material.culls_backs();
+        let cull_backfaces = !self.material.double_sided;
         let winding_sign = if det >= 0.0 { 1.0 } else { -1.0 };
         let local_hit = self
             .mesh

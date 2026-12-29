@@ -1,9 +1,6 @@
 use super::{
     super::{
-        command_ir::{
-            AdvancedShapeOp, CachedImageDraw, DrawItem, DrawRun, DrawSegment, ExternalImage,
-            ExternalSource,
-        },
+        command_ir::{AdvancedShapeOp, CachedImageDraw, DrawItem, DrawRun, DrawSegment},
         instancing::TextureInstance,
         state_stack::{Fitted, GpuStateStack, NotSnapped},
         texel_read::{Footprint, ImageSampling, TexelRead, TexelWindow},
@@ -957,11 +954,7 @@ impl DrawBatcher {
             .with_clip_id(clip_id);
         target.segment.external_images.push(
             &mut target.segment.budget,
-            ExternalImage {
-                texture: ExternalSource::Application(lease, sampling),
-                instance,
-                scissor: state.current_scissor(),
-            },
+            (lease, instance, state.current_scissor(), sampling),
         );
         target.segment.record_run(
             DrawRun::ExternalImage(
