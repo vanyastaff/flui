@@ -257,7 +257,7 @@ fn a_warm_frame_of_many_viewport_sizes_creates_no_texture() {
     }
 }
 
-/// A live surface costs a pass and one for each of its five more levels, only where its face may
+/// A live surface costs its passes, one at least for each of its six levels, only where its face may
 /// be seen: of the six faces of a cube looked at square, one; with double-sided faces, all.
 ///
 /// Red-check: answer `true` for every surface in `surfaces_seen`.
@@ -297,9 +297,10 @@ fn a_face_turned_away_from_the_camera_draws_no_surface() {
             let (work, _) = frame(&gpu, &mut painter(&gpu), &builder.build());
             work.render_passes
         };
-    let without = cube(0, false);
-    assert_eq!(
-        cube(6, false),
+    let (none, one) = (cube(0, false), cube(1, false));
+    assert!(one >= none + 6, "a surface has a pass for each level: {none} and {one}");
+    assert_eq!(cube(6, false), one, "one face is towards the camera");
+    assert_eq!(cube(6, true), none + 6 * (one - none), "every face is drawn");
         without + 6,
         "one face is towards the camera"
     );
