@@ -191,6 +191,8 @@ pub(in crate::app) enum RuntimeEvent {
     BackGesture(flui_platform::BackGestureEvent),
     /// What the window system made of a popup of the window.
     Popup(flui_foundation::PopupId, flui_platform::popup::PopupEvent),
+    /// What the user did in the system's menu bar with the window's menus.
+    MenuBar(flui_platform::menu::MenuBarEvent),
     /// The platform gave the window a surface again: the last one's picture went
     /// with it, so the window paints in full.
     #[cfg(not(target_arch = "wasm32"))]
@@ -342,6 +344,9 @@ impl RuntimeEvent {
             }
             Self::Popup(id, event) => {
                 return target.popup(id, event, host.effects());
+            }
+            Self::MenuBar(event) => {
+                return target.menu_bar(event, host.effects());
             }
             Self::Resized(metrics) => WindowObservation::Metrics(metrics),
             Self::InsetsChanged(insets) => WindowObservation::Insets(insets),
@@ -647,6 +652,27 @@ fn dispatch_platform_input(
     });
     let default_prevented = !matches!(outcome, Ok(flui_runtime::owner::InputOutcome::Unhandled));
     flui_platform::DispatchEventResult::resolved(false, default_prevented)
+}
+
+/// Whether entry `id` of a window's menus in the system's bar can be chosen:
+/// no where its UI runtime is gone or busy. The system asks inside a call of
+/// its own, with the menu on the screen, so unlike a turn this applies no queued
+/// window command: one could replace that menu.
+pub(super) fn is_menu_entry_enabled(
+    dispatcher: PresentationDispatcher,
+    id: flui_platform::menu::MenuEntryId,
+) -> bool {
+    let answer = current_host(dispatcher.owner_thread).and_then(|host| {
+        let _callback = host
+            .logical()
+            .begin_callback(host.effects())
+            .map_err(DispatchError::from)?;
+        host.logical()
+            .presentation_dispatcher(dispatcher.address)
+            .and_then(|target| target.is_menu_entry_enabled(id, host.effects()))
+            .map_err(DispatchError::from)
+    });
+    answer.unwrap_or(false)
 }
 
 pub(super) fn dispatch_platform_ui_runtime(

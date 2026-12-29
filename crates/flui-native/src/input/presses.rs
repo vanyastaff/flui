@@ -15,7 +15,7 @@ const KEPT: usize = 32;
 
 /// What the window was told of a key an input method may keep to itself.
 #[cfg_attr(
-    not(target_os = "linux"),
+    not(x11_host),
     allow(dead_code, reason = "an input method answers for its keys on X11")
 )]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,7 +137,7 @@ impl<N: Copy> Presses<N> {
 
     /// The window is told `event`, a key no input method kept.
     #[cfg_attr(
-        not(target_os = "linux"),
+        not(x11_host),
         allow(dead_code, reason = "an input method answers for its keys on X11")
     )]
     pub fn told(&mut self, event: &KeyEvent) {
@@ -159,7 +159,7 @@ impl<N: Copy> Presses<N> {
     /// now; with none where the input method made the key up. A key-down of a press that a button
     /// followed is taken for one made up: the X server refuses a grab older than the button's.
     #[cfg_attr(
-        not(target_os = "linux"),
+        not(x11_host),
         allow(dead_code, reason = "an input method answers for its keys on X11")
     )]
     pub fn given_back(&mut self, key: u32, event: KeyEvent) -> KeyEvent {
