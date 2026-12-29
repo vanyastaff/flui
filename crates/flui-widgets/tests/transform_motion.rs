@@ -7,12 +7,14 @@ use std::time::Duration;
 
 use flui_animation::{Animation, AnimationController, DrivenController, curves};
 use flui_foundation::geometry::{EdgeInsets, Matrix4, Size};
-use flui_objects::{RenderAnimatedTransform, RenderContainer, RenderTransform};
+use flui_objects::{
+    RenderAnimatedTransform, RenderContainer, RenderTransform, Scaling, Shifting, Sliding, Turning,
+};
 use flui_painting::styling::Color;
 use flui_rendering::RenderObject;
 use flui_rendering::layout::Mounted;
 use flui_rendering::protocol::BoxProtocol;
-use flui_rendering::traits::{Motion, RenderBox};
+use flui_rendering::traits::Motion;
 use flui_testing::scenario::{HeldPointer, Tester};
 use flui_view::environment::VsyncScope;
 use flui_view::navigation::RouteParseError;
@@ -35,41 +37,32 @@ const RUN: Duration = Duration::from_millis(100);
 /// The viewer's square.
 const PAGE: f64 = 300.0;
 
-/// The motion each transform of the last frame states with its layer, in tree order. A
-/// transform painted as an offset states none.
+/// The motion each transform of the last frame states with its layer, one type of render object
+/// after another. A transform painted as an offset states none.
 pub(crate) fn stated_motions(t: &mut Tester) -> Vec<Motion> {
-    fn motion_of(effects: &flui_rendering::traits::PaintEffects) -> Option<Motion> {
-        // A stated track moves until the raster side reports it settled.
-        match &effects.track {
-            Some(_) => Some(Motion::Moving),
-            None => effects.transform.map(|transform| transform.motion()),
-        }
+    fn of<R: RenderObject<BoxProtocol>>(t: &mut Tester) -> Vec<Motion> {
+        t.frame()
+            .read_all::<R, Option<Motion>>(|node| {
+                let effects = RenderObject::<BoxProtocol>::paint_effects(node, ASKED_AT);
+                // A stated track moves until the raster side reports it settled.
+                match effects.track {
+                    Some(_) => Some(Motion::Moving),
+                    None => effects.transform.map(|transform| transform.motion()),
+                }
+            })
+            .into_iter()
+            .filter_map(|(_, motion)| motion)
+            .collect()
     }
-    let mut frame = t.frame();
-    let mut motions: Vec<Motion> = frame
-        .read_all::<RenderTransform, Option<Motion>>(|node| {
-            motion_of(&RenderBox::paint_effects(node, ASKED_AT))
-        })
-        .into_iter()
-        .filter_map(|(_, motion)| motion)
-        .collect();
-    motions.extend(
-        frame
-            .read_all::<Mounted<RenderContainer>, Option<Motion>>(|node| {
-                motion_of(&RenderObject::<BoxProtocol>::paint_effects(node, ASKED_AT))
-            })
-            .into_iter()
-            .filter_map(|(_, motion)| motion),
-    );
-    motions.extend(
-        frame
-            .read_all::<RenderAnimatedTransform, Option<Motion>>(|node| {
-                motion_of(&RenderBox::paint_effects(node, ASKED_AT))
-            })
-            .into_iter()
-            .filter_map(|(_, motion)| motion),
-    );
-    motions
+    [
+        of::<Mounted<RenderTransform>>(t),
+        of::<Mounted<RenderContainer>>(t),
+        of::<Mounted<RenderAnimatedTransform<Sliding>>>(t),
+        of::<Mounted<RenderAnimatedTransform<Scaling>>>(t),
+        of::<Mounted<RenderAnimatedTransform<Turning>>>(t),
+        of::<Mounted<RenderAnimatedTransform<Shifting>>>(t),
+    ]
+    .concat()
 }
 
 /// A linear container translated by `dx`, run over [`RUN`].
@@ -289,7 +282,9 @@ pub(crate) fn a_source_disposed_mid_run_leaves_no_moving_layer() {
     t.pump_for(FRAME);
     assert_eq!(stated_motions(&mut t), [], "state: no moving layer is left");
     assert_eq!(
-        t.frame().render_all::<RenderAnimatedTransform>().len(),
+        t.frame()
+            .render_all::<Mounted<RenderAnimatedTransform<Scaling>>>()
+            .len(),
         0,
         "state: the reader left with its source"
     );
@@ -314,7 +309,9 @@ pub(crate) fn a_source_disposed_mid_run_leaves_no_moving_layer() {
     t.pump_for(FRAME);
     assert_eq!(stated_motions(&mut t), [], "route: no moving layer is left");
     assert_eq!(
-        t.frame().render_all::<RenderAnimatedTransform>().len(),
+        t.frame()
+            .render_all::<Mounted<RenderAnimatedTransform<Scaling>>>()
+            .len(),
         0,
         "route: the readers left with their route"
     );
@@ -346,7 +343,9 @@ pub(crate) fn a_source_disposed_mid_run_leaves_no_moving_layer() {
         "implicit: no moving layer is left"
     );
     assert_eq!(
-        t.frame().render_all::<RenderAnimatedTransform>().len(),
+        t.frame()
+            .render_all::<Mounted<RenderAnimatedTransform<Scaling>>>()
+            .len(),
         0,
         "implicit: the reader left with its source"
     );

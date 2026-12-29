@@ -244,6 +244,9 @@ fn a_refusal_names_its_capability() {
     );
 }
 
+// A bell reaches the window server on the owner thread.
+static_assertions::assert_not_impl_any!(flui_platform::capability::Bell: Send, Sync);
+
 /// A leaf capability crate's whole surface, written against the contract
 /// alone: its marker, its provider, its plugin, and an acquisition through
 /// what the plugin registered.

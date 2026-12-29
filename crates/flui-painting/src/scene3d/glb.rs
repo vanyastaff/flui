@@ -3,7 +3,7 @@
 //!
 //! Validates untrusted `.glb` headers, `JSON` (`0x4E4F534A`) and `BIN`
 //! (`0x004E4942`) chunks, `bufferViews`, `accessors`, node hierarchies (`matrix`
-//! and `translation`/`rotation`/`scale` TRS), `pbrMetallicRoughness` materials,
+//! and `translation`/`rotation`/`scale` TRS), skins, `pbrMetallicRoughness` materials,
 //! embedded `KTX2` textures and `KHR_lights_punctual` lights without pulling
 //! `gltf` or `serde_json` into production dependencies.
 
@@ -14,6 +14,7 @@ mod lights;
 mod materials;
 mod meshes;
 mod nodes;
+mod skins;
 mod writer;
 
 use super::{
@@ -95,8 +96,9 @@ impl Model3d {
     /// Reads a `.glb` as [`Scene3d::from_glb_bytes`] does, and keeps its nodes and the `animations` that
     /// move, turn or scale them.
     ///
-    /// The `weights` of a morph target and the properties an extension animates move nothing, and a mesh
-    /// with a `skin` moves with the node that holds it, not with the joints of its skin.
+    /// A mesh of a node with a `skin` follows the joints of it, the first four of each vertex, and the node
+    /// does not move it. The `weights` of a morph target and the properties an extension animates move
+    /// nothing.
     ///
     /// # Errors
     /// What [`Scene3d::from_glb_bytes`] refuses, and an animation that glTF does not allow: keys whose
@@ -121,14 +123,16 @@ fn read(
     let materials = materials::read_materials(root, &buffers)?;
     let meshes = meshes::read_meshes(root, &buffers, &materials)?;
     let placed = nodes::place(root, &meshes)?;
+    let skins = skins::read_skins(root, &buffers, &placed)?;
     let motions = animations(root, &buffers, &placed)?;
-    if placed.instance_nodes.is_empty() {
+    if placed.followed.is_empty() {
         return Err(GlbError::EmptyScene);
     }
     let parts = ModelParts {
         scene: placed.scene,
         nodes: placed.nodes,
-        instance_nodes: placed.instance_nodes,
+        followed: placed.followed,
+        skins,
         lights: placed.lights,
         motions,
     };

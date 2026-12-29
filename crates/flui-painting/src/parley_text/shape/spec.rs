@@ -317,11 +317,6 @@ pub(super) fn validate_request(paragraph: &ParagraphSpec<'_>) -> Result<(), Text
         .default_style
         .and_then(TextStyle::font_size)
         .unwrap_or(f64::from(paragraph.font_size));
-    if !Indent::of(paragraph, shaped_size(None, paragraph)).is_valid() {
-        return Err(TextLayoutError::InvalidIndent {
-            indent: f64::from(paragraph.indent.em()),
-        });
-    }
     for style in paragraph.default_style.into_iter().chain(
         paragraph
             .spans
@@ -365,6 +360,12 @@ pub(super) fn validate_request(paragraph: &ParagraphSpec<'_>) -> Result<(), Text
                 return Err(TextLayoutError::InvalidSpacing { spacing });
             }
         }
+    }
+    // After the sizes it is measured in.
+    if !Indent::of(paragraph, shaped_size(None, paragraph)).is_valid() {
+        return Err(TextLayoutError::InvalidIndent {
+            indent: f64::from(paragraph.indent.em()),
+        });
     }
     Ok(())
 }

@@ -35,6 +35,7 @@
 //!   ([`Violation::Unresponsive`]).
 
 mod map;
+mod rounds;
 mod run;
 mod sample;
 mod screen;
@@ -54,6 +55,7 @@ use flui_protocol::method;
 use flui_protocol::tree::{ElementId, ElementRef, Node, Tree, WindowId};
 use flui_protocol::wire::ActionName;
 
+pub use rounds::{Growth, Repeated};
 pub use sample::{Sample, Samples};
 pub use screen::Mix;
 pub use step::{Act, Gesture, Step};
@@ -64,7 +66,8 @@ use crate::error::{Error, Result};
 use crate::interrupt::Interrupt;
 use crate::trace::{CodegenOptions, TestLine};
 use crate::window::Window;
-use map::{Map, Next, Outcome};
+use map::{Map, Next, Outcome, Round};
+use rounds::Went;
 use run::{Came, Opened, Place, Run};
 use screen::{Attempt, Given, Move, Offer, Offered};
 use shrink::{Allowed, Failing, Stop};
@@ -142,6 +145,7 @@ pub struct Explore<'a> {
     steps: u32,
     lasting: Option<Duration>,
     shortening: Option<Duration>,
+    repeating: Option<Duration>,
     mix: Mix,
     patience: Duration,
     pause: Duration,
@@ -164,6 +168,7 @@ impl<'a> Explore<'a> {
             steps: 300,
             lasting: None,
             shortening: None,
+            repeating: None,
             mix: Mix::default(),
             patience: PATIENCE,
             pause: Duration::ZERO,
@@ -201,6 +206,22 @@ impl<'a> Explore<'a> {
     /// steps fails. A run of the app that has steps left at the end is cut off before the next and says nothing.
     pub const fn shortening_for(mut self, shortening: Duration) -> Self {
         self.shortening = Some(shortening);
+        self
+    }
+
+    /// After the search, repeat ways it saw lead back to where they began, for `repeating` of the wall clock at
+    /// most, and answer what the app's heap grew by each round ([`Exploration::repeated`]): a screen that is
+    /// opened and closed again and again leaves nothing behind in an app that leaks nothing. What fails
+    /// meanwhile is found as in the search, and shortened.
+    ///
+    /// These steps are none of the [`steps`](Self::steps) and the [time](Self::lasting) of the search: they are
+    /// not [paused](Self::pause) after nor [shown](Self::see_each_step), and [`Exploration::steps`] and
+    /// [`Exploration::launches`] count none of them. They are taken though as many
+    /// [failures](Self::failures) were found as are looked for, and what else fails then is not told.
+    ///
+    /// Of an app in a process of its own. A headless app shares this one, and its heap is not told apart.
+    pub const fn repeating_for(mut self, repeating: Duration) -> Self {
+        self.repeating = Some(repeating);
         self
     }
 
@@ -258,7 +279,8 @@ impl<'a> Explore<'a> {
     ///
     /// The step a run ends with is not shown where it fails or the app leaves under it, and what a
     /// hurried step led to is not shown where the search takes no other after it. Nor
-    /// is a step that was [left alone](Self::avoid). The runs that shorten a failure take steps the
+    /// is a step that was [left alone](Self::avoid). The runs that shorten a failure, and those that
+    /// [repeat](Self::repeating_for) the ways back, take steps the
     /// caller has seen already, and show it nothing. What `see` asks of the app is its own to judge: no
     /// answer of it is a failure of the app, which is what [`Self::holds`] is for.
     pub fn see_each_step(mut self, see: impl FnMut(&Sight<'_>, &mut Driver) + 'a) -> Self {
@@ -364,6 +386,10 @@ impl<'a> Explore<'a> {
             given: BTreeMap::new(),
             taken: 0,
             launches: 0,
+            rounds: 0,
+            repeated: Vec::new(),
+            unread_heap: None,
+            ways_back: 0,
             met: VecDeque::new(),
             found: Vec::new(),
         };
@@ -372,12 +398,7 @@ impl<'a> Explore<'a> {
             let taken = search.taken;
             let ran = self.one_run(&mut search, began);
             if let Err(error) = ran.and_then(|()| self.shorten_all(&mut search)) {
-                // The app cannot be run any more to shorten what it had shown.
-                while search.found.len() < self.failures
-                    && let Some(failed) = search.met.pop_front()
-                {
-                    search.found.push(failed.as_it_was(self.patience));
-                }
+                self.keep_all(&mut search);
                 break Some(error);
             }
             in_vain = if search.taken > taken { 0 } else { in_vain + 1 };
@@ -385,10 +406,19 @@ impl<'a> Explore<'a> {
                 break None;
             }
         };
-        let cut_short = match cut_short {
-            Some(_) if self.interrupt.is_raised() => Some(run::interrupted().to_string()),
-            Some(error) if search.found.is_empty() => return Err(error),
-            cut_short => cut_short.map(|error| error.to_string()),
+        let cut_short = match (cut_short, self.repeating) {
+            // The search is done, so what it found stands whatever ends this.
+            (None, Some(lasting)) => self.repeat(&mut search, lasting).err().map(|error| {
+                self.keep_all(&mut search);
+                if self.interrupt.is_raised() {
+                    run::interrupted().to_string()
+                } else {
+                    error.to_string()
+                }
+            }),
+            (Some(_), _) if self.interrupt.is_raised() => Some(run::interrupted().to_string()),
+            (Some(error), _) if search.found.is_empty() => return Err(error),
+            (cut_short, _) => cut_short.map(|error| error.to_string()),
         };
         Ok(Exploration {
             seed: self.seed,
@@ -398,6 +428,9 @@ impl<'a> Explore<'a> {
             places: search.places.into_iter().map(|place| place.0).collect(),
             silent: search.silent,
             refused: search.given.into_values().flatten().collect(),
+            repeated: search.repeated,
+            unread_heap: search.unread_heap,
+            ways_back: search.ways_back,
             found: search.found,
             cut_short,
         })
@@ -611,6 +644,128 @@ impl<'a> Explore<'a> {
         Ok(())
     }
 
+    /// Repeat the ways that lead back, for as long as is allowed, and shorten what fails meanwhile.
+    fn repeat(&mut self, search: &mut Search, lasting: Duration) -> Result<()> {
+        // One too long to name has no end.
+        let until = Instant::now().checked_add(lasting);
+        let until = until.unwrap_or_else(|| Instant::now() + Duration::from_hours(24));
+        let mut rounds = VecDeque::from(search.map.rounds());
+        search.ways_back = rounds.len();
+        let mut in_vain = 0;
+        while !rounds.is_empty()
+            && search.unread_heap.is_none()
+            && in_vain < IN_VAIN
+            && Instant::now() < until
+        {
+            let left = rounds.len();
+            self.repeat_in_one_run(search, &mut rounds, until)?;
+            // An app that is wrong as it opens is tried again, as one that opens and shuts may be.
+            in_vain = if rounds.len() < left { 0 } else { in_vain + 1 };
+        }
+        self.shorten_all(search)
+    }
+
+    /// Repeat `rounds` in one run of the app, one after another, until one of them leads elsewhere. An app
+    /// that goes on has its caches filled by the first.
+    fn repeat_in_one_run(
+        &mut self,
+        search: &mut Search,
+        rounds: &mut VecDeque<Round>,
+        until: Instant,
+    ) -> Result<()> {
+        let driver = self.started()?;
+        let mut path = rounds::Path::default();
+        let mut run = match Run::open(driver, self.patience, &self.conditions)? {
+            Opened::Run(run) => run,
+            Opened::Wrong(violation) => {
+                search.come_upon(Failed::after(path, violation));
+                return Ok(());
+            }
+        };
+        // Told before anything is repeated in vain.
+        match rounds::read_heap(&mut run)? {
+            rounds::Heap::Bytes(_) => {}
+            rounds::Heap::Unread(why) => {
+                search.unread_heap = Some(why);
+                return Ok(());
+            }
+            rounds::Heap::Wrong(violation) => {
+                search.come_upon(Failed::after(path, violation));
+                return Ok(());
+            }
+            rounds::Heap::Left => return Ok(()),
+        }
+        let mut here = None;
+        while Instant::now() < until
+            && let Some(round) = rounds.pop_front()
+        {
+            let way = match here {
+                None => Some(round.way.clone()),
+                Some(here) => search.map.steps_between(here, round.state),
+            };
+            // Where the app does not lead there from here, the way from the start has its turn in the next run.
+            let Some(way) = way else {
+                rounds.push_front(round);
+                return Ok(());
+            };
+            let came = rounds::take_all(&mut run, &way, &mut path)?;
+            search.places.append(&mut run.take_places());
+            if let Some(Came::Wrong(violation) | Came::Missed(Some(violation))) = came {
+                search.come_upon(Failed::after(path, violation));
+                return Ok(());
+            }
+            if came.is_some() || run.shown(&self.mix).state != round.state {
+                if here.is_some() {
+                    rounds.push_front(round);
+                }
+                return Ok(());
+            }
+            // A window left open over one like it shows the same, and is no way back.
+            let windows = run.windows();
+            let is_back = |run: &Run<'_, '_>| {
+                run.windows() == windows && run.shown(&self.mix).state == round.state
+            };
+            let watched = &mut self.watched;
+            let went = rounds::go(&mut run, &round.steps, &mut path, until, is_back, || {
+                search.rounds += 1;
+                tell(watched, search.progress());
+            })?;
+            search.places.append(&mut run.take_places());
+            match went {
+                Went::Round(heap) => {
+                    here = Some(round.state);
+                    if heap.len() > 1 {
+                        search.repeated.push(Repeated {
+                            growth: rounds::growth_of(&heap),
+                            way: round.way,
+                            round: round.steps,
+                            heap,
+                        });
+                    }
+                }
+                Went::Astray => return Ok(()),
+                Went::Wrong(violation) => {
+                    search.come_upon(Failed::after(path, violation));
+                    return Ok(());
+                }
+                Went::Unread(why) => {
+                    search.unread_heap = Some(why);
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Answer the failures come upon as they were, where the app cannot be run any more to shorten them.
+    fn keep_all(&self, search: &mut Search) {
+        while search.found.len() < self.failures
+            && let Some(failed) = search.met.pop_front()
+        {
+            search.found.push(failed.as_it_was(self.patience));
+        }
+    }
+
     /// Shorten the failures come upon, as many as are looked for. Shortening one may come upon another.
     fn shorten_all(&mut self, search: &mut Search) -> Result<()> {
         while search.found.len() < self.failures
@@ -794,7 +949,7 @@ impl fmt::Debug for Explore<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Progress {
-    /// The steps taken, those of the runs that shorten a failure aside.
+    /// The steps the search took: not those that shorten a failure or [repeat](Explore::repeating_for) a way.
     pub steps: u32,
     /// How often the app was started for them.
     pub launches: u32,
@@ -804,6 +959,8 @@ pub struct Progress {
     pub places: usize,
     /// How many different failures were come upon.
     pub failures: usize,
+    /// How often a way that leads back was [repeated](Explore::repeating_for), of all such ways.
+    pub rounds: u32,
     /// While a failure is shortened, the length of the shortest list of steps that failed so far.
     pub shortening: Option<usize>,
 }
@@ -826,6 +983,12 @@ struct Search {
     given: BTreeMap<Move, Option<Step>>,
     taken: u32,
     launches: u32,
+    /// How often a way that leads back was gone.
+    rounds: u32,
+    repeated: Vec<Repeated>,
+    unread_heap: Option<String>,
+    /// How many ways back were known as the repeating began.
+    ways_back: usize,
     /// The failures come upon and not shortened yet, each once.
     met: VecDeque<Failed>,
     found: Vec<Found>,
@@ -840,6 +1003,7 @@ impl Search {
             screens: self.map.screens(),
             places: self.places.len(),
             failures: self.found.len() + self.met.len(),
+            rounds: self.rounds,
             shortening: None,
         }
     }
@@ -895,6 +1059,17 @@ struct Failed {
 }
 
 impl Failed {
+    /// `violation`, after what `path` holds.
+    fn after(path: rounds::Path, violation: Violation) -> Self {
+        Self {
+            violation,
+            path: path.steps,
+            idle: path.idle,
+            given: path.given,
+            guess: None,
+        }
+    }
+
     /// It as something found, with all the steps that had led to it.
     fn as_it_was(&self, patience: Duration) -> Found {
         Found {
@@ -1059,7 +1234,7 @@ pub struct Replayed {
 pub struct Exploration {
     /// The seed its choices came from.
     pub seed: u64,
-    /// The steps taken, those of the runs that shorten a failure aside.
+    /// The steps the search took: not those that shorten a failure or [repeat](Explore::repeating_for) a way.
     pub steps: u32,
     /// How often the app was started for them.
     pub launches: u32,
@@ -1077,6 +1252,17 @@ pub struct Exploration {
     /// together; such an operation was performed only as it is filled in, if at all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused: Vec<Step>,
+    /// The ways that led back to where they began, each as it was [repeated](Explore::repeating_for), and
+    /// what the app's heap did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repeated: Vec<Repeated>,
+    /// Why none was: the app's host does not say what its heap holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_heap: Option<String>,
+    /// How many ways that lead back the search had seen. Those that are not in [`Self::repeated`] had no turn in
+    /// the time, or led elsewhere or into a failure when they were gone again.
+    #[serde(default)]
+    pub ways_back: usize,
     /// What went wrong, each failure once, and no more than were [looked for](Explore::failures).
     pub found: Vec<Found>,
     /// What ended the exploration before its time: the word of whoever [waited for it](Explore::interruptible),
@@ -1116,6 +1302,16 @@ impl fmt::Display for Exploration {
         )?;
         for found in &self.found {
             write!(f, "\n{found}")?;
+        }
+        for repeated in self
+            .repeated
+            .iter()
+            .filter(|repeated| repeated.keeps().is_some())
+        {
+            write!(f, "\n{repeated}")?;
+        }
+        if let Some(why) = &self.unread_heap {
+            write!(f, "\nwhat stays on the heap is not known: {why}")?;
         }
         if let Some(why) = &self.cut_short {
             write!(f, "\ncut short: {why}")?;

@@ -1241,8 +1241,8 @@ evidence = "Both tiers, requests and outcomes and the frame queue (ADR-0210); ev
 [[group.section.row]]
 id = "system-sounds-alert-beep"
 feature = 'System sounds, alert beep'
-status = { windows = "partial", macos = "partial", wayland = "missing", x11 = "missing", ios = "partial", android = "partial", web = "na", headless = "yes" }
-note = "`flui_platform::sound::SystemSounds` behind `flui-system`: the alert of Windows and macOS, the click and the tick of iOS, the click of Android. A tap on a dialog that must be answered plays the alert. Nothing was heard on a device yet: play each sound there, with the device silenced and Android's touch sounds off too. A Linux desktop beeps through its window server, which no capability crate reaches."
+status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "na", headless = "yes" }
+note = "`flui_platform::sound::SystemSounds` behind `flui-system`: the alert of Windows and macOS, the click and the tick of iOS, the click of Android, the bell of an X server and of a Wayland compositor that has `xdg_system_bell_v1` (`the_desktops_bell_is_the_servers`, `the_desktops_bell_is_the_compositors`). A tap on a dialog that must be answered plays the alert, and a control on Material's `InkWell` clicks on Android when it is tapped. Nothing was heard on a device yet: play each sound there, with the device silenced and Android's touch sounds off too."
 
 [[group.section]]
 name = 'Menus'

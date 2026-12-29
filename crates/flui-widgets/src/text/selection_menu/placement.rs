@@ -101,6 +101,12 @@ impl ToolbarPlacementWatch {
         self.inner.placement.get()
     }
 
+    /// Whether `self` and `other` are the watch of one toolbar.
+    #[must_use]
+    pub fn is_same(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// Records the toolbar placed on `side` against `anchor`, in its own
     /// coordinates, and notifies when that differs from the last one.
     pub(crate) fn set(&self, side: ToolbarSide, anchor: Offset<f64>) {

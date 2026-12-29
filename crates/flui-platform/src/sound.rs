@@ -71,8 +71,9 @@ impl SystemSounds {
         }
     }
 
-    /// Whether the system has a sound of its own for `sound`: Windows and macOS
-    /// have an alert, Android a click, and iOS a click and a tick.
+    /// Whether the system has a sound of its own for `sound`: Windows, macOS
+    /// and a Linux desktop with a bell have an alert, Android a click, and iOS a
+    /// click and a tick.
     ///
     /// It does not say whether the user hears it: the device may be silenced,
     /// or its sounds switched off.

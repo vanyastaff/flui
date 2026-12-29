@@ -105,6 +105,7 @@ impl RenderBox for Host {
                 })
                 .collect(),
             after_children: vec![region(0, "after")],
+            ..SemanticsRegions::default()
         }
     }
 }

@@ -75,12 +75,11 @@ fn met(scene: &Scene3d, x: f64) -> Option<(usize, u32)> {
 /// The near leaf of a mesh fills the left half of the view and the far one the right, so each half
 /// answers the leaf seen in it. A mode that has no holes answers the near one everywhere.
 ///
-/// Red-check: a hole is refused after it has hidden what is behind it
+/// Red-check: a hole is met as a leaf is
 /// ```diff
 /// src/scene3d/bvh.rs
-/// -                        if !is_there(uv) {
-/// +                        closest_t = hit_t;
-/// +                        if !is_there(uv) {
+/// -    if distance >= before || !is_there(uv) {
+/// +    if distance >= before {
 /// ```
 #[test]
 fn a_ray_goes_through_a_hole_to_the_leaf_of_the_mesh_behind_it() {

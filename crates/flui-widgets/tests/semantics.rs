@@ -3832,7 +3832,7 @@ fn a_transform_collapsed_to_scale_zero_grows_back() {
 /// cuts the moved node, one that hides it, reading order inside a
 /// selectable document, and a transform that collapses to scale zero.
 ///
-/// Red-check: report `PAINT` alone from `RenderTransform::set_transform`
+/// Red-check: leave `SEMANTICS` out of what a moved `RenderTransform` marks
 /// (the moved nodes keep their old bounds), or keep a subtree whose transform to
 /// the window is not the recorded one (the same).
 pub(crate) fn a_moved_transform_moves_the_semantics_inside_it() {

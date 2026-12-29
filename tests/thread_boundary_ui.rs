@@ -20,6 +20,9 @@ fn thread_boundary_ui() {
     cases.compile_fail(
         "crates/flui-objects/tests/compile_fail/clip_source_token_has_no_raw_value.rs",
     );
+    cases.compile_fail(
+        "crates/flui-objects/tests/compile_fail/a_pair_of_tracks_is_not_the_motion_of_a_scale.rs",
+    );
     cases.compile_fail("tests/ui/thread_boundary/*.rs");
 
     // The unstable input vocabulary is reachable exactly when the additive

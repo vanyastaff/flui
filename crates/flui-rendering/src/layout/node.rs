@@ -16,8 +16,8 @@ use super::hooks::{Cut, Outside};
 use super::memory::{Draft, DueDraft, MemoryOf, Recall, Settled};
 use super::shown::{ChildPlace, Presented};
 use super::{
-    Boundary, BoxLayout, Children, Cx, End, Hit, Line, Mounted, Render, Room, Sampling, Shown,
-    Targets, Through, Verdict,
+    Boundary, BoxLayout, Children, Cx, End, Hit, Line, Mounted, Pose, Render, Room, Sampling,
+    Shown, Targets, Through, Verdict,
 };
 use crate::constraints::{BoxConstraints, SliverGeometry};
 use crate::context::{
@@ -124,13 +124,13 @@ impl<T: Render> Mounted<T> {
         Self: RenderObject<BoxProtocol>,
     {
         match T::HOOKS.transform {
-            Some(_) => (self.shown_through(size)).map(|through| *through.matrix()),
+            Some(_) => self.pose(size)?.at_rest(),
             None => RenderObject::<BoxProtocol>::paint_effects(self, size).matrix_at_rest(),
         }
     }
 
-    /// What the whole box is shown through.
-    fn shown_through(&self, size: Size) -> Option<PaintTransform> {
+    /// How the whole box is shown.
+    fn pose(&self, size: Size) -> Option<Pose> {
         T::HOOKS
             .transform
             .and_then(|transform| transform(&self.shown(size)))
@@ -265,9 +265,7 @@ macro_rules! answers_of_both_protocols {
             T::HOOKS
                 .skip_paint
                 .is_some_and(|skip_paint| skip_paint(self.configuration()))
-                || self
-                    .shown_through(size)
-                    .is_some_and(|through| through.is_collapsed())
+                || self.pose(size).is_some_and(|pose| pose.is_collapsed())
         }
 
         fn paint_effects(&self, size: Size) -> PaintEffects {
@@ -279,12 +277,10 @@ macro_rules! answers_of_both_protocols {
             let effects = T::HOOKS
                 .effects
                 .map_or(PaintEffects::NONE, |effects| effects(&shown));
-            let effects = match self.shown_through(size) {
+            let effects = match self.pose(size) {
                 // A plain move is `own_move`.
-                Some(through) if through.move_without_layer().is_none() => {
-                    effects.with_transform(through)
-                }
-                _ => effects,
+                Some(pose) => pose.drawn_on(effects),
+                None => effects,
             };
             let effects = match self.seen(size) {
                 Seen::Under(presented) if presented.as_move().is_none() => {
@@ -417,7 +413,7 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
     answers_of_both_protocols!();
 
     fn own_move(&self, size: Size) -> Option<Offset> {
-        self.shown_through(size)?.move_without_layer()
+        self.pose(size)?.own_move()
     }
 
     /// The matrix the child is seen through moves the child alone, not the box itself.
@@ -572,8 +568,8 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
     }
 
     /// The walk refuses a collapsed matrix, which has no inverse.
-    fn hit_test_transform(&self, size: Size, _: TrackTime) -> Option<Matrix4> {
-        self.shown_through(size).map(|through| *through.matrix())
+    fn hit_test_transform(&self, size: Size, at: TrackTime) -> Option<Matrix4> {
+        self.pose(size)?.hit_through(at)
     }
 
     fn hit_slop_area(&self, size: Size, kind: PointerKind) -> Option<Rect> {

@@ -128,6 +128,14 @@ fn component_contracts() {
             selection_toolbar::a_toolbar_that_covers_the_selection_draws_no_arrow,
         ),
         (
+            "selection_toolbar::a pressed button is tinted while its tap is held",
+            selection_toolbar::a_pressed_button_is_tinted_while_its_tap_is_held,
+        ),
+        (
+            "selection_toolbar::a label wider than its page ends in an ellipsis",
+            selection_toolbar::a_label_wider_than_its_page_ends_in_an_ellipsis,
+        ),
+        (
             "bottom_tab_bar::every item mounts its icon and label",
             bottom_tab_bar::every_item_mounts_its_icon_and_label,
         ),

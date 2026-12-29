@@ -50,6 +50,7 @@ mod hooks;
 mod memory;
 mod mounted;
 mod node;
+mod pose;
 mod room;
 mod sampling;
 mod shown;
@@ -71,15 +72,16 @@ pub use memory::{Cx, Decides, Memory, Verdict};
 #[doc(hidden)]
 pub use memory::{DueDraft, Recall, Remembered, Settled};
 pub use mounted::{Mounted, Render};
+pub use pose::Pose;
 pub use room::{End, Limit, Room};
 pub use sampling::Sampling;
 pub use shown::{Presented, Shown};
 #[doc(hidden)]
 pub use stated::JudgedStated;
 pub use stated::{Settles, Stated};
+pub use tracked::{InMotion, ReadOff, Reading, Sampled, Track, Tracked};
 #[doc(hidden)]
 pub use tracked::{Judged, at_each_change};
-pub use tracked::{Reading, Sampled, Track, Tracked};
 #[doc(hidden)]
 pub use watched::{HoldsWatched, Marking, Watches};
 pub use watched::{Source, Watched};

@@ -762,9 +762,7 @@ pub(crate) fn providers(reach: Reach) -> Providers {
             Ok::<_, Unsupported>(Grants::new(grants::PortalGrants::new(grants(ctx)), ctx))
         }),
         spelling: Provision::provided(crate::spelling::linux::provide),
-        // A desktop beeps through its window server (the X11 bell, Wayland's
-        // `xdg_system_bell_v1`), whose connection is the core host's.
-        sounds: Provision::Refused(UnsupportedReason::NotYetOnThisHost),
+        sounds: Provision::provided(crate::sounds::provide),
         status_icons: Provision::provided(move |ctx: &ProviderContext<'_>| {
             let portal = status_icons(ctx);
             let app = portal.reach.borrow().app_id.clone();

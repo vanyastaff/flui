@@ -193,7 +193,10 @@ pub(super) fn harness_mask_opens_a_clip_and_two_groups() {
 /// The first child is the one shown and the second the one that shows it. What the first paints past the
 /// box is cut, and reported so.
 pub(super) fn harness_mask_shows_its_first_child_inside_its_box() {
-    let moved = box_node(RenderTransform::new(Matrix4::translation(30.0, 0.0, 0.0))).child(child());
+    let moved = box_node(Mounted::new(RenderTransform::new(Matrix4::translation(
+        30.0, 0.0, 0.0,
+    ))))
+    .child(child());
     let shape = box_node(RenderColoredBox::blue(40.0, 30.0)).label("shape");
     let run = mounted(mask().child(moved).child(shape));
     let presented = run.owner().presented_nodes(flui_layer::TrackTime::REST);

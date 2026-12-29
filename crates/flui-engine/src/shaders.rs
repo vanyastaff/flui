@@ -1141,6 +1141,85 @@ mod tests {
         }
     }
 
+    /// No shader copies a whole struct that holds a matrix out of an array indexed at run time: the compiler
+    /// of Adreno drivers crashes on it (Galaxy S21, Android 15), and the application with it as soon
+    /// as the warm-up reaches the pipeline. Read each member where it is used.
+    ///
+    /// Red-check: write `let stage = u.stages[i];` in `effects/color_chain.wgsl` and read its members.
+    #[test]
+    fn no_shader_copies_a_matrix_out_of_an_indexed_array() {
+        use wgpu::naga::{Expression, Function, Handle, Module, TypeInner};
+
+        fn holds_a_matrix(module: &Module, ty: Handle<wgpu::naga::Type>) -> bool {
+            match &module.types[ty].inner {
+                TypeInner::Matrix { .. } => true,
+                TypeInner::Array { base, .. } => holds_a_matrix(module, *base),
+                TypeInner::Struct { members, .. } => {
+                    (members.iter()).any(|member| holds_a_matrix(module, member.ty))
+                }
+                _ => false,
+            }
+        }
+
+        // The type `pointer` leads to within a global, and whether the way there has an index.
+        fn pointee(
+            module: &Module,
+            function: &Function,
+            pointer: Handle<Expression>,
+        ) -> Option<(Handle<wgpu::naga::Type>, bool)> {
+            match function.expressions[pointer] {
+                Expression::GlobalVariable(global) => {
+                    Some((module.global_variables[global].ty, false))
+                }
+                Expression::Access { base, .. } => {
+                    let (ty, _) = pointee(module, function, base)?;
+                    match module.types[ty].inner {
+                        TypeInner::Array { base, .. } => Some((base, true)),
+                        _ => None,
+                    }
+                }
+                Expression::AccessIndex { base, index } => {
+                    let (ty, is_indexed) = pointee(module, function, base)?;
+                    match &module.types[ty].inner {
+                        TypeInner::Array { base, .. } => Some((*base, is_indexed)),
+                        TypeInner::Struct { members, .. } => {
+                            Some((members[index as usize].ty, is_indexed))
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        }
+
+        let mut indexed_loads = 0;
+        for (name, text) in compiled_texts() {
+            let module = wgpu::naga::front::wgsl::parse_str(&text)
+                .unwrap_or_else(|error| panic!("{name} does not parse: {error}"));
+            let entries = module.entry_points.iter().map(|entry| &entry.function);
+            let functions = module.functions.iter().map(|(_, function)| function);
+            for function in functions.chain(entries) {
+                for (_, expression) in function.expressions.iter() {
+                    let Expression::Load { pointer } = *expression else {
+                        continue;
+                    };
+                    let Some((ty, true)) = pointee(&module, function, pointer) else {
+                        continue;
+                    };
+                    indexed_loads += 1;
+                    let is_whole = matches!(module.types[ty].inner, TypeInner::Struct { .. });
+                    assert!(
+                        !(is_whole && holds_a_matrix(&module, ty)),
+                        "{name} copies a `{}` out of an indexed array in `{}`",
+                        module.types[ty].name.as_deref().unwrap_or("struct"),
+                        function.name.as_deref().unwrap_or("an entry point"),
+                    );
+                }
+            }
+        }
+        assert!(indexed_loads > 0, "some shader reads an indexed array");
+    }
+
     /// GLES 3.0 and WebGL2 compile what naga writes of a text as GLSL ES 3.00, which lacks some
     /// of what WGSL has (a query of a texture's level count, for one), and WebGL2 and a GLES over
     /// ANGLE bind only uniform blocks of whole 16-byte rows. A pipeline whose text either refuses

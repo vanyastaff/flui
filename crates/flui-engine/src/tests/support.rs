@@ -139,6 +139,20 @@ pub(crate) fn noop_device_and_queue_of_limit(limit: u32) -> (Arc<wgpu::Device>, 
     })
 }
 
+/// A `Backends::NOOP` device and queue whose buffers are at most `limit` bytes.
+#[cfg(feature = "testing")]
+pub(crate) fn noop_device_and_queue_of_buffers(
+    limit: u64,
+) -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
+    noop_device_and_queue_described(&wgpu::DeviceDescriptor {
+        required_limits: wgpu::Limits {
+            max_buffer_size: limit,
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+}
+
 #[cfg(feature = "testing")]
 fn noop_device_and_queue_described(
     descriptor: &wgpu::DeviceDescriptor<'_>,

@@ -367,3 +367,40 @@ fn a_sound_reaches_its_system() {
     sounds.play(SystemSound::Click);
     assert_eq!(system.take_played(), [SystemSound::Click]);
 }
+
+/// An alert rings the host's bell and no other sound does; a desktop without a
+/// bell has no sounds.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_linux_alert_is_the_hosts_bell() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use flui_platform::UnsupportedReason;
+    use flui_platform::capability::Bell;
+    use flui_system::SystemPlugin;
+
+    let plugin = SystemPlugin::new();
+    let mut host = HeadlessHost::with_plugin(HeadlessWindow::new(10, 10), &plugin);
+    let refused = acquire_on::<SoundCapability>(&mut host).expect_err("the host has no bell");
+    assert_eq!(refused.reason, UnsupportedReason::NotOnThisDevice);
+
+    let mut host = HeadlessHost::with_plugin(HeadlessWindow::new(10, 10), &plugin);
+    let rung = Rc::new(Cell::new(0));
+    let ring = Rc::clone(&rung);
+    host.install_bell(Bell::new(move || ring.set(ring.get() + 1)));
+    let sounds = acquire_on::<SoundCapability>(&mut host).expect("the host has a bell");
+    for (sound, rings) in [
+        (SystemSound::Click, 0),
+        (SystemSound::Tick, 0),
+        (SystemSound::Alert, 1),
+    ] {
+        rung.set(0);
+        sounds.play(sound);
+        assert_eq!(
+            (sounds.has(sound), rung.get()),
+            (rings > 0, rings),
+            "{sound:?}"
+        );
+    }
+}
