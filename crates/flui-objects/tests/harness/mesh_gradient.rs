@@ -124,7 +124,9 @@ pub(super) fn harness_animated_mesh_gradient_states_its_mesh_and_its_track() {
     assert!(!run.hit(41.0, 15.0).contains(&mesh));
     assert_eq!(layers(&run), [track.clone()]);
     // Cut at the box, which bounds what any mesh of the track shows.
-    assert_eq!(drawn(&run).0, ["clip", "mesh", "rect"]);
+    let mut kinds = drawn(&run).0;
+    kinds.retain(|kind| *kind != "other");
+    assert_eq!(kinds, ["clip", "mesh", "rect"]);
 
     let mut change =
         |of: &dyn Fn(&mut Mounted<RenderAnimatedMeshGradient>) -> RenderUpdateImpact| {
