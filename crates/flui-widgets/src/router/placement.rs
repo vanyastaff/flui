@@ -1041,51 +1041,69 @@ impl<R: Routable> RouterShared<R> {
         )
     }
 
-    /// Keep the pages inside each shell whose run is among `released`, every
-    /// entry of it gone from the stack at once, for the scopes that hear the
-    /// shell leave: from the top entry down, the pages a stack with no nest
-    /// would pop in turn, each shell between after the last page inside it.
-    /// Parked entries are dropped, not popped (ADR-0443 §4), and are not told.
+    /// Keep the pages inside each shell whose run is among `released`, for the
+    /// scopes that hear the shell leave: from the top one down, those a stack
+    /// with no nest would pop in turn, each shell between after the last page
+    /// inside it. `old` is the stack the runs were on. Parked entries are
+    /// dropped, not popped (ADR-0443 §4), and are not told.
     fn keep_pages_inside(&self, old: &[RouterEntry<R>], released: &[(RunKey, RunRecord)]) {
         let pages = self.pages.borrow();
         let mut kept = self.left_inside.borrow_mut();
         kept.retain(|(shell, _)| pages.contains_key(shell));
-        if old.is_empty() || released.is_empty() {
+        if released.is_empty() {
             return;
         }
-        let released_run = |run: RunKey| released.iter().find(|(key, _)| *key == run);
-        // The page that shows `shown` on the `Outlet` of `run`.
-        let page_in = |run: RunKey, shown: Shown| {
-            let (_, record) = released_run(run)?;
-            let navigator = record.outlet.as_ref()?.navigator()?;
-            let page = pages.iter().find(|(_, it)| **it == shown)?.0;
-            Some((navigator.downgrade(), *page))
-        };
-        for (at, entry) in old.iter().enumerate().rev() {
-            let Some(first) = entry
-                .runs
-                .iter()
-                .position(|run| released_run(*run).is_some())
-            else {
+        for entry in old.iter().rev() {
+            let left = |run: &&RunKey| released.iter().any(|(key, _)| key == *run);
+            let Some(&run) = entry.runs.iter().find(left) else {
                 continue;
             };
-            let shell = Shown::Shell(entry.runs[first]);
-            let Some((&shell, _)) = pages.iter().find(|(_, shown)| **shown == shell) else {
-                continue;
-            };
-            let innermost = entry.runs[entry.runs.len() - 1];
-            let page = page_in(innermost, Shown::Entry(entry.key));
-            let stays = |run: &RunKey| old[..at].iter().any(|it| it.runs.contains(run));
-            let shells = entry.runs[first..]
-                .windows(2)
-                .rev()
-                .filter(|runs| !stays(&runs[1]))
-                .filter_map(|runs| page_in(runs[0], Shown::Shell(runs[1])));
-            let inside = page.into_iter().chain(shells);
-            match kept.iter_mut().find(|(held, _)| *held == shell) {
-                Some((_, pages)) => pages.extend(inside),
-                None => kept.push((shell, inside.collect())),
+            let shell = pages.iter().find(|(_, it)| **it == Shown::Shell(run));
+            if let Some((&shell, _)) = shell
+                && !kept.iter().any(|(held, _)| *held == shell)
+            {
+                let mut inside = PagesInside::new();
+                Self::pages_under(run, old, released, &pages, &mut inside);
+                kept.push((shell, inside));
             }
+        }
+    }
+
+    /// Add the pages under the shell of `run` to `inside`. They are read from
+    /// the `Outlet`s, not from the entries: a page a panic kept on the screen
+    /// leaves too.
+    fn pages_under(
+        run: RunKey,
+        old: &[RouterEntry<R>],
+        released: &[(RunKey, RunRecord)],
+        pages: &FxHashMap<RouteId, Shown>,
+        inside: &mut PagesInside,
+    ) {
+        let record = released.iter().find(|(key, _)| *key == run);
+        let Some(placement) = record.and_then(|(_, record)| record.outlet.as_ref()) else {
+            return;
+        };
+        let Some(navigator) = placement.navigator() else {
+            // `Branches` has no page for the shell of a slot, whose scopes are
+            // of the page around it.
+            let mut told = RunPath::new();
+            for entry in old.iter().rev() {
+                let mut runs = entry.runs.iter().skip_while(|held| **held != run).skip(1);
+                if let Some(&slot) = runs.next().filter(|slot| !told.contains(slot)) {
+                    told.push(slot);
+                    Self::pages_under(slot, old, released, pages, inside);
+                }
+            }
+            return;
+        };
+        for id in navigator.present_route_ids().into_iter().rev() {
+            let Some(shown) = pages.get(&id) else {
+                continue;
+            };
+            if let Shown::Shell(inner) = shown {
+                Self::pages_under(*inner, old, released, pages, inside);
+            }
+            inside.push((navigator.downgrade(), id));
         }
     }
 

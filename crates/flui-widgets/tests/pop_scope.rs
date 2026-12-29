@@ -344,6 +344,29 @@ fn a_scope_of_a_run_a_go_takes_off_may_navigate() {
     t.finish();
 }
 
+#[test]
+fn a_page_a_panic_kept_in_a_run_hears_the_go_that_takes_the_run_off() {
+    let sold = Site::Shop(Nested::new(Shop::Sold));
+    let app = Rc::new(App::default());
+    let mut t = open(&app, vec![Home, shop(), sold, Login]);
+    *app.on_pop.borrow_mut() = Some(Box::new(|| panic!("a scope fails")));
+    let router = app.router();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0287: the test observes the panic a page's scope raises in an edit"
+    )]
+    let cut = catch_unwind(AssertUnwindSafe(|| router.go("/shop")));
+    assert!(cut.is_err(), "the panic reaches the caller");
+    assert_eq!(app.take_heard(), left(&["outer", "inner"]), "of the login");
+    assert_eq!(router.stack(), [Home, shop()]);
+    // The page above the shop's first one is on the screen still.
+    assert_eq!(router.go("/"), Ok(()));
+    assert_eq!(app.take_heard(), left(&["inner", "inner", "outer"]));
+    settle(&mut t);
+    assert_eq!(app.take_heard(), []);
+    t.finish();
+}
+
 /// How a scope navigates to the route its page is of.
 type Goes = fn(&RouterHandle<Site>, Site) -> Result<(), RouterError>;
 
