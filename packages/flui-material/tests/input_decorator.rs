@@ -11,6 +11,7 @@ use flui_protocol::tree::outline;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::{BorderSide, BorderStyle, Color};
 use flui_sdk::painting::typography::TextStyle;
+use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
     DefaultTextStyle, SizedBox, TextEditingController, WidgetState, WidgetStateProperty,
     WidgetStates,
@@ -314,32 +315,40 @@ pub fn a_label_keeps_the_text_style_around_its_field() {
     grown.finish();
 }
 
-/// A label follows the text style around its field when that changes under it.
+/// A field of the label's colour alone. A root that makes an equal one again does not build it.
+#[derive(Clone, PartialEq, StatelessView)]
+struct KeptField;
+
+impl StatelessView for KeptField {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let decoration = InputDecoration {
+            helper_text: None,
+            ..filled()
+        };
+        InputDecorator::new(decoration).child(child_stub())
+    }
+}
+
+/// A label follows the text style around its field when that changes and nothing else builds the
+/// field.
 ///
-/// Red-check: the field reads the style around it and does not depend on it.
+/// Red-check: the label stands in a scope of its own style alone.
 /// ```diff
 /// src/input_decorator.rs
 /// -                DefaultTextStyle::merge(ctx, &label_style, Text::new(label_text))
 /// +                DefaultTextStyle::new(label_style, Text::new(label_text))
 /// ```
 pub fn a_label_follows_a_new_text_style_around_its_field() {
+    let mut theme = ThemeData::light();
+    theme.input_decoration_theme = Some(InputDecorationThemeData {
+        label_style: Some(WidgetStateProperty::all(Some(
+            TextStyle::new().with_color(HOVERED),
+        ))),
+        ..InputDecorationThemeData::default()
+    });
     let around = |size: f64| {
-        let mut theme = ThemeData::light();
-        theme.input_decoration_theme = Some(InputDecorationThemeData {
-            label_style: Some(WidgetStateProperty::all(Some(
-                TextStyle::new().with_color(HOVERED),
-            ))),
-            ..InputDecorationThemeData::default()
-        });
-        let decoration = InputDecoration {
-            helper_text: None,
-            ..filled()
-        };
         let style = TextStyle::new().with_font_size(size);
-        Theme::new(
-            theme,
-            DefaultTextStyle::new(style, InputDecorator::new(decoration).child(child_stub())),
-        )
+        Theme::new(theme.clone(), DefaultTextStyle::new(style, KeptField))
     };
     let mut t = Tester::mount_in(around(20.0), decorator_window());
     let small = label_height(&mut t);

@@ -82,7 +82,9 @@ impl DefaultTextStyle {
     #[track_caller]
     pub fn merge(ctx: &dyn BuildContext, style: &TextStyle, child: impl IntoView) -> Self {
         let mut ambient = ctx.depend_on::<Self, _>(Self::ambient).unwrap_or_default();
-        // A live colour above stays beside a fill of `style`: `Text` follows it only where no fill is.
+        if style.fill().is_some() {
+            ambient.live_color = None;
+        }
         ambient.style = ambient.style.merge(style);
         Self {
             ambient,
