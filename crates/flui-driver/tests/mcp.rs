@@ -50,6 +50,8 @@ struct Run {
     asked: Shared<Vec<(String, Value)>>,
     /// What each launch comes to, the next first.
     launches: Shared<VecDeque<Result<ScriptedAgent, ErrorObject>>>,
+    /// What `app.process` answers once the app ended.
+    ended: Shared<Option<Value>>,
     kept: Shared<Vec<Result<TraceSummary, String>>>,
 }
 
@@ -73,7 +75,8 @@ impl Host for Run {
         _interrupt: &Interrupt,
     ) -> Result<Value, ErrorObject> {
         self.asked.lock().push((method.to_owned(), params));
-        Ok(json!({ "state": "running" }))
+        let ended = self.ended.lock().clone();
+        Ok(ended.unwrap_or_else(|| json!({ "state": "running" })))
     }
 
     fn launch(&mut self, params: &LaunchParams, _interrupt: &Interrupt) -> Result<(), ErrorObject> {
@@ -156,6 +159,8 @@ pub(super) struct Client {
     asked: Shared<Vec<(String, Value)>>,
     /// What each launch comes to, the next first.
     launches: Shared<VecDeque<Result<ScriptedAgent, ErrorObject>>>,
+    /// What `app.process` answers once the app ended.
+    ended: Shared<Option<Value>>,
     /// What came of the traces the server kept.
     pub(super) kept: Shared<Vec<Result<TraceSummary, String>>>,
     /// How many of its lines the server took.
@@ -192,6 +197,7 @@ impl Client {
         let agents = Arc::new(CrossThreadMutex::new(agents));
         let asked = Shared::default();
         let launches = Shared::default();
+        let ended = Shared::default();
         let kept = Shared::default();
         let run = Run {
             agents: Arc::clone(&agents),
@@ -199,6 +205,7 @@ impl Client {
             one_app,
             asked: Arc::clone(&asked),
             launches: Arc::clone(&launches),
+            ended: Arc::clone(&ended),
             kept: Arc::clone(&kept),
         };
         let input = BufReader::new(Written {
@@ -221,6 +228,7 @@ impl Client {
             agents,
             asked,
             launches,
+            ended,
             kept,
             taken,
             last_id: 0,
@@ -2959,6 +2967,7 @@ fn a_panic_of_a_stream_ends_the_server() {
     let host = || Run {
         agents: Shared::default(),
         launches: Shared::default(),
+        ended: Shared::default(),
         dialed: 0,
         one_app: false,
         asked: Shared::default(),
@@ -3231,4 +3240,25 @@ fn a_launch_is_refused_with_its_reason() {
         "it stays, however often it is asked"
     );
     assert_eq!(client.asked.lock().as_slice(), []);
+}
+
+/// An app that ends between its first connection and its first window says why in its own words, and
+/// nothing is left of it.
+#[test]
+fn a_launched_app_that_ends_at_once_leaves_its_last_words() {
+    let mut client = Client::start(everything(), Vec::new());
+    let gone = ScriptedAgent::start(&["window.list"], Box::new(|_, _| Reply::Close))
+        .expect("the stand-in binds its endpoint");
+    client.launches.lock().push_back(Ok(gone));
+    let ended = json!({ "running": false, "code": 101, "stderr": ["no first window"] });
+    *client.ended.lock() = Some(ended);
+    let refused = client.refused("app_launch", json!({ "target": "desktop" }));
+    assert_eq!(refused["code"], "platform", "{refused}");
+    let why = refused["message"].as_str().expect("a message");
+    assert!(
+        why.contains("code 101") && why.contains("no first window"),
+        "{why}"
+    );
+    let asked = client.asked.lock().clone();
+    assert_eq!(asked.last().map(|(name, _)| name.as_str()), Some("ended"));
 }

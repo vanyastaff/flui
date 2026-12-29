@@ -217,6 +217,9 @@ impl Project {
 
 impl Host for Project {
     fn app(&mut self) -> Result<App, ErrorObject> {
+        if let Some(ended) = self.launched.as_mut().and_then(LaunchedRun::ended) {
+            return Err(ended);
+        }
         let credentials =
             Credentials::find(self.session()).map_err(|error| run::no_app(error.to_string()))?;
         Ok(App {

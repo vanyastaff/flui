@@ -360,13 +360,44 @@ fn serve_reloads(session: &mut Session, watches_process: bool) -> CliResult<Opti
     Ok(Some(endpoint))
 }
 
+/// `build` to its end, or its drop once this process is asked to stop: the word may reach it alone, and
+/// the build would hold it for minutes.
+async fn until_ending<T>(
+    build: impl Future<Output = crate::build::error::BuildResult<T>>,
+) -> crate::build::error::BuildResult<T> {
+    let mut build = std::pin::pin!(build);
+    loop {
+        if let Ok(built) = tokio::time::timeout(Duration::from_millis(50), build.as_mut()).await {
+            return built;
+        }
+        if crate::interrupt::is_ending() {
+            return Err(crate::build::error::BuildError::Other("stopped".to_owned()));
+        }
+    }
+}
+
+/// [`CliError::Interrupted`] once this process is asked to stop: between two steps on a device, each of
+/// which may take minutes.
+fn unless_ending() -> CliResult<()> {
+    if crate::interrupt::is_ending() {
+        return Err(CliError::Interrupted);
+    }
+    Ok(())
+}
+
 /// The project for this run, whose session file is to be `file`. A run a model asked for starts
-/// nowhere another runs (`run.agent.taken`); a person's starts all the same, without a claim where
-/// there is none to have.
+/// nowhere another runs (`run.agent.taken`). A person's starts all the same, and where a model's holds
+/// the project it takes it over as that one ends.
 fn claim(file: &Path, for_model: bool) -> CliResult<Option<Claim>> {
     if !for_model {
-        return Ok(Claim::beside_others(file).unwrap_or_else(|why| {
-            ui::debug(format!("another run may take this one's place: {why}"));
+        let claim = Claim::beside_others(file).and_then(|claim| {
+            if claim.is_none() {
+                Claim::follow(file)?;
+            }
+            Ok(claim)
+        });
+        return Ok(claim.unwrap_or_else(|why| {
+            ui::debug(format!("a model's run may take this one's place: {why}"));
             None
         }));
     }
@@ -1875,10 +1906,10 @@ impl BrowserSession {
         let ok = timed_build(|| {
             let result = self
                 .runtime
-                .block_on(builder.build_rust(&ctx))
+                .block_on(until_ending(builder.build_rust(&ctx)))
                 .and_then(|artifacts| {
                     self.runtime
-                        .block_on(builder.build_platform(&ctx, &artifacts))
+                        .block_on(until_ending(builder.build_platform(&ctx, &artifacts)))
                 });
             match result {
                 Ok(_) => true,
@@ -2180,13 +2211,13 @@ impl AndroidSession {
         timed_build(|| {
             let result = self
                 .runtime
-                .block_on(builder.build_rust(&ctx))
+                .block_on(until_ending(builder.build_rust(&ctx)))
                 .and_then(|artifacts| {
-                    self.runtime.block_on(builder.build_platform(
+                    self.runtime.block_on(until_ending(builder.build_platform(
                         &ctx,
                         &artifacts,
                         PackageFormats::Apk,
-                    ))
+                    )))
                 });
             match result {
                 Ok(delivered) => {
@@ -2203,6 +2234,7 @@ impl AndroidSession {
     }
 
     fn install_and_start(&self, apk: &Path) -> CliResult<AppChild> {
+        unless_ending()?;
         ui::step(format!("Installing on {}...", self.device.name))?;
         self.adb_ok(
             &["install", "-r", &apk.display().to_string()],
@@ -2212,6 +2244,7 @@ impl AndroidSession {
             "run.android.install",
             &serde_json::json!({ "serial": self.device.serial, "apk": apk }),
         );
+        unless_ending()?;
         // A previous instance would keep the old library mapped.
         force_stop(self.adb(), &self.package, FORCE_STOP_TIMEOUT);
         let component = format!("{}/{ANDROID_ACTIVITY}", self.package);

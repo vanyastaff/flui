@@ -34,12 +34,17 @@ const LAST_WORDS: Duration = Duration::from_millis(500);
 /// which the others often follow from.
 const SAID: usize = 8 * 1024;
 
+/// The longest event a launch waits for, in bytes; what is longer is a line the application wrote.
+const LONGEST_EVENT: u64 = 64 * 1024;
+
 /// A run this process started. Dropped, it ends with its application.
 #[derive(Debug)]
 pub(crate) struct LaunchedRun {
     child: Child,
     /// `None` once it was ended.
     tree: Option<Tree>,
+    /// The errors it wrote.
+    errors: Arc<CrossThreadMutex<Vec<u8>>>,
     /// Its session file.
     session: Option<PathBuf>,
 }
@@ -87,14 +92,15 @@ impl LaunchedRun {
         let not_started = |why: io::Error| did_not_start(Some(&why.to_string()), "");
         let (child, tree) =
             process_tree::spawn(&mut command).map_err(|why| not_started(why.into()))?;
+        let errors = Arc::new(CrossThreadMutex::new(Vec::new()));
         let mut run = Self {
             child,
             tree: Some(tree),
+            errors: Arc::clone(&errors),
             session: None,
         };
         let stdout = run.child.stdout.take().expect("BUG: it is piped");
         let stderr = run.child.stderr.take().expect("BUG: it is piped");
-        let errors = Arc::new(CrossThreadMutex::new(Vec::new()));
         let (heard, events) = mpsc::sync_channel(4);
         thread::Builder::new()
             .name("flui-launched-run".to_owned())
@@ -139,6 +145,20 @@ impl LaunchedRun {
     /// Where its credentials are.
     pub(crate) fn session(&self) -> Option<&Path> {
         self.session.as_deref()
+    }
+
+    /// That the run ended by itself, with the errors it wrote; `None` while it lives.
+    pub(crate) fn ended(&mut self) -> Option<ErrorObject> {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            return None;
+        }
+        let errors = self.errors.lock();
+        let mut message = "the run that `app_launch` started ended by itself".to_owned();
+        if !errors.is_empty() {
+            message.push('\n');
+            message.push_str(String::from_utf8_lossy(&errors).trim_end());
+        }
+        Some(ErrorObject::new(ErrorCode::Gone, message).retry(Retry::Never))
     }
 
     fn wait(&mut self, events: &Receiver<Heard>, interrupt: &Interrupt) -> Result<(), NotStarted> {
@@ -198,11 +218,27 @@ enum NotStarted {
 }
 
 /// Reads the run's events to their end, so that it never waits for its reader, and tells of those a
-/// launch waits for.
+/// launch waits for. What is no event, a build tool's own line perhaps, is passed by.
 fn hear(events: impl io::BufRead, heard: &SyncSender<Heard>) {
-    for line in events.lines() {
-        let Ok(line) = line else { return };
-        if let Some(event) = read(&line) {
+    let mut events = events;
+    let mut line = Vec::new();
+    let mut is_whole = true;
+    loop {
+        let begins = is_whole;
+        line.clear();
+        let read_on = events
+            .by_ref()
+            .take(LONGEST_EVENT)
+            .read_until(b'\n', &mut line);
+        if !matches!(read_on, Ok(1..)) {
+            return;
+        }
+        is_whole = line.ends_with(b"\n");
+        if let Some(event) = std::str::from_utf8(&line)
+            .ok()
+            .filter(|_| begins)
+            .and_then(read)
+        {
             // Once it started nobody listens.
             let _ = heard.try_send(event);
         }
@@ -308,6 +344,29 @@ mod tests {
         ] {
             assert_eq!(read(line), heard, "{line}");
         }
+    }
+
+    /// A build tool may write to the same pipe, in the code page of its system, and an application a
+    /// line of any length.
+    #[test]
+    fn what_is_no_event_is_passed_by() {
+        let long = "x".repeat(usize::try_from(LONGEST_EVENT).expect("it fits"));
+        let started = "{\"event\":\"run.app.start\",\"pid\":7}\n";
+        let written = [
+            b"\xcf\xf0\xe8\n".as_slice(),
+            long.as_bytes(),
+            started.as_bytes(),
+        ]
+        .concat();
+        let (heard, events) = mpsc::sync_channel(4);
+        hear(written.as_slice(), &heard);
+        assert_eq!(
+            events.try_recv().ok(),
+            None,
+            "it is the end of the long line"
+        );
+        hear([&written, started.as_bytes()].concat().as_slice(), &heard);
+        assert_eq!(events.try_recv(), Ok(Heard::Started));
     }
 
     #[test]

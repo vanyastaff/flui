@@ -395,12 +395,27 @@ impl<H: Host> Session<H> {
         let attached = self
             .dial_the_launched(role)
             .and_then(|()| self.attached(role));
-        if attached.is_err() {
+        attached.map_err(|error| {
             self.close(role);
+            let ended = self.last_words(&error);
             // Nobody would end an app its caller was told did not start.
             self.host.end_launched();
+            ended.unwrap_or(error)
+        })
+    }
+
+    /// Why the app just launched is `gone`, once its host heard of its end, which may be a moment after
+    /// the connection's.
+    fn last_words(&mut self, error: &ErrorObject) -> Option<ErrorObject> {
+        let deadline = Instant::now() + LAUNCH_LOOK;
+        while error.code == ErrorCode::Gone && !self.interrupt.is_raised() {
+            let ended = self.why_it_ended();
+            if ended.is_some() || Instant::now() >= deadline {
+                return ended;
+            }
+            thread::sleep(PAUSE);
         }
-        attached
+        None
     }
 
     /// Opens the connection of `role` to the app just started, which may take its time to serve one: a
@@ -420,6 +435,7 @@ impl<H: Host> Session<H> {
             if Instant::now() >= deadline {
                 return Err(error);
             }
+            thread::sleep(PAUSE);
         }
     }
 
