@@ -12,7 +12,7 @@ use flui_foundation::geometry::{Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::panic::catch;
 use flui_foundation::{
-    ChangeNotifier, Listenable, ListenerCallback, ListenerObserver, RenderId, SlotSet, Subscription,
+    ChangeNotifier, Listenable, ListenerCallback, ListenerObserver, RenderId, Subscription,
 };
 use flui_layer::{CubicBezier, CubicBezierTrack, MotionTrack, TrackTime};
 use flui_objects::RenderColoredBox;
@@ -23,7 +23,7 @@ use flui_rendering::layout::{
     BoxLayout, Hooks, KidsOf, Mounted, One, Reading, Render, RenderConfig, Room, Sampling, Through,
     Tracked,
 };
-use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
+use flui_rendering::pipeline::{NotedLayouts, PipelineCell, PipelineOwner};
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::testing::inspect::opacity_alphas_at;
 use flui_rendering::testing::{Probe, RenderTester, SceneHost, box_node};
@@ -408,13 +408,20 @@ fn a_driver_notes_a_node_whose_animation_ticked() {
     let (opacity, told) = (Dial::at(0.5), Dial::at(1.0));
     let mut owner = owner();
     let node = mounted(&mut owner, fading(&opacity, &told));
+    let handle = owner
+        .local_render_invalidation_handle(node)
+        .expect("the node is attached");
     let pipeline = PipelineCell::new(owner);
-    let mut asked = SlotSet::new();
-    assert!(!pipeline.note_layout_marks(&mut asked));
+    let mut noted = NotedLayouts::default();
+    assert!(!pipeline.note_layout_marks(&mut noted));
     opacity.turn(0.6);
-    assert!(pipeline.note_layout_marks(&mut asked));
-    assert!(!pipeline.note_layout_marks(&mut asked), "noted before");
-    assert_eq!(asked.as_slice(), [node]);
+    assert!(pipeline.note_layout_marks(&mut noted));
+    assert!(!pipeline.note_layout_marks(&mut noted), "noted before");
+    handle.mark_needs_layout().expect("the node is attached");
+    assert!(
+        pipeline.note_layout_marks(&mut noted),
+        "the tick used up no pass of a mark"
+    );
 }
 
 /// What a node answers the drain: the marks of the fields whose value changed, and of no other.

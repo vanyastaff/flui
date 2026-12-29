@@ -2,13 +2,17 @@
 //! their configuration marks, whose line they answer, and what a box that overflows does with a
 //! child that decides nothing of its size.
 
+use std::rc::Rc;
+
 use super::{annotated, announced_labels, labelled};
+use flui_animation::ConstantAnimation;
 use flui_foundation::Leaf;
-use flui_foundation::geometry::{Offset, Size};
+use flui_foundation::geometry::{Axis, Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_objects::{
-    OverflowBoxFit, RenderBaseline, RenderColoredBox, RenderConstrainedOverflowBox,
-    RenderFittedBox, RenderRotatedBox, RenderSemanticsAnnotations,
+    OverflowBoxFit, RenderAnimatedAlign, RenderAnimatedSizeFactor, RenderBaseline,
+    RenderColoredBox, RenderConstrainedOverflowBox, RenderFittedBox, RenderRotatedBox,
+    RenderSemanticsAnnotations,
 };
 use flui_painting::paint::Clip;
 use flui_painting::{Alignment, BoxFit};
@@ -350,5 +354,42 @@ fn a_box_without_area_cuts_nothing() {
         let layers = run.structure();
         let clipped = layers.iter().any(|layer| layer.contains("Clip"));
         assert_eq!(clipped, cuts, "{width} wide: {layers:?}");
+    }
+}
+
+/// What sizes or places nothing leaves an animated box as it is without it: a factor below 0 or
+/// not finite, an alignment that is not finite, and a first value of the animation that is none.
+#[test]
+fn an_animated_box_passes_over_what_it_cannot_use() {
+    let laid_out = |node: TreeNode| {
+        let run = RenderTester::mount(
+            node.child(box_node(RenderColoredBox::red(40.0, 20.0)).label("child")),
+        )
+        .with_constraints(BoxConstraints::loose(Size::new(100.0, 100.0)))
+        .run_frame();
+        (run.box_geometry(run.root()), run.offset(run.id("child")))
+    };
+    let filled = Size::new(100.0, 100.0);
+    let centred = Offset::new(30.0, 40.0);
+    for factor in [-1.0, f64::NAN, f64::INFINITY] {
+        let aligned = RenderAnimatedAlign::new(Rc::new(ConstantAnimation::new(Alignment::CENTER)))
+            .with_width_factor(factor)
+            .with_height_factor(factor);
+        assert_eq!(
+            laid_out(box_node(Mounted::new(aligned))),
+            (filled, centred),
+            "{factor}"
+        );
+        let unrolled = RenderAnimatedSizeFactor::new(
+            Axis::Vertical,
+            Rc::new(ConstantAnimation::new(f64::NAN)),
+            Alignment::new(0.0, f64::NAN),
+        )
+        .with_cross_factor(factor);
+        assert_eq!(
+            laid_out(box_node(Mounted::new(unrolled))),
+            (Size::new(100.0, 20.0), Offset::new(30.0, 0.0)),
+            "{factor}: the whole of the child"
+        );
     }
 }

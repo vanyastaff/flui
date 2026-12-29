@@ -8,10 +8,12 @@ use flui_foundation::geometry::{Axis, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_painting::Alignment;
 use flui_rendering::RenderResult;
-use flui_rendering::layout::{BoxLayout, KidsOf, One, Render, RenderConfig, Room, Tracked};
+use flui_rendering::layout::{
+    BoxLayout, KidsOf, One, Render, RenderConfig, Room, Sampled, Tracked,
+};
 use flui_rendering::protocol::BoxProtocol;
 
-use super::align::align;
+use super::align::{align, usable_factor};
 
 /// A box that unrolls its child along `axis`: its extent there is that of the child times the
 /// value of an animation, 1 being the whole of it. A factor below 0 is 0.
@@ -33,26 +35,28 @@ pub struct RenderAnimatedSizeFactor {
 }
 
 impl RenderAnimatedSizeFactor {
-    /// A box with its child at `alignment`, that takes the room across `axis`.
+    /// A box with its child at `alignment`, that takes the room across `axis`. An alignment that is
+    /// not finite is the centre.
     #[must_use]
     pub fn new(axis: Axis, factor: Rc<dyn Animation<f64>>, alignment: Alignment) -> Self {
         Self {
             axis,
             factor: Tracked::new(factor).with_fallback(1.0),
-            alignment,
+            alignment: if alignment.is_usable() {
+                alignment
+            } else {
+                Alignment::CENTER
+            },
             cross_factor: None,
         }
     }
 
     /// Makes the box `factor` times as large across its axis as its child.
     ///
-    /// # Panics
-    ///
-    /// Debug builds panic if `factor` is negative.
+    /// A factor below 0 or not finite leaves the box as it is without one.
     #[must_use]
     pub fn with_cross_factor(mut self, factor: f64) -> Self {
-        debug_assert!(factor >= 0.0, "cross_factor must be >= 0.0 (got {factor})");
-        self.cross_factor = Some(factor);
+        self.cross_factor = usable_factor(factor);
         self
     }
 

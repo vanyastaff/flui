@@ -19512,7 +19512,7 @@ fn family_clips_and_effects() {
                 harness_animated_align_tick_moves_the_child,
             ),
             (
-                "animated_align_factor_sizes_the_box_and_answers_queries",
+                "animated_size_factor_sizes_the_box_and_answers_queries",
                 harness_animated_size_factor_sizes_the_box_and_answers_queries,
             ),
             (
@@ -19544,7 +19544,7 @@ fn family_clips_and_effects() {
                 harness_animated_inset_overflowing_insets_keep_finite_geometry,
             ),
             (
-                "animated_align_overflowing_factor_keeps_finite_geometry",
+                "animated_size_factor_overflowing_factor_keeps_finite_geometry",
                 harness_animated_size_factor_overflowing_factor_keeps_finite_geometry,
             ),
             (
@@ -19552,15 +19552,15 @@ fn family_clips_and_effects() {
                 harness_animated_align_extreme_alignment_keeps_a_finite_offset,
             ),
             (
-                "animated_align_retries_a_delivery_whose_wake_failed",
+                "skeleton_retries_a_delivery_whose_wake_failed",
                 harness_skeleton_retries_a_delivery_whose_wake_failed,
             ),
             (
-                "animated_align_settles_after_a_same_sample_reentry",
+                "skeleton_settles_after_a_same_sample_reentry",
                 harness_skeleton_settles_after_a_same_sample_reentry,
             ),
             (
-                "animated_align_does_not_retry_a_delivery_already_running",
+                "skeleton_does_not_retry_a_delivery_already_running",
                 harness_skeleton_does_not_retry_a_delivery_already_running,
             ),
             (
@@ -19576,15 +19576,15 @@ fn family_clips_and_effects() {
                 harness_nested_extreme_alignments_keep_paint_and_semantics_finite,
             ),
             (
-                "animated_align_retries_a_failed_delivery_before_a_failing_read",
+                "skeleton_retries_a_failed_delivery_before_a_failing_read",
                 harness_skeleton_retries_a_failed_delivery_before_a_failing_read,
             ),
             (
-                "animated_align_retries_a_failed_delivery_on_a_refused_reading",
+                "skeleton_retries_a_failed_delivery_on_a_refused_reading",
                 harness_skeleton_retries_a_failed_delivery_on_a_refused_reading,
             ),
             (
-                "animated_align_nested_publication_rides_the_running_request",
+                "skeleton_nested_publication_rides_the_running_request",
                 harness_skeleton_nested_publication_rides_the_running_request,
             ),
             (

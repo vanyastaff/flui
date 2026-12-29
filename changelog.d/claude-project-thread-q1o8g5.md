@@ -40,6 +40,8 @@
 - **`flui-rendering`**: a field of a configuration can be a configuration itself: `#[affects(part)]`
   updates it, marks what its own fields say and listens to its sources, and
   `#[affects(part = semantics)]` holds one in an `Option` and names what its arrival and departure mark.
+- **`flui-rendering`**: `pipeline::NotedLayouts`, what `PipelineCell::note_layout_marks` is given in place
+  of a set of nodes. A tick of an animation nobody has read counts beside a layout mark.
 - **`flui-foundation`**: `ChangeNotifier::is_same`, whether two notifiers are clones of one.
 - **`flui-objects`**: `ClipShape`, the trait of a shape that `RenderClip` cuts its child to, open to
   an application's own shape.

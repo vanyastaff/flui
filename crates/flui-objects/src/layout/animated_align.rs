@@ -10,7 +10,7 @@ use flui_rendering::RenderResult;
 use flui_rendering::layout::{BoxLayout, KidsOf, One, Render, RenderConfig, Room, Tracked};
 use flui_rendering::protocol::BoxProtocol;
 
-use super::align::align;
+use super::align::{align, usable_factor};
 
 /// A [`RenderAlign`](super::RenderAlign) whose alignment is the value of an animation.
 ///
@@ -39,25 +39,19 @@ impl RenderAnimatedAlign {
 
     /// Makes the box `factor` times as wide as its child.
     ///
-    /// # Panics
-    ///
-    /// Debug builds panic if `factor` is negative.
+    /// A factor below 0 or not finite leaves the box as it is without one.
     #[must_use]
     pub fn with_width_factor(mut self, factor: f64) -> Self {
-        debug_assert!(factor >= 0.0, "width_factor must be >= 0.0 (got {factor})");
-        self.width_factor = Some(factor);
+        self.width_factor = usable_factor(factor);
         self
     }
 
     /// Makes the box `factor` times as high as its child.
     ///
-    /// # Panics
-    ///
-    /// Debug builds panic if `factor` is negative.
+    /// A factor below 0 or not finite leaves the box as it is without one.
     #[must_use]
     pub fn with_height_factor(mut self, factor: f64) -> Self {
-        debug_assert!(factor >= 0.0, "height_factor must be >= 0.0 (got {factor})");
-        self.height_factor = Some(factor);
+        self.height_factor = usable_factor(factor);
         self
     }
 

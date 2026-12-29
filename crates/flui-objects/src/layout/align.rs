@@ -151,3 +151,8 @@ fn extent_around(
         height_factor.map_or(filled.height, |_| hugged.height),
     )
 }
+
+/// `factor`, or `None` where it sizes nothing: below 0 or not finite.
+pub(super) fn usable_factor(factor: f64) -> Option<f64> {
+    (factor.is_finite() && factor >= 0.0).then_some(factor)
+}
