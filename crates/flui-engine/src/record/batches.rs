@@ -39,8 +39,8 @@ use flui_painting::paint::BlendMode;
 use crate::{
     record::budget::RecordingBudget,
     record::command_ir::{
-        AdvancedShapeOp, DrawItem, DrawRun, DrawSegment, PathShadowOp, SealedSegment, Silhouette,
-        TessEdges, TessellatedBatch,
+        AdvancedShapeOp, BackdropOp, DrawItem, DrawRun, DrawSegment, PathShadowOp, SealedSegment,
+        Silhouette, TessEdges, TessellatedBatch,
     },
     record::path_cache::PathCache,
     record::ramps::Ramps,
@@ -103,6 +103,8 @@ pub(crate) struct SegmentPool {
     )>,
     /// The scratch of [`Self::join_runs`].
     run_order: RunOrder,
+    /// The items that [`super::layer_share`] and [`super::layer_place`] put in another order, while they do.
+    pub(crate) moved: Vec<DrawItem>,
 }
 
 impl SegmentPool {
@@ -111,6 +113,7 @@ impl SegmentPool {
             segments: Vec::with_capacity(4),
             path_shadow_buffers: Vec::with_capacity(4),
             run_order: RunOrder::default(),
+            moved: Vec::new(),
         }
     }
 
@@ -120,6 +123,7 @@ impl SegmentPool {
         self.path_shadow_buffers.clear();
         self.path_shadow_buffers.shrink_to_fit();
         self.run_order.release();
+        self.moved = Vec::new();
     }
 
     /// Whether draws keep the slot of a clip that holds them whole, to compare with.
@@ -302,46 +306,37 @@ impl RecordTarget<'_> {
         }
     }
 
-    /// Adds `item`, which draws in passes of its own, to the order, after what is recorded so far. One
-    /// that the segment after it may draw, as it may the ones before it, leaves them to that segment.
+    /// Adds `item`, which draws in passes of its own, to the order, after what is recorded so far. A
+    /// pane that reads nothing drawn is left, with the panes before it, to the segment after it.
     pub(crate) fn push_apart(&mut self, item: DrawItem) {
         self.seal();
-        if !self.may_join_the_last(&item) {
+        if !matches!(&item, DrawItem::Backdrop(pane) if !reads_what_is_drawn(pane, self.order)) {
             self.close();
         }
         self.order.push(item);
     }
 
-    /// Whether one segment may draw what `item` shows and what the last item of the order does.
-    fn may_join_the_last(&self, item: &DrawItem) -> bool {
-        let Some((last, before)) = self.order.split_last() else {
-            return false;
-        };
-        may_stand_beneath(item) && !reads_what_is_drawn(item, before, last)
-    }
-
     /// Seals the open segment where no draw of the order can follow in its pass: before an item that
     /// draws in passes of its own, and at the end of the order or of a rect of a partial frame.
     ///
-    /// An empty one is pushed too where the order ends in two items that the lowering has it draw in
+    /// An empty one is pushed too where the order ends in two panes that the lowering has it draw in
     /// its pass ([`SealedSegment::show_beneath`]): the last of them reads nothing that is drawn.
     pub(crate) fn close(&mut self) {
         self.seal();
-        if let [before @ .., one, last] = self.order.as_slice()
-            && may_stand_beneath(one)
-            && may_stand_beneath(last)
-            && !reads_what_is_drawn(last, before, one)
+        if let [before @ .., DrawItem::Backdrop(_), DrawItem::Backdrop(last)] =
+            self.order.as_slice()
+            && !reads_what_is_drawn(last, &self.order[..=before.len()])
         {
             self.push_open_segment();
         }
     }
 
-    /// Adds the items of a layer that composites nothing of its own. The panes and the layers they
-    /// begin with join the ones the order ends in, as they would had the layer not been opened.
+    /// Adds the items of a layer that composites nothing of its own. The panes they begin with join the
+    /// ones the order ends in, as they would had the layer not been opened.
     pub(crate) fn extend(&mut self, items: Vec<DrawItem>) {
         let mut items = items.into_iter().peekable();
-        while let Some(item) = items.next_if(may_stand_beneath) {
-            self.push_apart(item);
+        while let Some(pane) = items.next_if(|item| matches!(item, DrawItem::Backdrop(_))) {
+            self.push_apart(pane);
         }
         if (items.peek()).is_some_and(|item| !matches!(item, DrawItem::Segment(_))) {
             self.close();
@@ -356,24 +351,11 @@ impl RecordTarget<'_> {
     }
 }
 
-/// Whether the segment after `item` may draw what it shows, by its kind and how it is mixed.
-fn may_stand_beneath(item: &DrawItem) -> bool {
-    match item {
-        DrawItem::Backdrop(_) => true,
-        DrawItem::OpacityLayer(layer) => layer.blend == BlendMode::SrcOver,
-        _ => false,
-    }
-}
-
-/// Whether `item`, a layer or a pane, reads what was drawn before it: a pane does that is the first of
-/// its group. `before` and `last` are the order it follows.
-fn reads_what_is_drawn(item: &DrawItem, before: &[DrawItem], last: &DrawItem) -> bool {
-    let DrawItem::Backdrop(pane) = item else {
-        return false;
-    };
-    let mut earlier = std::iter::once(last).chain(before.iter().rev());
+/// Whether `pane` reads what was drawn before it: the first of its group does. `earlier` is the order
+/// it follows.
+fn reads_what_is_drawn(pane: &BackdropOp, earlier: &[DrawItem]) -> bool {
     pane.group.is_none()
-        || !earlier
+        || !(earlier.iter().rev())
             .any(|item| matches!(item, DrawItem::Backdrop(one) if pane.is_in_the_group_of(one)))
 }
 

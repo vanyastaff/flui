@@ -437,7 +437,7 @@ fn a_segment_with_no_budget_left_draws_its_panes() {
         painter.restore_layer();
     });
     painter.release_frame_graph_for_test();
-    let [DrawItem::OpacityLayer(layer)] = &items[..] else {
+    let [DrawItem::OpacityLayer(layer), DrawItem::Segment(_)] = &items[..] else {
         panic!("one layer is recorded");
     };
     let last = &layer.final_segment;

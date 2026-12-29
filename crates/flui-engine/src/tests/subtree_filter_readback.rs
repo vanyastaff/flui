@@ -261,9 +261,8 @@ fn a_mode_filter_fills_its_clip_and_no_more() {
     }
 }
 
-/// An alpha over an image filter is a group of its own around the filter's: the passes of the two add
-/// up, save that the one that fills the outer target also draws the inner picture, and the filtered
-/// picture fades as one.
+/// An alpha over an image filter is a group of its own around the filter's: the passes of the two
+/// add up, and the filtered picture fades as one.
 #[test]
 fn an_image_filter_under_an_alpha_is_two_groups() {
     let Some(renderer) = renderer_or_skip() else {
@@ -277,7 +276,7 @@ fn an_image_filter_under_an_alpha_is_two_groups() {
     let (shown, both) = drawn(&renderer, &[faded.clone(), tinted.clone()], at);
     assert_eq!(
         both - none,
-        (passes(&[faded]) - none) + (passes(std::slice::from_ref(&tinted)) - none) - 1
+        (passes(&[faded]) - none) + (passes(std::slice::from_ref(&tinted)) - none)
     );
     let (opaque, _) = drawn(&renderer, &[tinted], at);
     // On each box alone and where they overlap.

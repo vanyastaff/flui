@@ -363,12 +363,7 @@ fn nested_layers(painter: &mut FramePainter, origin: f64) {
 fn layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph() {
     let (mut painter, items) = lowered(|painter| {
         nested_layers(painter, 16.0);
-        // What is drawn over both has the first composited before the second draws.
-        painter.draw_rect(
-            Rect::from_xywh(30.0, 30.0, 40.0, 40.0),
-            &Paint::fill(Color::rgba(40, 200, 40, 255)),
-        );
-        nested_layers(painter, 56.0);
+        // What reads the first layer has it composited before the second draws.
         painter.draw_rect(
             Rect::from_xywh(90.0, 90.0, 20.0, 20.0),
             &Paint::fill(Color::rgba(40, 40, 200, 255))
@@ -384,6 +379,7 @@ fn layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph() {
                 })
                 .with_blend_mode(BlendMode::Darken),
         );
+        nested_layers(painter, 56.0);
     });
     let frame = painter.replay_resources.frame_graph();
     let graph = frame.graph();
@@ -391,8 +387,9 @@ fn layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph() {
     let [
         DrawItem::OpacityLayer(first),
         DrawItem::Segment(_),
-        DrawItem::OpacityLayer(second),
         DrawItem::AdvancedShape(shape),
+        DrawItem::OpacityLayer(second),
+        DrawItem::Segment(_),
     ] = items.as_slice()
     else {
         panic!(
@@ -628,7 +625,7 @@ fn runs_beneath(segment: &DrawSegment) -> Vec<u32> {
         .iter()
         .filter_map(|image| match image.texture {
             ExternalSource::Backdrop(shown) => Some(shown.run),
-            ExternalSource::Application(..) | ExternalSource::Layer(_) => None,
+            ExternalSource::Application(..) | ExternalSource::Layer(..) => None,
         });
     shown.collect()
 }
@@ -766,8 +763,8 @@ fn a_layer_over_a_backdrop_and_an_image_filter_binds_less_than_the_pool_path() {
     });
     let frame = painter.replay_resources.frame_graph();
     let graph = frame.graph();
-    let Some(DrawItem::OpacityLayer(layer)) = items.last() else {
-        panic!("the layer is recorded last");
+    let Some([DrawItem::OpacityLayer(layer), DrawItem::Segment(_)]) = items.last_chunk() else {
+        panic!("a segment draws the layer");
     };
     let backdrop = layer
         .items
