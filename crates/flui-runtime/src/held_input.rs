@@ -2013,6 +2013,12 @@ mod tests {
     /// leave of its own.
     ///
     /// Red-check: drop the hover of every surface, and none is held.
+    /// ```diff
+    /// src/held_input.rs
+    /// -            Self::motion_class(held) != Some(MotionClass::Hover)
+    /// -                || !held.surface.is_left_with_window()
+    /// +            Self::motion_class(held) != Some(MotionClass::Hover)
+    /// ```
     fn a_leave_of_the_window_keeps_a_popups_held_hover() {
         let popup = InputSurface::Popup(flui_foundation::PopupId::from_wire(
             std::num::NonZeroU64::MIN,

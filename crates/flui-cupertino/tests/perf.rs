@@ -1,7 +1,7 @@
 //! What a Cupertino control costs to mount, counted rather than timed.
 //!
 //! The control-cost scenarios of `crates/flui-widgets/tests/perf.rs` and
-//! `packages/flui-material/tests/perf.rs`, for the controls of this catalog,
+//! `crates/flui-material/tests/perf.rs`, for the controls of this catalog,
 //! measured by `flui_testing::control_cost`: each one mounts `MOUNT_ROWS`
 //! controls over a `Text` and records, per control, what it adds to the
 //! `Text` it holds. ADR-0322 sets the threshold a control on the catalogs'

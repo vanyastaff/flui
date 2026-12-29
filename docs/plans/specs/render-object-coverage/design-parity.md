@@ -279,7 +279,7 @@ rounding, so moving it would change where its child is hit. W4, W5 and W11 add f
 - **`BlockSemantics`** *(proposed, `crates/flui-widgets/src/semantics/`)* builds a `Semantics`
   with `block_previous_siblings`. No render object: ADR-0226 made the barrier a property of the
   configuration, and `RenderSemanticsAnnotations` carries it. The sentence that defers
-  `BlockSemantics` in `packages/flui-material/src/drawer.rs` is corrected in the same change;
+  `BlockSemantics` in `crates/flui-material/src/drawer.rs` is corrected in the same change;
   ADR-0020's "Not carried" line lists what the modal route carries and stays. Removing the
   barrier republishes the earlier siblings; R9's restore test holds that they return under the
   ids and with the text they had. Whether a platform adapter announces a returning live region is

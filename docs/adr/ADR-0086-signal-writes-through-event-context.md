@@ -63,8 +63,8 @@ line: the UI runtime is already explicit for reads, and this record makes it exp
 never reaches the write never sees the error.
 
 At the original census, signals had no production users: no catalog crate, example or facade module created one
-(`grep -rn "Signal<\|\.signal(" crates/flui-widgets/src packages/flui-material/src
-packages/flui-cupertino/src examples` is empty; the only users are tests and the
+(`grep -rn "Signal<\|\.signal(" crates/flui-widgets/src crates/flui-material/src
+crates/flui-cupertino/src examples` is empty; the only users are tests and the
 `signals_rebuilds` bench). Changing the write signature now costs the catalog nothing it has
 already written against signals.
 
@@ -73,7 +73,7 @@ already written against signals.
 The catalog has 105 public `on_*` setters:
 
 ```text
-grep -rhoE 'pub fn on_[a-z_]+' crates/flui-widgets/src packages/flui-material/src packages/flui-cupertino/src | wc -l   # 108
+grep -rhoE 'pub fn on_[a-z_]+' crates/flui-widgets/src crates/flui-material/src crates/flui-cupertino/src | wc -l   # 108
 ```
 
 (The one hit that is not a setter is `on_drag_start` in `navigator/back_gesture.rs`, the
@@ -285,7 +285,7 @@ the count) return a decision and are queries: they get no writer.
 
 The table in §6 is the original census, not a claim that every setter has been
 migrated. Reproduce the current setter inventory with
-`rg -n 'pub fn on_' crates/flui-widgets/src packages/flui-material/src packages/flui-cupertino/src`;
+`rg -n 'pub fn on_' crates/flui-widgets/src crates/flui-material/src crates/flui-cupertino/src`;
 the signatures and production dispatch sites decide the event/query classification.
 
 | Migrated family | Dispatch and ownership |

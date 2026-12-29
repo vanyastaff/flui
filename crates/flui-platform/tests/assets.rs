@@ -29,8 +29,18 @@ fn key(key: &str) -> AssetKey {
 /// that are not text. The directory reader adds `NotFound` for a key whose
 /// path crosses a file, and `NotAFile` for a directory.
 ///
-/// Red-check: let `DirectoryAssets` answer a missing file with `Io`, or
-/// compare the limit with `>=`.
+/// Red-check: let `DirectoryAssets` answer a missing file with `Io`.
+/// ```diff
+/// src/assets/directory.rs
+/// -        ReadError::NotFound => AssetLoadError::NotFound { key },
+/// +        ReadError::NotFound => AssetLoadError::Io { key, source: std::io::ErrorKind::NotFound.into() },
+/// ```
+/// Red-check: compare the length with the limit with `>=`.
+/// ```diff
+/// src/file.rs
+/// -    if length > limit {
+/// +    if length >= limit {
+/// ```
 #[test]
 fn every_asset_source_keeps_the_bundle_contract() {
     let root = std::env::temp_dir().join(format!("flui-assets-contract-{}", std::process::id()));
@@ -103,8 +113,25 @@ fn every_asset_source_keeps_the_bundle_contract() {
 /// Clones of a bundle share its authority, two sources never do, and a
 /// dropped source's authority matches no later one.
 ///
-/// Red-check: compare authorities by `Weak::upgrade`, or derive one from a
-/// clone's own allocation.
+/// Red-check: compare authorities by `Weak::upgrade`.
+/// ```diff
+/// src/assets/mod.rs
+/// -        std::ptr::addr_eq(self.0.as_ptr(), other.0.as_ptr())
+/// +        self.0.upgrade().map(|s| Arc::as_ptr(&s).cast::<()>()) == other.0.upgrade().map(|s| Arc::as_ptr(&s).cast::<()>())
+/// ```
+/// Red-check: derive an authority from a clone's own allocation.
+/// ```diff
+/// src/assets/mod.rs
+/// -        AssetAuthority(Arc::downgrade(&self.source))
+/// +        struct Own(Arc<dyn AssetSource>);
+/// +        impl AssetSource for Own {
+/// +            fn load(&self, key: &AssetKey, limit: u64) -> AssetFuture<Vec<u8>> {
+/// +                self.0.load(key, limit)
+/// +            }
+/// +        }
+/// +        let own: Arc<dyn AssetSource> = Arc::new(Own(Arc::clone(&self.source)));
+/// +        AssetAuthority(Arc::downgrade(&own))
+/// ```
 #[test]
 fn a_bundles_authority_is_its_source() {
     let bundle = AssetBundle::new(Arc::new(DirectoryAssets::new("root")));
@@ -117,6 +144,9 @@ fn a_bundles_authority_is_its_source() {
     );
     let dead = bundle.authority();
     drop(bundle);
+    assert_eq!(dead, dead.clone(), "a dead authority is still itself");
+    let other = AssetBundle::new(Arc::new(DirectoryAssets::new("root"))).authority();
+    assert_ne!(dead, other, "two sources that are gone are still two");
     for _ in 0..1024 {
         assert_ne!(
             dead,
@@ -130,8 +160,23 @@ fn a_bundles_authority_is_its_source() {
 /// lane gets turns between them; reads an empty one; and never opens a FIFO
 /// for reading, which would hold the lane until a writer came.
 ///
-/// Red-check: drop the length check before the chunk loop, read the file
-/// whole in one poll, or open without `O_NONBLOCK`.
+/// Red-check: drop the length check before the chunk loop.
+/// ```diff
+/// src/file.rs
+/// -    if length > limit {
+/// -        return Err(ReadError::TooLarge { limit });
+/// -    }
+/// ```
+/// Red-check: read the file whole in one poll.
+/// ```diff
+/// src/file.rs
+/// -        yield_now().await;
+/// ```
+/// Red-check: open without `O_NONBLOCK`.
+/// ```diff
+/// src/file.rs
+/// -        options.custom_flags(libc::O_NONBLOCK);
+/// ```
 #[test]
 fn a_directory_read_checks_before_it_reads() {
     let root = std::env::temp_dir().join(format!("flui-assets-read-{}", std::process::id()));
@@ -178,12 +223,19 @@ fn a_directory_read_checks_before_it_reads() {
             .status()
             .expect("BUG: a Unix test host has mkfifo");
         assert!(made.success());
+        // On its own thread: an open that waits for a writer fails the test
+        // rather than hanging it.
+        let (answer, answered) = std::sync::mpsc::channel();
+        let reader = bundle.clone();
+        std::thread::spawn(move || {
+            let _ = answer.send(block_on(reader.load(&key("pipe"), 1024)));
+        });
+        let refused = answered
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("a FIFO is refused without waiting for a writer");
         assert!(
-            matches!(
-                block_on(bundle.load(&key("pipe"), 1024)),
-                Err(AssetLoadError::NotAFile { .. })
-            ),
-            "a FIFO is refused without waiting for a writer"
+            matches!(refused, Err(AssetLoadError::NotAFile { .. })),
+            "a FIFO is not a regular file: {refused:?}"
         );
     }
     let _ = std::fs::remove_dir_all(&root);
@@ -194,8 +246,20 @@ fn a_directory_read_checks_before_it_reads() {
 /// other failure of the open, and a file that grows past the limit after
 /// its length was read.
 ///
-/// Red-check: map every open failure to `NotFound`, or drop the limit check
-/// on each chunk (procfs reports a length of 0 and reads more).
+/// Red-check: map every open failure to `NotFound`.
+/// ```diff
+/// src/file.rs
+/// -    if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) {
+/// +    if true {
+/// ```
+/// Red-check: drop the limit check on each chunk (procfs reports a length of
+/// 0 and reads more).
+/// ```diff
+/// src/file.rs
+/// -        if total > limit {
+/// -            return Err(ReadError::TooLarge { limit });
+/// -        }
+/// ```
 #[test]
 fn a_file_read_keeps_each_refusal_apart() {
     use flui_platform::file::{ReadError, read_bounded};

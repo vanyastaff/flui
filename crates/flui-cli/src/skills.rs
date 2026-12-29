@@ -631,8 +631,8 @@ mod tests {
             root.join("crates/flui-cli/src/templates/skills"),
             root.join(".claude/skills"),
         ];
-        let packages = fs::read_dir(root.join("packages")).expect("the packages directory");
-        roots.extend(packages.filter_map(|entry| Some(entry.ok()?.path().join("skills"))));
+        let crates = fs::read_dir(root.join("crates")).expect("the crates directory");
+        roots.extend(crates.filter_map(|entry| Some(entry.ok()?.path().join("skills"))));
         let mut seen = 0;
         for dir in &roots {
             seen += usize::from(dir.is_dir());

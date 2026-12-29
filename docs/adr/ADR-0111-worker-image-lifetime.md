@@ -42,7 +42,7 @@ unload obligations, whose scenes borrow their image (`PluginScene`).
 ## Verification
 
 `each_manifest_maps_an_image_whose_code_its_build_owner_tells_apart`
-(`packages/flui-hot-reload/tests/image_hook.rs`) maps successive images and finds the first
+(`crates/flui-hot-reload/tests/image_hook.rs`) maps successive images and finds the first
 image's code still lent once a later one is mapped. No test calls an earlier image's code after
 a reload, so the retention itself is held by its site: the `mem::forget` is a clippy
 `mem_forget` exception that names this record, and a change that drops the library instead

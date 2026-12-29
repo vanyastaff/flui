@@ -343,6 +343,11 @@ fn perspective_delivery_refuses_hidden_and_degenerate_planes() {
 /// cancellation, and a target beside it hears the release itself.
 ///
 /// Red-check: drop the `Up` arm of `LocalEvent::localize`.
+/// ```diff
+/// src/pointer/hit_test.rs
+/// -                (None, PointerEvent::Up(up)) => PointerEvent::Cancel(PointerCancel::new(
+/// +                (None, PointerEvent::Up(up)) if false => PointerEvent::Cancel(PointerCancel::new(
+/// ```
 #[test]
 fn a_release_past_the_horizon_of_a_target_cancels_its_contact() {
     use flui_foundation::geometry::Point;

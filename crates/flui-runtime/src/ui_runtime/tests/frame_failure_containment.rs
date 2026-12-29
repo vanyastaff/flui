@@ -786,8 +786,31 @@ pub(crate) fn a_frame_reports_its_semantics_diagnostics() {
 /// nobody (issue #3589). So too when the exit that partial answer caused panics and unwinds
 /// out of the refresh.
 ///
-/// Red-check: leave the partial refresh remembered, and the next frame probes nobody; forget
-/// it inside the refresh's own containment, and the panicking exit skips the forgetting.
+/// Red-check: leave the partial refresh remembered, and the next frame probes nobody.
+/// ```diff
+/// src/ui_runtime/frame.rs
+/// -            presentation.gestures().mouse_tracker().forget_refresh();
+/// ```
+/// Red-check: forget it inside the refresh's own containment, and the panicking exit skips the
+/// forgetting.
+/// ```diff
+/// src/ui_runtime/frame.rs
+/// -                result
+/// -            });
+/// -        });
+/// +                result
+/// +            });
+/// +            if partial.get() {
+/// +                presentation.gestures().mouse_tracker().forget_refresh();
+/// +            }
+/// +        });
+/// @@
+/// -        if partial.get() {
+/// -            presentation.gestures().mouse_tracker().forget_refresh();
+/// -        }
+/// -        let mut first = hit_panic.into_inner();
+/// +        let mut first = hit_panic.into_inner();
+/// ```
 pub(crate) fn a_hover_refresh_a_render_object_panicked_in_is_run_again() {
     hover_after_a_partial_refresh(false);
     hover_after_a_partial_refresh(true);

@@ -5667,7 +5667,18 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
 /// no target.
 ///
 /// Red-check: draw the ink that rests at no alpha in `CustomPaintContext::draw_in_motion`, and a
-/// circle stays; put its clip outside the fades there, and the order of the layers is another.
+/// circle stays; put its clip outside the fades in `InkMotion::scopes`, and the order of the
+/// layers is another.
+/// ```diff
+/// /crates/flui-rendering/src/delegates/custom_paint_context.rs
+/// -        if alpha <= 0.0 {
+/// +        if false {
+/// ```
+/// ```diff
+/// /crates/flui-rendering/src/delegates/ink_motion.rs
+/// -        fades.chain(clip).chain(moves)
+/// +        clip.into_iter().chain(fades).chain(moves)
+/// ```
 fn harness_custom_paint_moves_ink_by_the_tracks_of_a_motion() {
     use flui_layer::testing::inspect::structure;
     use flui_layer::{CubicBezier, CubicBezierTrack, SceneVersion, TrackTime, TransformTrack};
@@ -8294,6 +8305,26 @@ fn harness_skeleton_tick_repaints_without_layout() {
 ///
 /// Red-check: paint the band at `self.phase()`, over the shape alone or with no clip, or answer the
 /// way of `LeftToRight` for each direction in `ShimmerBand::travel`.
+/// ```diff
+/// src/proxy/skeleton.rs
+/// -            let phase = if swept.is_some() { 0.0 } else { self.phase() };
+/// +            let phase = self.phase();
+/// ```
+/// ```diff
+/// src/proxy/skeleton.rs
+/// -        Some((motion, shape.rect.union(&start)))
+/// +        Some((motion, shape.rect))
+/// ```
+/// ```diff
+/// src/proxy/skeleton.rs
+/// -        let motion = InkMotion::new().transformed(moves).clipped(shape);
+/// +        let motion = InkMotion::new().transformed(moves);
+/// ```
+/// ```diff
+/// src/shimmer.rs
+/// -        match self.direction {
+/// +        match AxisDirection::LeftToRight {
+/// ```
 fn harness_skeleton_sweep_shows_what_the_phase_paints() {
     use flui_layer::{RepeatTrack, SceneVersion, TrackTime};
     use flui_painting::DrawOp;

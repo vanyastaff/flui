@@ -25,15 +25,15 @@ const ROOTS: [(Catalog, &str, &str, &str, &str); 3] = [
         Catalog::Material,
         "material",
         "flui::material",
-        include_str!("../../../packages/flui-material/src/lib.rs"),
-        "../../packages/flui-material/src",
+        include_str!("../../../crates/flui-material/src/lib.rs"),
+        "../../crates/flui-material/src",
     ),
     (
         Catalog::Cupertino,
         "cupertino",
         "flui::cupertino",
-        include_str!("../../../packages/flui-cupertino/src/lib.rs"),
-        "../../packages/flui-cupertino/src",
+        include_str!("../../../crates/flui-cupertino/src/lib.rs"),
+        "../../crates/flui-cupertino/src",
     ),
 ];
 

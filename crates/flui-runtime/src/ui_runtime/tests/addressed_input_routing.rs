@@ -311,6 +311,13 @@ fn mouse_hover() -> (
 /// replays none, so nothing stays hovered under a pointer that is elsewhere.
 ///
 /// Red-check: leave the queue as it is, and the hover replays.
+/// ```diff
+/// src/ui_runtime/input.rs
+/// -        presentation
+/// -            .held_pointer_input()
+/// -            .borrow_mut()
+/// -            .drop_window_hovers();
+/// ```
 pub(crate) fn a_leave_of_the_window_drops_its_held_hover() {
     let (ui_runtime, id, _log) = listener_ui_runtime(true);
     let presentation = ui_runtime.presentations.get(id).expect("installed");

@@ -194,7 +194,17 @@ fn generations_count_up() {
 /// A window owes the report of each popup it took away or did not show, once, and none of one closed
 /// since, which its owner may ask for again.
 ///
-/// Red-check: leave a closed popup among those owed, or owe one twice.
+/// Red-check: leave a closed popup among those owed.
+/// ```diff
+/// src/window/popup/shown.rs
+/// -                self.left.retain(|left| *left != id);
+/// ```
+/// Red-check: owe one twice.
+/// ```diff
+/// src/window/popup/shown.rs
+/// -        if !self.left.contains(&id) {
+/// +        if true {
+/// ```
 #[test]
 fn a_window_owes_one_report_of_each_popup_it_left_behind() {
     let ids = IdMint::<PopupId>::new();

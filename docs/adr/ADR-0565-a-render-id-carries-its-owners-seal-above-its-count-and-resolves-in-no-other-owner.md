@@ -87,7 +87,7 @@ Since `023964082` the slots stand in pages and the compare reads the slot's head
 | A marker is one open trait shared by the slab-index ids and the generational keys | `crates/flui-foundation/src/id.rs:182`, `:550-575`, `:714` |
 | Relocation tokens and layout premises carry an allocation-identity seal the owner compares with `Rc::ptr_eq`; no test names `WrongOwner` | `owner/relocation.rs:14`, `:47`, `:578-579`, `:597-598`; `pipeline/owner.rs:89-92`; `owner/layout_inputs.rs:30-43` |
 | The primary presentation's owner is built in `UiRuntime::construct` after the scheduler's wake hook is installed, a later one in `PresentationFactory::assemble`, whose refusal `assemble_presentation` answers with `unreachable!` and `prepare_presentation` with `UnknownRuntime` | `crates/flui-runtime/src/ui_runtime/construct.rs:160`, `:186`; `presentation/assembly.rs:129`; `ui_runtime/presentation_factory.rs:81-121`; `ui_runtime/presentations.rs:165-167`; `crates/flui-runtime/src/owner.rs:352-355` |
-| A scene plugin is an image with a `PipelineOwner` of its own, which the host reaches through `flui_app_build(width, height)` alone and which the image never drops | `crates/flui-sdk/src/hooks/plugin_pipeline.rs:1-12`, `:119`; `packages/flui-hot-reload/ARCHITECTURE.md:79-88`; `packages/flui-hot-reload/src/plugin.rs:245-250`, `:337` |
+| A scene plugin is an image with a `PipelineOwner` of its own, which the host reaches through `flui_app_build(width, height)` alone and which the image never drops | `crates/flui-sdk/src/hooks/plugin_pipeline.rs:1-12`, `:119`; `crates/flui-hot-reload/ARCHITECTURE.md:79-88`; `crates/flui-hot-reload/src/plugin.rs:245-250`, `:337` |
 | No CI job runs a bench: a pull request type-checks them and the full lane links them | `docs/testing.md`, "Benchmarks"; `.github/workflows/ci.yml:1021-1023` |
 | An element slot at its last generation refuses its removal with a panic | `crates/flui-view/src/tree/element_tree.rs:194-203` |
 | `UiRuntimeId` has one mint in a process | `crates/flui-runtime/src/runtime_services.rs:357-380` |
@@ -594,7 +594,7 @@ impl RuntimeHostServices<'_> {
   `crates/flui-layer/src/scene/footprint.rs:571`) and resolves in no owner.
 - **A host's table does not reach a plugin image.** An entry point that carried it would be a
   later record's, and that record has a leak to close first: a plugin image never drops its
-  pipeline (`packages/flui-hot-reload/src/plugin.rs:245-250`), so a lease it took from the
+  pipeline (`crates/flui-hot-reload/src/plugin.rs:245-250`), so a lease it took from the
   host's table would not return, and 4 095 reloads would leave the host no seal.
 - **No lock and no allocation.** A lease is one pass over 4 095 atomics and one
   compare-exchange, and a return is one store. The table is 16 KiB of zeroed static data per
@@ -950,7 +950,7 @@ alive cannot be reused under it; a 12-bit number can. Both `WrongOwner` refusals
 - The 17 benches of §1 that name `BatchSize::SmallInput` name a batch that holds fewer than
   4 095 inputs (`BatchSize::NumIterations` or `PerIteration`). Seven crates whose tests call
   `PipelineOwner::new` name `flui-rendering` with `testing` in their dev-dependencies.
-  `packages/flui-devtools` (`tests/tree_observer_inspector.rs:136`) gets the feature only
+  `crates/flui-devtools` (`tests/tree_observer_inspector.rs:136`) gets the feature only
   through its dev-dependency on `flui-testing` (`Cargo.toml:99`, `:108`), and its own
   `flui-rendering` line names it in the change that builds this record, so the call does not
   rest on another crate's manifest.

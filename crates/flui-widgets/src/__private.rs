@@ -1,7 +1,7 @@
 //! Framework seams shared by the `flui-*` widget crates.
 //!
-//! **Only for crates in this workspace (`crates/flui-*`, and the official
-//! packages under `packages/`, which reach it as
+//! **Only for crates in this workspace (`crates/flui-*`; the official
+//! packages reach it as
 //! `flui_sdk::widgets::__private`). No semver guarantees**: anything here may
 //! change or disappear in any release.
 //! Applications, examples and third-party crates must not import it.
