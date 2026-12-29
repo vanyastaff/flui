@@ -52,14 +52,14 @@ fn directions(side: u32) -> Vec<([f32; 3], f32)> {
     for face in 0..6 {
         for row in 0..side {
             for column in 0..side {
-                let (u, v) = (at(column), at(row));
+                let (right, down) = (at(column), at(row));
                 let [x, y, z] = match face {
-                    0 => [1.0, -v, -u],
-                    1 => [-1.0, -v, u],
-                    2 => [u, 1.0, v],
-                    3 => [u, -1.0, -v],
-                    4 => [u, -v, 1.0],
-                    _ => [-u, -v, -1.0],
+                    0 => [1.0, -down, -right],
+                    1 => [-1.0, -down, right],
+                    2 => [right, 1.0, down],
+                    3 => [right, -1.0, -down],
+                    4 => [right, -down, 1.0],
+                    _ => [-right, -down, -1.0],
                 };
                 let length = (x * x + y * y + z * z).sqrt();
                 let solid_angle = 4.0 / (side * side) as f32 / length.powi(3);
@@ -99,7 +99,7 @@ fn reflected(room: &[([f32; 3], f32)], normal: [f32; 3], roughness: f32) -> f32 
     for &(light, solid_angle) in room {
         let n_dot_l = dot(normal, light);
         if n_dot_l > 0.0 {
-            let denominator = (1.0 + n_dot_l) / 2.0 * (a2 - 1.0) + 1.0;
+            let denominator = f32::midpoint(1.0, n_dot_l) * (a2 - 1.0) + 1.0;
             let weight = a2 / (denominator * denominator) * n_dot_l * solid_angle;
             sum += window(light) * weight;
             total += weight;
@@ -196,10 +196,11 @@ fn a_map_is_its_texels() {
     let (first, second, other) = (build(30), build(30), build(31));
     assert_ne!(first.id(), second.id());
     assert_eq!(first, second);
+    let clone = second.clone();
+    assert_eq!(clone.id(), second.id());
     assert_eq!(first.content_hash(), second.content_hash());
     assert_ne!(first, other);
     assert_ne!(first.content_hash(), other.content_hash());
-    assert_eq!(first.id(), first.clone().id());
     assert_eq!(
         EnvironmentMap::try_from_equirect(&Image::from_rgba8(0, 0, Vec::new())),
         Err(EnvironmentMapError::Empty)
