@@ -17,6 +17,7 @@ use super::{
     },
     ink::PixelBox,
     layer_share::pixels_of,
+    shadow_sheet::{self, SheetTile},
     stage_geometry::ShadowTile,
 };
 
@@ -52,6 +53,7 @@ pub(crate) fn place_contents(
     let after = items.split_off(held.end);
     let mut part = std::mem::take(&mut pool.moved);
     part.extend(items.drain(held.start..));
+    pool.shadow_tiles.clear();
     let mut order = Order {
         items,
         first: held.start,
@@ -189,7 +191,15 @@ impl Order<'_> {
                 u32::MAX,
             )
         });
-        let texels = tile.map_or(0.0, |tile| {
+        // One that looks as another of the sheet does shows its tile.
+        let new = tile.filter(|tile| {
+            let cast_by = |placed: &SheetTile| match &self.items[placed.item as usize] {
+                DrawItem::PathShadow(op) => op,
+                _ => panic!("BUG: a tile is of a path shadow"),
+            };
+            shadow_sheet::twin(&self.pool.shadow_tiles, (&shadow, tile), cast_by).is_none()
+        });
+        let texels = new.map_or(0.0, |tile| {
             f64::from(tile.extent.0) * f64::from(tile.extent.1)
         });
         self.make_room(texels);
@@ -200,7 +210,11 @@ impl Order<'_> {
             sheet,
             output,
         });
-        self.content(DrawItem::PathShadow(shadow), content, quads, texels);
+        let at = self.content(DrawItem::PathShadow(shadow), content, quads, texels);
+        if let Some(tile) = new {
+            let placed = SheetTile::new(tile, at as u32);
+            self.pool.shadow_tiles.push(placed);
+        }
     }
 
     fn number(&mut self) -> ShownContent {
@@ -212,7 +226,8 @@ impl Order<'_> {
     /// Ends the segment that takes what follows where its contents and `texels` more are too many to
     /// hold.
     fn make_room(&mut self, texels: f64) {
-        if self.texels > 0.0 && self.texels + texels > self.attachment.area() {
+        // What takes no texels is a tile that is held already.
+        if texels > 0.0 && self.texels > 0.0 && self.texels + texels > self.attachment.area() {
             self.settle();
             self.open = None;
             self.hold_none();
@@ -223,13 +238,20 @@ impl Order<'_> {
     fn hold_none(&mut self) {
         self.texels = 0.0;
         self.sheet = None;
+        self.pool.shadow_tiles.clear();
     }
 
-    /// Adds `item`, which makes `content` of so many `texels`, before the segment that draws `quads`.
-    fn content(&mut self, item: DrawItem, content: ShownContent, quads: PlacedQuads, texels: f64) {
+    /// Adds `item`, which makes `content` of so many `texels`, before the segment that draws `quads`, and
+    /// answers its place.
+    fn content(
+        &mut self,
+        item: DrawItem,
+        content: ShownContent,
+        quads: PlacedQuads,
+        texels: f64,
+    ) -> usize {
         if quads.is_empty() {
-            self.unseen(item);
-            return;
+            return self.unseen(item);
         }
         self.make_room(texels);
         self.texels += texels;
@@ -241,7 +263,7 @@ impl Order<'_> {
         {
             if open.show_contents(std::slice::from_ref(&quads), false) {
                 self.items.swap(at - 1, at);
-                return;
+                return at - 1;
             }
             self.open = None;
             self.texels = texels;
@@ -255,15 +277,18 @@ impl Order<'_> {
             self.settle();
             self.open = Some(Samples::Any);
         }
+        at
     }
 
-    /// Adds an item that shows nothing, but whose failure replay is to report.
-    fn unseen(&mut self, item: DrawItem) {
+    /// Adds an item that shows nothing, but whose failure replay is to report, and answers its place.
+    fn unseen(&mut self, item: DrawItem) -> usize {
         self.items.push(item);
         let at = self.items.len() - 1;
         if self.open.is_some() && at > self.first {
             self.items.swap(at - 1, at);
+            return at - 1;
         }
+        at
     }
 
     /// A pane takes the backdrop of the segment before it. The contents that wait go past one that reads

@@ -10,10 +10,12 @@ use crate::{
     record::command_ir::{DrawItem, ExternalSource, ImageFilterSpec},
     tests::support::Numbers,
 };
-use flui_foundation::geometry::{Point, RRect};
+use flui_foundation::geometry::{Point, RRect, Vec2};
 use flui_layer::BackdropGroupKey;
 use flui_painting::{
-    paint::{BlendMode, BlurStyle, Clip, FilterLength, ImageFilter, MaskFilter, Paint, Path, TileMode},
+    paint::{
+        BlendMode, BlurStyle, Clip, FilterLength, ImageFilter, MaskFilter, Paint, Path, TileMode,
+    },
     styling::Color,
 };
 
@@ -88,12 +90,20 @@ fn contents_shown_by_a_segment_look_as_on_their_own() {
                     _ => {}
                 }
                 match random.below(6) {
-                    0 | 1 => painter.draw_shadow(&bubble(area), color, 1.0 + f64::from(random.below(12))),
+                    0 | 1 => {
+                        painter.draw_shadow(&bubble(area), color, 1.0 + random.below(12) as f32);
+                    }
                     2 | 3 => {
-                        let styles = [BlurStyle::Normal, BlurStyle::Solid, BlurStyle::Outer, BlurStyle::Inner];
+                        let styles = [
+                            BlurStyle::Normal,
+                            BlurStyle::Solid,
+                            BlurStyle::Outer,
+                            BlurStyle::Inner,
+                        ];
                         let sigma = [0.6, 3.0, 11.0][random.below(3) as usize];
                         let blur = MaskFilter::blur(styles[random.below(4) as usize], sigma);
-                        let mode = [BlendMode::SrcOver, BlendMode::Multiply][usize::from(random.below(8) == 0)];
+                        let mode = [BlendMode::SrcOver, BlendMode::Multiply]
+                            [usize::from(random.below(8) == 0)];
                         let paint = Paint::fill(color)
                             .with_mask_filter(blur.expect("a finite sigma"))
                             .with_blend_mode(mode);
@@ -118,7 +128,10 @@ fn contents_shown_by_a_segment_look_as_on_their_own() {
         let shown = frame(&mut stage, false, draw);
         let worst = farthest(&own.pixels, &shown.pixels);
         assert!(worst.0 <= 1, "seed {seed}: {worst:?} levels off, x, y");
-        assert!(shown.work.render_passes <= own.work.render_passes, "seed {seed}");
+        assert!(
+            shown.work.render_passes <= own.work.render_passes,
+            "seed {seed}"
+        );
         own_passes += own.work.render_passes;
         shown_passes += shown.work.render_passes;
     }
@@ -131,11 +144,14 @@ fn contents_shown_by_a_segment_look_as_on_their_own() {
 /// The card `at` of a page of rows of six.
 fn card(at: u32) -> Rect<f64> {
     let (column, row) = (f64::from(at % 6), f64::from(at / 6));
-    Rect::from_xywh(14.0 + column * 100.0, 10.0 + row * 100.0, 70.0, 70.0)
+    Rect::from_xywh(40.0 + column * 90.0, 40.0 + row * 90.0, 50.0, 50.0)
 }
 
 fn label(painter: &mut FramePainter, area: Rect<f64>) {
-    painter.draw_rect(area.inflate(-9.0, -9.0), &Paint::fill(Color::rgb(40, 120, 220)));
+    painter.draw_rect(
+        area.inflate(-9.0, -9.0),
+        &Paint::fill(Color::rgb(40, 120, 220)),
+    );
 }
 
 fn shadowed(painter: &mut FramePainter, area: Rect<f64>, color: Color) {
@@ -184,7 +200,7 @@ fn a_page_of_path_shadows_is_one_sheet() {
     assert_eq!(page(0.25), [24, 4, 1, 1]);
     let sizes = sheets_of(|painter| {
         for at in 0..24 {
-            let area = card(at).inflate(-f64::from(at), 0.0);
+            let area = card(at).inflate(-f64::from(at) / 2.0, 0.0);
             shadowed(painter, area, Color::BLACK);
         }
     });
@@ -221,7 +237,10 @@ fn shadows_of_many_texels_take_a_sheet_after_another() {
         }
     });
     assert_eq!([shadows, tiles], [8, 8]);
-    assert!(sheets > 1 && sheets == segments, "{sheets} sheets of {segments} segments");
+    assert!(
+        sheets > 1 && sheets == segments,
+        "{sheets} sheets of {segments} segments"
+    );
 }
 
 /// A page of path shadows costs the three passes of one, and the page; each filtered card costs its own
@@ -230,7 +249,13 @@ fn shadows_of_many_texels_take_a_sheet_after_another() {
 fn a_page_of_contents_costs_one_pass_of_the_page() {
     let mut stage = Stage::new(WINDOW);
     let shadows = |painter: &mut FramePainter| {
-        (0..24).for_each(|at| shadowed(painter, card(at).inflate(-f64::from(at), 0.0), Color::BLACK));
+        (0..24).for_each(|at| {
+            shadowed(
+                painter,
+                card(at).inflate(-f64::from(at) / 2.0, 0.0),
+                Color::BLACK,
+            );
+        });
     };
     assert_eq!(frame(&mut stage, false, shadows).work.render_passes, 4);
     let mut blurs = |count: u32| {
@@ -238,7 +263,7 @@ fn a_page_of_contents_costs_one_pass_of_the_page() {
             label(painter, Rect::from_xywh(0.0, 0.0, 640.0, 480.0));
             for at in 0..count {
                 blurred(painter, 2.0, |painter| label(painter, card(at)));
-                label(painter, card(at).inflate(-20.0, -20.0));
+                label(painter, card(at).inflate(-15.0, -15.0));
             }
         });
         drawn.work.render_passes
@@ -253,7 +278,11 @@ fn a_page_of_contents_costs_one_pass_of_the_page() {
 fn shadows_of_a_segment_name_one_texture() {
     let (mut painter, items) = lowered_onto(WINDOW, |painter| {
         for at in 0..6 {
-            shadowed(painter, card(at).inflate(-f64::from(at), 0.0), Color::BLACK);
+            shadowed(
+                painter,
+                card(at).inflate(-f64::from(at) / 2.0, 0.0),
+                Color::BLACK,
+            );
         }
     });
     let graph = painter.replay_resources.frame_graph();

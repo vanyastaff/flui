@@ -27,7 +27,7 @@ impl TexelMap {
         reason = "a coordinate on the texture"
     )]
     pub(crate) fn uv(&self, rect: Rect<f64>) -> [f32; 4] {
-        let size = [self.size.0, self.size.1];
+        let size = <[u32; 2]>::from(self.size);
         let along = |axis: usize, edge: f64| {
             let texel = (edge - self.corner[axis]) / self.texel[axis] + f64::from(self.first[axis]);
             (texel / f64::from(size[axis])) as f32

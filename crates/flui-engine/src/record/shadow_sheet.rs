@@ -199,7 +199,7 @@ mod tests {
 
     #[test]
     fn tiles_of_a_sheet_lie_apart_and_fill_it() {
-        assert!(laid_out(&[], 8192).is_empty());
+        assert_eq!(laid_out(&[], 8192), []);
         assert_eq!(
             laid_out(&[(70, 31)], 8192),
             [(70, 31)],

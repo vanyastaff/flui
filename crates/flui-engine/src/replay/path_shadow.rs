@@ -607,19 +607,19 @@ mod tests {
         ImageFilter::device_sigma(sigma.map(FilterLength::new), map)
     }
 
-    /// The tile pads the visible shadow by the blur's reach on every side,
-    /// shows the silhouette's side of it at the offset, and runs at one
-    /// device pixel per texel while sigma fits [`MAX_SIGMA_TEXELS`].
+    /// The tile of a shadow that shows whole holds what the blur reaches and no more, shows the
+    /// silhouette's side of it at the offset, and runs at one device pixel per texel while sigma fits
+    /// [`MAX_SIGMA_TEXELS`].
     #[test]
-    fn a_tile_pads_the_visible_shadow_by_the_blur_reach() {
+    fn a_tile_holds_what_the_blur_reaches() {
         let silhouette = Rect::from_ltrb(50.0, 60.0, 90.0, 100.0);
         let tile = ShadowTile::plan(silhouette, on_device([4.0, 4.0]), [0.0, 2.0], VISIBLE, 8192)
             .expect("a visible shadow has a tile");
         // reach = ceil(3 * 4) + 1 = 13
         assert_eq!(tile.output, Rect::from_ltrb(37.0, 49.0, 103.0, 115.0));
-        assert_eq!(tile.origin, [24.0, 34.0]);
+        assert_eq!(tile.origin, [37.0, 47.0]);
         assert_eq!(tile.texel, [1.0, 1.0]);
-        assert_eq!(tile.extent, (92, 92));
+        assert_eq!(tile.extent, (66, 66));
         assert_eq!(
             tile.passes,
             [
@@ -635,17 +635,7 @@ mod tests {
                 },
             ]
         );
-        let source_left = (37.0 - 24.0) / 92.0;
-        let source_top = (47.0 - 34.0) / 92.0;
-        assert_eq!(
-            uv_of(&tile),
-            [
-                source_left as f32,
-                source_top as f32,
-                ((103.0 - 24.0) / 92.0) as f32,
-                ((113.0 - 34.0) / 92.0) as f32
-            ]
-        );
+        assert_eq!(uv_of(&tile), [0.0, 0.0, 1.0, 1.0]);
     }
 
     /// A shadow cut by the visible rectangle composites only what shows, and
@@ -706,9 +696,9 @@ mod tests {
         assert_eq!(tile.texel, [5.0, 1.0]);
         assert_eq!(tile.passes.map(|pass| pass.sigma), [MAX_SIGMA_TEXELS, 2.0]);
         assert_eq!(tile.passes.map(|pass| pass.radius), [24, 6]);
-        // The padded source is 442 x 68 device pixels: 89 texels of 5 across.
-        assert_eq!(tile.origin, [-121.0, 46.0]);
-        assert_eq!(tile.extent, (89, 68));
+        // What the blur reaches, and a texel of 5 more across: 292 x 54 device pixels.
+        assert_eq!(tile.origin, [-76.0, 53.0]);
+        assert_eq!(tile.extent, (59, 54));
     }
 
     /// Two passes hold the covariance of a blur the map turned or sheared: the squares of what

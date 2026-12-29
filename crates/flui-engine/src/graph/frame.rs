@@ -1048,8 +1048,8 @@ impl FrameGraphBuilder<'_> {
             first + 1
         };
         let max_extent = self.frame.max_extent;
-        for at in first..last {
-            let DrawItem::PathShadow(op) = &items[at] else {
+        for (at, item) in items.iter().enumerate().take(last).skip(first) {
+            let DrawItem::PathShadow(op) = item else {
                 continue;
             };
             match (sheet, op.shown_as) {

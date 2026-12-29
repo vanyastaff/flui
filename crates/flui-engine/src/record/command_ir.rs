@@ -1664,7 +1664,7 @@ pub(crate) struct ShownShadow {
 /// fits.
 ///
 /// CPU data only, like [`AdvancedShapeOp`]: the GPU passes and their textures
-/// are made at replay (`GpuReplay::render_path_shadow`).
+/// are made at replay (`GpuReplay::replay_path_shadows`).
 #[derive(Clone)]
 pub(crate) struct PathShadowOp {
     /// The shape the mask is cut from.
