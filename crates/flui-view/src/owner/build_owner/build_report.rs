@@ -7,6 +7,10 @@ use super::BuildOwner;
 use crate::owner::RebuildReason;
 use flui_foundation::RebuildReasons;
 
+/// How many elements a frame may build and leave its room to the next one. The first frame of a page
+/// builds all of it, and that room would be 16 bytes for each element from then on.
+const KEPT_BUILDS: usize = 1024;
+
 /// Per-cause rebuild counters for one `build_scope`, indexed by the
 /// `RebuildReason` discriminant (`#[repr(u8)]`), sized by `RebuildReason::COUNT`
 /// so a new variant grows the table with it.
@@ -16,6 +20,9 @@ pub(super) struct FrameBuildCounts {
     /// iteration order for the report.
     seen: Option<RebuildReasons>,
     counts: [usize; RebuildReason::COUNT],
+    /// The distinct elements this pass built. Counted, so that the set that tells them apart can go
+    /// before the report is read.
+    elements_built: usize,
     /// Every completed build this frame, re-entries included.
     builds_run: usize,
     /// The tree's mount and unmount totals when the report was last reset, so
@@ -29,10 +36,10 @@ pub(super) struct FrameBuildCounts {
 }
 
 impl FrameBuildCounts {
-    /// Fold this pass into [`Self::passes_before`] and start the next one. `elements_built` is
-    /// the number of distinct elements this pass built.
-    fn clear(&mut self, elements: &ElementCounts, elements_built: usize) {
-        self.passes_before = self.totals(elements_built);
+    /// Fold this pass into [`Self::passes_before`] and start the next one.
+    fn clear(&mut self, elements: &ElementCounts) {
+        self.passes_before = self.totals();
+        self.elements_built = 0;
         self.seen = None;
         self.counts = [0; RebuildReason::COUNT];
         self.builds_run = 0;
@@ -40,13 +47,15 @@ impl FrameBuildCounts {
         self.unmounted_at_reset = elements.unmounted.get();
     }
 
-    /// The builds of every pass so far, this one included, which has built `elements_built`
-    /// distinct elements. The mount and unmount figures are left at the folded ones; the owner
+    /// The builds of every pass so far, this one included.
+    /// The mount and unmount figures are left at the folded ones; the owner
     /// reads them from its [`ElementCounts`].
-    fn totals(&self, elements_built: usize) -> BuildTotals {
+    fn totals(&self) -> BuildTotals {
         let widen = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
         let mut totals = self.passes_before;
-        totals.elements_built = totals.elements_built.saturating_add(widen(elements_built));
+        totals.elements_built = totals
+            .elements_built
+            .saturating_add(widen(self.elements_built));
         totals.builds_run = totals.builds_run.saturating_add(widen(self.builds_run));
         for (total, &count) in totals.by_reason.iter_mut().zip(&self.counts) {
             *total = total.saturating_add(widen(count));
@@ -60,8 +69,9 @@ impl FrameBuildCounts {
         totals
     }
 
-    /// A build ran to completion for `reasons`.
-    pub(super) fn record_build(&mut self, reasons: RebuildReasons) {
+    /// A build ran to completion for `reasons`, the `first` of its element this pass or a later one.
+    pub(super) fn record_build(&mut self, first: bool, reasons: RebuildReasons) {
+        self.elements_built += usize::from(first);
         self.builds_run += 1;
         for reason in reasons.iter() {
             self.record(reason);
@@ -237,7 +247,7 @@ impl BuildOwner {
         let since = |after: u64, before: u64| {
             usize::try_from(after.saturating_sub(before)).unwrap_or(usize::MAX)
         };
-        report.elements_built = self.built_this_frame.len();
+        report.elements_built = counts.elements_built;
         report.builds_run = counts.builds_run;
         report.elements_mounted = since(self.element_counts.mounted.get(), counts.mounted_at_reset);
         report.elements_unmounted = since(
@@ -255,7 +265,7 @@ impl BuildOwner {
         BuildTotals {
             elements_mounted: self.element_counts.mounted.get(),
             elements_unmounted: self.element_counts.unmounted.get(),
-            ..self.frame_builds.totals(self.built_this_frame.len())
+            ..self.frame_builds.totals()
         }
     }
 
@@ -263,9 +273,20 @@ impl BuildOwner {
     /// A clean binding frame still owns an empty report; lazy child service
     /// later in that frame may add its builds to it.
     pub(crate) fn clear_frame_build_report(&mut self) {
-        self.frame_builds
-            .clear(&self.element_counts, self.built_this_frame.len());
+        self.frame_builds.clear(&self.element_counts);
         self.built_this_frame.clear();
         self.reentered_this_frame.clear();
+    }
+
+    /// Forgets which elements the frame built, once no build of it can follow: only a build asks,
+    /// to tell a first one from a re-entry. The report keeps their number.
+    ///
+    /// A frame that built more than [`KEPT_BUILDS`] gives its room back here and not at the next
+    /// one, which an application at rest does not reach.
+    pub(crate) fn end_frame_builds(&mut self) {
+        if self.built_this_frame.len() > KEPT_BUILDS {
+            self.built_this_frame.clear_keeping(KEPT_BUILDS);
+            self.reentered_this_frame.clear_keeping(KEPT_BUILDS);
+        }
     }
 }

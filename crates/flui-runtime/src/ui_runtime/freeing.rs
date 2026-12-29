@@ -160,13 +160,17 @@ impl UiRuntime {
         let _: Freed = self.free_portion(FreeBudget::EVERYTHING);
     }
 
-    /// Destroys a portion at the end of a turn that ended with `outcome`, which stays the first
+    /// Ends a turn that ended with `outcome`: gives back what only its builds used and destroys a
+    /// portion of what left the trees. `outcome` stays the first
     /// failure of the turn, and asks the host for its next turn while values wait.
     pub(super) fn free_retired_after<T>(
         &self,
         outcome: Result<T, CaughtPanic>,
     ) -> Result<T, CaughtPanic> {
         let freed = catch(|| {
+            for presentation in self.presentations.iter() {
+                presentation.widgets().end_frame_builds();
+            }
             if self.free_portion(self.free_budget.get()) == Freed::Waiting
                 && let Some(owner_turn) = &self.owner_turn
             {

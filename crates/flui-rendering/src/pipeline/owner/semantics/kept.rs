@@ -156,7 +156,7 @@ pub(super) struct SubtreeRecord {
     at: Offset,
     reach: Reach,
     /// The child's, which every layout of it advances.
-    layout_generation: u64,
+    layout_generation: u32,
     parent: RenderId,
     /// Its position under the lazy host `parent`.
     lazy_slot: Option<LazySlot>,

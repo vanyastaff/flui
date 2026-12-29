@@ -45,7 +45,7 @@ pub type SliverRenderState = RenderState<SliverProtocol>;
 /// Every node of the tree holds one. What few nodes have, such as the transform a sliver placed a
 /// child under, is a bit here and a record beside the slab.
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(size_of::<BoxRenderState>() == 128 && size_of::<SliverRenderState>() == 72);
+const _: () = assert!(size_of::<BoxRenderState>() == 120 && size_of::<SliverRenderState>() == 64);
 
 /// The state the pipeline keeps for one render object of protocol `P`.
 ///
@@ -88,7 +88,7 @@ pub struct RenderState<P: Protocol> {
     /// see that field for why "no evidence" has to mean "placed". The first
     /// real layout advances this to 2 and stamps the children it laid out,
     /// which is the first moment the two can differ.
-    layout_generation: Cell<u64>,
+    layout_generation: Cell<u32>,
 
     /// The parent's [`layout_generation`](Self::layout_generation) at the last
     /// pass that laid this node out as one of its children.
@@ -115,7 +115,7 @@ pub struct RenderState<P: Protocol> {
     /// screen to announce; the alternative is an assistive technology reading
     /// a row at coordinates nothing occupies. See `ARCHITECTURE.md`'s
     /// `## Mapping decisions` entry for the reasoning.
-    placed_generation: Cell<u64>,
+    placed_generation: Cell<u32>,
 
     /// The parent that issued [`placed_generation`](Self::placed_generation);
     /// `None` when nothing has stamped this node.

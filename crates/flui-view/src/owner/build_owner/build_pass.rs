@@ -360,7 +360,7 @@ impl BuildOwner {
     /// and stays owed, so the next request retries it.
     fn request_owed_frame(&self) {
         self.external_inbox
-            .request_frame_if_needed(false, self.on_build_scheduled.as_deref());
+            .request_frame_if_needed(false, self.scheduler.request_frame());
     }
 
     fn drain_build_scope(
@@ -835,8 +835,8 @@ impl BuildOwner {
         // first-time absorb, whether it comes from this element
         // rescheduling itself, a child notifying it back, or one half of
         // an A↔B ping-pong (`Self::absorb_mid_drain_inbox`).
-        self.built_this_frame.insert(id);
-        self.frame_builds.record_build(reasons);
+        let first = self.built_this_frame.insert(id);
+        self.frame_builds.record_build(first, reasons);
         if let Some(time) = time
             && let Some(node) = tree.get(id)
         {

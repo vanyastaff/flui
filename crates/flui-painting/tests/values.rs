@@ -56,7 +56,7 @@ fn gradient_geometry_extrapolates(through_decoration: bool) {
             (1.25, Alignment::new(1.25, 2.5), 1.125, (1.5, 2.5)),
         ] {
             let mixed = if through_decoration {
-                BoxDecoration::<f64>::lerp(
+                *BoxDecoration::<f64>::lerp(
                     &BoxDecoration::with_gradient(a.clone()),
                     &BoxDecoration::with_gradient(b.clone()),
                     t,
@@ -272,7 +272,7 @@ pub(crate) fn gradient_geometry_checks_intermediate_and_output_overflow() {
                 &BoxDecoration::with_gradient(b.clone()),
                 t,
             );
-            assert_eq!(mixed.gradient, Some(b.clone()));
+            assert_eq!(mixed.gradient.as_deref(), Some(&b));
         }
         assert!(Gradient::lerp(&a, &b, 0.3).is_some());
         let mut reversed = b;
@@ -300,7 +300,7 @@ pub(crate) fn gradient_geometry_checks_intermediate_and_output_overflow() {
             &BoxDecoration::with_gradient(to),
             t,
         );
-        let Some(Gradient::Sweep(bounded)) = mixed.gradient else {
+        let Some(Gradient::Sweep(bounded)) = mixed.gradient.map(|gradient| *gradient) else {
             panic!("an unrepresentable sweep must retain its bounded gradient");
         };
         assert_eq!(bounded.start_angle, 0.0);
@@ -343,7 +343,7 @@ pub(crate) fn gradient_geometry_checks_intermediate_and_output_overflow() {
             &BoxDecoration::with_gradient(b.clone()),
             f64::MAX,
         );
-        assert_eq!(mixed.gradient, Some(b.clone()));
+        assert_eq!(mixed.gradient.as_deref(), Some(&b));
         let mut invalid = b;
         match &mut invalid {
             Gradient::Linear(g) => {
@@ -385,7 +385,7 @@ pub(crate) fn gradient_geometry_checks_intermediate_and_output_overflow() {
         &BoxDecoration::with_gradient(Gradient::Linear(b.clone())),
         2.0,
     );
-    assert_eq!(mixed.gradient, Some(Gradient::Linear(b)));
+    assert_eq!(mixed.gradient.as_deref(), Some(&Gradient::Linear(b)));
     let healthy = Gradient::Linear(LinearGradient::horizontal([Color::RED, Color::BLUE]));
     assert!(Gradient::lerp(&healthy, &healthy, 0.5).is_some());
 }
@@ -549,7 +549,7 @@ pub(crate) fn radial_overshoot_refuses_coincident_nonzero_circles() {
         &BoxDecoration::with_gradient(Gradient::Radial(b.clone())),
         2.0,
     );
-    assert_eq!(mixed.gradient, Some(Gradient::Radial(b)));
+    assert_eq!(mixed.gradient.as_deref(), Some(&Gradient::Radial(b)));
 }
 
 fn healthy_gradient_like(gradient: &Gradient) -> Gradient {
@@ -707,7 +707,7 @@ pub(crate) fn decoration_gradient_falls_back_after_bounds_scaling() {
     replacement.begin = Alignment::CENTER;
     replacement.end = Alignment::new(0.0, 3.0);
     let mut direct = mixed.clone();
-    direct.gradient = Some(Gradient::Linear(replacement.clone()));
+    direct.gradient = Some(Box::new(Gradient::Linear(replacement.clone())));
     #[cfg(feature = "serde")]
     let restored =
         serde_json::from_value(serde_json::to_value(&mixed).expect("serialize fallback"))
@@ -811,7 +811,7 @@ pub(crate) fn decoration_silhouette_and_terminal_fallback() {
         Color::BLUE,
     ])));
     let mut b = a.clone();
-    let Some(Gradient::Sweep(sweep)) = &mut b.gradient else {
+    let Some(Gradient::Sweep(sweep)) = b.gradient.as_deref_mut() else {
         panic!("sweep endpoint");
     };
     sweep.center.y = -1.0;
@@ -851,7 +851,7 @@ fn decoration_interior_fallbacks() {
         Color::BLUE,
     ])));
     let mut end = start.clone();
-    let Some(Gradient::Sweep(sweep)) = &mut end.gradient else {
+    let Some(Gradient::Sweep(sweep)) = end.gradient.as_deref_mut() else {
         panic!("sweep endpoint");
     };
     sweep.center.y = -1.0;
@@ -886,7 +886,7 @@ fn decoration_interior_fallbacks() {
         let mixed = BoxDecoration::lerp(a, b, 0.5);
         let bounded = BoxDecoration::lerp(bounded_a, bounded_b, 0.5);
         assert_eq!(record(&mixed, 2e38), record(&bounded, 2e38), "{name}");
-        let raw = BoxDecoration::with_gradient(mixed.gradient.clone().expect("raw gradient"));
+        let raw = BoxDecoration::with_gradient(*mixed.gradient.clone().expect("raw gradient"));
         assert_eq!(
             record(&mixed, 100.0),
             record(&raw, 100.0),
@@ -1712,7 +1712,7 @@ pub(crate) fn a_lerp_serializes_its_gradient_fallback_but_not_its_image_blend() 
         .expect("the published image round-trips");
     assert_eq!(
         restored,
-        BoxDecoration::with_image(image),
+        BoxDecoration::with_image(*image),
         "a restored blend is the plain decoration it paints like"
     );
 
@@ -1764,7 +1764,8 @@ pub(crate) fn lerp_endpoints_keep_a_gradient_fallback_and_an_image_blend() {
             &BoxDecoration::with_gradient(Gradient::Linear(end.clone())),
             1e10,
         );
-        decoration.image = image.map(|color| DecorationImage::new(Image::solid_color(4, 4, color)));
+        decoration.image =
+            image.map(|color| Box::new(DecorationImage::new(Image::solid_color(4, 4, color))));
         decoration
     };
 

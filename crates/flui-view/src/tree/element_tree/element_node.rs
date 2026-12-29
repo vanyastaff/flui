@@ -57,7 +57,10 @@ pub struct ElementNode {
     /// Kept as a side channel on the node because the `View` value is owned by
     /// `ElementCore` and not available at the dispatch boundary used for
     /// finalization.
-    pub(crate) registered_global_key: Option<Box<dyn ViewKey>>,
+    ///
+    /// Boxed twice: few elements have one, and the pointer to a trait object is two words in every
+    /// node.
+    pub(crate) registered_global_key: Option<Box<Box<dyn ViewKey>>>,
     /// This node's slab-id-based child list — the single, authoritative
     /// element child graph.
     ///
@@ -224,7 +227,7 @@ impl ElementNode {
 
     /// The `GlobalKey` registered for this element (if any).
     pub fn registered_global_key(&self) -> Option<&dyn ViewKey> {
-        self.registered_global_key.as_deref()
+        self.registered_global_key.as_deref().map(|key| &**key)
     }
 
     /// Hash of the `GlobalKey` registered for this element (if any).

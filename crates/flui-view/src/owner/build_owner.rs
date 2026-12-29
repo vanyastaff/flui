@@ -191,14 +191,10 @@ pub struct BuildOwner {
     #[cfg(debug_assertions)]
     scope_depth: usize,
 
-    /// Callback to be called when a build is scheduled.
-    ///
-    /// `pub(crate)` so the [`ElementOwner`](super::ElementOwner)
-    /// split-borrow can fire it from `schedule_build_for` without
-    /// re-borrowing the owner. Stored as `Arc` (not `Box`) so an
-    /// `ExternalBuildScheduler` captured by an animation listener can clone
-    /// and fire it as a frame request from outside a frame.
-    pub(crate) on_build_scheduled: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// The handle every element keeps: [`Self::external_inbox`] and the callback to be called when a
+    /// build is scheduled ([`Self::set_on_build_scheduled`]), which the [`ElementOwner`](super::ElementOwner)
+    /// split-borrow fires from `schedule_build_for` without re-borrowing the owner.
+    pub(crate) scheduler: ExternalBuildScheduler,
 
     /// Inbox of element ids and causes scheduled through an
     /// `ExternalBuildScheduler` handle — typically an animation/listenable
@@ -455,6 +451,7 @@ impl BuildOwner {
         let focus_manager = std::mem::ManuallyDrop::new(focus_manager);
         let owner_tag = mint();
         let focus_manager = std::mem::ManuallyDrop::into_inner(focus_manager);
+        let external_inbox = Arc::new(ExternalBuildInbox::default());
         let owner = Self {
             dirty_elements: DirtyQueue::default(),
             dirty_reasons: FxHashMap::default(),
@@ -475,8 +472,8 @@ impl BuildOwner {
             building: false,
             #[cfg(debug_assertions)]
             scope_depth: 0,
-            on_build_scheduled: None,
-            external_inbox: Arc::new(ExternalBuildInbox::default()),
+            scheduler: ExternalBuildScheduler::from_parts(Arc::clone(&external_inbox), None),
+            external_inbox,
             landed_builds: Vec::new(),
             dependent_records: Vec::new(),
             growing_path: first_build::GrowingPath::default(),
@@ -538,7 +535,7 @@ impl BuildOwner {
             }
         };
         self.external_inbox
-            .request_frame_contained(newly_queued, self.on_build_scheduled.as_deref());
+            .request_frame_contained(newly_queued, self.scheduler.request_frame());
     }
 
     /// Capture accepted local and external build input for a suspended segment.
@@ -578,9 +575,9 @@ impl BuildOwner {
             inherited_dependencies: &mut self.inherited_dependencies,
             keep_alive: self.keep_alive.clone(),
             unmount_hooks: self.unmount_hooks.clone(),
-            frame_wake: super::element_owner::FrameWake::Now(self.on_build_scheduled.as_deref()),
+            frame_wake: super::element_owner::FrameWake::Now(self.scheduler.request_frame()),
             external_inbox: &self.external_inbox,
-            external_request_frame: self.on_build_scheduled.as_ref(),
+            external_scheduler: &self.scheduler,
             // Lifecycle paths (mount/unmount/update) get no live-tree view;
             // only the `build_scope` drain sets `build_view`.
             build_view: None,

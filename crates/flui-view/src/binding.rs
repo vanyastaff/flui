@@ -590,6 +590,14 @@ impl WidgetsBinding {
         }
     }
 
+    /// Gives back what only the builds of a frame use, once the frame is over. Does nothing while
+    /// the tree is borrowed further up the stack: a frame is then still running.
+    pub fn end_frame_builds(&self) {
+        if let Ok(mut inner) = self.inner.try_write() {
+            inner.build_owner.end_frame_builds();
+        }
+    }
+
     /// How many elements left the tree and wait for [`free_retired`](Self::free_retired).
     ///
     /// `None` while the tree is borrowed further up the stack, which keeps them from being freed.

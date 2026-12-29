@@ -250,11 +250,9 @@ impl BuildOwner {
             inherited_dependencies: &mut self.inherited_dependencies,
             keep_alive: self.keep_alive.clone(),
             unmount_hooks: self.unmount_hooks.clone(),
-            frame_wake: super::super::element_owner::FrameWake::Now(
-                self.on_build_scheduled.as_deref(),
-            ),
+            frame_wake: super::super::element_owner::FrameWake::Now(self.scheduler.request_frame()),
             external_inbox: &self.external_inbox,
-            external_request_frame: self.on_build_scheduled.as_ref(),
+            external_scheduler: &self.scheduler,
             build_view: None,
             child_manager_registry: &self.child_manager_registry,
             layout_builder_registry: &self.layout_builder_registry,
