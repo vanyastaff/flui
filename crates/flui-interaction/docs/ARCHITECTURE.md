@@ -947,6 +947,11 @@ a click, says nothing about how the user moves focus. A modality change
 notifies the primary node's listeners under the notification-depth guard, so
 an indicator can follow it (`keyboard_focus_contracts`).
 
+The manager also remembers the last key-down that nothing went with: no
+modifier held, and since then no other key, pointer button or gesture, wheel or loss of the
+window. `FocusManager::is_tap` answers for its release, which is how a menu bar
+knows Alt pressed for its own sake (ADR-0557 §13).
+
 The key ledger in `focus/key_ledger.rs` sits between the global handlers, which
 still see every event, and the focus walk. It records, per held key (physical
 `Code`, or the logical key when the code is `Unidentified`), the traversal unit

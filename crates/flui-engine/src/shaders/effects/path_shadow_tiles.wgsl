@@ -34,7 +34,7 @@ fn vs_mask_tiles(
     var out: TileVarying;
     out.position = vec4<f32>(ndc.x, -ndc.y, 0.0, 1.0);
     out.in_reach = pathCornerInReach(pieces);
-    out.half_box = pathHalfBox(along);
+    out.half_box = pathHalfBox(along, pieces);
     out.pieces = pieces;
     return out;
 }

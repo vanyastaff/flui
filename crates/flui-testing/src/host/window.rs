@@ -61,6 +61,8 @@ pub struct HeadlessWindow {
     pub(super) display: Cell<Option<DisplayId>>,
     /// Whether the platform lets the window run, as the test last reported it.
     pub(super) execution: Cell<flui_platform::WindowExecutionState>,
+    /// Whether the user works in the window, as the test last reported it.
+    pub(super) focused: Cell<bool>,
     /// Whether the window system keeps the window off the screen, as the test
     /// last reported it ([`HeadlessHost::set_window_occluded`]).
     pub(super) occluded: Cell<bool>,
@@ -363,6 +365,7 @@ impl HeadlessWindow {
             host_bridge: flui_platform::capability::HostBridge::new(),
             display: Cell::new(None),
             execution: Cell::new(flui_platform::WindowExecutionState::Running),
+            focused: Cell::new(true),
             occluded: Cell::new(false),
             occluded_surface: flui_platform::OccludedSurface::Discarded,
             snapshot: None,
@@ -822,7 +825,10 @@ impl PlatformWindow for HeadlessWindow {
             flui_platform::WindowGeometry::unplaced(extent),
             extent,
         )
-        .with_focus(flui_platform::WindowFocus::Focused)
+        .with_focus(flui_platform::WindowFocus::reported(
+            self.focused.get(),
+            self.focused.get(),
+        ))
         .with_display(self.display.get())
         .with_insets(self.insets.get())
         .with_execution(self.execution.get())

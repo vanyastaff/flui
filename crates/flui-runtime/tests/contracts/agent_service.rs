@@ -9,6 +9,8 @@ use std::task::Waker;
 use std::time::Duration;
 
 use flui_foundation::testing::CountingWaker;
+#[cfg(not(target_arch = "wasm32"))]
+use flui_foundation::testing::goals::Goals;
 use flui_interaction::events::Code;
 use flui_interaction::testing::input::KeyEventBuilder;
 use flui_platform::PlatformInput;
@@ -32,7 +34,7 @@ use web_time::Instant;
 
 use crate::agent_wire::{
     Counter, Served, TOKEN, client_bytes_are_answered_or_refused_in_whole_lines, greeted,
-    greeted_as, hello_as, leased, line, listed_window, service, shown, transmitted,
+    greeted_as, hello_as, leased, line, listed_window, naming, service, shown, transmitted,
 };
 
 fn hello(token: &str) -> Vec<u8> {
@@ -1666,8 +1668,24 @@ fn client_chunk() -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
         any::<i64>().prop_map(|n| json!({ "window": n, "depth": n })),
         "[ -~]{0,32}".prop_map(|text| json!({ "text": text })),
     ];
+    let go = || json!({ "locator": { "name": { "match": "exact", "text": "Go" } } });
+    let whole = proptest::sample::select(vec![
+        ("window.list", json!({})),
+        ("window.snapshot", json!({ "window": "$window" })),
+        ("inspect.widget_tree", json!({ "window": "$window" })),
+        ("input.journal", json!({ "window": "$window" })),
+        (
+            "element.perform_action",
+            json!({ "target": go(), "action": "invoke" }),
+        ),
+        ("recording.start", json!({ "layers": ["input"] })),
+        ("recording.stop", json!({ "recording": 1 })),
+    ]);
     prop_oneof![
         id.clone().prop_map(|id| line(&json!({ "cancel": id }))),
+        (id.clone(), whole).prop_map(|(id, (method, params))| {
+            line(&json!({ "id": id, "method": method, "params": params }))
+        }),
         (id, method, params).prop_map(|(id, method, params)| {
             line(&json!({ "id": id, "method": method, "params": params }))
         }),
@@ -1680,24 +1698,33 @@ fn client_chunk() -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-proptest::proptest! {
-    #![proptest_config(proptest::prelude::ProptestConfig {
-        // Each case mounts a host: a quarter of the cases the run asks for.
-        cases: (proptest::prelude::ProptestConfig::default().cases / 4).max(1),
-        ..proptest::prelude::ProptestConfig::default()
-    })]
-
-    /// Whatever a client writes, before its hello or after it, the session never
-    /// panics, writes only whole JSON lines, answers each line at most once, and
-    /// holds a bounded queue: bytes before a valid hello close it with nothing
-    /// written.
-    #[test]
-    fn any_client_bytes_are_answered_or_refused_in_whole_lines(
-        greet in proptest::prelude::any::<bool>(),
+/// Whatever a client writes, before its hello or after it, the session never
+/// panics, writes only whole JSON lines, answers each line at most once, and
+/// holds a bounded queue: bytes before a valid hello close it with nothing
+/// written.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn any_client_bytes_are_answered_or_refused_in_whole_lines() {
+    use proptest::prelude::*;
+    let goals = Goals::new();
+    let answered = goals.must("a request was answered with a result");
+    let refused = goals.must("a line was answered with an error");
+    let silent = goals.must("a client that gave no hello heard nothing");
+    // Each case mounts a host: a quarter of the cases the run asks for.
+    let config = ProptestConfig::with_cases((ProptestConfig::default().cases / 4).max(1));
+    proptest!(config, |(
+        greet in any::<bool>(),
         chunks in proptest::collection::vec(client_chunk(), 0..24),
-    ) {
-        client_bytes_are_answered_or_refused_in_whole_lines(greet, |_| chunks);
-    }
+    )| {
+        let wrote = !chunks.is_empty();
+        let exchanged = client_bytes_are_answered_or_refused_in_whole_lines(greet, |window| {
+            let window = window.unwrap_or_default().as_bytes();
+            chunks.iter().map(|chunk| naming(chunk, window)).collect()
+        });
+        answered.reach_if(exchanged.answered > 0);
+        refused.reach_if(exchanged.refused > 0);
+        silent.reach_if(!greet && wrote);
+    });
 }
 
 /// A request whose unknown field holds a byte that is no UTF-8 is still a request: the

@@ -432,7 +432,7 @@ impl PipelineOwner {
     /// # Mechanism (a lease, nodes acquired on demand)
     ///
     /// 1. **Lease**: `RenderTree::lease` takes the exclusive borrow of the
-    ///    tree once, with the slab's base pointer (ADR-0252). Nothing is
+    ///    tree once and lends its slots as shared (ADR-0252). Nothing is
     ///    collected or borrowed up front, so the cost of preparing a walk is
     ///    constant.
     /// 2. **Wrap**: the lease goes into a private `SubtreeArena`. The lease

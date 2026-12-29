@@ -13,18 +13,21 @@
 mod fill;
 mod route;
 
-use flui_foundation::geometry::Point;
+use flui_foundation::geometry::{Offset, Point, Rect};
 use flui_painting::glyphs::{ColorImage, GlyphContent, GlyphKey, SubpixelBin, Synthesis};
 use flui_painting::styling::Color;
-use flui_painting::{GlyphFill, GridPlacement, ShapedGlyph, ShapedParagraph};
+use flui_painting::{GlyphFill, GridPlacement, ShapedGlyph, ShapedParagraph, ShapedRun};
+use glam::Vec4Swizzles;
 
 use self::fill::{ParagraphGradients, RunFill};
 pub(crate) use self::route::field_quad_bounds;
 use self::route::{GlyphRoute, ParagraphRoute};
 use super::{DrawBatcher, RecordTarget};
 use crate::{
+    pixel_space::RootRect,
     record::command_ir::{DrawRun, DrawSegment, ScissorRect},
     record::instancing::{GlyphInstance, GlyphPage, GlyphPageKind},
+    record::resample::mapped_bounds,
     record::state_stack::GpuStateStack,
     resources::glyph_atlas::{GLYPH_BORDER, GlyphSlotKind, TextAtlas},
 };
@@ -71,12 +74,10 @@ impl DrawBatcher {
     /// With [`GlyphDraw::stripes`], a grid glyph's mask holds a coverage for each stripe of a
     /// pixel, which the frame takes or leaves (ADR-0528).
     ///
-    /// Under [`GlyphCull::Scissor`], a paragraph whose
-    /// [`ShapedParagraph::ink_bounds`] lies wholly outside the active scissor
-    /// returns before registering faces, rasterising glyphs, or walking
-    /// placement. Otherwise, glyphs whose quad (on the field route, the device
-    /// box of the mapped quad) lies outside the active scissor are not
-    /// recorded.
+    /// Glyphs outside [`GlyphDraw::cull`] are not recorded: a paragraph whose ink it misses returns
+    /// before registering a face or rasterising a glyph, only the runs that ink on the rows it shows
+    /// are walked, and each of their glyphs is tested by its quad (on the field route, the device
+    /// box of the mapped quad). The answer says whether one may have been left out.
     pub(crate) fn draw_paragraph(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
@@ -85,26 +86,21 @@ impl DrawBatcher {
         position: Point<f64>,
         fill: &GlyphFill,
         GlyphDraw { ink, cull, stripes }: GlyphDraw,
-    ) {
+    ) -> ParagraphDrawn {
         if target.segment.recording_result().is_err() {
-            return;
+            return ParagraphDrawn::Whole;
         }
 
         let scissor = state.current_scissor();
-        // The scissor a glyph outside of which is left out: the active one,
-        // or none while the chunk is captured, whose recording is culled
-        // where it is spliced instead (ADR-0306 §2).
-        let cull = match cull {
-            GlyphCull::Scissor => scissor,
-            GlyphCull::None => None,
+        // What shows of it is found before a face is registered or a glyph
+        // rasterized into the atlas.
+        let shown = cull.map_or(Shown::Whole, |cull| {
+            Shown::of(paragraph, position, state, cull)
+        });
+        let Some((drawn, runs)) = shown.runs(paragraph) else {
+            return ParagraphDrawn::Part;
         };
-        // Reject a wholly off-scissor paragraph before registering faces or
-        // rasterizing masks/MSDF glyphs into the atlas.
-        if let Some(cull_rect) = cull
-            && paragraph_outside_scissor(paragraph, position, state, cull_rect)
-        {
-            return;
-        }
+        let cull = cull.filter(|_| drawn == ParagraphDrawn::Part);
         // On the device grid, the paragraph starts at the frame's whole pixels
         // plus the rest: along the lines the rest frame's fraction plus the
         // scaled `position`, across them the boundary that sum fits to. Neither
@@ -117,7 +113,7 @@ impl DrawBatcher {
         let mut recorded = RecordedGlyphs::from(target);
         let mut gradients = ParagraphGradients::default();
 
-        for run in paragraph.runs() {
+        for run in runs {
             // The face first, in a statement of its own: the placement below
             // borrows the atlas for each glyph's slot.
             let key = match atlas.rasterizer_mut().fonts_mut().prepare_run(&run) {
@@ -291,6 +287,7 @@ impl DrawBatcher {
             }
         }
         recorded.close(target, state, scissor);
+        drawn
     }
 }
 
@@ -339,7 +336,8 @@ fn field_ratio(font_size: f32) -> f32 {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GlyphDraw {
     pub(crate) ink: GlyphInk,
-    pub(crate) cull: GlyphCull,
+    /// The pixels a glyph outside of which is left out; `None` keeps every glyph.
+    pub(crate) cull: ScissorRect,
     /// Whether the display it is drawn for has stripes.
     pub(crate) stripes: bool,
 }
@@ -353,15 +351,14 @@ pub(crate) enum GlyphInk {
     Silhouette,
 }
 
-/// Whether recording a paragraph leaves out the glyphs outside the active
-/// scissor.
+/// Whether [`GlyphDraw::cull`] may have left out a glyph of the paragraph drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum GlyphCull {
-    /// Left out: the IR is drawn only where it is recorded.
-    Scissor,
-    /// Kept: a chunk captured for the recording cache is spliced under
-    /// other scissors, and the splice culls against each (ADR-0306 §2).
-    None,
+#[must_use]
+pub(crate) enum ParagraphDrawn {
+    /// Every glyph is recorded, whatever the rect.
+    Whole,
+    /// The rect does not hold the box of its ink.
+    Part,
 }
 
 /// The texels a field glyph's outline grows by on each side, at the field's
@@ -626,70 +623,91 @@ pub(crate) fn outside_scissor(scissor: ScissorRect, x: i64, y: i64, w: i64, h: i
     scissor.is_some_and(|scissor| scissor.misses(x, y, w, h))
 }
 
-/// Conservative paragraph-level scissor rejection using [`ShapedParagraph::ink_bounds`]
-/// expanded by hinting and scaled MSDF padding. Returns `false` when bounds are
-/// unavailable, non-finite, or could overlap `scissor`.
-fn paragraph_outside_scissor(
-    paragraph: &ShapedParagraph,
-    position: Point<f64>,
-    state: &GpuStateStack,
-    scissor: crate::pixel_space::RootRect,
-) -> bool {
-    let Some(ink) = paragraph.ink_bounds() else {
-        return false;
-    };
-    if !position.x.is_finite()
-        || !position.y.is_finite()
-        || !ink.min_x().is_finite()
-        || !ink.min_y().is_finite()
-        || !ink.max_x().is_finite()
-        || !ink.max_y().is_finite()
-    {
-        return false;
+/// What a cull rect leaves of a paragraph, found from the box of its ink before any of its runs is
+/// walked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shown {
+    /// The rect holds the whole box: no glyph is tested.
+    Whole,
+    /// Some of it: the runs that ink between these rows, logical pixels down from the paragraph's
+    /// top, each glyph of which is tested.
+    Rows(f64, f64),
+    /// The rect misses the box.
+    Nothing,
+}
+
+impl Shown {
+    /// The runs of `paragraph` to draw, and whether one of its glyphs may be left out; `None` for
+    /// none of them.
+    fn runs(
+        self,
+        paragraph: &ShapedParagraph,
+    ) -> Option<(ParagraphDrawn, impl ExactSizeIterator<Item = ShapedRun<'_>>)> {
+        let (drawn, top, bottom) = match self {
+            Self::Nothing => return None,
+            Self::Whole => (ParagraphDrawn::Whole, f64::NEG_INFINITY, f64::INFINITY),
+            Self::Rows(top, bottom) => (ParagraphDrawn::Part, top, bottom),
+        };
+        Some((drawn, paragraph.runs_between(top, bottom)))
     }
-    let (x0, y0) = (position.x + ink.min_x(), position.y + ink.min_y());
-    let (x1, y1) = (position.x + ink.max_x(), position.y + ink.max_y());
-    let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
-    let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for (cx, cy) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
-        let p = state.apply_transform(Point::new(cx, cy));
-        if !p.x.is_finite() || !p.y.is_finite() {
-            return false;
+
+    /// What `cull` leaves of `paragraph` at `position` under `state`'s transform.
+    ///
+    /// The box and the rows are grown by what hinting and the padding of a distance field put
+    /// around a glyph. Every row is asked for where they are not known: a face without bounds, a
+    /// transform with no inverse, a coordinate that is not finite.
+    fn of(
+        paragraph: &ShapedParagraph,
+        position: Point<f64>,
+        state: &GpuStateStack,
+        cull: RootRect,
+    ) -> Self {
+        const EVERY_ROW: Shown = Shown::Rows(f64::NEG_INFINITY, f64::INFINITY);
+        if cull.is_empty() {
+            return Self::Nothing;
         }
-        min_x = min_x.min(p.x);
-        min_y = min_y.min(p.y);
-        max_x = max_x.max(p.x);
-        max_y = max_y.max(p.y);
+        let finite = |rect: Rect<f64>| {
+            [rect.min_x(), rect.min_y(), rect.max_x(), rect.max_y()]
+                .iter()
+                .all(|side| side.is_finite())
+                .then_some(rect)
+        };
+        let ctm = state.ctm();
+        let matrix = ctm.draw();
+        let to_device =
+            glam::DAffine2::from_cols(matrix.x_axis.xy(), matrix.y_axis.xy(), matrix.w_axis.xy());
+        let ink = paragraph
+            .ink_bounds()
+            .and_then(|ink| finite(ink.translate_offset(Offset::new(position.x, position.y))));
+        let Some(ink) = ink.filter(|_| to_device.is_finite()) else {
+            return EVERY_ROW;
+        };
+        let texel = f64::from(paragraph.largest_font_size() / GlyphContent::MSDF_CANONICAL_SIZE);
+        let linear = to_device.matrix2;
+        let scale = linear.x_axis.length().max(linear.y_axis.length());
+        let padding = (f64::from(GlyphContent::MSDF_PX_RANGE) * texel * scale).ceil() + 4.0;
+        let Some(ink) = finite(mapped_bounds(to_device, ink).inflate(padding, padding)) else {
+            return EVERY_ROW;
+        };
+        if cull.holds(ink.min_x(), ink.min_y(), ink.width(), ink.height()) {
+            return Self::Whole;
+        }
+        let cull = cull.bounds();
+        if ink.max_x() <= cull.min_x()
+            || ink.max_y() <= cull.min_y()
+            || ink.min_x() >= cull.max_x()
+            || ink.min_y() >= cull.max_y()
+        {
+            return Self::Nothing;
+        }
+        if !linear.determinant().is_normal() {
+            return EVERY_ROW;
+        }
+        let shown = mapped_bounds(to_device.inverse(), cull.inflate(padding, padding));
+        finite(shown).map_or(EVERY_ROW, |shown| {
+            Self::Rows(shown.min_y() - position.y, shown.max_y() - position.y)
+        })
     }
-    let ctm = state.current_transform();
-    let max_scale = f64::from(ctm.x_axis.x.hypot(ctm.x_axis.y))
-        .max(f64::from(ctm.y_axis.x.hypot(ctm.y_axis.y)));
-    let max_font_size = paragraph
-        .runs()
-        .map(|run| run.font_size())
-        .filter(|size| size.is_finite() && *size > 0.0)
-        .fold(0.0_f32, f32::max);
-    let msdf_pad = f64::from(GlyphContent::MSDF_PX_RANGE)
-        * (f64::from(max_font_size) / f64::from(GlyphContent::MSDF_CANONICAL_SIZE))
-        * max_scale;
-    if !msdf_pad.is_finite() {
-        return false;
-    }
-    let pad = msdf_pad.ceil() + 4.0;
-    let left = (min_x - pad).floor();
-    let top = (min_y - pad).floor();
-    let right = (max_x + pad).ceil();
-    let bottom = (max_y + pad).ceil();
-    let in_range = |v: f64| v.is_finite() && v.abs() <= 1e15;
-    if !in_range(left) || !in_range(top) || !in_range(right) || !in_range(bottom) {
-        return false;
-    }
-    let (pixel_x, pixel_y) = (left as i64, top as i64);
-    let (pixel_w, pixel_h) = (
-        (right as i64).saturating_sub(pixel_x),
-        (bottom as i64).saturating_sub(pixel_y),
-    );
-    scissor.misses(pixel_x, pixel_y, pixel_w, pixel_h)
 }
 
 #[cfg(test)]
@@ -703,6 +721,54 @@ mod tests {
     }
 
     const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+
+    /// A cull rect many lines up a long paragraph asks for the few runs beside it, whatever its
+    /// length, and for every run where the rows cannot be told: under a transform with no inverse
+    /// or at a position that is not finite.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn a_cut_paragraph_asks_for_the_runs_beside_the_rect() {
+        use flui_foundation::geometry::{Offset, Point};
+
+        use super::{ParagraphDrawn, Shown};
+        use crate::pixel_space::RootRect;
+        use crate::record::state_stack::GpuStateStack;
+        use crate::tests::support::shaped_lines;
+
+        let cull = RootRect::new(0, 200, 100, 100);
+        let asked = |count: usize, position: Point<f64>, state: &GpuStateStack| {
+            let paragraph = shaped_lines(count);
+            let shown = Shown::of(&paragraph, position, state, cull);
+            shown
+                .runs(&paragraph)
+                .map(|(drawn, runs)| (drawn, runs.len()))
+        };
+        let upright = GpuStateStack::new();
+        let (drawn, few) = asked(100, Point::ZERO, &upright).expect("some lines show");
+        assert_eq!(drawn, ParagraphDrawn::Part);
+        assert!((4..20).contains(&few), "{few} runs");
+        assert_eq!(asked(1000, Point::ZERO, &upright), Some((drawn, few)));
+        assert_eq!(asked(100, Point::new(200.0, 0.0), &upright), None);
+
+        let paragraph = shaped_lines(1);
+        let inside = Shown::of(&paragraph, Point::new(40.0, 240.0), &upright, cull);
+        assert_eq!(inside, Shown::Whole);
+
+        let empty = Shown::of(
+            &paragraph,
+            Point::new(40.0, 240.0),
+            &upright,
+            RootRect::new(45, 245, 0, 9),
+        );
+        assert_eq!(empty, Shown::Nothing);
+
+        let mut flat = GpuStateStack::new();
+        flat.translate(Offset::new(0.0, 250.0));
+        flat.scale(1.0, 0.0);
+        let every = Some((ParagraphDrawn::Part, 100));
+        assert_eq!(asked(100, Point::ZERO, &flat), every, "no inverse");
+        assert_eq!(asked(100, Point::new(0.0, f64::NAN), &upright), every);
+    }
 
     /// The edge bias is half the fake-bold width the run's device size asks
     /// for over the canonical slot's, in canonical texels: a quarter texel

@@ -310,7 +310,10 @@ impl ElementTree {
             });
         }
 
-        let mut node = self.nodes.remove(index);
+        let mut node = self
+            .nodes
+            .try_remove(index)
+            .expect("BUG: the slot of a live element holds it");
         self.dirty_render_order.remove(id);
         owner.element_counts.unmounted_one();
         // The nonfallible commit follows the preflight of the caller.

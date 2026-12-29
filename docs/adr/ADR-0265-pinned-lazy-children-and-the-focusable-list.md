@@ -22,7 +22,8 @@ paint, hit testing and semantics all skip it. That is right for a half-typed row
 away from, and wrong for the row that has keyboard focus: a screen reader loses the focused node,
 focus geometry reads a rect from a pass that no longer holds, and the next arrow key has nothing to
 move from. The lazy multi-box slivers are `RenderSliverList`, `RenderSliverVariedExtentList`,
-`RenderSliverFixedExtentList`, `RenderSliverGrid`, `RenderSliverCarousel` and `RenderTreeSliver`,
+`RenderSliverFixedExtentList`, `RenderSliverGrid`, `RenderSliverCarousel`, `RenderTreeSliver` and
+`RenderSliverWheel`,
 driven by `SliverAdaptorManager` in `flui-view`.
 How does a lazy child stay measurable and announced outside the band without changing what the
 sliver paints, hits or reports as its extent?
@@ -84,7 +85,8 @@ offset), `index × item_extent` in `RenderSliverFixedExtentList`, the tile layou
 `RenderSliverGrid`, in `RenderSliverCarousel` the place where it rests on the large keyline (the
 keylines at the current offset park every item outside them at an edge, which is no place to
 reveal it from), and in `RenderTreeSliver` its row's place as the reveals lay it out, set in by
-its depth, at its answer as the varied-extent list takes it (the same `PinnedAnswers`). The child
+its depth, at its answer as the varied-extent list takes it (the same `PinnedAnswers`), and in
+`RenderSliverWheel` its place on the flat list, since it has none on the cylinder. The child
 gets a fresh placed-generation stamp, so semantics and focus see it at a current rect.
 
 Its extent goes into none of `scroll_extent`, `paint_extent`, `cache_extent`, the anchor
@@ -142,7 +144,7 @@ The focus state lives in the row markers and a controller the list provides; it 
 ### Confirmation
 
 - `harness_lazy_slivers_keep_a_pinned_child_out_of_band` (`crates/flui-objects/tests/render_object_harness.rs`):
-  on all six slivers, under `Clip::HardEdge` and `Clip::None`, the pinned row is laid out at its
+  on every lazy sliver, under `Clip::HardEdge` and `Clip::None`, the pinned row is laid out at its
   place, announced, not painted, adds nothing to the sliver geometry, and leaves the tree when
   unpinned; it fails with the pinned slots shown instead of announced, or the pinned layout
   removed.

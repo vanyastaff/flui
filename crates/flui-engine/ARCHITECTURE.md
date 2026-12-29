@@ -312,6 +312,9 @@ threads share is behind a `CrossThreadMutex`.
   scrolled under a fixed clip and one drawn under two clips.
 - **A hit checks what the recording rests on**: the generation of each image and of each glyph tile, and
   whether the clip cuts pixels the way a stroke's depth step assumed. One that moved is a miss.
+- **A long text is kept over a window**, the target and half of it on each side ([ADR-0562]). Its recording
+  holds the lines there and is made again, at once, where the chunk can show past the window. A chunk whose
+  text lies in the window, or one in a layer without a scissor, is kept whole.
 - **A content version compares only within its lineage.** Entries of a lineage no target draws go that frame.
 
 ### Rounding to the device grid
@@ -378,10 +381,10 @@ box they fill is fitted.
 |---|---|
 | A rectangle, circle, oval, rounded rectangle or superellipse, and the path made as one | an analytic instance: one draw at one sample ([ADR-0427]) |
 | A ring or a solid stroke whose corners are analytic | an instance that measures both edges |
-| Any other fill of a path, whatever shades it | tiles of its contour, covered by area at one sample ([ADR-0512], [ADR-0555]) |
+| Any other fill of a path, whatever shades it | tiles of its contour, covered by area at one sample, or by whole pixels where the paint asks for no anti-aliasing ([ADR-0512], [ADR-0555]) |
 | Any other stroke | the tiles of its outline ([ADR-0520]) |
 | The solid and gradient fills of a frame whose tiles would cost more than a four-sample pass | triangles, cached on the GPU ([ADR-0466], [ADR-0515]) |
-| An aliased paint, a blend tiles have no key for | triangles in a four-sample pass, bounded to its edges where that is cheaper ([ADR-0454], [ADR-0481], [ADR-0482]) |
+| A blend tiles have no key for | triangles in a four-sample pass, bounded to its edges where that is cheaper ([ADR-0454], [ADR-0481], [ADR-0482]) |
 | A path in an image or a program that no tiles draw | triangles at one sample ([ADR-0524]) |
 | An image or a video | a quad on whole pixels, or one that covers its own sides where it lies between them ([ADR-0559]); the sprites of an atlas keep hard sides |
 | A drop shadow | an analytic instance, or a mask of the path's tiles blurred by the graph ([ADR-0428]) |
@@ -512,6 +515,13 @@ frame's `FrameStatus`, which the owner acts on, and what became of the slot's su
   holds `Error::GpuFaultPersists`.
 - **A lost device is rebuilt on a backoff and given up** ([ADR-0267]). Every frame meanwhile settles as
   `DeviceLost`. A rebuild uploads each slot's external textures again and starts its caches empty.
+- **On a device an application lent, the engine hears through its `DeviceWatch`** ([ADR-0554] §6). The device's
+  handlers stay the application's. `DeviceWatch::takes` reads a mark the thread carries while it runs a call of the
+  engine (`DeviceDomain::enter`), which names the context whose `FrameErrors` the error goes to, so two contexts
+  draw on one device and neither reads the other's fault. A submission wgpu did not take is told from a loss by an
+  empty one after it. Such a context asks for no device: its frames settle as `DeviceLost` until
+  `GpuContext::replace_host_device`. A new entry of `GpuContext` that creates, writes or submits holds a mark, and
+  so does a thread the engine starts that calls the device.
 - **A list that panics is left out as one that is refused** ([ADR-0540]). The painter the panic tore goes, and the
   frame is drawn again at once by a new one, without the list or the effect layer it unwound in. The slot's
   `PoisonedEntries` hold that entry out of later frames until something it is recorded from changes. Its owner
@@ -588,7 +598,7 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 | Executor, slots, threads | [ADR-0091], [ADR-0287], [ADR-0305], [ADR-0323], [ADR-0432] |
 | Scene, damage, retained image, snapshots | [ADR-0068], [ADR-0304], [ADR-0306], [ADR-0464], [ADR-0469], [ADR-0472] |
 | Motion tracks | [ADR-0439], [ADR-0530] |
-| Errors, faults, device loss | [ADR-0101], [ADR-0267], [ADR-0460], [ADR-0463], [ADR-0540] |
+| Errors, faults, device loss | [ADR-0101], [ADR-0267], [ADR-0460], [ADR-0463], [ADR-0540], [ADR-0554] |
 | Memory and admission | [ADR-0100], [ADR-0461], [ADR-0511] |
 | Measurement | [ADR-0388], [ADR-0459], [ADR-0516] |
 | Pipelines and their warm-up | [ADR-0456], [ADR-0513], [ADR-0519] |
@@ -696,5 +706,7 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 [ADR-0530]: ../../docs/adr/ADR-0530-a-tick-redraws-where-its-tracks-stood-and-where-they-stand.md
 [ADR-0540]: ../../docs/adr/ADR-0540-a-display-list-whose-recording-panics-is-left-out-and-its-frame-is-drawn-again-at-once.md
 [ADR-0542]: ../../docs/adr/ADR-0542-a-3d-scenes-passes-are-planned-from-what-it-holds-and-what-one-pass-alone-touches-has-no-memory.md
+[ADR-0554]: ../../docs/adr/ADR-0554-an-application-that-runs-its-own-loop-turns-an-interface-and-draws-it-on-its-own-device.md
 [ADR-0555]: ../../docs/adr/ADR-0555-a-path-filled-by-an-image-or-a-program-is-the-tiles-a-solid-one-is.md
 [ADR-0559]: ../../docs/adr/ADR-0559-a-picture-between-pixels-covers-its-sides-in-its-own-draw.md
+[ADR-0562]: ../../docs/adr/ADR-0562-a-recording-of-a-long-text-holds-the-lines-in-a-window-around-the-target.md

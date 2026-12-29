@@ -364,7 +364,9 @@ impl RasterHost {
         let Some(backend) = placed.executor.inline().map(RasterExecutor::backend) else {
             return health;
         };
-        if backend.can_request_devices() || !(health.is_lost() || backend.is_device_lost()) {
+        if backend.device_request_refusal().is_none()
+            || !(health.is_lost() || backend.is_device_lost())
+        {
             return health;
         }
         DeviceHealth::Rebuilding { attempts: 0 }

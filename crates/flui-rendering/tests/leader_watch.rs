@@ -4,10 +4,13 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_foundation::Listenable;
 use flui_foundation::geometry::Size;
+use flui_foundation::{Listenable, TextDirection};
 use flui_layer::LayerLink;
-use flui_objects::{RenderFlex, RenderLeaderLayer, RenderSizedBox};
+use flui_objects::{
+    AnchoredText, RenderFlex, RenderLeaderLayer, RenderParagraph, RenderSizedBox, TextLeader,
+};
+use flui_painting::typography::TextSpan;
 use flui_rendering::layout::Mounted;
 use flui_rendering::{
     constraints::BoxConstraints,
@@ -153,6 +156,50 @@ fn a_watch_hears_only_changes() {
     scene.paint();
     scene.complete();
     assert_eq!((heard.get(), height(&watch)), (2, Some(30.0)));
+}
+
+/// A leader in a text is read with its ends and boxes, and a frame that draws it in other boxes
+/// inside the same rectangle is heard; one that repaints the text is not.
+///
+/// Red-check: compare the watched leaders' geometry alone (the second text is not heard).
+#[test]
+fn a_watch_hears_other_boxes_in_the_same_rectangle() {
+    let link = LayerLink::new();
+    let text = |words: &str| {
+        let mut text = RenderParagraph::new(TextSpan::new(words), TextDirection::Ltr);
+        let _ = text.set_leaders(&[TextLeader::new(link, AnchoredText::Range(0..words.len()))]);
+        text
+    };
+    let first = "mmmmmm\na\nmm";
+    let scene = Scene::with_leader(10.0, |_| box_node(text(first)).label("sized"));
+    let watch = scene.watch(link);
+    let (heard, _listening) = counted(&watch);
+    let frame = || {
+        scene.paint();
+        scene.complete();
+    };
+    let edit = |change: &dyn Fn(&mut RenderParagraph) -> flui_rendering::RenderUpdateImpact| {
+        scene.cell.with_mut(|owner| {
+            update_render_object::<RenderParagraph>(owner, scene.sized, change);
+        });
+    };
+    frame();
+    let boxes = |watch: &LeaderWatch| {
+        let parts = watch.parts().expect("a place in a text has its ends");
+        parts.fragments.to_vec()
+    };
+    let (place, before) = (watch.geometry(), boxes(&watch));
+    assert_eq!((heard.get(), before.len()), (1, 3));
+
+    edit(&|text| text.set_selection(Some(0..2)));
+    frame();
+    assert_eq!(heard.get(), 1, "a repaint moves no box");
+
+    edit(&|text| text.set_text(TextSpan::new("mmmmmm\naa\nm")));
+    frame();
+    assert_eq!(watch.geometry(), place, "premise: the same rectangle");
+    assert_ne!(boxes(&watch), before);
+    assert_eq!(heard.get(), 2, "other boxes");
 }
 
 /// A frame run on the owner itself, as a harness does, is heard as one of its cell is.

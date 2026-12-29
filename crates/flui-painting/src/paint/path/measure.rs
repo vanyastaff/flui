@@ -1,13 +1,16 @@
 //! Arc-length parameterization (`PathMeasure` and `ContourMeasure`) over `Path` contours.
 
 use flui_foundation::geometry::{Point, Vec2};
-use kurbo::{ParamCurve, ParamCurveDeriv};
+use kurbo::{MeasuredCurve, ParamCurve, PathEl, PathSeg};
 
-use super::{LocalSegment, Path, PathFillType, from_kurbo};
+use super::{CURVE_TOLERANCE, LocalSegment, Path, PathFillType, from_kurbo};
 
 /// Measured segment entry inside one [`ContourMeasure`].
 struct MeasuredSegment {
     local: LocalSegment,
+    /// The local copy by arc length, so a query looks its point up instead of solving for the
+    /// curve parameter. `None` for a line, and where the local copy is too short for a table.
+    by_length: Option<MeasuredCurve>,
     start_distance: f64,
     end_distance: f64,
     closing: bool,
@@ -61,28 +64,25 @@ impl ContourMeasure {
             .partition_point(|seg| seg.end_distance < d)
             .min(self.segments.len() - 1);
         let seg = &self.segments[idx];
-        let seg_len = (seg.end_distance - seg.start_distance).max(0.0);
-        let t = if seg_len <= 0.0 || d <= seg.start_distance {
-            0.0
-        } else if d >= seg.end_distance {
-            1.0
+        let seg_len = seg.end_distance - seg.start_distance;
+        let share = if seg_len > 0.0 {
+            ((d - seg.start_distance) / seg_len).clamp(0.0, 1.0)
         } else {
-            seg.local.param_at(d - seg.start_distance)
+            0.0
         };
-
-        let pos_kurbo = if t <= 0.0 {
+        let (local, tangent) = seg.at(share);
+        // The ends come from the segment itself: the local copy can round them away.
+        let pos = if share <= 0.0 {
             seg.local.original.start()
-        } else if t >= 1.0 {
+        } else if share >= 1.0 {
             seg.local.original.end()
         } else {
-            let local_pt = seg.local.curve.eval(t);
             kurbo::Point::new(
-                local_pt.x * seg.local.unit + seg.local.origin.x,
-                local_pt.y * seg.local.unit + seg.local.origin.y,
+                local.x * seg.local.unit + seg.local.origin.x,
+                local.y * seg.local.unit + seg.local.origin.y,
             )
         };
-        let pos = from_kurbo(pos_kurbo);
-        let tangent = segment_unit_tangent(seg.local.curve, t);
+        let (pos, tangent) = (from_kurbo(pos), Vec2::new(tangent.x, tangent.y));
         Some((pos, tangent))
     }
 
@@ -144,40 +144,34 @@ impl ContourMeasure {
     }
 }
 
-fn segment_unit_tangent(curve: kurbo::PathSeg, t: f64) -> Vec2<f64> {
-    let raw = match curve {
-        kurbo::PathSeg::Line(line) => line.p1 - line.p0,
-        kurbo::PathSeg::Quad(quad) => {
-            let d = quad.deriv().eval(t).to_vec2();
-            if d.hypot() > 1e-12 {
-                d
-            } else {
-                // The control point stands on the end `t` names, and the curve leaves that end
-                // along the chord.
-                quad.p2 - quad.p0
-            }
+impl MeasuredSegment {
+    /// The point of the local copy at `share` (`0.0..=1.0`) of its length, and the unit tangent
+    /// there.
+    fn at(&self, share: f64) -> (kurbo::Point, kurbo::Vec2) {
+        if let Some(curve) = &self.by_length {
+            let frame = curve.frame(share * curve.length());
+            return (frame.point, frame.tangent);
         }
-        kurbo::PathSeg::Cubic(cubic) => {
-            let d = cubic.deriv().eval(t).to_vec2();
-            if d.hypot() > 1e-12 {
-                d
-            } else {
-                // Coincident control-point cusp endpoint fallback.
-                let fallback_t = if t < 0.5 {
-                    (t + 1e-4).min(1.0)
-                } else {
-                    (t - 1e-4).max(0.0)
-                };
-                cubic.deriv().eval(fallback_t).to_vec2()
-            }
-        }
-    };
-    let len = raw.hypot();
-    if len > 1e-15 && len.is_finite() {
-        Vec2::new(raw.x / len, raw.y / len)
-    } else {
-        Vec2::new(1.0, 0.0)
+        let (start, end) = (self.local.curve.start(), self.local.curve.end());
+        let chord = end - start;
+        let length = chord.hypot();
+        let tangent = if length > 0.0 && length.is_finite() {
+            chord / length
+        } else {
+            kurbo::Vec2::new(1.0, 0.0)
+        };
+        (start.lerp(end, share), tangent)
     }
+}
+
+/// `curve` by arc length, within [`CURVE_TOLERANCE`]. `None` for a line, whose length its ends
+/// already share out evenly.
+fn by_length(curve: PathSeg) -> Option<MeasuredCurve> {
+    if matches!(curve, PathSeg::Line(_)) {
+        return None;
+    }
+    let path = [PathEl::MoveTo(curve.start()), curve.as_path_el()];
+    MeasuredCurve::from_path(path, CURVE_TOLERANCE).next()
 }
 
 /// Multi-contour arc-length measurement table for a [`Path`].
@@ -228,6 +222,7 @@ impl PathMeasure {
             if len > 0.0 && len.is_finite() {
                 let next = cursor + len;
                 current_segs.push(MeasuredSegment {
+                    by_length: by_length(local.curve),
                     local,
                     start_distance: cursor,
                     end_distance: next,

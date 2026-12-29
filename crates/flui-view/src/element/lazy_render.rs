@@ -7,7 +7,7 @@ use std::rc::Rc;
 use flui_foundation::{Variable, ViewKey};
 use flui_objects::{
     Placement, RenderSliverCarousel, RenderSliverFixedExtentList, RenderSliverGrid,
-    RenderSliverList, RenderSliverVariedExtentList, RenderTreeSliver,
+    RenderSliverList, RenderSliverVariedExtentList, RenderSliverWheel, RenderTreeSliver,
 };
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::lazy::LazyKey;
@@ -180,4 +180,5 @@ index_lists! {
     RenderSliverGrid,
     RenderTreeSliver,
     RenderSliverCarousel,
+    RenderSliverWheel,
 }

@@ -96,7 +96,7 @@ impl WatchedLeaders {
     /// The watched leaders `after` may draw elsewhere than `before`, the version last given
     /// here as `after`, or at another size or under another clip: each one once, in no order.
     /// What [`SceneVersion::leader_placement`], [`leader_origin`](SceneVersion::leader_origin)
-    /// and [`leader_size`](SceneVersion::leader_size) answer for the others is the same in both.
+    /// and [`leader`](SceneVersion::leader) answer for the others is the same in both.
     ///
     /// Without `before`, or with another version than the last, it is every one of them. So a
     /// caller that did not come to read what a call named gives the version before it once more.
