@@ -5,14 +5,16 @@ use std::{
     rc::Rc,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
 use flui_engine::{
     DeviceRequestRefusal, Error, GpuContext, RasterExecutor, RasterSender,
     device::{DeviceHealth, DeviceWatch, HostDevice},
-    executor::{FrameStatus, RasterCommand, SendOutcome, SlotConfig, SlotId, SlotTarget},
+    executor::{
+        FrameStatus, RasterCommand, SendOutcome, SlotConfig, SlotFailure, SlotId, SlotTarget,
+    },
     wgpu,
 };
 use flui_foundation::{
@@ -87,6 +89,7 @@ struct Drawing {
     executor: RasterExecutor<GpuContext>,
     sender: RasterSender,
     slot: SlotId,
+    generation: SurfaceGeneration,
     epoch: FrameEpoch,
 }
 
@@ -112,11 +115,14 @@ impl Drawing {
             },
             config: SlotConfig::new(),
         });
-        assert!(attached.is_ok(), "{attached:?}");
+        let Ok(SendOutcome::Configured(generation)) = attached else {
+            panic!("an offscreen slot has its size from the start: {attached:?}");
+        };
         Self {
             executor,
             sender,
             slot,
+            generation,
             epoch: FrameEpoch::ZERO,
         }
     }
@@ -127,7 +133,7 @@ impl Drawing {
         let sent = self.sender.send(RasterCommand::Frame {
             slot: self.slot,
             snapshot: SceneSnapshot::new(
-                FrameStamp::new(address(), self.epoch, SurfaceGeneration::ZERO),
+                FrameStamp::new(address(), self.epoch, self.generation),
                 DamageRegion::Full(FullReason::FirstFrame),
                 Scene::default(),
             ),
@@ -172,4 +178,58 @@ fn a_lost_device_is_given_up_at_once_and_the_next_one_lent_draws() {
 
     let mut next = Drawing::on(&Application::new());
     assert_eq!(next.frame(), [FrameStatus::Presented]);
+}
+
+/// Raises an error on `device` each time wgpu runs the callbacks of finished work, while `on` is
+/// set: one of those times is the submission of a frame.
+fn raise(device: wgpu::Device, queue: wgpu::Queue, on: Arc<AtomicBool>) {
+    if on.load(Ordering::SeqCst) {
+        let _refused = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("refused"),
+            size: 4,
+            usage: wgpu::BufferUsages::empty(),
+            mapped_at_creation: false,
+        });
+        queue
+            .clone()
+            .on_submitted_work_done(move || raise(device, queue, on));
+    }
+}
+
+/// A fault every frame raises fails the frames and leaves the application its device, which works:
+/// a device of the engine's own would be rebuilt at the third.
+///
+/// Red-check: allow a lent device rebuilds in `FaultRebuilds::of`.
+#[test]
+fn a_fault_that_repeats_never_loses_a_lent_device() {
+    let application = Application::new();
+    let mut drawing = Drawing::on(&application);
+    assert_eq!(drawing.frame(), [FrameStatus::Presented]);
+
+    let on = Arc::new(AtomicBool::new(true));
+    raise(
+        application.device.clone(),
+        application.queue.clone(),
+        Arc::clone(&on),
+    );
+    assert_eq!(drawing.frame(), [FrameStatus::Retry]);
+    for _ in 0..4 {
+        assert_eq!(drawing.frame(), [FrameStatus::Failed]);
+    }
+    assert_eq!(drawing.sender.device().health, DeviceHealth::Healthy);
+    let failure = drawing.sender.take_failure(drawing.slot);
+    assert!(
+        matches!(
+            failure,
+            Some(SlotFailure::Refused(Error::GpuFaultPersists {
+                rebuilds: 0,
+                ..
+            }))
+        ),
+        "{failure:?}"
+    );
+
+    on.store(false, Ordering::SeqCst);
+    assert_eq!(drawing.frame(), [FrameStatus::Presented]);
+    assert_eq!(application.losses.load(Ordering::SeqCst), 0);
 }
