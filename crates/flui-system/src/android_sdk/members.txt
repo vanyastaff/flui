@@ -113,6 +113,17 @@ Landroid/security/keystore/KeyGenParameterSpec$Builder;->setBlockModes([Ljava/la
 Landroid/security/keystore/KeyGenParameterSpec$Builder;->setEncryptionPaddings([Ljava/lang/String;)Landroid/security/keystore/KeyGenParameterSpec$Builder;
 Landroid/security/keystore/KeyGenParameterSpec$Builder;->setKeySize(I)Landroid/security/keystore/KeyGenParameterSpec$Builder;
 Landroid/view/View;->requestFocus()Z
+Landroid/view/textservice/SentenceSuggestionsInfo;->getLengthAt(I)I
+Landroid/view/textservice/SentenceSuggestionsInfo;->getOffsetAt(I)I
+Landroid/view/textservice/SentenceSuggestionsInfo;->getSuggestionsCount()I
+Landroid/view/textservice/SentenceSuggestionsInfo;->getSuggestionsInfoAt(I)Landroid/view/textservice/SuggestionsInfo;
+Landroid/view/textservice/SpellCheckerSession;->close()V
+Landroid/view/textservice/SpellCheckerSession;->getSentenceSuggestions([Landroid/view/textservice/TextInfo;I)V
+Landroid/view/textservice/SuggestionsInfo;->getSuggestionAt(I)Ljava/lang/String;
+Landroid/view/textservice/SuggestionsInfo;->getSuggestionsAttributes()I
+Landroid/view/textservice/SuggestionsInfo;->getSuggestionsCount()I
+Landroid/view/textservice/TextInfo;-><init>(Ljava/lang/String;)V
+Landroid/view/textservice/TextServicesManager;->newSpellCheckerSession(Landroid/os/Bundle;Ljava/util/Locale;Landroid/view/textservice/SpellCheckerSession$SpellCheckerSessionListener;Z)Landroid/view/textservice/SpellCheckerSession;
 Landroid/webkit/MimeTypeMap;->getMimeTypeFromExtension(Ljava/lang/String;)Ljava/lang/String;
 Landroid/webkit/MimeTypeMap;->getSingleton()Landroid/webkit/MimeTypeMap;
 Ljava/io/File;->getAbsolutePath()Ljava/lang/String;

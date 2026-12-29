@@ -14,6 +14,7 @@ mod rich_text;
 mod selection_area;
 mod selection_menu;
 mod selection_style;
+mod spelling;
 mod text;
 
 mod controller;
@@ -52,8 +53,8 @@ pub use selection_menu::{
     ToolbarPlacementWatch, ToolbarSide,
 };
 pub(crate) use selection_menu::{
-    MagnifierChoice, MenuHost, MenuSettings, ShowSelectionMenu, ToolbarAnchors, editing_commands,
-    magnifier, reading_commands, show_menu_action, toolbar,
+    MagnifierChoice, MenuHost, MenuOpening, MenuSettings, ShowSelectionMenu, ToolbarAnchors,
+    editing_commands, magnifier, reading_commands, show_menu_action, toolbar,
 };
 pub use selection_style::{DefaultSelectionStyle, SelectionStyle};
 pub use text::Text;
