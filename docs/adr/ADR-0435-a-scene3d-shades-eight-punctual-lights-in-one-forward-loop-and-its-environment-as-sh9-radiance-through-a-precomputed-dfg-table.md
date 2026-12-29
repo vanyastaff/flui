@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
+- **Revised:** 2026-12-29: a material's occlusion map scales the light of the environment (§3)
 - **Superseded-by:**
   [ADR-0569](ADR-0569-a-scene-reflects-an-environment-map-filtered-once-on-the-cpu-into-a-cube-of-one-level-for-each-roughness.md)
   for §3 only (what a light with an environment map reflects),
@@ -102,6 +103,12 @@ reflection vector as `α = roughness²` falls, then scales specular by `F0·A + 
 shader's own GGX and visibility terms, checked into `crates/flui-engine/src/scene3d/dfg_table.bin`
 and uploaded once with the scene's fallback textures; its test integrates it again.
 
+A material's occlusion map says how much of its surroundings a point sees (`o`, by
+`occlusion_strength`), and scales the light of the environment alone: diffuse by `o`, specular by
+`clamp((n·v + o)^exp2(-16α - 1) - 1 + o, 0, 1)`, Lagarde's fit as Filament states it, which is `o`
+for a rough surface and darkens a smooth one less head-on. A lamp's light passes it, as glTF asks:
+what stands between a lamp and a point is the shadow atlas's to know (ADR-0573).
+
 ### Consequences
 
 - Good, because a thousand lit instances, half translucent, still draw one opaque and one WBOIT
@@ -120,7 +127,8 @@ and uploaded once with the scene's fallback textures; its test integrates it aga
 
 - `tests::scene3d_lights_readback::point_and_spot_lights_fall_off_by_the_inverse_square_and_the_cone`,
   `a_uniform_environment_reflects_its_radiance_scaled_by_the_dfg_table`,
-  `spherical_harmonic_radiance_lights_each_face_by_its_normal` and
+  `spherical_harmonic_radiance_lights_each_face_by_its_normal`,
+  `scene3d_materials_readback::an_occlusion_map_darkens_the_environment_and_no_lamp` and
   `a_thousand_instances_lit_by_point_and_spot_lights_draw_their_analytic_radiance`.
 - `scene3d_instancing::a_thousand_lit_half_translucent_instances_draw_once_per_batch_per_pass`
   and `warm_frame_allocations::a_warm_instanced_scene3d_encode_allocates_what_one_instance_allocates`.
