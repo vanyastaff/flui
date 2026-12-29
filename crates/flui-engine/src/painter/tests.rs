@@ -38,6 +38,7 @@ mod image_routes;
 mod image_sampling;
 mod image_tiles;
 mod kept_masks;
+mod layer_share;
 mod mask_filter_miter_points;
 mod memory;
 mod mesh_gradient;

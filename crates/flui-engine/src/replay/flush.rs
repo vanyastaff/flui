@@ -22,7 +22,7 @@ use crate::{
     pixel_space::{AttachmentOrigin, TexelRect},
     record::blur_plan::Texels,
     record::command_ir::{
-        CachedImageDraw, DrawRun, DrawSegment, ExternalImage, ExternalSource, ScissorRect,
+        CachedImageDraw, DrawRun, DrawSegment, ExternalImage, ExternalSource, ScissorRect, StageId,
     },
     replay::pipeline_set::PipelineSet,
     resources::texture_cache::{TexelRoute, TextureKey},
@@ -36,12 +36,29 @@ use crate::{
 };
 use flui_painting::paint::BlendMode;
 
-/// A run of a backdrop chain as the panes of the segment being flushed read it.
-pub(super) struct PaneBinding {
-    /// The run, among the frame's.
-    run: u32,
-    /// The texels its last texture holds.
-    holds: Texels,
+/// A texture of the frame graph that a quad of a segment shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShownTexture {
+    /// The last texture of the frame's run of a backdrop chain.
+    Backdrop(u32),
+    Layer(StageId),
+}
+
+impl ShownTexture {
+    fn of(source: &ExternalSource) -> Option<Self> {
+        match source {
+            ExternalSource::Application(..) => None,
+            ExternalSource::Backdrop(shown) => Some(Self::Backdrop(shown.run)),
+            ExternalSource::Layer(stage) => Some(Self::Layer(*stage)),
+        }
+    }
+}
+
+/// Such a texture as the segment being flushed reads it.
+pub(super) struct BeneathBinding {
+    shown: ShownTexture,
+    /// The texels it holds, where the quad does not name the ones it reads.
+    holds: Option<Texels>,
     binding: wgpu::BindGroup,
 }
 
@@ -651,39 +668,45 @@ impl GpuReplay {
         // Pass 1: enroll every external image in the current submission epoch
         // before mutating `self.texture_batch`, so any early `?` error never
         // leaves stale instances in the shared batch.
-        self.pane_bindings.clear();
+        self.beneath_bindings.clear();
         for image in draws {
-            let (lease, sampling) = match &image.texture {
-                ExternalSource::Application(lease, sampling) => (lease, sampling),
-                ExternalSource::Backdrop(shown) => {
-                    if self.pane_binding(shown.run).is_some() {
-                        continue;
-                    }
-                    let graph = replay_resources.frame_graph();
-                    let Some((filtered, holds)) = graph.filtered_backdrop(shown.run) else {
-                        continue;
-                    };
-                    // A blur that ends the chain leaves its last doubling to this read.
-                    let sampler = if holds.is_reduced() {
-                        &self.linear_sampler
-                    } else {
-                        &self.nearest_sampler
-                    };
-                    resources.reserve_prepared(PreparedCost::objects(1))?;
-                    encoder.count_bind_group_creations(1);
-                    self.pane_bindings.push(PaneBinding {
-                        run: shown.run,
-                        holds,
-                        binding: texture_bind_group(
-                            device,
-                            &pipelines.texture_bind_group_layout,
-                            "Filtered Backdrop Binding",
-                            (sampler, &filtered.view),
-                            resources.texture_cache().sdr_range(),
-                        ),
-                    });
+            if let Some(shown) = ShownTexture::of(&image.texture) {
+                if self.beneath_binding(shown).is_some() {
                     continue;
                 }
+                let graph = replay_resources.frame_graph();
+                let (target, holds) = match shown {
+                    ShownTexture::Backdrop(run) => {
+                        let Some((filtered, holds)) = graph.filtered_backdrop(run) else {
+                            continue;
+                        };
+                        (filtered, Some(holds))
+                    }
+                    ShownTexture::Layer(stage) => (graph.layer_texture(stage), None),
+                };
+                // A blur that ends the chain leaves its last doubling to this read.
+                let sampler = if holds.is_some_and(Texels::is_reduced) {
+                    &self.linear_sampler
+                } else {
+                    &self.nearest_sampler
+                };
+                resources.reserve_prepared(PreparedCost::objects(1))?;
+                encoder.count_bind_group_creations(1);
+                self.beneath_bindings.push(BeneathBinding {
+                    shown,
+                    holds,
+                    binding: texture_bind_group(
+                        device,
+                        &pipelines.texture_bind_group_layout,
+                        "Beneath Segment Binding",
+                        (sampler, &target.view),
+                        resources.texture_cache().sdr_range(),
+                    ),
+                });
+                continue;
+            }
+            let ExternalSource::Application(lease, sampling) = &image.texture else {
+                continue;
             };
             let epoch = resources.prepared_epoch();
             let key = (lease.allocation_key(), *sampling);
@@ -782,10 +805,12 @@ impl GpuReplay {
         self.texture_batch.clear();
         for image in draws {
             let mut instance = image.instance;
+            let beneath =
+                ShownTexture::of(&image.texture).and_then(|shown| self.beneath_binding(shown));
             if let ExternalSource::Backdrop(shown) = &image.texture
-                && let Some(pane) = self.pane_binding(shown.run)
+                && let Some(holds) = beneath.and_then(|beneath| beneath.holds.as_ref())
             {
-                instance.src_uv = pane.holds.uv(shown.output);
+                instance.src_uv = holds.uv(shown.output);
             }
             let _ = self.texture_batch.add(instance);
         }
@@ -808,10 +833,13 @@ impl GpuReplay {
         Ok(Some(instance_buffer))
     }
 
-    /// The binding of the frame's run `run` of a backdrop chain, `None` where the chain failed
-    /// closed: its panes show nothing.
-    fn pane_binding(&self, run: u32) -> Option<&PaneBinding> {
-        self.pane_bindings.iter().rev().find(|pane| pane.run == run)
+    /// The binding of `shown`, `None` where the chain of a backdrop failed closed: its panes show
+    /// nothing.
+    fn beneath_binding(&self, shown: ShownTexture) -> Option<&BeneathBinding> {
+        self.beneath_bindings
+            .iter()
+            .rev()
+            .find(|beneath| beneath.shown == shown)
     }
 
     fn replay_external_images_in_pass(
@@ -837,9 +865,9 @@ impl GpuReplay {
                 let route = is_whole.then(|| lease.descriptor().alpha.route());
                 Some((route, &captured.binding))
             }
-            ExternalSource::Backdrop(shown) => self
-                .pane_binding(shown.run)
-                .map(|pane| (Some(TexelRoute::Sampled), &pane.binding)),
+            ExternalSource::Backdrop(_) | ExternalSource::Layer(_) => ShownTexture::of(texture)
+                .and_then(|shown| self.beneath_binding(shown))
+                .map(|beneath| (Some(TexelRoute::Sampled), &beneath.binding)),
         };
         let (vp_w, vp_h) = *size;
         let mut active_route: Option<Option<TexelRoute>> = None;

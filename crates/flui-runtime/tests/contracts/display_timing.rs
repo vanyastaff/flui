@@ -316,7 +316,20 @@ fn an_interval_the_host_told_stands_before_the_display_period() {
 /// A window that moves to a display of another refresh rate submits its scene again while a track
 /// of it moves, with the interval of the new display: the raster side would go on at the old one.
 ///
-/// Red-check: ask for a frame alone as the display changes, and it submits none.
+/// Red-check: state the interval again neither as the display changes nor with the next frame's
+/// request, and it submits none.
+/// ```diff
+/// src/ui_runtime/display.rs
+/// -        presentation.pace.moves_to(display);
+/// -        Self::restate_track_interval(presentation);
+/// +        presentation.pace.moves_to(display);
+/// @@
+/// -            Self::sample_pointers_each(presentation, interval_of(presentation));
+/// -        }
+/// -        Self::restate_track_interval(presentation);
+/// +            Self::sample_pointers_each(presentation, interval_of(presentation));
+/// +        }
+/// ```
 fn a_moving_track_is_told_of_another_display() {
     let host = ManualClock::new();
     let mut before = Cadences(Vec::new(), TracksDrawn::OnCadence);

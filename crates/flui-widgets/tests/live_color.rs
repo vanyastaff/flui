@@ -7,16 +7,16 @@ use std::time::Duration;
 
 use flui_animation::ConstantAnimation;
 use flui_foundation::geometry::Size;
-use flui_objects::MainAxisSize;
+use flui_objects::{MainAxisSize, RenderParagraph};
 use flui_painting::DrawOp;
 use flui_painting::styling::Color;
-use flui_painting::typography::{TextSpan, TextStyle};
+use flui_painting::typography::{InlineSpan, TextOverflow, TextSpan, TextStyle};
 use flui_painting::{PaintRecord, PaintSource, PaintValue, RecordField};
 use flui_testing::scenario::Tester;
 use flui_view::prelude::*;
 use flui_widgets::{
     AnimatedDefaultTextStyle, AnimatedIcon, AnimatedIconData, Column, DefaultTextStyle, Icon,
-    IconCommand, IconData, IconPath, IconTheme, IconThemeData, Text,
+    IconCommand, IconData, IconPath, IconTheme, IconThemeData, SizedBox, Text,
 };
 
 use flui_testing::fixture::Constrain;
@@ -184,4 +184,101 @@ pub(crate) fn a_replaced_colour_of_an_animated_style_does_not_animate() {
     assert_eq!(report.build.builds_run, 0, "no tick builds the text anew");
     assert_eq!(colors(&mut t), [INK]);
     t.finish();
+}
+
+/// A text in a scope that merges `style` over the one around it. A root that makes an equal one
+/// again does not build it: it hears of the scope around it as a dependent alone.
+#[derive(Clone, PartialEq, StatelessView)]
+struct Merged {
+    style: TextStyle,
+}
+
+impl StatelessView for Merged {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        let text = Text::new("one two three four five six seven");
+        DefaultTextStyle::merge(ctx, &self.style, text)
+    }
+}
+
+/// `style` merged into a scope of the size `around` and the live colour `ink`, one line long.
+fn merged_into(around: f64, ink: PaintValue<Color>, style: TextStyle) -> BoxedView {
+    let scope = DefaultTextStyle::new(TextStyle::new().with_font_size(around), Merged { style })
+        .live_color(ink)
+        .max_lines(1)
+        .overflow(TextOverflow::Ellipsis);
+    SizedBox::new(60.0, 60.0).child(scope).boxed()
+}
+
+/// The size of the font of the one text.
+fn font_size(t: &mut Tester) -> Option<f64> {
+    let sizes = t.frame().read_all::<RenderParagraph, _>(|paragraph| {
+        let root = paragraph.painter().text().and_then(InlineSpan::style);
+        root.and_then(TextStyle::font_size)
+    });
+    assert_eq!(sizes.len(), 1, "one text");
+    sizes[0].1
+}
+
+/// A merged scope takes from the one above what its style leaves unset, the live colour among it,
+/// and a colour of its own replaces that one.
+///
+/// Red-check: a merged scope takes nothing from the one above.
+/// ```diff
+/// src/text/default_text_style.rs
+/// -        let mut ambient = ctx.depend_on::<Self, _>(Self::ambient).unwrap_or_default();
+/// +        let _ = ctx;
+/// +        let mut ambient = AmbientText::default();
+/// ```
+pub(crate) fn a_merged_scope_keeps_what_its_style_leaves_unset() {
+    let [before, after] = repainted(|ink| {
+        column(vec![
+            merged_into(20.0, ink.clone(), TextStyle::new()),
+            merged_into(20.0, ink, TextStyle::new().with_color(Color::RED)),
+        ])
+        .boxed()
+    });
+    // One line each and its ellipsis, as the scope above caps them.
+    assert_eq!(before, [INK, INK, Color::RED, Color::RED]);
+    assert_eq!(after, [NEXT, NEXT, Color::RED, Color::RED]);
+}
+
+/// A merged scope follows the one above it where nothing else builds it again, and a text under a
+/// colour of its own is not built for another live colour above.
+///
+/// Red-check: a merged scope reads the one above and does not depend on it.
+/// ```diff
+/// src/text/default_text_style.rs
+/// -        let mut ambient = ctx.depend_on::<Self, _>(Self::ambient).unwrap_or_default();
+/// +        let mut ambient = AmbientText::default();
+/// +        ctx.get_inherited(std::any::TypeId::of::<Self>(), &mut |scope| {
+/// +            if let Some(scope) = scope.downcast_ref::<Self>() {
+/// +                ambient = scope.ambient();
+/// +            }
+/// +        });
+/// ```
+/// Red-check: a merged scope keeps the live colour above beside a colour of its own.
+/// ```diff
+/// src/text/default_text_style.rs
+/// -            ambient.live_color = None;
+/// ```
+pub(crate) fn a_merged_scope_follows_the_one_above() {
+    let ink: Ink = PaintRecord::source((INK,), ());
+    let other: Ink = PaintRecord::source((NEXT,), ());
+    let mut t = Tester::mount(merged_into(10.0, live(&ink), TextStyle::new()));
+    assert_eq!(font_size(&mut t), Some(10.0));
+    t.replace_root(merged_into(12.0, live(&ink), TextStyle::new()));
+    assert_eq!(font_size(&mut t), Some(12.0));
+    t.finish();
+
+    let builds = |style: TextStyle| {
+        let mut t = Tester::mount(merged_into(10.0, live(&ink), style.clone()));
+        let step = t.measure(|t| t.replace_root(merged_into(10.0, live(&other), style)));
+        let report = step.report().expect("the window is open");
+        let builds = report.build.builds_run;
+        t.finish();
+        builds
+    };
+    let follows = builds(TextStyle::new());
+    let names_its_own = builds(TextStyle::new().with_color(Color::RED));
+    assert_eq!(names_its_own + 1, follows, "the text is not built");
 }

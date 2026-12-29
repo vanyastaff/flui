@@ -280,6 +280,11 @@ mod tests {
     /// application uses is refused at build.
     ///
     /// Red-check: drop the `:` from `key_of`'s forbidden characters.
+    /// ```diff
+    /// src/build/assets.rs
+    /// -        matches!(character, '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+    /// +        matches!(character, '\\' | '*' | '?' | '"' | '<' | '>' | '|')
+    /// ```
     #[test]
     fn asset_keys_agree_with_the_runtime() {
         let long = "a".repeat(1025);
@@ -326,8 +331,25 @@ mod tests {
     /// staging replaces what an earlier build staged; a hidden file or
     /// directory is no asset.
     ///
-    /// Red-check: key a file by its path from the listed directory, or stage
-    /// without removing the earlier `flui_assets/`.
+    /// Red-check: key a file by its path from the listed directory.
+    /// ```diff
+    /// src/build/assets.rs
+    /// -        walk(&root, directory, &mut assets)?;
+    /// +        let mut found = BTreeMap::new();
+    /// +        walk(&root, directory, &mut found)?;
+    /// +        for (key, path) in found {
+    /// +            assets.insert(key[directory.len() + 1..].to_owned(), path);
+    /// +        }
+    /// ```
+    /// Red-check: stage without removing the earlier `flui_assets/`.
+    /// ```diff
+    /// src/build/assets.rs
+    /// -    match std::fs::remove_dir_all(&destination) {
+    /// -        Ok(()) => {}
+    /// -        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+    /// -        Err(error) => return Err(error.into()),
+    /// -    }
+    /// ```
     #[test]
     fn a_build_stages_every_declared_file_under_flui_assets() {
         let project = tempfile::tempdir().expect("fixture");
@@ -387,7 +409,18 @@ mod tests {
     /// the listed directory or a parent of it), and
     /// two files one case-insensitive file system holds as one.
     ///
-    /// Red-check: follow symbolic links, or compare keys case-sensitively.
+    /// Red-check: follow symbolic links.
+    /// ```diff
+    /// src/build/assets.rs
+    /// -        let kind = entry.file_type()?;
+    /// +        let kind = std::fs::metadata(&path)?.file_type();
+    /// ```
+    /// Red-check: compare keys case-sensitively.
+    /// ```diff
+    /// src/build/assets.rs
+    /// -        if let Some(other) = folded.insert(key.to_lowercase(), key) {
+    /// +        if let Some(other) = folded.insert(key.clone(), key) {
+    /// ```
     #[test]
     fn a_build_refuses_what_no_package_can_carry() {
         let project = tempfile::tempdir().expect("fixture");

@@ -4,7 +4,7 @@
 - **Date:** 2026-07-28
 - **Amended:** 2026-09-27 by [ADR-0088](ADR-0088-official-packages-sdk-and-facade.md) — §8's
   foundation-only dependency and the test's place in `flui-testing` no longer hold:
-  `flui-devtools` is an official package in `packages/flui-devtools` whose only framework
+  `flui-devtools` is an official package in `crates/flui-devtools` whose only framework
   dependency is `flui-sdk`, and the end-to-end test and the overhead bench live there. The
   inspector still names only the seam (`flui_sdk::foundation::observe`); that its surface stays
   that narrow is a convention, not a dependency fact. Of alternative 2's reasons, the inversion
@@ -188,7 +188,7 @@ With no observer installed, each site costs one load of a niche-optimized `Optio
 and a predictable branch — no payload, no `catch_unwind`, no allocation or locking. That is not
 literally zero like `#[cfg]`-removed code, and this ADR does not claim it is; it is the same order
 as the adjacent tracing interest check. With an observer installed, each emission also pays the
-`catch_unwind` frame. The claim is checked by `packages/flui-devtools/benches/tree_observer_overhead.rs`
+`catch_unwind` frame. The claim is checked by `crates/flui-devtools/benches/tree_observer_overhead.rs`
 (observer absent vs. no-op vs. counting, over a rebuild-heavy tree).
 
 Emission is unconditionally compiled; the runtime `Option` is the per-UI runtime, per-run off switch.
@@ -233,14 +233,14 @@ is a counting/logging observer over private atomics; `snapshot()` returns an `In
 counter is individually monotonic; cross-counter consistency within a snapshot is not guaranteed.
 
 The end-to-end proof needs both halves, so it lives with the inspector
-(`packages/flui-devtools/tests/tree_observer_inspector.rs`, which reaches the tree through
+(`crates/flui-devtools/tests/tree_observer_inspector.rs`, which reaches the tree through
 `flui_sdk::view`): mount → rebuild →
 keyed reorder → GlobalKey reparent → unmount → detach against `InspectorCounters`, asserting exact
 counts, reason sets, the §4 balance invariant, and `detached()` on teardown; it installs on a
 bare `BuildOwner` with `set_tree_observer`. An application installs an observer with
 `flui_app::AppConfig::dev_tree_observer`: every UI runtime a runner builds for a window asks its
 factory once and installs the result through `WidgetsBinding::install_tree_observer`, and
-`packages/flui-devtools/tests/dev_tree_observer.rs` runs that path on the headless platform.
+`crates/flui-devtools/tests/dev_tree_observer.rs` runs that path on the headless platform.
 
 ## Alternatives rejected
 

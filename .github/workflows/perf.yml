@@ -95,7 +95,7 @@ jobs:
           set -euo pipefail
           counts() { grep -v '^#' "$1" | sed '/^$/d'; }
           failed=0
-          for file in perf/baseline/*.toml crates/*/perf/baseline/*.toml packages/*/perf/baseline/*.toml; do
+          for file in perf/baseline/*.toml crates/*/perf/baseline/*.toml; do
             record="$RECORDS/$(basename "$file")"
             if [ ! -f "$record" ]; then
               echo "::error::no scenario reached its baseline hold for $file in this run: it stopped running, failed before holding, or the mode variable is unset"
@@ -174,7 +174,7 @@ jobs:
             --workspace --exclude flui-native \
             --features flui/material,flui/cupertino,flui/native,flui/serde --test perf \
             -E "$PERF_GATES_FILTER"
-          git diff -- 'perf/baseline/*.toml' 'crates/*/perf/baseline/*.toml' 'packages/*/perf/baseline/*.toml'
+          git diff -- 'perf/baseline/*.toml' 'crates/*/perf/baseline/*.toml'
           echo "::error::the instructions above moved; a change that was meant takes the files of the perf-instructions artifact"
 
       - name: Upload the blessed baseline files
@@ -185,7 +185,6 @@ jobs:
           path: |
             perf/baseline/*.toml
             crates/*/perf/baseline/*.toml
-            packages/*/perf/baseline/*.toml
           if-no-files-found: error
           retention-days: 14
 

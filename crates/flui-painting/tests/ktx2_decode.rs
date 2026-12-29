@@ -169,6 +169,11 @@ fn a_ktx2_fingerprint_follows_its_blocks() {
 ///
 /// Red-check: write each level where the previous one ends and the first two offsets are no
 /// longer multiples of 16.
+/// ```diff
+/// src/paint/ktx2.rs
+/// -            let offset = end.next_multiple_of(16);
+/// +            let offset = end;
+/// ```
 #[test]
 fn an_encoded_ktx2_level_starts_on_a_16_byte_boundary() {
     let levels = [vec![1_u8; 32], vec![2_u8; 8], vec![3_u8; 8]];
@@ -302,8 +307,13 @@ fn block_formats_decode_on_the_cpu_as_the_feature_says() {
 /// An `ASTC` block that breaks the format decodes to opaque magenta, as the format asks, and not to
 /// a panic, and the block beside it to its own colour.
 ///
-/// Red-check: hand the blocks to the decoder as they are in `Ktx2Image::decode_level_rgba8` and a
-/// block of them panics or decodes to another colour.
+/// Red-check: hand the blocks to the `ASTC` decoder as they are and a block of them panics or
+/// decodes to another colour.
+/// ```diff
+/// src/paint/ktx2.rs
+/// -            let blocks = astc::with_errors_shown(blocks);
+/// +            let blocks = std::borrow::Cow::Borrowed(blocks);
+/// ```
 #[cfg(feature = "ktx2-software-decode")]
 #[test]
 fn an_astc_block_that_breaks_the_format_decodes_to_magenta() {
@@ -331,7 +341,15 @@ fn an_astc_block_that_breaks_the_format_decodes_to_magenta() {
 
 /// Whether an image shows what is under it is read from its texels and its blocks, on every level.
 ///
-/// Red-check: read only the first level in `Ktx2Image::is_opaque`.
+/// Red-check: read only the first level as the image is parsed.
+/// ```diff
+/// src/paint/ktx2.rs
+/// -            .iter()
+/// -            .all(|level| opacity::is_opaque(format, &level.bytes));
+/// +            .iter()
+/// +            .take(1)
+/// +            .all(|level| opacity::is_opaque(format, &level.bytes));
+/// ```
 #[test]
 fn an_image_is_opaque_where_every_level_of_it_is() {
     let solid = [9, 80, 200, 255];

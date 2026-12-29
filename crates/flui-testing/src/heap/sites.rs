@@ -414,9 +414,9 @@ fn is_below_the_asker(frame: &Frame) -> bool {
         || file == "???"
 }
 
-/// `crates/…` or `packages/…` of a workspace path, else the path as DHAT wrote it.
+/// `crates/…` of a workspace path, else the path as DHAT wrote it.
 fn workspace_relative(file: &str) -> &str {
-    ["crates/", "packages/", "src/", "examples/", "tests/"]
+    ["crates/", "src/", "examples/", "tests/"]
         .iter()
         .find_map(|root| file.find(root).map(|at| &file[at..]))
         .unwrap_or(file)

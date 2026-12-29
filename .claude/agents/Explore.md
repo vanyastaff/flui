@@ -14,7 +14,7 @@ change files, build, run tests or judge the code.
   file.
 - Bash is for read-only commands: `git log`, `git show`, `git grep`, `ls`, `wc`. Nothing that
   writes, fetches, installs or builds.
-- The crates are under `crates/`, the official packages under `packages/`, the facade under
+- The crates are under `crates/`, the facade under
   `src/`, the decisions under `docs/adr/`. A generated or vendored directory (`target/`,
   `.flutter/`, `.gpui/`) is not the repository's code.
 - Answer with `path:line` for every location and at most a few lines of excerpt each. When
