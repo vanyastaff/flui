@@ -816,7 +816,7 @@ impl RenderNode {
     pub(crate) fn set_left_out_by(
         &self,
         parent: flui_foundation::RenderId,
-        parent_generation: u64,
+        parent_generation: u32,
     ) {
         with_entry!(self, entry => entry.state().set_left_out_by(parent, parent_generation));
     }

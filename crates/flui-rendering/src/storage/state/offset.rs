@@ -161,7 +161,7 @@ impl<P: Protocol> RenderState<P> {
     pub(crate) fn set_left_out_by(
         &self,
         parent: flui_foundation::RenderId,
-        parent_generation: u64,
+        parent_generation: u32,
     ) {
         self.set_placed_by(parent, parent_generation.wrapping_sub(1));
     }
