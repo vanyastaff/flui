@@ -154,6 +154,7 @@ impl GpuReplay {
                     image: [texture.width(), texture.height()],
                     levels: texture.mip_level_count(),
                     straight: false,
+                    cutoff: None,
                 },
             );
         }

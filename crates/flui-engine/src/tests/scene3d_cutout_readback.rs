@@ -14,6 +14,7 @@ use flui_painting::{
 use super::scene3d_readback::{
     front_orthographic, pixel_at, render_160x100, shaded_channel, unlit,
 };
+use super::support::half_float_image;
 
 /// The size of the frame, and of an image [`wall`] shows texel for pixel.
 const FRAME: (u32, u32) = (160, 100);
@@ -148,15 +149,15 @@ fn a_texel_is_there_or_not() {
 /// Red-check: the ramp reaches past an empty texel and a full one
 /// ```diff
 /// src/shaders/scene3d/pbr.wgsl
-/// -    let ramp = min(change, 2.0 * min(cutoff, whole - cutoff));
-/// +    let ramp = change;
+/// -    let ramp = mix(min(change, 2.0 * min(cutoff, whole - cutoff)), whole, texel.past);
+/// +    let ramp = mix(change, whole, texel.past);
 /// ```
 ///
 /// Red-check: a full texel taken for one whatever the base colour
 /// ```diff
 /// src/shaders/scene3d/pbr.wgsl
-/// -    let ramp = min(change, 2.0 * min(cutoff, whole - cutoff));
-/// +    let ramp = min(change, 2.0 * min(cutoff, 1.0 - cutoff));
+/// -    let ramp = mix(min(change, 2.0 * min(cutoff, whole - cutoff)), whole, texel.past);
+/// +    let ramp = mix(min(change, 2.0 * min(cutoff, 1.0 - cutoff)), whole, texel.past);
 /// ```
 #[test]
 fn the_ramp_of_an_edge_ends_at_an_empty_texel_and_a_full_one() {
@@ -261,10 +262,10 @@ fn the_leaves_of_a_mesh_hide_each_other_in_any_order() {
 /// Red-check: the light drawn wherever the depth is the same
 /// ```diff
 /// src/shaders/scene3d/pbr.wgsl
-/// -    let shaded = shadePremultiplied(in, is_front);
-/// -    if (coverage <= 0.0) {
-/// +    let shaded = shadePremultiplied(in, is_front);
-/// +    if (coverage < 0.0) {
+/// -    let shaded = shadePremultiplied(in, is_front, texel.base);
+/// -    if (share <= 0.0) {
+/// +    let shaded = shadePremultiplied(in, is_front, texel.base);
+/// +    if (share < 0.0) {
 /// ```
 #[test]
 fn a_hole_shows_a_surface_at_the_same_depth() {
@@ -358,15 +359,15 @@ fn a_cut_out_casts_its_shape() {
 /// Red-check: the colours multiplied by their alpha as they are uploaded
 /// ```diff
 /// src/replay/scene3d/materials.rs
-/// -        AlphaMode::Opaque => false,
-/// +        AlphaMode::Opaque => true,
+/// -        AlphaMode::Opaque => TextureKey::as_given(image, true),
+/// +        AlphaMode::Opaque => TextureKey::standalone(image, true),
 /// ```
 ///
 /// Red-check: the alpha read
 /// ```diff
 /// src/shaders/scene3d/pbr.wgsl
-/// -    let raw_base = vec4<f32>(base_sample.rgb, select(base_sample.a, 1.0, in.factors.y > 1.5));
-/// +    let raw_base = base_sample;
+/// -    let raw = vec4<f32>(texel.rgb, select(texel.a, 1.0, in.factors.y > 2.5));
+/// +    let raw = texel;
 /// ```
 #[test]
 fn an_opaque_material_ignores_its_alpha() {
@@ -394,8 +395,8 @@ fn an_opaque_material_ignores_its_alpha() {
 /// Red-check: the colours multiplied by their alpha whatever the cutoff
 /// ```diff
 /// src/replay/scene3d/materials.rs
-/// -        AlphaMode::Cutout { cutoff } => cutoff > 0.0,
-/// +        AlphaMode::Cutout { .. } => true,
+/// -            None => TextureKey::as_given(image, true),
+/// +            None => TextureKey::standalone(image, true),
 /// ```
 #[test]
 fn a_cutoff_of_nothing_shows_what_a_transparent_texel_stores() {
@@ -414,4 +415,230 @@ fn a_cutoff_of_nothing_shows_what_a_transparent_texel_stores() {
     let whole = draw(255);
     assert!(pixel_at(&whole, 160, 80, 50)[0] > 100);
     assert!(draw(0) == whole, "a texel of no alpha");
+}
+
+/// How much of the middle of the view `material` covers, which gives off [`GLOW`].
+fn area(renderer: &crate::headless::HeadlessRenderer, material: PbrMaterial, samples: u32) -> f32 {
+    let scene = unlit(front_orthographic())
+        .with_msaa_samples(samples)
+        .with_instance(wall(material));
+    let pixels = render_160x100(renderer, scene);
+    let rows = (10..90).map(|y| shares(&pixels, y)[10..150].iter().sum::<f32>());
+    rows.sum::<f32>() / (80.0 * 140.0)
+}
+
+/// The texels of an image `times` as many a side as the view has pixels, a round leaf in each square
+/// of sixteen, whose texels are `leaf` and those between the leaves `gap`. The leaves cover `share`.
+fn leaves(share: f64, times: f64, [leaf, gap]: [[u8; 4]; 2]) -> (u32, u32, Vec<u8>) {
+    let radius = (share / std::f64::consts::PI).sqrt() * 16.0;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a few thousand texels"
+    )]
+    let [width, height] = <[u32; 2]>::from(FRAME).map(|side| (f64::from(side) * times) as u32);
+    let texels = (0..height).flat_map(|y| (0..width).map(move |x| [x, y]));
+    let texels = texels.flat_map(|at| {
+        let [across, down] = at.map(|at| f64::from(at % 16) - 7.5);
+        if across.hypot(down) < radius {
+            leaf
+        } else {
+            gap
+        }
+    });
+    (width, height, texels.collect())
+}
+
+/// [`leaves`] of no colour, by the alpha of a leaf and of a gap.
+fn dark_leaves(share: f64, times: f64, alphas: [u8; 2]) -> Image {
+    let (width, height, texels) = leaves(share, times, alphas.map(|alpha| [0, 0, 0, alpha]));
+    Image::from_rgba8(width, height, texels)
+}
+
+/// Leaves cover as much of the view from afar, where a pixel holds many of them, as from near, and
+/// at every distance between, be they sparse or dense and the cutoff low or high. At one sample that
+/// is the share of the pixels they cover.
+///
+/// Red-check: the levels hold the mean of the alpha
+/// ```diff
+/// src/resources/mipmap.rs
+/// -            let cutoff = cutoff.filter(|_| dst_mip == 1).map_or(0, NonZeroU8::get);
+/// +            let cutoff = cutoff.filter(|_| dst_mip == 0).map_or(0, NonZeroU8::get);
+/// ```
+///
+/// Red-check: a share is compared with the cutoff until it is read alone
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -        return CutoutTexel(mix(near, far, past), past);
+/// +        return CutoutTexel(mix(near, far, past), floor(past));
+/// ```
+///
+/// Red-check: a pixel at one sample is covered from half of it on
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -    if (share < mix(0.5, orderedShare(in.clip_pos.xy), texel.past)) {
+/// +    if (share < 0.5) {
+/// ```
+#[test]
+fn a_cut_out_keeps_its_area_as_it_goes_away() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    for (cutoff, alphas) in [(0.5, [200, 100]), (0.9, [255, 200])] {
+        for share in [0.1, 0.3, 0.7] {
+            for times in [1.0, 1.25, 1.5, 2.0, 3.0, 6.0, 16.0] {
+                let image = dark_leaves(share, times, alphas);
+                for samples in [4, 1] {
+                    let material = cutout(image.clone(), cutoff, [GLOW; 3]);
+                    let shown = area(&renderer, material, samples);
+                    assert!(
+                        (f64::from(shown) - share).abs() <= 0.04,
+                        "{share} by {cutoff}, {times} times the view at {samples} samples: {shown}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A surface that turns from the camera keeps its area too: a pixel is long on its texture, and the
+/// level it reads is the one its alpha is taken to be of, whatever the sampler would read.
+///
+/// Red-check: the level is left to the sampler
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -        return CutoutTexel(mix(near, far, past), past);
+/// +        return CutoutTexel(sampled, past);
+/// ```
+#[test]
+fn a_cut_out_that_turns_away_keeps_its_area() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    for share in [0.3, 0.7] {
+        let image = dark_leaves(share, 1.0, [200, 100]);
+        // It is a quarter as high as from the front.
+        let mut turned = wall(cutout(image, 0.5, [GLOW; 3]));
+        turned.transform = Matrix4::rotation_x(75.5_f64.to_radians());
+        for samples in [4, 1] {
+            let scene = unlit(front_orthographic())
+                .with_msaa_samples(samples)
+                .with_instance(turned.clone());
+            let pixels = render_160x100(&renderer, scene);
+            let rows = (42..58).map(|y| shares(&pixels, y)[8..152].iter().sum::<f32>());
+            let shown = f64::from(rows.sum::<f32>()) / f64::from(16 * 144);
+            assert!(
+                (shown - share).abs() <= 0.06,
+                "{share} at {samples} samples: {shown}"
+            );
+        }
+    }
+}
+
+/// From afar a leaf has the colour of its texels that are there, and not that of those between the
+/// leaves, which no pixel shows from near: in an image of eight bits, whose texels are premultiplied,
+/// and in one of half floats, whose are not.
+///
+/// Red-check: the colour is the mean of all the texels
+/// ```diff
+/// src/shaders/effects/mipmap_downsample.wgsl
+/// -                } else if (read.a >= level.cutoff) {
+/// +                } else if (read.a >= 0.0) {
+/// ```
+///
+/// Red-check: the colour of half floats is divided by an alpha it was not multiplied by
+/// ```diff
+/// src/shaders/effects/mipmap_downsample.wgsl
+/// -    return covered(level, true);
+/// +    return covered(level, false);
+/// ```
+#[test]
+fn a_far_cut_out_has_the_colour_of_what_is_there() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let sums = |image: Image| {
+        let material = PbrMaterial::from_color(Color::WHITE, 1.0)
+            .base_color_image(image)
+            .alpha_mode(AlphaMode::Cutout { cutoff: 0.5 });
+        let sky = EnvironmentLight3d::new([0.6; 3], [0.6; 3], 1.0);
+        let scene = unlit(front_orthographic())
+            .with_environment(sky)
+            .with_msaa_samples(4)
+            .with_instance(wall(material));
+        let pixels = render_160x100(&renderer, scene);
+        let seen = (0..100).flat_map(|y| (0..160).map(move |x| (x, y)));
+        seen.fold([0.0, 0.0], |[reds, greens], (x, y)| {
+            let [red, green, ..] = pixel_at(&pixels, 160, x, y);
+            [reds + f64::from(red), greens + f64::from(green)]
+        })
+    };
+    let texels = [[255, 0, 0, 255], [0, 255, 0, 100]];
+    let (width, height, near) = leaves(0.5, 1.0, texels);
+    let near = sums(Image::from_rgba8(width, height, near));
+    let (width, height, far) = leaves(0.5, 6.0, texels);
+    for image in [
+        half_float_image(width, height, &far),
+        Image::from_rgba8(width, height, far),
+    ] {
+        let pixels = image.pixels();
+        let [reds, greens] = sums(image);
+        // From near the sampler mixes a little of the gap into the edge of a leaf.
+        assert!(
+            (reds - near[0]).abs() < 0.03 * near[0] && greens <= near[1],
+            "{pixels:?}: {reds} and {greens}, from near {near:?}"
+        );
+    }
+}
+
+/// What is there is asked of the alpha the material gives a texel, by each material for itself: the
+/// same image has as many shapes as it has cutoffs, near and far, and a cutoff no texel reaches
+/// leaves nothing.
+///
+/// Red-check: the cutoff is that of the image's own alpha
+/// ```diff
+/// src/replay/scene3d/materials.rs
+/// -        AlphaMode::Cutout { cutoff } => match least_alpha(cutoff, material.base_color[3]) {
+/// +        AlphaMode::Cutout { cutoff } => match least_alpha(cutoff, 1.0) {
+/// ```
+///
+/// Red-check: one texture for all the cutoffs of an image
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -            && self.cutoff == other.cutoff
+/// +            && true
+/// @@
+/// -        self.cutoff.hash(state);
+/// ```
+///
+/// Red-check: a cutoff above every texel is taken for the highest alpha
+/// ```diff
+/// src/replay/scene3d/materials.rs
+/// -        AlphaMode::Cutout { cutoff } if cutoff > material.base_color[3] => {
+/// +        AlphaMode::Cutout { cutoff } if cutoff > 2.0 => {
+/// ```
+#[test]
+fn each_material_cuts_an_image_by_its_own_cutoff() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    for times in [1.0, 6.0] {
+        let image = dark_leaves(0.3, times, [255, 150]);
+        // The gaps have an alpha of 150 / 255, near 0.6.
+        for (cutoff, whole, want) in [
+            (0.5, 1.0, 1.0),
+            (0.7, 1.0, 0.3),
+            (0.35, 0.5, 0.3),
+            (0.25, 0.5, 1.0),
+            (0.6, 0.5, 0.0),
+        ] {
+            let mut material = cutout(image.clone(), cutoff, [GLOW; 3]);
+            material.base_color[3] = whole;
+            let shown = area(&renderer, material, 4);
+            assert!(
+                (shown - want).abs() <= 0.04,
+                "cutoff {cutoff} of {whole}, {times} times: {shown}, not {want}"
+            );
+        }
+    }
 }

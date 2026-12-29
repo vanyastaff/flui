@@ -115,17 +115,25 @@ pub(super) fn card_scene() -> Scene {
     })
 }
 
-/// A surface of a 3D scene that is there where its alpha reaches a cutoff: the pipelines of
-/// cut-outs, which the cards of [`card_scene`] ask for none of.
+/// Surfaces of a 3D scene that are there where their alpha reaches a cutoff: the pipelines of
+/// cut-outs, which the cards of [`card_scene`] ask for none of, and those of the levels of an image
+/// of each format.
 fn cutout_scene() -> Scene {
-    let material =
-        PbrMaterial::from_color(Color::WHITE, 1.0).alpha_mode(AlphaMode::Cutout { cutoff: 0.5 });
-    let leaf = MeshInstance3d::new(Mesh3d::quad(2.0, 2.0), material, Matrix4::IDENTITY);
+    let images = [
+        Image::from_rgba8(4, 4, [255, 0, 0, 128].repeat(16)),
+        half_float_image(4, 4, &[255, 0, 0, 128].repeat(16)),
+    ];
+    let scene = images
+        .into_iter()
+        .fold(Scene3d::new(Camera3d::default()), |scene, image| {
+            let material = PbrMaterial::from_color(Color::WHITE, 1.0)
+                .base_color_image(image)
+                .alpha_mode(AlphaMode::Cutout { cutoff: 0.5 });
+            let leaf = MeshInstance3d::new(Mesh3d::quad(2.0, 2.0), material, Matrix4::IDENTITY);
+            scene.with_instance(leaf)
+        });
     picture(|canvas| {
-        canvas.draw_scene3d(
-            Rect::from_xywh(0.0, 0.0, 48.0, 48.0),
-            Scene3d::new(Camera3d::default()).with_instance(leaf.clone()),
-        );
+        canvas.draw_scene3d(Rect::from_xywh(0.0, 0.0, 48.0, 48.0), scene.clone());
     })
 }
 
@@ -1402,7 +1410,7 @@ fn a_format_no_slot_draws_leaves_the_queue() {
     while context.step_warmup(web_time::Duration::ZERO) {}
     assert_eq!(
         context.builds().pipelines,
-        3,
+        5,
         "the downsamplers, which are of no slot's format"
     );
     assert!(
