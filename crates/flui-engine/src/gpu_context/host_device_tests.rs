@@ -668,6 +668,42 @@ fn a_wake_that_panics_as_it_drops_loses_no_other_contexts_loss() {
     assert_eq!(application.losses(), 1);
 }
 
+/// The wakes of contexts already gone leave the watch as another context asks to hear of the loss,
+/// and what they captured may panic as it is dropped: the one that asks is told all the same.
+///
+/// Red-check: drop the entries that leave the list outside `release` in
+/// `DeviceWatch::tell_of_loss`.
+#[test]
+fn the_wakes_of_contexts_gone_panic_past_the_one_that_asks() {
+    struct PanicsOnDrop;
+    impl Drop for PanicsOnDrop {
+        fn drop(&mut self) {
+            panic!("a capture of the owner's");
+        }
+    }
+    let made = Made::new();
+    let watch = Application::default().installs(&made.device);
+    let leaves_a_wake = || {
+        let (mut gone, _) = drawn_on(made.lent(&watch));
+        let held = PanicsOnDrop;
+        gone.on_device_lost(Arc::new(move || {
+            let _held = &held;
+        }));
+        gone.loss_wake = None;
+    };
+    let (mut context, _slot) = drawn_on(made.lent(&watch));
+    leaves_a_wake();
+    leaves_a_wake();
+    let woken = Arc::new(AtomicUsize::new(0));
+    let wakes = Arc::clone(&woken);
+    context.on_device_lost(Arc::new(move || {
+        wakes.fetch_add(1, Ordering::SeqCst);
+    }));
+    made.lose();
+    assert!(context.is_device_lost());
+    assert_eq!(woken.load(Ordering::SeqCst), 1);
+}
+
 /// A device lost before its owner asked to hear of it wakes the owner as it
 /// asks: no later loss would.
 #[test]
