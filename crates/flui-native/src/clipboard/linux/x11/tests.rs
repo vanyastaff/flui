@@ -2028,25 +2028,9 @@ impl AnsweringOwner {
                     Some((_, _, Written::Atoms(_))) | None => Ok(x11rb::NONE),
                 }
                 .expect("the request is sent");
-                owner
-                    .send_event(
-                        false,
-                        requestor,
-                        xproto::EventMask::NO_EVENT,
-                        xproto::SelectionNotifyEvent {
-                            response_type: xproto::SELECTION_NOTIFY_EVENT,
-                            sequence: 0,
-                            time: request.time,
-                            requestor,
-                            selection: request.selection,
-                            target: request.target,
-                            property,
-                        },
-                    )
-                    .expect("the request is sent");
-                owner.flush().expect("the request is sent");
+                notify(&owner, &request, property);
                 if let Some((_, _, Written::Words("INCR", _))) = written {
-                    end_transfer(&owner, requestor, property, &stopped);
+                    end_transfer(&owner, &request, &stopped);
                 }
             }
         });
@@ -2058,15 +2042,33 @@ impl AnsweringOwner {
     }
 }
 
-/// Once `requestor` took the `INCR` header out of `property`, write the
-/// zero-length chunk that ends the transfer.
+/// Tell the client that made `request` that it is answered in `property`.
+fn notify(owner: &RustConnection, request: &xproto::SelectionRequestEvent, property: xproto::Atom) {
+    let event = xproto::SelectionNotifyEvent {
+        response_type: xproto::SELECTION_NOTIFY_EVENT,
+        sequence: 0,
+        time: request.time,
+        requestor: request.requestor,
+        selection: request.selection,
+        target: request.target,
+        property,
+    };
+    owner
+        .send_event(false, request.requestor, xproto::EventMask::NO_EVENT, event)
+        .expect("the request is sent");
+    owner.flush().expect("the request is sent");
+}
+
+/// Once the client that made `request` took the `INCR` header, tell it once
+/// more, as no owner should, that it has none, and write the zero-length
+/// chunk that ends the transfer.
 fn end_transfer(
     owner: &RustConnection,
-    requestor: xproto::Window,
-    property: xproto::Atom,
+    request: &xproto::SelectionRequestEvent,
     stopped: &std::sync::atomic::AtomicBool,
 ) {
     use x11rb::wrapper::ConnectionExt as _;
+    let (requestor, property) = (request.requestor, request.property);
     while !stopped.load(std::sync::atomic::Ordering::Acquire) {
         let header = owner
             .get_property(false, requestor, property, xproto::AtomEnum::ANY, 0, 0)
@@ -2078,6 +2080,7 @@ fn end_transfer(
         }
         std::thread::sleep(Duration::from_millis(2));
     }
+    notify(owner, request, x11rb::NONE);
     owner
         .change_property8(
             xproto::PropMode::REPLACE,
