@@ -67,9 +67,9 @@ struct ChildSurface {
 /// scene's depth decides which surface is seen where two overlap or cross, and a pointer meets the
 /// meshes nearest first: it enters the child of a bound instance
 /// at `uv * size`, and goes on to the mesh behind where that child is not hit, so what shows through
-/// a child is what takes the pointer. The walk pushes the translation that takes the hit's point of the
-/// box to that point of the child, which is exact for the point itself: a drag that started on
-/// the surface keeps the mapping of its down point as it moves across the mesh. A child without a
+/// a child is what takes the pointer. The walk pushes the map of the plane the hit is in
+/// ([`Scene3d::surface_transform_at`]), so a drag that started on the surface follows the pointer over
+/// that face; over a curved mesh it goes on in the plane it started in. A child without a
 /// binding is laid out at zero size and neither painted nor hit, and of two bindings that name
 /// one instance the later is shown.
 #[derive(Debug)]
@@ -331,27 +331,31 @@ impl RenderBox for RenderScene3dView {
             return false;
         }
         let position = ctx.offset();
-        let hits = self.shown.raycast_all(
-            Point::new(position.dx, position.dy),
-            Rect::from_origin_size(Point::ZERO, ctx.own_size()),
-        );
+        let viewport = Rect::from_origin_size(Point::ZERO, ctx.own_size());
+        let hits = (self.shown).raycast_all(Point::new(position.dx, position.dy), viewport);
         for hit in &hits {
             let child = self
                 .live_surfaces()
                 .filter(|(_, surface)| surface.binding.instance == hit.instance_index)
                 .last();
             // A mesh without a child covers what is behind it.
-            let (Some((child, _)), Some(at)) = (child, hit.surface_2d_point) else {
+            let (Some((child, surface)), Some(at)) = (child, hit.surface_2d_point) else {
                 break;
             };
-            // The child is entered where the hit lands on its surface: a forward offset of the
-            // box's point minus the child's makes the child's position `at`, and the entry's
-            // inverse maps the pointer there. One that is not hit there lets the pointer through
-            // to the mesh behind, as a child of a stack does.
-            if ctx.hit_test_child_at_offset(
-                child,
-                Offset::new(position.dx - at.x, position.dy - at.y),
-            ) {
+            // The child is entered where the hit lands on its surface, through the plane of the
+            // triangle hit, so a drag goes on over the surface as the finger does over the mesh. A
+            // triangle its texture coordinates do not span is no plane: an offset takes the point
+            // hit alone. One that is not hit there lets the pointer through to the mesh behind, as a
+            // child of a stack does.
+            let transform = (self.shown)
+                .surface_transform_at(hit, surface.binding.size, viewport)
+                .filter(|transform| transform.try_inverse().is_some())
+                .unwrap_or_else(|| {
+                    Matrix4::translation(position.dx - at.x, position.dy - at.y, 0.0)
+                });
+            if ctx.with_transform(transform, |ctx| {
+                ctx.hit_test_child(child, Offset::new(at.x, at.y))
+            }) {
                 break;
             }
         }

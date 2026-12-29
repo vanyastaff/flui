@@ -4,9 +4,11 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use flui_foundation::ValueKey;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
+use flui_interaction::events::PointerEvent;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_painting::scene3d::{
     Camera3d, LayerSurface, Mesh3d, MeshInstance3d, MeshSurfaceId, PbrMaterial, PointLight3d,
@@ -20,7 +22,8 @@ use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{Tester, find, matcher};
 use flui_view::prelude::*;
 use flui_widgets::{
-    ColoredBox, GestureDetector, LayoutBuilder, Positioned, Scene3dView, Semantics, SizedBox, Stack,
+    ColoredBox, GestureDetector, LayoutBuilder, Listener, Positioned, Scene3dView, Semantics,
+    SizedBox, Stack,
 };
 
 /// A sphere to the left (instance 0) and a unit cube in the middle (instance 1), seen from four
@@ -220,6 +223,51 @@ fn a_tap_on_a_button_drawn_on_a_mesh_reaches_the_button() {
     click(&mut t, 8.0, 8.0);
     assert_eq!(picks.borrow().len(), 1, "the background picks nothing");
     assert_eq!(presses.get(), 1, "the background reaches no button");
+    t.finish();
+}
+
+/// A pointer dragged over a turned face is, at the end, where the mesh shows it on the child and
+/// not as far as it went over the window (ADR-0438 §4).
+#[test]
+fn a_drag_over_a_turned_face_follows_the_pointer_on_the_child() {
+    let window = Size::new(400.0, 400.0);
+    let last: Rc<Cell<Option<Offset<f64>>>> = Rc::default();
+    let moved = Rc::clone(&last);
+    let child = Listener::new()
+        .behavior(HitTestBehavior::Opaque)
+        .on_pointer_move(move |_ctx, event| {
+            if let PointerEvent::Move(event) = event.local {
+                let at = event.current().position.get();
+                moved.set(Some(Offset::new(at.x, at.y)));
+            }
+        })
+        .child(SizedBox::expand());
+    let scene = surface_scene();
+    let mut t = Tester::mount(
+        Constrain::tight(window).child(Scene3dView::new(scene.clone()).surface(0, SURFACE, child)),
+    );
+    let ((x, y), from) = window_point_of(&scene, window, (20.0, 30.0));
+    let ((to_x, to_y), to) = window_point_of(&scene, window, (180.0, 170.0));
+    t.perform(
+        &Gesture::new()
+            .pointer(
+                Pointer::mouse(LogicalPoint::new(x, y))
+                    .down()
+                    .move_to(LogicalPoint::new(to_x, to_y), Duration::ZERO)
+                    .up(),
+            )
+            .build(),
+    );
+    let last = last.get().expect("the child sees the drag");
+    assert!(
+        (last.dx - to.x).abs() < 1e-2 && (last.dy - to.y).abs() < 1e-2,
+        "the drag from {from:?} ends at {to:?} of the child and not at {last:?}"
+    );
+    let as_far = (from.x + to_x - x, from.y + to_y - y);
+    assert!(
+        (as_far.0 - to.x).abs() > 5.0,
+        "the window's distance ends elsewhere: {as_far:?}"
+    );
     t.finish();
 }
 

@@ -2270,15 +2270,15 @@ fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
     let at = scene
         .with_layer_surface(2, LayerSurface::new(MeshSurfaceId::mint(), surface))
         .raycast(
-            Point::new(150.0, 90.0),
+            Point::new(135.0, 90.0),
             Rect::from_origin_size(Point::ZERO, size),
         )
         .and_then(|hit| hit.surface_2d_point)
         .expect("the turned quad is under the point");
     let (x, y) = placed.transform_point(at.x, at.y);
     assert!(
-        (x - 150.0).abs() < 1e-3 && (y - 90.0).abs() < 1e-3,
-        "{at:?} of the child is drawn at (150, 90) and not at ({x}, {y})"
+        (x - 135.0).abs() < 1e-3 && (y - 90.0).abs() < 1e-3,
+        "{at:?} of the child is drawn at (135, 90) and not at ({x}, {y})"
     );
 
     // The painted instance names the surface while a child is laid out on it, and keeps its own

@@ -4,6 +4,7 @@
 use flui_foundation::geometry::{Matrix4, Rect, Size};
 
 use super::{
+    bvh::SceneHit,
     mesh::Mesh3d,
     scene::{MeshInstance3d, Scene3d},
 };
@@ -38,10 +39,10 @@ impl Scene3d {
     ///
     /// The map is exact for a mesh whose positions follow its texture coordinates in a plane, as a
     /// quad's do. No matrix maps a curved mesh or one of several faces: there the surface takes the
-    /// box around the mesh in the view.
+    /// box around the mesh in the view. [`Self::surface_transform_at`] is exact at a point of any.
     ///
-    /// `None` where no surface is shown: no instance is there, it has no volume and no area, or
-    /// `size` or `viewport` has no area or is not finite.
+    /// `None` where no surface is shown: no instance is there, or `size` or `viewport` has no area
+    /// or is not finite.
     #[must_use]
     pub fn surface_transform(
         &self,
@@ -49,25 +50,53 @@ impl Scene3d {
         size: Size,
         viewport: Rect<f64>,
     ) -> Option<Matrix4> {
+        let mesh = &self.instances().get(instance)?.mesh;
+        let to_viewport = self.to_viewport(instance, size, viewport)?;
+        let plane = plane_of(mesh, 0, size).filter(|plane| holds_all(plane, mesh, size));
+        finite(match plane {
+            Some(plane) => (to_viewport * plane).flattened(),
+            None => onto_box(size, box_of(mesh, &to_viewport, viewport)),
+        })
+    }
+
+    /// Where `viewport` shows a flat surface of `size` around the point of `hit`, a hit of this
+    /// scene: the map of [`Self::surface_transform`], of the plane of the triangle hit. It is exact
+    /// over that triangle, and over a flat face it is a part of.
+    ///
+    /// `None` where [`Self::surface_transform`] answers it, and for a triangle whose texture
+    /// coordinates lie on one line.
+    #[must_use]
+    pub fn surface_transform_at(
+        &self,
+        hit: &SceneHit,
+        size: Size,
+        viewport: Rect<f64>,
+    ) -> Option<Matrix4> {
+        let to_viewport = self.to_viewport(hit.instance_index, size, viewport)?;
+        let mesh = &self.instances()[hit.instance_index].mesh;
+        let plane = plane_of(mesh, hit.triangle_index as usize, size)?;
+        finite((to_viewport * plane).flattened())
+    }
+
+    /// The map from the mesh of the instance at `instance` to the points of `viewport`, for a
+    /// surface of `size`; `None` where there is no such instance, or no area.
+    fn to_viewport(&self, instance: usize, size: Size, viewport: Rect<f64>) -> Option<Matrix4> {
         let instance = self.instances().get(instance)?;
         let has_area = |size: Size| size.is_finite() && size.width > 0.0 && size.height > 0.0;
-        if !has_area(size) || !has_area(viewport.size()) {
-            return None;
-        }
-        let camera = self
-            .camera()
-            .view_projection_matrix(viewport.width() / viewport.height());
-        let to_viewport = from_clip(viewport) * camera * instance.transform;
-        let placed = match plane_of(&instance.mesh, size) {
-            Some(plane) => (to_viewport * plane).flattened(),
-            None => onto_box(size, box_of(&instance.mesh, &to_viewport, viewport)),
-        };
-        placed
-            .m
-            .iter()
-            .all(|value| value.is_finite())
-            .then_some(placed)
+        (has_area(size) && has_area(viewport.size())).then(|| {
+            let aspect = viewport.width() / viewport.height();
+            from_clip(viewport) * self.camera().view_projection_matrix(aspect) * instance.transform
+        })
     }
+}
+
+/// `matrix`, if each of its values is finite.
+fn finite(matrix: Matrix4) -> Option<Matrix4> {
+    matrix
+        .m
+        .iter()
+        .all(|value| value.is_finite())
+        .then_some(matrix)
 }
 
 impl MeshInstance3d {
@@ -125,12 +154,13 @@ fn from_clip(viewport: Rect<f64>) -> Matrix4 {
     ) * Matrix4::scaling(half_width, -half_height, 1.0)
 }
 
-/// The map from a surface of `size` to the plane `mesh` lies in, if the position of each of its
-/// vertices follows from its texture coordinates by one map of the plane.
-fn plane_of(mesh: &Mesh3d, size: Size) -> Option<Matrix4> {
-    let vertices = mesh.vertices();
-    let [a, b, c] = (mesh.indices().first_chunk::<3>()?)
-        .map(|index| &vertices[index as usize])
+/// The map from a surface of `size` to the plane of a triangle of `mesh`, the one at `triangle`,
+/// by its texture coordinates. `None` where they do not span the surface.
+fn plane_of(mesh: &Mesh3d, triangle: usize, size: Size) -> Option<Matrix4> {
+    let (triangles, _) = mesh.indices().as_chunks::<3>();
+    let [a, b, c] = triangles
+        .get(triangle)?
+        .map(|index| &mesh.vertices()[index as usize])
         .map(|vertex| (vertex.uv.map(f64::from), vertex.position.map(f64::from)));
     let [bu, bv] = [b.0[0] - a.0[0], b.0[1] - a.0[1]];
     let [cu, cv] = [c.0[0] - a.0[0], c.0[1] - a.0[1]];
@@ -139,35 +169,33 @@ fn plane_of(mesh: &Mesh3d, size: Size) -> Option<Matrix4> {
         return None;
     }
     let (ab, ac) = (sub(b.1, a.1), sub(c.1, a.1));
-    // What a step of one in `u` and in `v` moves the position by, and where `uv` is zero.
+    // What a step of one in `u` and in `v` moves the position by.
     let along_u = [0, 1, 2].map(|axis| (ab[axis] * cv - ac[axis] * bv) / area);
     let along_v = [0, 1, 2].map(|axis| (ac[axis] * bu - ab[axis] * cu) / area);
-    let at = |[u, v]: [f64; 2], origin: [f64; 3]| {
-        [0, 1, 2].map(|axis| origin[axis] + along_u[axis] * u + along_v[axis] * v)
-    };
-    let origin = at([-a.0[0], -a.0[1]], a.1);
+    let normal = cross(along_u, along_v);
+    let mut plane = Matrix4::IDENTITY;
+    for axis in 0..3 {
+        plane.m[axis] = along_u[axis] / size.width;
+        plane.m[4 + axis] = along_v[axis] / size.height;
+        plane.m[8 + axis] = normal[axis];
+        plane.m[12 + axis] = a.1[axis] - along_u[axis] * a.0[0] - along_v[axis] * a.0[1];
+    }
+    Some(plane)
+}
+
+/// Whether `plane`, a map of a surface of `size`, takes the texture coordinates of each vertex of
+/// `mesh` to its position.
+fn holds_all(plane: &Matrix4, mesh: &Mesh3d, size: Size) -> bool {
     let (low, high) = mesh.bounds();
     let side = [0, 1, 2]
         .map(|axis| f64::from(high[axis]) - f64::from(low[axis]))
         .into_iter()
         .fold(0.0, f64::max);
-    let is_flat = vertices.iter().all(|vertex| {
-        let off = sub(
-            at(vertex.uv.map(f64::from), origin),
-            vertex.position.map(f64::from),
-        );
+    mesh.vertices().iter().all(|vertex| {
+        let [u, v] = vertex.uv.map(f64::from);
+        let [x, y, z, _] = transform(plane, [u * size.width, v * size.height, 0.0, 1.0]);
+        let off = sub([x, y, z], vertex.position.map(f64::from));
         dot(off, off).sqrt() <= FLATNESS * side
-    });
-    let normal = cross(along_u, along_v);
-    is_flat.then(|| {
-        let mut plane = Matrix4::IDENTITY;
-        for axis in 0..3 {
-            plane.m[axis] = along_u[axis] / size.width;
-            plane.m[4 + axis] = along_v[axis] / size.height;
-            plane.m[8 + axis] = normal[axis];
-            plane.m[12 + axis] = origin[axis];
-        }
-        plane
     })
 }
 
@@ -361,6 +389,34 @@ mod tests {
             let hits = hits(&scene, viewport);
             assert!(hits.len() > 50, "{} points are over the quad", hits.len());
             for (at, on_surface) in hits {
+                let (x, y) = placed.transform_point(on_surface.x, on_surface.y);
+                assert!(
+                    (x - at.x).abs() < 1e-2 && (y - at.y).abs() < 1e-2,
+                    "{on_surface:?} is shown at {at:?} and not at ({x}, {y})"
+                );
+            }
+        }
+    }
+
+    /// The plane of the triangle hit takes the point of the surface to the point of the view, on a
+    /// flat mesh, on one of several faces and on a curved one, and on a flat face stays right beside
+    /// the triangle.
+    ///
+    /// Red-check: take the first triangle in place of the one hit.
+    #[test]
+    fn the_plane_of_a_hit_holds_its_point() {
+        let camera = || Camera3d::perspective([0.0, 0.0, 3.0], [0.0; 3], 0.8);
+        for mesh in [
+            Mesh3d::quad(1.6, 0.8),
+            Mesh3d::cube(0.8),
+            Mesh3d::uv_sphere(0.6, 24, 12),
+        ] {
+            let (scene, size, viewport) = tilted(mesh, camera());
+            for (at, on_surface) in hits(&scene, viewport) {
+                let hit = scene.raycast(at, viewport).expect("the mesh is there");
+                let placed = scene
+                    .surface_transform_at(&hit, size, viewport)
+                    .expect("a triangle with texture coordinates");
                 let (x, y) = placed.transform_point(on_surface.x, on_surface.y);
                 assert!(
                     (x - at.x).abs() < 1e-2 && (y - at.y).abs() < 1e-2,
