@@ -11,6 +11,7 @@
 
 use std::collections::BTreeSet;
 
+use flui_protocol::method::{Method as _, SessionClose};
 use serde_json::{Map, Value, json};
 
 use super::budget;
@@ -90,6 +91,14 @@ impl Written {
                 paths.retain(|path| path["const"] != "os");
             }
         });
+        // The server only attaches, so there is no app of its own to keep.
+        if row.name == SessionClose::NAME {
+            at("/properties", &|properties| {
+                if let Some(properties) = properties.as_object_mut() {
+                    properties.remove("keep_app");
+                }
+            });
+        }
         let_marks(&mut schema);
         rewrite(&mut schema, Of::Params);
         self.refer(&mut schema, &row.method().tool_name());

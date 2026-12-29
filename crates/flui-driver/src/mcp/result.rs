@@ -69,7 +69,7 @@ pub(super) fn of(row: &Row, answer: Result<Answer, ErrorObject>, budget: Budget)
 /// Opens `result` with the `news` of the connections; `lists_holds` when the server lists
 /// `session_holds`.
 pub(super) fn say(result: &mut Value, news: News, lists_holds: bool) {
-    let News { lost, trace } = news;
+    let News { lost, trace, .. } = news;
     let content = result["content"].as_array_mut();
     let content = content.expect("BUG: a result has content");
     let said = match trace {

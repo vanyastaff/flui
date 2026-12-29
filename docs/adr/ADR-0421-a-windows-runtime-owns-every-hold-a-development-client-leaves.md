@@ -817,7 +817,7 @@ epoch of the run it last reached (§5).
 - **`session.close`** is the adapter's own: it closes the two connections, which ends their leases and
   their trace, and answers. The app runs on, since the adapter only attached to it. The next call dials
   anew, and its result says nothing of a connection replaced, since the model asked for that; one that
-  finds another run of the app says so, as after the idle rule. A wait under way is on a connection of its own and goes on.
+  finds another run of the app says so, as after the idle rule. The tool has no `keep_app`: there is no app of the adapter's to keep. A wait under way is on a connection of its own and goes on.
 - **Traces.** Under `--traces <dir>` the adapter holds one connection, the driver's unless
   `--read-only`, and makes every call over it one at a time, a wait among them, so a trace
   ([ADR-0241](ADR-0241-driver-trace-format.md)) has a model's reads and acts in the order they were
@@ -972,7 +972,7 @@ pub struct Grant {
   authority, since a person wrote the program or typed the command, and `Driver::restrict_to` leaves
   it those that were granted: the adapter calls it on each connection as it opens, and none comes back. A row
   whose `NEEDS` is not among them is refused `not_supported`, capability `authority.<name>`, before it
-  is sent, whichever front end asked. Without `os` the session has no lane, one attached to it
+  is sent, and is left out of what the session says it can do, whichever front end asked. Without `os` the session has no lane, one attached to it
   included. The `os` path of a gesture is a parameter of a core row: with no lane it is
   refused `not_supported`, capability `os_input`, at the lane's seam for every row that plays
   input, and the listed schema of `via` leaves `os` out.
@@ -1286,7 +1286,7 @@ names one that exists.
 | `window.announcement_added` is emitted once for each message, and never for one said before an agent came | `flui-runtime`'s `an_announcement_reaches_a_subscription_and_a_wait`, `an_announcement_made_before_the_agent_came_is_not_told`, `an_announcement_reaches_a_subscriber_that_holds_no_window` |
 | A hello names the events a filter may name | `flui-runtime`'s `one_driver_at_a_time_and_an_observer_never_changes_the_app` |
 | With no flag nothing reaches the host, and a lane's row needs `os` | `flui-driver`'s `a_method_whose_authority_was_not_granted_never_reaches_the_app`, called by name and by type; `a_session_without_the_os_authority_has_no_lane`; `a_path_needs_the_files_authority`, `a_grant_that_names_what_it_does_not_give_is_refused` and `every_tool_is_described_by_its_method`, over the table; the `const` assertion in the table's macro |
-| A model lets the app go, and is told of no loss it asked for | `flui-driver`'s `a_model_lets_the_app_go` and `a_loss_before_a_close_is_not_told_after_it` |
+| A model lets the app go, and is told of no loss it asked for | `flui-driver`'s `a_model_lets_the_app_go`, `a_loss_before_a_close_is_not_told_after_it`, `a_loss_a_cancelled_call_found_is_not_told_by_the_close` and `a_close_nobody_waits_for_does_not_hold_up_the_calls_after_it` |
 | The core set | `flui-protocol`'s `the_core_set_is_the_thirteen_tools_mcp_lists_by_default`, which exists, with `window.log` for `app.launch`: the old list let a model start a process by default |
 | Every tool writes four hints from its row | `flui-driver`'s `every_tool_is_described_by_its_method` and `the_hints_say_what_a_call_leaves` |
 | The list is one for every connection, in table order, within its budget | `Grant::listed`, a function of the grant and the table alone; `with_no_flag_the_core_methods_are_the_tools`, which holds the size of the core descriptions and parameters; the spec's token-size test of a snapshot's outline |

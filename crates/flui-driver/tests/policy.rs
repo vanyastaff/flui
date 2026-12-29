@@ -10,7 +10,7 @@ use flui_driver::coordinates::DevicePoint;
 use flui_driver::lane::{
     self, ActivityGuard, ForeignInput, Lane, LaneCapabilities, PositionFidelity,
 };
-use flui_driver::os_input::OsDevice;
+use flui_driver::os_input::{OsDevice, OsInputLock};
 use flui_driver::protocol::act::{ActOutcome, ActionabilityCheck, EffectKind};
 use flui_driver::protocol::error::{ErrorCode, ErrorObject};
 use flui_driver::protocol::geometry::LogicalPoint;
@@ -1889,21 +1889,30 @@ fn a_session_without_the_os_authority_has_no_lane() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let probe = Probe::default();
     let (mut driver, log) = with_lane(&probe, &dir);
+    let os = InputPolicy::require(InputPath::Os);
+    let lock = dir.path().join("os-input.lock");
+    let mut window = driver.main_window().expect("a window");
+    window.perform_via(a_move(), os).expect("the lane takes it");
+    let sent = log.sent().len();
+    assert!(OsInputLock::acquire(&lock).is_err(), "the session has it");
     driver.restrict_to(&[Authority::Files]);
-    // What was taken away does not come back.
+    drop(OsInputLock::acquire(&lock).expect("the desktop is another session's to use"));
+    // What was taken away does not come back, nor does another lane bring it.
     driver.restrict_to(Authority::ALL);
+    let (another, _) = ScriptedLane::new(Isolation::Shared);
+    let mut driver = driver.with_lane(another).expect("it is dropped");
 
     assert_eq!(driver.lane_capabilities(), None);
     assert!(!driver.capabilities().paths.contains(&InputPath::Os));
     let mut window = driver.main_window().expect("a window");
     let refused = window
-        .perform_via(a_move(), InputPolicy::require(InputPath::Os))
+        .perform_via(a_move(), os)
         .expect_err("the session has no lane");
     assert!(
         matches!(&refused, Error::NotSupported { capability, .. } if capability.as_deref() == Some("os_input")),
         "{refused}"
     );
-    assert!(log.sent().is_empty(), "the lane sent nothing");
+    assert_eq!(log.sent().len(), sent, "the lane sent nothing more");
 }
 
 /// The check stands where the app is reached, whichever way the method is called.
@@ -1928,6 +1937,11 @@ fn a_method_whose_authority_was_not_granted_never_reaches_the_app() {
     assert_eq!(asked.load(Ordering::SeqCst), 1);
 
     driver.restrict_to(&[Authority::Os]);
+    let listed = driver.capabilities().methods;
+    assert!(
+        !listed.contains(&"dialog.answer_path".to_owned()),
+        "{listed:?}"
+    );
     let typed = serde_json::from_value(answer.clone()).expect("the parameters");
     for refused in [
         driver.call_value("dialog.answer_path", answer).map(drop),
@@ -1940,4 +1954,17 @@ fn a_method_whose_authority_was_not_granted_never_reaches_the_app() {
         );
     }
     assert_eq!(asked.load(Ordering::SeqCst), 1, "the app heard no more");
+
+    // The driver's own rows are held to it as the app's are.
+    driver.restrict_to(&[]);
+    for row in method::METHODS {
+        let Some(needed) = row.needs else { continue };
+        let refused = driver.call_value(row.name, json!({})).expect_err(row.name);
+        let expected = format!("authority.{}", needed.name());
+        assert!(
+            matches!(&refused, Error::NotSupported { capability: Some(told), .. } if *told == expected),
+            "{}: {refused}",
+            row.name
+        );
+    }
 }

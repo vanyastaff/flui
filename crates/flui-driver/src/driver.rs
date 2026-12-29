@@ -428,7 +428,9 @@ impl Driver {
     ///
     /// When the lane's thread cannot be started.
     pub fn with_lane(mut self, lane: impl Lane + 'static) -> Result<Self> {
-        self.lane = Some(LaneWorker::start(lane)?);
+        if self.allows(Authority::Os) {
+            self.lane = Some(LaneWorker::start(lane)?);
+        }
         Ok(self)
     }
 
@@ -436,11 +438,30 @@ impl Driver {
     /// makes the calls of somebody the person did not let do everything: a model. A session starts with
     /// all of them, since a person wrote the program or typed the command, and none comes back.
     ///
-    /// From here on a method that needs one of the others is refused before it reaches the app
-    /// ([`Error::NotSupported`], capability `authority.<name>`). Without [`Authority::Os`] the session
-    /// has no lane, one attached before or after included.
+    /// From here on a method that needs one of the others is refused before anything is asked for it
+    /// ([`Error::NotSupported`], capability `authority.<name>`), and [`Self::capabilities`] names it no
+    /// more. Without [`Authority::Os`] the session lets its lane and the desktop's input lock go, and a
+    /// lane attached after is dropped.
     pub fn restrict_to(&mut self, granted: &[Authority]) {
         self.authorities.retain(|held| granted.contains(held));
+        if !self.allows(Authority::Os) {
+            self.lane = None;
+            self.os_lock = None;
+        }
+    }
+
+    /// Refuses a call of `row` where it needs an authority the session does not have.
+    fn admit(&self, row: &method::MethodRow) -> Result<()> {
+        match row.needs.filter(|needed| !self.allows(*needed)) {
+            None => Ok(()),
+            Some(needed) => {
+                let (needed, name) = (needed.name(), row.name);
+                Err(Error::not_supported(
+                    format!("authority.{needed}"),
+                    format!("`{name}` needs the authority `{needed}`, which was not granted"),
+                ))
+            }
+        }
     }
 
     /// Whether [`Self::restrict_to`] left this session `authority`.
@@ -599,6 +620,9 @@ impl Driver {
                 capabilities.methods.push(row.name.to_owned());
             }
         }
+        let withheld =
+            |name: &String| method::find(name).is_some_and(|row| self.admit(row).is_err());
+        capabilities.methods.retain(|name| !withheld(name));
         capabilities
     }
 
@@ -715,6 +739,7 @@ impl Driver {
 
     /// Send `row`'s method to whoever serves it.
     fn dispatch_value(&mut self, row: &'static method::MethodRow, params: Value) -> Result<Reply> {
+        self.admit(row)?;
         match row.served_by {
             // A gesture's path is the driver's to choose: it hands the gesture to the agent with
             // that path as its `via`, or composes it from the agent's methods and its lane.
@@ -796,14 +821,8 @@ impl Driver {
         params: Value,
         budget: Duration,
     ) -> Result<Reply> {
-        if let Some(needed) = method::find(method).and_then(|row| row.needs)
-            && !self.allows(needed)
-        {
-            let needed = needed.name();
-            return Err(Error::not_supported(
-                format!("authority.{needed}"),
-                format!("`{method}` needs the authority `{needed}`, which was not granted"),
-            ));
+        if let Some(row) = method::find(method) {
+            self.admit(row)?;
         }
         let interrupts = self.interrupts.clone();
         if !self.outlasts_interrupts && interrupts.iter().any(Interrupt::is_raised) {
@@ -1481,7 +1500,6 @@ impl Driver {
         self.lane().map(LaneWorker::capabilities)
     }
 
-    /// The lane, where the session may use one.
     pub(crate) fn lane(&self) -> Option<&LaneWorker> {
         self.lane.as_ref().filter(|_| self.allows(Authority::Os))
     }

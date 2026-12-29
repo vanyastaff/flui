@@ -107,10 +107,15 @@ impl Grant {
         for authority in &self.authorities {
             let needs_it = |row: &MethodRow| row.needs == Some(*authority);
             if !self.listed().iter().any(|row| needs_it(row.method())) {
-                let tools: Vec<String> = served()
-                    .filter(|row| needs_it(row))
-                    .map(|row| format!("`{}` of the `{}` group", row.tool_name(), row.tier.name()))
-                    .collect();
+                let which = |row: &MethodRow| {
+                    let name = row.tool_name();
+                    if self.grants(row.tier) {
+                        format!("`{name}`, which the server was told to leave out")
+                    } else {
+                        format!("`{name}` of the `{}` group", row.tier.name())
+                    }
+                };
+                let tools: Vec<String> = served().filter(|row| needs_it(row)).map(which).collect();
                 return Err(format!(
                     "the authority `{}` is granted, and no listed tool needs it: {}",
                     authority.name(),

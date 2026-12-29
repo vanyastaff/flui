@@ -429,6 +429,9 @@ fn with_no_flag_the_core_methods_are_the_tools() {
             "window_snapshot",
         ]
     );
+    let close = tools.iter().find(|tool| tool["name"] == "session_close");
+    let takes = &close.expect("it is listed")["inputSchema"]["properties"];
+    assert_eq!(takes, &json!({}), "the server started no app to keep");
     let read_by_a_model: usize = tools
         .iter()
         .map(|tool| tool["description"].to_string().len() + tool["inputSchema"].to_string().len())
@@ -737,7 +740,7 @@ fn a_grant_that_names_what_it_does_not_give_is_refused() {
                 ..everything()
             }
             .check(),
-            "authority `files`",
+            "which the server was told to leave out",
         ),
         (
             Grant {
@@ -3102,4 +3105,21 @@ fn a_loss_before_a_close_is_not_told_after_it() {
     let result = client.call("element_tap", tap);
     assert_eq!(result["isError"], false, "{result}");
     assert_eq!(result["_meta"], Value::Null, "{result}");
+}
+
+/// The same where the call that found it broken was cancelled, so no result has said it.
+#[test]
+fn a_loss_a_cancelled_call_found_is_not_told_by_the_close() {
+    let (agent, calls, let_go) = app_that_waits();
+    let mut client = Client::start(Grant::default(), vec![app(|_, _| Reply::Close), agent]);
+    client.call("window_list", json!({}));
+    let id = client.send("tools/call", &log());
+    calls.recv_timeout(LIMIT).expect("the call goes again");
+    client.write(cancelled(id));
+    // Answered after the cancellation was read.
+    client.request("ping", &json!({}));
+    let_go.send(()).expect("the app waits");
+    let closed = client.call("session_close", json!({}));
+    assert_eq!(closed["_meta"], Value::Null, "{closed}");
+    assert_eq!(closed["structuredContent"], json!({}));
 }

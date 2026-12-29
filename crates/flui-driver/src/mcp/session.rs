@@ -21,6 +21,7 @@ use super::calls::Call;
 use super::traces::Traces;
 use super::{App, Grant, Host};
 use crate::rows::{Arguments, Row, qualify_refusal};
+use crate::trace::TraceSummary;
 use crate::{Driver, Error, Interrupt};
 
 /// How long a call waits for an app that has not bound its endpoint yet (still building, or
@@ -47,11 +48,16 @@ pub(super) struct News {
     pub(super) lost: Option<Lost>,
     /// What became of the trace of the connection.
     pub(super) trace: Option<Traced>,
+    /// The model let the app go: a connection that broke before took nothing it still counts on.
+    pub(super) let_go: bool,
 }
 
 impl News {
     /// Adds what happened `later`, a loss never made smaller.
     pub(super) fn add(&mut self, later: Self) {
+        if later.let_go {
+            self.lost.take_if(|lost| *lost == Lost::Connection);
+        }
         self.lost = self.lost.max(later.lost);
         self.trace = later.trace.or_else(|| self.trace.take());
     }
@@ -252,6 +258,7 @@ impl<H: Host> Session<H> {
                 .lost
                 .take_if(|_| matches!(connection, Ok(Some(_)))),
             trace: None,
+            let_go: false,
         };
         (connection, news)
     }
@@ -314,6 +321,7 @@ impl<H: Host> Session<H> {
         let news = News {
             lost: self.news.lost.take_if(|_| is_open),
             trace: self.news.trace.take(),
+            let_go: false,
         };
         (answer, news)
     }
@@ -336,7 +344,6 @@ impl<H: Host> Session<H> {
         for role in ROLES {
             self.close(role);
         }
-        // Nothing is held for the model any more, so one that broke before took nothing from it.
         self.news.lost.take_if(|lost| *lost == Lost::Connection);
         let answer = serde_json::to_value(Closed::default())
             .map(|value| Answer {
@@ -348,6 +355,7 @@ impl<H: Host> Session<H> {
         let news = News {
             lost: None,
             trace: self.news.trace.take(),
+            let_go: true,
         };
         (answer, news)
     }
@@ -419,11 +427,16 @@ impl<H: Host> Session<H> {
             && connection.has_lost_its_trace()
         {
             let kept = connection.finish_trace(&mut Report::new());
-            if let Err(why) = &kept {
-                self.news.trace = Some(Traced::Ended(why.to_string()));
-            }
-            self.host.kept(kept);
+            self.tell_of(kept);
         }
+    }
+
+    /// Tells the host what came of a trace, and the model of one that failed.
+    fn tell_of(&mut self, kept: crate::Result<TraceSummary>) {
+        if let Err(why) = &kept {
+            self.news.trace = Some(Traced::Ended(why.to_string()));
+        }
+        self.host.kept(kept);
     }
 
     /// Closes each connection that has had no call for `timeout` and holds nothing, so the seat
@@ -486,13 +499,17 @@ impl<H: Host> Session<H> {
         }
     }
 
-    /// Closes the connection of `role`, which ends the trace of it.
+    /// Closes the connection of `role`, which ends the trace of it: a write of it that fails then is the
+    /// model's to hear as any is.
     fn close(&mut self, role: ClientRole) {
         let connection = self.seats.of(role).connection.take();
         if let Some(mut connection) = connection
             && connection.is_tracing()
         {
-            self.host.kept(connection.finish_trace(&mut Report::new()));
+            let kept = connection.interruptible(&self.interrupt, |connection| {
+                connection.finish_trace(&mut Report::new())
+            });
+            self.tell_of(kept);
         }
     }
 
