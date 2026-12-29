@@ -42,8 +42,8 @@ impl DirtyReasons {
         self.index.find(&self.entries, id, Self::key_of).is_some()
     }
 
-    /// Adds `reasons` to the entry of `id`. Returns whether the entry is new: the caller then
-    /// queues the element.
+    /// Adds `reasons` to the entry of `id`, a live element (as [`Self::insert`]). Returns whether
+    /// the entry is new: the caller then queues the element.
     #[inline]
     pub(crate) fn add(&mut self, id: ElementId, reasons: RebuildReasons) -> bool {
         if let Some(existing) = self.get_mut(id) {
@@ -54,8 +54,9 @@ impl DirtyReasons {
         true
     }
 
-    /// Gives `id`, which is not queued, the entry `reasons`. An entry of an element that held
-    /// the same slot before is replaced.
+    /// Gives `id`, a live element that is not queued, the entry `reasons`. An entry of an element
+    /// that held the same slot before is replaced, so the caller gives no entry to an id whose
+    /// element has left.
     #[inline]
     pub(crate) fn insert(&mut self, id: ElementId, reasons: RebuildReasons) {
         if let Some(position) = self.index.occupant(&self.entries, id, Self::key_of) {

@@ -1613,6 +1613,43 @@ mod tests {
         );
     }
 
+    /// An inbox id whose element has left takes no entry, so the element that holds its slot
+    /// now keeps the reasons it is queued for and builds.
+    fn an_inbox_id_of_an_element_that_left_leaves_the_occupant_of_its_slot_queued() {
+        let mut owner = BuildOwner::new();
+        let mut tree = ElementTree::new();
+        let root = tree.mount_root(&TestView.boxed(), &mut owner.element_owner_mut());
+        settle_initial_builds(&mut tree, &mut owner);
+        let child = insert_child(&mut tree, &mut owner, root, 0);
+        settle_initial_builds(&mut tree, &mut owner);
+        // The child's slot under a generation no live element holds: what a handle of an element
+        // that held the slot names once that element has left.
+        let left = ElementId::new_gen(
+            child.index(),
+            child.generation().next().expect("a second generation"),
+        );
+        assert!(tree.get(left).is_none());
+
+        tree.mark_needs_build(child);
+        owner.schedule_build_for(child, 1, RebuildReason::StateChange);
+        owner.external_inbox.merge_transport(
+            left,
+            RebuildReasons::from_reason(RebuildReason::StateChange),
+        );
+        owner.build_scope(&mut tree);
+
+        assert!(owner.pending_rebuild_reasons(child).is_none());
+        assert!(
+            !tree
+                .get(child)
+                .expect("the child is mounted")
+                .element()
+                .is_dirty(),
+            "the child built"
+        );
+        assert_eq!(owner.dirty_count(), 0);
+    }
+
     fn mid_drain_absorb_budget_caps_a_self_rescheduler_and_rearms_after_a_clean_frame() {
         let mut owner = BuildOwner::new();
         let mut tree = ElementTree::new();
@@ -1739,6 +1776,7 @@ mod tests {
                 ("mount_in_b_after_a_finalizes_is_fresh_mount_no_state_carryover", mount_in_b_after_a_finalizes_is_fresh_mount_no_state_carryover as fn()),
                 ("mid_drain_panic_after_a_cap_still_flushes_the_capped_id_to_the_inbox", mid_drain_panic_after_a_cap_still_flushes_the_capped_id_to_the_inbox as fn()),
                 ("mid_drain_absorb_budget_caps_a_self_rescheduler_and_rearms_after_a_clean_frame", mid_drain_absorb_budget_caps_a_self_rescheduler_and_rearms_after_a_clean_frame as fn()),
+                ("an_inbox_id_of_an_element_that_left_leaves_the_occupant_of_its_slot_queued", an_inbox_id_of_an_element_that_left_leaves_the_occupant_of_its_slot_queued as fn()),
             ],
         );
     }

@@ -925,6 +925,11 @@ impl BuildOwner {
         let mut absorbed = 0usize;
         let mut newly_capped_ids: Vec<ElementId> = Vec::new();
         for (at, (id, reasons)) in landed.drain(..).enumerate() {
+            // An id whose element has left is owed no build. Its slot may hold another element
+            // already, whose entry an entry for it would replace (`DirtyReasons::insert`).
+            if tree.get(id).is_none() {
+                continue;
+            }
             // A reader the fan-out woke through a lookup runs `did_change_dependencies` before
             // its build, also when the budget turns it away to the next frame.
             if at < woken && reasons.contains(RebuildReason::DependencyChange) {
@@ -934,8 +939,7 @@ impl BuildOwner {
             // drain's own call does. A `RebuildHandle`
             // carries no reference to the element's dirty flag (a plain
             // `(inbox, ElementId)` pair), so this is the one place that both
-            // knows the id and holds `&mut tree`. A node since unmounted is a
-            // no-op lookup.
+            // knows the id and holds `&mut tree`.
             tree.mark_needs_build(id);
             if let Some(existing) = self.dirty_reasons.get_mut(id) {
                 existing.merge(reasons);
