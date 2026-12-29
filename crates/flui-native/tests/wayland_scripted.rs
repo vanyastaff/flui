@@ -1271,6 +1271,13 @@ mod cases {
                 std::thread::sleep(Duration::from_millis(5));
             }
             if let Some(bell) = bell {
+                while compositor.heard().clients != 0 {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the bell keeps a connection open"
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
                 bell.ring();
                 std::thread::sleep(Duration::from_millis(50));
                 assert_eq!(compositor.heard().bells, rings, "rung after the loop ended");
