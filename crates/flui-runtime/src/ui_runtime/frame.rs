@@ -174,7 +174,6 @@ impl UiRuntime {
                     &self.text,
                     fresh,
                     self.track_time(now),
-                    self.track_time(frame_time),
                 )
             });
 
